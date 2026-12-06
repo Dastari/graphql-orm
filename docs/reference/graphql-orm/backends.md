@@ -43,6 +43,11 @@ or managed RLS. See [Microsoft SQL Server](mssql.md).
 
 Optional non-backend features:
 
+- `spatial` - opt-in support for `#[graphql_orm(spatial(...))]` columns,
+  `#[filterable(type = "spatial")]` predicates, and the
+  `graphql_orm::graphql::orm::spatial` GeoJSON/topology helpers (`geo`,
+  `geo-types`, and `geojson`). Disabled by default so non-spatial builds on
+  `sqlite`, `postgres`, and `mssql` do not compile or link geometry crates.
 - `auth-agql` - optional bridge for accepted principals, safe `AuthSubject` /
   `DbAuthContext` projections, declared assurance and host-configured current
   authority checks. Use the reviewed revision in the workspace manifest; see the
@@ -79,8 +84,12 @@ generated repository helpers and runtime query APIs now return `graphql_orm::Res
 
 ## Spatial Support
 
-Spatial fields and topological `where` predicates are supported by the `postgres` and `sqlite`
-backends with different execution models.
+Spatial fields (`#[graphql_orm(spatial(...))]`), spatial `where` predicates
+(`#[filterable(type = "spatial")]`), and `graphql_orm::graphql::orm::spatial`
+require the opt-in `spatial` Cargo feature on `graphql-orm` (which activates
+`graphql-orm-macros/spatial`, `geo`, `geo-types`, and `geojson`). Spatial
+fields and topological `where` predicates are supported by the `postgres` and
+`sqlite` backends with different execution models.
 
 Postgres uses native PostGIS `geometry(<type>, <srid>)` columns. When `index = true`, managed
 migrations create a GiST spatial index and predicates render to PostGIS functions.

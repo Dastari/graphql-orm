@@ -52,6 +52,8 @@ def main() -> None:
         'ai-none': 'ai',
         'combined': 'orm,sqlite,ai,profiles,auth,runtime,router,router-auth',
         'additive': 'orm,sqlite,ai,profiles,auth,runtime,router,router-auth,additive',
+        'orm-sqlite-spatial': 'orm,sqlite,spatial',
+        'orm-postgres-spatial': 'orm,postgres,spatial',
     }
     for backend in ('sqlite', 'postgres', 'mssql'):
         for mode in ('', ',runtime', ',auth', ',router'):
@@ -75,6 +77,11 @@ def main() -> None:
         assert not actual & prohibited, (name, 'unexpected defaults', actual & prohibited)
         assert not re.search(r'^(?:fast_chemail|ascii_utils) v', tree, re.M), name
         selected = set((features or 'orm,sqlite').split(','))
+        spatial_crates = sorted(set(re.findall(r'^(geo|geo-types|geojson|rstar) v', tree, re.M)))
+        if 'spatial' in selected:
+            assert {'geo', 'geo-types', 'geojson'} <= set(spatial_crates), (name, spatial_crates)
+        else:
+            assert not spatial_crates, (name, 'unexpected spatial crates without spatial feature', spatial_crates)
         has_orm = bool(selected & {'orm', 'ai', 'runtime', 'router'})
         required = {'dataloader', 'uuid', 'decimal'} if has_orm else set()
         assert required <= actual, (name, 'missing required', required - actual)
@@ -114,6 +121,8 @@ def main() -> None:
         actual = set().union(*(set(value.split(',')) - {''} for value in flags))
         assert not actual & FORBIDDEN, (name, actual)
         assert not re.search(r'^(?:fast_chemail|ascii_utils) v', tree, re.M), name
+        spatial_crates = sorted(set(re.findall(r'^(geo|geo-types|geojson|rstar) v', tree, re.M)))
+        assert not spatial_crates, (name, 'unexpected spatial crates in non-spatial fixture', spatial_crates)
         assert {'dataloader', 'uuid', 'decimal'} <= actual, (name, actual)
         assert 'dynamic-schema' not in actual, (name, actual)
         results[name] = {'features': sorted(actual), 'command': command}

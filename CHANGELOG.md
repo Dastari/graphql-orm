@@ -14,6 +14,20 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.293.0 (breaking release)
+
+- **Action needed — Breaking (#1028).** Gated `geo`, `geo-types`, `geojson`,
+  `graphql_orm::graphql::orm::spatial`, and `#[graphql_orm(spatial(...))]`
+  macro support behind an explicit opt-in `spatial` feature on `graphql-orm`
+  (forwarding to `graphql-orm-macros/spatial`) instead of enabling geometry
+  dependencies unconditionally under `sqlite`. Non-spatial `sqlite`,
+  `postgres`, and `mssql` builds no longer pull `geo`, `geo-types`, `geojson`,
+  or `rstar` into their dependency graph, while hosts declaring spatial columns
+  or queries now enable `features = ["spatial"]` on `graphql-orm`. Extracted
+  the pure-Rust scalar fallback matchers into an internal module so non-spatial
+  SQLite `DatabaseFilter::matches_entity` continues to work without `spatial`.
+  [Migration](MIGRATION.md#opt-in-spatial-feature-for-spatial-columns-and-queries-1028)
+
 ## Unreleased - ORM/macros 0.291.0 (breaking release)
 
 - **Action needed — Breaking (#1139).** `#[graphql_orm(search_relation(...))]`

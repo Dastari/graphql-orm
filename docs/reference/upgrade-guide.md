@@ -68,6 +68,14 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (ORM/macros 0.293.0, #1028). Moves `geo`, `geo-types`,
+  `geojson`, `graphql_orm::graphql::orm::spatial`, and
+  `#[graphql_orm(spatial(...))]` support behind the explicit opt-in `spatial`
+  feature on `graphql-orm` (and `graphql-orm-macros/spatial`) instead of
+  activating geometry crates unconditionally under `sqlite`. Hosts using
+  spatial columns, spatial filters, or `graphql_orm::graphql::orm::spatial`
+  must enable `features = ["spatial"]` on `graphql-orm`.
+  [Migration](../../MIGRATION.md#opt-in-spatial-feature-for-spatial-columns-and-queries-1028)
 - **Action needed** (ORM/macros 0.291.0). Enforces compile-time relation-level
   GraphQL exposure checks for `search_relation` (#1139): rejects relations on
   plain `GraphQLEntity` objects (which emit no relation resolvers), skipped

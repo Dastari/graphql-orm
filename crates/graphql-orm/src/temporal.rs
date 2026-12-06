@@ -88,7 +88,7 @@ impl CalendarDate {
         Self::from_unix_days(i64::from(TDS_EPOCH) + i64::from(days))
     }
 
-    #[cfg(feature = "sqlite")]
+    #[cfg(any(feature = "sqlite", feature = "spatial"))]
     pub(crate) fn midnight_at(self, days: i32) -> Option<(i64, u32)> {
         let date = Self::from_unix_days(i64::from(self.0) + i64::from(days))?;
         Some((i64::from(date.0) * SECONDS_PER_DAY, 0))

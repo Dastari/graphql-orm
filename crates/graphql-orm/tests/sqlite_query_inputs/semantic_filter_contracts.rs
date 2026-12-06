@@ -38,6 +38,7 @@ struct FilterContractRow {
     payload: Vec<u8>,
     #[filterable(type = "date")]
     occurred_at: Option<String>,
+    #[cfg(feature = "spatial")]
     #[graphql_orm(spatial(kind = "geometry", geometry_type = "Point", srid = 4326))]
     #[filterable(type = "spatial")]
     location: graphql_orm::serde_json::Value,
@@ -117,7 +118,7 @@ fn all_eight_static_filter_families_match_actual_derived_sdl() {
             .iter()
             .filter(|field| field.filter_input.is_some())
             .count(),
-        8
+        if cfg!(feature = "spatial") { 8 } else { 7 }
     );
     let where_fields = input_fields(&sdl, &format!("{}WhereInput", entity.entity_name));
     for field in &entity.fields {
@@ -301,7 +302,9 @@ async fn all_runtime_value_kinds_match_actual_runtime_sdl() {
 
 // Only schema construction/planning runs here; the resolver and geometry SQL
 // are never executed. These are the actual derive-produced Where/filter types.
+#[cfg(feature = "spatial")]
 struct FilterPlanningQuery;
+#[cfg(feature = "spatial")]
 #[Object]
 impl FilterPlanningQuery {
     #[graphql(name = "GetSpatial")]
@@ -316,6 +319,7 @@ impl FilterPlanningQuery {
     }
 }
 
+#[cfg(feature = "spatial")]
 #[test]
 fn actual_derived_spatial_contract_compiles_exact_json_plans_for_all_predicates() {
     use graphql_orm::serde_json::{Value, json};

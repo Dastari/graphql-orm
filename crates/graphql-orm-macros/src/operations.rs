@@ -3701,6 +3701,12 @@ fn generate_graphql_operations_unfiltered(
                     "spatial fields are currently supported for backend = \"postgres\" and backend = \"sqlite\"",
                 ));
             }
+            if !cfg!(feature = "spatial") {
+                return Err(syn::Error::new(
+                    field.span(),
+                    "spatial fields require the graphql-orm spatial feature",
+                ));
+            }
             if !is_serde_json_value_or_option(field_type) {
                 return Err(syn::Error::new(
                     field.span(),

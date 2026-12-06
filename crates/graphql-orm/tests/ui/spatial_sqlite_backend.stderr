@@ -1,0 +1,5 @@
+error: spatial fields require the graphql-orm spatial feature
+  --> tests/ui/spatial_sqlite_backend.rs:15:5
+   |
+15 |     #[graphql_orm(spatial(kind = "geometry", geometry_type = "Point", srid = 4326))]
+   |     ^

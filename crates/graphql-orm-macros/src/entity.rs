@@ -7419,6 +7419,12 @@ fn generate_entity_tokens(
                     "spatial fields are currently supported for backend = \"postgres\" and backend = \"sqlite\"",
                 ));
             }
+            if !cfg!(feature = "spatial") {
+                return Err(syn::Error::new(
+                    field.span(),
+                    "spatial fields require the graphql-orm spatial feature",
+                ));
+            }
             if !is_serde_json_value_or_option(field_type) {
                 return Err(syn::Error::new(
                     field.span(),
@@ -9178,6 +9184,50 @@ fn generate_entity_tokens(
     } else {
         quote! {}
     };
+    let has_spatial_fields = parsed_fields.iter().any(|parsed| {
+        !parsed.meta.is_relation && !parsed.meta.skip_db && parsed.meta.spatial.is_some()
+    });
+    let spatial_helpers = if has_spatial_fields {
+        quote! {
+            pub(crate) fn __gom_spatial_geojson_expr(placeholder: &str, srid: i32) -> String {
+                ::graphql_orm::graphql::orm::SqlDialect::spatial_geojson_expr(
+                    &<#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT,
+                    placeholder,
+                    srid,
+                )
+            }
+
+            pub(crate) fn __gom_spatial_predicate(
+                predicate: ::graphql_orm::graphql::orm::SpatialPredicate,
+                column: &str,
+                geometry_expr: &str,
+            ) -> String {
+                ::graphql_orm::graphql::orm::SqlDialect::spatial_predicate(
+                    &<#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT,
+                    predicate,
+                    column,
+                    geometry_expr,
+                )
+            }
+
+            pub(crate) fn __gom_supports_native_spatial_predicates() -> bool {
+                <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT
+                    .supports_native_spatial_predicates()
+            }
+
+            pub(crate) fn __gom_spatial_sql_value<E>(
+                value: &::graphql_orm::serde_json::Value,
+                spatial: ::graphql_orm::graphql::orm::SpatialColumnDef,
+            ) -> ::core::result::Result<::graphql_orm::graphql::orm::SqlValue, E>
+            where
+                E: ::graphql_orm::graphql::orm::OrmResultError,
+            {
+                #spatial_sql_value_body
+            }
+        }
+    } else {
+        quote! {}
+    };
     let derived_clock_storage = if has_clock_derived_scalars {
         quote! {
             /// Server-supplied request clock for clock-dependent derived scalar filters.
@@ -10127,41 +10177,7 @@ fn generate_entity_tokens(
                 #ci_like_body
             }
 
-            pub(crate) fn __gom_spatial_geojson_expr(placeholder: &str, srid: i32) -> String {
-                ::graphql_orm::graphql::orm::SqlDialect::spatial_geojson_expr(
-                    &<#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT,
-                    placeholder,
-                    srid,
-                )
-            }
-
-            pub(crate) fn __gom_spatial_predicate(
-                predicate: ::graphql_orm::graphql::orm::SpatialPredicate,
-                column: &str,
-                geometry_expr: &str,
-            ) -> String {
-                ::graphql_orm::graphql::orm::SqlDialect::spatial_predicate(
-                    &<#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT,
-                    predicate,
-                    column,
-                    geometry_expr,
-                )
-            }
-
-            pub(crate) fn __gom_supports_native_spatial_predicates() -> bool {
-                <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT
-                    .supports_native_spatial_predicates()
-            }
-
-            pub(crate) fn __gom_spatial_sql_value<E>(
-                value: &::graphql_orm::serde_json::Value,
-                spatial: ::graphql_orm::graphql::orm::SpatialColumnDef,
-            ) -> ::core::result::Result<::graphql_orm::graphql::orm::SqlValue, E>
-            where
-                E: ::graphql_orm::graphql::orm::OrmResultError,
-            {
-                #spatial_sql_value_body
-            }
+            #spatial_helpers
 
             pub(crate) fn __gom_bool_sql_value(value: bool) -> ::graphql_orm::graphql::orm::SqlValue {
                 #bool_sql_value_body
@@ -11119,7 +11135,7 @@ fn generate_filter_field(
             let entity_match = if backend == BackendKind::Sqlite {
                 quote! {
                     if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
-                        if !::graphql_orm::graphql::orm::spatial::string_filter_matches(#value_expr, f) {
+                        if !::graphql_orm::graphql::orm::in_memory_filters::string_filter_matches(#value_expr, f) {
                             return ::core::result::Result::Ok(::core::option::Option::Some(false));
                         }
                     }
@@ -11156,7 +11172,7 @@ fn generate_filter_field(
             let entity_match = if backend == BackendKind::Sqlite {
                 quote! {
                     if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
-                        if !::graphql_orm::graphql::orm::spatial::int_filter_matches(#value_expr, f) {
+                        if !::graphql_orm::graphql::orm::in_memory_filters::int_filter_matches(#value_expr, f) {
                             return ::core::result::Result::Ok(::core::option::Option::Some(false));
                         }
                     }
@@ -11262,7 +11278,7 @@ fn generate_filter_field(
                 quote! {
                     if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                         f.validate()?;
-                        match ::graphql_orm::graphql::orm::spatial::int64_filter_matches(#value_expr, f) {
+                        match ::graphql_orm::graphql::orm::in_memory_filters::int64_filter_matches(#value_expr, f) {
                             ::core::option::Option::Some(true) => {},
                             ::core::option::Option::Some(false) => return ::core::result::Result::Ok(::core::option::Option::Some(false)),
                             ::core::option::Option::None => _gom_unknown = true,
@@ -11341,7 +11357,7 @@ fn generate_filter_field(
             let entity_match = if backend == BackendKind::Sqlite {
                 quote! {
                     if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
-                        if !::graphql_orm::graphql::orm::spatial::uuid_filter_matches(#value_expr, f) {
+                        if !::graphql_orm::graphql::orm::in_memory_filters::uuid_filter_matches(#value_expr, f) {
                             return ::core::result::Result::Ok(::core::option::Option::Some(false));
                         }
                     }
@@ -11378,7 +11394,7 @@ fn generate_filter_field(
             let entity_match = if backend == BackendKind::Sqlite {
                 quote! {
                     if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
-                        if !::graphql_orm::graphql::orm::spatial::bool_filter_matches(#value_expr, f) {
+                        if !::graphql_orm::graphql::orm::in_memory_filters::bool_filter_matches(#value_expr, f) {
                             return ::core::result::Result::Ok(::core::option::Option::Some(false));
                         }
                     }
@@ -11428,11 +11444,11 @@ fn generate_filter_field(
                 let value = match (field_meta.time_offset_datetime, optional) {
                     (true, true) => quote! {
                         entity.#field_name.as_ref().and_then(
-                            ::graphql_orm::graphql::orm::spatial::sqlite_offset_datetime_text
+                            ::graphql_orm::graphql::orm::in_memory_filters::sqlite_offset_datetime_text
                         )
                     },
                     (true, false) => quote! {
-                        ::graphql_orm::graphql::orm::spatial::sqlite_offset_datetime_text(&entity.#field_name)
+                        ::graphql_orm::graphql::orm::in_memory_filters::sqlite_offset_datetime_text(&entity.#field_name)
                     },
                     (false, true) => quote! {
                         entity.#field_name.as_ref().map(|value| value.to_string())
@@ -11444,7 +11460,7 @@ fn generate_filter_field(
                 quote! {
                     if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                         let __gom_date_value = #value;
-                        match ::graphql_orm::graphql::orm::spatial::date_filter_truth_at(
+                        match ::graphql_orm::graphql::orm::in_memory_filters::date_filter_truth_at(
                             __gom_date_value.as_deref(),
                             f,
                             calendar_today,
@@ -13444,24 +13460,39 @@ mod scalar_object_tests {
 
     #[test]
     fn objects_with_version_spatial_and_node_id_use_shared_scalar_dispatch() {
-        for field in [
-            quote! { #[graphql_orm(version = "managed", default = "0")] version: i64 },
-            quote! {
+        let version_input = syn::parse_quote! {
+            #[graphql_entity(backend = "sqlite", table = "records", node_id)]
+            struct Record {
+                #[primary_key]
+                id: String,
+                #[graphql_orm(version = "managed", default = "0")]
+                version: i64,
+            }
+        };
+        let output = generate_graphql_entity(&version_input).unwrap().to_string();
+        assert!(output.contains("wrapper_object :: resolve_scalar_object"));
+        assert!(!output.contains("async_graphql :: Object]"));
+
+        let spatial_input = syn::parse_quote! {
+            #[graphql_entity(backend = "sqlite", table = "records", node_id)]
+            struct Record {
+                #[primary_key]
+                id: String,
                 #[graphql_orm(spatial(kind = "geometry", geometry_type = "Point", srid = 4326))]
-                geometry: serde_json::Value
-            },
-        ] {
-            let input = syn::parse_quote! {
-                #[graphql_entity(backend = "sqlite", table = "records", node_id)]
-                struct Record {
-                    #[primary_key]
-                    id: String,
-                    #field,
-                }
-            };
-            let output = generate_graphql_entity(&input).unwrap().to_string();
+                geometry: serde_json::Value,
+            }
+        };
+        if cfg!(feature = "spatial") {
+            let output = generate_graphql_entity(&spatial_input).unwrap().to_string();
             assert!(output.contains("wrapper_object :: resolve_scalar_object"));
             assert!(!output.contains("async_graphql :: Object]"));
+        } else {
+            let err = generate_graphql_entity(&spatial_input).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("spatial fields require the graphql-orm spatial feature"),
+                "unexpected error: {err}"
+            );
         }
     }
 

@@ -327,7 +327,7 @@ fn date_filter_between_order_matches_chrono_calendar_parsing() {
 fn sqlite_calendar_arithmetic_matches_chrono_at_boundaries() {
     use chrono::Datelike;
     use graphql_orm::graphql::filters::{DateFilter, RelativeDateInput};
-    use graphql_orm::graphql::orm::{CalendarDate, spatial::date_filter_truth_at};
+    use graphql_orm::graphql::orm::{CalendarDate, in_memory_filters::date_filter_truth_at};
 
     for today in [
         chrono::NaiveDate::MIN,

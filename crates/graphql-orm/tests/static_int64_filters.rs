@@ -520,7 +520,7 @@ async fn list_limits_apply_before_decode_at_actual_operator_names() {
     }
 }
 
-#[cfg(feature = "sqlite")]
+#[cfg(all(feature = "sqlite", feature = "spatial"))]
 mod spatial_unknown {
     use super::*;
     use graphql_orm::graphql::filters::SpatialFilter;

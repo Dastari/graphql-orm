@@ -199,6 +199,8 @@
 //!
 //! # Spatial Fields
 //!
+//! Enable the opt-in `spatial` Cargo feature (`features = ["spatial"]`) to
+//! declare spatial fields and use `graphql::orm::spatial` helpers.
 //! PostgreSQL and SQLite entities can expose spatial values as GeoJSON through
 //! `serde_json::Value` fields. PostgreSQL stores those fields as PostGIS
 //! `geometry(<type>, <srid>)` columns and can create GiST spatial indexes.
