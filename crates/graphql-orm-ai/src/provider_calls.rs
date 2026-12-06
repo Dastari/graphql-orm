@@ -6323,6 +6323,7 @@ mod tests {
     mod brokered_mutation_tests;
     mod entity_reference_tests;
     mod native_coordinator_tests;
+    #[cfg(feature = "tool-media-image")]
     mod tool_media_tests;
 
     use std::sync::{

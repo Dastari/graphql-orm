@@ -15,6 +15,12 @@ application. Reference JSON is descriptive metadata. It does not provide image
 content or prove authorization. Provider delivery uses verified JPEG/PNG bytes
 as typed image content, separately from the tool's JSON text.
 
+Enable the opt-in `tool-media-image` Cargo feature on `graphql-orm-ai` to
+compile JPEG/PNG decoding (`image`). When `tool-media-image` is disabled,
+`AiResolvedToolImage::new`, `AiResolvedToolImage::decode_bounded`,
+media-declaring tool preflight, and retained image reopening fail closed with
+`AiError::Forbidden` without accepting unvalidated bytes.
+
 ## Static contract
 
 Attach `AiToolResultMediaPolicy` to a compiled `AiGraphqlToolProfile` or registered

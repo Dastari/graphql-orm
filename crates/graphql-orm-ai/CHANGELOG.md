@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.205.0 (breaking release)
+
+- **Breaking (Action needed, #1035):** Made the `image` (`=0.25.10`, JPEG/PNG
+  codecs) dependency optional and gated protected tool-result image decoding
+  behind the new opt-in `tool-media-image` Cargo feature (not enabled in
+  `default`). Hosts that do not decode protected tool-result images no longer
+  compile `image`, `zune-jpeg`, `png`, or `fdeflate`. When `tool-media-image`
+  is disabled, `AiResolvedToolImage::new`, `AiResolvedToolImage::decode_bounded`,
+  media-declaring tool preflight, and retained image reopening fail closed with
+  `AiError::Forbidden` rather than accepting unvalidated bytes. No schema or
+  data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+  `0.204.0` stays reserved for `main`).
+  [Migration](MIGRATION.md#opt-in-tool-media-image-feature-for-protected-tool-result-image-decoding-1035)
+
 ## Unreleased - 0.203.0 (breaking release)
 
 - **Action needed — Sync main AI 0.200.0 into the breaking release.** Merges

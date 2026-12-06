@@ -502,6 +502,9 @@ impl AiRuntime {
             return Err(AiError::Forbidden);
         }
         if let Some(policy) = &descriptor.result_media {
+            if !cfg!(feature = "tool-media-image") {
+                return Err(AiError::Forbidden);
+            }
             self.tool_media_resolver(policy.resolver_id())?;
             if !self.providers.get(kind).is_some_and(|provider| {
                 provider.capabilities().image_input

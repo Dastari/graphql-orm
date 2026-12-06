@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.205.0 gates `image` (`=0.25.10`, JPEG/PNG codecs) behind the opt-in
+`tool-media-image` Cargo feature so hosts not decoding protected tool-result
+images do not compile image codecs; builds without `tool-media-image` fail
+closed with `AiError::Forbidden` on image decode, media-tool preflight, and
+retained image reopening (no schema or data migration; `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`; `0.204.0` is reserved for `main`) (#1035).
+[Migration guide](MIGRATION.md#opt-in-tool-media-image-feature-for-protected-tool-result-image-decoding-1035)
+
 AI 0.203.0 merges main's AI 0.200.0 (usage sub-channels, IANA rollups and
 external usage ingestion, scope key bounds, injectable session clock, and
 subscription-wait quarantine follow-ups) into the breaking line and advances
@@ -1037,6 +1045,7 @@ See the [session reliability adoption contract](docs/session-reliability-adoptio
 | `provider-*` | No | Opt-in OpenAI, Anthropic, xAI, Ollama, or managed OpenAI-compatible adapters. |
 | `local-harness` | No | Installed sandboxed JSON-lines v2 driver; not a generic subprocess launcher. |
 | `provider-codex-app-server` | No | Experimental local adapter; deployment owns sandboxing, credentials, and network policy. |
+| `tool-media-image` | No | Opt-in JPEG/PNG decoding and validation (`image`) for protected tool-result images; disabled builds fail closed with `AiError::Forbidden`. |
 
 Provider features do not configure a model, authorize egress, or disclose
 data. Tool discovery and registration are not authorization. Every provider

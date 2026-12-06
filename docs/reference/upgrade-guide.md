@@ -68,6 +68,15 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (AI 0.205.0, #1035). Gates `image` (`=0.25.10`, JPEG/PNG
+  codecs) behind the explicit opt-in `tool-media-image` feature on
+  `graphql-orm-ai` (not in `default`). Builds without `tool-media-image`
+  exclude image codecs and fail closed with `AiError::Forbidden` for
+  `AiResolvedToolImage::new`, `AiResolvedToolImage::decode_bounded`,
+  media-declaring tool preflight, and retained image reopening. Hosts using
+  protected tool-result image decoding must enable `features = ["tool-media-image"]`
+  on `graphql-orm-ai`.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#opt-in-tool-media-image-feature-for-protected-tool-result-image-decoding-1035)
 - **Action needed** (ORM/macros 0.293.0, #1028). Moves `geo`, `geo-types`,
   `geojson`, `graphql_orm::graphql::orm::spatial`, and
   `#[graphql_orm(spatial(...))]` support behind the explicit opt-in `spatial`

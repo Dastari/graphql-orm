@@ -147,6 +147,39 @@ PYTHON
       ;;
   esac
   echo "provider-lanes: ${mode} ${provider} passed in $((SECONDS - lane_started))s"
+
+  if [[ "${provider}" == "provider-codex-app-server" ]]; then
+    media_started=${SECONDS}
+    media_features="sqlite,${provider},tool-media-image"
+    echo "provider-lanes: ${mode} ${provider}+tool-media-image"
+    case "${mode}" in
+      test)
+        CARGO_BUILD_JOBS=1 cargo test -p graphql-orm-ai --no-default-features \
+          --features "${media_features}" --locked --lib --no-run
+        if [[ "${GRAPHQL_ORM_AI_NEXTEST:-0}" == 1 ]]; then
+          cargo nextest run -p graphql-orm-ai --no-default-features \
+            --features "${media_features}" --locked --lib tool_media
+        else
+          cargo test -p graphql-orm-ai --no-default-features \
+            --features "${media_features}" --locked --lib tool_media
+        fi
+        ;;
+      check)
+        cargo check -p graphql-orm-ai --all-targets --no-default-features \
+          --features "${media_features}" --locked
+        ;;
+      clippy)
+        cargo clippy -p graphql-orm-ai --all-targets --no-default-features \
+          --features "${media_features}" --locked -- -D warnings
+        ;;
+      doc)
+        RUSTDOCFLAGS="-D warnings -D missing_docs" \
+          cargo doc -p graphql-orm-ai --no-default-features \
+            --features "${media_features}" --no-deps --locked
+        ;;
+    esac
+    echo "provider-lanes: ${mode} ${provider}+tool-media-image passed in $((SECONDS - media_started))s"
+  fi
 done
 
 echo "provider-lanes: ${mode} passed for ${#providers[@]} explicit lane(s)"
