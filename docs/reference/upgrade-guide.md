@@ -70,7 +70,13 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.290.0; `graphql-orm-macros` 0.290.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.29.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.50.0; `graphql-orm-ai` 0.202.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.29.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.292.0; `graphql-orm-macros` 0.292.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.32.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.51.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+### workspace-2026.12.06.4
+
+Commit `7091e1bc5885` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.06.4)
+
+Packages (changed in bold): **`graphql-orm` 0.292.0**; **`graphql-orm-macros` 0.292.0**; `graphql-orm-operation-catalog` 0.21.0; **`graphql-orm-storage` 0.32.0**; `graphql-orm-backup` 0.39.0; **`graphql-orm-ai-tool-profiles` 0.51.0**; **`graphql-orm-ai` 0.204.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.31.0**.
 
 - **No action** — ORM/macros 0.292.0 (skipping `0.291.0` reserved on
   `next/breaking`) makes `ORDER BY` column deduplication handle dotted/quoted
