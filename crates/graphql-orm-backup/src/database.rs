@@ -15,9 +15,11 @@ pub(crate) const CANONICAL_KEY_SCHEMA_PREFIX: &str = "pg-canonical-keys-v1:";
 /// Implementations consume one exported table at a time (for example, deriving
 /// object references, compressing to JSONL+zstd, and uploading to the
 /// repository) so full backup only holds a single table's rows in memory.
-/// Built-in sinks poison on their first failure and reject subsequent writes;
+/// Built-in sinks poison on their first failure or cancelled/dropped
+/// `write_table` future and reject subsequent writes;
 /// [`crate::create_full_backup`] and [`crate::plan_full_backup`] also fail
-/// closed if `export_full` swallows a sink error and returns `Ok(())`.
+/// closed if `export_full` swallows a sink error or drops a `write_table`
+/// future before completion and returns `Ok(())`.
 #[async_trait]
 pub trait BackupTableExportSink: Send {
     /// Accepts one table's full export from the consistent snapshot.
@@ -162,8 +164,9 @@ pub trait GraphqlOrmBackupAdapter: Send + Sync {
     /// # Errors
     ///
     /// Returns [`BackupError`] if the adapter cannot export table rows or if
-    /// `sink.write_table` returns an error. Swallowing a sink error and
-    /// returning `Ok(())` still fails closed in backup orchestration.
+    /// `sink.write_table` returns an error. Swallowing a sink error or dropping
+    /// a `write_table` future before completion and returning `Ok(())` still
+    /// fails closed in backup orchestration.
     async fn export_full(&self, sink: &mut dyn BackupTableExportSink) -> Result<(), BackupError>;
 
     /// Exports changed rows and tombstones since a reliable parent checkpoint,

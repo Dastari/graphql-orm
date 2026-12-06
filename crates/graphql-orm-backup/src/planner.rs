@@ -1,4 +1,4 @@
-use async_trait::async_trait;
+use std::{future::Future, pin::Pin};
 
 use crate::{
     BackupError, BackupObjectIndex, BackupObjectRef, BackupTableExport, BackupTableExportSink,
@@ -30,21 +30,37 @@ impl CollectingPlanSink<'_> {
     }
 }
 
-#[async_trait]
 impl BackupTableExportSink for CollectingPlanSink<'_> {
-    async fn write_table(&mut self, table: BackupTableExport) -> Result<(), BackupError> {
+    fn write_table<'life0, 'async_trait>(
+        &'life0 mut self,
+        table: BackupTableExport,
+    ) -> Pin<Box<dyn Future<Output = Result<(), BackupError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
         if let Some(detail) = &self.failure_detail {
-            return Err(BackupError::Database {
-                message: format!(
-                    "table export sink already failed and cannot accept further tables: {detail}"
-                ),
-            });
+            let message = format!(
+                "table export sink already failed and cannot accept further tables: {detail}"
+            );
+            return Box::pin(async move { Err(BackupError::Database { message }) });
         }
-        let result = self.write_table_inner(table).await;
-        if let Err(err) = &result {
-            self.failure_detail = Some(err.to_string());
-        }
-        result
+        // Pre-latch a cancellation sentinel before returning the future so
+        // dropping the future (even before its first poll) or unwinding leaves
+        // the sink poisoned. Only a completed `Ok(())` write clears it; an
+        // `Err` replaces it with the underlying error detail.
+        self.failure_detail = Some(format!(
+            "table '{}' write future was cancelled or dropped before completion",
+            table.table_name
+        ));
+        Box::pin(async move {
+            let result = self.write_table_inner(table).await;
+            match &result {
+                Ok(()) => self.failure_detail = None,
+                Err(err) => self.failure_detail = Some(err.to_string()),
+            }
+            result
+        })
     }
 }
 

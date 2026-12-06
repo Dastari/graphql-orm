@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.43.0 to 0.44.0: cancel-safe export table sinks (#1148)
+
+**No action** required for callers, repositories, or existing snapshots.
+
+- Built-in `BackupTableExportSink` implementations (`StreamingTableUploadSink`
+  used by `create_full_backup*` and `CollectingPlanSink` used by
+  `plan_full_backup`) now pre-latch a cancellation failure sentinel before each
+  `write_table` future is polled and clear it only when the write completes with
+  `Ok(())` (recording the real error detail on `Err`).
+- If a custom `GraphqlOrmBackupAdapter::export_full` cancels or drops a
+  `write_table` future before completion (for example, via a timeout or
+  `tokio::select!`) and then returns `Ok(())`, subsequent `write_table` calls
+  and backup/plan finalization now fail closed instead of sealing an incomplete
+  snapshot, and `create_full_backup*` cleans up any partial snapshot payloads.
+
 ## 0.42.0 to 0.43.0: per-table streaming full export/restore and fail-closed row-less compaction (#1130)
 
 **Action needed** for code that:
