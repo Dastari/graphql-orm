@@ -3,12 +3,28 @@ title: graphql-orm-router-protocol changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-06
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.7.0
+
+- **No action** (refs #1034). Optimize descriptor building, validation, and
+  fingerprinting without changing wire format, canonical ordering, fingerprints,
+  or public signatures:
+  - Stream `fingerprint_json` directly into SHA-256 via `serde_json::to_writer`
+    without allocating an intermediate `Vec<u8>` buffer.
+  - Eliminate redundant `authorization_fingerprint()` recomputations and deep
+    descriptor/extension clones in `SubgraphDescriptorBuilder::build`,
+    `SubgraphDescriptor::validate_fingerprints`, and canonical fast paths for
+    `authorization_fingerprint`, `combined_fingerprint`, and
+    `DescriptorExtension::compute_fingerprint`.
+  - Validate GraphQL names and scope-template placeholders directly from `&str`
+    without temporary `String` allocations.
+  [Migration](MIGRATION.md#060-to-070-streaming-fingerprinting-and-zero-clone-descriptor-builds)
 
 ## Unreleased - 0.6.0
 

@@ -12,11 +12,26 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Sync main AI 0.200.0 into the breaking release
+
+**Action needed** for ORM deployments: apply AI schema module `0.91.0`.
+
+AI 0.203.0 includes main's
+[0.190.0 to 0.194.0 quarantine isolation](#01900-to-01940-subscription-wait-quarantine-isolation),
+[0.194.0 to 0.195.0 usage sub-channels, IANA rollups and external ingestion](#01940-to-01950-usage-sub-channels-iana-rollups-and-external-ingestion)
+and [0.196.0 to 0.200.0 scope key bounds and follow-ups](#01960-to-02000-scope-key-bounds-injectable-session-clock-and-usagewaiter-follow-ups).
+Where those sections name module `0.88.0` or `0.90.0`, a host on the breaking
+release applies `0.91.0`, which carries main's `0.90.0` usage columns, index and
+external-usage table together with the breaking line's `0.89.0` tool-call
+columns, `"failed"` adoption state and session-triage tables. The
+[module upgrade, downgrade and restore rules](#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
+apply to `0.91.0` unchanged. AI 0.202.0 is reserved for main.
+
 ### Per-table streaming source for `AiBackupRestorePreflight::restore_backup_rows` (#1130)
 
 **Action needed** in AI 0.201.0 (with ORM 0.287.0) for callers invoking
 `AiBackupRestorePreflight::restore_backup_rows` directly. No database or AI
-schema-module migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.89.0`).
+schema-module migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
 
 `AiBackupRestorePreflight::restore_backup_rows` now takes
 `source: &mut S where S: graphql_orm::graphql::orm::BackupTableRowSource + ?Sized`
@@ -66,7 +81,7 @@ let decision = preflight
 provider adapters delivering resolved entity references without opting in, or
 implement/configure local harness process launchers that require specific host
 environment variables. No schema or data migration is needed
-(`AI_SCHEMA_MODULE_VERSION` remains `0.89.0`).
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
 
 1. **Private `AiDisclosureSchema` fields.** `AiDisclosureSchema` (re-exported
    from `graphql-orm-ai-tool-profiles` `0.49.0`) now has private `version`,
@@ -185,7 +200,7 @@ environment variables. No schema or data migration is needed
 **Action needed** in AI 0.198.0 for hosts that take or restore portable AI
 backups if you want newer-module backups refused automatically before any row
 import. **No action** for hosts that do not use portable backups, and no schema
-or data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.89.0`).
+or data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
 
 - **Record AI schema module identity in backup metadata:** call
   `AiBackupSchemaModuleIdentity::current_metadata_entry()` (or
@@ -1103,6 +1118,207 @@ No GraphQL SDL, AI schema-module or data migration is needed.
 **No action.** The breaking branch's test and benchmark fixtures select their
 ORM backends explicitly. Continue selecting one AI persistence backend. No
 schema or data migration is needed.
+
+## 0.196.0 to 0.200.0: scope key bounds, injectable session clock, and usage/waiter follow-ups
+
+**Action needed** for hosts whose SQLite or PostgreSQL `AiScope` components
+(`kind`, `id`, or `tenant_id`) can exceed 450 UTF-16 code units per component
+or 768 combined UTF-16 code units (1,536 UTF-16 bytes). No schema migration is
+needed (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; versions
+`0.197.0`–`0.199.0` are reserved on `next/breaking`), and no data migration path
+is provided for over-bound scopes.
+
+- **Cross-backend `AiScope` persistence bounds (#1124):** shared scope
+  validation now enforces `AI_SCOPE_KIND_MAX_UTF8_BYTES` (`128`),
+  `AI_SCOPE_COMPONENT_MAX_UTF8_BYTES` (`512`),
+  `AI_SCOPE_COMPONENT_MAX_UTF16_UNITS` (`450`, matching MSSQL `NVARCHAR(450)`),
+  and `AI_SCOPE_MAX_COMBINED_UTF16_BYTES` (`1_536` UTF-16 bytes / `768`
+  combined UTF-16 units across `kind`, `id`, and optional `tenant_id`) so every
+  accepted scope fits within SQL Server's 1,700-byte nonclustered index key
+  limit on `idx_graphql_orm_ai_budget_reservations_scope_state`. Over-long
+  scopes now fail closed with `AiError::InvalidInput` before any database write
+  on SQLite, PostgreSQL, and MSSQL. In addition, egress (`orm_egress.rs`) and
+  tool-call contexts (`orm_tools.rs`) tighten from the previous 1,024-byte
+  `scope.id` cap to 450 UTF-16 units and now validate `tenant_id`. Existing
+  SQLite/PostgreSQL rows previously stored with over-bound scopes remain
+  readable through retention and export (`orm_session_retention.rs` retains the
+  legacy 128/512/512 read bounds), but later writes, message sends, or budget
+  reservations targeting those scopes fail closed with `AiError::InvalidInput`.
+  Audit existing scope generators and persisted SQLite/PostgreSQL scopes before
+  upgrading if any component can exceed the new bounds.
+- **Injectable `Clock` on `OrmAiSessionService` (#1126):** call the additive
+  `.with_clock(clock)` builder to share an injected `Arc<dyn Clock>` with
+  `OrmAiRunService` and other clock-driven services; callers that omit it
+  continue using `SystemClock` unchanged. `OrmAiConfigurationService` now also
+  uses its injected `Clock` for secret-cleanup and content-protection
+  timestamps.
+- **External usage ingestion & rollup follow-ups (#1127):**
+  - Batch conflicts partway through `ingest_external_usage` now roll back the
+    entire transaction atomically before returning `AiError::Conflict`, leaving
+    zero partial inserts committed.
+  - Concurrent duplicate writes now retry on
+    `OrmErrorCode::ConstraintViolation` as well as `OrmErrorCode::Conflict`.
+  - `AiHarnessDiscoveryService` gains an additive default method
+    `resolve_harnesses(&self, principal, scope, instance_ids)` (defaulting to
+    `list_harnesses` filtered to `instance_ids`), and
+    `OrmAiExternalUsageIngestionService` validates only instances referenced by
+    the batch. Filtering isolates unrelated invalid or duplicate *entries*
+    returned by discovery implementations, while hosts whose `list_harnesses`
+    fails as a whole when an unrelated probe errors must override
+    `resolve_harnesses`. Overriding `resolve_harnesses` on the bundled
+    `LocalHarnessControlPlaneHost` (`graphql-orm-ai-harnesses`) is tracked as
+    follow-up `#1137`.
+  - `AiUsageDetailView` now implements `Default` and provides
+    `AiUsageDetailView::new(id, source, created_at)` for host-built detail
+    pages.
+  - **Scan-limit, index, tzdb, and trust-boundary notes:**
+    `AiUsageRollupLimits::max_rows_scanned` bounds **matched** rows folded by a
+    rollup query rather than raw table rows scanned by the database engine.
+    `idx_graphql_orm_ai_usage_entries_created_id` indexes
+    `(created_at DESC, id DESC)` without a scope prefix, so callers of
+    `aiUsageDetails` / `usage_details` should supply `created_from` and/or
+    `created_to` to keep ORM-table scans bounded. Bundled IANA timezone rules
+    in this workspace lockfile are IANA tzdb `2026f` via `jiff-tzdb 0.1.10`,
+    and downstream consumers govern the tzdb release through their own
+    `Cargo.lock`. `AiHarnessDiscoveryService` is a fully trusted host boundary,
+    and ingestion consent verification runs once before the write transaction
+    opens (pre-transaction TOCTOU window).
+- **Subscription-wait claim follow-ups (#1128):**
+  `OrmAiSubscriptionWaitService::claim_next` removes the 8-per-pass failure
+  rotation write cap (bounding rotation writes by `maximum_candidate_scan`),
+  rate-limits repeat-failure `tracing::warn!` logs to once per 60-second
+  interval per waiter even under faster retry cadences, and provides
+  best-effort, per-service-instance auditing when a waiter's failure kind
+  changes mid-episode (tracked in an in-memory map capped at 1,024 waiters,
+  writing at most one durable audit row per distinct failure kind per episode
+  on a given service instance; kind transitions across separate worker
+  processes, restarts, or after state eviction are not re-audited).
+
+## 0.195.0 to 0.196.0: session triage test clock
+
+**No action.** Only the crate's tests changed. No library behaviour, public
+Rust API, GraphQL SDL, configuration or persisted data changes, and
+`AI_SCHEMA_MODULE_VERSION` stays `0.90.0`.
+
+## 0.194.0 to 0.195.0: usage sub-channels, IANA rollups, and external ingestion
+
+**Action needed** to apply the strictly additive `AiSchemaModule` `0.90.0`
+migration and (optionally) compose `AiUsageRollupQueryRoot` with
+`Arc<dyn AiUsageRollupService>`.
+**No action** for existing callers of `AiUsageView`, `AiUsageService`,
+`AiBudgetService::reconcile`, or existing persisted rows (no data migration is
+needed).
+
+- **Additive schema module `0.90.0` (SQLite, PostgreSQL, and MSSQL):** apply
+  `AiSchemaModule` `0.90.0` through
+  `Database::schema().plan_migration_to_entities` with
+  `AiSchemaModule.entities()`. The upgrade adds five strictly additive columns
+  to `graphql_orm_ai_usage_entries` (`cache_write_input_tokens` default `0`,
+  `reasoning_output_tokens` default `0`, nullable `harness_kind`,
+  `provider_instance_id`, and `cache_savings_microunits`), its non-string
+  composite index `idx_graphql_orm_ai_usage_entries_created_id`
+  (`created_at DESC, id DESC`, preserving existing `NVARCHAR(MAX)` column types
+  on SQL Server so all three backends plan zero `AlterColumn` and zero
+  destructive steps), and the new append-only table
+  `graphql_orm_ai_external_usage_entries`. Existing `0.88.0` rows and portable
+  backups remain compatible: legacy usage rows default
+  `cache_write_input_tokens = 0`, `reasoning_output_tokens = 0`, and `NULL`
+  harness/savings metadata. No data backfill is required.
+- **Strictly additive Rust and GraphQL surface (`#[non_exhaustive]`):**
+  `AiUsageView`, `AiUsageFilterInput`, `AiUsageQueryRoot`, `AiQueryRoot`, and
+  `AiBudgetReconciliation` are unchanged. All new Phase 2 enums, views, inputs,
+  and request/outcome types are `#[non_exhaustive]`; construct inputs with
+  their `new(...)` / `Default` constructors and `.with_*` builders. To expose
+  5-channel usage detail pages (`aiUsageDetails`) and bounded IANA-timezone
+  rollups (`aiUsageRollup`), compose `AiUsageRollupQueryRoot` into your GraphQL
+  schema and install `Arc::new(OrmAiUsageRollupService::new(database,
+  access_policy)) as Arc<dyn AiUsageRollupService>` in schema data. Both root
+  fields are automatically registered in `ai_control_plane_root_fields()` and
+  blocked from model-invoked tools.
+- **5-channel token accounting & cache savings:** `AiUsageDetailView`,
+  `AiUsageRollupBucketView`, `AiUsageRollupTotalsView`, and
+  `AiExternalUsageRecordInput` expose five strictly disjoint token channels
+  (`uncached_input_tokens`, `cached_input_tokens`, `cache_write_input_tokens`,
+  `output_tokens`, `reasoning_output_tokens`) whose sum equals `total_tokens`
+  without double-counting. On `graphql_orm_ai_usage_entries`, `input_tokens`
+  and `output_tokens` retain their total-token semantics for budget ceiling
+  compatibility while `OrmAiBudgetService` validates
+  `cached_input_tokens + cache_write_input_tokens <= input_tokens` and
+  `reasoning_output_tokens <= output_tokens`, compares non-default details on
+  idempotent replay (returning `Conflict` on mismatch), and derives
+  `cache_savings_microunits` automatically when a matching immutable
+  `AiPricingPolicyRecord` exists (degrading to `None` on derivation error rather
+  than aborting the budget commit). Built-in provider loops in `graphql-orm-ai`
+  continue calling `AiBudgetService::reconcile`, recording `0` for
+  `cache_write_input_tokens` and `reasoning_output_tokens` and `None` for
+  harness attribution; hosts populate full 5-channel and harness metadata by
+  calling `AiBudgetService::reconcile_with_usage_details` or
+  `AiExternalUsageIngestionService`.
+- **Authorization, timezone, cost semantics, and scan bounds:**
+  `OrmAiUsageRollupService` enforces `AiUsageAccessPolicy` (`Denied`,
+  `OwnPrincipal`, `WholeScope`) and exact tenant isolation. Under
+  `OwnPrincipal`, `principal_kind` and `principal_subject` are always
+  omitted/redacted on returned rollup buckets and cross-principal subject
+  filters fail closed with `Forbidden`. Rollups require bounded intervals
+  (`<= 366 days`), IANA timezone identifiers present in the bundled `jiff-tzdb`
+  database (including standard IANA aliases and `Etc/GMT*`; raw numeric `±HH:MM`
+  offsets are rejected), and fail closed if matched rows exceed
+  `AiUsageRollupLimits::max_rows_scanned` (default `50_000`) rather than
+  returning partial totals. Under `Source = All`, `totals.cost_microunits` and
+  `totals.cache_savings_microunits` sum authoritatively settled ORM costs with
+  host-reported external costs; filter by `OrmOnly` or `ExternalOnly` when you
+  need them separated.
+- **Server-verified consent-gated external usage ingestion (host-side opt-in):**
+  construct `OrmAiExternalUsageIngestionService::new(database,
+  harness_discovery)` with the host's `Arc<dyn AiHarnessDiscoveryService>`.
+  Consent is never caller-attested on `AiExternalUsageIngestionRequest`: before
+  opening a write transaction, the service resolves every distinct
+  `(provider_instance_id, harness_kind)` in the batch through
+  `list_harnesses(&owner_principal, scope)` and fails closed with `Forbidden`
+  unless every instance exists, is `enabled`, matches `driver_kind`, and has
+  live `usage_access == AiHarnessUsageAccess::Allowed`. The service also
+  enforces matching owner-principal tenant boundaries, a live runtime recovery
+  epoch, and per-scope `(scope_key, dedupe_key)` idempotency (retrying
+  concurrent duplicate writes cleanly while refusing conflicting payloads with
+  `Conflict`).
+- **New direct dependency:** `graphql-orm-ai` now depends directly on `jiff`
+  (`0.2`, `std`, `tz-fat`, `tzdb-bundle-always`, pulling `jiff-tzdb`) so IANA
+  timezone bucketing is deterministic and self-contained without `chrono`,
+  `chrono-tz`, or host OS `/usr/share/zoneinfo` files. Refresh `Cargo.lock`
+  when upgrading.
+
+## 0.190.0 to 0.194.0: subscription-wait quarantine isolation
+
+**No action** for existing hosts. No schema or data migration is needed
+(`AI_SCHEMA_MODULE_VERSION` remains `0.88.0`).
+
+- `OrmAiSubscriptionWaitService::claim_next` now processes each candidate
+  waiter in its own `TransactionMode::StateMachine` transaction instead of
+  combining every scanned candidate into a single transaction.
+- When quarantining or claiming one waiter fails (for example, because the
+  owning session's triage or inbox stream row is corrupted during
+  `on_run_terminal(..., RecoveryRequired, ..)` or a transient operational read
+  failure occurs), only that waiter's transaction rolls back. On the first
+  transition into the rotated failing state, the service records one redacted
+  durable audit event (`ai.subscription_wait.claim_quarantine_failed` with
+  reason `subscription_wait_quarantine_failed`, or
+  `ai.subscription_wait.claim_candidate_failed` with reason
+  `subscription_wait_claim_failed`). Repeat failures in the same episode rotate
+  `row_version` without inserting additional audit rows, rate-limit
+  `tracing::warn!`, and cap per-pass failure rotation writes.
+- On unowned `waiting` rows (`claim_owner IS NULL`), `claim_expires_at` now
+  acts as a non-drifting failure-rotation timestamp (`now`, never a live claim
+  lease) and is cleared on claim, release, quarantine, adoption, or
+  cancellation. All waiting and expired-claimed candidates share one unified
+  `(updated_at, row_version, id)` ordering, with freshly timed-out waiting rows
+  (`expires_at <= now` whose rotation stamp predates `expires_at`) prioritized
+  so rotated waiters and timeouts are never starved behind busy queues.
+- Successful claim-time quarantine records a durable
+  `ai.subscription_wait.claim_quarantined` audit event, and waiters whose
+  `claim_generation` reaches `i64::MAX` are quarantined into
+  `RecoveryRequired`. Single-worker claim fencing, atomic per-waiter
+  quarantine, and closed-epoch refusals are unchanged across SQLite,
+  PostgreSQL, and MSSQL.
 
 ## 0.189.0 to 0.190.0: session triage and visit tracking
 

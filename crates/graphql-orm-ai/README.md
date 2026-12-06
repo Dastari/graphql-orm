@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.203.0 merges main's AI 0.200.0 (usage sub-channels, IANA rollups and
+external usage ingestion, scope key bounds, injectable session clock, and
+subscription-wait quarantine follow-ups) into the breaking line and advances
+`AI_SCHEMA_MODULE_VERSION` to `0.91.0`, combining the breaking line's `0.89.0`
+additions with main's `0.90.0` additions; `0.202.0` is reserved for main.
+[Migration guide](MIGRATION.md#sync-main-ai-02000-into-the-breaking-release)
+
 AI 0.201.0 updates `AiBackupRestorePreflight::restore_backup_rows` to take a
 per-table streaming `graphql_orm::graphql::orm::BackupTableRowSource` matching
 ORM 0.287.0 (no schema or data migration; `AI_SCHEMA_MODULE_VERSION` remains
@@ -32,7 +39,7 @@ lacking an identity under strict mode) with a typed error before any rows are
 imported, while routing older-module backups, same-version fingerprint
 mismatches, and default pre-identity backups through the existing
 reviewed-mismatch path. No schema or data migration is needed
-(`AI_SCHEMA_MODULE_VERSION` remains `0.89.0`).
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
 See the [migration guide](MIGRATION.md#backup-schema-module-identity-and-pre-import-newer-module-refusal-1097).
 
 AI 0.197.0 merges main's AI 0.189.0 and 0.190.0 changes (custody field-policy
@@ -111,7 +118,7 @@ retained entities keep their grouped roots.
 
 Under the classified native supervised coordinator, a fixed-broker session
 can also reach generated mutations, which are classified, rule-checked and
-approved as the resolved mutation. Apply AI schema module 0.89.0 (superseding unreleased 0.86.0 and 0.87.0).
+approved as the resolved mutation. Apply AI schema module 0.91.0 (superseding unreleased 0.86.0, 0.87.0 and 0.89.0 and main's 0.90.0).
 [Generated mutations through the broker](docs/capability-discovery-and-execution.md#generated-mutations-through-the-fixed-broker) ·
 [migration](MIGRATION.md#generated-mutations-through-the-capability-broker-551)
 
@@ -120,6 +127,79 @@ host registers as durable waits classified by the resolved subscription;
 the wait answers the provider's broker call.
 [Generated subscriptions through the broker](docs/capability-discovery-and-execution.md#generated-subscriptions-through-the-fixed-broker) ·
 [migration](MIGRATION.md#generated-subscriptions-through-the-capability-broker-551)
+
+AI 0.200.0 is a post-Train-7 follow-up release (`AI_SCHEMA_MODULE_VERSION`
+remains `0.90.0`; versions `0.197.0`–`0.199.0` are reserved on `next/breaking`;
+**Action needed** for hosts whose SQLite/PostgreSQL scopes can exceed 450 UTF-16
+units per component or 768 combined units): tightens shared `AiScope`
+persistence bounds (`AI_SCOPE_COMPONENT_MAX_UTF16_UNITS = 450`,
+`AI_SCOPE_MAX_COMBINED_UTF16_BYTES = 1_536`) — including egress (`orm_egress.rs`)
+and tool-call contexts (`orm_tools.rs`), which drop from 1,024-byte `scope.id`
+to 450 UTF-16 units and now validate `tenant_id` — so every validated scope fits
+within SQL Server's 1,700-byte nonclustered index key limit before any write
+while existing over-bound SQLite/PostgreSQL rows stay readable through
+retention/export but fail later writes, sends, or budget reservations with
+`AiError::InvalidInput` (#1124); adds additive `OrmAiSessionService::with_clock`
+so session and run services share one clock (#1126); makes external usage
+ingestion batches atomic on mid-batch `Conflict`, retries concurrent
+unique-constraint races on `OrmErrorCode::ConstraintViolation`, adds additive
+`AiHarnessDiscoveryService::resolve_harnesses` (filtering isolates unrelated
+invalid or duplicate *entries* returned by discovery, while hosts whose
+`list_harnesses` fails as a whole must override `resolve_harnesses`; the
+bundled `LocalHarnessControlPlaneHost` override is tracked as `#1137`), adds
+`Default` / `AiUsageDetailView::new`, and clarifies matched-row
+`max_rows_scanned`, `(created_at DESC, id DESC)` index /
+`created_from`–`created_to` filtering guidance, bundled IANA tzdb (`2026f` via
+`jiff-tzdb 0.1.10`, governed by consumer `Cargo.lock`), pre-transaction consent
+check TOCTOU semantics, and the trusted `AiHarnessDiscoveryService` boundary
+(#1127); and updates `OrmAiSubscriptionWaitService::claim_next` to bound
+failure-rotation writes by `maximum_candidate_scan`, emit true 60-second
+rate-limited repeat-failure warnings, and perform best-effort,
+per-service-instance auditing of mid-episode failure-kind changes (capped in
+memory at 1,024 waiters and at most one audit row per distinct kind per episode;
+transitions across processes, restarts, or after eviction are not re-audited)
+(#1128).
+See the [migration guide](MIGRATION.md#01960-to-02000-scope-key-bounds-injectable-session-clock-and-usagewaiter-follow-ups).
+
+AI 0.196.0 changes tests only: the session triage test fixture no longer
+depends on where a wall-clock second boundary falls. Library behaviour, public
+API, GraphQL SDL and schema are unchanged from 0.195.0.
+See the [migration guide](MIGRATION.md#01950-to-01960-session-triage-test-clock).
+
+AI 0.195.0 adds Phase 2 of the AI harness control plane (#1055, ADR-0016):
+5-channel disjoint token accounting (`uncached_input_tokens`,
+`cached_input_tokens`, `cache_write_input_tokens`, `output_tokens`,
+`reasoning_output_tokens`), harness/instance attribution and automatic integer
+`cache_savings_microunits` calculation (`AiUsageRecordingDetails`,
+`AiBudgetService::reconcile_with_usage_details`,
+`AiPricingPolicyView::estimate_cost_breakdown`; built-in provider loops continue
+using `reconcile` with `0` sub-channels while hosts call
+`reconcile_with_usage_details` or external ingestion for full 5-channel
+attribution), bounded IANA-timezone usage rollups (via bundled `jiff`/`jiff-tzdb`,
+no `chrono`/`chrono-tz`) and 5-channel detail queries (`AiUsageRollupService`,
+`OrmAiUsageRollupService`, `AiUsageRollupLimits`, composable
+`AiUsageRollupQueryRoot` exposing `aiUsageRollup` and `aiUsageDetails` under
+`AiUsageAccessPolicy` with exact top-level `distinct_session_count` and
+`OwnPrincipal` principal-subject redaction), and server-verified consent-gated,
+scope-isolated idempotent host ingestion (`AiExternalUsageIngestionService`,
+`OrmAiExternalUsageIngestionService` backed by `AiHarnessDiscoveryService`).
+Leaves `AiUsageView` unchanged and bumps `AI_SCHEMA_MODULE_VERSION` to
+`0.90.0` (strictly additive columns and `(created_at DESC, id DESC)` index on
+`graphql_orm_ai_usage_entries` plus append-only
+`graphql_orm_ai_external_usage_entries` across SQLite, PostgreSQL, and MSSQL).
+See the [migration guide](MIGRATION.md#01940-to-01950-usage-sub-channels-iana-rollups-and-external-ingestion).
+
+AI 0.194.0 isolates per-candidate subscription-wait claiming and quarantine in
+`OrmAiSubscriptionWaitService::claim_next` into separate state-machine
+transactions, orders all waiting/expired-claimed candidates on a unified
+`(updated_at, row_version, id)` key with overdue-timeout priority so rotated
+waiters and timeouts cannot be starved, and records redacted durable audit
+events once per failure episode (`ai.subscription_wait.claim_quarantine_failed`
+and `ai.subscription_wait.claim_candidate_failed`, plus
+`ai.subscription_wait.claim_quarantined` on quarantine) across SQLite,
+PostgreSQL, and MSSQL. No schema or data migration is needed
+(`AI_SCHEMA_MODULE_VERSION` remains `0.88.0`).
+See the [migration guide](MIGRATION.md#01900-to-01940-subscription-wait-quarantine-isolation).
 
 AI 0.190.0 adds per-principal session triage (`AiSessionTriageService`,
 `OrmAiSessionTriageService`, `AiSessionSnoozeWakeupService`) for

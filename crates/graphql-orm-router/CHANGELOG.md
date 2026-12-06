@@ -3,18 +3,60 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-06
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
 
+## Unreleased - 0.30.0 (breaking release)
+
+- **No action.** Merges main's 0.28.0 hot-path performance changes into the
+  breaking line; 0.29.0 stays reserved for main and 0.27.0's renumbering note is
+  retained below.
+  [Migration](MIGRATION.md#0280-to-0300-sync-main-0280-into-the-breaking-release)
+
 ## Unreleased - 0.27.0
 
 - **No action.** Carries no changes beyond 0.26.0; renumbered for the
   next/breaking line.
   [Migration](MIGRATION.md#0260-to-0270-renumbered-for-the-nextbreaking-line)
+
+## Unreleased - 0.28.0
+
+- **No action** (refs #1034; version `0.27.0` is reserved on `next/breaking`).
+  Remove hot-path contention and redundant work across HTTP, JWT, WebSocket,
+  composition, and lifecycle paths while preserving all authorization,
+  fail-closed verification, and WebSocket close invariants:
+  - Replace the per-request persisted-document `tokio::sync::Mutex` lock in
+    `pin_verified_runtime` with a lock-free `ArcSwap` fast path keyed by active
+    graph version and move slow-path disk verification onto `spawn_blocking`.
+  - Replace `std::sync::RwLock` in `JwksAuthenticationProvider` (key cache and
+    `auth-agql` role-scope cache) with `ArcSwapOption`, store `Arc<DecodingKey>`,
+    precompute `Validation`, and validate/parse the JWS protected header in a
+    single pass without intermediate JSON map allocation.
+  - Add an optional `AuthenticationProvider::wait_for_authority_change` hook
+    (implemented by `JwksAuthenticationProvider`) and replace per-connection
+    500 ms WebSocket authority polling with one shared gateway-wide authority
+    monitor and `watch` channel per `SubscriptionGateway`.
+  - Index WebSocket bridge operations by internal operation ID for `O(1)` frame
+    routing and scale the bounded loopback bridge queue with
+    `broadcastCapacity.clamp(32, 4096)` (preserving the ~2 MiB worst-case
+    per-connection buffer bound under the default `32`).
+  - Deduplicate subgraph SDL parsing during Federation composition into a single
+    `cynic_parser` pass per subgraph, move synchronous candidate snapshot
+    construction onto `spawn_blocking` outside `LifecycleState`, fetch subgraph
+    SDLs and descriptors concurrently with bounded concurrency during refresh,
+    borrow request variables without cloning in `AuthorizationCatalog` when no
+    variable defaults apply, pre-classify allowlisted dynamic IP-literal
+    execution targets without URL re-parsing or `NetworkPolicy` clones (while
+    continuing per-request DNS revalidation for domain endpoints), and raise
+    byte-route `STREAM_BUFFER_CHUNKS` from 1 to 8.
+  - Add `PreparedRouter::run_until_shutdown_with_listener`, move public-API wire
+    and byte-route tests out of `src/` into `tests/wire_integration/`, and drop
+    the redundant direct `ntex` dev-dependency in favor of `hive_router::ntex`.
+  [Migration](MIGRATION.md#0260-to-0280-hot-path-performance-and-wire-test-separation)
 
 ## Unreleased - 0.26.0
 

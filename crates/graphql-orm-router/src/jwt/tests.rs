@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use hive_router::ntex;
 use jsonwebtoken::{
     Algorithm, EncodingKey, Header, encode,
     jwk::{Jwk, JwkSet},
@@ -1852,5 +1853,149 @@ fn transient_jwks_failure_still_refreshes_role_scope_catalogue() {
             .scopes(),
         &["inventory.read", "inventory.write"],
         "role-scope catalogue must refresh even when JWKS refresh fails transiently"
+    );
+}
+
+#[test]
+fn single_pass_protected_header_validation_rejects_crit_duplicates_and_oversized() {
+    use base64::Engine as _;
+    let encode_header = |raw: &str| {
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.as_bytes());
+        format!("{encoded}.payload.sig")
+    };
+
+    let ok = parse_protected_header(&encode_header(r#"{"alg":"RS256","kid":"k1","typ":"JWT"}"#))
+        .expect("valid RS256 header");
+    assert_eq!(ok.alg, Algorithm::RS256);
+    assert_eq!(ok.kid.as_deref(), Some("k1"));
+
+    for rejected in [
+        r#"{"alg":"RS256","kid":"k1","crit":null}"#,
+        r#"{"alg":"RS256","kid":"k1","crit":[]}"#,
+        r#"{"alg":"RS256","kid":"k1","crit":["exp"]}"#,
+        r#"{"alg":"RS256","alg":"RS256","kid":"k1"}"#,
+        r#"{"alg":"RS256","kid":"k1","kid":"k2"}"#,
+        r#"{"kid":"k1"}"#,
+        r#"["not","an","object"]"#,
+        r#""string""#,
+        r#"123"#,
+    ] {
+        assert!(
+            parse_protected_header(&encode_header(rejected)).is_err(),
+            "protected header must be rejected: {rejected}"
+        );
+    }
+
+    let oversized = format!("{}.payload.sig", "A".repeat(MAX_PROTECTED_HEADER_BYTES + 1));
+    assert!(parse_protected_header(&oversized).is_err());
+    assert!(refuse_protected_header(&oversized));
+}
+
+#[test]
+fn jwks_provider_wait_for_authority_change_wakes_immediately_on_key_rotation() {
+    let fixture = JwksFixture::start(jwks("key-a"));
+    let clock = Arc::new(TestClock::at(2_000));
+    let provider = provider(&fixture, clock, LegacyScopeClaims::Reject);
+    initialize(&provider).unwrap();
+
+    ntex::rt::System::build()
+        .name("jwks-authority-watch-test")
+        .build(ntex::rt::DefaultRuntime)
+        .block_on(async move {
+            // Re-committing an identical key set must not spuriously wake waiters.
+            let mut waiter = provider
+                .wait_for_authority_change()
+                .expect("JwksAuthenticationProvider supports push authority notifications");
+            provider.refresh().await.unwrap();
+            assert!(
+                hive_router::tokio::time::timeout(Duration::from_millis(25), &mut waiter)
+                    .await
+                    .is_err(),
+                "unchanged JWKS refresh must not fire an authority change notification"
+            );
+
+            // Rotating keys must wake the waiter immediately without waiting for polling.
+            fixture.replace(jwks("key-b"));
+            provider.refresh().await.unwrap();
+            hive_router::tokio::time::timeout(Duration::from_millis(100), waiter)
+                .await
+                .expect("key rotation must wake authority waiter immediately");
+            assert_eq!(provider.verification_generation(), Some(2));
+        });
+}
+
+#[cfg(feature = "auth-agql")]
+#[test]
+fn concurrent_role_scope_commits_preserve_generation_and_snapshot_agreement() {
+    let keys = JwksFixture::start(jwks("key-a"));
+    let catalogue = JwksFixture::start(signed_catalogue("key-a", 1_000, 1_100));
+    let clock = Arc::new(TestClock::at(1_000));
+    let provider = provider_with_catalogue(&keys, &catalogue, clock);
+    initialize(&provider).unwrap();
+    let catalogue_config = provider
+        .config
+        .role_scope_catalogue
+        .clone()
+        .expect("catalogue config");
+    let raw_catalogue = RoleScopeCatalogue::new(
+        "revision-7",
+        [RoleScopeDefinition::new("inventory.read")],
+        [RoleScopeGrant::new(
+            "inventory-operator",
+            "Inventory operator",
+            ["inventory.read"],
+        )],
+    );
+    let expires_at = UNIX_EPOCH + Duration::from_secs(1_100);
+
+    let threads = 8;
+    let commits_per_thread = 50;
+    let barrier = std::sync::Barrier::new(threads);
+    thread::scope(|scope| {
+        for _ in 0..threads {
+            let provider = provider.clone();
+            let config = catalogue_config.clone();
+            let raw_catalogue = raw_catalogue.clone();
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                for _ in 0..commits_per_thread {
+                    let expansion = StaticRoleScopeExpansion::new(&raw_catalogue).unwrap();
+                    let committed_gen = provider
+                        .commit_role_scope_catalogue(&config, expires_at, expansion)
+                        .unwrap();
+                    let observed_gen = provider.authority_generation().unwrap();
+                    assert!(
+                        observed_gen >= committed_gen,
+                        "authority_generation ({observed_gen}) must never lag behind a committed snapshot ({committed_gen})"
+                    );
+                }
+            });
+        }
+    });
+
+    let expected_generation = (threads * commits_per_thread) as u64;
+    let stored = provider
+        .role_scope_cache
+        .load_full()
+        .expect("committed role-scope snapshot must be present");
+    assert_eq!(stored.generation, expected_generation);
+    assert_eq!(provider.authority_generation(), Some(expected_generation));
+
+    let credential = token(
+        "key-a",
+        json!({
+            "sub": "user-7",
+            "iss": "https://issuer.test",
+            "aud": "graphql-router",
+            "exp": 9_000,
+            "authorization_roles": ["inventory-operator"]
+        }),
+    );
+    let principal = provider.authenticate_bearer(&credential).unwrap();
+    assert_eq!(principal.authority_generation(), Some(expected_generation));
+    assert_eq!(
+        principal.authority_generation(),
+        provider.authority_generation()
     );
 }

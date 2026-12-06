@@ -2145,7 +2145,6 @@ fn generate_graphql_operations_unfiltered(
             <#struct_name as ::graphql_orm::graphql::orm::Entity>::entity_name(),
         )?;
     };
-    let is_mssql = backend == BackendKind::Mssql;
     let pool_type = backend_pool_type_tokens(backend);
 
     let undeclared_operation_authorization = match entity_meta.auth.as_deref() {
@@ -3036,15 +3035,6 @@ fn generate_graphql_operations_unfiltered(
             ::graphql_orm::graphql::orm::EntityAccessSurface::GraphqlMutation,
             &entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
         ).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
-    };
-    let repository_post_image_check = quote! {
-        hook_ctx.__ensure_written_row(
-            ::std::option::Option::None,
-            #entity_name_lit,
-            <Self as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-            ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-            &entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-        ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
     };
 
     let where_arg_name = apply_graphql_case("where", argument_case);
@@ -5579,28 +5569,6 @@ fn generate_graphql_operations_unfiltered(
         quote! {}
     };
 
-    let upsert_fetch_conditions = upsert_config
-        .as_ref()
-        .map(|config| {
-            config
-                .fields
-                .iter()
-                .enumerate()
-                .map(|(index, field)| {
-                    let db_column = &field.db_column;
-                    let bind_index = index + 1;
-                    quote! {
-                        ::std::format!(
-                            "{} = {}",
-                            <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT
-                                .quote_identifier(#db_column),
-                            Self::__gom_placeholder(#bind_index),
-                        )
-                    }
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
     let upsert_key_columns: Vec<String> = upsert_config
         .as_ref()
         .map(|config| {
@@ -5611,6 +5579,10 @@ fn generate_graphql_operations_unfiltered(
                 .collect()
         })
         .unwrap_or_default();
+    let upsert_key_column_literals: Vec<syn::LitStr> = upsert_key_columns
+        .iter()
+        .map(|column| syn::LitStr::new(column, struct_name.span()))
+        .collect();
     let upsert_fetch_bind_tokens = upsert_config
         .as_ref()
         .map(|config| {
@@ -5631,32 +5603,6 @@ fn generate_graphql_operations_unfiltered(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let upsert_read_lock_hint = if backend == BackendKind::Mssql {
-        quote! { " WITH (UPDLOCK, HOLDLOCK)" }
-    } else {
-        quote! { "" }
-    };
-    let write_read_lock_suffix = if backend == BackendKind::Postgres {
-        quote! { " FOR UPDATE" }
-    } else {
-        quote! { "" }
-    };
-    let upsert_sql_expression = if upsert_config.is_some() {
-        quote! {
-            ::graphql_orm::graphql::orm::render_upsert_sql_with_clock(
-                #sql_dialect,
-                #table_name,
-                &[#(#upsert_insert_column_literals),*],
-                &[#(#upsert_insert_value_literals),*],
-                &[#(#upsert_conflict_column_literals),*],
-                &[#(#upsert_update_column_literals),*],
-                #upsert_clock,
-                #managed_version_column_option,
-            )
-        }
-    } else {
-        quote! { ::std::string::String::new() }
-    };
     // The GraphQL upsert drops update candidates whose denied write the host
     // ignores, so its conflict update is assembled per statement.
     let upsert_graphql_sql_expression = if upsert_config.is_some() {
@@ -5685,20 +5631,9 @@ fn generate_graphql_operations_unfiltered(
     } else {
         quote! { ::std::string::String::new() }
     };
-    let composite_upsert_policy_guard = if composite_repository_mutations {
-        quote! { Self::__gom_require_repository_write_policy(&db)?; }
-    } else {
-        quote! {}
-    };
     let mssql_composite_writes = composite_repository_mutations && backend == BackendKind::Mssql;
-    let repository_upsert_after_id = if mssql_composite_writes {
-        quote! { Self::__gom_event_id(&Self::__gom_entity_key(&entity)) }
-    } else {
-        pk_id_for_entity.clone()
-    };
-    // An upsert that updates an existing row reports the loaded row's stored
-    // key in its Before event, matching the After event on SQL Server.
-    let repository_upsert_existing_before_id = if mssql_composite_writes {
+    // SQL Server reports the stored row's key in an upsert's hook events.
+    let repository_upsert_entity_id = if mssql_composite_writes {
         quote! { Self::__gom_event_id(&Self::__gom_entity_key(entity)) }
     } else {
         pk_id_for_entity.clone()
@@ -5728,24 +5663,12 @@ fn generate_graphql_operations_unfiltered(
                 hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                 bind_values: &[::graphql_orm::graphql::orm::SqlValue],
             ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                use ::graphql_orm::graphql::orm::{FromSqlRow, SqlDialect};
-
-                let where_clause = ::std::vec![#(#upsert_fetch_conditions),*].join(" AND ");
-                let sql = Self::__gom_rebind_sql(
-                    &::std::format!(
-                        "SELECT {} FROM {}{} WHERE {}{}",
-                        <Self as ::graphql_orm::graphql::orm::DatabaseEntity>::column_names().join(", "),
-                        #sql_table_name,
-                        #upsert_read_lock_hint,
-                        where_clause,
-                        #write_read_lock_suffix
-                    ),
-                    1,
-                );
-                let rows = hook_ctx.fetch_rows(&sql, bind_values).await?;
-                rows.first()
-                    .map(<Self as ::graphql_orm::graphql::orm::FromSqlRow<#backend_marker>>::from_row)
-                    .transpose()
+                ::graphql_orm::__private::repository_write::__fetch_by_upsert_key::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                    hook_ctx,
+                    bind_values,
+                )
+                .await
             }
 
             #[doc(hidden)]
@@ -5753,112 +5676,13 @@ fn generate_graphql_operations_unfiltered(
                 hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                 input: #create_input,
             ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::UpsertOutcome<Self>> {
-                    let __gom_write_tracker = hook_ctx.__track_writes();
-                    let __gom_result: ::graphql_orm::Result<::graphql_orm::graphql::orm::UpsertOutcome<Self>> = async {
-                hook_ctx.database()?.ensure_row_write_provider(#entity_name_lit, <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy).map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                hook_ctx.require_state_machine("upsert")?;
-                let db = hook_ctx.__policy();
-                #composite_upsert_policy_guard
-                #(#repository_create_temporal_checks)*
-                #(#upsert_unsigned_checks)*
-                let current_entity = Self::__gom_fetch_by_upsert_on(hook_ctx, &input).await?;
-                if let ::std::option::Option::Some(current_entity) = current_entity.as_ref() {
-                    db.ensure_writable_row(
-                        ::std::option::Option::None,
-                        #entity_name_lit,
-                        <Self as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-                        ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                        current_entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                }
-                ::graphql_orm::graphql::orm::__apply_repository_upsert_fields::<#backend_marker, #create_input>(
-                    &db,
-                    #entity_name_lit,
-                    current_entity.as_ref().map(|entity| entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
-                    &input,
-                    Self::__GOM_CREATE_FIELDS,
-                ).await?;
-                <Self as ::graphql_orm::graphql::orm::Entity>::authorize_repository_create_fields(
-                    &db,
-                    &input as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                ).await?;
-
-                #created_pk_init
-                let action = if current_entity.is_some() {
-                    ::graphql_orm::graphql::orm::ChangeAction::Updated
-                } else {
-                    ::graphql_orm::graphql::orm::ChangeAction::Created
-                };
-                let before_state = current_entity
-                    .as_ref()
-                    .map(Self::__gom_capture_entity_state)
-                    .transpose()?;
-                let event_id = current_entity
-                    .as_ref()
-                    .map(|entity| #repository_upsert_existing_before_id)
-                    .unwrap_or_else(|| #created_pk_id_string);
-                let lookup_input = input.clone();
-                let change_input = input.clone();
-                let sql = Self::__gom_rebind_sql(&#upsert_sql_expression, 1);
-                let mut bind_values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
-                #prepend_pk_bind
-                #(#insert_binds_repo)*
-                let mutation_changes = if action == ::graphql_orm::graphql::orm::ChangeAction::Updated {
-                    let input = change_input;
-                    let mut bind_values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
-                    #(#upsert_change_binds_repo)*
-                    ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&[#(#upsert_change_field_literals),*], &bind_values)
-                } else {
-                    ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&[#(#create_mutation_field_literals),*], &bind_values)
-                };
-
-                hook_ctx.__run_entity_mutation_hook::<Self>(
-                    ::std::option::Option::None,
-                    &::graphql_orm::graphql::orm::MutationEvent {
-                        phase: ::graphql_orm::graphql::orm::MutationPhase::Before,
-                        action,
-                        entity_name: #entity_name_lit,
-                        table_name: #table_name,
-                        metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: event_id,
-                        changes: mutation_changes.clone(),
-                        before_state: before_state.clone(),
-                        after_state: ::std::option::Option::None,
-                    },
-                ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-
-                if let ::std::option::Option::Some(current_entity) = current_entity.as_ref() {
-                    Self::__gom_require_managed_version_headroom(current_entity)?;
-                }
-                hook_ctx.execute(&sql, &bind_values).await?;
-                let entity = Self::__gom_fetch_by_upsert_on(hook_ctx, &lookup_input).await?
-                    .ok_or(::graphql_orm::sqlx::Error::RowNotFound)?;
-                #repository_post_image_check
-                Self::__gom_require_managed_version_advanced(current_entity.as_ref(), &entity)?;
-                let after_state = ::std::option::Option::Some(Self::__gom_capture_entity_state(&entity)?);
-
-                hook_ctx.__run_entity_mutation_hook::<Self>(
-                    ::std::option::Option::None,
-                    &::graphql_orm::graphql::orm::MutationEvent {
-                        phase: ::graphql_orm::graphql::orm::MutationPhase::After,
-                        action,
-                        entity_name: #entity_name_lit,
-                        table_name: #table_name,
-                        metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: #repository_upsert_after_id,
-                        changes: mutation_changes.clone(),
-                        before_state,
-                        after_state,
-                    },
-                ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-
-                Self::__gom_queue_changed_event(hook_ctx, action, ::std::option::Option::Some(&entity)).await?;
-
-                ::std::result::Result::Ok(::graphql_orm::graphql::orm::UpsertOutcome { action, entity })
-            }.await;
-                    __gom_write_tracker.finish(&__gom_result);
-                    __gom_result
-                }
+                ::graphql_orm::__private::repository_write::__upsert_in_context::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                    hook_ctx,
+                    input,
+                )
+                .await
+            }
         }
     } else {
         quote! {}
@@ -6044,7 +5868,7 @@ fn generate_graphql_operations_unfiltered(
             input_checks: &graphql_input_checks(
                 &[
                     repository_create_temporal_checks.clone(),
-                    upsert_unsigned_checks,
+                    upsert_unsigned_checks.clone(),
                 ]
                 .concat(),
             ),
@@ -6151,33 +5975,12 @@ fn generate_graphql_operations_unfiltered(
                 db: &::graphql_orm::db::Database<#backend_marker>,
                 input: #create_input,
             ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::UpsertOutcome<Self>> {
-                db.ensure_entity_access(
-                    ::std::option::Option::None,
-                    #entity_name_lit,
-                    <Self as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-                    ::graphql_orm::graphql::orm::EntityAccessKind::Write,
-                    ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                db.ensure_row_write_provider(#entity_name_lit, <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy).map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                let mut hook_ctx = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin(
+                ::graphql_orm::__private::repository_write::__upsert::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     db,
-                    ::graphql_orm::graphql::orm::TransactionMode::StateMachine,
-                ).await?;
-                let mut input = input;
-                {
-                    let mut write_ctx = ::graphql_orm::graphql::orm::WriteInputContext::repository_in_transaction(
-                        #entity_name_lit,
-                        &mut hook_ctx,
-                    );
-                    #(#repository_create_temporal_checks)*
-                    db.run_before_upsert_with_context(
-                        &mut write_ctx,
-                        &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                }
-                let outcome = Self::__gom_upsert_with_mutation_context(&mut hook_ctx, input).await?;
-                hook_ctx.commit_and_emit().await?;
-                ::std::result::Result::Ok(outcome)
+                    input,
+                )
+                .await
             }
 
             /// Upsert multiple entity records transactionally using the configured upsert key.
@@ -6188,41 +5991,12 @@ fn generate_graphql_operations_unfiltered(
             where
                 I: ::std::iter::IntoIterator<Item = #create_input>,
             {
-                db.ensure_entity_access(
-                    ::std::option::Option::None,
-                    #entity_name_lit,
-                    <Self as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-                    ::graphql_orm::graphql::orm::EntityAccessKind::Write,
-                    ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                db.ensure_row_write_provider(#entity_name_lit, <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy).map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-
-                let inputs: ::std::vec::Vec<#create_input> = inputs.into_iter().collect();
-                if inputs.is_empty() {
-                    return ::std::result::Result::Ok(::std::vec::Vec::new());
-                }
-
-                let mut hook_ctx = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin(
+                ::graphql_orm::__private::repository_write::__upsert_many::<Self, #backend_marker, I>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     db,
-                    ::graphql_orm::graphql::orm::TransactionMode::StateMachine,
-                ).await?;
-                let mut outcomes = ::std::vec::Vec::with_capacity(inputs.len());
-                for mut input in inputs {
-                    {
-                        let mut write_ctx = ::graphql_orm::graphql::orm::WriteInputContext::repository_in_transaction(
-                            #entity_name_lit,
-                            &mut hook_ctx,
-                        );
-                        #(#repository_create_temporal_checks)*
-                        db.run_before_upsert_with_context(
-                            &mut write_ctx,
-                            &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                        ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    }
-                    outcomes.push(Self::__gom_upsert_with_mutation_context(&mut hook_ctx, input).await?);
-                }
-                hook_ctx.commit_and_emit().await?;
-                ::std::result::Result::Ok(outcomes)
+                    inputs,
+                )
+                .await
             }
         }
     } else {
@@ -6230,6 +6004,96 @@ fn generate_graphql_operations_unfiltered(
     };
     let upsert_trait_impl = if upsert_config.is_some() {
         quote! {
+            impl ::graphql_orm::__private::repository_write::GeneratedUpsertRepository for #struct_name {
+                type RepoBackend = #backend_marker;
+                type CreateInput = #create_input;
+
+                const __GOM_UPSERT_REQUIRE_COMPOSITE_POLICY: bool = #composite_repository_mutations;
+                const __GOM_UPSERT_KEY_COLUMNS: &'static [&'static str] = &[#(#upsert_key_column_literals),*];
+                const __GOM_UPSERT_INSERT_COLUMNS: &'static [&'static str] = &[#(#upsert_insert_column_literals),*];
+                const __GOM_UPSERT_INSERT_VALUES: &'static [&'static str] = &[#(#upsert_insert_value_literals),*];
+                const __GOM_UPSERT_CONFLICT_COLUMNS: &'static [&'static str] = &[#(#upsert_conflict_column_literals),*];
+                const __GOM_UPSERT_UPDATE_COLUMNS: &'static [&'static str] = &[#(#upsert_update_column_literals),*];
+                const __GOM_UPSERT_MANAGED_VERSION_COLUMN: ::std::option::Option<&'static str> = #managed_version_column_option;
+                const __GOM_CREATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedCreateField<#create_input>] = Self::__GOM_CREATE_FIELDS;
+                const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &[#(#create_mutation_field_literals),*];
+                const __GOM_UPSERT_CHANGE_FIELDS: &'static [&'static str] = &[#(#upsert_change_field_literals),*];
+
+                #[allow(unused_variables)]
+                fn __gom_upsert_validate_input(input: &Self::CreateInput) -> ::graphql_orm::Result<()> {
+                    #(#repository_create_temporal_checks)*
+                    #(#upsert_unsigned_checks)*
+                    ::std::result::Result::Ok(())
+                }
+
+                #[allow(unused_variables)]
+                fn __gom_upsert_validate_temporal_input(input: &Self::CreateInput) -> ::graphql_orm::Result<()> {
+                    #(#repository_create_temporal_checks)*
+                    ::std::result::Result::Ok(())
+                }
+
+                fn __gom_upsert_key_values(
+                    input: &Self::CreateInput,
+                ) -> ::graphql_orm::Result<::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>> {
+                    Self::__gom_upsert_key_values(input)
+                }
+
+                fn __gom_upsert_clock() -> ::std::option::Option<&'static str> {
+                    #upsert_clock
+                }
+
+                #[allow(unused_imports, unused_variables)]
+                fn __gom_prepare_upsert(
+                    input: &Self::CreateInput,
+                ) -> ::graphql_orm::Result<(::std::string::String, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>)> {
+                    use ::graphql_orm::graphql::orm::{DatabaseEntity, SqlValue};
+                    #created_pk_init
+                    let created_pk_id = #created_pk_id_string;
+                    let mut bind_values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
+                    #prepend_pk_bind
+                    #(#insert_binds_repo)*
+                    ::std::result::Result::Ok((created_pk_id, bind_values))
+                }
+
+                #[allow(unused_imports, unused_variables)]
+                fn __gom_upsert_update_change_binds(
+                    input: &Self::CreateInput,
+                ) -> ::graphql_orm::Result<::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>> {
+                    use ::graphql_orm::graphql::orm::SqlValue;
+                    let mut bind_values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
+                    #(#upsert_change_binds_repo)*
+                    ::std::result::Result::Ok(bind_values)
+                }
+
+                fn __gom_upsert_entity_id(&self) -> ::std::string::String {
+                    let entity = self;
+                    #repository_upsert_entity_id
+                }
+
+                fn __gom_upsert_capture_state(&self) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::EntityState> {
+                    Self::__gom_capture_entity_state(self)
+                }
+
+                fn __gom_upsert_require_version_headroom(&self) -> ::graphql_orm::Result<()> {
+                    Self::__gom_require_managed_version_headroom(self)
+                }
+
+                fn __gom_upsert_require_version_advanced(
+                    previous: ::std::option::Option<&Self>,
+                    current: &Self,
+                ) -> ::graphql_orm::Result<()> {
+                    Self::__gom_require_managed_version_advanced(previous, current)
+                }
+
+                fn __gom_upsert_queue_change<'a>(
+                    hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                    action: ::graphql_orm::graphql::orm::ChangeAction,
+                    entity: &'a Self,
+                ) -> impl ::std::future::Future<Output = ::graphql_orm::Result<()>> + ::std::marker::Send + 'a {
+                    Self::__gom_queue_changed_event(hook_ctx, action, ::std::option::Option::Some(entity))
+                }
+            }
+
             impl ::graphql_orm::graphql::orm::MutationContextUpsert<#backend_marker> for #struct_name {
                 type UpsertInput = #create_input;
 
@@ -6238,115 +6102,18 @@ fn generate_graphql_operations_unfiltered(
                     input: Self::UpsertInput,
                 ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<::graphql_orm::graphql::orm::UpsertOutcome<Self>>> {
                     ::std::boxed::Box::pin(async move {
-                        hook_ctx.require_state_machine("upsert")?;
-                        let db = hook_ctx.__policy();
-                        let mut input = input;
-                        let mut write_ctx = ::graphql_orm::graphql::orm::WriteInputContext::internal(
-                            #entity_name_lit,
+                        ::graphql_orm::__private::repository_write::__upsert_in_mutation_context::<Self, #backend_marker>(
+                            ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                             hook_ctx,
-                        );
-                        #(#repository_create_temporal_checks)*
-                        db.run_before_upsert_with_context(
-                            &mut write_ctx,
-                            &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                        ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                        Self::__gom_upsert_with_mutation_context(hook_ctx, input).await
-                    })
-                }
-            }
-        }
-    } else {
-        quote! {}
-    };
-
-    let cas_begin_savepoint = if backend == BackendKind::Mssql {
-        quote! { hook_ctx.execute("SAVE TRANSACTION graphql_orm_cas", &[]).await?; }
-    } else {
-        quote! { hook_ctx.execute("SAVEPOINT graphql_orm_cas", &[]).await?; }
-    };
-    let cas_rollback_savepoint = if backend == BackendKind::Mssql {
-        quote! { hook_ctx.execute("ROLLBACK TRANSACTION graphql_orm_cas", &[]).await?; }
-    } else {
-        quote! {
-            hook_ctx.execute("ROLLBACK TO SAVEPOINT graphql_orm_cas", &[]).await?;
-            hook_ctx.execute("RELEASE SAVEPOINT graphql_orm_cas", &[]).await?;
-        }
-    };
-    // Error-path rollback: the original error is returned, not a rollback failure.
-    let cas_abort_savepoint = if backend == BackendKind::Mssql {
-        quote! { let _ = hook_ctx.execute("ROLLBACK TRANSACTION graphql_orm_cas", &[]).await; }
-    } else {
-        quote! {
-            let _ = hook_ctx.execute("ROLLBACK TO SAVEPOINT graphql_orm_cas", &[]).await;
-            let _ = hook_ctx.execute("RELEASE SAVEPOINT graphql_orm_cas", &[]).await;
-        }
-    };
-    let cas_release_savepoint = if backend == BackendKind::Mssql {
-        quote! {}
-    } else {
-        quote! { hook_ctx.execute("RELEASE SAVEPOINT graphql_orm_cas", &[]).await?; }
-    };
-    let cas_update_sql = if backend == BackendKind::Mssql {
-        quote! {
-            {
-                // SQL Server rejects `OUTPUT` without `INTO` on a table with an
-                // enabled trigger. Read the row back in the same batch instead:
-                // the update holds its exclusive lock until the transaction
-                // ends, and `@@ROWCOUNT` excludes statements run by triggers.
-                // The read-back also requires the version this swap writes, so
-                // an `INSTEAD OF` trigger that suppresses or rewrites the update
-                // yields a conflict rather than an unchanged row.
-                let output_columns = <Self as ::graphql_orm::graphql::orm::DatabaseSchema>::columns()
-                    .iter()
-                    .map(|column| {
-                        let quoted = dialect.quote_identifier_path(column.name);
-                        if column.decimal.is_some_and(|definition| definition.is_mssql_money()) {
-                            ::std::format!("CAST({quoted} AS DECIMAL(19,4)) AS {quoted}")
-                        } else {
-                            quoted
-                        }
-                    })
-                    .collect::<::std::vec::Vec<_>>()
-                    .join(", ");
-                let quoted_table = dialect.render_table_identifier_path(#table_name);
-                let update = ::std::format!(
-                    "UPDATE {quoted_table} SET {} WHERE {}",
-                    set_clauses.join(", "),
-                    predicates.join(" AND "),
-                );
-                match expected_version.checked_add(1) {
-                    ::std::option::Option::Some(written_version) => {
-                        // Placeholders are numbered in order, so the read-back
-                        // binds the key and the written version after the update's.
-                        values.push(#pk_bind_value_ref);
-                        values.push(SqlValue::Int(written_version));
-                        ::std::format!(
-                            "{update}; IF @@ROWCOUNT = 1 SELECT {output_columns} FROM {quoted_table} \
-                             WHERE {} = ? AND {quoted_version_column} = ?",
-                            dialect.quote_identifier_path(Self::PRIMARY_KEY),
+                            input,
                         )
-                    }
-                    // `version < i64::MAX` already makes the update match nothing.
-                    ::std::option::Option::None => update,
+                        .await
+                    })
                 }
             }
         }
     } else {
-        quote! {
-            {
-                ::std::format!(
-                    "UPDATE {} SET {} WHERE {} RETURNING {}",
-                    dialect.render_table_identifier_path(#table_name),
-                    set_clauses.join(", "),
-                    predicates.join(" AND "),
-                    <Self as DatabaseEntity>::column_names()
-                        .iter()
-                        .map(|column| dialect.quote_identifier_path(column))
-                        .collect::<::std::vec::Vec<_>>()
-                        .join(", "),
-                )
-            }
-        }
+        quote! {}
     };
 
     let (cas_helper_methods, cas_trait_impl) = if let Some((_version_ident, _, version_column)) =
@@ -6361,158 +6128,17 @@ fn generate_graphql_operations_unfiltered(
                     id: &#pk_type_ty,
                     expected_version: i64,
                     expected: #where_input,
-                    mut input: #update_input,
+                    input: #update_input,
                 ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::ConditionalUpdateOutcome<Self>> {
-                    let __gom_write_tracker = hook_ctx.__track_writes();
-                    let __gom_result: ::graphql_orm::Result<::graphql_orm::graphql::orm::ConditionalUpdateOutcome<Self>> = async {
-                    hook_ctx.database()?.ensure_row_write_provider(#entity_name_lit, <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy).map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    use ::graphql_orm::graphql::orm::{DatabaseEntity, DatabaseFilter, EntityQuery, FromSqlRow, OrmBackend, SqlDialect, SqlValue};
-
-                    #(#update_input_checks)*
-                    #cas_begin_savepoint
-                    // Any failure after the savepoint opens undoes the swap and closes it.
-                    let __gom_cas: ::graphql_orm::Result<::graphql_orm::graphql::orm::ConditionalUpdateOutcome<Self>> = async {
-
-                    let current_entity = Self::__gom_fetch_by_id_on(hook_ctx, id).await?;
-                    let db = hook_ctx.__policy();
-                    if let ::std::option::Option::Some(ref current) = current_entity {
-                        db.ensure_writable_row(
-                            ::std::option::Option::None,
-                            #entity_name_lit,
-                            <Self as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-                            ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                            current as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                        ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    }
-                    let mut write_ctx = ::graphql_orm::graphql::orm::WriteInputContext::internal(
-                        #entity_name_lit,
+                    ::graphql_orm::__private::repository_write::__compare_and_swap_in_context::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                         hook_ctx,
-                    );
-                    db.run_before_update_with_context(
-                        &mut write_ctx,
-                        current_entity.as_ref().map(|entity| entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
-                        &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    <Self as ::graphql_orm::graphql::orm::Entity>::authorize_repository_update_fields(
-                        &db,
-                        current_entity.as_ref().map(|entity| entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
-                        &input as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await?;
-                    Self::__gom_authorize_repository_update_field_writes(
-                        &db,
-                        current_entity.as_ref().map(|entity| entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
-                        &input,
-                    ).await?;
-
-                    let dialect = <#backend_marker as OrmBackend>::DIALECT;
-                    let quoted_version_column = dialect.quote_identifier_path(#version_column);
-                    let mut set_clauses = ::std::vec![::std::format!("{quoted_version_column} = {quoted_version_column} + 1")];
-                    let mut changed_fields = ::std::vec![#version_column];
-                    let mut values: ::std::vec::Vec<SqlValue> = ::std::vec::Vec::new();
-                    #update_assignments_repo_call
-                    for (clause, column) in set_clauses.iter_mut().zip(changed_fields.iter()) {
-                        let rhs = clause.split_once('=').map(|(_, rhs)| rhs.trim()).unwrap_or("?");
-                        *clause = ::std::format!("{} = {rhs}", dialect.quote_identifier_path(column));
-                    }
-                    #repository_updated_at
-                    let before_state = current_entity
-                        .as_ref()
-                        .map(Self::__gom_capture_entity_state)
-                        .transpose()?;
-                    let mutation_changes = ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&changed_fields, &values);
-                    let expected_clause = if expected.is_empty() {
-                        ::std::option::Option::None
-                    } else {
-                        let query = EntityQuery::<Self, #backend_marker>::new().filter(&expected);
-                        let (delete_sql, expected_values) = query.try_build_delete_sql()?;
-                        let clause = delete_sql.split_once(" WHERE ")
-                            .map(|(_, clause)| clause.to_string())
-                            .ok_or_else(|| Self::__gom_runtime_error("expected predicates produced empty SQL"))?;
-                        ::std::option::Option::Some((clause, expected_values))
-                    };
-                    let pk_placeholder = Self::__gom_placeholder(values.len() + 1);
-                    values.push(#pk_bind_value_ref);
-                    let version_placeholder = Self::__gom_placeholder(values.len() + 1);
-                    values.push(SqlValue::Int(expected_version));
-                    let mut predicates = ::std::vec![
-                        ::std::format!("{} = {}", dialect.quote_identifier_path(Self::PRIMARY_KEY), pk_placeholder),
-                        ::std::format!("{} = {}", quoted_version_column, version_placeholder),
-                        ::std::format!("{} < {}", quoted_version_column, i64::MAX),
-                    ];
-                    if let ::std::option::Option::Some((clause, expected_values)) = expected_clause {
-                        predicates.push(Self::__gom_rebind_sql(&clause, values.len() + 1));
-                        values.extend(expected_values);
-                    }
-                    let sql = Self::__gom_rebind_sql(&(#cas_update_sql), 1);
-                    let rows = hook_ctx.fetch_rows(&sql, &values,).await?;
-                    if !rows.is_empty() {
-                        hook_ctx.__note_write();
-                    }
-                    if rows.len() > 1 {
-                        return ::std::result::Result::Err(Self::__gom_runtime_error("conditional update affected more than one row"));
-                    }
-                    let ::std::option::Option::Some(row) = rows.first() else {
-                        #cas_rollback_savepoint
-                        return if Self::__gom_fetch_by_id_on(hook_ctx, id).await?.is_some() {
-                            ::std::result::Result::Ok(::graphql_orm::graphql::orm::ConditionalUpdateOutcome::Conflict)
-                        } else {
-                            ::std::result::Result::Ok(::graphql_orm::graphql::orm::ConditionalUpdateOutcome::NotFound)
-                        };
-                    };
-                    let entity = <Self as FromSqlRow<#backend_marker>>::from_row(row)?;
-                    if let ::std::result::Result::Err(error) = hook_ctx.__ensure_written_row(
-                        ::std::option::Option::None,
-                        #entity_name_lit,
-                        <Self as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-                        ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                        &entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await {
-                        // The savepoint is undone below; the context also stays uncommittable.
-                        return ::std::result::Result::Err(::graphql_orm::graphql::errors::sqlx_error_from_graphql(error));
-                    }
-                    hook_ctx.__run_entity_mutation_hook::<Self>(
-                        ::std::option::Option::None,
-                        &::graphql_orm::graphql::orm::MutationEvent {
-                            phase: ::graphql_orm::graphql::orm::MutationPhase::Before,
-                            action: ::graphql_orm::graphql::orm::ChangeAction::Updated,
-                            entity_name: #entity_name_lit,
-                            table_name: #table_name,
-                            metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                            id: #pk_id_for_entity,
-                            changes: mutation_changes.clone(),
-                            before_state: before_state.clone(),
-                            after_state: ::std::option::Option::None,
-                        },
-                    ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    hook_ctx.__run_entity_mutation_hook::<Self>(
-                        ::std::option::Option::None,
-                        &::graphql_orm::graphql::orm::MutationEvent {
-                            phase: ::graphql_orm::graphql::orm::MutationPhase::After,
-                            action: ::graphql_orm::graphql::orm::ChangeAction::Updated,
-                            entity_name: #entity_name_lit,
-                            table_name: #table_name,
-                            metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                            id: #pk_id_for_entity,
-                            changes: mutation_changes,
-                            before_state,
-                            after_state: ::std::option::Option::Some(Self::__gom_capture_entity_state(&entity)?),
-                        },
-                    ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    Self::__gom_queue_changed_event(
-                        hook_ctx,
-                        ::graphql_orm::graphql::orm::ChangeAction::Updated,
-                        ::std::option::Option::Some(&entity),
-                    ).await?;
-                    #cas_release_savepoint
-                    ::std::result::Result::Ok(::graphql_orm::graphql::orm::ConditionalUpdateOutcome::Updated(entity))
-                }.await;
-                    if __gom_cas.is_err() {
-                        #cas_abort_savepoint
-                    }
-                    __gom_cas
-                    }.await;
-                    __gom_write_tracker.finish(&__gom_result);
-                    __gom_result
+                        id,
+                        expected_version,
+                        expected,
+                        input,
+                    )
+                    .await
                 }
 
                 /// Atomically update this versioned entity when all typed expectations match.
@@ -6524,26 +6150,45 @@ fn generate_graphql_operations_unfiltered(
                     expected: #where_input,
                     input: #update_input,
                 ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::ConditionalUpdateOutcome<Self>> {
-                    db.ensure_entity_access(
-                        ::std::option::Option::None,
-                        #entity_name_lit,
-                        <Self as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-                        ::graphql_orm::graphql::orm::EntityAccessKind::Write,
-                        ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                    ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    db.ensure_row_write_provider(#entity_name_lit, <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy).map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    let mut hook_ctx = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin(
-                    db,
-                    ::graphql_orm::graphql::orm::TransactionMode::Default,
-                ).await?;
-                    let outcome = Self::__gom_compare_and_swap_with_mutation_context(
-                        &mut hook_ctx, id, expected_version, expected, input,
-                    ).await?;
-                    hook_ctx.commit_and_emit().await?;
-                    ::std::result::Result::Ok(outcome)
+                    ::graphql_orm::__private::repository_write::__compare_and_swap::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        db,
+                        id,
+                        expected_version,
+                        expected,
+                        input,
+                    )
+                    .await
                 }
             },
             quote! {
+                impl ::graphql_orm::__private::repository_write::GeneratedCompareAndSwapRepository for #struct_name {
+                    const __GOM_CAS_VERSION_COLUMN: &'static str = #version_column;
+
+                    #[allow(unused_mut, unused_variables)]
+                    fn __gom_cas_build_assignments(
+                        input: &Self::UpdateInput,
+                    ) -> ::graphql_orm::Result<(
+                        ::std::vec::Vec<::std::string::String>,
+                        ::std::vec::Vec<&'static str>,
+                        ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>,
+                    )> {
+                        use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect, SqlValue};
+                        let dialect = <#backend_marker as OrmBackend>::DIALECT;
+                        let quoted_version_column = dialect.quote_identifier_path(#version_column);
+                        let mut set_clauses = ::std::vec![::std::format!("{quoted_version_column} = {quoted_version_column} + 1")];
+                        let mut changed_fields = ::std::vec![#version_column];
+                        let mut values: ::std::vec::Vec<SqlValue> = ::std::vec::Vec::new();
+                        #update_assignments_repo_call
+                        for (clause, column) in set_clauses.iter_mut().zip(changed_fields.iter()) {
+                            let rhs = clause.split_once('=').map(|(_, rhs)| rhs.trim()).unwrap_or("?");
+                            *clause = ::std::format!("{} = {rhs}", dialect.quote_identifier_path(column));
+                        }
+                        #repository_updated_at
+                        ::std::result::Result::Ok((set_clauses, changed_fields, values))
+                    }
+                }
+
                 impl ::graphql_orm::graphql::orm::MutationContextCompareAndSwap<#backend_marker> for #struct_name {
                     type Id = #pk_type_ty;
                     type Expected = #where_input;
@@ -7307,70 +6952,23 @@ fn generate_graphql_operations_unfiltered(
                 }
 
                 #[doc(hidden)]
+                fn __gom_capture_entity_state(
+                    entity: &Self,
+                ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::EntityState> {
+                    ::graphql_orm::graphql::orm::entity_state_for_entity(entity)
+                }
+
+                #[doc(hidden)]
                 async fn __gom_insert_with_mutation_context<'a>(
                     hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                    mut input: #create_input,
+                    input: #create_input,
                 ) -> ::graphql_orm::Result<Self> {
-                    let __gom_write_tracker = hook_ctx.__track_writes();
-                    let __gom_result: ::graphql_orm::Result<Self> = async {
-                    hook_ctx.database()?.ensure_row_write_provider(#entity_name_lit, <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy).map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    use ::graphql_orm::graphql::orm::{DatabaseEntity, SqlValue};
-                    let db = hook_ctx.__policy();
-                    let mut write_ctx = ::graphql_orm::graphql::orm::WriteInputContext::internal(#entity_name_lit, hook_ctx);
-                    #(#repository_create_temporal_checks)*
-                    db.run_before_create_with_context(&mut write_ctx, &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync))
-                        .await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    #(#repository_create_temporal_checks)*
-                    <Self as ::graphql_orm::graphql::orm::Entity>::authorize_repository_create_fields(
-                        &db,
-                        &input as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await?;
-                    ::graphql_orm::graphql::orm::__apply_repository_create_fields::<#backend_marker, #create_input>(
-                        &db,
-                        #entity_name_lit,
-                        &input,
-                        Self::__GOM_CREATE_FIELDS,
-                    ).await?;
-                    #created_key_init
-                    let sql = Self::__gom_rebind_sql(#insert_sql, 1);
-                    let mut bind_values: ::std::vec::Vec<SqlValue> = ::std::vec::Vec::new();
-                    #prepend_pk_bind
-                    #(#insert_binds_repo)*
-                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
-                        phase: ::graphql_orm::graphql::orm::MutationPhase::Before,
-                        action: ::graphql_orm::graphql::orm::ChangeAction::Created,
-                        entity_name: #entity_name_lit,
-                        table_name: #table_name,
-                        metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: #created_key_id,
-                        changes: ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&[#(#create_mutation_field_literals),*], &bind_values),
-                        before_state: ::std::option::Option::None,
-                        after_state: ::std::option::Option::None,
-                    }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    hook_ctx.execute(&sql, &bind_values).await?;
-                    let entity = Self::__gom_fetch_created_by_id_on(hook_ctx, &created_pk).await?
-                        .ok_or(::graphql_orm::sqlx::Error::RowNotFound)?;
-                    #repository_post_image_check
-                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
-                        phase: ::graphql_orm::graphql::orm::MutationPhase::After,
-                        action: ::graphql_orm::graphql::orm::ChangeAction::Created,
-                        entity_name: #entity_name_lit,
-                        table_name: #table_name,
-                        metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: #created_key_id,
-                        changes: ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&[#(#create_mutation_field_literals),*], &bind_values),
-                        before_state: ::std::option::Option::None,
-                        after_state: ::std::option::Option::Some(::graphql_orm::graphql::orm::entity_state_for_entity(&entity)?),
-                    }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    Self::__gom_queue_changed_event(
+                    ::graphql_orm::__private::repository_write::__append_only_insert_in_context::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                         hook_ctx,
-                        ::graphql_orm::graphql::orm::ChangeAction::Created,
-                        &entity,
-                    ).await?;
-                    ::std::result::Result::Ok(entity)
-                }.await;
-                    __gom_write_tracker.finish(&__gom_result);
-                    __gom_result
+                        input,
+                    )
+                    .await
                 }
 
                 #[doc(hidden)]
@@ -7415,30 +7013,65 @@ fn generate_graphql_operations_unfiltered(
                     id: &#key_type,
                     lock_mode: ::graphql_orm::__private::repository_write::RowLockMode,
                 ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                    use ::graphql_orm::graphql::orm::{DatabaseEntity, FromSqlRow, OrmBackend};
-                    let dialect = <#backend_marker as OrmBackend>::DIALECT;
-                    let sql = Self::__gom_rebind_sql(&::std::format!(
-                        "SELECT {} FROM {}{} WHERE {}{}",
-                        Self::column_names().join(", "),
-                        #sql_table_name,
-                        lock_mode.__gom_table_hint(dialect),
-                        Self::__gom_key_where_clause(),
-                        lock_mode.__gom_suffix(dialect),
-                    ), 1);
-                    let rows = hook_ctx.fetch_rows(&sql, &Self::__gom_key_values(id)).await?;
-                    rows.first().map(<Self as FromSqlRow<#backend_marker>>::from_row).transpose()
+                    let bound_key = Self::__gom_key_values(id);
+                    ::graphql_orm::__private::repository_write::__append_only_fetch_by_id_locking::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        &bound_key,
+                        lock_mode,
+                    )
+                    .await
                 }
 
                 pub async fn insert(db: &::graphql_orm::db::Database<#backend_marker>, input: #create_input) -> ::graphql_orm::Result<Self> {
-                    let mut context = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin(
-                    db,
-                    ::graphql_orm::graphql::orm::TransactionMode::Default,
-                ).await?;
-                    let entity = context.insert::<Self>(input).await?;
-                    context.commit_and_emit().await?;
-                    ::std::result::Result::Ok(entity)
+                    ::graphql_orm::__private::repository_write::__run_mutation_context_insert::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        db,
+                        input,
+                    )
+                    .await
                 }
 
+            }
+
+            impl ::graphql_orm::__private::repository_write::GeneratedAppendOnlyRepository for #struct_name {
+                type RepoBackend = #backend_marker;
+                type CreateInput = #create_input;
+
+                const __GOM_INSERT_SQL: &'static str = #insert_sql;
+                const __GOM_CREATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedCreateField<#create_input>] = Self::__GOM_CREATE_FIELDS;
+                const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &[#(#create_mutation_field_literals),*];
+
+                #[allow(unused_imports, unused_variables)]
+                fn __gom_prepare_insert(
+                    input: &Self::CreateInput,
+                ) -> ::graphql_orm::Result<(::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>, ::std::string::String, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>)> {
+                    use ::graphql_orm::graphql::orm::{DatabaseEntity, SqlValue};
+                    #created_key_init
+                    let created_key_id = #created_key_id;
+                    let mut bind_values: ::std::vec::Vec<SqlValue> = ::std::vec::Vec::new();
+                    #prepend_pk_bind
+                    #(#insert_binds_repo)*
+                    ::std::result::Result::Ok((Self::__gom_key_values(&created_pk), created_key_id, bind_values))
+                }
+
+                #[allow(unused_variables)]
+                fn __gom_validate_create_input(input: &Self::CreateInput) -> ::graphql_orm::Result<()> {
+                    #(#repository_create_temporal_checks)*
+                    ::std::result::Result::Ok(())
+                }
+
+                fn __gom_capture_state(&self) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::EntityState> {
+                    Self::__gom_capture_entity_state(self)
+                }
+
+                fn __gom_queue_change<'a>(
+                    hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                    action: ::graphql_orm::graphql::orm::ChangeAction,
+                    entity: &'a Self,
+                ) -> impl ::std::future::Future<Output = ::graphql_orm::Result<()>> + ::std::marker::Send + 'a {
+                    Self::__gom_queue_changed_event(hook_ctx, action, entity)
+                }
             }
 
             impl ::graphql_orm::graphql::orm::MutationContextInsert<#backend_marker> for #struct_name {
@@ -7458,20 +7091,6 @@ fn generate_graphql_operations_unfiltered(
     };
 
     let composite_mutation_surface = if composite_repository_mutations {
-        // SQL Server can store a temporal key in a different spelling from the
-        // caller's (for example after DATETIME tick rounding), so its hook IDs
-        // come from the stored row the hook is about.
-        let event_id = |row, input_key| {
-            let key = if mssql_composite_writes {
-                quote! { &Self::__gom_entity_key(&#row) }
-            } else {
-                input_key
-            };
-            quote! { Self::__gom_event_id(#key) }
-        };
-        let inserted_event_id = event_id(quote! { entity }, quote! { &key });
-        let targeted_event_id = event_id(quote! { entity }, quote! { key });
-        let current_event_id = event_id(quote! { current_entity }, quote! { key });
         let key_from_entity = primary_key_fields
             .iter()
             .map(|key| {
@@ -7508,9 +7127,9 @@ fn generate_graphql_operations_unfiltered(
             .map(|column| syn::LitStr::new(column, struct_name.span()))
             .collect::<Vec<_>>();
         let fetch_existing_after_conflict = if upsert_config.is_some() {
-            quote! { Self::__gom_fetch_by_upsert_on(hook_ctx, &lookup_input).await? }
+            quote! { Self::__gom_fetch_by_upsert_on(hook_ctx, lookup_input) }
         } else {
-            quote! { Self::__gom_fetch_by_key_on(hook_ctx, &key).await? }
+            quote! { Self::__gom_fetch_by_key_on(hook_ctx, key) }
         };
 
         quote! {
@@ -7526,41 +7145,8 @@ fn generate_graphql_operations_unfiltered(
 
             impl #struct_name {
                 #[doc(hidden)]
-                fn __gom_runtime_error(message: impl ::std::convert::Into<::std::string::String>) -> ::graphql_orm::sqlx::Error {
-                    ::graphql_orm::sqlx::Error::Protocol(message.into())
-                }
-
-                #[doc(hidden)]
-                fn __gom_require_repository_write_policy(
-                    db: &::graphql_orm::db::Database<#backend_marker>,
-                ) -> ::graphql_orm::Result<()> {
-                    if db.entity_policy().is_none() {
-                        return ::std::result::Result::Err(Self::__gom_runtime_error(
-                            "composite repository mutations require an explicit entity policy provider",
-                        ));
-                    }
-                    ::std::result::Result::Ok(())
-                }
-
-                #[doc(hidden)]
                 fn __gom_entity_key(entity: &Self) -> #key_type {
                     #key_type { #(#key_from_entity)* }
-                }
-
-                #[doc(hidden)]
-                fn __gom_key_where_clause_at(start: usize) -> ::std::string::String {
-                    use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect};
-                    let dialect = <#backend_marker as OrmBackend>::DIALECT;
-                    <Self as ::graphql_orm::graphql::orm::DatabaseEntity>::PRIMARY_KEYS
-                        .iter()
-                        .enumerate()
-                        .map(|(index, column)| ::std::format!(
-                            "{} = {}",
-                            dialect.quote_identifier_path(column),
-                            dialect.placeholder(start + index),
-                        ))
-                        .collect::<::std::vec::Vec<_>>()
-                        .join(" AND ")
                 }
 
                 #[doc(hidden)]
@@ -7607,29 +7193,13 @@ fn generate_graphql_operations_unfiltered(
                     key: &#key_type,
                     lock_mode: ::graphql_orm::__private::repository_write::RowLockMode,
                 ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                    use ::graphql_orm::graphql::orm::{DatabaseEntity, FromSqlRow, OrmBackend, SqlDialect};
-                    let dialect = <#backend_marker as OrmBackend>::DIALECT;
-                    let columns = Self::column_names().iter()
-                        .map(|column| {
-                            if #is_mssql {
-                                (*column).to_string()
-                            } else {
-                                dialect.quote_identifier_path(column)
-                            }
-                        })
-                        .collect::<::std::vec::Vec<_>>().join(", ");
-                    let sql = ::std::format!(
-                        "SELECT {columns} FROM {}{} WHERE {}{}",
-                        dialect.render_table_identifier_path(#table_name),
-                        lock_mode.__gom_table_hint(dialect),
-                        Self::__gom_key_where_clause_at(1),
-                        lock_mode.__gom_suffix(dialect),
-                    );
-                    let rows = hook_ctx.fetch_rows(&sql, &Self::__gom_key_values(key)).await?;
-                    if rows.len() > 1 {
-                        return ::std::result::Result::Err(Self::__gom_runtime_error("complete composite key matched more than one row"));
-                    }
-                    rows.first().map(<Self as FromSqlRow<#backend_marker>>::from_row).transpose()
+                    ::graphql_orm::__private::repository_write::__composite_fetch_by_key_locking::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        key,
+                        lock_mode,
+                    )
+                    .await
                 }
 
                 #[doc(hidden)]
@@ -7665,253 +7235,42 @@ fn generate_graphql_operations_unfiltered(
                 #[doc(hidden)]
                 async fn __gom_insert_with_mutation_context(
                     hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                    mut input: #create_input,
+                    input: #create_input,
                 ) -> ::graphql_orm::Result<Self> {
-                    let __gom_write_tracker = hook_ctx.__track_writes();
-                    let __gom_result: ::graphql_orm::Result<Self> = async {
-                    hook_ctx.database()?.ensure_row_write_provider(#entity_name_lit, <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy).map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    use ::graphql_orm::graphql::orm::SqlValue;
-                    let db = hook_ctx.__policy();
-                    Self::__gom_require_repository_write_policy(&db)?;
-                    let mut write_ctx = ::graphql_orm::graphql::orm::WriteInputContext::internal(#entity_name_lit, hook_ctx);
-                    #(#repository_create_temporal_checks)*
-                    db.run_before_create_with_context(&mut write_ctx, &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync))
-                        .await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    #(#repository_create_temporal_checks)*
-                    <Self as ::graphql_orm::graphql::orm::Entity>::authorize_repository_create_fields(
-                        &db,
-                        &input as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await?;
-                    ::graphql_orm::graphql::orm::__apply_repository_create_fields::<#backend_marker, #create_input>(
-                        &db,
-                        #entity_name_lit,
-                        &input,
-                        Self::__GOM_CREATE_FIELDS,
-                    ).await?;
-                    let key = #key_type { #(#key_from_input)* };
-                    let sql = Self::__gom_rebind_sql(&::graphql_orm::graphql::orm::build_insert_sql(
-                        #table_name,
-                        &[#(#upsert_insert_column_literals),*],
-                        &[#(#upsert_insert_value_literals),*],
-                    ), 1);
-                    let mut bind_values: ::std::vec::Vec<SqlValue> = ::std::vec::Vec::new();
-                    #(#insert_binds_repo)*
-                    let changes = ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&[#(#create_mutation_field_literals),*], &bind_values);
-                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
-                        phase: ::graphql_orm::graphql::orm::MutationPhase::Before,
-                        action: ::graphql_orm::graphql::orm::ChangeAction::Created,
-                        entity_name: #entity_name_lit, table_name: #table_name,
-                        metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: Self::__gom_event_id(&key), changes: changes.clone(),
-                        before_state: ::std::option::Option::None, after_state: ::std::option::Option::None,
-                    }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    let result = hook_ctx.execute(&sql, &bind_values,).await?;
-                    if <#backend_marker as ::graphql_orm::graphql::orm::WriteBackend>::rows_affected(&result) != 1 {
-                        return ::std::result::Result::Err(Self::__gom_runtime_error("composite-key insert did not affect exactly one row"));
-                    }
-                    let entity = Self::__gom_fetch_created_by_key_on(hook_ctx, &key).await?
-                        .ok_or(::graphql_orm::sqlx::Error::RowNotFound)?;
-                    hook_ctx.__ensure_written_row(::std::option::Option::None, #entity_name_lit,
-                        <Self as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-                        ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                        &entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
-                        phase: ::graphql_orm::graphql::orm::MutationPhase::After,
-                        action: ::graphql_orm::graphql::orm::ChangeAction::Created,
-                        entity_name: #entity_name_lit, table_name: #table_name,
-                        metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: #inserted_event_id, changes,
-                        before_state: ::std::option::Option::None, after_state: ::std::option::Option::Some(Self::__gom_capture_entity_state(&entity)?),
-                    }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    Self::__gom_queue_changed_event(hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Created, ::std::option::Option::Some(&entity)).await?;
-                    ::std::result::Result::Ok(entity)
-                }.await;
-                    __gom_write_tracker.finish(&__gom_result);
-                    __gom_result
+                    ::graphql_orm::__private::repository_write::__composite_insert_in_context::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        input,
+                    )
+                    .await
                 }
 
                 #[doc(hidden)]
                 async fn __gom_insert_if_absent_with_mutation_context(
                     hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                    mut input: #create_input,
+                    input: #create_input,
                 ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::InsertIfAbsentOutcome<Self>> {
-                    let __gom_write_tracker = hook_ctx.__track_writes();
-                    let __gom_result: ::graphql_orm::Result<::graphql_orm::graphql::orm::InsertIfAbsentOutcome<Self>> = async {
-                    hook_ctx.database()?.ensure_row_write_provider(#entity_name_lit, <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy).map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    use ::graphql_orm::graphql::orm::SqlValue;
-                    let db = hook_ctx.__policy();
-                    Self::__gom_require_repository_write_policy(&db)?;
-                    let mut write_ctx = ::graphql_orm::graphql::orm::WriteInputContext::internal(#entity_name_lit, hook_ctx);
-                    #(#repository_create_temporal_checks)*
-                    db.run_before_create_with_context(&mut write_ctx, &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync))
-                        .await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    #(#repository_create_temporal_checks)*
-                    <Self as ::graphql_orm::graphql::orm::Entity>::authorize_repository_create_fields(
-                        &db,
-                        &input as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await?;
-                    ::graphql_orm::graphql::orm::__apply_repository_create_fields::<#backend_marker, #create_input>(
-                        &db,
-                        #entity_name_lit,
-                        &input,
-                        Self::__GOM_CREATE_FIELDS,
-                    ).await?;
-                    let key = #key_type { #(#key_from_input)* };
-                    let lookup_input = input.clone();
-                    let sql = Self::__gom_rebind_sql(&::graphql_orm::graphql::orm::build_insert_if_absent_sql(
-                        #table_name,
-                        &[#(#upsert_insert_column_literals),*],
-                        &[#(#upsert_insert_value_literals),*],
-                        &[#(#insert_if_absent_conflict_literals),*],
-                    ), 1);
-                    let mut bind_values: ::std::vec::Vec<SqlValue> = ::std::vec::Vec::new();
-                    #(#insert_binds_repo)*
-                    let changes = ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&[#(#create_mutation_field_literals),*], &bind_values);
-                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
-                        phase: ::graphql_orm::graphql::orm::MutationPhase::Before,
-                        action: ::graphql_orm::graphql::orm::ChangeAction::Created,
-                        entity_name: #entity_name_lit, table_name: #table_name,
-                        metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: Self::__gom_event_id(&key), changes: changes.clone(),
-                        before_state: ::std::option::Option::None, after_state: ::std::option::Option::None,
-                    }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    let result = hook_ctx.execute(&sql, &bind_values,).await?;
-                    match <#backend_marker as ::graphql_orm::graphql::orm::WriteBackend>::rows_affected(&result) {
-                        0 => {
-                            let existing = #fetch_existing_after_conflict
-                                .ok_or(::graphql_orm::sqlx::Error::RowNotFound)?;
-                            db.ensure_writable_row(::std::option::Option::None, #entity_name_lit,
-                                <Self as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-                                ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                                &existing as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                            ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                            return ::std::result::Result::Ok(::graphql_orm::graphql::orm::InsertIfAbsentOutcome::AlreadyPresent(existing));
-                        }
-                        1 => {}
-                        _ => return ::std::result::Result::Err(Self::__gom_runtime_error("insert-if-absent affected more than one row")),
-                    }
-                    let entity = Self::__gom_fetch_created_by_key_on(hook_ctx, &key).await?
-                        .ok_or(::graphql_orm::sqlx::Error::RowNotFound)?;
-                    hook_ctx.__ensure_written_row(::std::option::Option::None, #entity_name_lit,
-                        <Self as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-                        ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                        &entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
-                        phase: ::graphql_orm::graphql::orm::MutationPhase::After,
-                        action: ::graphql_orm::graphql::orm::ChangeAction::Created,
-                        entity_name: #entity_name_lit, table_name: #table_name,
-                        metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: #inserted_event_id, changes,
-                        before_state: ::std::option::Option::None, after_state: ::std::option::Option::Some(Self::__gom_capture_entity_state(&entity)?),
-                    }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    Self::__gom_queue_changed_event(hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Created, ::std::option::Option::Some(&entity)).await?;
-                    ::std::result::Result::Ok(::graphql_orm::graphql::orm::InsertIfAbsentOutcome::Inserted(entity))
-                }.await;
-                    __gom_write_tracker.finish(&__gom_result);
-                    __gom_result
+                    ::graphql_orm::__private::repository_write::__composite_insert_if_absent_in_context::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        input,
+                    )
+                    .await
                 }
 
                 #[doc(hidden)]
                 async fn __gom_update_by_key_with_mutation_context(
                     hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     key: &#key_type,
-                    mut input: #update_input,
+                    input: #update_input,
                 ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                    let __gom_write_tracker = hook_ctx.__track_writes();
-                    let __gom_result: ::graphql_orm::Result<::std::option::Option<Self>> = async {
-                    hook_ctx.database()?.ensure_row_write_provider(#entity_name_lit, <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy).map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect};
-                    let db = hook_ctx.__policy();
-                    Self::__gom_require_repository_write_policy(&db)?;
-                    #(#update_input_checks)*
-                    let ::std::option::Option::Some(current_entity) = Self::__gom_fetch_by_key_on(hook_ctx, key).await? else {
-                        return ::std::result::Result::Ok(::std::option::Option::None);
-                    };
-                    db.ensure_writable_row(::std::option::Option::None, #entity_name_lit,
-                        <Self as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-                        ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                        &current_entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    let mut write_ctx = ::graphql_orm::graphql::orm::WriteInputContext::internal(#entity_name_lit, hook_ctx);
-                    db.run_before_update_with_context(
-                        &mut write_ctx,
-                        ::std::option::Option::Some(&current_entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
-                        &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    <Self as ::graphql_orm::graphql::orm::Entity>::authorize_repository_update_fields(
-                        &db,
-                        ::std::option::Option::Some(&current_entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
-                        &input as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await?;
-                    Self::__gom_authorize_repository_update_field_writes(
-                        &db,
-                        ::std::option::Option::Some(&current_entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
-                        &input,
-                    ).await?;
-                    let mut set_clauses: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
-                    let mut changed_fields: ::std::vec::Vec<&str> = ::std::vec::Vec::new();
-                    let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
-                    #update_assignments_repo_call
-                    let dialect = <#backend_marker as OrmBackend>::DIALECT;
-                    for (clause, column) in set_clauses.iter_mut().zip(changed_fields.iter()) {
-                        let rhs = clause.split_once('=').map(|(_, rhs)| rhs.trim()).unwrap_or("?");
-                        *clause = ::std::format!("{} = {rhs}", dialect.quote_identifier_path(column));
-                    }
-                    if #has_updated_at_column {
-                        set_clauses.push(::std::format!(
-                            "{} = {}",
-                            dialect.quote_identifier("updated_at"),
-                            Self::__gom_current_updated_at_expr(),
-                        ));
-                    }
-                    #repository_version_assignment
-                    if set_clauses.is_empty() {
-                        return ::std::result::Result::Err(Self::__gom_runtime_error("No fields to update"));
-                    }
-                    Self::__gom_require_managed_version_headroom(&current_entity)?;
-                    let before_state = Self::__gom_capture_entity_state(&current_entity)?;
-                    let changes = ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&changed_fields, &values);
-                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
-                        phase: ::graphql_orm::graphql::orm::MutationPhase::Before,
-                        action: ::graphql_orm::graphql::orm::ChangeAction::Updated,
-                        entity_name: #entity_name_lit, table_name: #table_name,
-                        metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: #current_event_id, changes: changes.clone(),
-                        before_state: ::std::option::Option::Some(before_state.clone()), after_state: ::std::option::Option::None,
-                    }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    let key_start = values.len() + 1;
-                    let sql = Self::__gom_rebind_sql(&::std::format!(
-                        "UPDATE {} SET {} WHERE {}{}",
-                        dialect.render_table_identifier_path(#table_name),
-                        set_clauses.join(", "),
-                        Self::__gom_key_where_clause_at(key_start),
-                        Self::__gom_managed_version_guard(),
-                    ), 1);
-                    values.extend(Self::__gom_key_values(key));
-                    let result = hook_ctx.execute(&sql, &values,).await?;
-                    match <#backend_marker as ::graphql_orm::graphql::orm::WriteBackend>::rows_affected(&result) {
-                        0 => return ::std::result::Result::Ok(::std::option::Option::None),
-                        1 => {}
-                        _ => return ::std::result::Result::Err(Self::__gom_runtime_error("complete composite key updated more than one row")),
-                    }
-                    let entity = Self::__gom_fetch_by_key_on(hook_ctx, key).await?
-                        .ok_or(::graphql_orm::sqlx::Error::RowNotFound)?;
-                    #repository_post_image_check
-                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
-                        phase: ::graphql_orm::graphql::orm::MutationPhase::After,
-                        action: ::graphql_orm::graphql::orm::ChangeAction::Updated,
-                        entity_name: #entity_name_lit, table_name: #table_name,
-                        metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: #targeted_event_id, changes,
-                        before_state: ::std::option::Option::Some(before_state), after_state: ::std::option::Option::Some(Self::__gom_capture_entity_state(&entity)?),
-                    }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    Self::__gom_queue_changed_event(hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Updated, ::std::option::Option::Some(&entity)).await?;
-                    ::std::result::Result::Ok(::std::option::Option::Some(entity))
-                }.await;
-                    __gom_write_tracker.finish(&__gom_result);
-                    __gom_result
+                    ::graphql_orm::__private::repository_write::__composite_update_by_key_in_context::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        key,
+                        input,
+                    )
+                    .await
                 }
 
                 #[doc(hidden)]
@@ -7919,55 +7278,12 @@ fn generate_graphql_operations_unfiltered(
                     hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     key: &#key_type,
                 ) -> ::graphql_orm::Result<bool> {
-                    let __gom_write_tracker = hook_ctx.__track_writes();
-                    let __gom_result: ::graphql_orm::Result<bool> = async {
-                    hook_ctx.database()?.ensure_row_write_provider(#entity_name_lit, <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy).map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect};
-                    let db = hook_ctx.__policy();
-                    Self::__gom_require_repository_write_policy(&db)?;
-                    let ::std::option::Option::Some(entity) = Self::__gom_fetch_by_key_on(hook_ctx, key).await? else {
-                        return ::std::result::Result::Ok(false);
-                    };
-                    db.ensure_writable_row(::std::option::Option::None, #entity_name_lit,
-                        <Self as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-                        ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                        &entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    let before_state = Self::__gom_capture_entity_state(&entity)?;
-                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
-                        phase: ::graphql_orm::graphql::orm::MutationPhase::Before,
-                        action: ::graphql_orm::graphql::orm::ChangeAction::Deleted,
-                        entity_name: #entity_name_lit, table_name: #table_name,
-                        metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: #targeted_event_id, changes: ::std::vec::Vec::new(),
-                        before_state: ::std::option::Option::Some(before_state.clone()), after_state: ::std::option::Option::None,
-                    }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    let dialect = <#backend_marker as OrmBackend>::DIALECT;
-                    let sql = ::std::format!(
-                        "DELETE FROM {} WHERE {}",
-                        dialect.render_table_identifier_path(#table_name),
-                        Self::__gom_key_where_clause_at(1),
-                    );
-                    let result = hook_ctx.execute(&sql, &Self::__gom_key_values(key),
-                    ).await?;
-                    match <#backend_marker as ::graphql_orm::graphql::orm::WriteBackend>::rows_affected(&result) {
-                        0 => return ::std::result::Result::Ok(false),
-                        1 => {}
-                        _ => return ::std::result::Result::Err(Self::__gom_runtime_error("complete composite key deleted more than one row")),
-                    }
-                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
-                        phase: ::graphql_orm::graphql::orm::MutationPhase::After,
-                        action: ::graphql_orm::graphql::orm::ChangeAction::Deleted,
-                        entity_name: #entity_name_lit, table_name: #table_name,
-                        metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: #targeted_event_id, changes: ::std::vec::Vec::new(),
-                        before_state: ::std::option::Option::Some(before_state), after_state: ::std::option::Option::None,
-                    }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    Self::__gom_queue_changed_event(hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Deleted, ::std::option::Option::Some(&entity)).await?;
-                    ::std::result::Result::Ok(true)
-                }.await;
-                    __gom_write_tracker.finish(&__gom_result);
-                    __gom_result
+                    ::graphql_orm::__private::repository_write::__composite_delete_by_key_in_context::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        key,
+                    )
+                    .await
                 }
 
                 #[doc(hidden)]
@@ -7977,53 +7293,14 @@ fn generate_graphql_operations_unfiltered(
                     input: #update_input,
                     limit: ::graphql_orm::graphql::orm::MutationLimit,
                 ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::BoundedMutationOutcome> {
-                    let __gom_write_tracker = hook_ctx.__track_writes();
-                    let __gom_result: ::graphql_orm::Result<::graphql_orm::graphql::orm::BoundedMutationOutcome> = async {
-                    hook_ctx.database()?.ensure_row_write_provider(#entity_name_lit, <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy).map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    where_input.__gom_require_scalar_write_filter().map_err(::graphql_orm::graphql::errors::sqlx_error_from_public)?;
-                    use ::graphql_orm::graphql::orm::{DatabaseFilter, EntityQuery};
-                    let db = hook_ctx.__policy();
-                    Self::__gom_require_repository_write_policy(&db)?;
-                    if where_input.is_empty() {
-                        return ::std::result::Result::Err(Self::__gom_runtime_error("bounded update requires a non-empty typed filter"));
-                    }
-                    #(#update_input_checks)*
-                    let query = EntityQuery::<Self, #backend_marker>::new()
-                        .filter_with_entity_matching(&where_input);
-                    let rows = hook_ctx
-                        .__fetch_bounded_mutation_sentinel(query, limit)
-                        .await?;
-                    let maximum = usize::try_from(limit.get())
-                        .map_err(|_| Self::__gom_runtime_error("bounded update limit conversion overflow"))?;
-                    if rows.len() > maximum {
-                        return ::std::result::Result::Ok(::graphql_orm::graphql::orm::BoundedMutationOutcome::LimitExceeded {
-                            maximum: limit.get(),
-                        });
-                    }
-                    for row in &rows {
-                        db.ensure_writable_row(::std::option::Option::None, #entity_name_lit,
-                            <Self as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-                            ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                            row as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                        ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    }
-                    let selected = u32::try_from(rows.len())
-                        .map_err(|_| Self::__gom_runtime_error("bounded update selected-row count overflow"))?;
-                    let keys = rows.iter().map(Self::__gom_entity_key).collect::<::std::vec::Vec<_>>();
-                    let mut affected = 0u32;
-                    for key in keys {
-                        if Self::__gom_update_by_key_with_mutation_context(hook_ctx, &key, input.clone()).await?.is_some() {
-                            affected = affected.checked_add(1)
-                                .ok_or_else(|| Self::__gom_runtime_error("bounded update affected-row count overflow"))?;
-                        }
-                    }
-                    if affected != selected {
-                        return ::std::result::Result::Err(Self::__gom_runtime_error("bounded update cardinality changed"));
-                    }
-                    ::std::result::Result::Ok(::graphql_orm::graphql::orm::BoundedMutationOutcome::Applied { affected })
-                }.await;
-                    __gom_write_tracker.finish(&__gom_result);
-                    __gom_result
+                    ::graphql_orm::__private::repository_write::__composite_update_where_bounded_in_context::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        where_input,
+                        input,
+                        limit,
+                    )
+                    .await
                 }
 
                 #[doc(hidden)]
@@ -8032,52 +7309,13 @@ fn generate_graphql_operations_unfiltered(
                     where_input: #where_input,
                     limit: ::graphql_orm::graphql::orm::MutationLimit,
                 ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::BoundedMutationOutcome> {
-                    let __gom_write_tracker = hook_ctx.__track_writes();
-                    let __gom_result: ::graphql_orm::Result<::graphql_orm::graphql::orm::BoundedMutationOutcome> = async {
-                    hook_ctx.database()?.ensure_row_write_provider(#entity_name_lit, <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy).map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    where_input.__gom_require_scalar_write_filter().map_err(::graphql_orm::graphql::errors::sqlx_error_from_public)?;
-                    use ::graphql_orm::graphql::orm::{DatabaseFilter, EntityQuery};
-                    let db = hook_ctx.__policy();
-                    Self::__gom_require_repository_write_policy(&db)?;
-                    if where_input.is_empty() {
-                        return ::std::result::Result::Err(Self::__gom_runtime_error("bounded delete requires a non-empty typed filter"));
-                    }
-                    let query = EntityQuery::<Self, #backend_marker>::new()
-                        .filter_with_entity_matching(&where_input);
-                    let rows = hook_ctx
-                        .__fetch_bounded_mutation_sentinel(query, limit)
-                        .await?;
-                    let maximum = usize::try_from(limit.get())
-                        .map_err(|_| Self::__gom_runtime_error("bounded delete limit conversion overflow"))?;
-                    if rows.len() > maximum {
-                        return ::std::result::Result::Ok(::graphql_orm::graphql::orm::BoundedMutationOutcome::LimitExceeded {
-                            maximum: limit.get(),
-                        });
-                    }
-                    for row in &rows {
-                        db.ensure_writable_row(::std::option::Option::None, #entity_name_lit,
-                            <Self as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-                            ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                            row as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                        ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    }
-                    let selected = u32::try_from(rows.len())
-                        .map_err(|_| Self::__gom_runtime_error("bounded delete selected-row count overflow"))?;
-                    let keys = rows.iter().map(Self::__gom_entity_key).collect::<::std::vec::Vec<_>>();
-                    let mut affected = 0u32;
-                    for key in keys {
-                        if Self::__gom_delete_by_key_with_mutation_context(hook_ctx, &key).await? {
-                            affected = affected.checked_add(1)
-                                .ok_or_else(|| Self::__gom_runtime_error("bounded delete affected-row count overflow"))?;
-                        }
-                    }
-                    if affected != selected {
-                        return ::std::result::Result::Err(Self::__gom_runtime_error("bounded delete cardinality changed"));
-                    }
-                    ::std::result::Result::Ok(::graphql_orm::graphql::orm::BoundedMutationOutcome::Applied { affected })
-                }.await;
-                    __gom_write_tracker.finish(&__gom_result);
-                    __gom_result
+                    ::graphql_orm::__private::repository_write::__composite_delete_where_bounded_in_context::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        where_input,
+                        limit,
+                    )
+                    .await
                 }
 
                 #[doc(hidden)]
@@ -8085,47 +7323,175 @@ fn generate_graphql_operations_unfiltered(
                     hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     key: &#key_type,
                     expected: #where_input,
-                    mut input: #update_input,
+                    input: #update_input,
                 ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::PredicateUpdateOutcome<Self>> {
-                    let __gom_write_tracker = hook_ctx.__track_writes();
-                    let __gom_result: ::graphql_orm::Result<::graphql_orm::graphql::orm::PredicateUpdateOutcome<Self>> = async {
-                    hook_ctx.database()?.ensure_row_write_provider(#entity_name_lit, <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy).map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    use ::graphql_orm::graphql::orm::{DatabaseFilter, EntityQuery, OrmBackend, SqlDialect};
-                    let db = hook_ctx.__policy();
-                    Self::__gom_require_repository_write_policy(&db)?;
-                    if expected.is_empty() {
-                        return ::std::result::Result::Err(Self::__gom_runtime_error("conditional update requires a non-empty typed expected predicate"));
-                    }
-                    if expected.requires_in_memory_filtering(<#backend_marker as OrmBackend>::DIALECT) {
-                        return ::std::result::Result::Err(Self::__gom_runtime_error("conditional update predicate must be fully database-renderable"));
-                    }
+                    ::graphql_orm::__private::repository_write::__composite_update_if_in_context::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        key,
+                        expected,
+                        input,
+                    )
+                    .await
+                }
+
+                #upsert_helper_methods
+
+                pub async fn insert(db: &::graphql_orm::db::Database<#backend_marker>, input: #create_input) -> ::graphql_orm::Result<Self> {
+                    ::graphql_orm::__private::repository_write::__run_mutation_context_insert::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        db,
+                        input,
+                    )
+                    .await
+                }
+
+                pub async fn insert_if_absent(
+                    db: &::graphql_orm::db::Database<#backend_marker>, input: #create_input,
+                ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::InsertIfAbsentOutcome<Self>> {
+                    ::graphql_orm::__private::repository_write::__run_mutation_context_insert_if_absent::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        db,
+                        input,
+                    )
+                    .await
+                }
+
+                pub async fn update_by_key(
+                    db: &::graphql_orm::db::Database<#backend_marker>, key: &#key_type, input: #update_input,
+                ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
+                    ::graphql_orm::__private::repository_write::__run_mutation_context_update_by_key::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        db,
+                        key,
+                        input,
+                    )
+                    .await
+                }
+
+                pub async fn delete_by_key(
+                    db: &::graphql_orm::db::Database<#backend_marker>, key: &#key_type,
+                ) -> ::graphql_orm::Result<bool> {
+                    ::graphql_orm::__private::repository_write::__run_mutation_context_delete_by_key::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        db,
+                        key,
+                    )
+                    .await
+                }
+
+                pub async fn update_where_bounded(
+                    db: &::graphql_orm::db::Database<#backend_marker>,
+                    where_input: #where_input,
+                    input: #update_input,
+                    limit: ::graphql_orm::graphql::orm::MutationLimit,
+                ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::BoundedMutationOutcome> {
+                    ::graphql_orm::__private::repository_write::__run_mutation_context_update_where_bounded::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        db,
+                        where_input,
+                        input,
+                        limit,
+                    )
+                    .await
+                }
+
+                pub async fn delete_where_bounded(
+                    db: &::graphql_orm::db::Database<#backend_marker>,
+                    where_input: #where_input,
+                    limit: ::graphql_orm::graphql::orm::MutationLimit,
+                ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::BoundedMutationOutcome> {
+                    ::graphql_orm::__private::repository_write::__run_mutation_context_delete_where_bounded::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        db,
+                        where_input,
+                        limit,
+                    )
+                    .await
+                }
+
+                pub async fn update_if(
+                    db: &::graphql_orm::db::Database<#backend_marker>,
+                    key: &#key_type,
+                    expected: #where_input,
+                    input: #update_input,
+                ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::PredicateUpdateOutcome<Self>> {
+                    ::graphql_orm::__private::repository_write::__run_mutation_context_update_if::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        db,
+                        key,
+                        expected,
+                        input,
+                    )
+                    .await
+                }
+
+                #upsert_repository_method
+            }
+
+            impl ::graphql_orm::__private::repository_write::GeneratedCompositeKeyRepository for #struct_name {
+                type RepoBackend = #backend_marker;
+                type Key = #key_type;
+                type CreateInput = #create_input;
+                type UpdateInput = #update_input;
+                type WhereInput = #where_input;
+
+                const __GOM_CREATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedCreateField<#create_input>] = Self::__GOM_CREATE_FIELDS;
+                const __GOM_UPDATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedUpdateField<#update_input>] = Self::__GOM_UPDATE_FIELDS;
+                const __GOM_INSERT_COLUMNS: &'static [&'static str] = &[#(#upsert_insert_column_literals),*];
+                const __GOM_INSERT_VALUES: &'static [&'static str] = &[#(#upsert_insert_value_literals),*];
+                const __GOM_INSERT_IF_ABSENT_CONFLICTS: &'static [&'static str] = &[#(#insert_if_absent_conflict_literals),*];
+                const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &[#(#create_mutation_field_literals),*];
+                const __GOM_MANAGED_VERSION_COLUMN: ::std::option::Option<&'static str> = #managed_version_column_option;
+                // SQL Server can store a temporal key in a different spelling from the
+                // caller's, so its hook IDs come from the stored row.
+                const __GOM_EVENT_ID_FROM_STORED_ROW: bool = #mssql_composite_writes;
+
+                fn __gom_entity_key(&self) -> Self::Key {
+                    Self::__gom_entity_key(self)
+                }
+
+                fn __gom_key_values(key: &Self::Key) -> ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> {
+                    Self::__gom_key_values(key)
+                }
+
+                fn __gom_key_from_create_input(input: &Self::CreateInput) -> Self::Key {
+                    #key_type { #(#key_from_input)* }
+                }
+
+                #[allow(unused_imports, unused_variables)]
+                fn __gom_insert_binds(
+                    input: &Self::CreateInput,
+                ) -> ::graphql_orm::Result<::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>> {
+                    use ::graphql_orm::graphql::orm::SqlValue;
+                    let mut bind_values: ::std::vec::Vec<SqlValue> = ::std::vec::Vec::new();
+                    #(#insert_binds_repo)*
+                    ::std::result::Result::Ok(bind_values)
+                }
+
+                #[allow(unused_variables)]
+                fn __gom_validate_create_input(input: &Self::CreateInput) -> ::graphql_orm::Result<()> {
+                    #(#repository_create_temporal_checks)*
+                    ::std::result::Result::Ok(())
+                }
+
+                #[allow(unused_variables)]
+                fn __gom_validate_update_input(input: &Self::UpdateInput) -> ::graphql_orm::Result<()> {
                     #(#update_input_checks)*
-                    let ::std::option::Option::Some(current_entity) = Self::__gom_fetch_by_key_on(hook_ctx, key).await? else {
-                        return ::std::result::Result::Ok(::graphql_orm::graphql::orm::PredicateUpdateOutcome::NotFound);
-                    };
-                    db.ensure_writable_row(::std::option::Option::None, #entity_name_lit,
-                        <Self as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-                        ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                        &current_entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    let mut write_ctx = ::graphql_orm::graphql::orm::WriteInputContext::internal(#entity_name_lit, hook_ctx);
-                    db.run_before_update_with_context(
-                        &mut write_ctx,
-                        ::std::option::Option::Some(&current_entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
-                        &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    <Self as ::graphql_orm::graphql::orm::Entity>::authorize_repository_update_fields(
-                        &db,
-                        ::std::option::Option::Some(&current_entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
-                        &input as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await?;
-                    Self::__gom_authorize_repository_update_field_writes(
-                        &db,
-                        ::std::option::Option::Some(&current_entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
-                        &input,
-                    ).await?;
+                    ::std::result::Result::Ok(())
+                }
+
+                #[allow(unused_mut, unused_variables)]
+                fn __gom_build_update_assignments(
+                    input: &Self::UpdateInput,
+                ) -> ::graphql_orm::Result<(
+                    ::std::vec::Vec<::std::string::String>,
+                    ::std::vec::Vec<&'static str>,
+                    ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>,
+                )> {
+                    use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect};
                     let mut set_clauses: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
-                    let mut changed_fields: ::std::vec::Vec<&str> = ::std::vec::Vec::new();
+                    let mut changed_fields: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
                     let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
                     #update_assignments_repo_call
                     let dialect = <#backend_marker as OrmBackend>::DIALECT;
@@ -8141,160 +7507,37 @@ fn generate_graphql_operations_unfiltered(
                         ));
                     }
                     #repository_version_assignment
-                    if set_clauses.is_empty() {
-                        return ::std::result::Result::Err(Self::__gom_runtime_error("No fields to update"));
-                    }
-                    let expected_query = EntityQuery::<Self, #backend_marker>::new().filter(&expected);
-                    let (delete_sql, expected_values) = expected_query.try_build_delete_sql()?;
-                    let expected_clause = delete_sql.split_once(" WHERE ")
-                        .map(|(_, clause)| clause)
-                        .ok_or_else(|| Self::__gom_runtime_error("conditional predicate rendered empty SQL"))?;
-                    Self::__gom_require_managed_version_headroom(&current_entity)?;
-                    let before_state = Self::__gom_capture_entity_state(&current_entity)?;
-                    let changes = ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&changed_fields, &values);
-                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
-                        phase: ::graphql_orm::graphql::orm::MutationPhase::Before,
-                        action: ::graphql_orm::graphql::orm::ChangeAction::Updated,
-                        entity_name: #entity_name_lit, table_name: #table_name,
-                        metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: #current_event_id, changes: changes.clone(),
-                        before_state: ::std::option::Option::Some(before_state.clone()), after_state: ::std::option::Option::None,
-                    }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    let key_start = values.len() + 1;
-                    let expected_start = key_start + <Self as ::graphql_orm::graphql::orm::DatabaseEntity>::PRIMARY_KEYS.len();
-                    let expected_clause = Self::__gom_rebind_sql(expected_clause, expected_start);
-                    let sql = Self::__gom_rebind_sql(&::std::format!(
-                        "UPDATE {} SET {} WHERE {}{} AND ({expected_clause})",
-                        dialect.render_table_identifier_path(#table_name),
-                        set_clauses.join(", "),
-                        Self::__gom_key_where_clause_at(key_start),
-                        Self::__gom_managed_version_guard(),
-                    ), 1);
-                    values.extend(Self::__gom_key_values(key));
-                    values.extend(expected_values);
-                    let result = hook_ctx.execute(&sql, &values,).await?;
-                    match <#backend_marker as ::graphql_orm::graphql::orm::WriteBackend>::rows_affected(&result) {
-                        0 => {
-                            return if Self::__gom_fetch_by_key_on(hook_ctx, key).await?.is_some() {
-                                ::std::result::Result::Ok(::graphql_orm::graphql::orm::PredicateUpdateOutcome::PredicateConflict)
-                            } else {
-                                ::std::result::Result::Ok(::graphql_orm::graphql::orm::PredicateUpdateOutcome::NotFound)
-                            };
-                        }
-                        1 => {}
-                        _ => return ::std::result::Result::Err(Self::__gom_runtime_error("conditional complete-key update affected more than one row")),
-                    }
-                    let entity = Self::__gom_fetch_by_key_on(hook_ctx, key).await?
-                        .ok_or(::graphql_orm::sqlx::Error::RowNotFound)?;
-                    #repository_post_image_check
-                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
-                        phase: ::graphql_orm::graphql::orm::MutationPhase::After,
-                        action: ::graphql_orm::graphql::orm::ChangeAction::Updated,
-                        entity_name: #entity_name_lit, table_name: #table_name,
-                        metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: #targeted_event_id, changes,
-                        before_state: ::std::option::Option::Some(before_state), after_state: ::std::option::Option::Some(Self::__gom_capture_entity_state(&entity)?),
-                    }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    Self::__gom_queue_changed_event(hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Updated, ::std::option::Option::Some(&entity)).await?;
-                    ::std::result::Result::Ok(::graphql_orm::graphql::orm::PredicateUpdateOutcome::Updated(entity))
-                }.await;
-                    __gom_write_tracker.finish(&__gom_result);
-                    __gom_result
+                    ::std::result::Result::Ok((set_clauses, changed_fields, values))
                 }
 
-                #upsert_helper_methods
-
-                pub async fn insert(db: &::graphql_orm::db::Database<#backend_marker>, input: #create_input) -> ::graphql_orm::Result<Self> {
-                    let mut context = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin(
-                    db,
-                    ::graphql_orm::graphql::orm::TransactionMode::Default,
-                ).await?;
-                    let entity = context.insert::<Self>(input).await?;
-                    context.commit_and_emit().await?;
-                    ::std::result::Result::Ok(entity)
+                fn __gom_capture_state(&self) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::EntityState> {
+                    Self::__gom_capture_entity_state(self)
                 }
 
-                pub async fn insert_if_absent(
-                    db: &::graphql_orm::db::Database<#backend_marker>, input: #create_input,
-                ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::InsertIfAbsentOutcome<Self>> {
-                    let mut context = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin(
-                    db,
-                    ::graphql_orm::graphql::orm::TransactionMode::Default,
-                ).await?;
-                    let outcome = context.insert_if_absent::<Self>(input).await?;
-                    context.commit_and_emit().await?;
-                    ::std::result::Result::Ok(outcome)
+                fn __gom_require_version_headroom(&self) -> ::graphql_orm::Result<()> {
+                    Self::__gom_require_managed_version_headroom(self)
                 }
 
-                pub async fn update_by_key(
-                    db: &::graphql_orm::db::Database<#backend_marker>, key: &#key_type, input: #update_input,
-                ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                    let mut context = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin(
-                    db,
-                    ::graphql_orm::graphql::orm::TransactionMode::Default,
-                ).await?;
-                    let entity = context.update_by_key::<Self>(key, input).await?;
-                    context.commit_and_emit().await?;
-                    ::std::result::Result::Ok(entity)
+                fn __gom_validate_scalar_write_filter(filter: &Self::WhereInput) -> ::graphql_orm::Result<()> {
+                    filter.__gom_require_scalar_write_filter().map_err(::graphql_orm::graphql::errors::sqlx_error_from_public)
                 }
 
-                pub async fn delete_by_key(
-                    db: &::graphql_orm::db::Database<#backend_marker>, key: &#key_type,
-                ) -> ::graphql_orm::Result<bool> {
-                    let mut context = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin(
-                    db,
-                    ::graphql_orm::graphql::orm::TransactionMode::Default,
-                ).await?;
-                    let deleted = context.delete_by_key::<Self>(key).await?;
-                    context.commit_and_emit().await?;
-                    ::std::result::Result::Ok(deleted)
+                #[allow(unused_variables)]
+                fn __gom_fetch_existing_after_conflict<'a>(
+                    hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                    key: &'a Self::Key,
+                    lookup_input: &'a Self::CreateInput,
+                ) -> impl ::std::future::Future<Output = ::graphql_orm::Result<::std::option::Option<Self>>> + ::std::marker::Send + 'a {
+                    #fetch_existing_after_conflict
                 }
 
-                pub async fn update_where_bounded(
-                    db: &::graphql_orm::db::Database<#backend_marker>,
-                    where_input: #where_input,
-                    input: #update_input,
-                    limit: ::graphql_orm::graphql::orm::MutationLimit,
-                ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::BoundedMutationOutcome> {
-                    let mut context = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin(
-                    db,
-                    ::graphql_orm::graphql::orm::TransactionMode::StateMachine,
-                ).await?;
-                    let outcome = context.update_where_bounded::<Self>(where_input, input, limit).await?;
-                    context.commit_and_emit().await?;
-                    ::std::result::Result::Ok(outcome)
+                fn __gom_queue_change<'a>(
+                    hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                    action: ::graphql_orm::graphql::orm::ChangeAction,
+                    entity: &'a Self,
+                ) -> impl ::std::future::Future<Output = ::graphql_orm::Result<()>> + ::std::marker::Send + 'a {
+                    Self::__gom_queue_changed_event(hook_ctx, action, ::std::option::Option::Some(entity))
                 }
-
-                pub async fn delete_where_bounded(
-                    db: &::graphql_orm::db::Database<#backend_marker>,
-                    where_input: #where_input,
-                    limit: ::graphql_orm::graphql::orm::MutationLimit,
-                ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::BoundedMutationOutcome> {
-                    let mut context = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin(
-                    db,
-                    ::graphql_orm::graphql::orm::TransactionMode::StateMachine,
-                ).await?;
-                    let outcome = context.delete_where_bounded::<Self>(where_input, limit).await?;
-                    context.commit_and_emit().await?;
-                    ::std::result::Result::Ok(outcome)
-                }
-
-                pub async fn update_if(
-                    db: &::graphql_orm::db::Database<#backend_marker>,
-                    key: &#key_type,
-                    expected: #where_input,
-                    input: #update_input,
-                ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::PredicateUpdateOutcome<Self>> {
-                    let mut context = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin(
-                    db,
-                    ::graphql_orm::graphql::orm::TransactionMode::Default,
-                ).await?;
-                    let outcome = context.update_if::<Self>(key, expected, input).await?;
-                    context.commit_and_emit().await?;
-                    ::std::result::Result::Ok(outcome)
-                }
-
-                #upsert_repository_method
             }
 
             impl ::graphql_orm::graphql::orm::MutationContextInsert<#backend_marker> for #struct_name {
@@ -8322,17 +7565,12 @@ fn generate_graphql_operations_unfiltered(
                     context: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>, key: &'a Self::Key,
                 ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<::std::option::Option<Self>>> {
                     ::std::boxed::Box::pin(async move {
-                        let entity = Self::__gom_fetch_by_key_on(context, key).await?;
-                        if let ::std::option::Option::Some(entity) = entity.as_ref() {
-                            if !context.__policy().can_read_row(::std::option::Option::None, #entity_name_lit,
-                                <Self as ::graphql_orm::graphql::orm::Entity>::metadata().read_policy,
-                                ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                                entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                            ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)? {
-                                return ::std::result::Result::Ok(::std::option::Option::None);
-                            }
-                        }
-                        ::std::result::Result::Ok(entity)
+                        ::graphql_orm::__private::repository_write::__composite_find_by_key_in_context::<Self, #backend_marker>(
+                            ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                            context,
+                            key,
+                        )
+                        .await
                     })
                 }
             }
@@ -8492,26 +7730,27 @@ fn generate_graphql_operations_unfiltered(
                 db: &::graphql_orm::db::Database<#backend_marker>, where_input: #where_input,
                 input: #update_input, limit: ::graphql_orm::graphql::orm::MutationLimit,
             ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::BoundedMutationOutcome> {
-                let mut context = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin(
+                ::graphql_orm::__private::repository_write::__run_mutation_context_update_where_bounded::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     db,
-                    ::graphql_orm::graphql::orm::TransactionMode::StateMachine,
-                ).await?;
-                let outcome = context.update_where_bounded::<Self>(where_input, input, limit).await?;
-                context.commit_and_emit().await?;
-                ::std::result::Result::Ok(outcome)
+                    where_input,
+                    input,
+                    limit,
+                )
+                .await
             }
 
             pub async fn delete_where_bounded(
                 db: &::graphql_orm::db::Database<#backend_marker>, where_input: #where_input,
                 limit: ::graphql_orm::graphql::orm::MutationLimit,
             ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::BoundedMutationOutcome> {
-                let mut context = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin(
+                ::graphql_orm::__private::repository_write::__run_mutation_context_delete_where_bounded::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     db,
-                    ::graphql_orm::graphql::orm::TransactionMode::StateMachine,
-                ).await?;
-                let outcome = context.delete_where_bounded::<Self>(where_input, limit).await?;
-                context.commit_and_emit().await?;
-                ::std::result::Result::Ok(outcome)
+                    where_input,
+                    limit,
+                )
+                .await
             }
         }
     } else {
@@ -10919,5 +10158,172 @@ mod changed_resolver_tests {
                 "Changed must delegate to the shared stream runtime"
             );
         }
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod hoisted_write_modes_tests {
+    use super::generate_graphql_operations;
+
+    fn body_of<'a>(generated: &'a str, signature: &str) -> &'a str {
+        let start = generated
+            .find(signature)
+            .unwrap_or_else(|| panic!("generated code missing `{signature}`"));
+        let rest = &generated[start..];
+        let end = rest[signature.len()..]
+            .find("async fn ")
+            .map_or(rest.len(), |next| next + signature.len());
+        &rest[..end]
+    }
+
+    #[test]
+    fn upsert_cas_append_only_and_composite_writes_delegate_to_private_helpers() {
+        let upsert_cas = generate_graphql_operations(&syn::parse_quote! {
+            #[graphql_entity(
+                backend = "sqlite",
+                table = "upsert_cas_items",
+                unique_composite = "tenant_id,code",
+                upsert = "tenant_id,code"
+            )]
+            struct UpsertCasItem {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                id: String,
+                tenant_id: String,
+                code: String,
+                title: String,
+                #[graphql_orm(version = "managed", default = "0")]
+                version: i64,
+            }
+        })
+        .unwrap()
+        .to_string();
+        assert!(body_of(&upsert_cas, "pub async fn upsert (").contains("__upsert ::"));
+        assert!(body_of(&upsert_cas, "pub async fn upsert_many <").contains("__upsert_many ::"));
+        assert!(
+            body_of(&upsert_cas, "async fn __gom_upsert_with_mutation_context <")
+                .contains("__upsert_in_context ::")
+        );
+        assert!(
+            body_of(&upsert_cas, "async fn __gom_fetch_by_upsert_key_on (")
+                .contains("__fetch_by_upsert_key ::")
+        );
+        assert!(
+            body_of(&upsert_cas, "pub async fn compare_and_swap (")
+                .contains("__compare_and_swap ::")
+        );
+        assert!(
+            body_of(
+                &upsert_cas,
+                "async fn __gom_compare_and_swap_with_mutation_context <"
+            )
+            .contains("__compare_and_swap_in_context ::")
+        );
+        assert!(upsert_cas.contains("GeneratedUpsertRepository for UpsertCasItem"));
+        assert!(upsert_cas.contains("GeneratedCompareAndSwapRepository for UpsertCasItem"));
+
+        let append_only = generate_graphql_operations(&syn::parse_quote! {
+            #[graphql_entity(backend = "sqlite", table = "append_events", append_only = true)]
+            struct AppendEvent {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                id: String,
+                payload: String,
+            }
+        })
+        .unwrap()
+        .to_string();
+        assert!(
+            body_of(&append_only, "pub async fn insert (")
+                .contains("__run_mutation_context_insert ::")
+        );
+        assert!(
+            body_of(
+                &append_only,
+                "async fn __gom_insert_with_mutation_context <"
+            )
+            .contains("__append_only_insert_in_context ::")
+        );
+        assert!(
+            body_of(&append_only, "async fn __gom_fetch_by_id_locking (")
+                .contains("__append_only_fetch_by_id_locking ::")
+        );
+        assert!(append_only.contains("GeneratedAppendOnlyRepository for AppendEvent"));
+
+        let composite = generate_graphql_operations(&syn::parse_quote! {
+            #[graphql_entity(
+                backend = "sqlite",
+                table = "composite_rows",
+                repository_mutations = true,
+                upsert = "part_key,item_key"
+            )]
+            struct CompositeRow {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                part_key: String,
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                item_key: String,
+                label: String,
+            }
+        })
+        .unwrap()
+        .to_string();
+        assert!(
+            body_of(&composite, "async fn __gom_fetch_by_key_locking (")
+                .contains("__composite_fetch_by_key_locking ::")
+        );
+        assert!(
+            body_of(&composite, "async fn __gom_insert_with_mutation_context (")
+                .contains("__composite_insert_in_context ::")
+        );
+        assert!(
+            body_of(
+                &composite,
+                "async fn __gom_insert_if_absent_with_mutation_context ("
+            )
+            .contains("__composite_insert_if_absent_in_context ::")
+        );
+        assert!(
+            body_of(
+                &composite,
+                "async fn __gom_update_by_key_with_mutation_context ("
+            )
+            .contains("__composite_update_by_key_in_context ::")
+        );
+        assert!(
+            body_of(
+                &composite,
+                "async fn __gom_delete_by_key_with_mutation_context ("
+            )
+            .contains("__composite_delete_by_key_in_context ::")
+        );
+        assert!(
+            body_of(
+                &composite,
+                "async fn __gom_update_where_bounded_with_mutation_context ("
+            )
+            .contains("__composite_update_where_bounded_in_context ::")
+        );
+        assert!(
+            body_of(
+                &composite,
+                "async fn __gom_delete_where_bounded_with_mutation_context ("
+            )
+            .contains("__composite_delete_where_bounded_in_context ::")
+        );
+        assert!(
+            body_of(
+                &composite,
+                "async fn __gom_update_if_with_mutation_context ("
+            )
+            .contains("__composite_update_if_in_context ::")
+        );
+        assert!(
+            body_of(&composite, "pub async fn update_by_key (")
+                .contains("__run_mutation_context_update_by_key ::")
+        );
+        assert!(composite.contains("GeneratedCompositeKeyRepository for CompositeRow"));
+        assert!(composite.contains("GeneratedUpsertRepository for CompositeRow"));
     }
 }

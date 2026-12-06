@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.288.0 merges main's 0.282.0 to 0.286.0 changes (hoisted repository
+write helpers, default runtime GraphQL `max_depth` 20, SQLite migration rebuild
+fixes and opt-in opaque-index replacement) into the breaking line.
+[Migration](../../MIGRATION.md#sync-main-workspace-202612061-into-the-breaking-release).
+
 Version 0.287.0 replaces the full-in-memory `&BTreeMap<String, Vec<BackupRow>>`
 argument on `GraphqlOrmBackupRuntime::restore_backup_rows` (and the free
 function `restore_backup_rows`) with a per-table streaming
@@ -41,6 +46,33 @@ Version 0.266.0 re-exports operation catalog 0.24.0, whose
 `GraphqlSemanticTypeRef` now implements `Drop` and, with `parse_graphql_type`,
 is limited to 16 nested lists.
 [Migration](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047)
+
+Version 0.286.0 fixes SQLite live table rebuilds on legacy unquoted
+`CONSTRAINT` names (#1143), supports SQLite `SetCompositeUniques` alongside
+`CreateIndex`, `DropIndex`, and additive `AddColumn` steps on the same table
+(#1144), and adds `OpaqueIndexReplacements` with `*_with_replacements`
+`SchemaManager` planning methods for scoped opt-in replacement of reviewed
+opaque catalog indexes while keeping `PlanOptions` unchanged, default planning
+fail-closed, and replacement destructive (#1145).
+[Migration](../../MIGRATION.md#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement).
+
+Version 0.285.0 hoists the remaining generated repository write state machines
+(`upsert`, `upsert_many`, `compare_and_swap`, append-only `insert`,
+composite-key mutations, and standalone bounded write wrappers) into hardened
+doc-hidden `graphql_orm::__private::repository_write` helpers, deduplicates
+runtime bulk-update and bulk-delete loops, extends shared `scalar_object`
+dispatch to entities with `federation_key` and `derived_scalar` fields, and
+adds the `--shape write-modes` fixture to `scripts/measure-macro-expansion.py`
+without changing generated public APIs, GraphQL SDL, or SQL.
+It also raises `RuntimeGraphqlLimits::default().max_depth` from `16` to
+`20` so standard `graphql@17` introspection queries (depth 17) succeed out of
+the box while keeping all other defaults and `restricted_by` clamping intact.
+[Migration](../../MIGRATION.md#02850-hoisted-repository-writes-and-default-runtime-graphql-max-depth-20).
+
+Version 0.282.0 changes no behaviour: it covers the `search_relation`
+primary-key policy cache for Uuid, Bool, Bytes and composite target keys and
+corrects the notes on that cache.
+[Migration](../../MIGRATION.md#02820-search-relation-primary-key-cache-coverage).
 
 Version 0.281.0 optimizes batched `search_relation` field-policy checks by
 triggering per-key database-equality rechecks only when a chunk contains a

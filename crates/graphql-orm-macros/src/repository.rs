@@ -614,11 +614,13 @@ fn is_async_graphql_output_impl(item: &syn::ItemImpl) -> bool {
     if path
         .segments
         .iter()
-        .any(|segment| segment.ident == "wrapper_object")
-        && path
-            .segments
-            .last()
-            .is_some_and(|segment| segment.ident == "GeneratedScalarObjectFields")
+        .any(|segment| segment.ident == "wrapper_object" || segment.ident == "scalar_object")
+        && path.segments.last().is_some_and(|segment| {
+            matches!(
+                segment.ident.to_string().as_str(),
+                "GeneratedScalarObjectFields" | "GeneratedContextScalarObjectFields"
+            )
+        })
     {
         return true;
     }

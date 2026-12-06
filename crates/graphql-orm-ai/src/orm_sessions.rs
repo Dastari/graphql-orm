@@ -83,6 +83,7 @@ pub struct OrmAiSessionService {
     principal_projection: Option<Arc<crate::AiPrincipalProjection>>,
     submission_admission: Option<crate::principal_projection::AiSubmissionAdmission>,
     entity_references: Option<crate::AiEntityReferenceRegistry>,
+    clock: Arc<dyn agql_auth::Clock>,
 }
 
 impl OrmAiSessionService {
@@ -136,7 +137,26 @@ impl OrmAiSessionService {
             principal_projection: None,
             submission_admission: None,
             entity_references: None,
+            clock: Arc::new(agql_auth::SystemClock),
         }
+    }
+
+    /// Overrides the clock used to stamp persisted session, message, and
+    /// initial run scheduling timestamps (`next_attempt_at`, `created_at`,
+    /// `last_activity_at`).
+    ///
+    /// Defaults to [`agql_auth::SystemClock`] when not called. Sharing one
+    /// clock across `OrmAiSessionService` and [`crate::OrmAiRunService`]
+    /// keeps new runs claimable exactly when the run service's clock says
+    /// they are due.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn agql_auth::Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    fn now_unix_seconds(&self) -> i64 {
+        self.clock.now().unix_timestamp()
     }
 
     /// Accepts per-message entity references of the registry's kinds.
@@ -1093,7 +1113,7 @@ impl AiSessionService for OrmAiSessionService {
         let inbox_event_id = Uuid::new_v4();
         let (owner_principal_kind, owner_subject) = principal_identity(principal);
         let owner_subject = owner_subject.to_owned();
-        let now = unix_seconds();
+        let now = self.now_unix_seconds();
         let protection_policy = self.protection_policy(principal, &scope).await?;
         let protected_inbox_event = self
             .protect_value(
@@ -1249,11 +1269,11 @@ impl AiSessionService for OrmAiSessionService {
                 payload,
             )
             .await?;
+        let now = self.now_unix_seconds();
         let record = self
             .database
             .transaction(TransactionMode::StateMachine, move |tx| {
                 Box::pin(async move {
-                    let now = unix_seconds();
                     let current = tx
                         .find_by_id::<AiSessionRecord>(&session.id)
                         .await
@@ -1412,7 +1432,7 @@ impl AiSessionService for OrmAiSessionService {
         let client_mutation_id = input.client_mutation_id;
         let expected_title_revision = input.expected_title_revision;
         let actor = AiSessionTitleActor::User.as_str().to_owned();
-        let now = unix_seconds();
+        let now = self.now_unix_seconds();
         let record = self
             .database
             .transaction(TransactionMode::StateMachine, move |tx| {
@@ -1589,7 +1609,7 @@ impl AiSessionService for OrmAiSessionService {
             .await?;
         let expected_kind = principal_identity(principal).0;
         let expected_subject = principal.subject().to_owned();
-        let now = unix_seconds();
+        let now = self.now_unix_seconds();
         self.database
             .transaction(TransactionMode::StateMachine, move |tx| {
                 Box::pin(async move {
@@ -1844,7 +1864,7 @@ impl AiSessionService for OrmAiSessionService {
         let session_id = input.session_id;
         let client_message_id = input.client_message_id;
         let attachments = deduplicated_attachments;
-        let now = unix_seconds();
+        let now = self.now_unix_seconds();
 
         self.database
             .transaction(TransactionMode::StateMachine, move |tx| {
@@ -2279,7 +2299,7 @@ impl OrmAiSessionService {
         };
         let (expected_kind, expected_subject) = principal_identity(principal);
         let expected_subject = expected_subject.to_owned();
-        let now = unix_seconds();
+        let now = self.now_unix_seconds();
         let record = self
             .database
             .transaction(TransactionMode::StateMachine, move |tx| {
@@ -2354,18 +2374,7 @@ fn is_owner(principal: &AuthPrincipal, session: &AiSessionRecord) -> bool {
 }
 
 fn validate_scope(scope: &AiScope) -> Result<(), AiError> {
-    if scope.kind.trim().is_empty()
-        || scope.id.trim().is_empty()
-        || scope.kind.len() > 128
-        || scope.id.len() > 512
-        || scope
-            .tenant_id
-            .as_ref()
-            .is_some_and(|tenant| tenant.trim().is_empty() || tenant.len() > 512)
-    {
-        return Err(AiError::InvalidInput("invalid AI scope".to_owned()));
-    }
-    Ok(())
+    crate::domain::validate_ai_scope(scope, "invalid AI scope")
 }
 
 /// Returns whether two reads of the same session admit one bootstrap snapshot.
@@ -2511,10 +2520,6 @@ fn message_content_hash(
         }
     }
     hex::encode(hash.finalize())
-}
-
-fn unix_seconds() -> i64 {
-    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
 pub(crate) fn map_protection(error: crate::ContentProtectionError) -> AiError {

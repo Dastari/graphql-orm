@@ -5,6 +5,7 @@
 //! prove that both identities are durable, that the resolved subscription is
 //! what rules and authority classify, and that a removed or replaced
 //! subscription closes the wait as `capability_stale`.
+use super::brokered_support::{WaitBrokerAuthority, WaitCurrentIndex, WaitRevocationVersion};
 use super::*;
 use crate::{
     AI_CAPABILITY_EXECUTE_TOOL_ID, AiCapabilityBrokerOperation, AiCapabilityBrokerSession,
@@ -13,112 +14,6 @@ use crate::{
     AiProviderCapabilitySessionBinding, ModelInputBlock, ModelReasoningEffort, ModelToolDefinition,
     ProviderCapabilities, ProviderKind,
 };
-
-/// The broker's current index: the fixture's in-process subscription index,
-/// replaceable so a test can remove the entry under a parked wait.
-pub(super) struct WaitCurrentIndex(std::sync::RwLock<Arc<AiCapabilityIndex>>);
-
-impl WaitCurrentIndex {
-    pub(super) fn compiled(
-        target_id: &crate::GraphqlExecutionTargetId,
-        semantics: &GraphqlSemanticCatalog,
-        catalog: &crate::AiGraphqlSubscriptionCapabilityCatalog,
-    ) -> Self {
-        Self(std::sync::RwLock::new(Arc::new(Self::index(
-            target_id, semantics, catalog, true,
-        ))))
-    }
-
-    fn index(
-        target_id: &crate::GraphqlExecutionTargetId,
-        semantics: &GraphqlSemanticCatalog,
-        catalog: &crate::AiGraphqlSubscriptionCapabilityCatalog,
-        with_subscriptions: bool,
-    ) -> AiCapabilityIndex {
-        let index = AiCapabilityIndex::compile(
-            target_id.clone(),
-            catalog.finished_schema_fingerprint(),
-            semantics,
-            None,
-            None,
-            with_subscriptions.then_some(catalog),
-            [],
-            "target-policy-v1",
-            AiCapabilityIndexLimits::default(),
-        )
-        .expect("subscription capability index");
-        assert_eq!(
-            index.subscriptions_checked_against_finished_schema(),
-            with_subscriptions
-        );
-        index
-    }
-
-    fn current(&self) -> Arc<AiCapabilityIndex> {
-        Arc::clone(&self.0.read().expect("index lock"))
-    }
-
-    /// Replaces the current index with one that holds no subscription.
-    fn remove_subscriptions(&self, fixture: &WaitFixture) {
-        *self.0.write().expect("index lock") = Arc::new(Self::index(
-            &fixture.target_id,
-            &fixture.semantics,
-            &fixture.capability_catalog,
-            false,
-        ));
-    }
-}
-
-impl crate::AiCurrentCapabilityIndex for WaitCurrentIndex {
-    fn current_index(
-        &self,
-        _run: &AiCapabilityRunBinding,
-    ) -> Result<Arc<AiCapabilityIndex>, AiError> {
-        Ok(self.current())
-    }
-}
-
-/// Host capability policy that admits every entry while `allowed` holds.
-///
-/// When `revoke_after_next` is set, the next decision is still the current
-/// one, and then the host revokes, bumping the revocation version as its
-/// contract requires, before returning the old decision.
-pub(super) struct WaitBrokerAuthority {
-    pub(super) allowed: Arc<AtomicBool>,
-    pub(super) revoke_after_next: Arc<AtomicBool>,
-    pub(super) version: Arc<std::sync::atomic::AtomicU64>,
-}
-
-#[async_trait]
-impl crate::AiCapabilityAuthorityPolicy for WaitBrokerAuthority {
-    async fn authorize(
-        &self,
-        _principal: &ResolvedPrincipal,
-        _owning_index: &AiCapabilityIndex,
-        _entry: &crate::AiCapabilityIndexEntry,
-        _run: &AiCapabilityRunBinding,
-    ) -> Result<crate::AiCapabilityAuthorityDecision, AiError> {
-        let allowed = self.allowed.load(Ordering::SeqCst);
-        if self.revoke_after_next.swap(false, Ordering::SeqCst) {
-            self.allowed.store(false, Ordering::SeqCst);
-            self.version.fetch_add(1, Ordering::SeqCst);
-        }
-        Ok(crate::AiCapabilityAuthorityDecision {
-            allowed,
-            policy_fingerprint: "wait-broker-policy-v1".to_owned(),
-        })
-    }
-}
-
-/// The host's revocation version: a counter the tests bump with every
-/// revocation.
-pub(super) struct WaitRevocationVersion(pub(super) Arc<std::sync::atomic::AtomicU64>);
-
-impl crate::AiCapabilityRevocationVersion for WaitRevocationVersion {
-    fn current_version(&self) -> Option<u64> {
-        Some(self.0.load(Ordering::SeqCst))
-    }
-}
 
 /// The fixture's rules, narrowed to exactly `fingerprints`.
 fn rules_admitting(scope: &AiScope, fingerprints: BTreeSet<String>) -> crate::AiResolvedRuleSet {
@@ -928,14 +823,23 @@ pub(crate) struct BrokeredReplayFixture {
 
 impl BrokeredReplayFixture {
     pub(crate) async fn new(
-        database: Database<SqliteBackend>,
+        database: Database<AiOrmBackend>,
         principal: AuthPrincipal,
         scope: AiScope,
         rules: crate::AiResolvedRuleSet,
         audit: Arc<dyn AiEgressDecisionAudit>,
     ) -> Self {
         let clock = Arc::new(FixedClock::new(OffsetDateTime::now_utc()));
-        let fixture = wait_fixture_on(database, principal, scope, clock, rules, audit).await;
+        let fixture = wait_fixture_on(
+            database,
+            principal,
+            scope,
+            clock,
+            rules,
+            audit,
+            AiSubscriptionWaitLimits::default(),
+        )
+        .await;
         let waits = fixture.service.clone();
         Self { fixture, waits }
     }

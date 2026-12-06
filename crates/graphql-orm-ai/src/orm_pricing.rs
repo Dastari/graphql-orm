@@ -21,7 +21,6 @@ use crate::{
     AiProviderUsageObservation, AiScope, CreateAiPricingPolicyInput, ProviderKind,
 };
 
-const RATE_DENOMINATOR: u64 = 1_000_000;
 const MAXIMUM_MODEL_LENGTH: usize = 200;
 
 /// Deployment hard bounds for immutable pricing-catalog administration.
@@ -693,15 +692,22 @@ fn price_calls(calls: u64, rate: u64) -> Result<u64, AiError> {
         .ok_or_else(|| AiError::InvalidConfiguration("pricing arithmetic overflow".to_owned()))
 }
 
+/// Computes integer cache-savings microunits for `cached_input_tokens` against
+/// one validated immutable pricing policy record.
+pub(crate) fn compute_cache_savings_microunits(
+    record: &AiPricingPolicyRecord,
+    cached_input_tokens: u64,
+) -> Result<u64, AiError> {
+    validate_record(record)?;
+    let input_rate = stored_rate(record.input_microunits_per_million)?;
+    let cached_rate = stored_rate(record.cached_input_microunits_per_million)?;
+    let uncached_cost = price_dimension(cached_input_tokens, input_rate)?;
+    let cached_cost = price_dimension(cached_input_tokens, cached_rate)?;
+    Ok(uncached_cost.saturating_sub(cached_cost))
+}
+
 fn price_dimension(units: u64, rate: u64) -> Result<u64, AiError> {
-    if units == 0 || rate == 0 {
-        return Ok(0);
-    }
-    units
-        .checked_mul(rate)
-        .and_then(|value| value.checked_add(RATE_DENOMINATOR - 1))
-        .map(|value| value / RATE_DENOMINATOR)
-        .ok_or_else(|| AiError::InvalidConfiguration("pricing arithmetic overflow".to_owned()))
+    crate::pricing::price_tokens_per_million(units, rate)
 }
 
 fn stored_rate(value: i64) -> Result<u64, AiError> {
@@ -733,18 +739,7 @@ fn validate_reference(reference: &str) -> Result<(), AiError> {
 }
 
 fn validate_scope(scope: &AiScope) -> Result<(), AiError> {
-    if scope.kind.trim().is_empty()
-        || scope.kind.len() > 128
-        || scope.id.trim().is_empty()
-        || scope.id.len() > 512
-        || scope
-            .tenant_id
-            .as_ref()
-            .is_some_and(|tenant| tenant.trim().is_empty() || tenant.len() > 512)
-    {
-        return Err(AiError::InvalidInput("invalid AI pricing scope".to_owned()));
-    }
-    Ok(())
+    crate::domain::validate_ai_scope(scope, "invalid AI pricing scope")
 }
 
 fn is_provider_kind(kind: &str) -> bool {

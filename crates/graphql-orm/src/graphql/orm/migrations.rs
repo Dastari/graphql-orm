@@ -2208,6 +2208,7 @@ pub fn diff_schema_models_for_backend(
             &SchemaRef::from(target),
             DefaultEquivalence::Pinned8e1,
             false,
+            super::core::PlanSettings::default_settings(),
         )
         .expect("a structural diff only lists proposed steps")
         .into_iter()
@@ -2216,13 +2217,30 @@ pub fn diff_schema_models_for_backend(
     }
 }
 /// Reject a declared index that conflicts with a live index we cannot replace.
+#[cfg(any(feature = "sqlite", feature = "owned-planning-replay"))]
 pub(super) fn diff_schema_views_with(
     backend: DatabaseBackend,
     current: &SchemaRef<'_>,
     target: &SchemaRef<'_>,
     equivalence: DefaultEquivalence,
 ) -> crate::Result<Vec<OwnedMigrationStep>> {
-    diff_schema_steps(backend, current, target, equivalence, true)
+    diff_schema_views_with_settings(
+        backend,
+        current,
+        target,
+        equivalence,
+        super::core::PlanSettings::default_settings(),
+    )
+}
+
+pub(super) fn diff_schema_views_with_settings(
+    backend: DatabaseBackend,
+    current: &SchemaRef<'_>,
+    target: &SchemaRef<'_>,
+    equivalence: DefaultEquivalence,
+    settings: super::core::PlanSettings<'_>,
+) -> crate::Result<Vec<OwnedMigrationStep>> {
+    diff_schema_steps(backend, current, target, equivalence, true, settings)
 }
 
 pub(super) fn opaque_index_mismatch_message(table: &str, name: &str) -> String {
@@ -2259,6 +2277,7 @@ fn diff_schema_steps(
     target: &SchemaRef<'_>,
     equivalence: DefaultEquivalence,
     reject_opaque_conflicts: bool,
+    settings: super::core::PlanSettings<'_>,
 ) -> crate::Result<Vec<OwnedMigrationStep>> {
     let current_tables = current
         .tables
@@ -2387,12 +2406,21 @@ fn diff_schema_steps(
                     index.predicate.as_ref(),
                 );
                 if current_index.has_opaque_catalog_metadata() {
-                    if reject_opaque_conflicts
-                        && !current_index.same_definition(index, predicates_match)
-                    {
-                        return Err(sqlx::Error::Protocol(opaque_index_mismatch_message(
-                            table_name, index_name,
-                        )));
+                    if !current_index.same_definition(index, predicates_match) {
+                        if settings.allows_replacing_opaque_index(backend, table_name, index_name) {
+                            steps.push(OwnedMigrationStep::DropIndex {
+                                table_name: table_name.clone(),
+                                index_name: index_name.clone(),
+                            });
+                            steps.push(OwnedMigrationStep::CreateIndex {
+                                table_name: table_name.clone(),
+                                index: (*index).to_owned(),
+                            });
+                        } else if reject_opaque_conflicts {
+                            return Err(sqlx::Error::Protocol(opaque_index_mismatch_message(
+                                table_name, index_name,
+                            )));
+                        }
                     }
                 } else if !current_index.same_definition(index, predicates_match) {
                     steps.push(OwnedMigrationStep::DropIndex {
@@ -4850,11 +4878,26 @@ pub fn try_build_migration_plan(
     current: &SchemaModel,
     target: &SchemaModel,
 ) -> crate::Result<MigrationPlan> {
-    let plan = build_migration_plan_views_with(
+    try_build_migration_plan_with_settings(
+        backend,
+        current,
+        target,
+        super::core::PlanSettings::default_settings(),
+    )
+}
+
+pub(super) fn try_build_migration_plan_with_settings(
+    backend: DatabaseBackend,
+    current: &SchemaModel,
+    target: &SchemaModel,
+    settings: super::core::PlanSettings<'_>,
+) -> crate::Result<MigrationPlan> {
+    let plan = build_migration_plan_views_with_settings(
         backend,
         &SchemaRef::from(current),
         &SchemaRef::from(target),
         DefaultEquivalence::Pinned8e1,
+        settings,
     )?;
     Ok(MigrationPlan {
         backend: plan.backend,
@@ -4875,12 +4918,34 @@ pub(super) fn build_migration_plan_views_with(
     target: &SchemaRef<'_>,
     equivalence: DefaultEquivalence,
 ) -> crate::Result<OwnedMigrationPlan> {
+    build_migration_plan_views_with_settings(
+        backend,
+        current,
+        target,
+        equivalence,
+        super::core::PlanSettings::default_settings(),
+    )
+}
+
+pub(super) fn build_migration_plan_views_with_settings(
+    backend: DatabaseBackend,
+    current: &SchemaRef<'_>,
+    target: &SchemaRef<'_>,
+    equivalence: DefaultEquivalence,
+    settings: super::core::PlanSettings<'_>,
+) -> crate::Result<OwnedMigrationPlan> {
     let empty_extensions = Vec::new();
     let mut target_for_backend = target.clone();
     if backend != DatabaseBackend::Postgres {
         target_for_backend.extensions = &empty_extensions;
     }
-    let steps = diff_schema_views_with(backend, current, &target_for_backend, equivalence)?;
+    let steps = diff_schema_views_with_settings(
+        backend,
+        current,
+        &target_for_backend,
+        equivalence,
+        settings,
+    )?;
     let statements = render_owned_plan_steps(backend, current, &target_for_backend, &steps);
     Ok(OwnedMigrationPlan {
         backend,
@@ -4944,13 +5009,37 @@ pub(super) fn render_owned_plan_steps(
                             } if name == table_name => Some((before, after)),
                             _ => None,
                         }) {
+                            let is_additive_sqlite_add_column =
+                                |step: &OwnedMigrationStep| match step {
+                                    OwnedMigrationStep::AddColumn { column, .. } => {
+                                        !sqlite_requires_table_rebuild(&StepRef::from(step))
+                                            && !column.is_primary_key
+                                            && !column.is_unique
+                                    }
+                                    _ => false,
+                                };
                             let mixed = steps.iter().any(|step| {
                                 migration_step_table_name(&StepRef::from(step)) == Some(table_name)
                                     && !matches!(
                                         step,
                                         OwnedMigrationStep::SetCompositeUniques { .. }
+                                            | OwnedMigrationStep::CreateIndex { .. }
+                                            | OwnedMigrationStep::DropIndex { .. }
                                     )
+                                    && !is_additive_sqlite_add_column(step)
                             });
+                            if !mixed {
+                                for add_step in steps.iter().filter(|step| {
+                                    migration_step_table_name(&StepRef::from(*step))
+                                        == Some(table_name)
+                                        && is_additive_sqlite_add_column(step)
+                                }) {
+                                    statements.extend(render_migration_step_view(
+                                        backend,
+                                        &StepRef::from(add_step),
+                                    ));
+                                }
+                            }
                             statements.push(sqlite_unique_rebuild_directive(
                                 table_name, before, after, mixed,
                             ));
@@ -8331,5 +8420,67 @@ mod backend_risk_regressions {
                 "drift matcher must match escaped retention function body: {body}"
             );
         }
+    }
+
+    #[test]
+    fn opaque_index_replacements_respect_backend_identifier_rules() {
+        use super::super::core::OpaqueIndexReplacements;
+
+        let default = OpaqueIndexReplacements::default();
+        assert!(default.is_empty());
+        assert!(!default.allows(
+            DatabaseBackend::Sqlite,
+            "requests",
+            "idx_requests_pending_expiry"
+        ));
+
+        let sqlite_replacements =
+            OpaqueIndexReplacements::new().allow("Requests", "[IDX_Requests_Pending_Expiry]");
+        assert!(!sqlite_replacements.is_empty());
+        assert!(sqlite_replacements.allows(
+            DatabaseBackend::Sqlite,
+            "requests",
+            "idx_requests_pending_expiry"
+        ));
+        assert!(sqlite_replacements.allows(
+            DatabaseBackend::Sqlite,
+            "\"requests\"",
+            "`idx_requests_pending_expiry`"
+        ));
+        assert!(!sqlite_replacements.allows(DatabaseBackend::Sqlite, "requests", "idx_other"));
+
+        let pg_replacements = OpaqueIndexReplacements::new()
+            .allow("public.Requests", "IDX_Pending")
+            .allow("\"MixedTable\"", "\"MixedIdx\"");
+        assert!(pg_replacements.allows(
+            DatabaseBackend::Postgres,
+            "public.requests",
+            "idx_pending"
+        ));
+        assert!(pg_replacements.allows(
+            DatabaseBackend::Postgres,
+            "\"MixedTable\"",
+            "\"MixedIdx\""
+        ));
+        assert!(!pg_replacements.allows(DatabaseBackend::Postgres, "mixedtable", "mixedidx"));
+        assert!(!pg_replacements.allows(DatabaseBackend::Postgres, "requests", "idx_pending"));
+
+        let mssql_replacements = OpaqueIndexReplacements::new()
+            .allow("[dbo].[requests]", "[idx_requests_pending_expiry]");
+        assert!(mssql_replacements.allows(
+            DatabaseBackend::Mssql,
+            "requests",
+            "idx_requests_pending_expiry"
+        ));
+        assert!(mssql_replacements.allows(
+            DatabaseBackend::Mssql,
+            "dbo.requests",
+            "idx_requests_pending_expiry"
+        ));
+        assert!(!mssql_replacements.allows(
+            DatabaseBackend::Mssql,
+            "Requests",
+            "idx_requests_pending_expiry"
+        ));
     }
 }

@@ -3,12 +3,22 @@ title: graphql-orm-router-protocol migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-06
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router-protocol migration guide
+
+## 0.6.0 to 0.7.0: streaming fingerprinting and zero-clone descriptor builds
+
+**No action.** Protocol wire major 1, canonical JSON output, SHA-256
+fingerprints, validation errors, and public API signatures are unchanged.
+Descriptor fingerprinting now streams canonical JSON directly into SHA-256
+without buffering, `SubgraphDescriptorBuilder::build` and fingerprint validation
+avoid redundant authorization-fingerprint passes and deep descriptor/extension
+clones, and GraphQL-name / scope-template validation avoids temporary `String`
+allocations.
 
 ## 0.5.0 to 0.6.0: bounded configurable extension payload limits
 

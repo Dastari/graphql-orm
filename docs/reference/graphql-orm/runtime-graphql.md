@@ -438,11 +438,14 @@ host-owned; static GraphQL scalars are unchanged.
 
 `RuntimeGraphqlLimits` bounds types/names/schema bytes, operation/variable input,
 recursive selections, predicates, pages/projections, relation parents, statement
-work, materialized nodes, output bytes and crypto calls. Request budgets may only
-lower installed limits. Variable trees are walked iteratively; query nesting is
-bounded before parsing. Output admission conservatively accounts for JSON escaping
-and repeated aliased selections. Hosts still bound HTTP allocation before building
-an already-owned GraphQL Request.
+work, materialized nodes, output bytes and crypto calls. The default `max_depth`
+is `20` (allowing standard `graphql@17` introspection queries at depth 17);
+hosts that want a stricter bound can pass a lower `max_depth` on
+`RuntimeGraphqlLimits` or call `RuntimeGraphqlComposer::limit_depth`. Request
+budgets may only lower installed limits. Variable trees are walked iteratively;
+query nesting is bounded before parsing. Output admission conservatively
+accounts for JSON escaping and repeated aliased selections. Hosts still bound
+HTTP allocation before building an already-owned GraphQL Request.
 
 `descriptor().cost_metadata()` describes one default root page including count.
 Hosts can use `RuntimeGraphqlCost::for_root_page`, `for_relation_layer` and

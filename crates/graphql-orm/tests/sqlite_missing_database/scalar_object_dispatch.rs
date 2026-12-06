@@ -341,3 +341,222 @@ async fn scalar_object_covers_node_id_managed_version_and_spatial_and_input_roun
         first
     );
 }
+
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, Serialize, Deserialize)]
+#[graphql_entity(
+    backend = "sqlite",
+    table = "federated_scalar_records",
+    plural = "FederatedScalarRecords",
+    federation_key
+)]
+struct FederatedScalarRecord {
+    #[primary_key]
+    #[filterable(type = "string")]
+    #[sortable]
+    id: String,
+    #[filterable(type = "string")]
+    label: String,
+}
+
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, Serialize, Deserialize)]
+#[graphql_entity(
+    backend = "sqlite",
+    table = "derived_scalar_dispatch_records",
+    plural = "DerivedScalarDispatchRecords",
+    federation_key
+)]
+#[graphql_orm(derived_scalar(
+    name = "tier",
+    expression = "CASE WHEN score >= 100 THEN 'high' ELSE 'low' END",
+    read_policy = "derived.tier",
+    description = "Score tier."
+))]
+#[graphql_orm(derived_scalar(
+    name = "window_state",
+    expression = "CASE WHEN expires_at <= :now THEN 'expired' ELSE 'open' END",
+    description = "Window state."
+))]
+struct DerivedScalarDispatchRecord {
+    #[primary_key]
+    #[filterable(type = "string")]
+    #[sortable]
+    id: String,
+    #[graphql_orm(read_policy = "derived.score")]
+    score: i64,
+    expires_at: i64,
+}
+
+struct DerivedFederationQuery;
+
+#[async_graphql::Object]
+impl DerivedFederationQuery {
+    async fn derived(&self) -> DerivedScalarDispatchRecord {
+        DerivedScalarDispatchRecord {
+            id: "d1".into(),
+            score: 150,
+            expires_at: 2_000,
+        }
+    }
+}
+
+struct DerivedFederationSubscription;
+
+#[async_graphql::Subscription]
+impl DerivedFederationSubscription {
+    async fn derived(&self) -> impl Stream<Item = DerivedScalarDispatchRecord> {
+        graphql_orm::futures::stream::once(async {
+            DerivedScalarDispatchRecord {
+                id: "d1".into(),
+                score: 150,
+                expires_at: 2_000,
+            }
+        })
+    }
+}
+
+struct DerivedPolicy {
+    calls: Arc<Mutex<Vec<Call>>>,
+    deny_field: Option<&'static str>,
+}
+
+impl FieldPolicy for DerivedPolicy {
+    fn can_read_field<'a>(
+        &'a self,
+        _ctx: &'a Context<'_>,
+        _db: &'a Database,
+        entity: &'static str,
+        field: &'static str,
+        key: Option<&'static str>,
+        record: Option<&'a (dyn Any + Send + Sync)>,
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async move {
+            assert_eq!(entity, "DerivedScalarDispatchRecord");
+            assert!(record.unwrap().is::<DerivedScalarDispatchRecord>());
+            self.calls.lock().unwrap().push((field, key));
+            Ok(self.deny_field != Some(field))
+        })
+    }
+
+    fn can_write_field<'a>(
+        &'a self,
+        _: &'a Context<'_>,
+        _: &'a Database,
+        _: &'static str,
+        _: &'static str,
+        _: Option<&'static str>,
+        _: Option<&'a (dyn Any + Send + Sync)>,
+        _: Option<&'a (dyn Any + Send + Sync)>,
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
+}
+
+#[tokio::test]
+async fn scalar_object_covers_federation_keys_and_derived_scalars_with_exact_policy_order() {
+    // Compile-time proof that federation_key entities stay on GeneratedScalarObjectFields
+    // and derived_scalar entities route through GeneratedContextScalarObjectFields.
+    let fed_fields: Vec<&str> =
+        <FederatedScalarRecord as graphql_orm::graphql::wrapper_object::GeneratedScalarObjectFields>::FIELDS
+            .iter()
+            .map(|field| field.name)
+            .collect();
+    assert_eq!(fed_fields, ["id", "label"]);
+
+    let derived_fields: Vec<&str> =
+        <DerivedScalarDispatchRecord as graphql_orm::__private::scalar_object::GeneratedContextScalarObjectFields>::FIELDS
+            .iter()
+            .map(|field| field.name)
+            .collect();
+    assert_eq!(
+        derived_fields,
+        ["id", "score", "expiresAt", "tier", "windowState"]
+    );
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mut db = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+        .await
+        .unwrap();
+    db.set_field_policy(DerivedPolicy {
+        calls: Arc::clone(&calls),
+        deny_field: None,
+    });
+    let schema = Schema::build(
+        DerivedFederationQuery,
+        EmptyMutation,
+        DerivedFederationSubscription,
+    )
+    .data(db)
+    .finish();
+
+    let sdl = schema.sdl();
+    assert!(sdl.contains("tier: String!"), "{sdl}");
+    assert!(sdl.contains("windowState: String!"), "{sdl}");
+
+    let response = schema
+        .execute(
+            async_graphql::Request::new("{ derived { id tier windowState } }")
+                .data(graphql_orm::graphql::orm::PolicyClock::from_unix_seconds(1_000).unwrap()),
+        )
+        .await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"derived": {"id": "d1", "tier": "high", "windowState": "open"}}),
+    );
+    let recorded = std::mem::take(&mut *calls.lock().unwrap());
+    assert!(
+        recorded.contains(&("tier", Some("derived.tier"))),
+        "{recorded:?}"
+    );
+    assert!(
+        recorded.contains(&("score", Some("derived.score"))),
+        "derived scalar must check referenced source column policy: {recorded:?}"
+    );
+
+    // Denying a referenced source column must refuse reading the derived scalar.
+    let mut deny_db = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+        .await
+        .unwrap();
+    deny_db.set_field_policy(DerivedPolicy {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        deny_field: Some("score"),
+    });
+    let deny_schema = Schema::build(
+        DerivedFederationQuery,
+        EmptyMutation,
+        DerivedFederationSubscription,
+    )
+    .data(deny_db)
+    .finish();
+    let denied = deny_schema.execute("{ derived { tier } }").await;
+    assert_eq!(denied.errors.len(), 1, "{denied:?}");
+    assert_eq!(
+        denied.errors[0]
+            .extensions
+            .as_ref()
+            .and_then(|ext| ext.get("code")),
+        Some(&async_graphql::Value::from("FORBIDDEN"))
+    );
+
+    // Derived scalar subscription check must precede missing-database error,
+    // matching generated getter order.
+    let no_db_schema = Schema::build(
+        DerivedFederationQuery,
+        EmptyMutation,
+        DerivedFederationSubscription,
+    )
+    .finish();
+    let sub_response = no_db_schema
+        .execute_stream("subscription { derived { tier } }")
+        .next()
+        .await
+        .unwrap();
+    assert_error(
+        &sub_response,
+        "Field DerivedScalarDispatchRecord.tier is not available in subscriptions",
+        vec![
+            PathSegment::Field("derived".into()),
+            PathSegment::Field("tier".into()),
+        ],
+    );
+}

@@ -3,17 +3,61 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-06
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
 
+## 0.28.0 to 0.30.0: sync main 0.28.0 into the breaking release
+
+**No action.** 0.30.0 carries main's
+[0.28.0 hot-path performance changes](#0260-to-0280-hot-path-performance-and-wire-test-separation)
+unchanged; version `0.29.0` stays reserved for main.
+
 ## 0.26.0 to 0.27.0: renumbered for the next/breaking line
 
 **No action.** 0.27.0 carries no changes beyond 0.26.0. The version is
 renumbered for the next/breaking line.
+
+## 0.26.0 to 0.28.0: hot-path performance and wire-test separation
+
+**No action.** Version `0.27.0` is reserved on the `next/breaking` branch; this
+release is strictly additive and non-breaking. Existing configurations, wire
+contracts, error codes, authorization rules, fail-closed persisted-document
+verification, and WebSocket close semantics are unchanged.
+
+1. **Lock-free persisted-document and JWT hot paths (No action):** Persisted
+   document runtime pinning now serves verified graph-version hits through a
+   lock-free `ArcSwap` cache and runs slow-path disk verification via
+   `spawn_blocking`. `JwksAuthenticationProvider` now uses lock-free
+   `ArcSwapOption` caches with `Arc<DecodingKey>`, precomputed `Validation`, and
+   single-pass JWS protected-header validation.
+2. **Scalable WebSocket authority watch and bridge routing (No action):**
+   Per-connection 500 ms authority polling is replaced by one shared
+   gateway-wide monitor and `watch` channel per `SubscriptionGateway`. Custom
+   `AuthenticationProvider` implementations keep working unchanged and may
+   optionally override `AuthenticationProvider::wait_for_authority_change` for
+   immediate in-process push notifications (as `JwksAuthenticationProvider`
+   does). Bridge frame routing uses an `O(1)` reverse index, and the bounded
+   loopback subscription bridge queue scales with `broadcastCapacity.clamp(32,
+   4096)` (preserving the default 32-frame / ~2 MiB worst-case per-connection
+   buffer bound while letting deployments that raise `broadcastCapacity` scale
+   the bridge queue up to 4096 frames).
+3. **Composition, refresh, and request-path optimizations (No action):**
+   Subgraph SDLs are parsed once per composition, candidate snapshot builds run
+   on `spawn_blocking` without holding the lifecycle state lock, refresh rounds
+   fetch subgraphs and their SDL/descriptor pairs concurrently with bounded
+   concurrency, authorization borrows request variables when no defaults apply,
+   dynamic IP-literal execution targets skip redundant URL re-parsing while
+   domain targets continue per-request DNS revalidation, and byte-route
+   streaming buffers up to 8 chunks in flight.
+4. **Embedder listener helper and test structure (No action):**
+   `PreparedRouter::run_until_shutdown_with_listener` is available for embedders
+   passing an already-bound public `TcpListener`. Public-API wire and byte-route
+   tests now live in `tests/wire_integration/`, and the redundant direct `ntex`
+   dev-dependency is dropped.
 
 ## 0.25.0 to 0.26.0: operation-scoped subscription loss and bounded descriptor limits
 

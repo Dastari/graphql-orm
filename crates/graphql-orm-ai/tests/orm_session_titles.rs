@@ -208,9 +208,7 @@ async fn fixture() -> Fixture {
     .expect("a test store should record its first live epoch");
 
     let owner = principal("title-owner");
-    let clock = Arc::new(FixedClock::new(
-        OffsetDateTime::now_utc() + Duration::seconds(2),
-    ));
+    let clock = Arc::new(FixedClock::new(OffsetDateTime::now_utc()));
     let access_allowed = Arc::new(AtomicBool::new(true));
     let principal_active = Arc::new(AtomicBool::new(true));
     let access_policy = Arc::new(ToggleAccess {
@@ -228,7 +226,8 @@ async fn fixture() -> Fixture {
         access_policy.clone(),
         protection_policy.clone(),
         content_protector.clone(),
-    );
+    )
+    .with_clock(clock.clone());
     let title_work = OrmAiSessionTitleWorkService::new(
         database.clone(),
         access_policy,

@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.288.0 aligns with
+[ORM 0.288.0](../../MIGRATION.md#sync-main-workspace-202612061-into-the-breaking-release),
+which merges main's 0.282.0 to 0.286.0 changes (including the hoisted repository
+write helpers) into the breaking line.
+
 Version 0.287.0 aligns with
 [ORM 0.287.0](../../MIGRATION.md#per-table-streaming-backup-exportrestore-and-fail-closed-row-less-compaction-1130)
 for the per-table streaming backup restore source contract (#1130).
@@ -32,6 +37,19 @@ changes into the breaking line.
 The breaking release (0.267.0) extends SQL Server `mssql_type` to temporal
 columns and requires it on ambiguous writable date-annotated String fields.
 [Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
+
+Version 0.286.0 aligns with
+[ORM 0.286.0](../../MIGRATION.md#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement).
+
+Version 0.285.0 delegates generated `upsert`, `upsert_many`, `compare_and_swap`,
+append-only `insert`, composite-key repository writes, and standalone bounded
+write wrappers to shared runtime helpers in `graphql-orm` and routes entities
+with `federation_key` and `derived_scalar` attributes through shared
+`scalar_object` dispatch. It aligns with
+[ORM 0.285.0](../../MIGRATION.md#02850-hoisted-repository-writes-and-default-runtime-graphql-max-depth-20).
+
+Version 0.282.0 aligns with
+[ORM 0.282.0](../../MIGRATION.md#02820-search-relation-primary-key-cache-coverage).
 
 Version 0.281.0 aligns with
 [ORM 0.281.0](../../MIGRATION.md#02810-batched-search-relation-recheck-and-primary-key-policy-cache).

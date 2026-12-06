@@ -10,9 +10,17 @@ supersedes: []
 
 # graphql-orm-storage
 
+Version 0.31.0 combines 0.30.0's zeroized S3 secret with main's 0.29.0 SMB write
+pipelining. [Migration](MIGRATION.md#0310-sync-main-0290-into-the-breaking-release).
+
 Version 0.30.0 wraps S3 config secrets in `secrecy::SecretString` so keys are
 redacted in debug output and zeroized when their config is dropped.
 [Migration](MIGRATION.md#0300-zeroizing-s3-secret-access-keys).
+
+Version 0.29.0 pipelines up to four non-overlapping SMB2 WRITE requests per
+upload, removes an extra buffer copy in `LocalStorageBackend::get_object`, and
+splits the SMB implementation into private submodules. No public API changes.
+[Migration](MIGRATION.md#0280-to-0290-smb-write-pipelining).
 
 Version 0.28.0 adds regression tests for the automatic S3 multipart buffer
 budget and builds the optional providers from a fresh dependency resolution in

@@ -125,6 +125,184 @@ def generate_full_stack_fixture(out_dir: Path, repo_root: Path, entities: int) -
     )
 
 
+def generate_write_modes_fixture(out_dir: Path, repo_root: Path, entities: int) -> int:
+    """Generate N entities exercising upsert, CAS, append-only, composite keys, derived_scalar, and federation_key."""
+    src = out_dir / "src"
+    src.mkdir(parents=True, exist_ok=True)
+    base_manifest = (
+        repo_root / "crates/graphql-orm-macros/fixtures/full-stack/Cargo.toml"
+    ).read_text()
+    manifest = base_manifest.replace("full-stack-fixture", "macro-expansion-fixture")
+    manifest = manifest.replace(
+        'path = "../.."', f'path = "{repo_root}/crates/graphql-orm-macros"'
+    )
+    manifest = manifest.replace(
+        'path = "../../../graphql-orm"', f'path = "{repo_root}/crates/graphql-orm"'
+    )
+    (out_dir / "Cargo.toml").write_text(manifest)
+
+    lib_lines = [
+        "use graphql_orm::prelude::*;",
+        "use serde::{Deserialize, Serialize};",
+        "",
+    ]
+    for i in range(entities):
+        kind = i % 4
+        if kind == 0:
+            lib_lines.append(
+                f'''/// Upsert + CAS + derived_scalar + federation_key record {i}.
+#[derive(GraphQLEntity, GraphQLOperations, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[graphql(rename_fields = "PascalCase")]
+#[graphql_entity(
+    description = "Upsert CAS record {i}.",
+    backend = "sqlite",
+    table = "upsert_cas_records_{i}",
+    plural = "UpsertCasRecords{i}",
+    schema_policy = "managed",
+    unique_composite = "tenant_id,code",
+    upsert = "tenant_id,code",
+    federation_key,
+    keyset = "id asc",
+    default_sort = "id ASC"
+)]
+#[graphql_orm(derived_scalar(
+    name = "tier",
+    expression = "CASE WHEN score >= 100 THEN 'high' ELSE 'low' END",
+    description = "Score tier."
+))]
+pub struct UpsertCasRecord{i} {{
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[filterable(type = "string")]
+    #[sortable]
+    pub id: String,
+    #[filterable(type = "string")]
+    #[sortable]
+    pub tenant_id: String,
+    #[filterable(type = "string")]
+    #[sortable]
+    pub code: String,
+    #[filterable(type = "string")]
+    pub title: String,
+    #[filterable(type = "number")]
+    #[sortable]
+    pub score: i64,
+    #[filterable(type = "string")]
+    pub status: String,
+    #[graphql_orm(version = "managed", default = "0")]
+    #[sortable]
+    pub version: i64,
+    pub updated_at: i64,
+}}
+'''
+            )
+        elif kind == 1:
+            lib_lines.append(
+                f'''/// Append-only record {i}.
+#[derive(GraphQLEntity, GraphQLOperations, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[graphql(rename_fields = "PascalCase")]
+#[graphql_entity(
+    description = "Append-only log {i}.",
+    backend = "sqlite",
+    table = "append_logs_{i}",
+    plural = "AppendLogs{i}",
+    schema_policy = "managed",
+    append_only = true,
+    federation_key,
+    keyset = "id asc",
+    default_sort = "id ASC"
+)]
+pub struct AppendLog{i} {{
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[filterable(type = "string")]
+    #[sortable]
+    pub id: String,
+    #[filterable(type = "string")]
+    #[sortable]
+    pub tenant_id: String,
+    #[filterable(type = "string")]
+    pub event_type: String,
+    pub payload: String,
+    #[filterable(type = "number")]
+    #[sortable]
+    pub created_at: i64,
+}}
+'''
+            )
+        elif kind == 2:
+            lib_lines.append(
+                f'''/// Composite-key mutable record {i}.
+#[derive(GraphQLEntity, GraphQLOperations, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[graphql(rename_fields = "PascalCase")]
+#[graphql_entity(
+    description = "Composite item {i}.",
+    backend = "sqlite",
+    table = "composite_items_{i}",
+    plural = "CompositeItems{i}",
+    schema_policy = "managed",
+    repository_mutations = true,
+    upsert = "partition_key,item_key",
+    keyset = "partition_key asc, item_key asc"
+)]
+pub struct CompositeItem{i} {{
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[filterable(type = "string")]
+    #[sortable]
+    pub partition_key: String,
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[filterable(type = "string")]
+    #[sortable]
+    pub item_key: String,
+    #[filterable(type = "string")]
+    pub title: String,
+    #[filterable(type = "number")]
+    pub quantity: i64,
+    #[filterable(type = "boolean")]
+    pub active: bool,
+    pub updated_at: i64,
+}}
+'''
+            )
+        else:
+            lib_lines.append(
+                f'''/// Composite-key append-only record {i}.
+#[derive(GraphQLEntity, GraphQLOperations, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[graphql(rename_fields = "PascalCase")]
+#[graphql_entity(
+    description = "Composite event {i}.",
+    backend = "sqlite",
+    table = "composite_events_{i}",
+    plural = "CompositeEvents{i}",
+    schema_policy = "managed",
+    append_only = true,
+    keyset = "partition_key asc, seq_no asc"
+)]
+pub struct CompositeEvent{i} {{
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[filterable(type = "string")]
+    #[sortable]
+    pub partition_key: String,
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[filterable(type = "number")]
+    #[sortable]
+    pub seq_no: i64,
+    #[filterable(type = "string")]
+    pub event_type: String,
+    pub payload: String,
+    pub created_at: i64,
+}}
+'''
+            )
+    text = "\n".join(lib_lines) + "\n"
+    (src / "lib.rs").write_text(text)
+    return len(text.splitlines())
+
+
 def parse_time_v(text: str) -> dict:
     def find(pattern: str, default: float = 0.0) -> float:
         m = re.search(pattern, text)
@@ -157,6 +335,10 @@ def run_measurement(options: argparse.Namespace) -> None:
     fixture_dir = work / "fixture"
     if options.shape == "plain":
         source_lines = generate_plain_fixture(fixture_dir, repo_root, options.entities)
+    elif options.shape == "write-modes":
+        source_lines = generate_write_modes_fixture(
+            fixture_dir, repo_root, options.entities
+        )
     else:
         source_lines = generate_full_stack_fixture(
             fixture_dir, repo_root, options.entities
@@ -248,7 +430,9 @@ def main() -> None:
         parser.add_argument("--run", type=Path, required=True, metavar="DIRECTORY")
         parser.add_argument("--entities", type=int, default=16)
         parser.add_argument(
-            "--shape", choices=("plain", "full-stack"), default="plain"
+            "--shape",
+            choices=("plain", "full-stack", "write-modes"),
+            default="plain",
         )
         parser.add_argument("--repo-root", type=Path, default=ROOT)
         parser.add_argument("--build-target", type=Path)

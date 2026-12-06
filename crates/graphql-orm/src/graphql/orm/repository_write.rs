@@ -7,14 +7,20 @@
 
 use super::{
     __GeneratedWriteRequestAuthority, __apply_bulk_update_fields, __apply_bulk_update_omissions,
-    __apply_repository_create_fields, __apply_repository_update_fields, BoundedMutationOutcome,
-    ChangeAction, DatabaseBackend, DatabaseEntity, DatabaseFilter, DatabaseOrderBy, DatabaseRls,
-    DbAuthContext, Entity, EntityAccessKind, EntityAccessSurface, EntityQuery, EntityState,
-    FindQuery, FromSqlRow, FuzzyMatcher, GeneratedCreateField, GeneratedUpdateField,
-    GeneratedWriteConfig, GeneratedWriteEntity, MutationContext, MutationEvent, MutationLimit,
-    MutationPhase, OrmBackend, PoolProvider, SqlDialect, SqlValue, TransactionMode, WriteBackend,
-    WriteInputContext, bulk_write_targets, mutation_changes_for_entity,
-    similar_search_candidate_limit, with_repository_read_visibility,
+    __apply_repository_create_fields, __apply_repository_update_fields,
+    __apply_repository_upsert_fields, BoundedMutationOutcome, ChangeAction,
+    ConditionalUpdateOutcome, DatabaseBackend, DatabaseEntity, DatabaseFilter, DatabaseOrderBy,
+    DatabaseRls, DatabaseSchema, DbAuthContext, Entity, EntityAccessKind, EntityAccessSurface,
+    EntityQuery, EntityState, FindQuery, FromSqlRow, FuzzyMatcher, GeneratedCreateField,
+    GeneratedUpdateField, GeneratedWriteConfig, GeneratedWriteEntity, InsertIfAbsentOutcome,
+    MutationContext, MutationContextBoundedDeleteWhere, MutationContextBoundedUpdateWhere,
+    MutationContextDeleteByKey, MutationContextInsert, MutationContextInsertIfAbsent,
+    MutationContextPredicateUpdate, MutationContextUpdateByKey, MutationEvent, MutationFieldValue,
+    MutationLimit, MutationPhase, OrmBackend, PoolProvider, PredicateUpdateOutcome, SqlDialect,
+    SqlValue, TransactionMode, UpsertOutcome, WriteBackend, WriteInputContext,
+    build_insert_if_absent_sql, build_insert_sql, bulk_write_targets, composite_key_id,
+    mutation_changes_for_entity, render_upsert_sql_with_clock, similar_search_candidate_limit,
+    with_repository_read_visibility,
 };
 use crate::db::Database;
 use crate::graphql::errors::{
@@ -680,6 +686,125 @@ where
     Ok(Some(entity))
 }
 
+fn build_bulk_update_plan<T, B>(
+    input: &T::UpdateInput,
+) -> crate::Result<(String, Vec<SqlValue>, Vec<MutationFieldValue>)>
+where
+    B: WriteBackend,
+    T: GeneratedSingleKeyRepository<RepoBackend = B>,
+{
+    let (set_clauses, changed_fields, values) = T::__gom_build_update_assignments(input)?;
+    if set_clauses.is_empty() {
+        return Err(runtime_error("No fields to update"));
+    }
+    let changes = mutation_changes_for_entity::<T>(&changed_fields, &values);
+    let sql = B::DIALECT.normalize_sql(
+        &format!(
+            "UPDATE {} SET {} WHERE {} = ?{}",
+            sql_table_name::<T, B>(),
+            set_clauses.join(", "),
+            B::DIALECT.render_identifier_path(T::PRIMARY_KEY),
+            managed_version_guard_sql::<T, B>(),
+        ),
+        1,
+    );
+    Ok((sql, values, changes))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_bulk_update_rows<T, B>(
+    hook_ctx: &mut MutationContext<'_, B>,
+    write_entity: &GeneratedWriteEntity,
+    request: Option<__GeneratedWriteRequestAuthority<'_, '_>>,
+    access_surface: EntityAccessSurface,
+    outcome: Option<&MutationOutcomeTracker>,
+    matched_entities: Vec<T>,
+    row_plans: Vec<(String, Vec<SqlValue>, Vec<MutationFieldValue>)>,
+    collect_committed_rows: bool,
+) -> crate::Result<(i64, Vec<T>)>
+where
+    B: WriteBackend,
+    T: GeneratedSingleKeyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let graphql_ctx = request.map(|(ctx, _)| ctx);
+    for entity in &matched_entities {
+        entity.__gom_require_version_headroom()?;
+    }
+    for (entity, (_, _, changes)) in matched_entities.iter().zip(&row_plans) {
+        hook_ctx
+            .__run_generated_write_hook(
+                write_entity,
+                request,
+                MutationPhase::Before,
+                ChangeAction::Updated,
+                T::__gom_id_string(entity.__gom_pk_ref()),
+                changes.clone(),
+                Some(entity.__gom_capture_state()?),
+                None,
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+    }
+
+    if let Some(outcome) = outcome {
+        outcome.write_attempted();
+    }
+    let mut affected = 0_i64;
+    for (entity, (sql, values, _)) in matched_entities.iter().zip(&row_plans) {
+        let mut row_values = values.clone();
+        row_values.push(T::__gom_bind_id(entity.__gom_pk_ref()));
+        let result = hook_ctx.execute(sql, &row_values).await?;
+        if B::rows_affected(&result) != 1 {
+            return Err(runtime_error(
+                "authorized bulk update did not affect an exact locked row",
+            ));
+        }
+        affected = affected
+            .checked_add(1)
+            .ok_or_else(|| runtime_error("bulk update affected-row count overflow"))?;
+    }
+
+    let mut committed_rows = Vec::new();
+    for (previous, (_, _, changes)) in matched_entities.into_iter().zip(row_plans) {
+        let entity = fetch_by_bound_id::<T, B>(
+            hook_ctx,
+            T::__gom_bind_id(previous.__gom_pk_ref()),
+            RowLockMode::ForUpdate,
+        )
+        .await?
+        .ok_or_else(|| runtime_error("authorized bulk update row disappeared before after-hook"))?;
+        hook_ctx
+            .__ensure_written_row(
+                graphql_ctx,
+                T::entity_name(),
+                T::metadata().write_policy,
+                access_surface,
+                &entity as &(dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        hook_ctx
+            .__run_generated_write_hook(
+                write_entity,
+                request,
+                MutationPhase::After,
+                ChangeAction::Updated,
+                T::__gom_id_string(entity.__gom_pk_ref()),
+                changes,
+                Some(previous.__gom_capture_state()?),
+                Some(entity.__gom_capture_state()?),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        T::__gom_queue_change(hook_ctx, ChangeAction::Updated, &entity).await?;
+        if collect_committed_rows {
+            committed_rows.push(entity);
+        }
+    }
+
+    Ok((affected, committed_rows))
+}
+
 /// Bulk-update rows matching `where_input` inside an existing [`MutationContext`].
 #[doc(hidden)]
 pub async fn __update_where_in_context<T, B>(
@@ -757,102 +882,21 @@ where
             )
             .await?;
 
-            let (set_clauses, changed_fields, values) = T::__gom_build_update_assignments(&input)?;
-            if set_clauses.is_empty() {
-                return Err(runtime_error("No fields to update"));
-            }
-            let changes = mutation_changes_for_entity::<T>(&changed_fields, &values);
-            let sql = B::DIALECT.normalize_sql(
-                &format!(
-                    "UPDATE {} SET {} WHERE {} = ?{}",
-                    sql_table_name::<T, B>(),
-                    set_clauses.join(", "),
-                    B::DIALECT.render_identifier_path(T::PRIMARY_KEY),
-                    managed_version_guard_sql::<T, B>(),
-                ),
-                1,
-            );
-            row_plans.push((sql, values, changes));
+            row_plans.push(build_bulk_update_plan::<T, B>(&input)?);
         }
 
-        for entity in &matched_entities {
-            entity.__gom_require_version_headroom()?;
-        }
-        for (entity, (_, _, changes)) in matched_entities.iter().zip(&row_plans) {
-            hook_ctx
-                .__run_entity_mutation_hook::<T>(
-                    None,
-                    &MutationEvent {
-                        phase: MutationPhase::Before,
-                        action: ChangeAction::Updated,
-                        entity_name: T::entity_name(),
-                        table_name: T::TABLE_NAME,
-                        metadata: T::metadata(),
-                        id: T::__gom_id_string(entity.__gom_pk_ref()),
-                        changes: changes.clone(),
-                        before_state: Some(entity.__gom_capture_state()?),
-                        after_state: None,
-                    },
-                )
-                .await
-                .map_err(sqlx_error_from_graphql)?;
-        }
-
-        let mut affected = 0_i64;
-        for (entity, (sql, values, _)) in matched_entities.iter().zip(&row_plans) {
-            let mut row_values = values.clone();
-            row_values.push(T::__gom_bind_id(entity.__gom_pk_ref()));
-            let result = hook_ctx.execute(sql, &row_values).await?;
-            if B::rows_affected(&result) != 1 {
-                return Err(runtime_error(
-                    "authorized bulk update did not affect an exact locked row",
-                ));
-            }
-            affected = affected
-                .checked_add(1)
-                .ok_or_else(|| runtime_error("bulk update affected-row count overflow"))?;
-        }
-
-        for (previous, (_, _, changes)) in matched_entities.into_iter().zip(row_plans) {
-            let entity = fetch_by_bound_id::<T, B>(
-                hook_ctx,
-                T::__gom_bind_id(previous.__gom_pk_ref()),
-                RowLockMode::ForUpdate,
-            )
-            .await?
-            .ok_or_else(|| {
-                runtime_error("authorized bulk update row disappeared before after-hook")
-            })?;
-            hook_ctx
-                .__ensure_written_row(
-                    None,
-                    T::entity_name(),
-                    T::metadata().write_policy,
-                    EntityAccessSurface::Repository,
-                    &entity as &(dyn Any + Send + Sync),
-                )
-                .await
-                .map_err(sqlx_error_from_graphql)?;
-            hook_ctx
-                .__run_entity_mutation_hook::<T>(
-                    None,
-                    &MutationEvent {
-                        phase: MutationPhase::After,
-                        action: ChangeAction::Updated,
-                        entity_name: T::entity_name(),
-                        table_name: T::TABLE_NAME,
-                        metadata: T::metadata(),
-                        id: T::__gom_id_string(entity.__gom_pk_ref()),
-                        changes,
-                        before_state: Some(previous.__gom_capture_state()?),
-                        after_state: Some(entity.__gom_capture_state()?),
-                    },
-                )
-                .await
-                .map_err(sqlx_error_from_graphql)?;
-            T::__gom_queue_change(hook_ctx, ChangeAction::Updated, &entity).await?;
-        }
-
+        let write_entity = GeneratedWriteEntity::of::<T>();
+        let (affected, _) = execute_bulk_update_rows::<T, B>(
+            hook_ctx,
+            &write_entity,
+            None,
+            EntityAccessSurface::Repository,
+            None,
+            matched_entities,
+            row_plans,
+            false,
+        )
+        .await?;
         Ok(affected)
     }
     .await;
@@ -987,98 +1031,20 @@ where
     let mut row_plans = Vec::with_capacity(matched_entities.len());
     for mut input in row_inputs {
         __apply_bulk_update_omissions(&mut input, &omitted_fields, T::__GOM_UPDATE_FIELDS);
-        let (set_clauses, changed_fields, values) = T::__gom_build_update_assignments(&input)?;
-        if set_clauses.is_empty() {
-            return Err(runtime_error("No fields to update"));
-        }
-        let changes = mutation_changes_for_entity::<T>(&changed_fields, &values);
-        let sql = B::DIALECT.normalize_sql(
-            &format!(
-                "UPDATE {} SET {} WHERE {} = ?{}",
-                sql_table_name::<T, B>(),
-                set_clauses.join(", "),
-                B::DIALECT.render_identifier_path(T::PRIMARY_KEY),
-                managed_version_guard_sql::<T, B>(),
-            ),
-            1,
-        );
-        row_plans.push((sql, values, changes));
+        row_plans.push(build_bulk_update_plan::<T, B>(&input)?);
     }
 
-    for entity in &matched_entities {
-        entity.__gom_require_version_headroom()?;
-    }
-    for (entity, (_, _, changes)) in matched_entities.iter().zip(&row_plans) {
-        hook_ctx
-            .__run_generated_write_hook(
-                &write_entity,
-                request,
-                MutationPhase::Before,
-                ChangeAction::Updated,
-                T::__gom_id_string(entity.__gom_pk_ref()),
-                changes.clone(),
-                Some(entity.__gom_capture_state()?),
-                None,
-            )
-            .await
-            .map_err(sqlx_error_from_graphql)?;
-    }
-
-    if let Some(outcome) = outcome {
-        outcome.write_attempted();
-    }
-    let mut affected = 0_i64;
-    for (entity, (sql, values, _)) in matched_entities.iter().zip(&row_plans) {
-        let mut row_values = values.clone();
-        row_values.push(T::__gom_bind_id(entity.__gom_pk_ref()));
-        let result = hook_ctx.execute(sql, &row_values).await?;
-        if B::rows_affected(&result) != 1 {
-            return Err(runtime_error(
-                "authorized bulk update did not affect an exact locked row",
-            ));
-        }
-        affected = affected
-            .checked_add(1)
-            .ok_or_else(|| runtime_error("bulk update affected-row count overflow"))?;
-    }
-
-    let mut committed_rows = Vec::new();
-    for (previous, (_, _, changes)) in matched_entities.into_iter().zip(row_plans) {
-        let entity = fetch_by_bound_id::<T, B>(
-            &mut hook_ctx,
-            T::__gom_bind_id(previous.__gom_pk_ref()),
-            RowLockMode::ForUpdate,
-        )
-        .await?
-        .ok_or_else(|| runtime_error("authorized bulk update row disappeared before after-hook"))?;
-        hook_ctx
-            .__ensure_written_row(
-                graphql_ctx,
-                T::entity_name(),
-                T::metadata().write_policy,
-                access_surface,
-                &entity as &(dyn Any + Send + Sync),
-            )
-            .await
-            .map_err(sqlx_error_from_graphql)?;
-        hook_ctx
-            .__run_generated_write_hook(
-                &write_entity,
-                request,
-                MutationPhase::After,
-                ChangeAction::Updated,
-                T::__gom_id_string(entity.__gom_pk_ref()),
-                changes,
-                Some(previous.__gom_capture_state()?),
-                Some(entity.__gom_capture_state()?),
-            )
-            .await
-            .map_err(sqlx_error_from_graphql)?;
-        T::__gom_queue_change(&mut hook_ctx, ChangeAction::Updated, &entity).await?;
-        if notification_rows.is_some() {
-            committed_rows.push(entity);
-        }
-    }
+    let (affected, committed_rows) = execute_bulk_update_rows::<T, B>(
+        &mut hook_ctx,
+        &write_entity,
+        request,
+        access_surface,
+        outcome,
+        matched_entities,
+        row_plans,
+        notification_rows.is_some(),
+    )
+    .await?;
 
     hook_ctx.commit_and_emit_tracked(outcome).await?;
     if let Some(rows) = notification_rows {
@@ -1247,6 +1213,78 @@ where
     Ok(true)
 }
 
+async fn execute_bulk_delete_rows<T, B>(
+    hook_ctx: &mut MutationContext<'_, B>,
+    write_entity: &GeneratedWriteEntity,
+    request: Option<__GeneratedWriteRequestAuthority<'_, '_>>,
+    outcome: Option<&MutationOutcomeTracker>,
+    matched_entities: &[T],
+) -> crate::Result<i64>
+where
+    B: WriteBackend,
+    T: GeneratedSingleKeyRepository<RepoBackend = B>,
+{
+    for entity in matched_entities {
+        hook_ctx
+            .__run_generated_write_hook(
+                write_entity,
+                request,
+                MutationPhase::Before,
+                ChangeAction::Deleted,
+                T::__gom_id_string(entity.__gom_pk_ref()),
+                Vec::new(),
+                Some(entity.__gom_capture_state()?),
+                None,
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+    }
+
+    let sql = B::DIALECT.normalize_sql(
+        &format!(
+            "DELETE FROM {} WHERE {} = ?",
+            sql_table_name::<T, B>(),
+            B::DIALECT.render_identifier_path(T::PRIMARY_KEY),
+        ),
+        1,
+    );
+    if let Some(outcome) = outcome {
+        outcome.write_attempted();
+    }
+    let mut deleted = 0_i64;
+    for entity in matched_entities {
+        let values = [T::__gom_bind_id(entity.__gom_pk_ref())];
+        let result = hook_ctx.execute(&sql, &values).await?;
+        if B::rows_affected(&result) != 1 {
+            return Err(runtime_error(
+                "authorized bulk delete did not affect an exact locked row",
+            ));
+        }
+        deleted = deleted
+            .checked_add(1)
+            .ok_or_else(|| runtime_error("bulk delete affected-row count overflow"))?;
+    }
+
+    for entity in matched_entities {
+        hook_ctx
+            .__run_generated_write_hook(
+                write_entity,
+                request,
+                MutationPhase::After,
+                ChangeAction::Deleted,
+                T::__gom_id_string(entity.__gom_pk_ref()),
+                Vec::new(),
+                Some(entity.__gom_capture_state()?),
+                None,
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        T::__gom_queue_change(hook_ctx, ChangeAction::Deleted, entity).await?;
+    }
+
+    Ok(deleted)
+}
+
 /// Bulk-delete rows matching `where_input` inside an existing [`MutationContext`].
 #[doc(hidden)]
 pub async fn __delete_where_in_context<T, B>(
@@ -1292,70 +1330,9 @@ where
             .map_err(sqlx_error_from_graphql)?;
         }
 
-        for entity in &matched_entities {
-            hook_ctx
-                .__run_entity_mutation_hook::<T>(
-                    None,
-                    &MutationEvent {
-                        phase: MutationPhase::Before,
-                        action: ChangeAction::Deleted,
-                        entity_name: T::entity_name(),
-                        table_name: T::TABLE_NAME,
-                        metadata: T::metadata(),
-                        id: T::__gom_id_string(entity.__gom_pk_ref()),
-                        changes: Vec::new(),
-                        before_state: Some(entity.__gom_capture_state()?),
-                        after_state: None,
-                    },
-                )
-                .await
-                .map_err(sqlx_error_from_graphql)?;
-        }
-
-        let sql = B::DIALECT.normalize_sql(
-            &format!(
-                "DELETE FROM {} WHERE {} = ?",
-                sql_table_name::<T, B>(),
-                B::DIALECT.render_identifier_path(T::PRIMARY_KEY),
-            ),
-            1,
-        );
-        let mut deleted = 0_i64;
-        for entity in &matched_entities {
-            let values = [T::__gom_bind_id(entity.__gom_pk_ref())];
-            let result = hook_ctx.execute(&sql, &values).await?;
-            if B::rows_affected(&result) != 1 {
-                return Err(runtime_error(
-                    "authorized bulk delete did not affect an exact locked row",
-                ));
-            }
-            deleted = deleted
-                .checked_add(1)
-                .ok_or_else(|| runtime_error("bulk delete affected-row count overflow"))?;
-        }
-
-        for entity in matched_entities {
-            hook_ctx
-                .__run_entity_mutation_hook::<T>(
-                    None,
-                    &MutationEvent {
-                        phase: MutationPhase::After,
-                        action: ChangeAction::Deleted,
-                        entity_name: T::entity_name(),
-                        table_name: T::TABLE_NAME,
-                        metadata: T::metadata(),
-                        id: T::__gom_id_string(entity.__gom_pk_ref()),
-                        changes: Vec::new(),
-                        before_state: Some(entity.__gom_capture_state()?),
-                        after_state: None,
-                    },
-                )
-                .await
-                .map_err(sqlx_error_from_graphql)?;
-            T::__gom_queue_change(hook_ctx, ChangeAction::Deleted, &entity).await?;
-        }
-
-        Ok(deleted)
+        let write_entity = GeneratedWriteEntity::of::<T>();
+        execute_bulk_delete_rows::<T, B>(hook_ctx, &write_entity, None, None, &matched_entities)
+            .await
     }
     .await;
     tracker.finish(&result);
@@ -1438,63 +1415,14 @@ where
         return Ok(0);
     }
 
-    for entity in &matched_entities {
-        hook_ctx
-            .__run_generated_write_hook(
-                &write_entity,
-                request,
-                MutationPhase::Before,
-                ChangeAction::Deleted,
-                T::__gom_id_string(entity.__gom_pk_ref()),
-                Vec::new(),
-                Some(entity.__gom_capture_state()?),
-                None,
-            )
-            .await
-            .map_err(sqlx_error_from_graphql)?;
-    }
-
-    let sql = B::DIALECT.normalize_sql(
-        &format!(
-            "DELETE FROM {} WHERE {} = ?",
-            sql_table_name::<T, B>(),
-            B::DIALECT.render_identifier_path(T::PRIMARY_KEY),
-        ),
-        1,
-    );
-    if let Some(outcome) = outcome {
-        outcome.write_attempted();
-    }
-    let mut deleted = 0_i64;
-    for entity in &matched_entities {
-        let values = [T::__gom_bind_id(entity.__gom_pk_ref())];
-        let result = hook_ctx.execute(&sql, &values).await?;
-        if B::rows_affected(&result) != 1 {
-            return Err(runtime_error(
-                "authorized bulk delete did not affect an exact locked row",
-            ));
-        }
-        deleted = deleted
-            .checked_add(1)
-            .ok_or_else(|| runtime_error("bulk delete affected-row count overflow"))?;
-    }
-
-    for entity in &matched_entities {
-        hook_ctx
-            .__run_generated_write_hook(
-                &write_entity,
-                request,
-                MutationPhase::After,
-                ChangeAction::Deleted,
-                T::__gom_id_string(entity.__gom_pk_ref()),
-                Vec::new(),
-                Some(entity.__gom_capture_state()?),
-                None,
-            )
-            .await
-            .map_err(sqlx_error_from_graphql)?;
-        T::__gom_queue_change(&mut hook_ctx, ChangeAction::Deleted, entity).await?;
-    }
+    let deleted = execute_bulk_delete_rows::<T, B>(
+        &mut hook_ctx,
+        &write_entity,
+        request,
+        outcome,
+        &matched_entities,
+    )
+    .await?;
 
     hook_ctx.commit_and_emit_tracked(outcome).await?;
     if let Some(rows) = notification_rows {
@@ -1866,6 +1794,2072 @@ where
     }
 
     Ok(results.into_iter().map(|m| (m.entity, m.score)).collect())
+}
+
+fn require_composite_repository_write_policy<B: OrmBackend>(db: &Database<B>) -> crate::Result<()> {
+    if db.entity_policy().is_none() {
+        return Err(runtime_error(
+            "composite repository mutations require an explicit entity policy provider",
+        ));
+    }
+    Ok(())
+}
+
+fn composite_key_where_clause_at<T: DatabaseEntity, B: OrmBackend>(start: usize) -> String {
+    let dialect = B::DIALECT;
+    T::PRIMARY_KEYS
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            format!(
+                "{} = {}",
+                dialect.quote_identifier_path(column),
+                dialect.placeholder(start + index),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+fn composite_managed_version_guard_sql<T, B>() -> String
+where
+    B: WriteBackend,
+    T: GeneratedCompositeKeyRepository<RepoBackend = B>,
+{
+    match T::__GOM_MANAGED_VERSION_COLUMN {
+        Some(column) => format!(
+            " AND {} < {}",
+            B::DIALECT.quote_identifier_path(column),
+            i64::MAX
+        ),
+        None => String::new(),
+    }
+}
+
+/// Entity-specific accessors for repository upserts (single-key and composite-key).
+#[doc(hidden)]
+pub trait GeneratedUpsertRepository:
+    Entity + DatabaseEntity + DatabaseRls + Clone + Send + Sync + 'static
+where
+    Self::RepoBackend: WriteBackend,
+{
+    type RepoBackend: WriteBackend;
+    type CreateInput: Clone + Send + Sync + 'static;
+
+    const __GOM_UPSERT_REQUIRE_COMPOSITE_POLICY: bool;
+    const __GOM_UPSERT_KEY_COLUMNS: &'static [&'static str];
+    const __GOM_UPSERT_INSERT_COLUMNS: &'static [&'static str];
+    const __GOM_UPSERT_INSERT_VALUES: &'static [&'static str];
+    const __GOM_UPSERT_CONFLICT_COLUMNS: &'static [&'static str];
+    const __GOM_UPSERT_UPDATE_COLUMNS: &'static [&'static str];
+    const __GOM_UPSERT_MANAGED_VERSION_COLUMN: Option<&'static str>;
+    const __GOM_CREATE_FIELDS: &'static [GeneratedCreateField<Self::CreateInput>];
+    const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str];
+    const __GOM_UPSERT_CHANGE_FIELDS: &'static [&'static str];
+
+    fn __gom_upsert_validate_input(input: &Self::CreateInput) -> crate::Result<()>;
+
+    /// Refuse create values the declared column types cannot hold, before the
+    /// upsert input transform runs.
+    fn __gom_upsert_validate_temporal_input(input: &Self::CreateInput) -> crate::Result<()>;
+
+    fn __gom_upsert_key_values(input: &Self::CreateInput) -> crate::Result<Vec<SqlValue>>;
+
+    fn __gom_upsert_clock() -> Option<&'static str>;
+
+    fn __gom_prepare_upsert(input: &Self::CreateInput) -> crate::Result<(String, Vec<SqlValue>)>;
+
+    fn __gom_upsert_update_change_binds(input: &Self::CreateInput) -> crate::Result<Vec<SqlValue>>;
+
+    fn __gom_upsert_entity_id(&self) -> String;
+
+    fn __gom_upsert_capture_state(&self) -> crate::Result<EntityState>;
+
+    fn __gom_upsert_require_version_headroom(&self) -> crate::Result<()>;
+
+    fn __gom_upsert_require_version_advanced(
+        previous: Option<&Self>,
+        current: &Self,
+    ) -> crate::Result<()>;
+
+    fn __gom_upsert_queue_change<'a>(
+        hook_ctx: &'a mut MutationContext<'_, Self::RepoBackend>,
+        action: ChangeAction,
+        entity: &'a Self,
+    ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
+}
+
+/// Fetch a single row by bound upsert conflict-key values inside a mutation transaction.
+#[doc(hidden)]
+pub async fn __fetch_by_upsert_key<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    bind_values: &[SqlValue],
+) -> crate::Result<Option<T>>
+where
+    B: WriteBackend,
+    T: GeneratedUpsertRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    fetch_by_upsert_key::<T, B>(hook_ctx, bind_values).await
+}
+
+async fn fetch_by_upsert_key<T, B>(
+    hook_ctx: &mut MutationContext<'_, B>,
+    bind_values: &[SqlValue],
+) -> crate::Result<Option<T>>
+where
+    B: WriteBackend,
+    T: GeneratedUpsertRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let where_clause = T::__GOM_UPSERT_KEY_COLUMNS
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            format!(
+                "{} = {}",
+                B::DIALECT.quote_identifier(column),
+                B::DIALECT.placeholder(index + 1),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let sql = B::DIALECT.normalize_sql(
+        &format!(
+            "SELECT {} FROM {}{} WHERE {}{}",
+            <T as DatabaseEntity>::column_names().join(", "),
+            sql_table_name::<T, B>(),
+            RowLockMode::ForUpdate.__gom_table_hint(B::DIALECT),
+            where_clause,
+            RowLockMode::ForUpdate.__gom_suffix(B::DIALECT),
+        ),
+        1,
+    );
+    let rows = hook_ctx.fetch_rows(&sql, bind_values).await?;
+    rows.first().map(T::from_row).transpose()
+}
+
+async fn fetch_by_upsert<T, B>(
+    hook_ctx: &mut MutationContext<'_, B>,
+    input: &T::CreateInput,
+) -> crate::Result<Option<T>>
+where
+    B: WriteBackend,
+    T: GeneratedUpsertRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let bind_values = T::__gom_upsert_key_values(input)?;
+    fetch_by_upsert_key::<T, B>(hook_ctx, &bind_values).await
+}
+
+/// Upsert a single row inside an existing [`MutationContext`] after `before_upsert`.
+#[doc(hidden)]
+pub async fn __upsert_in_context<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    input: T::CreateInput,
+) -> crate::Result<UpsertOutcome<T>>
+where
+    B: WriteBackend,
+    T: GeneratedUpsertRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    upsert_in_context::<T, B>(hook_ctx, input).await
+}
+
+async fn upsert_in_context<T, B>(
+    hook_ctx: &mut MutationContext<'_, B>,
+    input: T::CreateInput,
+) -> crate::Result<UpsertOutcome<T>>
+where
+    B: WriteBackend,
+    T: GeneratedUpsertRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let tracker = hook_ctx.__track_writes();
+    let result: crate::Result<UpsertOutcome<T>> = async {
+        hook_ctx
+            .database()?
+            .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
+            .map_err(sqlx_error_from_graphql)?;
+        hook_ctx.require_state_machine("upsert")?;
+        let db = hook_ctx.__policy();
+        if T::__GOM_UPSERT_REQUIRE_COMPOSITE_POLICY {
+            require_composite_repository_write_policy(&db)?;
+        }
+        T::__gom_upsert_validate_input(&input)?;
+        let current_entity = fetch_by_upsert::<T, B>(hook_ctx, &input).await?;
+        if let Some(current_entity) = current_entity.as_ref() {
+            db.ensure_writable_row(
+                None,
+                T::entity_name(),
+                T::metadata().write_policy,
+                EntityAccessSurface::Repository,
+                current_entity as &(dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        }
+        __apply_repository_upsert_fields::<B, T::CreateInput>(
+            &db,
+            T::entity_name(),
+            current_entity
+                .as_ref()
+                .map(|entity| entity as &(dyn Any + Send + Sync)),
+            &input,
+            T::__GOM_CREATE_FIELDS,
+        )
+        .await?;
+        T::authorize_repository_create_fields(&db, &input as &(dyn Any + Send + Sync)).await?;
+
+        let (created_pk_id, bind_values) = T::__gom_prepare_upsert(&input)?;
+        let action = if current_entity.is_some() {
+            ChangeAction::Updated
+        } else {
+            ChangeAction::Created
+        };
+        let before_state = current_entity
+            .as_ref()
+            .map(T::__gom_upsert_capture_state)
+            .transpose()?;
+        let event_id = current_entity
+            .as_ref()
+            .map(T::__gom_upsert_entity_id)
+            .unwrap_or(created_pk_id);
+        let lookup_input = input.clone();
+        let sql = B::DIALECT.normalize_sql(
+            &render_upsert_sql_with_clock(
+                B::DIALECT,
+                T::TABLE_NAME,
+                T::__GOM_UPSERT_INSERT_COLUMNS,
+                T::__GOM_UPSERT_INSERT_VALUES,
+                T::__GOM_UPSERT_CONFLICT_COLUMNS,
+                T::__GOM_UPSERT_UPDATE_COLUMNS,
+                T::__gom_upsert_clock(),
+                T::__GOM_UPSERT_MANAGED_VERSION_COLUMN,
+            ),
+            1,
+        );
+        let mutation_changes = if action == ChangeAction::Updated {
+            let change_binds = T::__gom_upsert_update_change_binds(&input)?;
+            mutation_changes_for_entity::<T>(T::__GOM_UPSERT_CHANGE_FIELDS, &change_binds)
+        } else {
+            mutation_changes_for_entity::<T>(T::__GOM_CREATE_MUTATION_FIELDS, &bind_values)
+        };
+
+        hook_ctx
+            .__run_entity_mutation_hook::<T>(
+                None,
+                &MutationEvent {
+                    phase: MutationPhase::Before,
+                    action,
+                    entity_name: T::entity_name(),
+                    table_name: T::TABLE_NAME,
+                    metadata: T::metadata(),
+                    id: event_id,
+                    changes: mutation_changes.clone(),
+                    before_state: before_state.clone(),
+                    after_state: None,
+                },
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+
+        if let Some(current_entity) = current_entity.as_ref() {
+            current_entity.__gom_upsert_require_version_headroom()?;
+        }
+        hook_ctx.execute(&sql, &bind_values).await?;
+        let entity = fetch_by_upsert::<T, B>(hook_ctx, &lookup_input)
+            .await?
+            .ok_or(sqlx::Error::RowNotFound)?;
+        hook_ctx
+            .__ensure_written_row(
+                None,
+                T::entity_name(),
+                T::metadata().write_policy,
+                EntityAccessSurface::Repository,
+                &entity as &(dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        T::__gom_upsert_require_version_advanced(current_entity.as_ref(), &entity)?;
+        let after_state = Some(entity.__gom_upsert_capture_state()?);
+
+        hook_ctx
+            .__run_entity_mutation_hook::<T>(
+                None,
+                &MutationEvent {
+                    phase: MutationPhase::After,
+                    action,
+                    entity_name: T::entity_name(),
+                    table_name: T::TABLE_NAME,
+                    metadata: T::metadata(),
+                    id: entity.__gom_upsert_entity_id(),
+                    changes: mutation_changes,
+                    before_state,
+                    after_state,
+                },
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+
+        T::__gom_upsert_queue_change(hook_ctx, action, &entity).await?;
+        Ok(UpsertOutcome { action, entity })
+    }
+    .await;
+    tracker.finish(&result);
+    result
+}
+
+/// Upsert a single row inside a [`MutationContext`], running `before_upsert_with_context`.
+#[doc(hidden)]
+pub async fn __upsert_in_mutation_context<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    mut input: T::CreateInput,
+) -> crate::Result<UpsertOutcome<T>>
+where
+    B: WriteBackend,
+    T: GeneratedUpsertRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    hook_ctx.require_state_machine("upsert")?;
+    let db = hook_ctx.__policy();
+    {
+        T::__gom_upsert_validate_temporal_input(&input)?;
+        let mut write_ctx = WriteInputContext::internal(T::entity_name(), hook_ctx);
+        db.run_before_upsert_with_context(
+            &mut write_ctx,
+            &mut input as &mut (dyn Any + Send + Sync),
+        )
+        .await
+        .map_err(sqlx_error_from_graphql)?;
+    }
+    upsert_in_context::<T, B>(hook_ctx, input).await
+}
+
+/// Upsert a single row in a standalone state-machine transaction.
+#[doc(hidden)]
+pub async fn __upsert<T, B>(
+    _token: GeneratedCallToken,
+    db: &Database<B>,
+    mut input: T::CreateInput,
+) -> crate::Result<UpsertOutcome<T>>
+where
+    B: WriteBackend,
+    T: GeneratedUpsertRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    db.ensure_entity_access(
+        None,
+        T::entity_name(),
+        T::metadata().write_policy,
+        EntityAccessKind::Write,
+        EntityAccessSurface::Repository,
+    )
+    .await
+    .map_err(sqlx_error_from_graphql)?;
+    db.ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
+        .map_err(sqlx_error_from_graphql)?;
+    let mut hook_ctx = MutationContext::<B>::begin(db, TransactionMode::StateMachine).await?;
+    {
+        T::__gom_upsert_validate_temporal_input(&input)?;
+        let mut write_ctx =
+            WriteInputContext::repository_in_transaction(T::entity_name(), &mut hook_ctx);
+        db.run_before_upsert_with_context(
+            &mut write_ctx,
+            &mut input as &mut (dyn Any + Send + Sync),
+        )
+        .await
+        .map_err(sqlx_error_from_graphql)?;
+    }
+    let outcome = upsert_in_context::<T, B>(&mut hook_ctx, input).await?;
+    hook_ctx.commit_and_emit().await?;
+    Ok(outcome)
+}
+
+/// Upsert multiple rows in one state-machine transaction.
+#[doc(hidden)]
+pub async fn __upsert_many<T, B, I>(
+    _token: GeneratedCallToken,
+    db: &Database<B>,
+    inputs: I,
+) -> crate::Result<Vec<UpsertOutcome<T>>>
+where
+    B: WriteBackend,
+    I: IntoIterator<Item = T::CreateInput>,
+    T: GeneratedUpsertRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    db.ensure_entity_access(
+        None,
+        T::entity_name(),
+        T::metadata().write_policy,
+        EntityAccessKind::Write,
+        EntityAccessSurface::Repository,
+    )
+    .await
+    .map_err(sqlx_error_from_graphql)?;
+    db.ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
+        .map_err(sqlx_error_from_graphql)?;
+
+    let inputs: Vec<T::CreateInput> = inputs.into_iter().collect();
+    if inputs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut hook_ctx = MutationContext::<B>::begin(db, TransactionMode::StateMachine).await?;
+    let mut outcomes = Vec::with_capacity(inputs.len());
+    for mut input in inputs {
+        {
+            T::__gom_upsert_validate_temporal_input(&input)?;
+            let mut write_ctx =
+                WriteInputContext::repository_in_transaction(T::entity_name(), &mut hook_ctx);
+            db.run_before_upsert_with_context(
+                &mut write_ctx,
+                &mut input as &mut (dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        }
+        outcomes.push(upsert_in_context::<T, B>(&mut hook_ctx, input).await?);
+    }
+    hook_ctx.commit_and_emit().await?;
+    Ok(outcomes)
+}
+
+/// Entity-specific accessors for versioned compare-and-swap updates.
+#[doc(hidden)]
+pub trait GeneratedCompareAndSwapRepository: GeneratedSingleKeyRepository + DatabaseSchema
+where
+    Self::RepoBackend: WriteBackend,
+{
+    const __GOM_CAS_VERSION_COLUMN: &'static str;
+
+    fn __gom_cas_build_assignments(
+        input: &Self::UpdateInput,
+    ) -> crate::Result<(Vec<String>, Vec<&'static str>, Vec<SqlValue>)>;
+}
+
+async fn cas_begin_savepoint<B: WriteBackend>(
+    hook_ctx: &mut MutationContext<'_, B>,
+) -> crate::Result<()> {
+    if B::DIALECT == DatabaseBackend::Mssql {
+        hook_ctx
+            .execute("SAVE TRANSACTION graphql_orm_cas", &[])
+            .await?;
+    } else {
+        hook_ctx.execute("SAVEPOINT graphql_orm_cas", &[]).await?;
+    }
+    Ok(())
+}
+
+async fn cas_rollback_savepoint<B: WriteBackend>(
+    hook_ctx: &mut MutationContext<'_, B>,
+) -> crate::Result<()> {
+    if B::DIALECT == DatabaseBackend::Mssql {
+        hook_ctx
+            .execute("ROLLBACK TRANSACTION graphql_orm_cas", &[])
+            .await?;
+    } else {
+        hook_ctx
+            .execute("ROLLBACK TO SAVEPOINT graphql_orm_cas", &[])
+            .await?;
+        hook_ctx
+            .execute("RELEASE SAVEPOINT graphql_orm_cas", &[])
+            .await?;
+    }
+    Ok(())
+}
+
+async fn cas_abort_savepoint<B: WriteBackend>(hook_ctx: &mut MutationContext<'_, B>) {
+    if B::DIALECT == DatabaseBackend::Mssql {
+        let _ = hook_ctx
+            .execute("ROLLBACK TRANSACTION graphql_orm_cas", &[])
+            .await;
+    } else {
+        let _ = hook_ctx
+            .execute("ROLLBACK TO SAVEPOINT graphql_orm_cas", &[])
+            .await;
+        let _ = hook_ctx
+            .execute("RELEASE SAVEPOINT graphql_orm_cas", &[])
+            .await;
+    }
+}
+
+async fn cas_release_savepoint<B: WriteBackend>(
+    hook_ctx: &mut MutationContext<'_, B>,
+) -> crate::Result<()> {
+    if B::DIALECT != DatabaseBackend::Mssql {
+        hook_ctx
+            .execute("RELEASE SAVEPOINT graphql_orm_cas", &[])
+            .await?;
+    }
+    Ok(())
+}
+
+/// Compare-and-swap update inside an existing [`MutationContext`].
+#[doc(hidden)]
+pub async fn __compare_and_swap_in_context<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    id: &T::Id,
+    expected_version: i64,
+    expected: T::WhereInput,
+    input: T::UpdateInput,
+) -> crate::Result<ConditionalUpdateOutcome<T>>
+where
+    B: WriteBackend,
+    T: GeneratedCompareAndSwapRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    compare_and_swap_in_context::<T, B>(hook_ctx, id, expected_version, expected, input).await
+}
+
+async fn compare_and_swap_in_context<T, B>(
+    hook_ctx: &mut MutationContext<'_, B>,
+    id: &T::Id,
+    expected_version: i64,
+    expected: T::WhereInput,
+    mut input: T::UpdateInput,
+) -> crate::Result<ConditionalUpdateOutcome<T>>
+where
+    B: WriteBackend,
+    T: GeneratedCompareAndSwapRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let tracker = hook_ctx.__track_writes();
+    let result: crate::Result<ConditionalUpdateOutcome<T>> = async {
+        hook_ctx
+            .database()?
+            .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
+            .map_err(sqlx_error_from_graphql)?;
+        T::__gom_validate_update_input(&input)?;
+        cas_begin_savepoint(hook_ctx).await?;
+        let cas_result: crate::Result<ConditionalUpdateOutcome<T>> = async {
+            let current_entity =
+                fetch_by_bound_id::<T, B>(hook_ctx, T::__gom_bind_id(id), RowLockMode::ForUpdate)
+                    .await?;
+            let db = hook_ctx.__policy();
+            if let Some(ref current) = current_entity {
+                db.ensure_writable_row(
+                    None,
+                    T::entity_name(),
+                    T::metadata().write_policy,
+                    EntityAccessSurface::Repository,
+                    current as &(dyn Any + Send + Sync),
+                )
+                .await
+                .map_err(sqlx_error_from_graphql)?;
+            }
+            {
+                let mut write_ctx = WriteInputContext::internal(T::entity_name(), hook_ctx);
+                db.run_before_update_with_context(
+                    &mut write_ctx,
+                    current_entity
+                        .as_ref()
+                        .map(|entity| entity as &(dyn Any + Send + Sync)),
+                    &mut input as &mut (dyn Any + Send + Sync),
+                )
+                .await
+                .map_err(sqlx_error_from_graphql)?;
+            }
+            let existing = current_entity
+                .as_ref()
+                .map(|entity| entity as &(dyn Any + Send + Sync));
+            T::authorize_repository_update_fields(&db, existing, &input as &(dyn Any + Send + Sync))
+                .await?;
+            __apply_repository_update_fields::<B, T::UpdateInput>(
+                &db,
+                T::entity_name(),
+                existing,
+                &input,
+                T::__GOM_UPDATE_FIELDS,
+            )
+            .await?;
+
+            let dialect = B::DIALECT;
+            let quoted_version_column = dialect.quote_identifier_path(T::__GOM_CAS_VERSION_COLUMN);
+            let (set_clauses, changed_fields, mut values) = T::__gom_cas_build_assignments(&input)?;
+            let before_state = current_entity
+                .as_ref()
+                .map(T::__gom_capture_state)
+                .transpose()?;
+            let mutation_changes = mutation_changes_for_entity::<T>(&changed_fields, &values);
+            let expected_clause = if expected.is_empty() {
+                None
+            } else {
+                let query = EntityQuery::<T, B>::new().filter(&expected);
+                let (delete_sql, expected_values) = query.try_build_delete_sql()?;
+                let clause = delete_sql
+                    .split_once(" WHERE ")
+                    .map(|(_, clause)| clause.to_string())
+                    .ok_or_else(|| runtime_error("expected predicates produced empty SQL"))?;
+                Some((clause, expected_values))
+            };
+            let pk_placeholder = dialect.placeholder(values.len() + 1);
+            values.push(T::__gom_bind_id(id));
+            let version_placeholder = dialect.placeholder(values.len() + 1);
+            values.push(SqlValue::Int(expected_version));
+            let mut predicates = vec![
+                format!(
+                    "{} = {}",
+                    dialect.quote_identifier_path(T::PRIMARY_KEY),
+                    pk_placeholder
+                ),
+                format!("{quoted_version_column} = {version_placeholder}"),
+                format!("{quoted_version_column} < {}", i64::MAX),
+            ];
+            if let Some((clause, expected_values)) = expected_clause {
+                predicates.push(dialect.normalize_sql(&clause, values.len() + 1));
+                values.extend(expected_values);
+            }
+            let raw_sql = if dialect == DatabaseBackend::Mssql {
+                let output_columns = <T as DatabaseSchema>::columns()
+                    .iter()
+                    .map(|column| {
+                        let quoted = dialect.quote_identifier_path(column.name);
+                        if column.decimal.is_some_and(|definition| definition.is_mssql_money()) {
+                            format!("CAST({quoted} AS DECIMAL(19,4)) AS {quoted}")
+                        } else {
+                            quoted
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let quoted_table = dialect.render_table_identifier_path(T::TABLE_NAME);
+                let update = format!(
+                    "UPDATE {quoted_table} SET {} WHERE {}",
+                    set_clauses.join(", "),
+                    predicates.join(" AND "),
+                );
+                match expected_version.checked_add(1) {
+                    Some(written_version) => {
+                        values.push(T::__gom_bind_id(id));
+                        values.push(SqlValue::Int(written_version));
+                        format!(
+                            "{update}; IF @@ROWCOUNT = 1 SELECT {output_columns} FROM {quoted_table} \
+                             WHERE {} = ? AND {quoted_version_column} = ?",
+                            dialect.quote_identifier_path(T::PRIMARY_KEY),
+                        )
+                    }
+                    None => update,
+                }
+            } else {
+                format!(
+                    "UPDATE {} SET {} WHERE {} RETURNING {}",
+                    dialect.render_table_identifier_path(T::TABLE_NAME),
+                    set_clauses.join(", "),
+                    predicates.join(" AND "),
+                    <T as DatabaseEntity>::column_names()
+                        .iter()
+                        .map(|column| dialect.quote_identifier_path(column))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                )
+            };
+            let sql = dialect.normalize_sql(&raw_sql, 1);
+            let rows = hook_ctx.fetch_rows(&sql, &values).await?;
+            if !rows.is_empty() {
+                hook_ctx.__note_write();
+            }
+            if rows.len() > 1 {
+                return Err(runtime_error("conditional update affected more than one row"));
+            }
+            let Some(row) = rows.first() else {
+                cas_rollback_savepoint(hook_ctx).await?;
+                return if fetch_by_bound_id::<T, B>(
+                    hook_ctx,
+                    T::__gom_bind_id(id),
+                    RowLockMode::ForUpdate,
+                )
+                .await?
+                .is_some()
+                {
+                    Ok(ConditionalUpdateOutcome::Conflict)
+                } else {
+                    Ok(ConditionalUpdateOutcome::NotFound)
+                };
+            };
+            let entity = T::from_row(row)?;
+            if let Err(error) = hook_ctx
+                .__ensure_written_row(
+                    None,
+                    T::entity_name(),
+                    T::metadata().write_policy,
+                    EntityAccessSurface::Repository,
+                    &entity as &(dyn Any + Send + Sync),
+                )
+                .await
+            {
+                return Err(sqlx_error_from_graphql(error));
+            }
+            let entity_id = T::__gom_id_string(entity.__gom_pk_ref());
+            hook_ctx
+                .__run_entity_mutation_hook::<T>(
+                    None,
+                    &MutationEvent {
+                        phase: MutationPhase::Before,
+                        action: ChangeAction::Updated,
+                        entity_name: T::entity_name(),
+                        table_name: T::TABLE_NAME,
+                        metadata: T::metadata(),
+                        id: entity_id.clone(),
+                        changes: mutation_changes.clone(),
+                        before_state: before_state.clone(),
+                        after_state: None,
+                    },
+                )
+                .await
+                .map_err(sqlx_error_from_graphql)?;
+            hook_ctx
+                .__run_entity_mutation_hook::<T>(
+                    None,
+                    &MutationEvent {
+                        phase: MutationPhase::After,
+                        action: ChangeAction::Updated,
+                        entity_name: T::entity_name(),
+                        table_name: T::TABLE_NAME,
+                        metadata: T::metadata(),
+                        id: entity_id,
+                        changes: mutation_changes,
+                        before_state,
+                        after_state: Some(entity.__gom_capture_state()?),
+                    },
+                )
+                .await
+                .map_err(sqlx_error_from_graphql)?;
+            T::__gom_queue_change(hook_ctx, ChangeAction::Updated, &entity).await?;
+            cas_release_savepoint(hook_ctx).await?;
+            Ok(ConditionalUpdateOutcome::Updated(entity))
+        }
+        .await;
+        if cas_result.is_err() {
+            cas_abort_savepoint(hook_ctx).await;
+        }
+        cas_result
+    }
+    .await;
+    tracker.finish(&result);
+    result
+}
+
+/// Compare-and-swap update in a standalone transaction.
+#[doc(hidden)]
+pub async fn __compare_and_swap<T, B>(
+    _token: GeneratedCallToken,
+    db: &Database<B>,
+    id: &T::Id,
+    expected_version: i64,
+    expected: T::WhereInput,
+    input: T::UpdateInput,
+) -> crate::Result<ConditionalUpdateOutcome<T>>
+where
+    B: WriteBackend,
+    T: GeneratedCompareAndSwapRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    db.ensure_entity_access(
+        None,
+        T::entity_name(),
+        T::metadata().write_policy,
+        EntityAccessKind::Write,
+        EntityAccessSurface::Repository,
+    )
+    .await
+    .map_err(sqlx_error_from_graphql)?;
+    db.ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
+        .map_err(sqlx_error_from_graphql)?;
+    let mut hook_ctx = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
+    let outcome =
+        compare_and_swap_in_context::<T, B>(&mut hook_ctx, id, expected_version, expected, input)
+            .await?;
+    hook_ctx.commit_and_emit().await?;
+    Ok(outcome)
+}
+
+/// Entity-specific accessors for append-only repositories (single-key and composite-key).
+#[doc(hidden)]
+pub trait GeneratedAppendOnlyRepository:
+    Entity + DatabaseEntity + DatabaseRls + Clone + Send + Sync + 'static
+where
+    Self::RepoBackend: WriteBackend,
+{
+    type RepoBackend: WriteBackend;
+    type CreateInput: Send + Sync + 'static;
+
+    const __GOM_INSERT_SQL: &'static str;
+    const __GOM_CREATE_FIELDS: &'static [GeneratedCreateField<Self::CreateInput>];
+    const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str];
+
+    fn __gom_prepare_insert(
+        input: &Self::CreateInput,
+    ) -> crate::Result<(Vec<SqlValue>, String, Vec<SqlValue>)>;
+
+    /// Refuse create values the declared column types cannot hold. Runs before
+    /// and after the create input transform.
+    fn __gom_validate_create_input(input: &Self::CreateInput) -> crate::Result<()>;
+
+    fn __gom_capture_state(&self) -> crate::Result<EntityState>;
+
+    fn __gom_queue_change<'a>(
+        hook_ctx: &'a mut MutationContext<'_, Self::RepoBackend>,
+        action: ChangeAction,
+        entity: &'a Self,
+    ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
+}
+
+/// Fetch one append-only row by bound primary-key values inside a mutation
+/// transaction with `lock_mode`.
+#[doc(hidden)]
+pub async fn __append_only_fetch_by_id_locking<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    bound_key: &[SqlValue],
+    lock_mode: RowLockMode,
+) -> crate::Result<Option<T>>
+where
+    B: WriteBackend,
+    T: GeneratedAppendOnlyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    append_only_fetch_by_id_locking::<T, B>(hook_ctx, bound_key, lock_mode).await
+}
+
+async fn append_only_fetch_by_id_locking<T, B>(
+    hook_ctx: &mut MutationContext<'_, B>,
+    bound_key: &[SqlValue],
+    lock_mode: RowLockMode,
+) -> crate::Result<Option<T>>
+where
+    B: WriteBackend,
+    T: GeneratedAppendOnlyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let primary_keys = <T as DatabaseEntity>::PRIMARY_KEYS;
+    if bound_key.len() != primary_keys.len() {
+        return Err(runtime_error(format!(
+            "primary-key bind count mismatch for {}: expected {}, got {}",
+            T::entity_name(),
+            primary_keys.len(),
+            bound_key.len(),
+        )));
+    }
+    let dialect = B::DIALECT;
+    let where_clause = build_primary_key_where_clause(dialect, primary_keys)?;
+    let sql = dialect.normalize_sql(
+        &format!(
+            "SELECT {} FROM {}{} WHERE {}{}",
+            <T as DatabaseEntity>::column_names().join(", "),
+            sql_table_name::<T, B>(),
+            lock_mode.__gom_table_hint(dialect),
+            where_clause,
+            lock_mode.__gom_suffix(dialect),
+        ),
+        1,
+    );
+    let rows = hook_ctx.fetch_rows(&sql, bound_key).await?;
+    rows.first().map(T::from_row).transpose()
+}
+
+/// Insert one append-only row inside an existing [`MutationContext`].
+#[doc(hidden)]
+pub async fn __append_only_insert_in_context<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    mut input: T::CreateInput,
+) -> crate::Result<T>
+where
+    B: WriteBackend,
+    T: GeneratedAppendOnlyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let tracker = hook_ctx.__track_writes();
+    let result: crate::Result<T> = async {
+        hook_ctx
+            .database()?
+            .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
+            .map_err(sqlx_error_from_graphql)?;
+        let db = hook_ctx.__policy();
+        {
+            T::__gom_validate_create_input(&input)?;
+            let mut write_ctx = WriteInputContext::internal(T::entity_name(), hook_ctx);
+            db.run_before_create_with_context(
+                &mut write_ctx,
+                &mut input as &mut (dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+            T::__gom_validate_create_input(&input)?;
+        }
+        T::authorize_repository_create_fields(&db, &input as &(dyn Any + Send + Sync)).await?;
+        __apply_repository_create_fields::<B, T::CreateInput>(
+            &db,
+            T::entity_name(),
+            &input,
+            T::__GOM_CREATE_FIELDS,
+        )
+        .await?;
+        let (created_pk, created_key_id, bind_values) = T::__gom_prepare_insert(&input)?;
+        let sql = B::DIALECT.normalize_sql(T::__GOM_INSERT_SQL, 1);
+        hook_ctx
+            .__run_entity_mutation_hook::<T>(
+                None,
+                &MutationEvent {
+                    phase: MutationPhase::Before,
+                    action: ChangeAction::Created,
+                    entity_name: T::entity_name(),
+                    table_name: T::TABLE_NAME,
+                    metadata: T::metadata(),
+                    id: created_key_id.clone(),
+                    changes: mutation_changes_for_entity::<T>(
+                        T::__GOM_CREATE_MUTATION_FIELDS,
+                        &bind_values,
+                    ),
+                    before_state: None,
+                    after_state: None,
+                },
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        hook_ctx.execute(&sql, &bind_values).await?;
+        let entity = append_only_fetch_by_id_locking::<T, B>(
+            hook_ctx,
+            &created_pk,
+            RowLockMode::CreatedRowReadback,
+        )
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
+        hook_ctx
+            .__ensure_written_row(
+                None,
+                T::entity_name(),
+                T::metadata().write_policy,
+                EntityAccessSurface::Repository,
+                &entity as &(dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        hook_ctx
+            .__run_entity_mutation_hook::<T>(
+                None,
+                &MutationEvent {
+                    phase: MutationPhase::After,
+                    action: ChangeAction::Created,
+                    entity_name: T::entity_name(),
+                    table_name: T::TABLE_NAME,
+                    metadata: T::metadata(),
+                    id: created_key_id,
+                    changes: mutation_changes_for_entity::<T>(
+                        T::__GOM_CREATE_MUTATION_FIELDS,
+                        &bind_values,
+                    ),
+                    before_state: None,
+                    after_state: Some(entity.__gom_capture_state()?),
+                },
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        T::__gom_queue_change(hook_ctx, ChangeAction::Created, &entity).await?;
+        Ok(entity)
+    }
+    .await;
+    tracker.finish(&result);
+    result
+}
+
+/// Entity-specific accessors for composite-key mutable repositories.
+#[doc(hidden)]
+pub trait GeneratedCompositeKeyRepository:
+    Entity + DatabaseEntity + DatabaseRls + Clone + Send + Sync + 'static
+where
+    Self::RepoBackend: WriteBackend,
+{
+    type RepoBackend: WriteBackend;
+    type Key: Clone + Send + Sync + 'static;
+    type CreateInput: Clone + Send + Sync + 'static;
+    type UpdateInput: Clone + Send + Sync + 'static;
+    type WhereInput: DatabaseFilter + Default + Clone + Send + Sync + 'static;
+
+    const __GOM_CREATE_FIELDS: &'static [GeneratedCreateField<Self::CreateInput>];
+    const __GOM_UPDATE_FIELDS: &'static [GeneratedUpdateField<Self::UpdateInput>];
+    const __GOM_INSERT_COLUMNS: &'static [&'static str];
+    const __GOM_INSERT_VALUES: &'static [&'static str];
+    const __GOM_INSERT_IF_ABSENT_CONFLICTS: &'static [&'static str];
+    const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str];
+    const __GOM_MANAGED_VERSION_COLUMN: Option<&'static str>;
+    /// Whether hook event IDs come from the stored row rather than the
+    /// caller's key, because the database may store a key in another spelling.
+    const __GOM_EVENT_ID_FROM_STORED_ROW: bool;
+
+    fn __gom_entity_key(&self) -> Self::Key;
+
+    fn __gom_key_values(key: &Self::Key) -> Vec<SqlValue>;
+
+    fn __gom_key_from_create_input(input: &Self::CreateInput) -> Self::Key;
+
+    fn __gom_insert_binds(input: &Self::CreateInput) -> crate::Result<Vec<SqlValue>>;
+
+    fn __gom_validate_create_input(input: &Self::CreateInput) -> crate::Result<()>;
+
+    fn __gom_validate_update_input(input: &Self::UpdateInput) -> crate::Result<()>;
+
+    fn __gom_build_update_assignments(
+        input: &Self::UpdateInput,
+    ) -> crate::Result<(Vec<String>, Vec<&'static str>, Vec<SqlValue>)>;
+
+    fn __gom_capture_state(&self) -> crate::Result<EntityState>;
+
+    fn __gom_require_version_headroom(&self) -> crate::Result<()>;
+
+    fn __gom_validate_scalar_write_filter(filter: &Self::WhereInput) -> crate::Result<()>;
+
+    fn __gom_fetch_existing_after_conflict<'a>(
+        hook_ctx: &'a mut MutationContext<'_, Self::RepoBackend>,
+        key: &'a Self::Key,
+        lookup_input: &'a Self::CreateInput,
+    ) -> impl Future<Output = crate::Result<Option<Self>>> + Send + 'a;
+
+    fn __gom_queue_change<'a>(
+        hook_ctx: &'a mut MutationContext<'_, Self::RepoBackend>,
+        action: ChangeAction,
+        entity: &'a Self,
+    ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
+}
+
+/// Hook event ID of a composite-key row. SQL Server can store a temporal key in
+/// another spelling than the caller's, so those events use the stored row's key.
+fn composite_event_id<T>(stored: Option<&T>, key: &T::Key) -> String
+where
+    T: GeneratedCompositeKeyRepository,
+    T::RepoBackend: WriteBackend,
+{
+    match stored {
+        Some(row) if T::__GOM_EVENT_ID_FROM_STORED_ROW => {
+            composite_key_id(&T::__gom_key_values(&row.__gom_entity_key()))
+        }
+        _ => composite_key_id(&T::__gom_key_values(key)),
+    }
+}
+
+/// Fetch one composite-key row inside a mutation transaction with `lock_mode`.
+#[doc(hidden)]
+pub async fn __composite_fetch_by_key_locking<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    key: &T::Key,
+    lock_mode: RowLockMode,
+) -> crate::Result<Option<T>>
+where
+    B: WriteBackend,
+    T: GeneratedCompositeKeyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    composite_fetch_by_key_locking::<T, B>(hook_ctx, key, lock_mode).await
+}
+
+async fn composite_fetch_by_key_locking<T, B>(
+    hook_ctx: &mut MutationContext<'_, B>,
+    key: &T::Key,
+    lock_mode: RowLockMode,
+) -> crate::Result<Option<T>>
+where
+    B: WriteBackend,
+    T: GeneratedCompositeKeyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let dialect = B::DIALECT;
+    let columns = <T as DatabaseEntity>::column_names()
+        .iter()
+        .map(|column| {
+            if dialect == DatabaseBackend::Mssql {
+                (*column).to_string()
+            } else {
+                dialect.quote_identifier_path(column)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT {columns} FROM {}{} WHERE {}{}",
+        dialect.render_table_identifier_path(T::TABLE_NAME),
+        lock_mode.__gom_table_hint(dialect),
+        composite_key_where_clause_at::<T, B>(1),
+        lock_mode.__gom_suffix(dialect),
+    );
+    let rows = hook_ctx.fetch_rows(&sql, &T::__gom_key_values(key)).await?;
+    if rows.len() > 1 {
+        return Err(runtime_error(
+            "complete composite key matched more than one row",
+        ));
+    }
+    rows.first().map(T::from_row).transpose()
+}
+
+/// Read-authorized composite-key lookup inside a [`MutationContext`].
+#[doc(hidden)]
+pub async fn __composite_find_by_key_in_context<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    key: &T::Key,
+) -> crate::Result<Option<T>>
+where
+    B: WriteBackend,
+    T: GeneratedCompositeKeyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let entity =
+        composite_fetch_by_key_locking::<T, B>(hook_ctx, key, RowLockMode::ForUpdate).await?;
+    if let Some(entity) = entity.as_ref()
+        && !hook_ctx
+            .__policy()
+            .can_read_row(
+                None,
+                T::entity_name(),
+                T::metadata().read_policy,
+                EntityAccessSurface::Repository,
+                entity as &(dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?
+    {
+        return Ok(None);
+    }
+    Ok(entity)
+}
+
+/// Insert one composite-key row inside an existing [`MutationContext`].
+#[doc(hidden)]
+pub async fn __composite_insert_in_context<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    mut input: T::CreateInput,
+) -> crate::Result<T>
+where
+    B: WriteBackend,
+    T: GeneratedCompositeKeyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let tracker = hook_ctx.__track_writes();
+    let result: crate::Result<T> = async {
+        hook_ctx
+            .database()?
+            .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
+            .map_err(sqlx_error_from_graphql)?;
+        let db = hook_ctx.__policy();
+        require_composite_repository_write_policy(&db)?;
+        {
+            T::__gom_validate_create_input(&input)?;
+            let mut write_ctx = WriteInputContext::internal(T::entity_name(), hook_ctx);
+            db.run_before_create_with_context(
+                &mut write_ctx,
+                &mut input as &mut (dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+            T::__gom_validate_create_input(&input)?;
+        }
+        T::authorize_repository_create_fields(&db, &input as &(dyn Any + Send + Sync)).await?;
+        __apply_repository_create_fields::<B, T::CreateInput>(
+            &db,
+            T::entity_name(),
+            &input,
+            T::__GOM_CREATE_FIELDS,
+        )
+        .await?;
+        let key = T::__gom_key_from_create_input(&input);
+        let event_id = composite_key_id(&T::__gom_key_values(&key));
+        let sql = B::DIALECT.normalize_sql(
+            &build_insert_sql(
+                T::TABLE_NAME,
+                T::__GOM_INSERT_COLUMNS,
+                T::__GOM_INSERT_VALUES,
+            ),
+            1,
+        );
+        let bind_values = T::__gom_insert_binds(&input)?;
+        let changes =
+            mutation_changes_for_entity::<T>(T::__GOM_CREATE_MUTATION_FIELDS, &bind_values);
+        hook_ctx
+            .__run_entity_mutation_hook::<T>(
+                None,
+                &MutationEvent {
+                    phase: MutationPhase::Before,
+                    action: ChangeAction::Created,
+                    entity_name: T::entity_name(),
+                    table_name: T::TABLE_NAME,
+                    metadata: T::metadata(),
+                    id: event_id,
+                    changes: changes.clone(),
+                    before_state: None,
+                    after_state: None,
+                },
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        let result = hook_ctx.execute(&sql, &bind_values).await?;
+        if B::rows_affected(&result) != 1 {
+            return Err(runtime_error(
+                "composite-key insert did not affect exactly one row",
+            ));
+        }
+        let entity =
+            composite_fetch_by_key_locking::<T, B>(hook_ctx, &key, RowLockMode::CreatedRowReadback)
+                .await?
+                .ok_or(sqlx::Error::RowNotFound)?;
+        hook_ctx
+            .__ensure_written_row(
+                None,
+                T::entity_name(),
+                T::metadata().write_policy,
+                EntityAccessSurface::Repository,
+                &entity as &(dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        hook_ctx
+            .__run_entity_mutation_hook::<T>(
+                None,
+                &MutationEvent {
+                    phase: MutationPhase::After,
+                    action: ChangeAction::Created,
+                    entity_name: T::entity_name(),
+                    table_name: T::TABLE_NAME,
+                    metadata: T::metadata(),
+                    id: composite_event_id::<T>(Some(&entity), &key),
+                    changes,
+                    before_state: None,
+                    after_state: Some(entity.__gom_capture_state()?),
+                },
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        T::__gom_queue_change(hook_ctx, ChangeAction::Created, &entity).await?;
+        Ok(entity)
+    }
+    .await;
+    tracker.finish(&result);
+    result
+}
+
+/// Insert one composite-key row if absent inside an existing [`MutationContext`].
+#[doc(hidden)]
+pub async fn __composite_insert_if_absent_in_context<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    mut input: T::CreateInput,
+) -> crate::Result<InsertIfAbsentOutcome<T>>
+where
+    B: WriteBackend,
+    T: GeneratedCompositeKeyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let tracker = hook_ctx.__track_writes();
+    let result: crate::Result<InsertIfAbsentOutcome<T>> = async {
+        hook_ctx
+            .database()?
+            .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
+            .map_err(sqlx_error_from_graphql)?;
+        let db = hook_ctx.__policy();
+        require_composite_repository_write_policy(&db)?;
+        {
+            T::__gom_validate_create_input(&input)?;
+            let mut write_ctx = WriteInputContext::internal(T::entity_name(), hook_ctx);
+            db.run_before_create_with_context(
+                &mut write_ctx,
+                &mut input as &mut (dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+            T::__gom_validate_create_input(&input)?;
+        }
+        T::authorize_repository_create_fields(&db, &input as &(dyn Any + Send + Sync)).await?;
+        __apply_repository_create_fields::<B, T::CreateInput>(
+            &db,
+            T::entity_name(),
+            &input,
+            T::__GOM_CREATE_FIELDS,
+        )
+        .await?;
+        let key = T::__gom_key_from_create_input(&input);
+        let event_id = composite_key_id(&T::__gom_key_values(&key));
+        let lookup_input = input.clone();
+        let sql = B::DIALECT.normalize_sql(
+            &build_insert_if_absent_sql(
+                T::TABLE_NAME,
+                T::__GOM_INSERT_COLUMNS,
+                T::__GOM_INSERT_VALUES,
+                T::__GOM_INSERT_IF_ABSENT_CONFLICTS,
+            ),
+            1,
+        );
+        let bind_values = T::__gom_insert_binds(&input)?;
+        let changes =
+            mutation_changes_for_entity::<T>(T::__GOM_CREATE_MUTATION_FIELDS, &bind_values);
+        hook_ctx
+            .__run_entity_mutation_hook::<T>(
+                None,
+                &MutationEvent {
+                    phase: MutationPhase::Before,
+                    action: ChangeAction::Created,
+                    entity_name: T::entity_name(),
+                    table_name: T::TABLE_NAME,
+                    metadata: T::metadata(),
+                    id: event_id,
+                    changes: changes.clone(),
+                    before_state: None,
+                    after_state: None,
+                },
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        let result = hook_ctx.execute(&sql, &bind_values).await?;
+        match B::rows_affected(&result) {
+            0 => {
+                let existing =
+                    T::__gom_fetch_existing_after_conflict(hook_ctx, &key, &lookup_input)
+                        .await?
+                        .ok_or(sqlx::Error::RowNotFound)?;
+                db.ensure_writable_row(
+                    None,
+                    T::entity_name(),
+                    T::metadata().write_policy,
+                    EntityAccessSurface::Repository,
+                    &existing as &(dyn Any + Send + Sync),
+                )
+                .await
+                .map_err(sqlx_error_from_graphql)?;
+                return Ok(InsertIfAbsentOutcome::AlreadyPresent(existing));
+            }
+            1 => {}
+            _ => {
+                return Err(runtime_error("insert-if-absent affected more than one row"));
+            }
+        }
+        let entity =
+            composite_fetch_by_key_locking::<T, B>(hook_ctx, &key, RowLockMode::CreatedRowReadback)
+                .await?
+                .ok_or(sqlx::Error::RowNotFound)?;
+        hook_ctx
+            .__ensure_written_row(
+                None,
+                T::entity_name(),
+                T::metadata().write_policy,
+                EntityAccessSurface::Repository,
+                &entity as &(dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        hook_ctx
+            .__run_entity_mutation_hook::<T>(
+                None,
+                &MutationEvent {
+                    phase: MutationPhase::After,
+                    action: ChangeAction::Created,
+                    entity_name: T::entity_name(),
+                    table_name: T::TABLE_NAME,
+                    metadata: T::metadata(),
+                    id: composite_event_id::<T>(Some(&entity), &key),
+                    changes,
+                    before_state: None,
+                    after_state: Some(entity.__gom_capture_state()?),
+                },
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        T::__gom_queue_change(hook_ctx, ChangeAction::Created, &entity).await?;
+        Ok(InsertIfAbsentOutcome::Inserted(entity))
+    }
+    .await;
+    tracker.finish(&result);
+    result
+}
+
+/// Update one composite-key row inside an existing [`MutationContext`].
+#[doc(hidden)]
+pub async fn __composite_update_by_key_in_context<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    key: &T::Key,
+    input: T::UpdateInput,
+) -> crate::Result<Option<T>>
+where
+    B: WriteBackend,
+    T: GeneratedCompositeKeyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    composite_update_by_key_in_context::<T, B>(hook_ctx, key, input).await
+}
+
+async fn composite_update_by_key_in_context<T, B>(
+    hook_ctx: &mut MutationContext<'_, B>,
+    key: &T::Key,
+    mut input: T::UpdateInput,
+) -> crate::Result<Option<T>>
+where
+    B: WriteBackend,
+    T: GeneratedCompositeKeyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let tracker = hook_ctx.__track_writes();
+    let result: crate::Result<Option<T>> = async {
+        hook_ctx
+            .database()?
+            .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
+            .map_err(sqlx_error_from_graphql)?;
+        let db = hook_ctx.__policy();
+        require_composite_repository_write_policy(&db)?;
+        T::__gom_validate_update_input(&input)?;
+        let Some(current_entity) =
+            composite_fetch_by_key_locking::<T, B>(hook_ctx, key, RowLockMode::ForUpdate).await?
+        else {
+            return Ok(None);
+        };
+        db.ensure_writable_row(
+            None,
+            T::entity_name(),
+            T::metadata().write_policy,
+            EntityAccessSurface::Repository,
+            &current_entity as &(dyn Any + Send + Sync),
+        )
+        .await
+        .map_err(sqlx_error_from_graphql)?;
+        {
+            let mut write_ctx = WriteInputContext::internal(T::entity_name(), hook_ctx);
+            db.run_before_update_with_context(
+                &mut write_ctx,
+                Some(&current_entity as &(dyn Any + Send + Sync)),
+                &mut input as &mut (dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        }
+        let existing = Some(&current_entity as &(dyn Any + Send + Sync));
+        T::authorize_repository_update_fields(&db, existing, &input as &(dyn Any + Send + Sync))
+            .await?;
+        __apply_repository_update_fields::<B, T::UpdateInput>(
+            &db,
+            T::entity_name(),
+            existing,
+            &input,
+            T::__GOM_UPDATE_FIELDS,
+        )
+        .await?;
+        let (set_clauses, changed_fields, mut values) = T::__gom_build_update_assignments(&input)?;
+        if set_clauses.is_empty() {
+            return Err(runtime_error("No fields to update"));
+        }
+        current_entity.__gom_require_version_headroom()?;
+        let before_state = current_entity.__gom_capture_state()?;
+        let changes = mutation_changes_for_entity::<T>(&changed_fields, &values);
+        let event_id = composite_event_id::<T>(Some(&current_entity), key);
+        hook_ctx
+            .__run_entity_mutation_hook::<T>(
+                None,
+                &MutationEvent {
+                    phase: MutationPhase::Before,
+                    action: ChangeAction::Updated,
+                    entity_name: T::entity_name(),
+                    table_name: T::TABLE_NAME,
+                    metadata: T::metadata(),
+                    id: event_id,
+                    changes: changes.clone(),
+                    before_state: Some(before_state.clone()),
+                    after_state: None,
+                },
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        let dialect = B::DIALECT;
+        let key_start = values.len() + 1;
+        let sql = dialect.normalize_sql(
+            &format!(
+                "UPDATE {} SET {} WHERE {}{}",
+                dialect.render_table_identifier_path(T::TABLE_NAME),
+                set_clauses.join(", "),
+                composite_key_where_clause_at::<T, B>(key_start),
+                composite_managed_version_guard_sql::<T, B>(),
+            ),
+            1,
+        );
+        values.extend(T::__gom_key_values(key));
+        let result = hook_ctx.execute(&sql, &values).await?;
+        match B::rows_affected(&result) {
+            0 => return Ok(None),
+            1 => {}
+            _ => {
+                return Err(runtime_error(
+                    "complete composite key updated more than one row",
+                ));
+            }
+        }
+        let entity = composite_fetch_by_key_locking::<T, B>(hook_ctx, key, RowLockMode::ForUpdate)
+            .await?
+            .ok_or(sqlx::Error::RowNotFound)?;
+        hook_ctx
+            .__ensure_written_row(
+                None,
+                T::entity_name(),
+                T::metadata().write_policy,
+                EntityAccessSurface::Repository,
+                &entity as &(dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        hook_ctx
+            .__run_entity_mutation_hook::<T>(
+                None,
+                &MutationEvent {
+                    phase: MutationPhase::After,
+                    action: ChangeAction::Updated,
+                    entity_name: T::entity_name(),
+                    table_name: T::TABLE_NAME,
+                    metadata: T::metadata(),
+                    id: composite_event_id::<T>(Some(&entity), key),
+                    changes,
+                    before_state: Some(before_state),
+                    after_state: Some(entity.__gom_capture_state()?),
+                },
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        T::__gom_queue_change(hook_ctx, ChangeAction::Updated, &entity).await?;
+        Ok(Some(entity))
+    }
+    .await;
+    tracker.finish(&result);
+    result
+}
+
+/// Delete one composite-key row inside an existing [`MutationContext`].
+#[doc(hidden)]
+pub async fn __composite_delete_by_key_in_context<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    key: &T::Key,
+) -> crate::Result<bool>
+where
+    B: WriteBackend,
+    T: GeneratedCompositeKeyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    composite_delete_by_key_in_context::<T, B>(hook_ctx, key).await
+}
+
+async fn composite_delete_by_key_in_context<T, B>(
+    hook_ctx: &mut MutationContext<'_, B>,
+    key: &T::Key,
+) -> crate::Result<bool>
+where
+    B: WriteBackend,
+    T: GeneratedCompositeKeyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let tracker = hook_ctx.__track_writes();
+    let result: crate::Result<bool> = async {
+        hook_ctx
+            .database()?
+            .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
+            .map_err(sqlx_error_from_graphql)?;
+        let db = hook_ctx.__policy();
+        require_composite_repository_write_policy(&db)?;
+        let Some(entity) =
+            composite_fetch_by_key_locking::<T, B>(hook_ctx, key, RowLockMode::ForUpdate).await?
+        else {
+            return Ok(false);
+        };
+        db.ensure_writable_row(
+            None,
+            T::entity_name(),
+            T::metadata().write_policy,
+            EntityAccessSurface::Repository,
+            &entity as &(dyn Any + Send + Sync),
+        )
+        .await
+        .map_err(sqlx_error_from_graphql)?;
+        let before_state = entity.__gom_capture_state()?;
+        let event_id = composite_event_id::<T>(Some(&entity), key);
+        hook_ctx
+            .__run_entity_mutation_hook::<T>(
+                None,
+                &MutationEvent {
+                    phase: MutationPhase::Before,
+                    action: ChangeAction::Deleted,
+                    entity_name: T::entity_name(),
+                    table_name: T::TABLE_NAME,
+                    metadata: T::metadata(),
+                    id: event_id.clone(),
+                    changes: Vec::new(),
+                    before_state: Some(before_state.clone()),
+                    after_state: None,
+                },
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        let dialect = B::DIALECT;
+        let sql = format!(
+            "DELETE FROM {} WHERE {}",
+            dialect.render_table_identifier_path(T::TABLE_NAME),
+            composite_key_where_clause_at::<T, B>(1),
+        );
+        let result = hook_ctx.execute(&sql, &T::__gom_key_values(key)).await?;
+        match B::rows_affected(&result) {
+            0 => return Ok(false),
+            1 => {}
+            _ => {
+                return Err(runtime_error(
+                    "complete composite key deleted more than one row",
+                ));
+            }
+        }
+        hook_ctx
+            .__run_entity_mutation_hook::<T>(
+                None,
+                &MutationEvent {
+                    phase: MutationPhase::After,
+                    action: ChangeAction::Deleted,
+                    entity_name: T::entity_name(),
+                    table_name: T::TABLE_NAME,
+                    metadata: T::metadata(),
+                    id: event_id,
+                    changes: Vec::new(),
+                    before_state: Some(before_state),
+                    after_state: None,
+                },
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        T::__gom_queue_change(hook_ctx, ChangeAction::Deleted, &entity).await?;
+        Ok(true)
+    }
+    .await;
+    tracker.finish(&result);
+    result
+}
+
+/// Bounded bulk update for a composite-key entity inside an existing [`MutationContext`].
+#[doc(hidden)]
+pub async fn __composite_update_where_bounded_in_context<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    where_input: T::WhereInput,
+    input: T::UpdateInput,
+    limit: MutationLimit,
+) -> crate::Result<BoundedMutationOutcome>
+where
+    B: WriteBackend,
+    T: GeneratedCompositeKeyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let tracker = hook_ctx.__track_writes();
+    let result: crate::Result<BoundedMutationOutcome> = async {
+        hook_ctx
+            .database()?
+            .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
+            .map_err(sqlx_error_from_graphql)?;
+        T::__gom_validate_scalar_write_filter(&where_input)?;
+        let db = hook_ctx.__policy();
+        require_composite_repository_write_policy(&db)?;
+        if where_input.is_empty() {
+            return Err(runtime_error(
+                "bounded update requires a non-empty typed filter",
+            ));
+        }
+        T::__gom_validate_update_input(&input)?;
+        let query = EntityQuery::<T, B>::new().filter_with_entity_matching(&where_input);
+        let rows = hook_ctx
+            .__fetch_bounded_mutation_sentinel(query, limit)
+            .await?;
+        let maximum = usize::try_from(limit.get())
+            .map_err(|_| runtime_error("bounded update limit conversion overflow"))?;
+        if rows.len() > maximum {
+            return Ok(BoundedMutationOutcome::LimitExceeded {
+                maximum: limit.get(),
+            });
+        }
+        for row in &rows {
+            db.ensure_writable_row(
+                None,
+                T::entity_name(),
+                T::metadata().write_policy,
+                EntityAccessSurface::Repository,
+                row as &(dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        }
+        let selected = u32::try_from(rows.len())
+            .map_err(|_| runtime_error("bounded update selected-row count overflow"))?;
+        let keys: Vec<T::Key> = rows.iter().map(T::__gom_entity_key).collect();
+        let mut affected = 0_u32;
+        for key in keys {
+            if composite_update_by_key_in_context::<T, B>(hook_ctx, &key, input.clone())
+                .await?
+                .is_some()
+            {
+                affected = affected
+                    .checked_add(1)
+                    .ok_or_else(|| runtime_error("bounded update affected-row count overflow"))?;
+            }
+        }
+        if affected != selected {
+            return Err(runtime_error("bounded update cardinality changed"));
+        }
+        Ok(BoundedMutationOutcome::Applied { affected })
+    }
+    .await;
+    tracker.finish(&result);
+    result
+}
+
+/// Bounded bulk delete for a composite-key entity inside an existing [`MutationContext`].
+#[doc(hidden)]
+pub async fn __composite_delete_where_bounded_in_context<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    where_input: T::WhereInput,
+    limit: MutationLimit,
+) -> crate::Result<BoundedMutationOutcome>
+where
+    B: WriteBackend,
+    T: GeneratedCompositeKeyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let tracker = hook_ctx.__track_writes();
+    let result: crate::Result<BoundedMutationOutcome> = async {
+        hook_ctx
+            .database()?
+            .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
+            .map_err(sqlx_error_from_graphql)?;
+        T::__gom_validate_scalar_write_filter(&where_input)?;
+        let db = hook_ctx.__policy();
+        require_composite_repository_write_policy(&db)?;
+        if where_input.is_empty() {
+            return Err(runtime_error(
+                "bounded delete requires a non-empty typed filter",
+            ));
+        }
+        let query = EntityQuery::<T, B>::new().filter_with_entity_matching(&where_input);
+        let rows = hook_ctx
+            .__fetch_bounded_mutation_sentinel(query, limit)
+            .await?;
+        let maximum = usize::try_from(limit.get())
+            .map_err(|_| runtime_error("bounded delete limit conversion overflow"))?;
+        if rows.len() > maximum {
+            return Ok(BoundedMutationOutcome::LimitExceeded {
+                maximum: limit.get(),
+            });
+        }
+        for row in &rows {
+            db.ensure_writable_row(
+                None,
+                T::entity_name(),
+                T::metadata().write_policy,
+                EntityAccessSurface::Repository,
+                row as &(dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        }
+        let selected = u32::try_from(rows.len())
+            .map_err(|_| runtime_error("bounded delete selected-row count overflow"))?;
+        let keys: Vec<T::Key> = rows.iter().map(T::__gom_entity_key).collect();
+        let mut affected = 0_u32;
+        for key in keys {
+            if composite_delete_by_key_in_context::<T, B>(hook_ctx, &key).await? {
+                affected = affected
+                    .checked_add(1)
+                    .ok_or_else(|| runtime_error("bounded delete affected-row count overflow"))?;
+            }
+        }
+        if affected != selected {
+            return Err(runtime_error("bounded delete cardinality changed"));
+        }
+        Ok(BoundedMutationOutcome::Applied { affected })
+    }
+    .await;
+    tracker.finish(&result);
+    result
+}
+
+/// Conditional composite-key update inside an existing [`MutationContext`].
+#[doc(hidden)]
+pub async fn __composite_update_if_in_context<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    key: &T::Key,
+    expected: T::WhereInput,
+    mut input: T::UpdateInput,
+) -> crate::Result<PredicateUpdateOutcome<T>>
+where
+    B: WriteBackend,
+    T: GeneratedCompositeKeyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let tracker = hook_ctx.__track_writes();
+    let result: crate::Result<PredicateUpdateOutcome<T>> = async {
+        hook_ctx
+            .database()?
+            .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
+            .map_err(sqlx_error_from_graphql)?;
+        let db = hook_ctx.__policy();
+        require_composite_repository_write_policy(&db)?;
+        if expected.is_empty() {
+            return Err(runtime_error(
+                "conditional update requires a non-empty typed expected predicate",
+            ));
+        }
+        if expected.requires_in_memory_filtering(B::DIALECT) {
+            return Err(runtime_error(
+                "conditional update predicate must be fully database-renderable",
+            ));
+        }
+        T::__gom_validate_update_input(&input)?;
+        let Some(current_entity) =
+            composite_fetch_by_key_locking::<T, B>(hook_ctx, key, RowLockMode::ForUpdate).await?
+        else {
+            return Ok(PredicateUpdateOutcome::NotFound);
+        };
+        db.ensure_writable_row(
+            None,
+            T::entity_name(),
+            T::metadata().write_policy,
+            EntityAccessSurface::Repository,
+            &current_entity as &(dyn Any + Send + Sync),
+        )
+        .await
+        .map_err(sqlx_error_from_graphql)?;
+        {
+            let mut write_ctx = WriteInputContext::internal(T::entity_name(), hook_ctx);
+            db.run_before_update_with_context(
+                &mut write_ctx,
+                Some(&current_entity as &(dyn Any + Send + Sync)),
+                &mut input as &mut (dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        }
+        let existing = Some(&current_entity as &(dyn Any + Send + Sync));
+        T::authorize_repository_update_fields(&db, existing, &input as &(dyn Any + Send + Sync))
+            .await?;
+        __apply_repository_update_fields::<B, T::UpdateInput>(
+            &db,
+            T::entity_name(),
+            existing,
+            &input,
+            T::__GOM_UPDATE_FIELDS,
+        )
+        .await?;
+        let (set_clauses, changed_fields, mut values) = T::__gom_build_update_assignments(&input)?;
+        if set_clauses.is_empty() {
+            return Err(runtime_error("No fields to update"));
+        }
+        let expected_query = EntityQuery::<T, B>::new().filter(&expected);
+        let (delete_sql, expected_values) = expected_query.try_build_delete_sql()?;
+        let expected_clause = delete_sql
+            .split_once(" WHERE ")
+            .map(|(_, clause)| clause)
+            .ok_or_else(|| runtime_error("conditional predicate rendered empty SQL"))?;
+        current_entity.__gom_require_version_headroom()?;
+        let before_state = current_entity.__gom_capture_state()?;
+        let changes = mutation_changes_for_entity::<T>(&changed_fields, &values);
+        let event_id = composite_event_id::<T>(Some(&current_entity), key);
+        hook_ctx
+            .__run_entity_mutation_hook::<T>(
+                None,
+                &MutationEvent {
+                    phase: MutationPhase::Before,
+                    action: ChangeAction::Updated,
+                    entity_name: T::entity_name(),
+                    table_name: T::TABLE_NAME,
+                    metadata: T::metadata(),
+                    id: event_id,
+                    changes: changes.clone(),
+                    before_state: Some(before_state.clone()),
+                    after_state: None,
+                },
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        let dialect = B::DIALECT;
+        let key_start = values.len() + 1;
+        let expected_start = key_start + <T as DatabaseEntity>::PRIMARY_KEYS.len();
+        let expected_clause = dialect.normalize_sql(expected_clause, expected_start);
+        let sql = dialect.normalize_sql(
+            &format!(
+                "UPDATE {} SET {} WHERE {}{} AND ({expected_clause})",
+                dialect.render_table_identifier_path(T::TABLE_NAME),
+                set_clauses.join(", "),
+                composite_key_where_clause_at::<T, B>(key_start),
+                composite_managed_version_guard_sql::<T, B>(),
+            ),
+            1,
+        );
+        values.extend(T::__gom_key_values(key));
+        values.extend(expected_values);
+        let result = hook_ctx.execute(&sql, &values).await?;
+        match B::rows_affected(&result) {
+            0 => {
+                return if composite_fetch_by_key_locking::<T, B>(
+                    hook_ctx,
+                    key,
+                    RowLockMode::ForUpdate,
+                )
+                .await?
+                .is_some()
+                {
+                    Ok(PredicateUpdateOutcome::PredicateConflict)
+                } else {
+                    Ok(PredicateUpdateOutcome::NotFound)
+                };
+            }
+            1 => {}
+            _ => {
+                return Err(runtime_error(
+                    "conditional complete-key update affected more than one row",
+                ));
+            }
+        }
+        let entity = composite_fetch_by_key_locking::<T, B>(hook_ctx, key, RowLockMode::ForUpdate)
+            .await?
+            .ok_or(sqlx::Error::RowNotFound)?;
+        hook_ctx
+            .__ensure_written_row(
+                None,
+                T::entity_name(),
+                T::metadata().write_policy,
+                EntityAccessSurface::Repository,
+                &entity as &(dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        hook_ctx
+            .__run_entity_mutation_hook::<T>(
+                None,
+                &MutationEvent {
+                    phase: MutationPhase::After,
+                    action: ChangeAction::Updated,
+                    entity_name: T::entity_name(),
+                    table_name: T::TABLE_NAME,
+                    metadata: T::metadata(),
+                    id: composite_event_id::<T>(Some(&entity), key),
+                    changes,
+                    before_state: Some(before_state),
+                    after_state: Some(entity.__gom_capture_state()?),
+                },
+            )
+            .await
+            .map_err(sqlx_error_from_graphql)?;
+        T::__gom_queue_change(hook_ctx, ChangeAction::Updated, &entity).await?;
+        Ok(PredicateUpdateOutcome::Updated(entity))
+    }
+    .await;
+    tracker.finish(&result);
+    result
+}
+
+/// Standalone transaction runner for `MutationContext::insert`.
+#[doc(hidden)]
+pub async fn __run_mutation_context_insert<T, B>(
+    _token: GeneratedCallToken,
+    db: &Database<B>,
+    input: T::CreateInput,
+) -> crate::Result<T>
+where
+    B: WriteBackend,
+    T: MutationContextInsert<B> + Entity,
+{
+    let mut context = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
+    let entity = context.insert::<T>(input).await?;
+    context.commit_and_emit().await?;
+    Ok(entity)
+}
+
+/// Standalone transaction runner for `MutationContext::insert_if_absent`.
+#[doc(hidden)]
+pub async fn __run_mutation_context_insert_if_absent<T, B>(
+    _token: GeneratedCallToken,
+    db: &Database<B>,
+    input: T::CreateInput,
+) -> crate::Result<InsertIfAbsentOutcome<T>>
+where
+    B: WriteBackend,
+    T: MutationContextInsertIfAbsent<B> + Entity,
+{
+    let mut context = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
+    let outcome = context.insert_if_absent::<T>(input).await?;
+    context.commit_and_emit().await?;
+    Ok(outcome)
+}
+
+/// Standalone transaction runner for `MutationContext::update_by_key`.
+#[doc(hidden)]
+pub async fn __run_mutation_context_update_by_key<T, B>(
+    _token: GeneratedCallToken,
+    db: &Database<B>,
+    key: &T::Key,
+    input: T::UpdateInput,
+) -> crate::Result<Option<T>>
+where
+    B: WriteBackend,
+    T: MutationContextUpdateByKey<B> + Entity,
+{
+    let mut context = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
+    let entity = context.update_by_key::<T>(key, input).await?;
+    context.commit_and_emit().await?;
+    Ok(entity)
+}
+
+/// Standalone transaction runner for `MutationContext::delete_by_key`.
+#[doc(hidden)]
+pub async fn __run_mutation_context_delete_by_key<T, B>(
+    _token: GeneratedCallToken,
+    db: &Database<B>,
+    key: &T::Key,
+) -> crate::Result<bool>
+where
+    B: WriteBackend,
+    T: MutationContextDeleteByKey<B> + Entity,
+{
+    let mut context = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
+    let deleted = context.delete_by_key::<T>(key).await?;
+    context.commit_and_emit().await?;
+    Ok(deleted)
+}
+
+/// Standalone transaction runner for `MutationContext::update_where_bounded`.
+#[doc(hidden)]
+pub async fn __run_mutation_context_update_where_bounded<T, B>(
+    _token: GeneratedCallToken,
+    db: &Database<B>,
+    where_input: T::WhereInput,
+    input: T::UpdateInput,
+    limit: MutationLimit,
+) -> crate::Result<BoundedMutationOutcome>
+where
+    B: WriteBackend,
+    T: MutationContextBoundedUpdateWhere<B> + Entity,
+{
+    let mut context = MutationContext::<B>::begin(db, TransactionMode::StateMachine).await?;
+    let outcome = context
+        .update_where_bounded::<T>(where_input, input, limit)
+        .await?;
+    context.commit_and_emit().await?;
+    Ok(outcome)
+}
+
+/// Standalone transaction runner for `MutationContext::delete_where_bounded`.
+#[doc(hidden)]
+pub async fn __run_mutation_context_delete_where_bounded<T, B>(
+    _token: GeneratedCallToken,
+    db: &Database<B>,
+    where_input: T::WhereInput,
+    limit: MutationLimit,
+) -> crate::Result<BoundedMutationOutcome>
+where
+    B: WriteBackend,
+    T: MutationContextBoundedDeleteWhere<B> + Entity,
+{
+    let mut context = MutationContext::<B>::begin(db, TransactionMode::StateMachine).await?;
+    let outcome = context
+        .delete_where_bounded::<T>(where_input, limit)
+        .await?;
+    context.commit_and_emit().await?;
+    Ok(outcome)
+}
+
+/// Standalone transaction runner for `MutationContext::update_if`.
+#[doc(hidden)]
+pub async fn __run_mutation_context_update_if<T, B>(
+    _token: GeneratedCallToken,
+    db: &Database<B>,
+    key: &T::Key,
+    expected: T::Expected,
+    input: T::UpdateInput,
+) -> crate::Result<PredicateUpdateOutcome<T>>
+where
+    B: WriteBackend,
+    T: MutationContextPredicateUpdate<B> + Entity,
+{
+    let mut context = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
+    let outcome = context.update_if::<T>(key, expected, input).await?;
+    context.commit_and_emit().await?;
+    Ok(outcome)
 }
 
 #[cfg(test)]

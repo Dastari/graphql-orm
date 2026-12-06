@@ -297,7 +297,8 @@ async fn services_with_config(
         access_policy.clone(),
         protection_policy.clone(),
         content_protector.clone(),
-    );
+    )
+    .with_clock(Arc::new(FixedClock::new(now)));
     let owner = principal("owner");
     let active = Arc::new(AtomicBool::new(true));
     let inbox = OrmAiInboxService::new(

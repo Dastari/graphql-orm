@@ -12,7 +12,7 @@ use agql_auth::{
     AccessTokenGrantKind, AccessTokenMetadata, ApiTokenPrincipal, ApiTokenPrincipalKind,
     AssuranceMatchMode, AuthPrincipal, AuthUser, Clock, CurrentPrincipalResolver, FixedClock,
     MfaAcceptance, PrincipalReference, RecentMfaPolicy, ResolvedPrincipal, SessionAssurance,
-    SessionContext, SystemClock,
+    SessionContext,
 };
 use async_graphql::{EmptySubscription, Request, Schema};
 use async_trait::async_trait;
@@ -234,13 +234,12 @@ async fn fixture() -> Fixture {
         .apply_migration(&plan, ApplyOptions::default())
         .await
         .expect("AI schema migration should apply");
-    OrmAiRuntimeRecoveryService::new(database.clone(), Arc::new(SystemClock))
+    let clock = Arc::new(MutableClock::new(OffsetDateTime::now_utc()));
+    OrmAiRuntimeRecoveryService::new(database.clone(), clock.clone())
         .readiness_proof()
         .await
         .expect("test store should record live epoch");
 
-    let start = OffsetDateTime::now_utc();
-    let clock = Arc::new(MutableClock::new(start));
     let policy_flags = Arc::new(PolicyFlags::allow_all());
     let access: Arc<dyn AiAccessPolicy> = Arc::new(ConfigurableAccess(policy_flags.clone()));
     let protection_policy: Arc<dyn AiContentProtectionPolicyResolver> = Arc::new(ProtectionPolicy);
@@ -249,12 +248,15 @@ async fn fixture() -> Fixture {
     let alice = user_principal("alice");
     let bob = user_principal("bob");
 
-    let sessions = Arc::new(OrmAiSessionService::new(
-        database.clone(),
-        access.clone(),
-        protection_policy.clone(),
-        protector.clone(),
-    ));
+    let sessions = Arc::new(
+        OrmAiSessionService::new(
+            database.clone(),
+            access.clone(),
+            protection_policy.clone(),
+            protector.clone(),
+        )
+        .with_clock(clock.clone()),
+    );
     let triage = Arc::new(OrmAiSessionTriageService::new(
         database.clone(),
         access.clone(),
@@ -332,13 +334,15 @@ async fn create_session(
         .expect("session should be created")
 }
 
+/// Sends a message and leaves the fixture clock at or past the queued run's
+/// `next_attempt_at`, so the run is due for `Fixture::runs`.
 async fn send_message(
-    sessions: &OrmAiSessionService,
+    fx: &Fixture,
     principal: &AuthPrincipal,
     session_id: Uuid,
     text: &str,
 ) -> SendAiMessagePayload {
-    sessions
+    fx.sessions
         .send_message(
             principal,
             SendAiMessageInput {
@@ -351,6 +355,40 @@ async fn send_message(
         )
         .await
         .expect("message should send")
+}
+
+#[tokio::test]
+async fn sent_run_is_claimable_at_exact_shared_clock_timestamp_even_when_skewed_from_wall_clock() {
+    let fx = fixture().await;
+    // Skew the shared clock far behind the wall clock (2 hours in the past).
+    // Without an injected clock on OrmAiSessionService, `send_message` would
+    // stamp `next_attempt_at` from `OffsetDateTime::now_utc()` and `claim_next`
+    // would refuse to claim the run until 2 hours later.
+    fx.clock.advance(Duration::hours(-2));
+    let session = create_session(&fx.sessions, &fx.alice, "Skewed shared clock").await;
+    let sent = send_message(&fx, &fx.alice, session.id, "Prompt").await;
+
+    // Step the clock 1 second behind the stamped `next_attempt_at`: the run
+    // must NOT be claimable before the shared clock says it is due.
+    fx.clock.advance(Duration::seconds(-1));
+    assert!(
+        fx.runs
+            .claim_next("worker-too-early")
+            .await
+            .unwrap()
+            .is_none(),
+        "run must not be claimable before its stamped next_attempt_at"
+    );
+
+    // Advance by 1 second back to the exact stamped second: immediately due.
+    fx.clock.advance(Duration::seconds(1));
+    let lease = fx
+        .runs
+        .claim_next("worker-on-time")
+        .await
+        .unwrap()
+        .expect("sent run should claim at exact shared clock timestamp");
+    assert_eq!(lease.run_id(), AiRunId(sent.run_id));
 }
 
 #[tokio::test]
@@ -387,7 +425,7 @@ async fn settle_during_active_run_applies_at_clean_turn_end_and_unsettles_on_fai
     assert_eq!(shell.archived_at, None);
 
     // Sending a new user message automatically unsettles the session back to active.
-    let _sent_1 = send_message(&fx.sessions, &fx.alice, session.id, "First prompt").await;
+    let _sent_1 = send_message(&fx, &fx.alice, session.id, "First prompt").await;
     let after_msg = fx
         .triage
         .session_triage(&fx.alice, AiSessionId(session.id))
@@ -449,7 +487,7 @@ async fn settle_during_active_run_applies_at_clean_turn_end_and_unsettles_on_fai
     );
 
     // A second run that fails automatically leaves/unsettles the session.
-    let _sent_2 = send_message(&fx.sessions, &fx.alice, session.id, "Second prompt").await;
+    let _sent_2 = send_message(&fx, &fx.alice, session.id, "Second prompt").await;
     let lease_2 = fx
         .runs
         .claim_next("worker-1")
@@ -499,7 +537,7 @@ async fn settle_during_active_run_applies_at_clean_turn_end_and_unsettles_on_fai
     assert!(after_fail.unsettled_at.is_some());
 
     // A cancelled run also clears pending settle and unsettles.
-    let sent_3 = send_message(&fx.sessions, &fx.alice, session.id, "Third prompt").await;
+    let sent_3 = send_message(&fx, &fx.alice, session.id, "Third prompt").await;
     let pending_3 = fx
         .triage
         .settle_session(
@@ -726,7 +764,7 @@ async fn pin_ordering_and_snooze_wakeup_with_inbox_events() {
     assert_eq!(s2_triage.last_snooze_wake_at, Some(now + 65));
 
     // New user input on snoozed s3 wakes it immediately with an inbox event!
-    let _ = send_message(&fx.sessions, &fx.alice, s3.id, "Wake up early").await;
+    let _ = send_message(&fx, &fx.alice, s3.id, "Wake up early").await;
     let s3_triage = fx
         .triage
         .session_triage(&fx.alice, AiSessionId(s3.id))
@@ -765,7 +803,7 @@ async fn lightweight_visit_and_unread_tracking_never_mutates_session_timestamps_
     assert_eq!(initial.last_visited_at, None);
 
     // Sending a message makes it unread.
-    let _ = send_message(&fx.sessions, &fx.alice, session.id, "Hello").await;
+    let _ = send_message(&fx, &fx.alice, session.id, "Hello").await;
     let before_visit_shell = fx
         .sessions
         .session(&fx.alice, AiSessionId(session.id))
@@ -873,7 +911,7 @@ async fn lightweight_visit_and_unread_tracking_never_mutates_session_timestamps_
         .await
         .unwrap();
     assert!(!revisited.unread);
-    let _ = send_message(&fx.sessions, &fx.alice, session.id, "Follow-up").await;
+    let _ = send_message(&fx, &fx.alice, session.id, "Follow-up").await;
     let after_follow_up = fx
         .triage
         .session_triage(&fx.alice, AiSessionId(session.id))
@@ -1192,6 +1230,7 @@ async fn pre_triage_backup_upgrades_and_restores_cleanly_and_089_backup_preserve
         .filter(|entity| {
             entity.table_name != "graphql_orm_ai_session_triage"
                 && entity.table_name != "graphql_orm_ai_session_visits"
+                && entity.table_name != "graphql_orm_ai_external_usage_entries"
         })
         .collect::<Vec<_>>();
     assert_eq!(pre_triage_entities.len(), 50);
@@ -1827,7 +1866,7 @@ async fn sessions_triage_omits_policy_denied_ids_identically_to_nonexistent_ids(
 async fn retry_run_unsettles_and_wakes_snoozed_session() {
     let fx = fixture().await;
     let session = create_session(&fx.sessions, &fx.alice, "Retry triage").await;
-    let sent = send_message(&fx.sessions, &fx.alice, session.id, "Retryable prompt").await;
+    let sent = send_message(&fx, &fx.alice, session.id, "Retryable prompt").await;
 
     let lease = fx.runs.claim_next("worker-retry").await.unwrap().unwrap();
     let running = fx.runs.start(&lease).await.unwrap();
@@ -1921,7 +1960,7 @@ async fn retry_run_unsettles_and_wakes_snoozed_session() {
 async fn archive_session_clears_snooze_and_pending_turn_end_settle() {
     let fx = fixture().await;
     let session = create_session(&fx.sessions, &fx.alice, "Archive triage").await;
-    let _sent = send_message(&fx.sessions, &fx.alice, session.id, "In-flight prompt").await;
+    let _sent = send_message(&fx, &fx.alice, session.id, "In-flight prompt").await;
 
     // Set PendingTurnEnd (while queued run exists) AND an active snooze AND a pin.
     let pending = fx
@@ -2200,7 +2239,7 @@ async fn session_deletion_retention_purges_triage_and_visit_rows_atomically() {
 async fn runtime_restore_reconciliation_unsettles_pending_turn_end_session() {
     let fx = fixture().await;
     let session = create_session(&fx.sessions, &fx.alice, "Restore recovery triage").await;
-    let sent = send_message(&fx.sessions, &fx.alice, session.id, "Running at backup").await;
+    let sent = send_message(&fx, &fx.alice, session.id, "Running at backup").await;
 
     let lease = fx
         .runs

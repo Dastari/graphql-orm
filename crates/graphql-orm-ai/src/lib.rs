@@ -99,6 +99,7 @@ mod orm_tool_result_preview;
 mod orm_tools;
 mod orm_ui_intents;
 mod orm_usage;
+mod orm_usage_rollup;
 #[cfg(feature = "provider-openai-core")]
 mod orm_webhooks;
 mod persisted_state;
@@ -137,6 +138,7 @@ mod tool_result_preview;
 mod tools;
 mod ui_intents;
 mod usage;
+mod usage_rollup;
 
 pub use access::*;
 pub use agent_loop::*;
@@ -220,6 +222,9 @@ pub use orm_tool_result_preview::*;
 pub use orm_tools::*;
 pub use orm_ui_intents::*;
 pub use orm_usage::OrmAiUsageService;
+pub use orm_usage_rollup::{
+    AiUsageRollupLimits, OrmAiExternalUsageIngestionService, OrmAiUsageRollupService,
+};
 #[cfg(feature = "provider-openai-core")]
 pub use orm_webhooks::*;
 pub use persistence::{
@@ -274,6 +279,17 @@ pub use usage::{
     AiUsageAccessPolicy, AiUsageConnection, AiUsageEdge, AiUsageFilter, AiUsageFilterInput,
     AiUsageQueryRoot, AiUsageReadAccess, AiUsageService, AiUsageView,
 };
+pub use usage_rollup::{
+    AiExternalUsageIngestionOutcome, AiExternalUsageIngestionRequest,
+    AiExternalUsageIngestionService, AiExternalUsageRecordInput, AiUsageDetailConnection,
+    AiUsageDetailEdge, AiUsageDetailFilter, AiUsageDetailFilterInput, AiUsageDetailView,
+    AiUsageRecordSource, AiUsageRollupBucketView, AiUsageRollupDimension, AiUsageRollupQuery,
+    AiUsageRollupQueryInput, AiUsageRollupQueryRoot, AiUsageRollupService, AiUsageRollupTotalsView,
+    AiUsageRollupView, AiUsageSourceFilter, AiUsageTimeBucket, DEFAULT_AI_USAGE_ROLLUP_BUCKETS,
+    MAX_AI_EXTERNAL_SESSION_ID_BYTES, MAX_AI_EXTERNAL_USAGE_INGEST_BATCH,
+    MAX_AI_USAGE_DEDUPE_KEY_BYTES, MAX_AI_USAGE_ROLLUP_BUCKETS, MAX_AI_USAGE_TIMESTAMP_SECONDS,
+    MAX_AI_USAGE_TIMEZONE_BYTES, MAXIMUM_AI_USAGE_ROLLUP_INTERVAL_SECONDS,
+};
 
 /// Common imports for host integrations.
 pub mod prelude {
@@ -284,7 +300,8 @@ pub mod prelude {
         AiAttachmentScanner, AiAttachmentService, AiAttachmentUploadService,
         AiBrowserResultPreviewPolicy, AiBudgetReservation, AiBudgetService,
         AiContentProtectionPolicy, AiDataSourceRef, AiDisclosureSchema, AiEgressDecision,
-        AiEgressDecisionAudit, AiEgressManifest, AiEgressPolicy, AiError, AiHarnessAccountService,
+        AiEgressDecisionAudit, AiEgressManifest, AiEgressPolicy, AiError,
+        AiExternalUsageIngestionService, AiHarnessAccountService,
         AiHarnessControlPlaneAccessPolicy, AiHarnessControlPlaneAction, AiHarnessDiscoveryService,
         AiHarnessDriverKind, AiHarnessInstanceId, AiHarnessInstanceLockRegistry,
         AiHarnessMaintenanceService, AiHarnessModelCatalogService, AiHarnessMutationRoot,
@@ -305,7 +322,8 @@ pub mod prelude {
         AiSkillAccessPolicy, AiSkillCatalogService, AiToolAuthorizationPolicy,
         AiToolCallResultPreviewService, AiToolCatalog, AiToolDescriptor,
         AiToolResultPreviewAuthorizer, AiUiIntentCatalog, AiUiIntentTypeDescriptor,
-        AiUsageAccessPolicy, AiUsageService, DataClassification, SecretRef, ToolMaturity,
+        AiUsageAccessPolicy, AiUsageRollupQueryRoot, AiUsageRollupService, AiUsageService,
+        DataClassification, SecretRef, ToolMaturity,
     };
     pub use crate::{
         AiAdoptedAutomaticMutationBatch, AiAdoptedClassifiedMutationBatch,
@@ -334,17 +352,18 @@ pub mod prelude {
         AiSessionTriageLimits, AiSupervisedAgentCoordinator, AiSupervisedAgentCoordinatorLimits,
         AiSupervisedAgentRunOutcome, AiSupervisedAgentTurnPlan, AiSupervisedAgentTurnPlanner,
         AiSupervisedApprovalWait, AiSupervisedResumeOutcome, AiUiIntentDeliveryLimits,
-        AiUiIntentDeliveryService, DeploymentAiCurrentRuleResolver,
+        AiUiIntentDeliveryService, AiUsageRollupLimits, DeploymentAiCurrentRuleResolver,
         OrmAiApplicationToolCallService, OrmAiApprovalService,
         OrmAiApprovalWaitReconciliationService, OrmAiAttachmentService, OrmAiBudgetService,
         OrmAiConsequentialToolCallService, OrmAiContextCompactionService,
         OrmAiCoordinatorCheckpointService, OrmAiCurrentRuleResolver, OrmAiEgressDecisionAudit,
-        OrmAiInboxPruningService, OrmAiInboxService, OrmAiLiveDeltaService, OrmAiPricingService,
-        OrmAiProposalService, OrmAiProviderOutputService, OrmAiRestoreFactCollector,
-        OrmAiRulePolicyService, OrmAiRunCancellationService, OrmAiRunService,
-        OrmAiSessionRetentionService, OrmAiSessionTitleWorkService, OrmAiSessionTriageService,
-        OrmAiSkillCatalogService, OrmAiSupervisedResumeService, OrmAiToolCallResultPreviewService,
-        OrmAiUiIntentDeliveryService, OrmAiUsageService,
+        OrmAiExternalUsageIngestionService, OrmAiInboxPruningService, OrmAiInboxService,
+        OrmAiLiveDeltaService, OrmAiPricingService, OrmAiProposalService,
+        OrmAiProviderOutputService, OrmAiRestoreFactCollector, OrmAiRulePolicyService,
+        OrmAiRunCancellationService, OrmAiRunService, OrmAiSessionRetentionService,
+        OrmAiSessionTitleWorkService, OrmAiSessionTriageService, OrmAiSkillCatalogService,
+        OrmAiSupervisedResumeService, OrmAiToolCallResultPreviewService,
+        OrmAiUiIntentDeliveryService, OrmAiUsageRollupService, OrmAiUsageService,
     };
     #[cfg(feature = "provider-openai-core")]
     pub use crate::{
