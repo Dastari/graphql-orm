@@ -19,14 +19,18 @@ Keeping concrete CLI drivers in this companion crate (`graphql-orm-ai-harnesses
 isolated from local executable probing, fixed-argv updater execution, and
 optional local-log scanning.
 
-## Scope and honest capability matrix (`0.2.0`)
+## Scope and honest capability matrix (`0.3.0`)
 
 Every built-in driver executes **only** subcommands verified via `--help`
 against a specific CLI version (recorded in `ReviewedCliCommands`), runs child
-processes in an isolated empty temporary working directory with `env_clear()`
-and process-group termination on timeout or cancellation, and refuses
-fail-closed when a capability is not verified or implemented rather than faking
-success.
+processes in an isolated empty temporary working directory with `env_clear()`,
+an empty-by-default host `environment_allowlist` (hosts opt in explicitly via
+`AiHarnessInstanceConfig::with_environment_allowlist`, while
+`TokioHarnessCommandRunner` validates every `request.env` entry and rejects
+`LD_*`/`DYLD_*` and shell/interpreter injection variables), and process-group
+termination on timeout or cancellation, and refuses fail-closed when a
+capability is not verified or implemented rather than faking success.
+[Migration guide](MIGRATION.md#explicit-environment-variable-allowlist-for-local-harness-subprocesses-1063)
 
 | Driver | Verified CLI version | Discovery & `--version` | Reviewed auto-update (`NativeInstaller` / `Mise`) | Read-only account & SHA-256 fingerprint | Vendor `logout` | Interactive login, standalone CLI models & standalone CLI quota | Opt-in `local-transcript-scan` |
 | --- | --- | --- | --- | --- | --- | --- | --- |

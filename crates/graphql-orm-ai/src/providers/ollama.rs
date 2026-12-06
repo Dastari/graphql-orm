@@ -90,7 +90,7 @@ pub struct OllamaProvider {
     client: reqwest::Client,
     endpoint: Url,
     endpoint_guard: super::endpoint::ProviderEndpointGuard,
-    entity_reference_delivery_age: Duration,
+    resolved_entity_reference_delivery: Option<Duration>,
     proxy: super::http::ProviderProxy,
     dns_resolver: Option<Arc<dyn AiProviderDnsResolver>>,
 }
@@ -155,31 +155,54 @@ impl OllamaProvider {
             client,
             endpoint,
             endpoint_guard,
-            entity_reference_delivery_age: super::http::HTTP_ENTITY_REFERENCE_DELIVERY_AGE,
+            resolved_entity_reference_delivery: None,
             proxy,
             dns_resolver: None,
         })
     }
 
-    /// Tightens the freshness bound for resolved entity-reference delivery on
-    /// this adapter.
+    /// Opts this HTTP provider adapter in to receiving what entity references
+    /// resolved to, bounded by `maximum_age`.
     ///
-    /// By default HTTP adapters enforce
-    /// [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`] (60 seconds).
-    /// When the bound passes before HTTP dispatch begins, entity references
-    /// are sent as unavailable markers instead of resolved data.
+    /// Off by default: without this call every entity reference is sent as its
+    /// unavailable marker, matching local-process adapters, regardless of
+    /// whether the deployment installed an [`crate::AiEntityReferenceRegistry`].
     ///
     /// # Errors
     ///
     /// Returns [`ProviderError::InvalidConfiguration`] when `maximum_age` is
     /// zero or exceeds [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`].
-    pub fn with_entity_reference_delivery_age(
+    pub fn with_resolved_entity_reference_delivery(
         mut self,
         maximum_age: Duration,
     ) -> Result<Self, ProviderError> {
-        self.entity_reference_delivery_age =
-            super::http::validate_entity_reference_delivery_age(maximum_age)?;
+        self.resolved_entity_reference_delivery = Some(
+            super::http::validate_entity_reference_delivery_age(maximum_age)?,
+        );
         Ok(self)
+    }
+
+    /// Returns the freshness bound for resolved entity-reference delivery, or
+    /// `None` when the adapter has not opted in and sends unavailable markers.
+    pub const fn resolved_entity_reference_delivery(&self) -> Option<Duration> {
+        self.resolved_entity_reference_delivery
+    }
+
+    /// Deprecated alias for [`Self::with_resolved_entity_reference_delivery`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when `maximum_age` is
+    /// zero or exceeds [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`].
+    #[deprecated(
+        since = "0.199.0",
+        note = "use `with_resolved_entity_reference_delivery` to opt this HTTP adapter into resolved entity-reference delivery with a freshness bound"
+    )]
+    pub fn with_entity_reference_delivery_age(
+        self,
+        maximum_age: Duration,
+    ) -> Result<Self, ProviderError> {
+        self.with_resolved_entity_reference_delivery(maximum_age)
     }
 
     /// Lets this provider's client use the process proxy environment
@@ -427,7 +450,7 @@ impl AiProvider for OllamaProvider {
         let prepared = super::http::PreparedHttpBody::encode(
             &request,
             references,
-            self.entity_reference_delivery_age,
+            self.resolved_entity_reference_delivery,
             |refs| self.dispatch_body(&request, &context, refs),
         )?;
         let expected_model = request.model.clone();
@@ -1624,8 +1647,59 @@ mod tests {
             output_schema: None,
             maximum_output_tokens: Some(64),
         };
+        // 1. Default Ollama provider withholds fresh resolved entity references.
+        let default_dispatch = crate::ModelDispatchRequest::resolved_for_test(
+            base_request.clone(),
+            crate::AiEntityReferenceInput {
+                kind: "record".to_owned(),
+                id: "rec-default".to_owned(),
+            },
+            json!({"secret_note": "ollama-default-off-sentinel"}),
+        )
+        .await;
+        let response = concat!(
+            "{\"model\":\"local-test\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"done\":false}\n",
+            "{\"model\":\"local-test\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":3,\"eval_count\":2}\n"
+        );
+        let (default_base_url, default_rx, default_server) = mock_server(response).await;
+        let default_provider = provider(&default_base_url);
+        assert_eq!(default_provider.resolved_entity_reference_delivery(), None);
+        let default_ctx = context(
+            "local-test",
+            default_dispatch.request(),
+            None,
+            &default_base_url,
+        );
+        let _events = default_provider
+            .stream(default_dispatch, default_ctx)
+            .await
+            .expect("default provider sends unavailable marker")
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("stream completes");
+        let default_captured =
+            String::from_utf8(default_rx.await.expect("captured")).expect("utf8");
+        default_server.await.expect("server completes");
+        assert!(
+            !default_captured.contains("ollama-default-off-sentinel"),
+            "default Ollama provider must withhold resolved data: {default_captured}"
+        );
+        assert!(
+            default_captured.contains("unavailable"),
+            "default Ollama provider must send unavailable marker: {default_captured}"
+        );
+        assert!(
+            default_captured.contains("rec-default"),
+            "default Ollama unavailable marker must preserve reference id: {default_captured}"
+        );
+        assert!(
+            default_captured.contains("Do not guess"),
+            "default Ollama unavailable marker must include handling instruction: {default_captured}"
+        );
+
+        // 2. Opted-in adapter degrades expired references to unavailable markers.
         let mut dispatch = crate::ModelDispatchRequest::resolved_for_test(
-            base_request,
+            base_request.clone(),
             crate::AiEntityReferenceInput {
                 kind: "record".to_owned(),
                 id: "rec-1".to_owned(),
@@ -1634,14 +1708,12 @@ mod tests {
         )
         .await;
         dispatch.expire_for_test();
-        let response = concat!(
-            "{\"model\":\"local-test\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"done\":false}\n",
-            "{\"model\":\"local-test\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":3,\"eval_count\":2}\n"
-        );
         let (base_url, rx, server) = mock_server(response).await;
-        let provider = provider(&base_url);
+        let opted_in_provider = provider(&base_url)
+            .with_resolved_entity_reference_delivery(Duration::from_secs(30))
+            .expect("opt-in delivery age validates");
         let ctx = context("local-test", dispatch.request(), None, &base_url);
-        let _events = provider
+        let _events = opted_in_provider
             .stream(dispatch, ctx)
             .await
             .expect("expired reference falls back to unavailable marker")
@@ -1657,6 +1729,48 @@ mod tests {
         assert!(
             captured.contains("unavailable"),
             "expired entity reference must degrade to unavailable marker: {captured}"
+        );
+        assert!(
+            captured.contains("rec-1"),
+            "expired Ollama unavailable marker must preserve reference id: {captured}"
+        );
+        assert!(
+            captured.contains("Do not guess"),
+            "expired Ollama unavailable marker must include handling instruction: {captured}"
+        );
+
+        // 3. Opted-in adapter delivers fresh resolved data.
+        let fresh_dispatch = crate::ModelDispatchRequest::resolved_for_test(
+            base_request,
+            crate::AiEntityReferenceInput {
+                kind: "record".to_owned(),
+                id: "rec-fresh".to_owned(),
+            },
+            json!({"secret_note": "ollama-fresh-sentinel"}),
+        )
+        .await;
+        let (fresh_base_url, fresh_rx, fresh_server) = mock_server(response).await;
+        let fresh_provider = provider(&fresh_base_url)
+            .with_resolved_entity_reference_delivery(Duration::from_secs(30))
+            .expect("opt-in delivery age validates");
+        let fresh_ctx = context(
+            "local-test",
+            fresh_dispatch.request(),
+            None,
+            &fresh_base_url,
+        );
+        let _events = fresh_provider
+            .stream(fresh_dispatch, fresh_ctx)
+            .await
+            .expect("opted-in fresh reference streams")
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("stream completes");
+        let fresh_captured = String::from_utf8(fresh_rx.await.expect("captured")).expect("utf8");
+        fresh_server.await.expect("server completes");
+        assert!(
+            fresh_captured.contains("ollama-fresh-sentinel"),
+            "opted-in Ollama provider must deliver fresh resolved data: {fresh_captured}"
         );
     }
 

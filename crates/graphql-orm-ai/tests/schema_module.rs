@@ -107,12 +107,19 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
         .iter()
         .find(|table| table.table_name == "graphql_orm_ai_tool_calls")
         .unwrap();
-    assert!(
-        tool_call
-            .columns
-            .iter()
-            .any(|column| { column.name == "execution_provenance" && column.nullable })
-    );
+    for column in [
+        "execution_provenance",
+        "provider_tool_id",
+        "provider_tool_fingerprint",
+    ] {
+        assert!(
+            tool_call
+                .columns
+                .iter()
+                .any(|candidate| candidate.name == column && candidate.nullable),
+            "graphql_orm_ai_tool_calls should include nullable column {column}"
+        );
+    }
     let counter = schema
         .tables
         .iter()
@@ -800,9 +807,10 @@ async fn sqlite_upgrades_legacy_approval_lookup_index() {
     legacy_approval_upgrade::legacy_approval_upgrade(&database).await;
 }
 
-/// Schema module 0.86.0 adds the nullable provider-facing identity of a
-/// broker-routed tool call. A 0.85.0 store upgrades with two additive column
-/// steps and keeps every existing row as a direct call: both columns null.
+/// Schema module 0.89.0 adds the nullable provider-facing identity of a
+/// broker-routed tool call (on top of the 0.88.0 session-triage tables). A
+/// 0.88.0 store upgrades to 0.89.0 with two additive column steps and keeps
+/// every existing row as a direct call: both columns null.
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn tool_call_provider_identity_upgrade_is_additive_and_keeps_rows_direct() {
@@ -824,12 +832,12 @@ async fn tool_call_provider_identity_upgrade_is_additive_and_keeps_rows_direct()
         .apply_migration(&initial, ApplyOptions::default())
         .await
         .expect("AI module should apply");
-    // Reproduce a 0.85.0 store with one direct call.
+    // Reproduce a 0.88.0 store with one direct call.
     for column in ["provider_tool_id", "provider_tool_fingerprint"] {
         graphql_orm::sqlx::query(&format!("ALTER TABLE {TOOL_CALLS} DROP COLUMN {column}"))
             .execute(database.pool())
             .await
-            .expect("0.86.0 column should drop");
+            .expect("0.89.0 column should drop");
     }
     let id = graphql_orm::uuid::Uuid::new_v4().to_string();
     graphql_orm::sqlx::query(&format!(
@@ -843,7 +851,7 @@ async fn tool_call_provider_identity_upgrade_is_additive_and_keeps_rows_direct()
     .bind(graphql_orm::uuid::Uuid::new_v4().to_string())
     .execute(database.pool())
     .await
-    .expect("a 0.85.0 store accepts a direct call");
+    .expect("a 0.88.0 store accepts a direct call");
 
     let upgrade = database
         .schema()

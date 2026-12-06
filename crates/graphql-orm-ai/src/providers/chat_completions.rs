@@ -200,7 +200,7 @@ pub struct ChatCompletionsProvider {
     endpoint: Url,
     endpoint_guard: super::endpoint::ProviderEndpointGuard,
     capabilities: ProviderCapabilities,
-    entity_reference_delivery_age: Duration,
+    resolved_entity_reference_delivery: Option<Duration>,
     proxy: super::http::ProviderProxy,
     dns_resolver: Option<Arc<dyn AiProviderDnsResolver>>,
 }
@@ -265,31 +265,54 @@ impl ChatCompletionsProvider {
             endpoint,
             endpoint_guard,
             capabilities,
-            entity_reference_delivery_age: super::http::HTTP_ENTITY_REFERENCE_DELIVERY_AGE,
+            resolved_entity_reference_delivery: None,
             proxy,
             dns_resolver: None,
         })
     }
 
-    /// Tightens the freshness bound for resolved entity-reference delivery on
-    /// this adapter.
+    /// Opts this HTTP provider adapter in to receiving what entity references
+    /// resolved to, bounded by `maximum_age`.
     ///
-    /// By default HTTP adapters enforce
-    /// [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`] (60 seconds).
-    /// When the bound passes before HTTP dispatch begins, entity references
-    /// are sent as unavailable markers instead of resolved data.
+    /// Off by default: without this call every entity reference is sent as its
+    /// unavailable marker, matching local-process adapters, regardless of
+    /// whether the deployment installed an [`crate::AiEntityReferenceRegistry`].
     ///
     /// # Errors
     ///
     /// Returns [`ProviderError::InvalidConfiguration`] when `maximum_age` is
     /// zero or exceeds [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`].
-    pub fn with_entity_reference_delivery_age(
+    pub fn with_resolved_entity_reference_delivery(
         mut self,
         maximum_age: Duration,
     ) -> Result<Self, ProviderError> {
-        self.entity_reference_delivery_age =
-            super::http::validate_entity_reference_delivery_age(maximum_age)?;
+        self.resolved_entity_reference_delivery = Some(
+            super::http::validate_entity_reference_delivery_age(maximum_age)?,
+        );
         Ok(self)
+    }
+
+    /// Returns the freshness bound for resolved entity-reference delivery, or
+    /// `None` when the adapter has not opted in and sends unavailable markers.
+    pub const fn resolved_entity_reference_delivery(&self) -> Option<Duration> {
+        self.resolved_entity_reference_delivery
+    }
+
+    /// Deprecated alias for [`Self::with_resolved_entity_reference_delivery`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when `maximum_age` is
+    /// zero or exceeds [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`].
+    #[deprecated(
+        since = "0.199.0",
+        note = "use `with_resolved_entity_reference_delivery` to opt this HTTP adapter into resolved entity-reference delivery with a freshness bound"
+    )]
+    pub fn with_entity_reference_delivery_age(
+        self,
+        maximum_age: Duration,
+    ) -> Result<Self, ProviderError> {
+        self.with_resolved_entity_reference_delivery(maximum_age)
     }
 
     /// Lets this provider's client use the process proxy environment
@@ -507,7 +530,7 @@ impl AiProvider for ChatCompletionsProvider {
         let prepared = super::http::PreparedHttpBody::encode(
             &request,
             references,
-            self.entity_reference_delivery_age,
+            self.resolved_entity_reference_delivery,
             |refs| self.dispatch_body(&request, refs),
         )?;
         self.endpoint_guard.recheck()?;
@@ -1995,12 +2018,59 @@ mod tests {
         )
         .await;
         dispatch.expire_for_test();
+        // 1. Default adapter withholds fresh resolved entity references.
+        let default_dispatch = crate::ModelDispatchRequest::resolved_for_test(
+            request(),
+            crate::AiEntityReferenceInput {
+                kind: "record".to_owned(),
+                id: "rec-default".to_owned(),
+            },
+            json!({"secret_note": "chat-completions-default-off-sentinel"}),
+        )
+        .await;
+        let (default_endpoint, default_rx, default_server) = serve(
+            "200 OK",
+            sse(&[chunk(json!({"content": "ok"}), Some("stop")), usage(4, 2)]),
+        )
+        .await;
+        let default_provider = chat_provider(&default_endpoint, None, false, false);
+        assert_eq!(default_provider.resolved_entity_reference_delivery(), None);
+        let default_ctx = context(default_dispatch.request(), &default_endpoint, 0);
+        let _events = default_provider
+            .stream(default_dispatch, default_ctx)
+            .await
+            .expect("default provider sends unavailable marker")
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("stream completes");
+        let default_captured = default_rx.await.expect("captured");
+        default_server.await.expect("server completes");
+        assert!(
+            !default_captured.contains("chat-completions-default-off-sentinel"),
+            "default Chat Completions provider must withhold resolved data: {default_captured}"
+        );
+        assert!(
+            default_captured.contains("unavailable"),
+            "default Chat Completions provider must send unavailable marker: {default_captured}"
+        );
+        assert!(
+            default_captured.contains("rec-default"),
+            "default Chat Completions unavailable marker must preserve reference id: {default_captured}"
+        );
+        assert!(
+            default_captured.contains("Do not guess"),
+            "default Chat Completions unavailable marker must include handling instruction: {default_captured}"
+        );
+
+        // 2. Opted-in adapter degrades expired references to unavailable markers.
         let (endpoint, rx, server_task) = serve(
             "200 OK",
             sse(&[chunk(json!({"content": "ok"}), Some("stop")), usage(4, 2)]),
         )
         .await;
-        let provider = chat_provider(&endpoint, None, false, false);
+        let provider = chat_provider(&endpoint, None, false, false)
+            .with_resolved_entity_reference_delivery(Duration::from_secs(30))
+            .expect("opt-in delivery age validates");
         let ctx = context(dispatch.request(), &endpoint, 0);
         let _events = provider
             .stream(dispatch, ctx)
@@ -2018,6 +2088,47 @@ mod tests {
         assert!(
             captured.contains("unavailable"),
             "expired entity reference must degrade to unavailable marker: {captured}"
+        );
+        assert!(
+            captured.contains("rec-1"),
+            "expired Chat Completions unavailable marker must preserve reference id: {captured}"
+        );
+        assert!(
+            captured.contains("Do not guess"),
+            "expired Chat Completions unavailable marker must include handling instruction: {captured}"
+        );
+
+        // 3. Opted-in adapter delivers fresh resolved data.
+        let fresh_dispatch = crate::ModelDispatchRequest::resolved_for_test(
+            request(),
+            crate::AiEntityReferenceInput {
+                kind: "record".to_owned(),
+                id: "rec-fresh".to_owned(),
+            },
+            json!({"secret_note": "chat-completions-fresh-sentinel"}),
+        )
+        .await;
+        let (fresh_endpoint, fresh_rx, fresh_server) = serve(
+            "200 OK",
+            sse(&[chunk(json!({"content": "ok"}), Some("stop")), usage(4, 2)]),
+        )
+        .await;
+        let fresh_provider = chat_provider(&fresh_endpoint, None, false, false)
+            .with_resolved_entity_reference_delivery(Duration::from_secs(30))
+            .expect("opt-in delivery age validates");
+        let fresh_ctx = context(fresh_dispatch.request(), &fresh_endpoint, 0);
+        let _events = fresh_provider
+            .stream(fresh_dispatch, fresh_ctx)
+            .await
+            .expect("opted-in fresh reference streams")
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("stream completes");
+        let fresh_captured = fresh_rx.await.expect("captured");
+        fresh_server.await.expect("server completes");
+        assert!(
+            fresh_captured.contains("chat-completions-fresh-sentinel"),
+            "opted-in Chat Completions provider must deliver fresh resolved data: {fresh_captured}"
         );
     }
 

@@ -68,6 +68,22 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (AI tool profiles 0.49.0, AI 0.199.0, AI harnesses 0.3.0,
+  #1063). Makes `AiDisclosureSchema` fields private with validated constructors
+  (`new`, `from_verified_parts`) and immutable accessors (`version()`,
+  `root()`, `fingerprint()`); switches all six built-in HTTP provider adapters
+  to default-off resolved entity-reference delivery (opt in per adapter with
+  `with_resolved_entity_reference_delivery`; the deprecated
+  `with_entity_reference_delivery_age` alias preserves existing explicit
+  opt-ins); and adds an empty-by-default `AiHarnessEnvironmentAllowlist` on
+  `AiLocalHarnessRegistration` and `AiHarnessInstanceConfig` plus
+  `TokioHarnessCommandRunner` env entry validation. No database or AI
+  schema-module migration is needed.
+  [Migration](../../MIGRATION.md#private-ai-disclosure-schema-fields-default-off-http-entity-references-and-local-harness-environment-allowlist-1063) ·
+  [Tool profiles migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#private-aidisclosureschema-fields-and-validated-constructors-1063) ·
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#private-disclosure-schema-fields-default-off-http-entity-references-and-local-harness-environment-allowlist-1063) ·
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#explicit-environment-variable-allowlist-for-local-harness-subprocesses-1063)
+
 - **Action needed** (ORM/macros 0.284.0, #905). `search_relation(fields = [...])`
   now rejects externally owned hidden or guarded target fields (`#[graphql(skip)]`,
   `skip_output`, `visible`, `guard`, `inaccessible`, `flatten`, and struct-level

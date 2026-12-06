@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.199.0 re-exports tool profiles 0.49.0's private `AiDisclosureSchema`
+fields with validated constructors and accessors, makes resolved
+entity-reference delivery default-off on all six built-in HTTP provider
+adapters (matching local-process adapters; opt in with
+`with_resolved_entity_reference_delivery`), and adds an empty-by-default
+`AiHarnessEnvironmentAllowlist` for local harness processes.
+[Migration guide](MIGRATION.md#private-disclosure-schema-fields-default-off-http-entity-references-and-local-harness-environment-allowlist-1063)
+
 AI 0.198.0 adds `AiBackupSchemaModuleIdentity` and `AiBackupRestorePreflight`
 (with opt-in `require_identity` strict mode) so hosts record the AI schema
 module ID, version, and compiled fingerprint in backup metadata and refuse
@@ -20,6 +28,12 @@ mismatches, and default pre-identity backups through the existing
 reviewed-mismatch path. No schema or data migration is needed
 (`AI_SCHEMA_MODULE_VERSION` remains `0.89.0`).
 See the [migration guide](MIGRATION.md#backup-schema-module-identity-and-pre-import-newer-module-refusal-1097).
+
+AI 0.197.0 merges main's AI 0.189.0 and 0.190.0 changes (custody field-policy
+row-independence forwarding and per-principal session triage) into the breaking
+line, combining main's `0.88.0` triage tables with the breaking line's `0.87.0`
+additions under `AI_SCHEMA_MODULE_VERSION = "0.89.0"`.
+[Migration guide](MIGRATION.md#sync-main-ai-01900-into-the-breaking-release)
 
 AI 0.188.0 clamps the fixed broker's Changed predicate ceiling to the runtime's
 deployment egress boundary, closes audited egress-denied durable waits at

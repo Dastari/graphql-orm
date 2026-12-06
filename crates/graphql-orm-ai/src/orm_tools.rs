@@ -1975,9 +1975,9 @@ impl OrmAiApplicationToolCallService {
         // A continuable result also carries the server-authored
         // continuation member, so it has its own contract.
         let disclosure_fingerprint = if paged {
-            continuation_disclosure_fingerprint(&disclosure.fingerprint)
+            continuation_disclosure_fingerprint(disclosure.fingerprint())
         } else {
-            disclosure.fingerprint.clone()
+            disclosure.fingerprint().to_owned()
         };
         let invocation = GraphqlInvocationContext {
             run_id: lease.run_id(),
@@ -2081,7 +2081,7 @@ impl OrmAiApplicationToolCallService {
             .runtime
             .tool_catalog()
             .disclosure_schema(&descriptor.id)
-            .map(|schema| schema.fingerprint.clone())
+            .map(|schema| schema.fingerprint().to_owned())
             .ok_or(AiError::Forbidden)?;
         let contract = descriptor
             .graphql_contract
@@ -2840,7 +2840,7 @@ impl OrmAiApplicationToolCallService {
                         .runtime
                         .tool_catalog()
                         .disclosure_schema(&resolved.tool_id)
-                        .map(|schema| schema.fingerprint.clone())
+                        .map(|schema| schema.fingerprint().to_owned())
                         .ok_or(AiError::Forbidden)?;
                     if descriptor.fingerprint != resolved.tool_fingerprint
                         || descriptor.operation_kind != AiToolOperationKind::Query
@@ -2887,7 +2887,7 @@ impl OrmAiApplicationToolCallService {
                     };
                     (
                         descriptor,
-                        disclosure.fingerprint.clone(),
+                        disclosure.fingerprint().to_owned(),
                         request,
                         true,
                         None,
@@ -2926,8 +2926,8 @@ impl OrmAiApplicationToolCallService {
                         .tool_catalog()
                         .disclosure_schema(&descriptor.id)
                         .ok_or(AiError::Forbidden)?
-                        .fingerprint
-                        .clone();
+                        .fingerprint()
+                        .to_owned();
                     (descriptor, disclosure, request, false, None)
                 } else {
                     let prepared = self.runtime.prepare_mutation_capability(

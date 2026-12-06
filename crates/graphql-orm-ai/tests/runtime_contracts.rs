@@ -367,7 +367,7 @@ fn runtime_with_target_schema(
         "Current",
         document,
         "projection-v1",
-        disclosure.fingerprint.clone(),
+        disclosure.fingerprint().to_owned(),
     )
     .expect("contract should validate");
     let descriptor = AiToolDescriptor::new(
@@ -467,8 +467,8 @@ fn current_request(runtime: &AiRuntime, variables: serde_json::Value) -> ToolGra
                     &AiToolId::parse("records.current").expect("tool ID should validate"),
                 )
                 .expect("disclosure schema should be registered")
-                .fingerprint
-                .clone(),
+                .fingerprint()
+                .to_owned(),
         )
         .expect("contract should validate"),
         variables,

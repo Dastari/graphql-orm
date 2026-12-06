@@ -51,6 +51,7 @@ mod entity_references;
 mod execution;
 mod execution_rejection;
 mod harness_control_plane;
+mod harness_env;
 mod harness_text;
 mod inbox;
 mod live_delta;
@@ -166,6 +167,11 @@ pub use graphql_orm_ai_tool_profiles::*;
 // Disambiguate the public helper from the crate-private ORM wrapper.
 pub use graphql_orm_ai_tool_profiles::canonical_json_hash;
 pub use harness_control_plane::*;
+pub use harness_env::{
+    AiHarnessEnvironmentAllowlist, MAX_AI_HARNESS_ENVIRONMENT_ALLOWLIST_ENTRIES,
+    MAX_AI_HARNESS_ENVIRONMENT_NAME_BYTES, MAX_AI_HARNESS_ENVIRONMENT_VALUE_BYTES,
+    validate_harness_environment_entry, validate_harness_environment_variable_name,
+};
 pub use inbox::*;
 pub use live_delta::{
     AiLiveDeltaBatch, AiLiveDeltaCoalescer, AiLiveDeltaCoalescerLimits, AiLiveDeltaKind,

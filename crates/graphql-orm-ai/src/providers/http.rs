@@ -287,11 +287,7 @@ pub(crate) fn provider_client(
     })
 }
 
-/// Default entity-reference freshness bound for HTTP provider adapters.
-pub(crate) const HTTP_ENTITY_REFERENCE_DELIVERY_AGE: std::time::Duration =
-    crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE;
-
-/// Validates an HTTP provider's custom entity-reference freshness bound.
+/// Validates an HTTP provider's resolved entity-reference freshness bound.
 pub(crate) fn validate_entity_reference_delivery_age(
     maximum_age: std::time::Duration,
 ) -> Result<std::time::Duration, ProviderError> {
@@ -377,17 +373,31 @@ pub(crate) struct PreparedHttpBody {
 }
 
 impl PreparedHttpBody {
-    /// Encodes `request` using resolved entity references only while `maximum_age`
-    /// has not elapsed.
+    /// Encodes `request` using resolved entity references only when the adapter
+    /// opted in (`maximum_age` is `Some`) and `maximum_age` has not elapsed.
+    ///
+    /// When `maximum_age` is `None` (the default for HTTP providers), every
+    /// entity reference is encoded as its unavailable marker and the resolved
+    /// table is dropped immediately.
     pub(crate) fn encode<F>(
         request: &crate::ModelRequest,
         references: crate::ModelDispatchReferences,
-        maximum_age: std::time::Duration,
+        maximum_age: Option<std::time::Duration>,
         mut build_body: F,
     ) -> Result<Self, ProviderError>
     where
         F: FnMut(&crate::ModelDispatchReferences) -> Result<serde_json::Value, ProviderError>,
     {
+        let Some(maximum_age) = maximum_age else {
+            drop(references);
+            let (_, withheld) =
+                crate::ModelDispatchRequest::withholding(request.clone()).into_parts();
+            let body = build_body(&withheld)?;
+            return Ok(Self {
+                body,
+                resolved_deadline: None,
+            });
+        };
         match references.write_deadline(maximum_age) {
             Some(deadline) if std::time::Instant::now() < deadline => {
                 let body = build_body(&references)?;

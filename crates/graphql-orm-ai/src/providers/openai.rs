@@ -161,7 +161,7 @@ pub struct OpenAiProvider {
     compatible_binding: Option<CompatibleRouteBinding>,
     #[cfg(feature = "provider-openai-compatible-core")]
     endpoint_guard: Option<super::endpoint::ProviderEndpointGuard>,
-    entity_reference_delivery_age: Duration,
+    resolved_entity_reference_delivery: Option<Duration>,
     proxy: super::http::ProviderProxy,
     dns_resolver: Option<Arc<dyn AiProviderDnsResolver>>,
 }
@@ -813,31 +813,62 @@ impl OpenAiProvider {
             compatible_binding,
             #[cfg(feature = "provider-openai-compatible-core")]
             endpoint_guard: None,
-            entity_reference_delivery_age: super::http::HTTP_ENTITY_REFERENCE_DELIVERY_AGE,
+            resolved_entity_reference_delivery: None,
             proxy,
             dns_resolver: None,
         })
     }
 
-    /// Tightens the freshness bound for resolved entity-reference delivery on
-    /// this adapter.
+    /// Opts this HTTP provider adapter in to receiving what entity references
+    /// resolved to, bounded by `maximum_age`.
     ///
-    /// By default HTTP adapters enforce
-    /// [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`] (60 seconds).
-    /// When the bound passes before HTTP dispatch begins, entity references
-    /// are sent as unavailable markers instead of resolved data.
+    /// Off by default: without this call every entity reference is sent as its
+    /// unavailable marker, matching local-process adapters, regardless of
+    /// whether the deployment installed an [`crate::AiEntityReferenceRegistry`].
+    ///
+    /// `maximum_age` bounds the time from the start of resolution to HTTP
+    /// dispatch (checked before encoding and again immediately before sending).
+    /// When the bound passes before dispatch begins, entity references degrade
+    /// to unavailable markers instead of resolved data.
     ///
     /// # Errors
     ///
     /// Returns [`ProviderError::InvalidConfiguration`] when `maximum_age` is
     /// zero or exceeds [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`].
-    pub fn with_entity_reference_delivery_age(
+    pub fn with_resolved_entity_reference_delivery(
         mut self,
         maximum_age: Duration,
     ) -> Result<Self, ProviderError> {
-        self.entity_reference_delivery_age =
-            super::http::validate_entity_reference_delivery_age(maximum_age)?;
+        self.resolved_entity_reference_delivery = Some(
+            super::http::validate_entity_reference_delivery_age(maximum_age)?,
+        );
         Ok(self)
+    }
+
+    /// Returns the freshness bound for resolved entity-reference delivery, or
+    /// `None` when the adapter has not opted in and sends unavailable markers.
+    pub const fn resolved_entity_reference_delivery(&self) -> Option<Duration> {
+        self.resolved_entity_reference_delivery
+    }
+
+    /// Deprecated alias for [`Self::with_resolved_entity_reference_delivery`].
+    ///
+    /// Preserves existing opt-in freshness configuration for hosts that already
+    /// called this method explicitly.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when `maximum_age` is
+    /// zero or exceeds [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`].
+    #[deprecated(
+        since = "0.199.0",
+        note = "use `with_resolved_entity_reference_delivery` to opt this HTTP adapter into resolved entity-reference delivery with a freshness bound"
+    )]
+    pub fn with_entity_reference_delivery_age(
+        self,
+        maximum_age: Duration,
+    ) -> Result<Self, ProviderError> {
+        self.with_resolved_entity_reference_delivery(maximum_age)
     }
 
     /// Lets this provider's client use the process proxy environment
@@ -1350,7 +1381,7 @@ impl AiProvider for OpenAiProvider {
         let prepared = super::http::PreparedHttpBody::encode(
             &request,
             references,
-            self.entity_reference_delivery_age,
+            self.resolved_entity_reference_delivery,
             &build_background_body,
         )?;
         let secret = self
@@ -1529,7 +1560,7 @@ impl AiProvider for OpenAiProvider {
         let prepared = super::http::PreparedHttpBody::encode(
             &request,
             references,
-            self.entity_reference_delivery_age,
+            self.resolved_entity_reference_delivery,
             |refs| self.dispatch_body(&request, &context, refs),
         )?;
         let secret = self
@@ -5439,14 +5470,86 @@ mod tests {
         )
         .await;
         dispatch.expire_for_test();
-        let (endpoint, rx, server) = mock_server_capturing("text/event-stream", sse).await;
+        // 1. Default adapter (no opt-in) withholds even a fresh resolved entity
+        // reference and sends the unavailable marker instead.
+        let default_fresh_dispatch = crate::ModelDispatchRequest::resolved_for_test(
+            ModelRequest {
+                model: "test-model".to_owned(),
+                instructions: vec!["Respond briefly.".to_owned()],
+                input: vec![ModelInputBlock::Text {
+                    text: "synthetic hello".to_owned(),
+                }],
+                continuation: None,
+                continuation_mode: crate::ModelContinuationMode::StatelessReplay,
+                tools: vec![],
+                builtin_tools: vec![],
+                maximum_builtin_tool_calls: None,
+                reasoning_summary: ModelReasoningSummaryRequest::Disabled,
+                reasoning_effort: crate::ModelReasoningEffort::Unspecified,
+                output_schema: None,
+                maximum_output_tokens: Some(32),
+            },
+            crate::AiEntityReferenceInput {
+                kind: "record".to_owned(),
+                id: "rec-default".to_owned(),
+            },
+            json!({"secret_note": "openai-default-off-sentinel"}),
+        )
+        .await;
+        let (default_endpoint, default_rx, default_server) =
+            mock_server_capturing("text/event-stream", sse.clone()).await;
         let reference = SecretRef::parse("openai/ref-test").expect("reference should parse");
+        let default_provider = OpenAiProvider::for_loopback_test(
+            OpenAiProviderConfig::new(reference.clone()),
+            Arc::new(TestSecrets(reference.clone(), "not-a-real-key".to_owned())),
+            default_endpoint,
+        )
+        .expect("provider should build");
+        assert_eq!(default_provider.resolved_entity_reference_delivery(), None);
+        let default_ctx = context(
+            "test-model",
+            default_fresh_dispatch.request().conservative_egress_bytes(),
+        );
+        let _events = default_provider
+            .stream(default_fresh_dispatch, default_ctx)
+            .await
+            .expect("default provider sends unavailable marker")
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("stream completes");
+        let default_captured = default_rx.await.expect("captured");
+        default_server.await.expect("server completes");
+        assert!(
+            !default_captured.contains("openai-default-off-sentinel"),
+            "default OpenAI provider must withhold resolved entity references: {default_captured}"
+        );
+        assert!(
+            default_captured.contains("unavailable"),
+            "default OpenAI provider must send unavailable marker: {default_captured}"
+        );
+        assert!(
+            default_captured.contains("rec-default"),
+            "default OpenAI unavailable marker must preserve reference id: {default_captured}"
+        );
+        assert!(
+            default_captured.contains("Do not guess"),
+            "default OpenAI unavailable marker must include handling instruction: {default_captured}"
+        );
+
+        // 2. Opted-in adapter degrades expired entity references to unavailable markers.
+        let (endpoint, rx, server) = mock_server_capturing("text/event-stream", sse).await;
         let provider = OpenAiProvider::for_loopback_test(
             OpenAiProviderConfig::new(reference.clone()),
             Arc::new(TestSecrets(reference, "not-a-real-key".to_owned())),
             endpoint,
         )
-        .expect("provider should build");
+        .expect("provider should build")
+        .with_resolved_entity_reference_delivery(Duration::from_secs(30))
+        .expect("delivery age should validate");
+        assert_eq!(
+            provider.resolved_entity_reference_delivery(),
+            Some(Duration::from_secs(30))
+        );
         let ctx = context("test-model", dispatch.request().conservative_egress_bytes());
         let _events = provider
             .stream(dispatch, ctx)
@@ -5465,8 +5568,16 @@ mod tests {
             captured.contains("unavailable"),
             "expired entity reference must degrade to unavailable marker: {captured}"
         );
+        assert!(
+            captured.contains("rec-1"),
+            "expired OpenAI unavailable marker must preserve reference id: {captured}"
+        );
+        assert!(
+            captured.contains("Do not guess"),
+            "expired OpenAI unavailable marker must include handling instruction: {captured}"
+        );
 
-        // Fresh dispatch delivers resolved data.
+        // 3. Opted-in adapter delivers fresh resolved data.
         let fresh_dispatch = crate::ModelDispatchRequest::resolved_for_test(
             ModelRequest {
                 model: "test-model".to_owned(),
@@ -5507,7 +5618,9 @@ mod tests {
             Arc::new(TestSecrets(reference.clone(), "not-a-real-key".to_owned())),
             endpoint,
         )
-        .expect("provider should build");
+        .expect("provider should build")
+        .with_resolved_entity_reference_delivery(Duration::from_secs(30))
+        .expect("delivery age should validate");
         let ctx = context(
             "test-model",
             fresh_dispatch.request().conservative_egress_bytes(),
@@ -5523,10 +5636,11 @@ mod tests {
         server.await.expect("server completes");
         assert!(
             fresh_captured.contains("openai-fresh-sentinel"),
-            "fresh entity reference data must be sent: {fresh_captured}"
+            "opted-in fresh entity reference data must be sent: {fresh_captured}"
         );
 
-        // Background submission also enforces the freshness deadline.
+        // 4. Background submission defaults to withholding resolved data and
+        // honors explicit opt-in plus freshness expiration.
         let submission_id = uuid::Uuid::new_v4();
         let binding =
             ProviderBackgroundBinding::new(submission_id, "b".repeat(64), "profile-1".to_owned());
@@ -5545,6 +5659,66 @@ mod tests {
             }
         })
         .to_string();
+        let (bg_default_endpoint, bg_default_rx, bg_default_server) =
+            mock_server_capturing("application/json", ack_body.clone()).await;
+        let bg_default_provider = OpenAiProvider::for_loopback_test(
+            OpenAiProviderConfig::new(reference.clone()),
+            Arc::new(TestSecrets(reference.clone(), "not-a-real-key".to_owned())),
+            bg_default_endpoint,
+        )
+        .expect("background provider should build");
+        let bg_default_dispatch = crate::ModelDispatchRequest::resolved_for_test(
+            ModelRequest {
+                model: "test-model".to_owned(),
+                instructions: vec!["Respond eventually.".to_owned()],
+                input: vec![ModelInputBlock::Text {
+                    text: "synthetic background input".to_owned(),
+                }],
+                continuation: None,
+                continuation_mode: crate::ModelContinuationMode::ProviderRetained,
+                tools: vec![],
+                builtin_tools: vec![],
+                maximum_builtin_tool_calls: None,
+                reasoning_summary: ModelReasoningSummaryRequest::Disabled,
+                reasoning_effort: crate::ModelReasoningEffort::Unspecified,
+                output_schema: None,
+                maximum_output_tokens: Some(32),
+            },
+            crate::AiEntityReferenceInput {
+                kind: "record".to_owned(),
+                id: "rec-bg-default".to_owned(),
+            },
+            json!({"secret_note": "openai-bg-default-off-sentinel"}),
+        )
+        .await;
+        let bg_default_bytes = bg_default_dispatch.request().conservative_egress_bytes();
+        bg_default_provider
+            .submit_background(
+                bg_default_dispatch,
+                background_context("test-model", bg_default_bytes),
+                binding.clone(),
+            )
+            .await
+            .expect("default background provider sends unavailable marker");
+        let bg_default_captured = bg_default_rx.await.expect("captured");
+        bg_default_server.await.expect("server completes");
+        assert!(
+            !bg_default_captured.contains("openai-bg-default-off-sentinel"),
+            "default background provider must withhold resolved data: {bg_default_captured}"
+        );
+        assert!(
+            bg_default_captured.contains("unavailable"),
+            "default background provider must send unavailable marker: {bg_default_captured}"
+        );
+        assert!(
+            bg_default_captured.contains("rec-bg-default"),
+            "default background unavailable marker must preserve reference id: {bg_default_captured}"
+        );
+        assert!(
+            bg_default_captured.contains("Do not guess"),
+            "default background unavailable marker must include handling instruction: {bg_default_captured}"
+        );
+
         let (bg_endpoint, bg_rx, bg_server) =
             mock_server_capturing("application/json", ack_body).await;
         let bg_provider = OpenAiProvider::for_loopback_test(
@@ -5552,7 +5726,9 @@ mod tests {
             Arc::new(TestSecrets(reference, "not-a-real-key".to_owned())),
             bg_endpoint,
         )
-        .expect("background provider should build");
+        .expect("background provider should build")
+        .with_resolved_entity_reference_delivery(Duration::from_secs(30))
+        .expect("delivery age should validate");
         let mut bg_dispatch = crate::ModelDispatchRequest::resolved_for_test(
             ModelRequest {
                 model: "test-model".to_owned(),
@@ -5597,10 +5773,33 @@ mod tests {
             bg_captured.contains("unavailable"),
             "expired background entity reference must degrade to unavailable marker: {bg_captured}"
         );
+        assert!(
+            bg_captured.contains("rec-bg-1"),
+            "expired background unavailable marker must preserve reference id: {bg_captured}"
+        );
+        assert!(
+            bg_captured.contains("Do not guess"),
+            "expired background unavailable marker must include handling instruction: {bg_captured}"
+        );
 
-        // Delivery-age validation rejects zero and > 60s.
+        // Delivery-age validation rejects zero and > 60s, and deprecated alias
+        // continues to opt in with the requested freshness bound.
+        #[allow(deprecated)]
+        let alias_checked = bg_default_provider
+            .with_entity_reference_delivery_age(Duration::from_secs(15))
+            .expect("deprecated alias must still opt in");
+        assert_eq!(
+            alias_checked.resolved_entity_reference_delivery(),
+            Some(Duration::from_secs(15))
+        );
         assert!(matches!(
-            bg_provider.with_entity_reference_delivery_age(Duration::ZERO),
+            bg_provider.with_resolved_entity_reference_delivery(Duration::ZERO),
+            Err(ProviderError::InvalidConfiguration(_))
+        ));
+        assert!(matches!(
+            alias_checked.with_resolved_entity_reference_delivery(
+                crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE + Duration::from_secs(1)
+            ),
             Err(ProviderError::InvalidConfiguration(_))
         ));
     }

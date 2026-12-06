@@ -50,9 +50,9 @@ futures = "0.3"
 getrandom = "0.3"
 graphql-composition = "=0.12.2"
 graphql-orm = { path = "crates/graphql-orm", version = "0.284.0", default-features = false }
-graphql-orm-ai = { path = "crates/graphql-orm-ai", version = "0.198.0", default-features = false }
-graphql-orm-ai-harnesses = { path = "crates/graphql-orm-ai-harnesses", version = "0.2.0", default-features = false }
-graphql-orm-ai-tool-profiles = { path = "crates/graphql-orm-ai-tool-profiles", version = "0.48.0" }
+graphql-orm-ai = { path = "crates/graphql-orm-ai", version = "0.199.0", default-features = false }
+graphql-orm-ai-harnesses = { path = "crates/graphql-orm-ai-harnesses", version = "0.3.0", default-features = false }
+graphql-orm-ai-tool-profiles = { path = "crates/graphql-orm-ai-tool-profiles", version = "0.49.0" }
 graphql-orm-backup = { path = "crates/graphql-orm-backup", version = "0.42.0", default-features = false }
 graphql-orm-operation-catalog = { path = "crates/graphql-orm-operation-catalog", version = "0.24.0" }
 graphql-orm-router-protocol = { path = "crates/graphql-orm-router-protocol", version = "0.6.0" }

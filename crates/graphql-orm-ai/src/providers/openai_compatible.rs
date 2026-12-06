@@ -292,24 +292,47 @@ impl OpenAiCompatibleProvider {
         Ok(self)
     }
 
-    /// Tightens the freshness bound for resolved entity-reference delivery on
-    /// this adapter.
+    /// Opts this HTTP provider adapter in to receiving what entity references
+    /// resolved to, bounded by `maximum_age`.
     ///
-    /// By default HTTP adapters enforce
-    /// [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`] (60 seconds).
-    /// When the bound passes before HTTP dispatch begins, entity references
-    /// are sent as unavailable markers instead of resolved data.
+    /// Off by default: without this call every entity reference is sent as its
+    /// unavailable marker, matching local-process adapters.
     ///
     /// # Errors
     ///
     /// Returns [`ProviderError::InvalidConfiguration`] when `maximum_age` is
     /// zero or exceeds [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`].
-    pub fn with_entity_reference_delivery_age(
+    pub fn with_resolved_entity_reference_delivery(
         mut self,
         maximum_age: Duration,
     ) -> Result<Self, ProviderError> {
-        self.inner = self.inner.with_entity_reference_delivery_age(maximum_age)?;
+        self.inner = self
+            .inner
+            .with_resolved_entity_reference_delivery(maximum_age)?;
         Ok(self)
+    }
+
+    /// Returns the freshness bound for resolved entity-reference delivery, or
+    /// `None` when the adapter has not opted in and sends unavailable markers.
+    pub const fn resolved_entity_reference_delivery(&self) -> Option<Duration> {
+        self.inner.resolved_entity_reference_delivery()
+    }
+
+    /// Deprecated alias for [`Self::with_resolved_entity_reference_delivery`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when `maximum_age` is
+    /// zero or exceeds [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`].
+    #[deprecated(
+        since = "0.199.0",
+        note = "use `with_resolved_entity_reference_delivery` to opt this HTTP adapter into resolved entity-reference delivery with a freshness bound"
+    )]
+    pub fn with_entity_reference_delivery_age(
+        self,
+        maximum_age: Duration,
+    ) -> Result<Self, ProviderError> {
+        self.with_resolved_entity_reference_delivery(maximum_age)
     }
 }
 
@@ -1299,5 +1322,31 @@ mod tests {
         .expect("resolver attaches");
         assert!(proxy_then_resolver.inner.has_dns_resolver_for_test());
         assert!(proxy_then_resolver.inner.uses_environment_proxy_for_test());
+    }
+
+    #[test]
+    fn resolved_entity_reference_delivery_is_off_by_default_and_opts_in() {
+        let endpoint = "https://compatible.example/v1/responses".to_owned();
+        let reference = SecretRef::parse("compatible/ref-default").expect("reference should parse");
+        let default_provider = OpenAiCompatibleProvider::new(
+            OpenAiCompatibleProviderConfig::new(
+                "compatible-profile",
+                endpoint.clone(),
+                reference.clone(),
+                "deployment-reviewed",
+            ),
+            Arc::new(TestEndpointPolicy(endpoint, true)),
+            Arc::new(TestSecrets(reference)),
+        )
+        .expect("provider builds");
+        assert_eq!(default_provider.resolved_entity_reference_delivery(), None);
+
+        let opted_in = default_provider
+            .with_resolved_entity_reference_delivery(Duration::from_secs(25))
+            .expect("opt-in delivery age should validate");
+        assert_eq!(
+            opted_in.resolved_entity_reference_delivery(),
+            Some(Duration::from_secs(25))
+        );
     }
 }

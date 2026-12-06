@@ -282,7 +282,7 @@ impl AiToolCallResultPreviewService for OrmAiToolCallResultPreviewService {
             .tool_catalog()
             .disclosure_schema(&tool_id)
             .filter(|schema| {
-                call.disclosure_schema_fingerprint.as_deref() == Some(schema.fingerprint.as_str())
+                call.disclosure_schema_fingerprint.as_deref() == Some(schema.fingerprint())
             })
             .ok_or(AiError::Forbidden)?;
         let classification = parse_classification(
