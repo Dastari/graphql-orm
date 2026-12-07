@@ -105,17 +105,17 @@ def parse_contracts(commit: str) -> list[dict[str, str]]:
         ),
         (
             "graphql-orm-ai-query-capability",
-            "crates/graphql-orm-ai-tool-profiles/src/query_plans.rs",
+            "crates/graphql-orm-ai-tool-profiles/src/query_plans/mod.rs",
             r"AI_GRAPHQL_QUERY_CAPABILITY_VERSION:\s*u16\s*=\s*(\d+)",
         ),
         (
             "graphql-orm-ai-mutation-capability",
-            "crates/graphql-orm-ai-tool-profiles/src/query_plans.rs",
+            "crates/graphql-orm-ai-tool-profiles/src/query_plans/mod.rs",
             r"AI_GRAPHQL_MUTATION_CAPABILITY_VERSION:\s*u16\s*=\s*(\d+)",
         ),
         (
             "graphql-orm-ai-subscription-capability",
-            "crates/graphql-orm-ai-tool-profiles/src/query_plans.rs",
+            "crates/graphql-orm-ai-tool-profiles/src/query_plans/mod.rs",
             r"AI_GRAPHQL_SUBSCRIPTION_CAPABILITY_VERSION:\s*u16\s*=\s*(\d+)",
         ),
         (

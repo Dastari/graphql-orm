@@ -4,11 +4,23 @@ kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
 last_reviewed: 2026-12-07
-review_by: 2027-06-04
+review_by: 2027-06-06
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.208.0 (breaking release)
+
+- **No action beyond 0.207.0.** Syncs main's `0.202.0` (`SseDecoder` framing
+  fixes, retention batching, claim backoff, batched approval listing) and
+  `0.204.0` (set-based retention deletes via `delete_keys_set_bounded`,
+  defense-in-depth approval `session_id` check, test consolidation, `#1137`
+  rustdoc refresh) into the breaking release while preserving `0.205.0`–`0.207.0`
+  (`tool-media-image` feature gating + startup validation, `agql-auth` `v0.28.0`).
+  No schema or data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains
+  `0.91.0`).
+  [Migration](MIGRATION.md#02080-sync-main-02040-into-the-breaking-release)
 
 ## Unreleased - 0.207.0 (breaking release)
 
@@ -498,6 +510,70 @@ supersedes: []
   triggers a forced tree kill, and attempted writes retire their request IDs.
   The protocol actor still allowlists lifecycle metadata in thread and turn
   snapshots and user-message echoes. No data migration is needed.
+
+## Unreleased - 0.204.0
+
+- **Performance (set-based retention deletes, #1035):**
+  - Switched `OrmAiSessionRetentionService` chunked key deletes
+    (`delete_ids_exact` and `AiSessionTitleMutationRecord` cleanup) from
+    per-row `delete_where` loops to single-statement bounded set deletes
+    (`MutationContext::delete_keys_set_bounded` in `RETENTION_BATCH_SIZE = 200`
+    chunks) across the 10 internal retention tables, preserving exact
+    deleted-row-count verification, CAS version fences, `StateMachine`
+    transaction atomicity, and artifacts-before-attachments ordering across
+    SQLite, PostgreSQL, and MSSQL.
+- **Hardening and test coverage (#1035):**
+  - Added an explicit defense-in-depth `record.session_id == session_id` check
+    in `OrmAiApprovalService::approvals` and `view_in_authorized_session`
+    before preview decryption or evidence assembly.
+  - Expanded `OrmAiRunService::load_claim_candidates` tests to pin exclusion of
+    non-claimable `running` runs with null and due `next_attempt_at` values.
+  - Consolidated 27 unreferenced standalone integration test files under
+    `crates/graphql-orm-ai/tests/` into 3 module suites
+    (`ai_contracts_and_graphql`, `ai_sqlite_capabilities`, and
+    `ai_sqlite_orm_services`), reducing integration test binaries from 44 to 20
+    while keeping all workflow-, owned-database-, supply-chain-, and
+    docs-referenced test binaries untouched.
+- **Docs (#1127, #1137):**
+  - Updated stale rustdoc notes on `AiHarnessDiscoveryService::resolve_harnesses`
+    and `OrmAiExternalUsageIngestionService` now that
+    `LocalHarnessControlPlaneHost` in `graphql-orm-ai-harnesses` `0.4.0+`
+    implements selective `resolve_harnesses`.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0` (version
+  `0.203.0` is reserved on `next/breaking`).
+
+## Unreleased - 0.202.0
+
+- **Fixed (SSE stream framing and buffer shifting, #1035):**
+  - Replaced quadratic `Vec::drain` buffer shifting and per-frame heap `Vec`
+    allocations in `SseDecoder::push_frames` with bounded partial-frame
+    completion plus zero-copy cursor scanning over incoming chunks.
+  - Enforced `maximum_event_bytes` per individual SSE event rather than against
+    the total multi-event HTTP/2 chunk length, so valid multi-event chunks
+    exceeding the per-event ceiling succeed while any single complete or
+    incomplete event above the bound is still rejected fail-closed.
+  - Fixed `find_sse_delimiter` to return the earliest `\n\n` or `\r\n\r\n`
+    delimiter in a single pass instead of scanning the entire buffer for `\n\n`
+    before checking `\r\n\r\n`, preventing mixed-delimiter frames in the same
+    chunk from being concatenated.
+- **Performance (retention batching, run claim contention, and approval listing, #1035):**
+  - Batched sequential per-row deletes (`delete_where` chunked at 200 IDs with
+    exact deleted-row-count verification) and N+1 lookups across
+    `OrmAiSessionRetentionService` (`prune_session`, `finalize_deleted_session`,
+    and `purge_terminal_subscription_waits`), preserving transaction atomicity,
+    CAS fences, and SQLite/PostgreSQL/MSSQL compatibility.
+  - Combined `load_claim_candidates` in `OrmAiRunService` from 4 sequential
+    queries into 1 query on SQLite/PostgreSQL (and 2 state-indexed queries on
+    MSSQL to preserve SQL Server index-seek shapes) and replaced bare
+    `tokio::task::yield_now()` retry spins in `claim_next` and
+    `retry_transaction` with bounded jittered exponential backoff (1–32 ms).
+  - Eliminated N+1 session, policy, tool-call, and run lookups in
+    `OrmAiApprovalService::approvals` (and duplicate tool-call lookup in
+    `view`) by resolving the session protection policy once per page and
+    batch-loading referenced tool calls and runs while keeping per-approval
+    preview verification and bound-approval access checks intact.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0` (version
+  `0.201.0` is reserved on `next/breaking`).
 
 ## Unreleased - 0.200.0
 

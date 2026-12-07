@@ -1,0 +1,9 @@
+//! SQLite authorization, field policy, and operation assurance contracts.
+
+mod authorization_error_contract;
+mod custom_operation_authorization;
+mod field_safety;
+mod keyless_field_policy;
+mod post_image_reader_scope;
+mod read_predicate_negation_delivery;
+mod relation_operation_assurance;

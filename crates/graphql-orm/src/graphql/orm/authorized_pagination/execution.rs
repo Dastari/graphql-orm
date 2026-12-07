@@ -1,0 +1,872 @@
+use super::super::*;
+use super::keyset::{
+    AuthorizedKeysetEntity, bind_keyset_fingerprint_with_clock, runtime_keyset_order,
+};
+use super::scan_cursor::{
+    AuthorizedClockPage, AuthorizedScanInput, AuthorizedScanPage, ScanCursors, ScanPageInfo,
+    ScanStatus, scan_caller_binding,
+};
+use super::visibility::{ReadVisibility, keyset_read_visibility_refusal};
+use super::{input_error, invalid, query_error};
+use crate::db::Database;
+use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
+use crate::graphql::pagination::*;
+
+impl<T, B> EntityQuery<T, B>
+where
+    B: OrmBackend,
+    T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+{
+    /// AND an already resolved policy with caller filters. Does not enforce
+    /// entity/operation access or execute residual callbacks by itself.
+    pub fn with_read_visibility(
+        mut self,
+        visibility: &ReadVisibility,
+    ) -> async_graphql::Result<Self> {
+        visibility.validate::<T, B>()?;
+        if let ReadVisibility::Complete(p) | ReadVisibility::Prefilter(p) = visibility {
+            // The policy keeps its own bind values, apart from the caller's
+            // clauses and values. A statement composes them when it is
+            // rendered, after validating the caller's on their own.
+            self.attach_policy(p.root_expression());
+        }
+        Ok(self)
+    }
+
+    async fn authorize_pagination(
+        &self,
+        db: &Database<B>,
+        ctx: Option<&async_graphql::Context<'_>>,
+    ) -> async_graphql::Result<ReadVisibility> {
+        let surface = if ctx.is_some() {
+            EntityAccessSurface::GraphqlQuery
+        } else {
+            EntityAccessSurface::Repository
+        };
+        db.ensure_entity_access(
+            ctx,
+            T::entity_name(),
+            T::metadata().read_policy,
+            EntityAccessKind::Read,
+            surface,
+        )
+        .await
+        .map_err(crate::graphql::errors::graphql_error_from_callback)?;
+        db.read_visibility::<T>(ctx, surface)
+            .await
+            .map_err(crate::graphql::errors::graphql_error_from_callback)
+    }
+
+    async fn authorize_page_fields(
+        db: &Database<B>,
+        ctx: Option<&async_graphql::Context<'_>>,
+        rows: &[T],
+    ) -> async_graphql::Result<()> {
+        // GraphQL field resolvers retain their existing selection-aware checks.
+        if ctx.is_none() {
+            for row in rows {
+                for field in T::repository_field_policies() {
+                    db.ensure_repository_readable_field(
+                        None,
+                        T::entity_name(),
+                        field.api_name,
+                        field.read_policy,
+                        Some(row),
+                    )
+                    .await
+                    .map_err(|e| e.into_graphql_error())?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<T, B> EntityQuery<T, B>
+where
+    B: OrmBackend,
+    T: AuthorizedKeysetEntity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+{
+    async fn authorize_keyset_order_fields(
+        db: &Database<B>,
+        ctx: Option<&async_graphql::Context<'_>>,
+        order: &[KeysetOrderColumn],
+        runtime: bool,
+        row: Option<&T>,
+    ) -> async_graphql::Result<()> {
+        if row.is_none() {
+            B::validate_keyset_order(db.pool(), order)
+                .map_err(OrmPublicError::into_graphql_error)?;
+        }
+        for part in order {
+            let (api_name, policy, graphql_readable) = if runtime {
+                let field = T::KEYSET_FIELDS
+                    .iter()
+                    .find(|field| field.column == part.column)
+                    .ok_or_else(invalid)?;
+                (field.api_name, field.read_policy, true)
+            } else {
+                let field = T::KEYSET_CURSOR_FIELDS
+                    .iter()
+                    .find(|field| field.column == part.column)
+                    .ok_or_else(invalid)?;
+                (field.api_name, field.read_policy, field.graphql_readable)
+            };
+            let record = row.map(|row| row as &(dyn std::any::Any + Send + Sync));
+            if let Some(ctx) = ctx {
+                if !graphql_readable {
+                    return Err(OrmPublicError::forbidden().into_graphql_error());
+                }
+                db.ensure_readable_field(ctx, T::entity_name(), api_name, policy, record)
+                    .await
+                    .map_err(crate::graphql::errors::graphql_error_from_callback)?;
+            } else {
+                db.ensure_repository_readable_field(
+                    None,
+                    T::entity_name(),
+                    api_name,
+                    policy,
+                    record,
+                )
+                .await
+                .map_err(|error| error.into_graphql_error())?;
+            }
+            for source_api_name in T::keyset_column_source_fields(part.column) {
+                let source = T::repository_field_policies()
+                    .iter()
+                    .find(|field| field.api_name == *source_api_name)
+                    .ok_or_else(invalid)?;
+                if let Some(ctx) = ctx {
+                    db.ensure_readable_field(
+                        ctx,
+                        T::entity_name(),
+                        source.api_name,
+                        source.read_policy,
+                        record,
+                    )
+                    .await
+                    .map_err(crate::graphql::errors::graphql_error_from_callback)?;
+                } else {
+                    db.ensure_repository_readable_field(
+                        None,
+                        T::entity_name(),
+                        source.api_name,
+                        source.read_policy,
+                        record,
+                    )
+                    .await
+                    .map_err(|error| error.into_graphql_error())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve_keyset_terms(
+        order: &[KeysetOrderColumn],
+        clock: Option<PolicyClock>,
+    ) -> async_graphql::Result<Vec<super::super::query::ResolvedKeysetTerm>> {
+        order
+            .iter()
+            .map(|part| {
+                if let Some((expr, binds, nullable)) =
+                    T::render_derived_keyset_column(B::DIALECT, part.column, clock)?
+                {
+                    Ok(super::super::query::ResolvedKeysetTerm {
+                        expr,
+                        binds,
+                        nullable,
+                        direction: part.direction,
+                        nulls: part.nulls,
+                    })
+                } else {
+                    Ok(super::super::query::ResolvedKeysetTerm::physical(*part))
+                }
+            })
+            .collect()
+    }
+
+    fn apply_keyset_order_terms(
+        query: &mut Self,
+        terms: &[super::super::query::ResolvedKeysetTerm],
+        backward: bool,
+    ) {
+        query.order_clauses.clear();
+        query.order_values.clear();
+        for term in terms {
+            let sort = if backward {
+                term.reversed().to_sort_expression()
+            } else {
+                term.to_sort_expression()
+            };
+            query.order_clauses.push(sort.clause);
+            query.order_values.push(sort.values);
+        }
+    }
+
+    fn keyset_bound(
+        self,
+        values: &[KeysetValue],
+        before: bool,
+        inclusive: bool,
+    ) -> async_graphql::Result<Self> {
+        self.keyset_bound_with_order(T::KEYSET_ORDER, values, before, inclusive)
+    }
+
+    fn keyset_bound_with_order(
+        mut self,
+        order: &[KeysetOrderColumn],
+        values: &[KeysetValue],
+        before: bool,
+        inclusive: bool,
+    ) -> async_graphql::Result<Self> {
+        let invalid_cursor =
+            || OrmPublicError::new(OrmErrorCode::CursorInvalid).into_graphql_error();
+        if order.len() != values.len() {
+            return Err(invalid_cursor());
+        }
+        let terms = Self::resolve_keyset_terms(order, self.policy_clock)?;
+        let cursor = order
+            .iter()
+            .zip(values)
+            .map(|(column, value)| {
+                let dialect = B::DIALECT;
+                let decimal_column = T::columns().iter().find_map(|field| {
+                    let definition = field.decimal.filter(|def| !def.is_mssql_money())?;
+                    (dialect.quote_identifier_path(field.name)
+                        == dialect.quote_identifier_path(column.column))
+                    .then_some((definition, field.nullable))
+                });
+                if let Some((definition, nullable)) = decimal_column {
+                    // Decimal cursor values are canonical text. The column's
+                    // definition supplies the scale and selects the exact bind.
+                    return match value {
+                        KeysetValue::Null if nullable => Ok(None),
+                        KeysetValue::String(text) => parse_runtime_decimal(definition, text)
+                            .ok()
+                            .filter(|value| canonical_runtime_decimal(*value) == *text)
+                            .map(|value| Some(SqlValue::Decimal(value)))
+                            .ok_or_else(invalid_cursor),
+                        _ => Err(invalid_cursor()),
+                    };
+                }
+                if matches!(value, KeysetValue::Null) {
+                    return Ok(None);
+                }
+                let mut value = super::super::keyset_sql_value(value).ok_or_else(invalid_cursor)?;
+                if dialect == DatabaseBackend::Mssql {
+                    value = value
+                        .with_mssql_type(mssql_parameter_type::<T>(column.column).unwrap_or(""));
+                }
+                Ok(Some(value))
+            })
+            .collect::<async_graphql::Result<Vec<_>>>()?;
+        let (mut clause, mut binds) = super::super::query::render_keyset_bound_terms(
+            B::DIALECT,
+            &terms,
+            &cursor,
+            self.values.len() + 1,
+            before,
+        )
+        .map_err(|e| e.into_graphql_error())?;
+        if inclusive {
+            let mut equal = Vec::new();
+            for (term, value) in terms.iter().zip(cursor) {
+                let expr = if term.binds.is_empty() {
+                    term.expr.clone()
+                } else {
+                    let rendered =
+                        B::DIALECT.normalize_sql(&term.expr, self.values.len() + binds.len() + 1);
+                    binds.extend(term.binds.iter().cloned());
+                    rendered
+                };
+                if let Some(value) = value {
+                    let placeholder = B::DIALECT.placeholder(self.values.len() + binds.len() + 1);
+                    binds.push(value);
+                    equal.push(format!("{expr} = {placeholder}"));
+                } else {
+                    equal.push(format!("{expr} IS NULL"));
+                }
+            }
+            clause = format!("({clause}) OR ({})", equal.join(" AND "));
+        }
+        self = self.where_values(&clause, binds);
+        Ok(self)
+    }
+    async fn bounded_rows(
+        &self,
+        db: &Database<B>,
+        auth: Option<&DbAuthContext>,
+        limit: i64,
+    ) -> async_graphql::Result<Vec<T>> {
+        self.clone()
+            .paginate(&PageInput {
+                limit: Some(limit),
+                offset: Some(0),
+            })
+            .fetch_all_with_auth_and_pagination(db, auth, PaginationConfig::unbounded())
+            .await
+            .map_err(query_error)
+    }
+
+    async fn check_repository_candidates(
+        db: &Database<B>,
+        visibility: &ReadVisibility,
+        rows: &[T],
+    ) -> async_graphql::Result<()> {
+        if visibility.requires_residual_checks() {
+            for row in rows {
+                if !db
+                    .can_read_row(
+                        None,
+                        T::entity_name(),
+                        T::metadata().read_policy,
+                        EntityAccessSurface::Repository,
+                        row,
+                    )
+                    .await
+                    .map_err(crate::graphql::errors::graphql_error_from_callback)?
+                {
+                    return Err(OrmPublicError::forbidden().into_graphql_error());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A forward keyset connection authorized before LIMIT, count, and probes.
+    /// Residual policies must use `fetch_authorized_scan` or legacy exact offsets.
+    pub async fn fetch_authorized_keyset(
+        self,
+        db: &Database<B>,
+        ctx: Option<&async_graphql::Context<'_>>,
+        auth: Option<&DbAuthContext>,
+        page: KeysetPageInput,
+    ) -> async_graphql::Result<Connection<T>> {
+        self.fetch_authorized_keyset_connection(
+            db,
+            ctx,
+            auth,
+            KeysetConnectionInput {
+                after: page.after,
+                first: page.limit,
+                include_total_count: page.include_total_count,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    /// Bidirectional version of `fetch_authorized_keyset`, with authorized probes
+    /// in both directions and counts disabled unless explicitly requested.
+    pub async fn fetch_authorized_keyset_connection(
+        self,
+        db: &Database<B>,
+        ctx: Option<&async_graphql::Context<'_>>,
+        auth: Option<&DbAuthContext>,
+        page: KeysetConnectionInput,
+    ) -> async_graphql::Result<Connection<T>> {
+        self.fetch_authorized_keyset_connection_with_order(db, ctx, auth, page, None)
+            .await
+    }
+
+    /// Fetch a forward page using a generated scalar order. The complete primary
+    /// key is appended and every order field is authorized before database I/O.
+    pub async fn fetch_authorized_keyset_ordered(
+        self,
+        db: &Database<B>,
+        ctx: Option<&async_graphql::Context<'_>>,
+        auth: Option<&DbAuthContext>,
+        page: KeysetPageInput,
+        order: Option<Vec<KeysetOrderColumn>>,
+    ) -> async_graphql::Result<Connection<T>> {
+        self.fetch_authorized_keyset_connection_with_order(
+            db,
+            ctx,
+            auth,
+            KeysetConnectionInput {
+                after: page.after,
+                first: page.limit,
+                include_total_count: page.include_total_count,
+                ..Default::default()
+            },
+            order,
+        )
+        .await
+    }
+
+    /// Bidirectional counterpart with an exact order-bound cursor. Omission
+    /// preserves the configured order and its existing cursor encoding.
+    pub async fn fetch_authorized_keyset_connection_with_order(
+        self,
+        db: &Database<B>,
+        ctx: Option<&async_graphql::Context<'_>>,
+        auth: Option<&DbAuthContext>,
+        page: KeysetConnectionInput,
+        order: Option<Vec<KeysetOrderColumn>>,
+    ) -> async_graphql::Result<Connection<T>> {
+        let runtime = order.map(runtime_keyset_order::<T>).transpose()?;
+        let (order, fingerprint) = runtime
+            .as_ref()
+            .map(|(order, fingerprint)| (order.as_slice(), fingerprint.as_str()))
+            .unwrap_or((T::KEYSET_ORDER, T::KEYSET_FINGERPRINT));
+        if self.has_clock_conflict() {
+            return Err(invalid());
+        }
+        let uses_clock = self.requires_policy_clock()
+            || order.iter().any(|c| T::keyset_column_uses_clock(c.column));
+        let ctx_clock = ctx.and_then(super::super::policy_clock_from_context);
+        let effective_clock = match (self.policy_clock, ctx_clock) {
+            (Some(a), Some(b)) if a != b => return Err(invalid()),
+            (Some(c), _) | (_, Some(c)) => Some(c),
+            (None, None) => None,
+        };
+        if uses_clock && effective_clock.is_none() {
+            return Err(invalid());
+        }
+        let values_for = |node: &T| -> async_graphql::Result<Vec<KeysetValue>> {
+            if runtime.is_none() {
+                return node.keyset_values_at(effective_clock);
+            }
+            order
+                .iter()
+                .map(|part| {
+                    node.keyset_value_for_column_at(part.column, effective_clock)?
+                        .ok_or_else(input_error)
+                })
+                .collect()
+        };
+        // Only a size the caller asked for can be refused as oversized; an
+        // omitted one takes the default and is reduced to the maximum.
+        let requested_limit = page.first.or(page.last);
+        let page = page
+            .validate(PaginationConfig::DEFAULT_LIMIT, i64::MAX)
+            .map_err(|e| e.into_graphql_error())?;
+        let backward = page.direction == KeysetWindowDirection::Backward;
+        let visibility = self.authorize_pagination(db, ctx).await?;
+        Self::authorize_keyset_order_fields(db, ctx, order, runtime.is_some(), None).await?;
+        if visibility.requires_residual_checks() {
+            // A GraphQL Keyset root cannot advance through rows a callback rejects.
+            if ctx.is_some() {
+                return Err(keyset_read_visibility_refusal());
+            }
+            if page.include_total_count {
+                return Err(invalid());
+            }
+        }
+        if self.requires_in_memory_filtering() {
+            return Err(input_error());
+        }
+        let mut base = self.with_read_visibility(&visibility)?;
+        if let Some(clock) = effective_clock {
+            base.record_policy_clock(clock);
+        }
+        let resolved_terms = Self::resolve_keyset_terms(order, effective_clock)?;
+        base.page = None;
+        Self::apply_keyset_order_terms(&mut base, &resolved_terms, false);
+        // A per-read maximum set with `with_max_limit` replaces the
+        // database's for this page, as it does for `fetch_all`.
+        let page_config = db
+            .client_pagination_config()
+            .with_read_maximum(base.max_limit);
+        match (ctx, requested_limit) {
+            // A trusted Rust caller: a limit above the maximum is an error,
+            // never a shorter page than the caller asked for.
+            (None, Some(requested)) => {
+                page_config
+                    .checked_explicit_limit(requested)
+                    .map_err(|error| error.into_graphql_error())?;
+            }
+            // A GraphQL client: reduced, or refused when the host opted in.
+            _ => page_config
+                .admit_client_limit(requested_limit)
+                .map_err(|error| error.into_graphql_error())?,
+        }
+        let limit = page_config
+            .resolve_page(
+                Some(&PageInput {
+                    limit: Some(page.limit),
+                    offset: Some(0),
+                }),
+                true,
+            )
+            .limit
+            .unwrap_or(PaginationConfig::DEFAULT_LIMIT)
+            .max(1);
+        let fingerprint = bind_keyset_fingerprint_with_clock(
+            runtime.is_none().then(T::entity_name),
+            fingerprint,
+            &base.keyset_filter_identities,
+            uses_clock.then(|| effective_clock.expect("validated clock above")),
+        );
+        let fingerprint = fingerprint.as_str();
+        let after = page
+            .cursor
+            .as_deref()
+            .map(|cursor| {
+                decode_keyset_cursor(cursor, fingerprint, order.len())
+                    .map_err(|e| e.into_graphql_error())
+            })
+            .transpose()?;
+        let mut query = if let Some(values) = &after {
+            base.clone()
+                .keyset_bound_with_order(order, values, backward, false)?
+        } else {
+            base.clone()
+        };
+        let total_count = if page.include_total_count {
+            Some(base.count_with_auth(db, auth).await.map_err(query_error)?)
+        } else {
+            None
+        };
+        if backward {
+            Self::apply_keyset_order_terms(&mut query, &resolved_terms, true);
+        }
+        let mut nodes = query
+            .bounded_rows(db, auth, limit.saturating_add(1))
+            .await?;
+        Self::check_repository_candidates(db, &visibility, &nodes).await?;
+        let has_more = nodes.len() > limit as usize;
+        nodes.truncate(limit as usize);
+        let opposite = if let Some(values) = nodes.first().map(values_for).transpose()?.or(after) {
+            let probe = base
+                .clone()
+                .keyset_bound_with_order(order, &values, !backward, nodes.is_empty())?
+                .bounded_rows(db, auth, 1)
+                .await?;
+            Self::check_repository_candidates(db, &visibility, &probe).await?;
+            !probe.is_empty()
+        } else {
+            false
+        };
+        if backward {
+            nodes.reverse();
+        }
+        let (has_next_page, has_previous_page) = if backward {
+            (opposite, has_more)
+        } else {
+            (has_more, opposite)
+        };
+        Self::authorize_page_fields(db, ctx, &nodes).await?;
+        for node in &nodes {
+            Self::authorize_keyset_order_fields(db, ctx, order, runtime.is_some(), Some(node))
+                .await?;
+        }
+        Self::authorize_keyset_order_fields(db, ctx, order, runtime.is_some(), None).await?;
+        let edges = nodes
+            .into_iter()
+            .map(|node| {
+                Ok(Edge {
+                    cursor: encode_keyset_cursor(fingerprint, values_for(&node)?),
+                    node,
+                })
+            })
+            .collect::<async_graphql::Result<Vec<_>>>()?;
+        Ok(Connection {
+            page_info: PageInfo {
+                has_next_page,
+                has_previous_page,
+                start_cursor: edges.first().map(|e| e.cursor.clone()),
+                end_cursor: edges.last().map(|e| e.cursor.clone()),
+                total_count,
+            },
+            edges,
+        })
+    }
+
+    /// Scan bounded database batches, advancing past every examined candidate.
+    /// Empty visible batches do not establish exhaustion. No exact callback
+    /// count is attempted; requesting one fails before fetching rows.
+    pub async fn fetch_authorized_scan(
+        self,
+        db: &Database<B>,
+        ctx: Option<&async_graphql::Context<'_>>,
+        auth: Option<&DbAuthContext>,
+        page: AuthorizedScanInput,
+    ) -> async_graphql::Result<AuthorizedScanPage<T>> {
+        let visibility = self.authorize_pagination(db, ctx).await?;
+        Self::authorize_keyset_order_fields(db, ctx, T::KEYSET_ORDER, false, None).await?;
+        let config = db.authorized_scan_config().ok_or_else(invalid)?;
+        if config.batch_size == 0 || config.max_scanned_rows == 0 {
+            return Err(invalid());
+        }
+        if self.requires_in_memory_filtering() || page.limit.is_some_and(|n| n <= 0) {
+            return Err(input_error());
+        }
+        if page.include_total_count && visibility.requires_residual_checks() {
+            return Err(input_error());
+        }
+        let page_config = db
+            .client_pagination_config()
+            .with_read_maximum(self.max_limit);
+        if let (None, Some(requested)) = (ctx, page.limit) {
+            // A trusted Rust caller's limit is honoured exactly or refused.
+            page_config
+                .checked_explicit_limit(requested)
+                .map_err(|error| error.into_graphql_error())?;
+        }
+        let limit = page_config
+            .resolve_client_page(
+                Some(&PageInput {
+                    limit: page.limit,
+                    offset: Some(0),
+                }),
+                true,
+            )
+            .map_err(|error| error.into_graphql_error())?
+            .limit
+            .unwrap_or(PaginationConfig::DEFAULT_LIMIT)
+            .max(1) as usize;
+        let binding =
+            scan_caller_binding(db, config, ctx, auth, self.scan_cursor_binding.as_ref())?;
+        let (page, _) = self
+            .scan_authorized_candidates(
+                db,
+                ctx,
+                auth,
+                &visibility,
+                ScanCursors::Scan(config, binding),
+                page.after.as_deref(),
+                limit,
+                page.include_total_count,
+            )
+            .await?;
+        Ok(page)
+    }
+
+    /// Fetch one context-bound authorized page for a handwritten resolver or
+    /// query builder.
+    ///
+    /// This is the bounded scan of [`fetch_authorized_scan`](Self::fetch_authorized_scan)
+    /// with a continuation that is sealed by the ORM under the service-owned
+    /// keys of [`AuthorizedPageConfig`] and accepted only under the
+    /// [`AuthorizedPageBinding`] it was issued under. Entity access, read
+    /// visibility, row callbacks and field policies are resolved again on
+    /// every request, exactly as for a first page: a continuation is a
+    /// position, never an authorization. `page_info.status` keeps the
+    /// [`ScanStatus`] meanings, and `page_info.total_count` is always absent.
+    ///
+    /// A continuation issued under a different binding, entity, order, filter
+    /// or key, or one that was altered, truncated, is oversized or has
+    /// expired, is refused with `CURSOR_INVALID` before any row is read. A
+    /// `limit` above `AuthorizedPageConfig::max_page_size` is refused with
+    /// `PAGE_LIMIT_EXCEEDED`. Without an installed configuration the call
+    /// fails closed with `AUTHORIZATION_MISCONFIGURED`.
+    pub async fn fetch_authorized_page(
+        self,
+        db: &Database<B>,
+        ctx: Option<&async_graphql::Context<'_>>,
+        auth: Option<&DbAuthContext>,
+        request: AuthorizedPageRequest,
+    ) -> async_graphql::Result<AuthorizedScanPage<T>> {
+        let visibility = self.authorize_pagination(db, ctx).await?;
+        Self::authorize_keyset_order_fields(db, ctx, T::KEYSET_ORDER, false, None).await?;
+        let config = db.authorized_page_config().ok_or_else(invalid)?;
+        if self.requires_in_memory_filtering() {
+            return Err(input_error());
+        }
+        let limit = config.resolve_limit(request.limit)?;
+        let cursors = match request.clock {
+            Some(clock_mode) => ScanCursors::PageWithClock(config, &request.binding, clock_mode),
+            None => ScanCursors::Page(config, &request.binding),
+        };
+        let (page, _) = self
+            .scan_authorized_candidates(
+                db,
+                ctx,
+                auth,
+                &visibility,
+                cursors,
+                request.after.as_deref(),
+                limit,
+                false,
+            )
+            .await?;
+        Ok(page)
+    }
+
+    /// Fetch one context-bound authorized page carrying a server-pinned
+    /// [`PolicyClock`] (`gomp2` cursor), returning both the page and the
+    /// verified `PolicyClock` under which it was evaluated.
+    ///
+    /// Requires [`AuthorizedPageRequest::with_pinned_clock`] or
+    /// [`AuthorizedPageRequest::with_exact_clock`]; otherwise fails closed with
+    /// `AUTHORIZATION_MISCONFIGURED`.
+    pub async fn fetch_authorized_page_with_clock(
+        self,
+        db: &Database<B>,
+        ctx: Option<&async_graphql::Context<'_>>,
+        auth: Option<&DbAuthContext>,
+        request: AuthorizedPageRequest,
+    ) -> async_graphql::Result<AuthorizedClockPage<T>> {
+        let visibility = self.authorize_pagination(db, ctx).await?;
+        Self::authorize_keyset_order_fields(db, ctx, T::KEYSET_ORDER, false, None).await?;
+        let config = db.authorized_page_config().ok_or_else(invalid)?;
+        let clock_mode = request.clock.ok_or_else(invalid)?;
+        if self.requires_in_memory_filtering() {
+            return Err(input_error());
+        }
+        let limit = config.resolve_limit(request.limit)?;
+        let (page, effective_clock) = self
+            .scan_authorized_candidates(
+                db,
+                ctx,
+                auth,
+                &visibility,
+                ScanCursors::PageWithClock(config, &request.binding, clock_mode),
+                request.after.as_deref(),
+                limit,
+                false,
+            )
+            .await?;
+        Ok(AuthorizedClockPage {
+            nodes: page.nodes,
+            page_info: page.page_info,
+            policy_clock: effective_clock.ok_or_else(invalid)?,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn scan_authorized_candidates(
+        self,
+        db: &Database<B>,
+        ctx: Option<&async_graphql::Context<'_>>,
+        auth: Option<&DbAuthContext>,
+        visibility: &ReadVisibility,
+        cursors: ScanCursors<'_>,
+        after: Option<&str>,
+        limit: usize,
+        include_total_count: bool,
+    ) -> async_graphql::Result<(AuthorizedScanPage<T>, Option<PolicyClock>)> {
+        let (batch_size, max_scanned_rows) = cursors.bounds();
+        let uses_clock = self.requires_policy_clock()
+            || T::KEYSET_ORDER
+                .iter()
+                .any(|c| T::keyset_column_uses_clock(c.column));
+        let mut base = self.with_read_visibility(visibility)?;
+        base.page = None;
+        let scan_clock = match cursors {
+            ScanCursors::PageWithClock(_, _, clock_mode) => {
+                if base.has_clock_conflict() {
+                    return Err(invalid());
+                }
+                if let Some(existing) = base.policy_clock
+                    && existing != clock_mode.now()
+                {
+                    return Err(invalid());
+                }
+                Some(clock_mode.now())
+            }
+            ScanCursors::Scan(_, _) => {
+                if base.has_clock_conflict() {
+                    return Err(invalid());
+                }
+                let ctx_clock = ctx.and_then(super::super::policy_clock_from_context);
+                let resolved = match (base.policy_clock, ctx_clock) {
+                    (Some(a), Some(b)) if a != b => return Err(invalid()),
+                    (Some(c), _) | (_, Some(c)) => Some(c),
+                    (None, None) => None,
+                };
+                if uses_clock && resolved.is_none() {
+                    return Err(invalid());
+                }
+                uses_clock.then(|| resolved.expect("validated clock above"))
+            }
+            ScanCursors::Page(_, _) => {
+                if uses_clock || base.has_clock_conflict() {
+                    return Err(invalid());
+                }
+                None
+            }
+        };
+        // The continuation is authenticated before any count or row is read.
+        let decoded = after
+            .map(|c| cursors.decode::<T>(c, &base.keyset_filter_identities, scan_clock))
+            .transpose()?;
+        let (mut position, effective_clock) = match decoded {
+            Some((pos, pinned_clock)) => (Some(pos), pinned_clock.or(scan_clock)),
+            None => (None, scan_clock),
+        };
+        if let Some(clock) = effective_clock {
+            base.apply_verified_policy_clock(clock)?;
+        }
+        let resolved_terms = Self::resolve_keyset_terms(T::KEYSET_ORDER, effective_clock)?;
+        Self::apply_keyset_order_terms(&mut base, &resolved_terms, false);
+        let total_count = if include_total_count {
+            Some(base.count_with_auth(db, auth).await.map_err(query_error)?)
+        } else {
+            None
+        };
+        let mut nodes = Vec::new();
+        let mut scanned = 0;
+        let status = 'scan: loop {
+            let batch_size = batch_size
+                .min(max_scanned_rows - scanned)
+                .min((limit - nodes.len()).min(u32::MAX as usize) as u32);
+            let query = if let Some(values) = &position {
+                base.clone().keyset_bound(values, false, false)?
+            } else {
+                base.clone()
+            };
+            let rows = query.bounded_rows(db, auth, i64::from(batch_size)).await?;
+            let short = rows.len() < batch_size as usize;
+            for row in rows {
+                position = Some(row.keyset_values_at(effective_clock)?);
+                scanned += 1;
+                if !visibility.requires_residual_checks()
+                    || db
+                        .can_read_row(
+                            ctx,
+                            T::entity_name(),
+                            T::metadata().read_policy,
+                            if ctx.is_some() {
+                                EntityAccessSurface::GraphqlQuery
+                            } else {
+                                EntityAccessSurface::Repository
+                            },
+                            &row,
+                        )
+                        .await
+                        .map_err(crate::graphql::errors::graphql_error_from_callback)?
+                {
+                    nodes.push(row);
+                }
+            }
+            if short {
+                break 'scan ScanStatus::Exhausted;
+            }
+            if nodes.len() == limit {
+                break 'scan ScanStatus::PageFull;
+            }
+            if scanned == max_scanned_rows {
+                break 'scan ScanStatus::BudgetExhausted;
+            }
+        };
+        Self::authorize_page_fields(db, ctx, &nodes).await?;
+        for node in &nodes {
+            Self::authorize_keyset_order_fields(db, ctx, T::KEYSET_ORDER, false, Some(node))
+                .await?;
+        }
+        Self::authorize_keyset_order_fields(db, ctx, T::KEYSET_ORDER, false, None).await?;
+        let continuation = if status == ScanStatus::Exhausted {
+            None
+        } else {
+            Some(cursors.encode::<T>(
+                position.ok_or_else(invalid)?,
+                &base.keyset_filter_identities,
+                effective_clock,
+            )?)
+        };
+        Ok((
+            AuthorizedScanPage {
+                nodes,
+                page_info: ScanPageInfo {
+                    status,
+                    continuation,
+                    total_count,
+                },
+            },
+            effective_clock,
+        ))
+    }
+}

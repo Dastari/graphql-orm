@@ -1,0 +1,863 @@
+use super::generate_graphql_operations;
+use super::sql_binds::{
+    contains_question_mark, ensure_pure_update_assignments, first_identifier_in,
+};
+use super::upsert::nested_create_participation;
+use crate::backend::{BackendKind, resolve_backend};
+use quote::quote;
+
+mod nested_create_participation_tests {
+    use super::nested_create_participation;
+
+    fn participates(tokens: proc_macro2::TokenStream) -> bool {
+        nested_create_participation(&syn::parse2(tokens).expect("derive input")).is_some()
+    }
+
+    #[test]
+    fn finds_both_declarations_of_a_nested_create() {
+        // The child's own declaration.
+        assert!(participates(quote::quote! {
+            #[graphql_entity(table = "lines", nested_create_keys = ["order_id"])]
+            struct Line { id: String, order_id: String }
+        }));
+        // A parent relation that creates children.
+        assert!(participates(quote::quote! {
+            #[graphql_entity(table = "orders")]
+            struct Order {
+                id: String,
+                #[relation(target = "Line", from = "id", to = "order_id", multiple, nested_create)]
+                lines: Vec<Line>,
+            }
+        }));
+        // Neither: other options and other attributes that share a word.
+        assert!(!participates(quote::quote! {
+            #[graphql_entity(table = "orders", upsert = "nested_create_keys")]
+            #[doc = "nested_create"]
+            struct Order {
+                id: String,
+                #[relation(target = "Line", from = "id", to = "order_id", multiple)]
+                lines: Vec<Line>,
+                #[graphql_orm(private)]
+                nested_create: String,
+            }
+        }));
+    }
+}
+
+mod composite_keyset_tests {
+    use super::generate_graphql_operations;
+
+    fn entity(order: &str) -> syn::DeriveInput {
+        let order = syn::LitStr::new(order, proc_macro2::Span::call_site());
+        syn::parse_quote! {
+            #[graphql_entity(table = "composite_keyset_fixture", keyset = #order)]
+            struct CompositeKeysetFixture {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                partition_key: String,
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                item_no: i64,
+                rank: i64,
+            }
+        }
+    }
+
+    #[test]
+    fn complete_tuple_is_required_as_the_unique_order_suffix() {
+        assert!(
+            generate_graphql_operations(&entity("rank desc, partition_key asc, item_no asc"))
+                .is_ok()
+        );
+        for order in [
+            "rank desc, partition_key asc",
+            "rank desc, item_no asc",
+            "rank desc, item_no asc, partition_key asc",
+        ] {
+            let error = generate_graphql_operations(&entity(order)).unwrap_err();
+            assert!(
+                error.to_string().contains("every primary-key field"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_or_trailing_keyset_order_tokens_are_rejected() {
+        for order in [
+            "rank desc nulls, partition_key asc, item_no asc",
+            "rank desc nulls last ascending, partition_key asc, item_no asc",
+        ] {
+            let Err(error) = generate_graphql_operations(&entity(order)) else {
+                panic!("malformed keyset order should be rejected: {order}");
+            };
+            assert!(
+                error.to_string().contains("keyset entries must use"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_composite_order_fields_are_rejected() {
+        let error = generate_graphql_operations(&entity(
+            "partition_key asc, rank desc, partition_key asc, item_no asc",
+        ))
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("must not repeat a field"),
+            "{error}"
+        );
+    }
+}
+
+mod query_shape_tests {
+    use super::generate_graphql_operations;
+
+    fn entity(shapes: &str) -> syn::DeriveInput {
+        let shapes = syn::LitStr::new(shapes, proc_macro2::Span::call_site());
+        syn::parse_quote! {
+            #[graphql_entity(table = "query_shape_fixture", query_shapes = #shapes)]
+            struct QueryShapeFixture {
+                #[primary_key]
+                id: String,
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_or_unavailable_query_selections_fail_closed() {
+        assert!(generate_graphql_operations(&entity("list")).is_ok());
+        for shapes in [
+            "",
+            "unknown",
+            "single,single",
+            "keyset",
+            "scan",
+            "search",
+            "aggregate",
+        ] {
+            assert!(
+                generate_graphql_operations(&entity(shapes)).is_err(),
+                "{shapes}"
+            );
+        }
+    }
+}
+
+/// Extra `graphql_entity` arguments that let a test fixture generate write
+/// operations on whichever backend feature the test run enables.
+///
+/// SQL Server entities are read-only unless their schema policy is
+/// `external_writable`; the other backends are always writable. Fixtures name
+/// no backend, so the enabled one is used.
+fn writable_fixture_arguments() -> proc_macro2::TokenStream {
+    if cfg!(feature = "mssql") {
+        quote! { , schema_policy = "external_writable" }
+    } else {
+        quote! {}
+    }
+}
+
+#[cfg(feature = "sqlite")]
+mod upsert_primary_key_tests {
+    use super::generate_graphql_operations;
+
+    #[test]
+    fn the_whole_composite_primary_key_is_an_upsert_target() {
+        let input: syn::DeriveInput = syn::parse_quote! {
+            #[graphql_entity(backend = "sqlite", table = "allocations", upsert = "region, slot")]
+            struct Allocation {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                region: String,
+                #[primary_key]
+                #[graphql_orm(auto_generated = false, db_column = "slot_number")]
+                slot: i64,
+                label: String,
+            }
+        };
+        if let Err(error) = generate_graphql_operations(&input) {
+            panic!("{error}");
+        }
+        let partial: syn::DeriveInput = syn::parse_quote! {
+            #[graphql_entity(backend = "sqlite", table = "allocations", upsert = "slot")]
+            struct Allocation {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                region: String,
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                slot: i64,
+            }
+        };
+        let error = generate_graphql_operations(&partial).unwrap_err();
+        assert!(
+            error.to_string().contains("must match a unique field"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_implicit_renamed_id_key_is_an_upsert_target() {
+        let input: syn::DeriveInput = syn::parse_quote! {
+            #[graphql_entity(backend = "sqlite", table = "records", upsert = "id")]
+            struct Record {
+                #[graphql_orm(auto_generated = false, db_column = "record_key")]
+                id: String,
+                label: String,
+            }
+        };
+        if let Err(error) = generate_graphql_operations(&input) {
+            panic!("{error}");
+        }
+    }
+}
+
+mod update_assignment_tests {
+    use super::{
+        contains_question_mark, ensure_pure_update_assignments, first_identifier_in,
+        generate_graphql_operations,
+    };
+    use quote::quote;
+
+    fn generated(entity: syn::DeriveInput) -> String {
+        generate_graphql_operations(&entity)
+            .expect("operations generate")
+            .to_string()
+    }
+
+    fn count(haystack: &str, needle: &str) -> usize {
+        haystack.matches(needle).count()
+    }
+
+    /// The per-field UPDATE assignments are emitted once per entity and called
+    /// from every generated update path (#677).
+    #[test]
+    fn infallible_assignments_are_emitted_once_and_shared_with_graphql() {
+        let writable = super::writable_fixture_arguments();
+        let generated = generated(syn::parse_quote! {
+            #[graphql_entity(table = "update_assignment_fixture" #writable)]
+            struct UpdateAssignmentFixture {
+                #[primary_key]
+                id: String,
+                title: String,
+                rank: Option<i64>,
+            }
+        });
+        assert_eq!(
+            count(&generated, "changed_fields . push (\"title\")"),
+            1,
+            "the title assignment is emitted once"
+        );
+        assert_eq!(count(&generated, "changed_fields . push (\"rank\")"), 1);
+        assert_eq!(count(&generated, "fn __gom_push_update_assignments ("), 1);
+        assert_eq!(
+            count(&generated, "fn __gom_push_update_assignments_graphql ("),
+            0,
+            "an infallible list needs no GraphQL-typed copy"
+        );
+        // Shared by all repository update paths through GeneratedSingleKeyRepository.
+        assert_eq!(
+            count(
+                &generated,
+                ":: __gom_push_update_assignments (& input , & mut set_clauses , & mut changed_fields , & mut values ,) ?"
+            ),
+            1
+        );
+        // The GraphQL update adapter sanitizes an error from the shared helper.
+        assert_eq!(
+            count(
+                &generated,
+                ":: __gom_push_update_assignments (& input , & mut set_clauses , & mut changed_fields , & mut values ,) . map_err (:: graphql_orm :: graphql :: errors :: graphql_error_from_sqlx) ?"
+            ),
+            1
+        );
+    }
+
+    /// A fallible conversion names its error type, so the GraphQL update
+    /// adapter uses a helper that fails with `async_graphql::Error`.
+    #[test]
+    fn fallible_assignments_keep_a_graphql_typed_copy() {
+        let writable = super::writable_fixture_arguments();
+        let generated = generated(syn::parse_quote! {
+            #[graphql_entity(table = "update_assignment_json_fixture" #writable)]
+            struct UpdateAssignmentJsonFixture {
+                #[primary_key]
+                id: String,
+                tags: Vec<String>,
+            }
+        });
+        assert_eq!(count(&generated, "changed_fields . push (\"tags\")"), 2);
+        assert_eq!(count(&generated, "fn __gom_push_update_assignments ("), 1);
+        assert_eq!(
+            count(&generated, "fn __gom_push_update_assignments_graphql ("),
+            1
+        );
+        assert_eq!(
+            count(
+                &generated,
+                ":: __gom_push_update_assignments_graphql (& input , & mut set_clauses , & mut changed_fields , & mut values ,) ?"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &generated,
+                ":: __gom_push_update_assignments (& input , & mut set_clauses , & mut changed_fields , & mut values ,) ?"
+            ),
+            1
+        );
+    }
+
+    /// Field write checks run before the shared assignment helper (#677, #678).
+    #[test]
+    fn field_write_checks_precede_the_assignment_helper() {
+        let writable = super::writable_fixture_arguments();
+        let generated = generated(syn::parse_quote! {
+            #[graphql_entity(table = "update_assignment_policy_fixture" #writable)]
+            struct UpdateAssignmentPolicyFixture {
+                #[primary_key]
+                id: String,
+                #[graphql_orm(write_policy = "fixture.title.write")]
+                title: String,
+            }
+        });
+        let body_of = |signature: &str| -> &str {
+            let start = generated
+                .find(signature)
+                .unwrap_or_else(|| panic!("generated code has `{signature}`"));
+            let rest = &generated[start..];
+            let end = rest[signature.len()..]
+                .find("async fn ")
+                .map_or(rest.len(), |next| next + signature.len());
+            &rest[..end]
+        };
+        let helper_call = ":: __gom_push_update_assignments (";
+
+        let resolver = body_of("async fn update (");
+        assert!(resolver.contains("__run_generated_update ::"));
+        assert!(
+            generated.contains("__GOM_UPDATE_FIELDS")
+                && generated.contains("\"fixture.title.write\""),
+            "generated update field descriptors carry the field write policy"
+        );
+        let adapter = body_of("async fn __gom_prepare_update <");
+        let field_check = adapter
+            .find("__apply_generated_update_fields ::")
+            .expect("the GraphQL update adapter checks the field write policies");
+        let assignments = adapter
+            .find(helper_call)
+            .expect("the GraphQL update adapter calls the assignment helper");
+        assert!(
+            field_check < assignments,
+            "the field write check precedes the assignments in the GraphQL update adapter"
+        );
+        assert_eq!(count(adapter, helper_call), 1);
+
+        let repository = body_of("pub async fn update_by_id (");
+        assert!(
+            repository.contains("__update_by_id ::"),
+            "update_by_id delegates to the hoisted repository write state machine"
+        );
+    }
+
+    #[test]
+    fn impure_assignment_lists_are_refused() {
+        let span = proc_macro2::Span::call_site();
+        let pure = [quote! {
+            if let Some(ref val) = input.title {
+                changed_fields.push("title");
+                set_clauses.push(format!("{} = ?", "title"));
+                values.push(convert(val)?);
+            }
+        }];
+        assert!(ensure_pure_update_assignments("update_field_checks_repo", &pure, span).is_ok());
+
+        for (tokens, found) in [
+            (
+                quote! { if !db.check_field_write(input).await? { input.title = None; } },
+                "db",
+            ),
+            (quote! { let allowed = { policy(ctx) }; }, "ctx"),
+            (quote! { let allowed = check(input).await; }, "await"),
+            (
+                quote! { if input.title.is_none() { return Ok(()); } },
+                "return",
+            ),
+        ] {
+            let error =
+                ensure_pure_update_assignments("update_field_checks_graphql", &[tokens], span)
+                    .expect_err("an impure entry is refused")
+                    .to_string();
+            assert!(error.contains(&format!("`update_field_checks_graphql` contains `{found}`")));
+            assert!(error.contains("update_policy_checks"));
+            assert!(error.contains("update_runtime_policy_checks"));
+            assert!(error.contains("authorize_repository_update_fields"));
+        }
+    }
+
+    #[test]
+    fn identifier_detection_ignores_literals_and_longer_names() {
+        assert_eq!(
+            first_identifier_in(
+                quote! { values.push(db_column("ctx return await", context)); },
+                &["await", "return", "ctx", "db"],
+                &["await"]
+            ),
+            None
+        );
+        assert_eq!(
+            first_identifier_in(quote! { values.push({ [db] }); }, &["ctx", "db"], &[]),
+            Some("db")
+        );
+    }
+
+    /// `input.db` and `input.ctx` read fields the entity declares; a
+    /// free-standing `db` or `ctx`, and `.await`, are still reported.
+    #[test]
+    fn identifier_detection_ignores_member_names_but_not_await() {
+        let names = ["await", "return", "ctx", "db"];
+        assert_eq!(
+            first_identifier_in(
+                quote! {
+                    if let Some(ref val) = input.db { values.push(convert(val.ctx())); }
+                    if let Some(ref val) = input.r#return { values.push(convert(val)); }
+                    if let Some(ref val) = input.r#await { values.push(r#return(val)); }
+                },
+                &names,
+                &["await"]
+            ),
+            None
+        );
+        assert_eq!(
+            first_identifier_in(quote! { input.db.push(db.pool()); }, &names, &["await"]),
+            Some("db")
+        );
+        assert_eq!(
+            first_identifier_in(quote! { check(input.ctx, ctx); }, &names, &["await"]),
+            Some("ctx")
+        );
+        assert_eq!(
+            first_identifier_in(quote! { check(input.db).await; }, &names, &["await"]),
+            Some("await")
+        );
+        assert_eq!(
+            first_identifier_in(quote! { value.return_code(); return; }, &names, &["await"]),
+            Some("return")
+        );
+    }
+
+    /// An entity may name its own fields `db` and `ctx` (#680).
+    #[test]
+    fn fields_named_db_and_ctx_generate() {
+        let writable = super::writable_fixture_arguments();
+        let generated = generated(syn::parse_quote! {
+            #[graphql_entity(table = "update_assignment_names_fixture" #writable)]
+            struct UpdateAssignmentNamesFixture {
+                #[primary_key]
+                id: String,
+                db: String,
+                ctx: Option<String>,
+            }
+        });
+        assert_eq!(count(&generated, "changed_fields . push (\"db\")"), 1);
+        assert_eq!(count(&generated, "changed_fields . push (\"ctx\")"), 1);
+        assert_eq!(count(&generated, "= input . db"), 1);
+        assert_eq!(count(&generated, "= input . ctx"), 1);
+    }
+
+    /// Raw identifiers are not the keywords the purity check looks for.
+    #[test]
+    fn raw_identifier_fields_generate() {
+        let writable = super::writable_fixture_arguments();
+        let generated = generated(syn::parse_quote! {
+            #[graphql_entity(table = "update_assignment_raw_fixture" #writable)]
+            struct UpdateAssignmentRawFixture {
+                #[primary_key]
+                id: String,
+                r#return: String,
+                r#await: Option<String>,
+            }
+        });
+        assert_eq!(count(&generated, "= input . r#return"), 1);
+        assert_eq!(count(&generated, "= input . r#await"), 1);
+    }
+
+    #[test]
+    fn question_mark_detection_ignores_literals_and_reads_groups() {
+        assert!(!contains_question_mark(
+            quote! { set_clauses.push(format!("{} = ?", "title")); }
+        ));
+        assert!(contains_question_mark(
+            quote! { values.push({ convert(value)? }); }
+        ));
+    }
+}
+
+mod write_transform_rejection_tests {
+    #[test]
+    fn rejects_write_transforms_instead_of_skipping_typed_binds() {
+        let writable = super::writable_fixture_arguments();
+        let input = syn::parse_quote! {
+            #[graphql_entity(table = "transform_records" #writable)]
+            struct TransformRecord {
+                #[primary_key]
+                id: String,
+                #[transform(write = "protect")]
+                value: i64,
+            }
+        };
+        let error = super::generate_graphql_operations(&input)
+            .expect_err("write transforms must not be silently bypassed");
+        assert!(error.to_string().contains("transform(write"));
+    }
+}
+
+#[test]
+fn generated_updates_quote_the_implicit_timestamp_column() {
+    use quote::ToTokens;
+
+    let policy = writable_fixture_arguments();
+    let input = syn::parse_quote! {
+        #[graphql_entity(table = "timestamp_records" #policy)]
+        struct TimestampRecord {
+            #[primary_key]
+            id: String,
+            title: String,
+            #[graphql_orm(db_column = "updated_at")]
+            modified: i64,
+        }
+    };
+    let backend = resolve_backend(None, proc_macro2::Span::call_site(), "test").unwrap();
+    let expected = if backend == BackendKind::Mssql {
+        "[updated_at] = {}"
+    } else {
+        r#""updated_at" = {}"#
+    };
+    let quoted = syn::LitStr::new(expected, proc_macro2::Span::call_site())
+        .to_token_stream()
+        .to_string();
+    let generated = generate_graphql_operations(&input).unwrap().to_string();
+    assert!(
+        generated.contains(&quoted),
+        "missing quoted timestamp assignment"
+    );
+    assert!(!generated.contains(r#""updated_at = {}""#));
+}
+
+mod changed_resolver_tests {
+    use super::generate_graphql_operations;
+
+    #[test]
+    fn generated_changed_resolver_delegates_stream_and_authority_checks() {
+        for options in [
+            quote::quote! {},
+            quote::quote! { , append_only = true },
+            quote::quote! { , schema_policy = "external_read_only" },
+        ] {
+            let entity = syn::parse_quote! {
+                #[graphql_entity(table = "changed_fixture" #options)]
+                struct ChangedFixture {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = false)]
+                    id: String,
+                }
+            };
+            let generated: syn::File =
+                syn::parse2(generate_graphql_operations(&entity).unwrap()).unwrap();
+            let resolver = generated.items.iter().find_map(|item| {
+                let syn::Item::Impl(implementation) = item else {
+                    return None;
+                };
+                if !matches!(
+                    implementation.self_ty.as_ref(),
+                    syn::Type::Path(path) if path.path.is_ident("ChangedFixtureSubscriptions")
+                ) {
+                    return None;
+                }
+                implementation.items.iter().find_map(|item| match item {
+                    syn::ImplItem::Fn(method) if method.sig.ident == "on_changed" => Some(method),
+                    _ => None,
+                })
+            });
+            let body = &resolver.expect("generated Changed resolver").block;
+            let statements: Vec<_> = body
+                .stmts
+                .iter()
+                .filter(|statement| !matches!(statement, syn::Stmt::Item(_)))
+                .collect();
+            assert!(
+                matches!(statements.as_slice(), [syn::Stmt::Expr(syn::Expr::Await(awaited), None)]
+                    if matches!(awaited.base.as_ref(), syn::Expr::Call(call)
+                        if matches!(call.func.as_ref(), syn::Expr::Path(path)
+                            if path.path.segments.last().unwrap().ident == "open_generated_changed"))),
+                "Changed must delegate to the shared stream runtime"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "sqlite")]
+mod hoisted_write_modes_tests {
+    use super::generate_graphql_operations;
+
+    fn body_of<'a>(generated: &'a str, signature: &str) -> &'a str {
+        let start = generated
+            .find(signature)
+            .unwrap_or_else(|| panic!("generated code missing `{signature}`"));
+        let rest = &generated[start..];
+        let end = rest[signature.len()..]
+            .find("async fn ")
+            .map_or(rest.len(), |next| next + signature.len());
+        &rest[..end]
+    }
+
+    #[test]
+    fn upsert_cas_append_only_and_composite_writes_delegate_to_private_helpers() {
+        let upsert_cas = generate_graphql_operations(&syn::parse_quote! {
+            #[graphql_entity(
+                backend = "sqlite",
+                table = "upsert_cas_items",
+                unique_composite = "tenant_id,code",
+                upsert = "tenant_id,code"
+            )]
+            struct UpsertCasItem {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                id: String,
+                tenant_id: String,
+                code: String,
+                title: String,
+                #[graphql_orm(version = "managed", default = "0")]
+                version: i64,
+            }
+        })
+        .unwrap()
+        .to_string();
+        assert!(body_of(&upsert_cas, "pub async fn upsert (").contains("__upsert ::"));
+        assert!(body_of(&upsert_cas, "async fn upsert (").contains("__run_generated_upsert ::"));
+        assert!(!body_of(&upsert_cas, "async fn upsert (").contains("__run_generated_write_hook"));
+        assert!(body_of(&upsert_cas, "pub async fn upsert_many <").contains("__upsert_many ::"));
+        assert!(!upsert_cas.contains("__gom_upsert_with_mutation_context"));
+        assert!(upsert_cas.contains("__upsert_in_mutation_context ::"));
+        assert!(
+            body_of(&upsert_cas, "async fn __gom_fetch_by_upsert_key_on (")
+                .contains("__fetch_by_upsert_key ::")
+        );
+        assert!(
+            body_of(&upsert_cas, "pub async fn compare_and_swap (")
+                .contains("__compare_and_swap ::")
+        );
+        assert!(
+            body_of(
+                &upsert_cas,
+                "async fn __gom_compare_and_swap_with_mutation_context <"
+            )
+            .contains("__compare_and_swap_in_context ::")
+        );
+        assert!(upsert_cas.contains("GeneratedUpsertRepository for UpsertCasItem"));
+        assert!(upsert_cas.contains("GeneratedCompareAndSwapRepository for UpsertCasItem"));
+
+        let append_only = generate_graphql_operations(&syn::parse_quote! {
+            #[graphql_entity(backend = "sqlite", table = "append_events", append_only = true)]
+            struct AppendEvent {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                id: String,
+                payload: String,
+            }
+        })
+        .unwrap()
+        .to_string();
+        assert!(
+            body_of(&append_only, "pub async fn insert (")
+                .contains("__run_mutation_context_insert ::")
+        );
+        assert!(
+            body_of(
+                &append_only,
+                "async fn __gom_insert_with_mutation_context <"
+            )
+            .contains("__append_only_insert_in_context ::")
+        );
+        assert!(
+            body_of(&append_only, "async fn __gom_fetch_by_id_locking (")
+                .contains("__append_only_fetch_by_id_locking ::")
+        );
+        assert!(!append_only.contains("async fn __gom_fetch_by_id_on ("));
+        assert!(append_only.contains("GeneratedAppendOnlyRepository for AppendEvent"));
+
+        let composite = generate_graphql_operations(&syn::parse_quote! {
+            #[graphql_entity(
+                backend = "sqlite",
+                table = "composite_rows",
+                repository_mutations = true,
+                upsert = "part_key,item_key"
+            )]
+            struct CompositeRow {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                part_key: String,
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                item_key: String,
+                label: String,
+            }
+        })
+        .unwrap()
+        .to_string();
+        assert!(
+            body_of(&composite, "async fn __gom_fetch_by_key_locking (")
+                .contains("__composite_fetch_by_key_locking ::")
+        );
+        assert!(!composite.contains("__gom_fetch_created_by_key_on"));
+        assert!(
+            body_of(&composite, "async fn __gom_insert_with_mutation_context (")
+                .contains("__composite_insert_in_context ::")
+        );
+        assert!(
+            body_of(
+                &composite,
+                "async fn __gom_insert_if_absent_with_mutation_context ("
+            )
+            .contains("__composite_insert_if_absent_in_context ::")
+        );
+        assert!(
+            body_of(
+                &composite,
+                "async fn __gom_update_by_key_with_mutation_context ("
+            )
+            .contains("__composite_update_by_key_in_context ::")
+        );
+        assert!(
+            body_of(
+                &composite,
+                "async fn __gom_delete_by_key_with_mutation_context ("
+            )
+            .contains("__composite_delete_by_key_in_context ::")
+        );
+        assert!(
+            body_of(
+                &composite,
+                "async fn __gom_update_where_bounded_with_mutation_context ("
+            )
+            .contains("__composite_update_where_bounded_in_context ::")
+        );
+        assert!(
+            body_of(
+                &composite,
+                "async fn __gom_delete_where_bounded_with_mutation_context ("
+            )
+            .contains("__composite_delete_where_bounded_in_context ::")
+        );
+        assert!(
+            body_of(
+                &composite,
+                "async fn __gom_update_if_with_mutation_context ("
+            )
+            .contains("__composite_update_if_in_context ::")
+        );
+        assert!(
+            body_of(&composite, "pub async fn update_by_key (")
+                .contains("__run_mutation_context_update_by_key ::")
+        );
+        assert!(composite.contains("GeneratedCompositeKeyRepository for CompositeRow"));
+        assert!(composite.contains("GeneratedUpsertRepository for CompositeRow"));
+    }
+
+    #[test]
+    fn dependent_delete_and_update_delegate_to_write_pipeline_with_zero_hook_calls() {
+        let parent = generate_graphql_operations(&syn::parse_quote! {
+            #[graphql_entity(
+                backend = "sqlite",
+                table = "sealed_folders",
+                plural = "SealedFolders",
+                dependent_deletes,
+                delete_expected_version = "required",
+                notify_with = "Self::on_committed",
+                transient_input(
+                    type = "String",
+                    on = "delete,update",
+                    name = "reason",
+                    required = true
+                )
+            )]
+            #[graphql_orm(operation_authorization(
+                categories = ["delete"],
+                all_scope_templates = ["folders.{id}.delete"]
+            ))]
+            struct SealedFolder {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                id: String,
+                name: String,
+                #[graphql_orm(version = "managed", default = "0")]
+                row_version: i64,
+            }
+        })
+        .unwrap()
+        .to_string();
+
+        assert!(
+            body_of(&parent, "async fn delete (")
+                .contains("__run_generated_dependent_delete_with_transient ::")
+        );
+        assert!(
+            body_of(&parent, "async fn update (")
+                .contains("__run_generated_update_with_transient ::")
+        );
+        assert!(parent.contains("GeneratedDelete for SealedFolder"));
+        assert!(parent.contains("GeneratedUpdate for SealedFolder"));
+        assert!(parent.contains("GeneratedDependentWrite <"));
+        assert!(parent.contains("__select_dependent_rows ::"));
+        assert!(parent.contains("__prepare_dependent_write ::"));
+        assert!(!parent.contains("async fn delete_many ("));
+        assert!(!parent.contains("__run_generated_write_hook"));
+        assert!(!parent.contains("__admit_generated_write_request"));
+        assert!(!parent.contains("__gom_dependent_write_boundary"));
+        assert!(!parent.contains("__gom_prepare_graphql_"));
+        assert!(!parent.contains("__GomSealedFolderPrepared"));
+
+        let child = generate_graphql_operations(&syn::parse_quote! {
+            #[graphql_entity(
+                backend = "sqlite",
+                table = "sealed_items",
+                plural = "SealedItems",
+                dependent_deletes
+            )]
+            #[graphql_orm(operation_authorization(
+                categories = ["update"],
+                all_scope_templates = ["items.{id}.update"]
+            ))]
+            struct SealedItem {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                id: String,
+                folder_id: Option<String>,
+                #[graphql_orm(write_policy = "item.folder_id.write")]
+                label: String,
+                #[relation(
+                    target = "SealedFolder",
+                    from = "folder_id",
+                    to = "id",
+                    on_delete = "set_null"
+                )]
+                folder: Option<SealedFolder>,
+            }
+        })
+        .unwrap()
+        .to_string();
+
+        assert!(
+            body_of(&child, "async fn delete (").contains("__run_generated_dependent_delete ::")
+        );
+        assert!(body_of(&child, "async fn update (").contains("__run_generated_update ::"));
+        assert!(child.contains("GeneratedDependentWrite <"));
+        assert!(!child.contains("async fn delete_many ("));
+        assert!(!child.contains("__run_generated_write_hook"));
+        assert!(!child.contains("__admit_generated_write_request"));
+        assert!(!child.contains("__gom_dependent_write_boundary"));
+        assert!(!child.contains("__gom_prepare_graphql_"));
+    }
+}

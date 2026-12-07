@@ -58,6 +58,7 @@ struct Retention<T> {
     entries: VecDeque<Entry<T>>,
     bytes: usize,
     sequence: u64,
+    reaper: Option<tokio::task::AbortHandle>,
 }
 
 /// Owns the publication lock and cursor key for one typed channel generation.
@@ -69,9 +70,17 @@ pub(crate) struct ChangedReplay<T> {
     retained: Mutex<Retention<T>>,
 }
 
+impl<T> Drop for ChangedReplay<T> {
+    fn drop(&mut self) {
+        if let Some(reaper) = self.retained.get_mut().ok().and_then(|r| r.reaper.take()) {
+            reaper.abort();
+        }
+    }
+}
+
 impl<T: Clone + Send + Sync + 'static> ChangedReplay<T> {
     pub(crate) fn new(channel: &broadcast::Sender<T>) -> Arc<Self> {
-        let replay = Arc::new(Self {
+        Arc::new(Self {
             channel: channel.downgrade(),
             id: uuid::Uuid::new_v4(),
             cipher: XChaCha20Poly1305::new(&XChaCha20Poly1305::generate_key(&mut OsRng)),
@@ -81,21 +90,57 @@ impl<T: Clone + Send + Sync + 'static> ChangedReplay<T> {
                 entries: VecDeque::with_capacity(MAX_EVENTS),
                 bytes: 0,
                 sequence: 0,
+                reaper: None,
             }),
-        });
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let weak = Arc::downgrade(&replay);
-            runtime.spawn(async move {
-                // Reclaim expired preimages even on an idle entity. The weak
-                // reference allows a dropped Database to release storage at once.
-                loop {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    let Some(replay) = weak.upgrade() else { break };
-                    replay.retained().prune(replay.now());
-                }
-            });
+        })
+    }
+
+    /// Spawn a deadline-driven reaper while retained entries exist so expired
+    /// preimages are reclaimed even on idle entities without running a 1 Hz
+    /// polling task per idle ring.
+    fn ensure_reaper(self: &Arc<Self>, retained: &mut Retention<T>) {
+        if retained
+            .reaper
+            .as_ref()
+            .is_some_and(tokio::task::AbortHandle::is_finished)
+        {
+            retained.reaper = None;
         }
-        replay
+        if retained.reaper.is_some() || retained.retired || retained.entries.is_empty() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let weak = Arc::downgrade(self);
+        let handle = runtime.spawn(async move {
+            loop {
+                let deadline = {
+                    let Some(replay) = weak.upgrade() else {
+                        break;
+                    };
+                    let mut retained = replay.retained();
+                    let now = replay.now();
+                    retained.prune(now);
+                    if retained.retired {
+                        retained.reaper = None;
+                        break;
+                    }
+                    let Some(front) = retained.entries.front() else {
+                        retained.reaper = None;
+                        break;
+                    };
+                    let expire_ms = front
+                        .position
+                        .milliseconds
+                        .saturating_add(MAX_AGE.as_millis() as u64);
+                    let wait_ms = expire_ms.saturating_sub(now).max(1);
+                    replay.start + Duration::from_millis(now.saturating_add(wait_ms))
+                };
+                tokio::time::sleep_until(deadline).await;
+            }
+        });
+        retained.reaper = Some(handle.abort_handle());
     }
 
     pub(crate) fn matches(&self, channel: &broadcast::Sender<T>) -> bool {
@@ -108,6 +153,9 @@ impl<T: Clone + Send + Sync + 'static> ChangedReplay<T> {
         let mut retained = self.retained();
         retained.retired = true;
         retained.clear();
+        if let Some(reaper) = retained.reaper.take() {
+            reaper.abort();
+        }
     }
 
     fn now(&self) -> u64 {
@@ -220,7 +268,7 @@ impl<T: Clone + Send + Sync + 'static> ChangedReplay<T> {
 
 impl<E: Clone + Send + Sync + 'static, B: OrmBackend> ChangedReplay<Witness<E, B>> {
     fn publish(
-        &self,
+        self: &Arc<Self>,
         sender: &broadcast::Sender<Witness<E, B>>,
         mut event: Witness<E, B>,
         bytes: usize,
@@ -257,6 +305,7 @@ impl<E: Clone + Send + Sync + 'static, B: OrmBackend> ChangedReplay<Witness<E, B
                 event: event.clone(),
             });
             retained.bytes += bytes;
+            self.ensure_reaper(&mut retained);
         }
         let _ = sender.send(event);
     }
@@ -512,6 +561,8 @@ mod tests {
     async fn sequences_are_monotonic_and_resume_checks_age_epoch_and_bytes() {
         let (sender, _) = broadcast::channel(8);
         let ring = ChangedReplay::new(&sender);
+        // Idle rings spawn no background polling task.
+        assert!(ring.retained().reaper.is_none());
         let (mut live, _) = ring.subscribe(&sender, None).unwrap();
         let event = || Witness::<(), DefaultBackend>::new((), vec![], false, vec![]).unwrap();
 
@@ -541,10 +592,57 @@ mod tests {
         assert!(ring.subscribe(&sender, Some(second)).is_none());
         assert_eq!(ring.retained().bytes, 0);
         ring.publish(&sender, event(), 1);
+        assert!(ring.retained().reaper.is_some());
         tokio::task::yield_now().await;
         tokio::time::advance(MAX_AGE).await;
         tokio::task::yield_now().await;
         assert!(ring.expired(ring.open(&token, &binding).unwrap()));
         assert!(ring.retained().entries.is_empty());
+        assert!(ring.retained().reaper.is_none());
+    }
+
+    #[test]
+    fn ensure_reaper_respawns_after_previous_runtime_shuts_down() {
+        let (sender, _) = broadcast::channel(8);
+        let ring = ChangedReplay::new(&sender);
+        let event = || Witness::<(), DefaultBackend>::new((), vec![], false, vec![]).unwrap();
+
+        let rt1 = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt1.block_on(async {
+            ring.publish(&sender, event(), 1);
+            assert!(ring.retained().reaper.is_some());
+        });
+        drop(rt1);
+
+        assert!(
+            ring.retained()
+                .reaper
+                .as_ref()
+                .is_some_and(tokio::task::AbortHandle::is_finished)
+        );
+
+        let rt2 = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        rt2.block_on(async {
+            ring.publish(&sender, event(), 1);
+            assert!(
+                ring.retained()
+                    .reaper
+                    .as_ref()
+                    .is_some_and(|handle| !handle.is_finished()),
+                "a live reaper must be spawned on the new runtime"
+            );
+            tokio::task::yield_now().await;
+            tokio::time::advance(MAX_AGE).await;
+            tokio::task::yield_now().await;
+            assert!(ring.retained().entries.is_empty());
+            assert!(ring.retained().reaper.is_none());
+        });
     }
 }

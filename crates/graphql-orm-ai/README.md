@@ -4,11 +4,18 @@ kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
 last_reviewed: 2026-12-07
-review_by: 2027-06-04
+review_by: 2027-06-06
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.208.0 combines the breaking release (`0.205.0`–`0.207.0`: opt-in
+`tool-media-image` + startup validation, `agql-auth` `v0.28.0`) with main's
+`0.202.0`–`0.204.0` SSE decoder fixes, set-based retention deletes, claim
+backoff, and batched approval listing (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`).
+[Migration guide](MIGRATION.md#02080-sync-main-02040-into-the-breaking-release)
 
 AI 0.207.0 uses published `agql-auth` `v0.28.0` (commit
 `9069f57107e24d671e163173268d8a18adc35e07`) and ORM 0.304.0 (no schema or data
@@ -149,6 +156,29 @@ host registers as durable waits classified by the resolved subscription;
 the wait answers the provider's broker call.
 [Generated subscriptions through the broker](docs/capability-discovery-and-execution.md#generated-subscriptions-through-the-fixed-broker) ·
 [migration](MIGRATION.md#generated-subscriptions-through-the-capability-broker-551)
+
+AI 0.204.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; version
+`0.203.0` is reserved on `next/breaking`) switches `OrmAiSessionRetentionService`
+chunked key deletes to single-statement bounded set deletes
+(`delete_keys_set_bounded`) while preserving exact row counts, CAS fences, and
+artifacts-before-attachments ordering, adds a local defense-in-depth
+`record.session_id == session_id` check in `OrmAiApprovalService::approvals`,
+pins non-claimable run exclusion in `OrmAiRunService::load_claim_candidates`
+tests, refreshes `#1137` rustdoc notes for `graphql-orm-ai-harnesses` `0.4.0+`,
+and consolidates 27 unreferenced standalone integration test files into 3
+module suites (#1035, #1127, #1128).
+See the [migration guide](MIGRATION.md#02020-to-02040-set-based-retention-deletes-approval-session-guard-and-test-consolidation).
+
+AI 0.202.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; version
+`0.201.0` is reserved on `next/breaking`) fixes two `SseDecoder` framing bugs
+(mixed `\r\n\r\n`/`\n\n` delimiter ordering and spurious rejection of valid
+multi-event chunks above `maximum_event_bytes`) and eliminates quadratic buffer
+shifting, batches sequential deletes and N+1 reads in
+`OrmAiSessionRetentionService`, combines claim-candidate queries and replaces
+tight `yield_now()` retry spins with bounded jittered backoff in
+`OrmAiRunService`, and batch-loads tool-call/run rows in
+`OrmAiApprovalService::approvals` (#1035).
+See the [migration guide](MIGRATION.md#02000-to-02020-sse-decoder-fixes-retention-batching-claim-backoff-and-batched-approval-listing).
 
 AI 0.200.0 is a post-Train-7 follow-up release (`AI_SCHEMA_MODULE_VERSION`
 remains `0.90.0`; versions `0.197.0`–`0.199.0` are reserved on `next/breaking`;

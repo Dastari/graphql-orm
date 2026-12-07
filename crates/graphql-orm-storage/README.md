@@ -3,12 +3,30 @@ title: "graphql-orm-storage"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-07
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # graphql-orm-storage
+
+Version 0.34.0 combines 0.30.0's zeroized S3 secret with main's 0.32.0
+`missing_docs` lint restoration and 0.33.0 local multipart commit batching and
+S3 `sigv4a` trimming.
+[Migration](MIGRATION.md#0340-sync-main-0330-into-the-breaking-release).
+
+Version 0.33.0 batches concurrent local multipart receipt commits and directory
+syncs per upload while preserving strict crash-safety ordering, eliminates the
+duplicate SHA-256 pass on single-part local multipart completion, and drops the
+unused `aws-sdk-s3/sigv4a` feature from the `s3` dependency graph. No public
+API changes.
+[Migration](MIGRATION.md#0320-to-0330-local-multipart-commit-batching-and-s3-sigv4a-trimming).
+
+Version 0.32.0 (non-breaking; `0.30.0` and `0.31.0` are reserved on
+`next/breaking`) restores `missing_docs = "warn"` under `[lints.rust]` across
+all storage targets and adds crate-level docs to the example and integration
+test targets. No public API or runtime behavior changes.
+[Migration](MIGRATION.md#0290-to-0320-restore-missing-docs-lint-coverage).
 
 Version 0.31.0 combines 0.30.0's zeroized S3 secret with main's 0.29.0 SMB write
 pipelining. [Migration](MIGRATION.md#0310-sync-main-0290-into-the-breaking-release).

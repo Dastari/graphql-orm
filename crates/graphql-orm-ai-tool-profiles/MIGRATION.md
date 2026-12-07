@@ -3,12 +3,67 @@ title: "graphql-orm-ai-tool-profiles migration guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-26
-review_by: 2027-02-11
+last_reviewed: 2026-12-07
+review_by: 2027-06-06
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.53.0: sync main 0.52.0 into the breaking release
+
+**No action** beyond the sections below. 0.53.0 combines the breaking-release
+changes (`0.35.0`–`0.49.0`) with main's
+[0.50.0 plan-schema and index-cache sharing](#0500-plan-schema-sharing-lock-free-variable-schema-compilation-and-index-cache-sharing),
+[0.51.0 direct subscription capability compilation](#0510-subscription-capability-compilation-and-argument-schema-invariant-docs),
+and [0.52.0 internal `query_plans` decomposition](#0520-internal-query_plans-module-decomposition-and-black-box-test-extraction).
+
+## 0.52.0 internal query_plans module decomposition and black-box test extraction
+
+**No action.** Public Rust APIs, re-exports, error variants, compiled JSON
+schemas, capability fingerprints, index fingerprints, and validation behavior
+are unchanged.
+
+- Internal `src/query_plans.rs` has been decomposed into focused private
+  submodules under `src/query_plans/` re-exported identically from the crate
+  root.
+- Black-box public-API query-plan tests have been moved out of `src/` into a
+  grouped integration test binary under `tests/query_plans/` while keeping
+  white-box unit tests in `src/query_plans/tests.rs`.
+
+No schema or data migration is needed.
+
+## 0.51.0 subscription capability compilation and argument schema invariant docs
+
+**No action.** Public Rust APIs, compiled JSON schemas, capability
+fingerprints, index fingerprints, and validation behavior are unchanged.
+
+- Replayable subscription compilation now constructs only the subscription
+  verbose and compact plan schemas once instead of compiling and discarding
+  intermediate query-mode schemas first.
+- `argument_schema()` documents the immutable-input deterministic rebuild
+  invariant for lazily materialized query and mutation verbose schemas.
+
+No schema or data migration is needed.
+
+## 0.50.0 plan-schema sharing, lock-free variable-schema compilation, and index cache sharing
+
+**No action.** Versions `0.35.0`–`0.49.0` are reserved on `next/breaking`.
+Public Rust APIs, compiled JSON schemas, capability fingerprints, index
+fingerprints, and search rankings are unchanged.
+
+- Internal `PlanSchema` storage now shares `Arc<serde_json::Value>` across
+  capability clones, and query/mutation capabilities retain verbose
+  `argument_schema` trees lazily after compile-time validation and
+  fingerprinting.
+- `variable_schema` now releases its internal mutex before schema construction
+  and `jsonschema::validator_for` compilation and evicts least-recently-used
+  entries once the 128-entry cache is full.
+- `AiCapabilityIndex` shares pre-initialization `OnceLock` caches via
+  `Arc<OnceLock<_>>`, drops duplicated entry storage in the per-root search
+  index, and counts JSON bytes with a non-allocating `io::Write` sink.
+
+No schema or data migration is needed.
 
 ## Breaking release (unreleased)
 

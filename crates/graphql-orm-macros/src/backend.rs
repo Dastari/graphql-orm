@@ -674,10 +674,13 @@ pub(crate) fn backend_table_name_is_reserved(backend: BackendKind, table: &str) 
         .filter(|part| !part.is_empty())
         .last()
         .is_some_and(|part| {
-            let name = part
-                .trim_start_matches(['"', '[', '`'])
-                .trim_end_matches(['"', ']', '`'])
-                .to_ascii_lowercase();
+            let unquoted = identifier_part_name(backend, part);
+            let normalized = if backend == BackendKind::Mssql {
+                unquoted.trim_end()
+            } else {
+                unquoted.as_str()
+            };
+            let name = normalized.to_ascii_lowercase();
             if name == "__gom_self" {
                 return true;
             }
@@ -704,6 +707,10 @@ pub(crate) fn backend_dialect_tokens(backend: BackendKind) -> proc_macro2::Token
     }
 }
 
+/// Format a declared table or column path for entity metadata identity
+/// constants (`TABLE_NAME`, `PRIMARY_KEY`, `PRIMARY_KEYS`): SQL Server
+/// brackets each path segment while SQLite and PostgreSQL keep the declared
+/// spelling (SQL-emitting code uses [`backend_render_identifier_path`]).
 pub(crate) fn backend_quote_identifier_path(backend: BackendKind, identifier: &str) -> String {
     if backend == BackendKind::Mssql {
         identifier_path_parts(backend, identifier)
@@ -846,5 +853,41 @@ mod identifier_path_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn reserved_table_name_check_respects_backend_delimiters_and_escapes() {
+        // Real reserved names in each backend's delimiters are refused.
+        assert!(backend_table_name_is_reserved(
+            BackendKind::Postgres,
+            "public.\"__GOM_SELF\""
+        ));
+        assert!(backend_table_name_is_reserved(
+            BackendKind::Mssql,
+            "[dbo].[__gom_self]"
+        ));
+        assert!(backend_table_name_is_reserved(
+            BackendKind::Mssql,
+            "[__gom_self ]"
+        ));
+        assert!(backend_table_name_is_reserved(
+            BackendKind::Sqlite,
+            "`__gom_row_0`"
+        ));
+
+        // Non-delimiters for Postgres and escaped quotes/brackets are literal
+        // characters in the table name, not reserved aliases.
+        assert!(!backend_table_name_is_reserved(
+            BackendKind::Postgres,
+            "[__gom_self]"
+        ));
+        assert!(!backend_table_name_is_reserved(
+            BackendKind::Postgres,
+            "\"\"\"__gom_self\"\"\""
+        ));
+        assert!(!backend_table_name_is_reserved(
+            BackendKind::Mssql,
+            "[__gom_self]]]"
+        ));
     }
 }

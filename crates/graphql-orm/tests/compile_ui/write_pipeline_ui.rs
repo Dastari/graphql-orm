@@ -26,6 +26,24 @@ fn a_generated_create_does_not_return_hook_authority() {
 }
 
 #[test]
+fn a_generated_upsert_does_not_return_hook_authority() {
+    let cases = ui::test_cases();
+    cases.compile_fail("tests/ui/write_pipeline/upsert_authority_escape.rs");
+}
+
+#[test]
+fn a_generated_nested_create_does_not_return_hook_authority() {
+    let cases = ui::test_cases();
+    cases.compile_fail("tests/ui/write_pipeline/nested_create_authority_escape.rs");
+}
+
+#[test]
+fn nested_create_contexts_cannot_be_constructed_externally() {
+    let cases = ui::test_cases();
+    cases.compile_fail("tests/ui/write_pipeline/nested_create_forged_context.rs");
+}
+
+#[test]
 fn an_upsert_lookup_cannot_be_supplied_by_the_host() {
     let cases = ui::test_cases();
     cases.compile_fail("tests/ui/write_pipeline/foreign_upsert_lookup.rs");
@@ -41,6 +59,12 @@ fn private_fetch_helper_rejects_free_form_lock_strings() {
 fn private_auth_bulk_helpers_are_not_exported() {
     let cases = ui::test_cases();
     cases.compile_fail("tests/ui/write_pipeline/private_auth_bulk_helpers_not_public.rs");
+}
+
+#[test]
+fn generated_write_hook_dispatcher_is_private() {
+    let cases = ui::test_cases();
+    cases.compile_fail("tests/ui/write_pipeline/hook_dispatcher_is_private.rs");
 }
 
 #[test]

@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
+## 0.33.0: sync main 0.31.0 into the breaking release
+
+**No action** beyond the sections below. 0.33.0 combines
+[0.32.0's `agql-auth` `v0.28.0` and `jsonwebtoken` 12 adoption](#0300-to-0320-adopt-agql-auth-v0280-and-jsonwebtoken-12-1119)
+with main's [0.29.0 shared authority monitor hardening](#0280-to-0290-shared-authority-monitor-respawn-and-shutdown-handover-hardening)
+and [0.31.0 `missing_docs` lint restoration](#0290-to-0310-restore-missing-docs-lint-coverage).
+
 ## 0.30.0 to 0.32.0: adopt `agql-auth` `v0.28.0` and `jsonwebtoken` 12 (#1119)
 
 **Action needed** in `graphql-orm-router` 0.32.0 (skipping `0.31.0` on `main`)
@@ -32,11 +39,41 @@ types.
 
 [Workspace migration guide](../../MIGRATION.md#adopt-agql-auth-v0280-and-jsonwebtoken-12-1119)
 
+## 0.29.0 to 0.31.0: restore missing-docs lint coverage
+
+**No action.** Version `0.30.0` is reserved on the `next/breaking` branch; this
+release is strictly non-breaking with no public API, configuration, wire
+contract, or runtime behavior changes. Refresh the consumer lockfile with
+router `0.31.0`. `[lints.rust]` now enables `missing_docs = "warn"` alongside
+`unsafe_code = "forbid"` and `unexpected_cfgs` across all router targets, and
+the CLI binary, programmatic example, and Unix smoke-test crate roots carry
+crate-level documentation.
+
 ## 0.28.0 to 0.30.0: sync main 0.28.0 into the breaking release
 
 **No action.** 0.30.0 carries main's
 [0.28.0 hot-path performance changes](#0260-to-0280-hot-path-performance-and-wire-test-separation)
 unchanged; version `0.29.0` stays reserved for main.
+
+## 0.28.0 to 0.29.0: shared authority monitor respawn and shutdown handover hardening
+
+**No action.** This release is strictly internal and non-breaking. Existing
+configurations, public APIs, wire contracts, and WebSocket close semantics are
+unchanged.
+
+1. **Immediate re-check broadcast on abnormal monitor respawn (No action):**
+   When `SubscriptionGateway` respawns its shared authority monitor while
+   existing receivers are already subscribed (after an abnormal task abort,
+   panic, or worker shutdown), it broadcasts an immediate wake-up before
+   subscribing the new receiver so already-open WebSocket connections re-check
+   their recorded authority and verification key generations against current
+   provider state.
+2. **Serialized clean-shutdown handover (No action):** Monitor startup,
+   `all_closed` idle shutdown, and drop-guard cleanup are serialized under a
+   small `std::sync::Mutex` (never held across `.await`) with monotonic monitor
+   generation tracking, eliminating the memory-ordering race where a concurrent
+   subscriber could observe the monitor as running right before idle shutdown
+   cleared it.
 
 ## 0.26.0 to 0.27.0: renumbered for the next/breaking line
 

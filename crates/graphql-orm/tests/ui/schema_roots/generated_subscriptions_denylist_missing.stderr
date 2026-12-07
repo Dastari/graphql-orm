@@ -1,0 +1,5 @@
+error: `generated_subscriptions: "denylist"` requires a non-empty `generated_subscription_denylist`
+  --> tests/ui/schema_roots/generated_subscriptions_denylist_missing.rs:12:5
+   |
+12 |     generated_subscriptions: "denylist",
+   |     ^^^^^^^^^^^^^^^^^^^^^^^

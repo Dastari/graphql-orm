@@ -173,7 +173,7 @@ passes cursors and the reset error through unchanged.
     (`maximum_duration_seconds` and `maximum_events`,
     [Semantic catalogue validation](../../../../crates/graphql-orm-operation-catalog/src/semantic.rs));
   - AI tool profiles export every `ReplayThenLive` root as a subscription
-    capability ([AI subscription export](../../../../crates/graphql-orm-ai-tool-profiles/src/query_plans.rs));
+    capability ([AI subscription export](../../../../crates/graphql-orm-ai-tool-profiles/src/query_plans/subscription.rs));
   - the AI runtime refuses such a root unless a replay source is registered
     ([AI subscription waits](../../../../crates/graphql-orm-ai/src/subscription_waits.rs)).
 

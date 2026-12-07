@@ -1,3 +1,5 @@
+//! Standalone CLI binary for validating and running `graphql-orm-router` from a JSON configuration file.
+
 use std::{path::PathBuf, process::ExitCode};
 
 use graphql_orm_router::RouterFileConfig;

@@ -1,0 +1,5 @@
+error: queries = false conflicts with query_shapes, aggregate, federation_key, node_id, or query operation authorization
+ --> tests/ui/schema_roots/queries_false_with_query_shapes.rs:4:47
+  |
+4 | #[graphql_entity(table = "records", queries = false, query_shapes = "single")]
+  |                                               ^^^^^

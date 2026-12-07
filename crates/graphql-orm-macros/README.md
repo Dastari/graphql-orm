@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.312.0 aligns with
+[ORM 0.312.0](../../MIGRATION.md#sync-main-workspace-202612074-into-the-breaking-release),
+syncing `main`'s `0.289.0`–`0.311.0` macro features and `src/entity/` /
+`src/operations/` decompositions into the breaking release while preserving
+opt-in `spatial` feature gating (#1028), `#542` MSSQL search and legacy
+attribute rejections, and `agql-auth` `v0.28.0` alignment (#1119).
+
 Version 0.304.0 stays aligned with
 [ORM 0.304.0](../../MIGRATION.md#adopt-agql-auth-v0280-and-jsonwebtoken-12-1119)
 for the workspace `agql-auth` `v0.28.0` and `jsonwebtoken` 12 upgrade (#1119;
@@ -71,6 +78,58 @@ changes into the breaking line.
 The breaking release (0.267.0) extends SQL Server `mssql_type` to temporal
 columns and requires it on ambiguous writable date-annotated String fields.
 [Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
+
+Version 0.311.0 (`0.307.0`–`0.310.0` folded into this release) decomposes the internal `src/entity.rs` monolith
+(13,275 lines) into a 55-line root plus 16 submodules under `src/entity/`,
+refactoring `generate_entity_tokens` into internal collect and emit phase
+helpers, and the internal `src/operations.rs` monolith (10,289 lines) into a
+26-line root plus 13 new submodules under `src/operations/`, factoring
+`generate_graphql_operations_unfiltered` into internal validator and emitter
+helpers (refs #1030). Generated Rust code, GraphQL SDL, compile-time
+diagnostics and their order and spans, the public Rust API, and SemVer are
+byte-identical. It aligns with
+[ORM 0.311.0](../../MIGRATION.md#03110-decompose-authorized-pagination-core-entity-and-operations-modules-and-consolidate-sqlite-test-harnesses-slice-4).
+
+Version 0.306.0 migrates the remaining `dependent_deletes` single-row `update`
+and `delete` expansions (and `StaticDeleteEntity` prepare/apply adapters) into
+`graphql_orm::__private::write_pipeline`, removes `Hook::dispatch` and
+token-stream re-parsing from `dependent_deletes.rs` (removing ~995 expanded
+Rust lines per `dependent_deletes` entity and leaving zero generated calls to
+`__run_generated_write_hook`; closes #724, refs #677, #542; skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release), and aligns
+with [ORM 0.306.0](../../MIGRATION.md#03060-sqlite-harnesses-migrations-and-query-module-decomposition-exact-integer-to-real-sqlite-rebuilds-and-sealed-dependent-delete-write-pipeline).
+
+Version 0.300.0 chunks custom operation root lists in `schema_roots!` (groups
+of 12, with hierarchical grouping above 12 chunks), adds entity-level
+`queries = false` for write-only entities, adds `generated_subscriptions`
+(`"all" | "none" | "allowlist" | "denylist"`) with
+`generated_subscription_allowlist` / `generated_subscription_denylist` to
+`schema_roots!` (#1179; skipping `0.297.0`, reserved on `next/breaking`, with `0.298.0` and
+`0.299.0` folded in; `0.298.0` also delegates generated GraphQL nested creates
+to the runtime write pipeline, refs #724, #677), and aligns with
+[ORM 0.300.0](../../MIGRATION.md#03000-large-schema-schema_roots-ergonomics-chunked-custom-roots-write-only-entities-and-subscription-exposure).
+
+Version 0.296.0 extends `transient_input` `on = ...` to accept any non-empty
+comma-separated subset of `create`, `update`, `delete`, and `upsert`, adds
+`delete_expected_version = "required"` (mirroring
+`update_expected_version = "required"`), delegates generated GraphQL `upsert` resolvers to
+`graphql_orm::__private::write_pipeline::__run_generated_upsert` (removing ~229
+expanded Rust lines per upsert entity; refs #724, #677), and aligns with
+[ORM 0.296.0](../../MIGRATION.md#02960-transient-input-on-create-update-delete-and-required-delete-expected-version).
+
+Version 0.292.0 drops the direct dependency on the unmaintained `Inflector`
+crate in favour of a local pure-Rust case converter matching
+`async-graphql-derive` byte-for-byte, and aligns with
+[ORM 0.292.0](../../MIGRATION.md#02920-dialect-aware-sort-deduplication-replay-reaper-recovery-and-inflector-removal).
+
+Version 0.290.0 aligns with
+[ORM 0.290.0](../../MIGRATION.md#02900-sqlite-live-rebuild-support-for-inline-column-check-constraints).
+
+Version 0.289.0 updates `backend_table_name_is_reserved` to respect
+backend-specific delimiters and escapes, removes unused generated async helpers
+left after #1134 (`__gom_upsert_with_mutation_context`, append-only
+`__gom_fetch_by_id_on`, and composite `__gom_fetch_created_by_key_on`), and
+aligns with
+[ORM 0.289.0](../../MIGRATION.md#02890-batched-relation-ordering-sort-parsing-poisoned-retention-cleanup-and-runtime-performance).
 
 Version 0.286.0 aligns with
 [ORM 0.286.0](../../MIGRATION.md#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement).

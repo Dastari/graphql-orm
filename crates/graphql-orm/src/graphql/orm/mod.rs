@@ -13,8 +13,8 @@ pub use generated_filter::*;
 #[doc(hidden)]
 pub use generated_read::*;
 #[doc(hidden)]
-pub use guarded_updates::__register_guarded_update_table;
-pub(crate) use guarded_updates::is_guarded_update_table;
+pub use guarded_updates::{__register_guarded_delete_table, __register_guarded_update_table};
+pub(crate) use guarded_updates::{is_guarded_delete_table, is_guarded_update_table};
 mod authorized_page;
 pub use authorized_page::*;
 mod authorized_pagination;
@@ -123,6 +123,7 @@ pub(crate) async fn begin_change_journal_transaction<B: WriteBackend>(
 pub use crate::temporal::CalendarDate;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub use backup::*;
+pub(crate) use core::encode_hex_lower;
 pub use core::*;
 pub use dialect::*;
 pub use execution::*;

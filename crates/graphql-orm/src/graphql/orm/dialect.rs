@@ -521,7 +521,12 @@ pub(crate) fn placeholder_spans(backend: DatabaseBackend, sql: &str) -> Vec<(usi
 }
 
 fn normalize_sql_placeholders(backend: DatabaseBackend, sql: &str, start_index: usize) -> String {
-    if !matches!(backend, DatabaseBackend::Postgres | DatabaseBackend::Mssql) {
+    if !matches!(backend, DatabaseBackend::Postgres | DatabaseBackend::Mssql)
+        || !sql
+            .as_bytes()
+            .iter()
+            .any(|b| matches!(b, b'?' | b'$' | b'@'))
+    {
         return sql.to_string();
     }
 
@@ -1971,6 +1976,24 @@ impl DatabaseBackend {
                 }
             }
         })
+    }
+
+    /// Borrow `sql` directly when it cannot contain any placeholders to rebase
+    /// for this dialect, avoiding SQL lexing and allocation on plain clauses.
+    pub(crate) fn normalize_sql_cow<'a>(
+        self,
+        sql: &'a str,
+        start_index: usize,
+    ) -> std::borrow::Cow<'a, str> {
+        if !matches!(self, DatabaseBackend::Postgres | DatabaseBackend::Mssql)
+            || !sql
+                .as_bytes()
+                .iter()
+                .any(|b| matches!(b, b'?' | b'$' | b'@'))
+        {
+            return std::borrow::Cow::Borrowed(sql);
+        }
+        std::borrow::Cow::Owned(normalize_sql_placeholders(self, sql, start_index))
     }
 
     /// [`Self::render_identifier`] for each column of a list, joined by `, `.

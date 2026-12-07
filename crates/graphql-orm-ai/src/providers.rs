@@ -13,6 +13,7 @@ mod mock;
 mod http;
 
 #[cfg(any(
+    test,
     feature = "provider-openai-core",
     feature = "provider-anthropic-core",
     feature = "provider-xai-core",

@@ -20,9 +20,10 @@
 //! still exists, which gives a completion racing an abort exactly one outcome.
 
 use std::{
+    collections::VecDeque,
     io::{Read, Write},
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use async_trait::async_trait;
@@ -52,8 +53,404 @@ const MULTIPART_DIR: &str = "multipart";
 const UPLOADS: [&str; 2] = [INTERNAL_STORAGE_DIR, MULTIPART_DIR];
 const MANIFEST: &str = "manifest.json";
 const MANIFEST_FORMAT: u8 = 1;
+/// Maximum number of concurrent part receipts committed in one lock + dir-sync batch.
+const MAX_COMMIT_BATCH: usize = 64;
 /// Largest local part by default; only S3 imposes a minimum part size.
 pub(crate) const DEFAULT_MAX_PART_SIZE: u64 = 5 * 1024 * 1024 * 1024;
+
+/// Per-upload group committer that batches concurrent part receipt renames and
+/// coalesces redundant pre-receipt directory syncs while preserving strict
+/// crash-safety ordering.
+#[derive(Debug, Default)]
+pub(crate) struct UploadCommitBatcher {
+    state: Mutex<CommitBatcherState>,
+}
+
+#[derive(Debug, Default)]
+struct CommitBatcherState {
+    leader_active: bool,
+    /// Monotonically increasing ticket allocated immediately before each
+    /// `sync_dir(&dir)` starts.
+    sync_started: u64,
+    /// Highest `sync_started` ticket whose `sync_dir(&dir)` call succeeded.
+    sync_completed: u64,
+    #[cfg(all(test, unix))]
+    in_batch: usize,
+    pending: VecDeque<PendingPartCommit>,
+}
+
+struct PendingPartCommit {
+    key: String,
+    part_number: u32,
+    data_file: String,
+    temp_receipt: String,
+    /// A `sync_dir(&dir)` whose start ticket is at least `data_sync_needed`
+    /// started strictly after `data_file` was created and synced.
+    data_sync_needed: u64,
+    reply: tokio::sync::oneshot::Sender<Result<(), StorageError>>,
+}
+
+impl std::fmt::Debug for PendingPartCommit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PendingPartCommit")
+            .field("part_number", &self.part_number)
+            .field("data_sync_needed", &self.data_sync_needed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl UploadCommitBatcher {
+    pub(crate) fn is_active(&self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.leader_active || !state.pending.is_empty()
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn submitted_len(&self) -> usize {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.pending.len() + state.in_batch
+    }
+
+    /// Returns the smallest `sync_dir` start ticket guaranteed to begin strictly
+    /// after this call (and therefore strictly after the caller created and
+    /// synced its staged part data file).
+    fn ticket_after_create(&self) -> u64 {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.sync_started.saturating_add(1)
+    }
+
+    fn needs_dir_sync(&self, needed_ticket: u64) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.sync_completed < needed_ticket
+    }
+
+    fn begin_dir_sync(&self) -> u64 {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.sync_started = state.sync_started.saturating_add(1);
+        state.sync_started
+    }
+
+    fn finish_dir_sync(&self, ticket: u64) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.sync_completed = state.sync_completed.max(ticket);
+    }
+}
+
+struct LeaderGuard {
+    batcher: Arc<UploadCommitBatcher>,
+    disarmed: bool,
+}
+
+impl LeaderGuard {
+    fn new(batcher: Arc<UploadCommitBatcher>) -> Self {
+        Self {
+            batcher,
+            disarmed: false,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.disarmed = true;
+    }
+}
+
+impl Drop for LeaderGuard {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            let mut state = self
+                .batcher
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.leader_active = false;
+            #[cfg(all(test, unix))]
+            {
+                state.in_batch = 0;
+            }
+            // Dropping queued waiters closes their oneshot channels so callers
+            // receive an error instead of hanging if a blocking task panics.
+            state.pending.clear();
+        }
+    }
+}
+
+fn clone_io_error(source: &std::io::Error) -> std::io::Error {
+    match source.raw_os_error() {
+        Some(code) => std::io::Error::from_raw_os_error(code),
+        None => std::io::Error::new(source.kind(), source.to_string()),
+    }
+}
+
+fn clone_storage_error_for_key(error: &StorageError, key: &str) -> StorageError {
+    match error {
+        StorageError::SingleAttemptFailed { source } => {
+            StorageError::single_attempt(clone_storage_error_for_key(source, key))
+        }
+        StorageError::UnsupportedOperation { operation } => StorageError::UnsupportedOperation {
+            operation: operation.clone(),
+        },
+        StorageError::UnsupportedBackend { backend } => StorageError::UnsupportedBackend {
+            backend: backend.clone(),
+        },
+        StorageError::Provider {
+            backend,
+            message,
+            retryable,
+        } => StorageError::Provider {
+            backend: backend.clone(),
+            message: message.clone(),
+            retryable: *retryable,
+        },
+        StorageError::RemoteProvider {
+            backend,
+            kind,
+            operation,
+            message,
+            retryable,
+        } => StorageError::RemoteProvider {
+            backend: backend.clone(),
+            kind: *kind,
+            operation: operation.clone(),
+            message: message.clone(),
+            retryable: *retryable,
+        },
+        StorageError::InvalidStorageKey { .. } => StorageError::InvalidStorageKey {
+            key: key.to_string(),
+        },
+        StorageError::MissingBlob { .. } => StorageError::MissingBlob {
+            key: key.to_string(),
+        },
+        StorageError::PreconditionFailed { condition, .. } => StorageError::PreconditionFailed {
+            key: key.to_string(),
+            condition: condition.clone(),
+        },
+        StorageError::Multipart { kind, .. } => multipart_error(key, *kind),
+        StorageError::MissingParent { path } => StorageError::MissingParent { path: path.clone() },
+        StorageError::Io { path, source } => StorageError::io(path, clone_io_error(source)),
+    }
+}
+
+fn cleanup_uncommitted_part(dir: &Dir, item: &PendingPartCommit) {
+    let _ = dir.remove_file(&item.temp_receipt);
+    let _ = dir.remove_file(&item.data_file);
+}
+
+fn fail_uncommitted_batch(dir: &Dir, batch: Vec<PendingPartCommit>, error: &StorageError) {
+    for item in batch {
+        cleanup_uncommitted_part(dir, &item);
+        let cloned = clone_storage_error_for_key(error, &item.key);
+        let _ = item.reply.send(Err(cloned));
+    }
+}
+
+fn run_commit_batches(
+    batcher: Arc<UploadCommitBatcher>,
+    uploads: Arc<Dir>,
+    dir: Arc<Dir>,
+    lock: String,
+) {
+    let mut guard = LeaderGuard::new(Arc::clone(&batcher));
+    loop {
+        let mut batch = Vec::new();
+        {
+            let mut state = batcher
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while batch.len() < MAX_COMMIT_BATCH {
+                let Some(item) = state.pending.pop_front() else {
+                    break;
+                };
+                batch.push(item);
+            }
+            if batch.is_empty() {
+                state.leader_active = false;
+                #[cfg(all(test, unix))]
+                {
+                    state.in_batch = 0;
+                }
+                guard.disarm();
+                return;
+            }
+            #[cfg(all(test, unix))]
+            {
+                state.in_batch = batch.len();
+            }
+        }
+
+        let mut active = Vec::with_capacity(batch.len());
+        for item in batch {
+            if item.reply.is_closed() {
+                cleanup_uncommitted_part(&dir, &item);
+            } else {
+                active.push(item);
+            }
+        }
+        if active.is_empty() {
+            continue;
+        }
+
+        let first_key = active[0].key.clone();
+        let lock_path = uploads.child_path(&lock);
+        let lock_file = match uploads.open_or_create(&lock) {
+            Ok(file) => file,
+            Err(error) => {
+                let mapped = fs_error(error, &first_key, &lock_path);
+                fail_uncommitted_batch(&dir, active, &mapped);
+                continue;
+            }
+        };
+        if let Err(error) = lock_file.lock() {
+            let mapped = StorageError::io(&lock_path, error);
+            fail_uncommitted_batch(&dir, active, &mapped);
+            continue;
+        }
+
+        let manifest = match read_manifest(&dir, &first_key) {
+            Ok(Some(manifest)) => manifest,
+            Ok(None) => {
+                for item in active {
+                    cleanup_uncommitted_part(&dir, &item);
+                    let err = multipart_error(&item.key, MultipartErrorKind::UnknownUpload);
+                    let _ = item.reply.send(Err(err));
+                }
+                drop(lock_file);
+                continue;
+            }
+            Err(error) => {
+                fail_uncommitted_batch(&dir, active, &error);
+                drop(lock_file);
+                continue;
+            }
+        };
+
+        let mut valid = Vec::with_capacity(active.len());
+        for item in active {
+            if manifest.key != item.key {
+                cleanup_uncommitted_part(&dir, &item);
+                let err = multipart_error(&item.key, MultipartErrorKind::UnknownUpload);
+                let _ = item.reply.send(Err(err));
+            } else {
+                valid.push(item);
+            }
+        }
+        if valid.is_empty() {
+            drop(lock_file);
+            continue;
+        }
+
+        // Ensure every staged part data file's directory entry is durable
+        // before any receipt in this batch is renamed to point at it. A prior
+        // `sync_dir(&dir)` that started after the newest data file was created
+        // already satisfies this ordering.
+        let max_needed = valid
+            .iter()
+            .map(|item| item.data_sync_needed)
+            .max()
+            .unwrap_or(0);
+        if batcher.needs_dir_sync(max_needed) {
+            let ticket = batcher.begin_dir_sync();
+            match sync_dir(&dir) {
+                Ok(()) => batcher.finish_dir_sync(ticket),
+                Err(error) => {
+                    fail_uncommitted_batch(&dir, valid, &error);
+                    drop(lock_file);
+                    continue;
+                }
+            }
+        }
+
+        let mut renamed = Vec::with_capacity(valid.len());
+        let mut superseded_data_files = Vec::new();
+        for item in valid {
+            let receipt_name = part_receipt_name(item.part_number);
+            // The previous receipt is only needed to reclaim superseded data.
+            // Keep allowing a replacement even if that receipt is damaged.
+            let previous = read_file(&dir, &receipt_name, &item.key)
+                .inspect_err(|_| {
+                    tracing::warn!("local multipart replacement could not read the old receipt")
+                })
+                .ok()
+                .flatten()
+                .and_then(|bytes| {
+                    serde_json::from_slice::<StoredPart>(&bytes)
+                        .inspect_err(|_| {
+                            tracing::warn!(
+                                "local multipart replacement could not decode the old receipt"
+                            )
+                        })
+                        .ok()
+                });
+            let temp_path = dir.child_path(&item.temp_receipt);
+            let receipt_path = dir.child_path(&receipt_name);
+            match dir.rename(&item.temp_receipt, &receipt_name) {
+                Ok(()) => {
+                    trace_published(Some(&temp_path), &receipt_path);
+                    if let Some(previous) = previous
+                        && previous.receipt.part_number == item.part_number
+                        && is_valid_part_data_file(&previous.data_file, item.part_number)
+                        && previous.data_file != item.data_file
+                    {
+                        superseded_data_files.push(previous.data_file);
+                    }
+                    renamed.push(item);
+                }
+                Err(source) => {
+                    cleanup_uncommitted_part(&dir, &item);
+                    let _ = item
+                        .reply
+                        .send(Err(StorageError::io(&receipt_path, source)));
+                }
+            }
+        }
+
+        if !renamed.is_empty() {
+            let ticket = batcher.begin_dir_sync();
+            match sync_dir(&dir) {
+                Ok(()) => {
+                    batcher.finish_dir_sync(ticket);
+                    // Only remove superseded data files once the replacement
+                    // receipts are durably persisted in the directory.
+                    for old_data_file in superseded_data_files {
+                        let _ = dir.remove_file(&old_data_file);
+                    }
+                    for item in renamed {
+                        let _ = item.reply.send(Ok(()));
+                    }
+                }
+                Err(error) => {
+                    // Renames already ran; keep both old and new data files so
+                    // neither receipt state can become dangling on a crash.
+                    for item in renamed {
+                        let cloned = clone_storage_error_for_key(&error, &item.key);
+                        let _ = item.reply.send(Err(cloned));
+                    }
+                }
+            }
+        }
+
+        drop(lock_file);
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -192,17 +589,33 @@ fn json_error(error: serde_json::Error) -> StorageError {
     }
 }
 
-/// Write `bytes` to `name` in `dir` through a fsynced temporary file and an
-/// atomic rename.
-fn write_durably(dir: &Dir, name: &str, bytes: &[u8]) -> Result<(), StorageError> {
+/// Write `bytes` to a unique temporary file in `dir` and fsync its contents.
+fn write_temp_file(dir: &Dir, bytes: &[u8]) -> Result<String, StorageError> {
     let temp = format!(".{}.tmp", Uuid::new_v4());
     let temp_path = dir.child_path(&temp);
-    let path = dir.child_path(name);
     let result = (|| {
         let mut file = dir.create_new(&temp).map_err(io(&temp_path))?;
         file.write_all(bytes).map_err(io(&temp_path))?;
         file.sync_all().map_err(io(&temp_path))?;
+        trace(DurabilityStep::FileSynced, &temp_path);
+        Ok(())
+    })();
+    if result.is_err() {
+        // Best-effort cleanup preserves the write error.
+        let _ = dir.remove_file(&temp);
+    }
+    result.map(|()| temp)
+}
+
+/// Write `bytes` to `name` in `dir` through a fsynced temporary file and an
+/// atomic rename.
+fn write_durably(dir: &Dir, name: &str, bytes: &[u8]) -> Result<(), StorageError> {
+    let temp = write_temp_file(dir, bytes)?;
+    let temp_path = dir.child_path(&temp);
+    let path = dir.child_path(name);
+    let result = (|| {
         dir.rename(&temp, name).map_err(io(&path))?;
+        trace_published(Some(&temp_path), &path);
         sync_dir(dir)
     })();
     if result.is_err() {
@@ -344,6 +757,7 @@ async fn write_part(
         file.write_all(&chunk).await.map_err(io(&path))?;
     }
     file.sync_all().await.map_err(io(&path))?;
+    trace(DurabilityStep::FileSynced, &path);
     Ok((size, format!("{:x}", hasher.finalize())))
 }
 
@@ -447,6 +861,8 @@ impl MultipartBlobStore for LocalStorageBackend {
                 return Err(error);
             }
         };
+        let committer = self.multipart_committer(&id);
+        let data_sync_needed = committer.ticket_after_create();
         let receipt = PartReceipt {
             part_number,
             size_bytes,
@@ -457,46 +873,76 @@ impl MultipartBlobStore for LocalStorageBackend {
             receipt: receipt.clone(),
             data_file,
         };
-        let key = handle.key.clone();
-        let dir = Arc::clone(&upload.dir);
-        locked(upload.uploads, lock_name(&id), key.clone(), move || {
-            if read_manifest(&dir, &key)?.is_none_or(|manifest| manifest.key != key) {
-                // Best-effort cleanup preserves the original part error.
-                let _ = dir.remove_file(&stored.data_file);
-                return Err(multipart_error(&key, MultipartErrorKind::UnknownUpload));
-            }
-            let receipt_name = part_receipt_name(part_number);
-            // The previous receipt is only needed to reclaim superseded data.
-            // Keep allowing a replacement even if that receipt is damaged.
-            let previous = read_file(&dir, &receipt_name, &key)
-                .inspect_err(|_| {
-                    tracing::warn!("local multipart replacement could not read the old receipt")
-                })
-                .ok()
-                .flatten()
-                .and_then(|bytes| {
-                    serde_json::from_slice::<StoredPart>(&bytes)
-                        .inspect_err(|_| {
-                            tracing::warn!(
-                                "local multipart replacement could not decode the old receipt"
-                            )
-                        })
-                        .ok()
-                });
-            sync_dir(&dir)?;
-            let bytes = serde_json::to_vec(&stored).map_err(json_error)?;
-            write_durably(&dir, &receipt_name, &bytes)?;
-            if let Some(previous) = previous
-                && previous.receipt.part_number == part_number
-                && is_valid_part_data_file(&previous.data_file, part_number)
-                && previous.data_file != stored.data_file
+        let bytes = serde_json::to_vec(&stored).map_err(json_error)?;
+        let temp_dir = Arc::clone(&upload.dir);
+        let temp_key = handle.key.clone();
+        let temp_receipt =
+            match tokio::task::spawn_blocking(move || match write_temp_file(&temp_dir, &bytes) {
+                Ok(temp) => Ok(temp),
+                Err(StorageError::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    if read_manifest(&temp_dir, &temp_key)?
+                        .is_none_or(|manifest| manifest.key != temp_key)
+                    {
+                        Err(multipart_error(
+                            &temp_key,
+                            MultipartErrorKind::UnknownUpload,
+                        ))
+                    } else {
+                        Err(StorageError::io(temp_dir.path(), source))
+                    }
+                }
+                Err(error) => Err(error),
+            })
+            .await
+            .map_err(join_error)?
             {
-                // The replacement receipt is committed, so old part cleanup is best effort.
-                let _ = dir.remove_file(&previous.data_file);
+                Ok(temp) => temp,
+                Err(error) => {
+                    let dir = Arc::clone(&upload.dir);
+                    let name = stored.data_file;
+                    // Best-effort cleanup preserves the original receipt write error.
+                    let _ = tokio::task::spawn_blocking(move || dir.remove_file(&name)).await;
+                    return Err(error);
+                }
+            };
+
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        let should_spawn = {
+            let mut state = committer
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.pending.push_back(PendingPartCommit {
+                key: handle.key.clone(),
+                part_number,
+                data_file: stored.data_file,
+                temp_receipt,
+                data_sync_needed,
+                reply: reply_tx,
+            });
+            if state.leader_active {
+                false
+            } else {
+                state.leader_active = true;
+                true
             }
-            Ok(())
-        })
-        .await?;
+        };
+        if should_spawn {
+            let batcher = Arc::clone(&committer);
+            let uploads = Arc::clone(&upload.uploads);
+            let dir = Arc::clone(&upload.dir);
+            let lock = lock_name(&id);
+            tokio::task::spawn_blocking(move || {
+                run_commit_batches(batcher, uploads, dir, lock);
+            });
+        }
+        reply_rx.await.map_err(|_| StorageError::Provider {
+            backend: StorageBackend::Local.as_str().to_string(),
+            message: "local multipart receipt commit task ended unexpectedly".to_string(),
+            retryable: false,
+        })??;
         Ok(receipt)
     }
 
@@ -576,39 +1022,72 @@ impl MultipartBlobStore for LocalStorageBackend {
                 let temp_path = target.dir.child_path(&temp);
                 let assembled = (|| {
                     let mut output = target.dir.create_new(&temp).map_err(io(&temp_path))?;
-                    let mut hasher = Sha256::new();
-                    let mut size_bytes = 0_u64;
-                    let mut buffer = vec![0_u8; 1024 * 1024];
-                    for part in &stored {
+                    let total_expected_bytes: u64 =
+                        stored.iter().map(|part| part.receipt.size_bytes).sum();
+                    let buffer_len = usize::try_from(total_expected_bytes)
+                        .unwrap_or(1024 * 1024)
+                        .clamp(8 * 1024, 1024 * 1024);
+                    let mut buffer = vec![0_u8; buffer_len];
+                    let (size_bytes, sha256_hex) = if let [part] = stored.as_slice() {
+                        // A single-part upload's part digest is the object
+                        // digest, so one SHA-256 pass both verifies the staged
+                        // file and produces the completion outcome.
                         let path = dir.child_path(&part.data_file);
-                        // Part data is opened like any other read: never through
-                        // a link, and never a file another hard link shares.
                         let mut input = open_existing(&dir, &part.data_file, &key)?;
                         let mut part_size = 0_u64;
-                        let mut part_hasher = Sha256::new();
+                        let mut hasher = Sha256::new();
                         loop {
                             let read = input.read(&mut buffer).map_err(io(&path))?;
                             if read == 0 {
                                 break;
                             }
-                            part_hasher.update(&buffer[..read]);
                             hasher.update(&buffer[..read]);
                             output.write_all(&buffer[..read]).map_err(io(&temp_path))?;
                             part_size += read as u64;
                         }
-                        // A part file changed on disk after its receipt was written.
-                        if part_size != part.receipt.size_bytes
-                            || format!("{:x}", part_hasher.finalize()) != part.receipt.sha256
-                        {
+                        let digest = format!("{:x}", hasher.finalize());
+                        if part_size != part.receipt.size_bytes || digest != part.receipt.sha256 {
                             return Err(multipart_error(&key, MultipartErrorKind::ReceiptMismatch));
                         }
-                        size_bytes += part_size;
-                    }
+                        (part_size, digest)
+                    } else {
+                        let mut hasher = Sha256::new();
+                        let mut size_bytes = 0_u64;
+                        for part in &stored {
+                            let path = dir.child_path(&part.data_file);
+                            // Part data is opened like any other read: never through
+                            // a link, and never a file another hard link shares.
+                            let mut input = open_existing(&dir, &part.data_file, &key)?;
+                            let mut part_size = 0_u64;
+                            let mut part_hasher = Sha256::new();
+                            loop {
+                                let read = input.read(&mut buffer).map_err(io(&path))?;
+                                if read == 0 {
+                                    break;
+                                }
+                                part_hasher.update(&buffer[..read]);
+                                hasher.update(&buffer[..read]);
+                                output.write_all(&buffer[..read]).map_err(io(&temp_path))?;
+                                part_size += read as u64;
+                            }
+                            // A part file changed on disk after its receipt was written.
+                            if part_size != part.receipt.size_bytes
+                                || format!("{:x}", part_hasher.finalize()) != part.receipt.sha256
+                            {
+                                return Err(multipart_error(
+                                    &key,
+                                    MultipartErrorKind::ReceiptMismatch,
+                                ));
+                            }
+                            size_bytes += part_size;
+                        }
+                        (size_bytes, format!("{:x}", hasher.finalize()))
+                    };
                     output.sync_all().map_err(io(&temp_path))?;
                     trace(DurabilityStep::FileSynced, &temp_path);
                     Ok(BlobWriteOutcome {
                         size_bytes,
-                        sha256_hex: format!("{:x}", hasher.finalize()),
+                        sha256_hex,
                     })
                 })();
                 let outcome = match assembled {
@@ -664,6 +1143,7 @@ impl MultipartBlobStore for LocalStorageBackend {
         )
         .await?;
         let lock = lock_name(&id);
+        self.forget_multipart_committer(&id);
         // The upload is gone and its leftover lock can be cleaned up later.
         let _ = tokio::task::spawn_blocking(move || uploads.remove_file(&lock)).await;
         Ok(MultipartCompleteOutcome {
@@ -733,6 +1213,7 @@ impl MultipartBlobStore for LocalStorageBackend {
         .await?;
         if removed {
             let lock = lock_name(&id);
+            self.forget_multipart_committer(&id);
             // The upload is gone and its leftover lock can be cleaned up later.
             let _ = tokio::task::spawn_blocking(move || uploads.remove_file(&lock)).await;
         }

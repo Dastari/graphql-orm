@@ -1070,7 +1070,7 @@ fn checksum(bytes: &[u8]) -> String {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    super::core::encode_hex_lower(bytes)
 }
 
 fn unhex(value: &str) -> Option<Vec<u8>> {

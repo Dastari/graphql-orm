@@ -3,12 +3,49 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-07
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.34.0: sync main 0.33.0 into the breaking release
+
+**No action** beyond the sections below. 0.34.0 combines
+[0.30.0's zeroizing S3 secret](#0300-zeroizing-s3-secret-access-keys) with
+main's [0.32.0 `missing_docs` lint restoration](#0290-to-0320-restore-missing-docs-lint-coverage)
+and [0.33.0 local multipart commit batching and S3 SigV4a trimming](#0320-to-0330-local-multipart-commit-batching-and-s3-sigv4a-trimming).
+
+## 0.32.0 to 0.33.0: local multipart commit batching and S3 SigV4a trimming
+
+**No action.** No public API or stored data format changes. Refresh the
+consumer lockfile with storage `0.33.0`.
+
+- `LocalStorageBackend::upload_part` now writes and fsyncs temporary receipt
+  files outside the upload advisory lock and batches concurrent part receipt
+  commits and directory syncs per upload while preserving strict
+  data-before-receipt crash-safety ordering. Single-part
+  `LocalStorageBackend::complete_multipart` verifies the staged part and
+  computes `sha256_hex` in a single SHA-256 pass.
+- The `s3` feature no longer activates `aws-sdk-s3/sigv4a` (dropping `p256`
+  and related elliptic-curve transitive crates). `S3StorageBackend` always
+  configures a single explicit region and endpoint URL using SigV4; a host that
+  uses AWS S3 Multi-Region Access Points directly on `aws-sdk-s3` elsewhere in
+  its binary can enable `aws-sdk-s3`'s `sigv4a` feature in its own manifest.
+  `md-5` remains enabled under `s3` to preserve retry recognition on
+  S3-compatible providers that omit composite SHA-256 checksums, and the exact
+  `picky` / `picky-krb` pins remain under `smb` for lockfile-free downstream
+  resolutions against `sspi 0.16.1`.
+
+## 0.29.0 to 0.32.0: restore missing-docs lint coverage
+
+**No action.** Versions `0.30.0` and `0.31.0` are reserved on the
+`next/breaking` branch; this release is strictly non-breaking with no public
+API, runtime behavior, or stored data changes. Refresh the consumer lockfile
+with storage `0.32.0`. `[lints.rust]` now enables `missing_docs = "warn"`
+alongside `unsafe_code = "deny"` across all storage targets, and the example
+and integration test crate roots carry crate-level documentation.
 
 ## 0.31.0: sync main 0.29.0 into the breaking release
 

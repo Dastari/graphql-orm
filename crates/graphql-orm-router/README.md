@@ -10,15 +10,35 @@ supersedes: []
 
 # graphql-orm-router
 
+Version 0.33.0 combines 0.32.0's `agql-auth` `v0.28.0` and
+`jsonwebtoken = "=12.0.0"` adoption with main's 0.29.0 shared authority monitor
+hardening and 0.31.0 `missing_docs` lint coverage. See
+[MIGRATION.md](MIGRATION.md#0330-sync-main-0310-into-the-breaking-release).
+
 Version 0.32.0 (skipping `0.31.0` on `main`) uses published `agql-auth`
 `v0.28.0` (commit `9069f57107e24d671e163173268d8a18adc35e07`) for the optional
 `auth-agql` feature and `jsonwebtoken = "=12.0.0"` for direct JWT validation
 (#1119). Hosts that pass Auth types must adopt the same `agql-auth` Git tag.
 See [MIGRATION.md](MIGRATION.md#0300-to-0320-adopt-agql-auth-v0280-and-jsonwebtoken-12-1119).
 
+Version 0.31.0 (non-breaking; `0.30.0` is reserved on `next/breaking`) restores
+`missing_docs = "warn"` under `[lints.rust]` across all router targets and adds
+crate-level docs to the CLI binary, programmatic example, and Unix smoke-test
+targets. No public API or runtime behavior changes. See
+[MIGRATION.md](MIGRATION.md#0290-to-0310-restore-missing-docs-lint-coverage).
+
 Version 0.30.0 merges main's 0.28.0 into the next/breaking line without further
 changes; `0.29.0` stays reserved for main. See
 [MIGRATION.md](MIGRATION.md#0280-to-0300-sync-main-0280-into-the-breaking-release).
+
+Version 0.29.0 hardens the shared WebSocket authority monitor lifecycle:
+respawning the monitor while existing receivers remain subscribed triggers an
+immediate initial broadcast so already-open sockets re-check their recorded
+generations across an abnormal monitor exit, and monitor startup, clean idle
+shutdown, and drop-guard cleanup are serialized under a `std::sync::Mutex`
+(never held across `.await`) so a concurrent subscriber is never stranded
+without a running monitor. See
+[MIGRATION.md](MIGRATION.md#0280-to-0290-shared-authority-monitor-respawn-and-shutdown-handover-hardening).
 
 Version 0.28.0 (non-breaking; `0.27.0` is reserved on `next/breaking`) removes
 per-request `Mutex` and `RwLock` contention on persisted-document pinning and

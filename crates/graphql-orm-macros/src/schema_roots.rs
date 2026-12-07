@@ -130,16 +130,48 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
             return false;
         }
         match args.generated_mutations {
-            GeneratedMutationExposure::All => true,
-            GeneratedMutationExposure::None => false,
-            GeneratedMutationExposure::Allowlist => {
+            GeneratedRootExposure::All => true,
+            GeneratedRootExposure::None => false,
+            GeneratedRootExposure::Allowlist => {
                 generated_mutation_allowlist.contains(&entity.to_string())
             }
-            GeneratedMutationExposure::Denylist => {
+            GeneratedRootExposure::Denylist => {
                 !generated_mutation_denylist.contains(&entity.to_string())
             }
         }
     };
+    let generated_subscription_allowlist: std::collections::BTreeSet<String> = args
+        .generated_subscription_allowlist
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let generated_subscription_denylist: std::collections::BTreeSet<String> = args
+        .generated_subscription_denylist
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let generated_subscription_is_exposed = |entity: &Ident| match args.generated_subscriptions {
+        GeneratedRootExposure::All => true,
+        GeneratedRootExposure::None => false,
+        GeneratedRootExposure::Allowlist => {
+            generated_subscription_allowlist.contains(&entity.to_string())
+        }
+        GeneratedRootExposure::Denylist => {
+            !generated_subscription_denylist.contains(&entity.to_string())
+        }
+    };
+    let subscription_allowlist_checks = args.generated_subscription_allowlist.iter().map(|entity| {
+        let message = format!(
+            "schema_roots!: `{entity}` is listed in `generated_subscription_allowlist` but declares `subscriptions = false`"
+        );
+        quote! {
+            const _: () = ::std::assert!(
+                !#entity::__GOM_SUBSCRIPTIONS_OPTED_OUT,
+                #message
+            );
+        }
+    });
+    let subscription_allowlist_checks = quote! { #(#subscription_allowlist_checks)* };
     let mutation_types: Vec<proc_macro2::TokenStream> = entities
         .iter()
         .filter(|entity| generated_mutation_is_exposed(entity))
@@ -152,7 +184,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
         .iter()
         .map(|entity| {
             let mutations_exposed = generated_mutation_is_exposed(entity);
-            let subscriptions_exposed = true;
+            let subscriptions_exposed = generated_subscription_is_exposed(entity);
             quote! {
                 (
                     <#entity as ::graphql_orm::graphql::orm::GraphqlOperationMetadata>
@@ -508,7 +540,20 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
     let generated_queries = root_field_sources("__GOM_QUERY_ROOT_FIELDS", &|_| true);
     let generated_mutations =
         root_field_sources("__GOM_MUTATION_ROOT_FIELDS", &generated_mutation_is_exposed);
-    let generated_subscriptions = root_field_sources("__GOM_SUBSCRIPTION_ROOT_FIELDS", &|_| true);
+    let generated_subscriptions = root_field_sources(
+        "__GOM_SUBSCRIPTION_ROOT_FIELDS",
+        &generated_subscription_is_exposed,
+    );
+    let non_empty_query_root_check = if custom_op_types.is_empty() && !entities.is_empty() {
+        quote! {
+            const _: () = ::std::assert!(
+                ::graphql_orm::graphql::orm::has_generated_root_fields(&[#(#generated_queries),*]),
+                "schema_roots!: every entity omits generated queries (`queries = false`) and no custom query root is composed; GraphQL schemas require at least one Query field"
+            );
+        }
+    } else {
+        quote! {}
+    };
     let mutation_opt_outs = entities
         .iter()
         .filter(|entity| generated_mutation_is_exposed(entity))
@@ -516,8 +561,13 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
         .collect::<Vec<_>>();
     let subscription_opt_outs = entities
         .iter()
+        .filter(|entity| generated_subscription_is_exposed(entity))
         .map(|entity| quote! { #entity::__GOM_SUBSCRIPTIONS_OPTED_OUT })
         .collect::<Vec<_>>();
+    let exposed_subscription_entities: Vec<&Ident> = entities
+        .iter()
+        .filter(|entity| generated_subscription_is_exposed(entity))
+        .collect();
     let handwritten_queries = handwritten_sources(&custom_op_types.iter().collect::<Vec<_>>());
     let handwritten_mutations =
         handwritten_sources(&extra_mutation_type_streams.iter().collect::<Vec<_>>());
@@ -589,6 +639,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
     };
     let subscription_types: Vec<proc_macro2::TokenStream> = entities
         .iter()
+        .filter(|entity| generated_subscription_is_exposed(entity))
         .map(|entity| {
             let name = quote::format_ident!("{}Subscriptions", entity, span = span);
             quote! { #name }
@@ -679,6 +730,8 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
         );
         return quote! {
             #policy_decision_checks
+            #subscription_allowlist_checks
+            #non_empty_query_root_check
             #query_root
             #operation_catalog_helper
             #root_field_collision_check
@@ -771,7 +824,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
             .extension(::graphql_orm::graphql::input_validation::GeneratedInputValidation)
             .extension(::graphql_orm::graphql::subscriptions::GeneratedSubscriptionAdmission(
                 ::std::iter::IntoIterator::into_iter(
-                    &[#(#entities::__GOM_SUBSCRIPTION_ROOT_FIELDS),*] as &[&[&str]],
+                    &[#(#exposed_subscription_entities::__GOM_SUBSCRIPTION_ROOT_FIELDS),*] as &[&[&str]],
                 ).flat_map(|fields| fields.iter().copied()).collect()
             ));
                 let builder = limits.apply(builder);
@@ -893,6 +946,8 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
 
     quote! {
         #policy_decision_checks
+        #subscription_allowlist_checks
+        #non_empty_query_root_check
         #query_root
         #mutation_root
         #subscription_root
@@ -986,7 +1041,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
             .extension(::graphql_orm::graphql::input_validation::GeneratedInputValidation)
             .extension(::graphql_orm::graphql::subscriptions::GeneratedSubscriptionAdmission(
                 ::std::iter::IntoIterator::into_iter(
-                    &[#(#entities::__GOM_SUBSCRIPTION_ROOT_FIELDS),*] as &[&[&str]],
+                    &[#(#exposed_subscription_entities::__GOM_SUBSCRIPTION_ROOT_FIELDS),*] as &[&[&str]],
                 ).flat_map(|fields| fields.iter().copied()).collect()
             ));
             let builder = limits.apply(builder);
@@ -1043,45 +1098,70 @@ fn emit_chunked_merged(
     types: &[proc_macro2::TokenStream],
     derive_macro: proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
-    let chunk_size = 12usize;
+    const CHUNK_SIZE: usize = 12;
+    let span = proc_macro2::Span::mixed_site();
     let mut chunk_defs = Vec::new();
     let mut root_chunk_idents = Vec::new();
 
-    // Custom ops chunk (Query only)
+    // Custom operation root chunks (Query, Mutation, and Subscription)
     if let Some(ops) = custom_ops
         && !ops.is_empty()
     {
-        let chunk_name = syn::Ident::new(
-            &format!("{}RootCustomOpsChunk", name),
-            proc_macro2::Span::mixed_site(),
-        );
-        let def = quote! {
-            #[derive(#derive_macro, Default)]
-            pub struct #chunk_name(
-                #(#ops),*
-            );
-        };
-        chunk_defs.push(def);
-        root_chunk_idents.push(chunk_name);
+        if ops.len() <= CHUNK_SIZE {
+            let chunk_name = syn::Ident::new(&format!("{}RootCustomOpsChunk", name), span);
+            chunk_defs.push(quote! {
+                #[derive(#derive_macro, Default)]
+                pub struct #chunk_name(
+                    #(#ops),*
+                );
+            });
+            root_chunk_idents.push(chunk_name);
+        } else {
+            for (i, chunk_ops) in ops.chunks(CHUNK_SIZE).enumerate() {
+                let chunk_name = syn::Ident::new(&format!("{}RootCustomOpsChunk{}", name, i), span);
+                chunk_defs.push(quote! {
+                    #[derive(#derive_macro, Default)]
+                    pub struct #chunk_name(
+                        #(#chunk_ops),*
+                    );
+                });
+                root_chunk_idents.push(chunk_name);
+            }
+        }
     }
 
     // Entity type chunks
-    for (i, chunk_types) in types.chunks(chunk_size).enumerate() {
-        let chunk_name = syn::Ident::new(
-            &format!("{}RootChunk{}", name, i),
-            proc_macro2::Span::mixed_site(),
-        );
-        let def = quote! {
+    for (i, chunk_types) in types.chunks(CHUNK_SIZE).enumerate() {
+        let chunk_name = syn::Ident::new(&format!("{}RootChunk{}", name, i), span);
+        chunk_defs.push(quote! {
             #[derive(#derive_macro, Default)]
             pub struct #chunk_name(
                 #(#chunk_types),*
             );
-        };
-        chunk_defs.push(def);
+        });
         root_chunk_idents.push(chunk_name);
     }
 
-    let root_name = syn::Ident::new(&format!("{}Root", name), proc_macro2::Span::mixed_site());
+    // Group chunks hierarchically when more than CHUNK_SIZE chunks exist so
+    // no MergedObject/MergedSubscription tuple ever exceeds CHUNK_SIZE fields.
+    let mut level = 0usize;
+    while root_chunk_idents.len() > CHUNK_SIZE {
+        let mut next_level = Vec::new();
+        for (i, group) in root_chunk_idents.chunks(CHUNK_SIZE).enumerate() {
+            let group_name = syn::Ident::new(&format!("{}RootGroup{}_{}", name, level, i), span);
+            chunk_defs.push(quote! {
+                #[derive(#derive_macro, Default)]
+                pub struct #group_name(
+                    #(#group),*
+                );
+            });
+            next_level.push(group_name);
+        }
+        root_chunk_idents = next_level;
+        level += 1;
+    }
+
+    let root_name = syn::Ident::new(&format!("{}Root", name), span);
     let graphql_name = name;
     quote! {
         #(#chunk_defs)*
@@ -1136,7 +1216,8 @@ struct SchemaRootsArgs {
     max_page_limit: Option<u32>,
     /// Emit `graphql_orm_client_metadata()` (#340, #670, #672).
     client_metadata: bool,
-    generated_mutations: GeneratedMutationExposure,
+    generated_mutations: GeneratedRootExposure,
+    generated_subscriptions: GeneratedRootExposure,
     query_custom_ops: Vec<Ident>,
     entities: Vec<Ident>,
     extra_mutation_types: Vec<Ident>,
@@ -1149,18 +1230,20 @@ struct SchemaRootsArgs {
     semantic_types: Vec<Ident>,
     generated_mutation_allowlist: Vec<Ident>,
     generated_mutation_denylist: Vec<Ident>,
+    generated_subscription_allowlist: Vec<Ident>,
+    generated_subscription_denylist: Vec<Ident>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum GeneratedMutationExposure {
+enum GeneratedRootExposure {
     All,
     None,
     Allowlist,
     Denylist,
 }
 
-impl GeneratedMutationExposure {
-    fn parse(lit: syn::LitStr) -> syn::Result<Self> {
+impl GeneratedRootExposure {
+    fn parse(label: &str, lit: syn::LitStr) -> syn::Result<Self> {
         let span = lit.span();
         match lit.value().as_str() {
             "all" => Ok(Self::All),
@@ -1169,7 +1252,7 @@ impl GeneratedMutationExposure {
             "denylist" => Ok(Self::Denylist),
             _ => Err(syn::Error::new(
                 span,
-                "generated_mutations must be one of \"all\", \"none\", \"allowlist\", or \"denylist\"",
+                format!("{label} must be one of \"all\", \"none\", \"allowlist\", or \"denylist\""),
             )),
         }
     }
@@ -1200,6 +1283,7 @@ impl Parse for SchemaRootsArgs {
         let mut max_page_limit = None;
         let mut client_metadata = None;
         let mut generated_mutations = None;
+        let mut generated_subscriptions = None;
         let mut query_custom_ops = None;
         let mut entities = None;
         let mut extra_mutation_types = None;
@@ -1214,6 +1298,10 @@ impl Parse for SchemaRootsArgs {
         let mut generated_mutation_allowlist_span = None;
         let mut generated_mutation_denylist = None;
         let mut generated_mutation_denylist_span = None;
+        let mut generated_subscription_allowlist = None;
+        let mut generated_subscription_allowlist_span = None;
+        let mut generated_subscription_denylist = None;
+        let mut generated_subscription_denylist_span = None;
 
         while !input.is_empty() {
             let label: Ident = input.parse()?;
@@ -1259,7 +1347,17 @@ impl Parse for SchemaRootsArgs {
             } else if label == "generated_mutations" {
                 reject_duplicate(&generated_mutations, &label)?;
                 let lit: syn::LitStr = input.parse()?;
-                generated_mutations = Some((GeneratedMutationExposure::parse(lit)?, label.span()));
+                generated_mutations = Some((
+                    GeneratedRootExposure::parse("generated_mutations", lit)?,
+                    label.span(),
+                ));
+            } else if label == "generated_subscriptions" {
+                reject_duplicate(&generated_subscriptions, &label)?;
+                let lit: syn::LitStr = input.parse()?;
+                generated_subscriptions = Some((
+                    GeneratedRootExposure::parse("generated_subscriptions", lit)?,
+                    label.span(),
+                ));
             } else if label == "query_custom_ops" {
                 reject_duplicate(&query_custom_ops, &label)?;
                 let content;
@@ -1322,10 +1420,22 @@ impl Parse for SchemaRootsArgs {
                 syn::bracketed!(content in input);
                 generated_mutation_denylist = Some(parse_list(&content)?);
                 generated_mutation_denylist_span = Some(label.span());
+            } else if label == "generated_subscription_allowlist" {
+                reject_duplicate(&generated_subscription_allowlist, &label)?;
+                let content;
+                syn::bracketed!(content in input);
+                generated_subscription_allowlist = Some(parse_list(&content)?);
+                generated_subscription_allowlist_span = Some(label.span());
+            } else if label == "generated_subscription_denylist" {
+                reject_duplicate(&generated_subscription_denylist, &label)?;
+                let content;
+                syn::bracketed!(content in input);
+                generated_subscription_denylist = Some(parse_list(&content)?);
+                generated_subscription_denylist_span = Some(label.span());
             } else {
                 return Err(syn::Error::new(
                     label.span(),
-                    "expected one of `backend`, `schema_policy`, `auth`, `require_policies`, `max_page_limit`, `client_metadata`, `federation`, `generated_mutations`, `query_custom_ops`, `entities`, `extra_query_types`, `extra_mutation_types`, `extra_subscription_types`, `described_query_types`, `described_mutation_types`, `described_subscription_types`, `semantic_custom_operations`, `semantic_types`, `generated_mutation_allowlist`, or `generated_mutation_denylist`",
+                    "expected one of `backend`, `schema_policy`, `auth`, `require_policies`, `max_page_limit`, `client_metadata`, `federation`, `generated_mutations`, `generated_subscriptions`, `query_custom_ops`, `entities`, `extra_query_types`, `extra_mutation_types`, `extra_subscription_types`, `described_query_types`, `described_mutation_types`, `described_subscription_types`, `semantic_custom_operations`, `semantic_types`, `generated_mutation_allowlist`, `generated_mutation_denylist`, `generated_subscription_allowlist`, or `generated_subscription_denylist`",
                 ));
             }
 
@@ -1347,28 +1457,26 @@ impl Parse for SchemaRootsArgs {
         let described_subscription_types = described_subscription_types.unwrap_or_default();
         let semantic_custom_operations = semantic_custom_operations.unwrap_or_default();
         let semantic_types = semantic_types.unwrap_or_default();
-        let (generated_mutations, generated_mutations_span) = generated_mutations.unwrap_or((
-            GeneratedMutationExposure::All,
-            proc_macro2::Span::mixed_site(),
-        ));
+        let (generated_mutations, generated_mutations_span) = generated_mutations
+            .unwrap_or((GeneratedRootExposure::All, proc_macro2::Span::mixed_site()));
         let allowlist_present = generated_mutation_allowlist.is_some();
         let denylist_present = generated_mutation_denylist.is_some();
         let generated_mutation_allowlist = generated_mutation_allowlist.unwrap_or_default();
         let generated_mutation_denylist = generated_mutation_denylist.unwrap_or_default();
 
-        if generated_mutations != GeneratedMutationExposure::Allowlist && allowlist_present {
+        if generated_mutations != GeneratedRootExposure::Allowlist && allowlist_present {
             return Err(syn::Error::new(
                 generated_mutation_allowlist_span.unwrap_or(generated_mutations_span),
                 "`generated_mutation_allowlist` requires `generated_mutations: \"allowlist\"`",
             ));
         }
-        if generated_mutations != GeneratedMutationExposure::Denylist && denylist_present {
+        if generated_mutations != GeneratedRootExposure::Denylist && denylist_present {
             return Err(syn::Error::new(
                 generated_mutation_denylist_span.unwrap_or(generated_mutations_span),
                 "`generated_mutation_denylist` requires `generated_mutations: \"denylist\"`",
             ));
         }
-        if generated_mutations == GeneratedMutationExposure::Allowlist
+        if generated_mutations == GeneratedRootExposure::Allowlist
             && generated_mutation_allowlist.is_empty()
         {
             return Err(syn::Error::new(
@@ -1376,12 +1484,52 @@ impl Parse for SchemaRootsArgs {
                 "`generated_mutations: \"allowlist\"` requires a non-empty `generated_mutation_allowlist`",
             ));
         }
-        if generated_mutations == GeneratedMutationExposure::Denylist
+        if generated_mutations == GeneratedRootExposure::Denylist
             && generated_mutation_denylist.is_empty()
         {
             return Err(syn::Error::new(
                 generated_mutations_span,
                 "`generated_mutations: \"denylist\"` requires a non-empty `generated_mutation_denylist`",
+            ));
+        }
+
+        let (generated_subscriptions, generated_subscriptions_span) = generated_subscriptions
+            .unwrap_or((GeneratedRootExposure::All, proc_macro2::Span::mixed_site()));
+        let subscription_allowlist_present = generated_subscription_allowlist.is_some();
+        let subscription_denylist_present = generated_subscription_denylist.is_some();
+        let generated_subscription_allowlist = generated_subscription_allowlist.unwrap_or_default();
+        let generated_subscription_denylist = generated_subscription_denylist.unwrap_or_default();
+
+        if generated_subscriptions != GeneratedRootExposure::Allowlist
+            && subscription_allowlist_present
+        {
+            return Err(syn::Error::new(
+                generated_subscription_allowlist_span.unwrap_or(generated_subscriptions_span),
+                "`generated_subscription_allowlist` requires `generated_subscriptions: \"allowlist\"`",
+            ));
+        }
+        if generated_subscriptions != GeneratedRootExposure::Denylist
+            && subscription_denylist_present
+        {
+            return Err(syn::Error::new(
+                generated_subscription_denylist_span.unwrap_or(generated_subscriptions_span),
+                "`generated_subscription_denylist` requires `generated_subscriptions: \"denylist\"`",
+            ));
+        }
+        if generated_subscriptions == GeneratedRootExposure::Allowlist
+            && generated_subscription_allowlist.is_empty()
+        {
+            return Err(syn::Error::new(
+                generated_subscriptions_span,
+                "`generated_subscriptions: \"allowlist\"` requires a non-empty `generated_subscription_allowlist`",
+            ));
+        }
+        if generated_subscriptions == GeneratedRootExposure::Denylist
+            && generated_subscription_denylist.is_empty()
+        {
+            return Err(syn::Error::new(
+                generated_subscriptions_span,
+                "`generated_subscriptions: \"denylist\"` requires a non-empty `generated_subscription_denylist`",
             ));
         }
 
@@ -1400,6 +1548,36 @@ impl Parse for SchemaRootsArgs {
                 return Err(syn::Error::new(
                     entity.span(),
                     "`generated_mutation_denylist` entries must also be listed in `entities`",
+                ));
+            }
+        }
+        let mut seen_subscription_allowlist = std::collections::BTreeSet::new();
+        for entity in &generated_subscription_allowlist {
+            if !seen_subscription_allowlist.insert(entity.to_string()) {
+                return Err(syn::Error::new(
+                    entity.span(),
+                    "duplicate `generated_subscription_allowlist` entry",
+                ));
+            }
+            if !entity_names.contains(&entity.to_string()) {
+                return Err(syn::Error::new(
+                    entity.span(),
+                    "`generated_subscription_allowlist` entries must also be listed in `entities`",
+                ));
+            }
+        }
+        let mut seen_subscription_denylist = std::collections::BTreeSet::new();
+        for entity in &generated_subscription_denylist {
+            if !seen_subscription_denylist.insert(entity.to_string()) {
+                return Err(syn::Error::new(
+                    entity.span(),
+                    "duplicate `generated_subscription_denylist` entry",
+                ));
+            }
+            if !entity_names.contains(&entity.to_string()) {
+                return Err(syn::Error::new(
+                    entity.span(),
+                    "`generated_subscription_denylist` entries must also be listed in `entities`",
                 ));
             }
         }
@@ -1476,6 +1654,7 @@ impl Parse for SchemaRootsArgs {
             max_page_limit,
             client_metadata: client_metadata.unwrap_or(false),
             generated_mutations,
+            generated_subscriptions,
             query_custom_ops,
             entities,
             extra_mutation_types,
@@ -1488,6 +1667,84 @@ impl Parse for SchemaRootsArgs {
             semantic_types,
             generated_mutation_allowlist,
             generated_mutation_denylist,
+            generated_subscription_allowlist,
+            generated_subscription_denylist,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emit_chunked_merged_keeps_single_custom_ops_chunk_up_to_twelve() {
+        let custom_ops: Vec<_> = (0..12)
+            .map(|i| {
+                let ident = quote::format_ident!("CustomQ{i}");
+                quote! { #ident }
+            })
+            .collect();
+        let entities = vec![quote! { ItemQueries }];
+        let tokens = emit_chunked_merged(
+            "Query",
+            Some(&custom_ops),
+            &entities,
+            async_graphql_merged_object_derive(),
+        );
+        let rendered = tokens.to_string();
+        assert!(rendered.contains("pub struct QueryRootCustomOpsChunk ("));
+        assert!(!rendered.contains("QueryRootCustomOpsChunk0"));
+        assert!(rendered.contains("pub struct QueryRootChunk0 ("));
+        assert!(!rendered.contains("QueryRootGroup0_0"));
+    }
+
+    #[test]
+    fn emit_chunked_merged_chunks_large_custom_ops_and_groups_deep_roots() {
+        let custom_ops: Vec<_> = (0..28)
+            .map(|i| {
+                let ident = quote::format_ident!("CustomQ{i}");
+                quote! { #ident }
+            })
+            .collect();
+        let entities: Vec<_> = (0..150)
+            .map(|i| {
+                let ident = quote::format_ident!("Entity{i}Queries");
+                quote! { #ident }
+            })
+            .collect();
+        let tokens = emit_chunked_merged(
+            "Query",
+            Some(&custom_ops),
+            &entities,
+            async_graphql_merged_object_derive(),
+        );
+        let file: syn::File = syn::parse2(tokens).expect("valid Rust file");
+        let structs: Vec<_> = file
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                syn::Item::Struct(item_struct) => Some(item_struct),
+                _ => None,
+            })
+            .collect();
+        // No generated MergedObject tuple struct ever exceeds 12 fields.
+        for item_struct in &structs {
+            assert!(
+                item_struct.fields.len() <= 12,
+                "{} has {} fields (> 12)",
+                item_struct.ident,
+                item_struct.fields.len()
+            );
+        }
+        let names: Vec<String> = structs.iter().map(|s| s.ident.to_string()).collect();
+        assert!(names.contains(&"QueryRootCustomOpsChunk0".to_string()));
+        assert!(names.contains(&"QueryRootCustomOpsChunk1".to_string()));
+        assert!(names.contains(&"QueryRootCustomOpsChunk2".to_string()));
+        assert!(names.contains(&"QueryRootChunk0".to_string()));
+        assert!(names.contains(&"QueryRootChunk12".to_string()));
+        assert!(names.contains(&"QueryRootGroup0_0".to_string()));
+        assert!(names.contains(&"QueryRootGroup0_1".to_string()));
+        assert!(names.contains(&"QueryRoot".to_string()));
     }
 }

@@ -1,0 +1,5 @@
+error: `generated_subscriptions: "allowlist"` requires a non-empty `generated_subscription_allowlist`
+  --> tests/ui/schema_roots/generated_subscriptions_allowlist_missing.rs:12:5
+   |
+12 |     generated_subscriptions: "allowlist",
+   |     ^^^^^^^^^^^^^^^^^^^^^^^

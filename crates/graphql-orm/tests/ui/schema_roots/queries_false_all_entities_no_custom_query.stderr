@@ -1,0 +1,7 @@
+error[E0080]: evaluation panicked: schema_roots!: every entity omits generated queries (`queries = false`) and no custom query root is composed; GraphQL schemas require at least one Query field
+  --> tests/ui/schema_roots/queries_false_all_entities_no_custom_query.rs:11:1
+   |
+11 | / schema_roots! {
+12 | |     entities: [Record],
+13 | | }
+   | |_^ evaluation of `_` failed here

@@ -3,12 +3,79 @@ title: "graphql-orm-ai-tool-profiles changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-26
-review_by: 2027-02-11
+last_reviewed: 2026-12-07
+review_by: 2027-06-06
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.53.0 (breaking release)
+
+- **No action beyond 0.49.0.** Syncs main's `0.50.0` (`Arc<Value>` plan-schema
+  sharing, lazy verbose `argument_schema`, lock-free LRU `variable_schema`
+  cache, `Arc<OnceLock<_>>` index caches, zero-allocation byte counting),
+  `0.51.0` (direct `compile_subscription_capability`), and `0.52.0`
+  (`src/query_plans/` submodule decomposition and `tests/query_plans/`
+  integration suite) into the breaking release while preserving every breaking
+  release change from `0.35.0` through `0.49.0`.
+  [Migration](MIGRATION.md#0530-sync-main-0520-into-the-breaking-release)
+
+## Unreleased - 0.52.0
+
+- **Maintainability (internal module decomposition and test organization, #1035):**
+  - Decomposed `src/query_plans.rs` (14,435 LOC) into focused private submodules
+    under `src/query_plans/` (`mod.rs`, `options.rs`, `query.rs`, `aggregate.rs`,
+    `mutation.rs`, `subscription.rs`, `diagnostics.rs`, `finished_schema.rs`,
+    `capability_compile.rs`, `schema.rs`, `generated_shapes.rs`,
+    `input_ownership.rs`, `compile.rs`, `support.rs`, and white-box `tests.rs`)
+    with zero public API, schema, fingerprint, or behavioral changes.
+  - Extracted 45 black-box public-API query-plan tests from `src/query_plans/`
+    into a single grouped integration test binary under `tests/query_plans/`,
+    retaining all 23 white-box internal tests in `src/query_plans/tests.rs`
+    with exact test-count parity (133 tests total).
+  [Migration](MIGRATION.md#0520-internal-query_plans-module-decomposition-and-black-box-test-extraction)
+
+## Unreleased - 0.51.0
+
+- **Performance (subscription capability compilation, #1035):**
+  - Compiled replayable subscription capabilities directly through
+    `compile_subscription_capability`, eliminating wasted query-mode
+    `build_plan_schema`, `build_compact_plan_schema`, `jsonschema::validator_for`,
+    byte-length, and SHA-256 fingerprint work that was previously discarded and
+    overwritten. Compiled schemas, validators, and fingerprints are unchanged.
+- **Docs (#1035):**
+  - Documented the deterministic lazy-rebuild invariant on
+    `AiGraphqlQueryCapability::argument_schema()` (and its mutation and
+    subscription delegates).
+  [Migration](MIGRATION.md#0510-subscription-capability-compilation-and-argument-schema-invariant-docs)
+
+## Unreleased - 0.50.0
+
+- **Performance (plan schemas and variable-schema compilation, #1035):**
+  - Wrapped internal `PlanSchema` JSON Schema storage in `Arc<serde_json::Value>`
+    and switched `AiGraphqlQueryCapability` (and `AiGraphqlMutationCapability`)
+    to retain the verbose JSON Schema 2020-12 `argument_schema` lazily after
+    compile-time validation, byte measurement, and fingerprinting. Clones share
+    both the compact schema and lazily materialized verbose schema via `Arc`,
+    and public method signatures, validation, and fingerprints are unchanged.
+  - Released the internal `std::sync::Mutex` in `variable_schema` before JSON
+    schema construction and `jsonschema::validator_for` compilation so
+    concurrent callers are not serialized, and added bounded LRU eviction at
+    the 128-entry ceiling so cache entries above 128 no longer thrash.
+- **Performance (capability index caches and byte counting, #1035):**
+  - Wrapped `AiCapabilityIndex` lazy caches (`search_terms`,
+    `operation_entries`, `root_search`, and `membership`) in `Arc<OnceLock<_>>`
+    so clones created before first search or admission share compiled inverted
+    indexes and size measurements.
+  - Removed duplicated `AiCapabilityIndexEntry` storage from the per-root
+    search cache by indexing borrowed entries and resolving matches from the
+    index's existing entry maps.
+  - Replaced temporary `Vec<u8>` allocations during entry-size measurement
+    (`compile`, `admitted_entry_bytes`, `oversized_provider_schema`, and
+    catalogue schema capacity checks) with a zero-allocation counting
+    `io::Write` sink.
+  [Migration](MIGRATION.md#0500-plan-schema-sharing-lock-free-variable-schema-compilation-and-index-cache-sharing)
 
 ## Unreleased - 0.49.0 (breaking release)
 

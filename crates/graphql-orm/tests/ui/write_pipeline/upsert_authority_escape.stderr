@@ -1,0 +1,5 @@
+error[E0616]: field `_admission` of struct `orm::write_pipeline::graphql_upsert::GeneratedUpsertState` is private
+  --> tests/ui/write_pipeline/upsert_authority_escape.rs:19:28
+   |
+19 |     let _authority = state._admission.into_authority();
+   |                            ^^^^^^^^^^ private field

@@ -221,6 +221,52 @@ fn write_and_changed_resolvers_use_qualified_names() {
     assert_qualified(event.to_token_stream());
 }
 
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+#[test]
+fn dependent_delete_resolvers_and_adapters_use_qualified_names() {
+    let input: syn::DeriveInput = parse_quote! {
+        #[graphql_entity(
+            table = "dep_records",
+            plural = "DepRecords",
+            dependent_deletes,
+            default_sort = "id ASC"
+        )]
+        pub struct DepRecord {
+            #[primary_key]
+            pub id: i64,
+            pub parent_id: Option<i64>,
+            pub title: String,
+        }
+    };
+    let file = syn::parse2(generate_graphql_operations(&input).unwrap()).unwrap();
+    for method in ["create", "update", "update_many", "delete"] {
+        assert_resolver_on(&file, "DepRecordMutations", method);
+    }
+    for item in &file.items {
+        let Item::Impl(implementation) = item else {
+            continue;
+        };
+        let Some((_, trait_path, _)) = &implementation.trait_ else {
+            continue;
+        };
+        let trait_name = trait_path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string());
+        if matches!(
+            trait_name.as_deref(),
+            Some(
+                "GeneratedDependentWrite"
+                    | "StaticDeleteEntity"
+                    | "GeneratedDelete"
+                    | "GeneratedUpdate"
+            )
+        ) {
+            assert_qualified(implementation.to_token_stream());
+        }
+    }
+}
+
 #[test]
 fn generated_query_catalogue_keeps_the_published_rust_type_spelling() {
     let expansion = generated(false).to_token_stream().to_string();

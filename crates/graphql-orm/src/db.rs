@@ -220,15 +220,14 @@ impl HandleIdentity {
     }
 }
 
-/// Runtime database handle used by generated resolvers and repository helpers.
+/// Shared immutable configuration and runtime handles behind [`Database`].
 ///
-/// `Database` stores the backend pool plus optional runtime policies, hooks,
-/// change-journal state, and schema ownership policy. Cloning a `Database`
-/// clones the pool handle and shared runtime state; it does not open a new
-/// database connection by itself.
-pub struct Database<B: OrmBackend = DefaultBackend> {
-    /// Assigned at construction and by `Clone`; never copied.
-    identity: HandleIdentity,
+/// Cloning a [`Database`] increments one `Arc` reference count and mints a
+/// fresh [`HandleIdentity`]. Builder/setter mutations use `Arc::make_mut` so
+/// modifying a cloned handle preserves copy-on-write value semantics without
+/// affecting sibling handles, while still sharing `event_senders` and
+/// `detached_writes`.
+struct DatabaseInner<B: OrmBackend> {
     pool: Option<B::Pool>,
     // Identity of the connection options backed by the ORM's memory keeper.
     #[cfg(feature = "sqlite")]
@@ -273,16 +272,15 @@ pub struct Database<B: OrmBackend = DefaultBackend> {
     _backend: PhantomData<B>,
 }
 
-impl<B: OrmBackend> Clone for Database<B> {
+impl<B: OrmBackend> Clone for DatabaseInner<B> {
     fn clone(&self) -> Self {
         self.clone_with_pool(self.pool.clone())
     }
 }
 
-impl<B: OrmBackend> Database<B> {
+impl<B: OrmBackend> DatabaseInner<B> {
     fn clone_with_pool(&self, pool: Option<B::Pool>) -> Self {
         Self {
-            identity: HandleIdentity::fresh(),
             #[cfg(feature = "sqlite")]
             sqlite_keeper_options: pool
                 .as_ref()
@@ -322,32 +320,61 @@ impl<B: OrmBackend> Database<B> {
     }
 }
 
+/// Runtime database handle used by generated resolvers and repository helpers.
+///
+/// `Database` stores the backend pool plus optional runtime policies, hooks,
+/// change-journal state, and schema ownership policy. Cloning a `Database`
+/// clones the pool handle and shared runtime state; it does not open a new
+/// database connection by itself.
+pub struct Database<B: OrmBackend = DefaultBackend> {
+    /// Assigned at construction and by `Clone`; never copied.
+    identity: HandleIdentity,
+    inner: Arc<DatabaseInner<B>>,
+}
+
+impl<B: OrmBackend> Clone for Database<B> {
+    fn clone(&self) -> Self {
+        Self {
+            identity: HandleIdentity::fresh(),
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
 impl<B: OrmBackend> std::fmt::Debug for Database<B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut debug = f.debug_struct("Database");
         debug.field("pool", &"DbPool");
-        debug.field("schema_policy", &self.schema_policy);
-        debug.field("pagination_config", &self.pagination_config);
-        debug.field("authorization_mode", &self.authorization_mode);
-        debug.field("subscription_key_limit", &self.subscription_key_limit);
+        debug.field("schema_policy", &self.inner.schema_policy);
+        debug.field("pagination_config", &self.inner.pagination_config);
+        debug.field("authorization_mode", &self.inner.authorization_mode);
+        debug.field("subscription_key_limit", &self.inner.subscription_key_limit);
         debug.field(
             "subscription_authority_recheck_interval",
-            &self.subscription_authority_recheck_interval,
+            &self.inner.subscription_authority_recheck_interval,
         );
         debug.field(
             "system_access",
-            &self.system_access.as_deref().map(|access| &access.name),
+            &self
+                .inner
+                .system_access
+                .as_deref()
+                .map(|access| &access.name),
         );
-        debug.field("has_mutation_hook", &self.mutation_hook.is_some());
+        debug.field("has_mutation_hook", &self.inner.mutation_hook.is_some());
         debug
-            .field("has_entity_policy", &self.entity_policy.is_some())
-            .field("has_row_policy", &self.row_policy.is_some())
-            .field("has_field_policy", &self.field_policy.is_some())
+            .field("has_entity_policy", &self.inner.entity_policy.is_some())
+            .field("has_row_policy", &self.inner.row_policy.is_some())
+            .field("has_field_policy", &self.inner.field_policy.is_some())
             .finish()
     }
 }
 
 impl<B: OrmBackend> Database<B> {
+    fn inner_mut(&mut self) -> &mut DatabaseInner<B> {
+        Arc::make_mut(&mut self.inner)
+    }
+
     fn default_schema_policy() -> SchemaPolicy {
         if B::READ_ONLY {
             SchemaPolicy::ExternalReadOnly
@@ -375,40 +402,42 @@ impl<B: OrmBackend> Database<B> {
 
     fn base(pool: B::Pool, schema_policy: SchemaPolicy) -> Self {
         Self {
-            pool: Some(pool),
-            #[cfg(feature = "sqlite")]
-            sqlite_keeper_options: None,
-            mutation_hook: None,
-            entity_policy: None,
-            field_policy: None,
-            row_policy: None,
-            write_input_transform: None,
-            post_commit_error_handler: None,
-            change_journal_enabled: false,
-            externally_managed_backup_restore: false,
-            schema_policy,
-            pagination_config: PaginationConfig::default(),
-            refuse_oversized_limit: false,
-            expose_uncoded_callback_messages: false,
-            subscription_selection_unsupported_code: false,
-            mutation_error_outcome: false,
-            narrow_bulk_writes_to_read_visibility: true,
-            mssql_snapshot_bulk_write_targets: false,
-            max_page_offset: PaginationConfig::DEFAULT_MAX_OFFSET,
-            authorization_mode: AuthorizationMode::default(),
-            event_senders: Arc::new(EventSenders::default()),
-            detached_writes: Arc::new(DetachedWrites::new(DEFAULT_DETACHED_WRITE_CONCURRENCY)),
-            scan_config: None,
-            page_config: None,
-            read_observer: None,
-            subscription_key_limit: DEFAULT_SUBSCRIPTION_KEY_LIMIT,
-            subscription_authority_recheck_interval:
-                DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
-            system_access: None,
-            scan_cursor_binding: None,
-            propagate_request_authority_to_hooks: false,
             identity: HandleIdentity::fresh(),
-            _backend: PhantomData,
+            inner: Arc::new(DatabaseInner {
+                pool: Some(pool),
+                #[cfg(feature = "sqlite")]
+                sqlite_keeper_options: None,
+                mutation_hook: None,
+                entity_policy: None,
+                field_policy: None,
+                row_policy: None,
+                write_input_transform: None,
+                post_commit_error_handler: None,
+                change_journal_enabled: false,
+                externally_managed_backup_restore: false,
+                schema_policy,
+                pagination_config: PaginationConfig::default(),
+                refuse_oversized_limit: false,
+                expose_uncoded_callback_messages: false,
+                subscription_selection_unsupported_code: false,
+                mutation_error_outcome: false,
+                narrow_bulk_writes_to_read_visibility: true,
+                mssql_snapshot_bulk_write_targets: false,
+                max_page_offset: PaginationConfig::DEFAULT_MAX_OFFSET,
+                authorization_mode: AuthorizationMode::default(),
+                event_senders: Arc::new(EventSenders::default()),
+                detached_writes: Arc::new(DetachedWrites::new(DEFAULT_DETACHED_WRITE_CONCURRENCY)),
+                scan_config: None,
+                page_config: None,
+                read_observer: None,
+                subscription_key_limit: DEFAULT_SUBSCRIPTION_KEY_LIMIT,
+                subscription_authority_recheck_interval:
+                    DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
+                system_access: None,
+                scan_cursor_binding: None,
+                propagate_request_authority_to_hooks: false,
+                _backend: PhantomData,
+            }),
         }
     }
 
@@ -420,42 +449,9 @@ impl<B: OrmBackend> Database<B> {
         H: crate::graphql::orm::MutationHook<B> + 'static,
     {
         let hook: Arc<dyn crate::graphql::orm::MutationHook<B>> = Arc::new(hook);
-        Self {
-            pool: Some(pool),
-            #[cfg(feature = "sqlite")]
-            sqlite_keeper_options: None,
-            mutation_hook: Some(Arc::new(hook)),
-            entity_policy: None,
-            field_policy: None,
-            row_policy: None,
-            write_input_transform: None,
-            post_commit_error_handler: None,
-            change_journal_enabled: false,
-            externally_managed_backup_restore: false,
-            schema_policy: Self::default_schema_policy(),
-            pagination_config: PaginationConfig::default(),
-            refuse_oversized_limit: false,
-            expose_uncoded_callback_messages: false,
-            subscription_selection_unsupported_code: false,
-            mutation_error_outcome: false,
-            narrow_bulk_writes_to_read_visibility: true,
-            mssql_snapshot_bulk_write_targets: false,
-            max_page_offset: PaginationConfig::DEFAULT_MAX_OFFSET,
-            authorization_mode: AuthorizationMode::default(),
-            event_senders: Arc::new(EventSenders::default()),
-            detached_writes: Arc::new(DetachedWrites::new(DEFAULT_DETACHED_WRITE_CONCURRENCY)),
-            scan_config: None,
-            page_config: None,
-            read_observer: None,
-            subscription_key_limit: DEFAULT_SUBSCRIPTION_KEY_LIMIT,
-            subscription_authority_recheck_interval:
-                DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
-            system_access: None,
-            scan_cursor_binding: None,
-            propagate_request_authority_to_hooks: false,
-            identity: HandleIdentity::fresh(),
-            _backend: PhantomData,
-        }
+        let mut db = Self::base(pool, Self::default_schema_policy());
+        db.inner_mut().mutation_hook = Some(Arc::new(hook));
+        db
     }
 
     /// Wrap an existing pool with an entity access policy.
@@ -463,42 +459,9 @@ impl<B: OrmBackend> Database<B> {
     where
         H: crate::graphql::orm::EntityPolicy<B> + 'static,
     {
-        Self {
-            pool: Some(pool),
-            #[cfg(feature = "sqlite")]
-            sqlite_keeper_options: None,
-            mutation_hook: None,
-            entity_policy: Some(Arc::new(policy)),
-            field_policy: None,
-            row_policy: None,
-            write_input_transform: None,
-            post_commit_error_handler: None,
-            change_journal_enabled: false,
-            externally_managed_backup_restore: false,
-            schema_policy: Self::default_schema_policy(),
-            pagination_config: PaginationConfig::default(),
-            refuse_oversized_limit: false,
-            expose_uncoded_callback_messages: false,
-            subscription_selection_unsupported_code: false,
-            mutation_error_outcome: false,
-            narrow_bulk_writes_to_read_visibility: true,
-            mssql_snapshot_bulk_write_targets: false,
-            max_page_offset: PaginationConfig::DEFAULT_MAX_OFFSET,
-            authorization_mode: AuthorizationMode::default(),
-            event_senders: Arc::new(EventSenders::default()),
-            detached_writes: Arc::new(DetachedWrites::new(DEFAULT_DETACHED_WRITE_CONCURRENCY)),
-            scan_config: None,
-            page_config: None,
-            read_observer: None,
-            subscription_key_limit: DEFAULT_SUBSCRIPTION_KEY_LIMIT,
-            subscription_authority_recheck_interval:
-                DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
-            system_access: None,
-            scan_cursor_binding: None,
-            propagate_request_authority_to_hooks: false,
-            identity: HandleIdentity::fresh(),
-            _backend: PhantomData,
-        }
+        let mut db = Self::base(pool, Self::default_schema_policy());
+        db.inner_mut().entity_policy = Some(Arc::new(policy));
+        db
     }
 
     /// Wrap an existing pool with a field access policy.
@@ -506,42 +469,9 @@ impl<B: OrmBackend> Database<B> {
     where
         H: crate::graphql::orm::FieldPolicy<B> + 'static,
     {
-        Self {
-            pool: Some(pool),
-            #[cfg(feature = "sqlite")]
-            sqlite_keeper_options: None,
-            mutation_hook: None,
-            entity_policy: None,
-            field_policy: Some(Arc::new(policy)),
-            row_policy: None,
-            write_input_transform: None,
-            post_commit_error_handler: None,
-            change_journal_enabled: false,
-            externally_managed_backup_restore: false,
-            schema_policy: Self::default_schema_policy(),
-            pagination_config: PaginationConfig::default(),
-            refuse_oversized_limit: false,
-            expose_uncoded_callback_messages: false,
-            subscription_selection_unsupported_code: false,
-            mutation_error_outcome: false,
-            narrow_bulk_writes_to_read_visibility: true,
-            mssql_snapshot_bulk_write_targets: false,
-            max_page_offset: PaginationConfig::DEFAULT_MAX_OFFSET,
-            authorization_mode: AuthorizationMode::default(),
-            event_senders: Arc::new(EventSenders::default()),
-            detached_writes: Arc::new(DetachedWrites::new(DEFAULT_DETACHED_WRITE_CONCURRENCY)),
-            scan_config: None,
-            page_config: None,
-            read_observer: None,
-            subscription_key_limit: DEFAULT_SUBSCRIPTION_KEY_LIMIT,
-            subscription_authority_recheck_interval:
-                DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
-            system_access: None,
-            scan_cursor_binding: None,
-            propagate_request_authority_to_hooks: false,
-            identity: HandleIdentity::fresh(),
-            _backend: PhantomData,
-        }
+        let mut db = Self::base(pool, Self::default_schema_policy());
+        db.inner_mut().field_policy = Some(Arc::new(policy));
+        db
     }
 
     /// Wrap an existing pool with a row access policy.
@@ -549,42 +479,9 @@ impl<B: OrmBackend> Database<B> {
     where
         H: crate::graphql::orm::RowPolicy<B> + 'static,
     {
-        Self {
-            pool: Some(pool),
-            #[cfg(feature = "sqlite")]
-            sqlite_keeper_options: None,
-            mutation_hook: None,
-            entity_policy: None,
-            field_policy: None,
-            row_policy: Some(Arc::new(policy)),
-            write_input_transform: None,
-            post_commit_error_handler: None,
-            change_journal_enabled: false,
-            externally_managed_backup_restore: false,
-            schema_policy: Self::default_schema_policy(),
-            pagination_config: PaginationConfig::default(),
-            refuse_oversized_limit: false,
-            expose_uncoded_callback_messages: false,
-            subscription_selection_unsupported_code: false,
-            mutation_error_outcome: false,
-            narrow_bulk_writes_to_read_visibility: true,
-            mssql_snapshot_bulk_write_targets: false,
-            max_page_offset: PaginationConfig::DEFAULT_MAX_OFFSET,
-            authorization_mode: AuthorizationMode::default(),
-            event_senders: Arc::new(EventSenders::default()),
-            detached_writes: Arc::new(DetachedWrites::new(DEFAULT_DETACHED_WRITE_CONCURRENCY)),
-            scan_config: None,
-            page_config: None,
-            read_observer: None,
-            subscription_key_limit: DEFAULT_SUBSCRIPTION_KEY_LIMIT,
-            subscription_authority_recheck_interval:
-                DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
-            system_access: None,
-            scan_cursor_binding: None,
-            propagate_request_authority_to_hooks: false,
-            identity: HandleIdentity::fresh(),
-            _backend: PhantomData,
-        }
+        let mut db = Self::base(pool, Self::default_schema_policy());
+        db.inner_mut().row_policy = Some(Arc::new(policy));
+        db
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
@@ -595,42 +492,9 @@ impl<B: OrmBackend> Database<B> {
         H: crate::graphql::orm::WriteInputTransform<B> + 'static,
     {
         let transform: Arc<dyn crate::graphql::orm::WriteInputTransform<B>> = Arc::new(transform);
-        Self {
-            pool: Some(pool),
-            #[cfg(feature = "sqlite")]
-            sqlite_keeper_options: None,
-            mutation_hook: None,
-            entity_policy: None,
-            field_policy: None,
-            row_policy: None,
-            write_input_transform: Some(Arc::new(transform)),
-            post_commit_error_handler: None,
-            change_journal_enabled: false,
-            externally_managed_backup_restore: false,
-            schema_policy: Self::default_schema_policy(),
-            pagination_config: PaginationConfig::default(),
-            refuse_oversized_limit: false,
-            expose_uncoded_callback_messages: false,
-            subscription_selection_unsupported_code: false,
-            mutation_error_outcome: false,
-            narrow_bulk_writes_to_read_visibility: true,
-            mssql_snapshot_bulk_write_targets: false,
-            max_page_offset: PaginationConfig::DEFAULT_MAX_OFFSET,
-            authorization_mode: AuthorizationMode::default(),
-            event_senders: Arc::new(EventSenders::default()),
-            detached_writes: Arc::new(DetachedWrites::new(DEFAULT_DETACHED_WRITE_CONCURRENCY)),
-            scan_config: None,
-            page_config: None,
-            read_observer: None,
-            subscription_key_limit: DEFAULT_SUBSCRIPTION_KEY_LIMIT,
-            subscription_authority_recheck_interval:
-                DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
-            system_access: None,
-            scan_cursor_binding: None,
-            propagate_request_authority_to_hooks: false,
-            identity: HandleIdentity::fresh(),
-            _backend: PhantomData,
-        }
+        let mut db = Self::base(pool, Self::default_schema_policy());
+        db.inner_mut().write_input_transform = Some(Arc::new(transform));
+        db
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
@@ -648,42 +512,12 @@ impl<B: OrmBackend> Database<B> {
         F: crate::graphql::orm::FieldPolicy<B> + 'static,
     {
         let mutation_hook: Arc<dyn crate::graphql::orm::MutationHook<B>> = Arc::new(mutation_hook);
-        Self {
-            pool: Some(pool),
-            #[cfg(feature = "sqlite")]
-            sqlite_keeper_options: None,
-            mutation_hook: Some(Arc::new(mutation_hook)),
-            entity_policy: Some(Arc::new(entity_policy)),
-            field_policy: Some(Arc::new(field_policy)),
-            row_policy: None,
-            write_input_transform: None,
-            post_commit_error_handler: None,
-            change_journal_enabled: false,
-            externally_managed_backup_restore: false,
-            schema_policy: Self::default_schema_policy(),
-            pagination_config: PaginationConfig::default(),
-            refuse_oversized_limit: false,
-            expose_uncoded_callback_messages: false,
-            subscription_selection_unsupported_code: false,
-            mutation_error_outcome: false,
-            narrow_bulk_writes_to_read_visibility: true,
-            mssql_snapshot_bulk_write_targets: false,
-            max_page_offset: PaginationConfig::DEFAULT_MAX_OFFSET,
-            authorization_mode: AuthorizationMode::default(),
-            event_senders: Arc::new(EventSenders::default()),
-            detached_writes: Arc::new(DetachedWrites::new(DEFAULT_DETACHED_WRITE_CONCURRENCY)),
-            scan_config: None,
-            page_config: None,
-            read_observer: None,
-            subscription_key_limit: DEFAULT_SUBSCRIPTION_KEY_LIMIT,
-            subscription_authority_recheck_interval:
-                DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
-            system_access: None,
-            scan_cursor_binding: None,
-            propagate_request_authority_to_hooks: false,
-            identity: HandleIdentity::fresh(),
-            _backend: PhantomData,
-        }
+        let mut db = Self::base(pool, Self::default_schema_policy());
+        let inner = db.inner_mut();
+        inner.mutation_hook = Some(Arc::new(mutation_hook));
+        inner.entity_policy = Some(Arc::new(entity_policy));
+        inner.field_policy = Some(Arc::new(field_policy));
+        db
     }
 
     /// Return the backend pool used by generated code.
@@ -704,7 +538,7 @@ impl<B: OrmBackend> Database<B> {
     /// Snapshot policy views and their clones refuse access. An attempt
     /// made on the snapshot task also invalidates that snapshot.
     pub fn try_pool(&self) -> crate::Result<&B::Pool> {
-        self.pool.as_ref().ok_or_else(|| {
+        self.inner.pool.as_ref().ok_or_else(|| {
             #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
             if let Err(error) = crate::graphql::orm::ensure_sql_write_allowed() {
                 return error;
@@ -718,9 +552,12 @@ impl<B: OrmBackend> Database<B> {
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
     pub(crate) fn snapshot_policy_view(&self) -> Self {
-        let mut view = self.clone_with_pool(None);
-        view.externally_managed_backup_restore = self.backup_restore_is_externally_managed();
-        view
+        let mut inner = self.inner.clone_with_pool(None);
+        inner.externally_managed_backup_restore = self.backup_restore_is_externally_managed();
+        Self {
+            identity: HandleIdentity::fresh(),
+            inner: Arc::new(inner),
+        }
     }
 
     /// Whether another system owns backup and restore for this database handle.
@@ -728,21 +565,22 @@ impl<B: OrmBackend> Database<B> {
     /// See [`DatabaseBuilder::externally_managed_backup_restore`].
     pub fn backup_restore_is_externally_managed(&self) -> bool {
         #[cfg(feature = "mssql")]
-        if let Some(pool) = &self.pool
+        if let Some(pool) = &self.inner.pool
             && let Some(pool) = (pool as &dyn Any).downcast_ref::<mssql::MssqlPool>()
         {
             return pool.externally_managed_backup_restore;
         }
-        self.externally_managed_backup_restore
+        self.inner.externally_managed_backup_restore
     }
 
     /// Configure who owns backup and restore for this database handle.
     ///
     /// See [`DatabaseBuilder::externally_managed_backup_restore`].
     pub fn with_externally_managed_backup_restore(mut self, enabled: bool) -> Self {
-        self.externally_managed_backup_restore = enabled;
+        let inner = self.inner_mut();
+        inner.externally_managed_backup_restore = enabled;
         #[cfg(feature = "mssql")]
-        if let Some(pool) = &mut self.pool
+        if let Some(pool) = &mut inner.pool
             && let Some(pool) = (pool as &mut dyn Any).downcast_mut::<mssql::MssqlPool>()
         {
             pool.externally_managed_backup_restore = enabled;
@@ -752,30 +590,31 @@ impl<B: OrmBackend> Database<B> {
 
     /// Return the schema ownership policy attached to this database handle.
     pub fn schema_policy(&self) -> SchemaPolicy {
-        self.schema_policy
+        self.inner.schema_policy
     }
 
     /// Update the schema ownership policy in place.
     pub fn set_schema_policy(&mut self, schema_policy: SchemaPolicy) {
-        self.schema_policy = schema_policy;
+        self.inner_mut().schema_policy = schema_policy;
     }
 
     /// Return a copy of this handle with a different schema ownership policy.
     pub fn with_schema_policy(mut self, schema_policy: SchemaPolicy) -> Self {
-        self.schema_policy = schema_policy;
+        self.inner_mut().schema_policy = schema_policy;
         self
     }
 
     /// Client page limits and the opt-in oversized-limit refusal policy.
     pub fn client_pagination_config(&self) -> crate::graphql::orm::ClientPaginationConfig {
-        self.pagination_config
-            .into_client_policy(self.refuse_oversized_limit)
-            .with_max_offset(self.max_page_offset)
+        self.inner
+            .pagination_config
+            .into_client_policy(self.inner.refuse_oversized_limit)
+            .with_max_offset(self.inner.max_page_offset)
     }
 
     /// Set whether oversized GraphQL page limits are refused instead of reduced.
     pub fn with_oversized_page_limit_refusal(mut self, refuse: bool) -> Self {
-        self.refuse_oversized_limit = refuse;
+        self.inner_mut().refuse_oversized_limit = refuse;
         self
     }
 
@@ -784,7 +623,7 @@ impl<B: OrmBackend> Database<B> {
     /// [`UncodedCallbackMessages`](crate::graphql::errors::UncodedCallbackMessages).
     /// Off by default.
     pub fn exposes_uncoded_callback_messages(&self) -> bool {
-        self.expose_uncoded_callback_messages
+        self.inner.expose_uncoded_callback_messages
     }
 
     /// Return a copy whose generated schemas render, or hide, the text of an
@@ -796,7 +635,7 @@ impl<B: OrmBackend> Database<B> {
     /// (or a clone of it) after the call. Off by default: an uncoded error is
     /// `INTERNAL_ERROR` with the default message.
     pub fn with_uncoded_callback_messages_exposed(mut self, expose: bool) -> Self {
-        self.expose_uncoded_callback_messages = expose;
+        self.inner_mut().expose_uncoded_callback_messages = expose;
         self
     }
 
@@ -804,41 +643,41 @@ impl<B: OrmBackend> Database<B> {
     /// with `SUBSCRIPTION_SELECTION_UNSUPPORTED`; see
     /// [`DatabaseBuilder::subscription_selection_unsupported_code`].
     pub fn subscription_selection_unsupported_code_enabled(&self) -> bool {
-        self.subscription_selection_unsupported_code
+        self.inner.subscription_selection_unsupported_code
     }
 
     /// Return a copy of this handle that refuses an unstreamable generated
     /// subscription selection with `SUBSCRIPTION_SELECTION_UNSUPPORTED`; see
     /// [`DatabaseBuilder::subscription_selection_unsupported_code`].
     pub fn with_subscription_selection_unsupported_code(mut self, enabled: bool) -> Self {
-        self.subscription_selection_unsupported_code = enabled;
+        self.inner_mut().subscription_selection_unsupported_code = enabled;
         self
     }
 
     /// Whether generated mutation root errors carry `extensions.outcome`; see
     /// [`DatabaseBuilder::mutation_error_outcome`].
     pub fn mutation_error_outcome_enabled(&self) -> bool {
-        self.mutation_error_outcome
+        self.inner.mutation_error_outcome
     }
 
     /// Return a copy of this handle whose generated mutation root errors
     /// carry `extensions.outcome`; see [`DatabaseBuilder::mutation_error_outcome`].
     pub fn with_mutation_error_outcome(mut self, enabled: bool) -> Self {
-        self.mutation_error_outcome = enabled;
+        self.inner_mut().mutation_error_outcome = enabled;
         self
     }
 
     /// Whether generated GraphQL bulk writes narrow their targets by read
     /// visibility; see [`DatabaseBuilder::narrow_bulk_writes_to_read_visibility`].
     pub fn narrow_bulk_writes_to_read_visibility_enabled(&self) -> bool {
-        self.narrow_bulk_writes_to_read_visibility
+        self.inner.narrow_bulk_writes_to_read_visibility
     }
 
     /// Return a copy of this handle whose generated GraphQL bulk writes narrow
     /// their targets by read visibility; see
     /// [`DatabaseBuilder::narrow_bulk_writes_to_read_visibility`].
     pub fn with_narrow_bulk_writes_to_read_visibility(mut self, enabled: bool) -> Self {
-        self.narrow_bulk_writes_to_read_visibility = enabled;
+        self.inner_mut().narrow_bulk_writes_to_read_visibility = enabled;
         self
     }
 
@@ -846,37 +685,37 @@ impl<B: OrmBackend> Database<B> {
     /// snapshots instead of the serializable locking read; see
     /// [`DatabaseBuilder::mssql_snapshot_bulk_write_targets`].
     pub fn mssql_snapshot_bulk_write_targets_enabled(&self) -> bool {
-        self.mssql_snapshot_bulk_write_targets
+        self.inner.mssql_snapshot_bulk_write_targets
     }
 
     /// Return a copy of this handle whose narrowed SQL Server bulk writes
     /// select their targets from snapshots; see
     /// [`DatabaseBuilder::mssql_snapshot_bulk_write_targets`].
     pub fn with_mssql_snapshot_bulk_write_targets(mut self, enabled: bool) -> Self {
-        self.mssql_snapshot_bulk_write_targets = enabled;
+        self.inner_mut().mssql_snapshot_bulk_write_targets = enabled;
         self
     }
 
     /// Set the largest client page offset served, or `None` for unbounded
     /// client offsets; see [`DatabaseBuilder::max_page_offset`].
     pub fn with_max_page_offset(mut self, max_offset: Option<i64>) -> Self {
-        self.max_page_offset = max_offset;
+        self.inner_mut().max_page_offset = max_offset;
         self
     }
 
     /// Return pagination defaults and caps used by generated connection resolvers.
     pub fn pagination_config(&self) -> PaginationConfig {
-        self.pagination_config
+        self.inner.pagination_config
     }
 
     /// Update pagination defaults and caps in place.
     pub fn set_pagination_config(&mut self, pagination_config: PaginationConfig) {
-        self.pagination_config = pagination_config;
+        self.inner_mut().pagination_config = pagination_config;
     }
 
     /// Return a copy of this handle with different pagination defaults and caps.
     pub fn with_pagination_config(mut self, pagination_config: PaginationConfig) -> Self {
-        self.pagination_config = pagination_config;
+        self.inner_mut().pagination_config = pagination_config;
         self
     }
 
@@ -886,6 +725,7 @@ impl<B: OrmBackend> Database<B> {
     /// [`DEFAULT_EVENT_CHANNEL_CAPACITY`].
     pub fn event_channel_capacity(&self) -> usize {
         match self
+            .inner
             .event_senders
             .capacity
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -901,7 +741,8 @@ impl<B: OrmBackend> Database<B> {
     /// subscription or event. A zero capacity selects the default. Memory is
     /// bounded by the capacity times the size of one event, per entity type.
     pub fn set_event_channel_capacity(&self, capacity: usize) {
-        self.event_senders
+        self.inner
+            .event_senders
             .capacity
             .store(capacity, std::sync::atomic::Ordering::Relaxed);
     }
@@ -912,7 +753,7 @@ impl<B: OrmBackend> Database<B> {
     /// on, so a policy calls this to tell a labelled worker or hook scope from
     /// a caller with no authority. `None` is not system authority.
     pub fn system_access(&self) -> Option<&crate::graphql::auth::SystemAccess> {
-        self.system_access.as_deref()
+        self.inner.system_access.as_deref()
     }
 
     /// Return a copy of this handle that presents `access` to policies.
@@ -927,7 +768,7 @@ impl<B: OrmBackend> Database<B> {
     /// data, where it would present the worker's name on client requests; a
     /// policy should also check that `ctx` is `None`.
     pub fn with_system_access(mut self, access: crate::graphql::auth::SystemAccess) -> Self {
-        self.system_access = Some(Arc::new(access));
+        self.inner_mut().system_access = Some(Arc::new(access));
         self
     }
 
@@ -938,7 +779,7 @@ impl<B: OrmBackend> Database<B> {
     /// carries a mutation hook's originating request: that belongs to the
     /// hook's transaction.
     pub fn policy_authority(&self) -> crate::graphql::auth::PolicyAuthority<'_> {
-        crate::graphql::auth::PolicyAuthority::new(self.system_access.as_deref(), None)
+        crate::graphql::auth::PolicyAuthority::new(self.inner.system_access.as_deref(), None)
     }
 
     /// This handle's identity.
@@ -948,18 +789,18 @@ impl<B: OrmBackend> Database<B> {
 
     /// The detached generated writes tracked for this handle's database.
     pub(crate) fn detached_writes(&self) -> &Arc<DetachedWrites> {
-        &self.detached_writes
+        &self.inner.detached_writes
     }
 
     /// [`DatabaseBuilder::detached_write_concurrency`].
     pub fn detached_write_concurrency(&self) -> usize {
-        self.detached_writes.limit
+        self.inner.detached_writes.limit
     }
 
     /// How many generated writes are still finishing after their callers
     /// dropped them; see [`Self::drain_detached_writes`].
     pub fn detached_writes_in_flight(&self) -> usize {
-        self.detached_writes.in_flight()
+        self.inner.detached_writes.in_flight()
     }
 
     /// Wait until no generated write is still finishing after its caller
@@ -979,26 +820,26 @@ impl<B: OrmBackend> Database<B> {
     /// own; wrap it in a shutdown timeout (for example
     /// `tokio::time::timeout`) if an action might stall.
     pub async fn drain_detached_writes(&self) {
-        self.detached_writes.drain().await;
+        self.inner.detached_writes.drain().await;
     }
 
     /// Whether a generated GraphQL mutation presents its request's authority
     /// to policies for its mutation hook's nested operations; see
     /// [`DatabaseBuilder::propagate_request_authority_to_hooks`].
     pub fn propagates_request_authority_to_hooks(&self) -> bool {
-        self.propagate_request_authority_to_hooks
+        self.inner.propagate_request_authority_to_hooks
     }
 
     /// Set
     /// [`DatabaseBuilder::propagate_request_authority_to_hooks`] on this handle.
     pub fn with_request_authority_propagated_to_hooks(mut self, enabled: bool) -> Self {
-        self.propagate_request_authority_to_hooks = enabled;
+        self.inner_mut().propagate_request_authority_to_hooks = enabled;
         self
     }
 
     /// Return a copy of this handle that presents no system access.
     pub fn without_system_access(mut self) -> Self {
-        self.system_access = None;
+        self.inner_mut().system_access = None;
         self
     }
 
@@ -1006,30 +847,30 @@ impl<B: OrmBackend> Database<B> {
     /// subscription accepts. A longer list is refused with `INVALID_INPUT` at
     /// admission. Defaults to [`DEFAULT_SUBSCRIPTION_KEY_LIMIT`].
     pub fn subscription_key_limit(&self) -> usize {
-        self.subscription_key_limit
+        self.inner.subscription_key_limit
     }
 
     /// Update the maximum `Keys` list length for generated `Changed` subscriptions in place.
     pub fn set_subscription_key_limit(&mut self, limit: usize) {
-        self.subscription_key_limit = limit;
+        self.inner_mut().subscription_key_limit = limit;
     }
 
     /// Return a copy of this handle with a different maximum `Keys` list length.
     pub fn with_subscription_key_limit(mut self, limit: usize) -> Self {
-        self.subscription_key_limit = limit;
+        self.inner_mut().subscription_key_limit = limit;
         self
     }
 
     /// Base period for event-independent subscriber authority checks on new Changed and CacheSync streams.
     /// Defaults to 30 seconds; each period adds independently chosen 0–10% jitter.
     pub fn subscription_authority_recheck_interval(&self) -> std::time::Duration {
-        self.subscription_authority_recheck_interval
+        self.inner.subscription_authority_recheck_interval
     }
 
     /// Set the base authority-check period for new Changed and CacheSync streams on this handle.
     /// Values are clamped to 1–300 seconds. Existing streams retain their schedule.
     pub fn set_subscription_authority_recheck_interval(&mut self, interval: std::time::Duration) {
-        self.subscription_authority_recheck_interval = interval.clamp(
+        self.inner_mut().subscription_authority_recheck_interval = interval.clamp(
             std::time::Duration::from_secs(1),
             std::time::Duration::from_secs(300),
         );
@@ -1047,17 +888,17 @@ impl<B: OrmBackend> Database<B> {
 
     /// Return the authorization policy enforcement mode.
     pub fn authorization_mode(&self) -> AuthorizationMode {
-        self.authorization_mode
+        self.inner.authorization_mode
     }
 
     /// Update the authorization policy enforcement mode in place.
     pub fn set_authorization_mode(&mut self, authorization_mode: AuthorizationMode) {
-        self.authorization_mode = authorization_mode;
+        self.inner_mut().authorization_mode = authorization_mode;
     }
 
     /// Return a copy of this handle with a different authorization mode.
     pub fn with_authorization_mode(mut self, authorization_mode: AuthorizationMode) -> Self {
-        self.authorization_mode = authorization_mode;
+        self.inner_mut().authorization_mode = authorization_mode;
         self
     }
 
@@ -1068,18 +909,18 @@ impl<B: OrmBackend> Database<B> {
 
     /// Enable change journal recording on supported generated write paths.
     pub fn with_change_journal(mut self) -> Self {
-        self.change_journal_enabled = true;
+        self.inner_mut().change_journal_enabled = true;
         self
     }
 
     /// Set whether supported generated write paths record to the change journal.
     pub fn set_change_journal_enabled(&mut self, enabled: bool) {
-        self.change_journal_enabled = enabled;
+        self.inner_mut().change_journal_enabled = enabled;
     }
 
     /// Return whether change journal recording is enabled on this handle.
     pub fn change_journal_enabled(&self) -> bool {
-        self.change_journal_enabled
+        self.inner.change_journal_enabled
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
@@ -1090,7 +931,7 @@ impl<B: OrmBackend> Database<B> {
         H: crate::graphql::orm::MutationHook<B> + 'static,
     {
         let hook: Arc<dyn crate::graphql::orm::MutationHook<B>> = Arc::new(hook);
-        self.mutation_hook = Some(Arc::new(hook));
+        self.inner_mut().mutation_hook = Some(Arc::new(hook));
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
@@ -1099,7 +940,8 @@ impl<B: OrmBackend> Database<B> {
     where
         B: WriteBackend,
     {
-        self.mutation_hook
+        self.inner
+            .mutation_hook
             .as_ref()
             .and_then(|hook| hook.downcast_ref::<Arc<dyn crate::graphql::orm::MutationHook<B>>>())
     }
@@ -1109,12 +951,12 @@ impl<B: OrmBackend> Database<B> {
     where
         H: crate::graphql::orm::EntityPolicy<B> + 'static,
     {
-        self.entity_policy = Some(Arc::new(policy));
+        self.inner_mut().entity_policy = Some(Arc::new(policy));
     }
 
     /// Return the installed entity access policy, if any.
     pub fn entity_policy(&self) -> Option<&Arc<dyn crate::graphql::orm::EntityPolicy<B>>> {
-        self.entity_policy.as_ref()
+        self.inner.entity_policy.as_ref()
     }
 
     /// Install or replace the field access policy on this handle.
@@ -1122,12 +964,12 @@ impl<B: OrmBackend> Database<B> {
     where
         H: crate::graphql::orm::FieldPolicy<B> + 'static,
     {
-        self.field_policy = Some(Arc::new(policy));
+        self.inner_mut().field_policy = Some(Arc::new(policy));
     }
 
     /// Return the installed field access policy, if any.
     pub fn field_policy(&self) -> Option<&Arc<dyn crate::graphql::orm::FieldPolicy<B>>> {
-        self.field_policy.as_ref()
+        self.inner.field_policy.as_ref()
     }
 
     /// Return whether read decisions for `(entity_name, field_name, policy_key)`
@@ -1140,7 +982,7 @@ impl<B: OrmBackend> Database<B> {
         field_name: &'static str,
         policy_key: Option<&'static str>,
     ) -> bool {
-        self.field_policy.as_ref().is_none_or(|policy| {
+        self.inner.field_policy.as_ref().is_none_or(|policy| {
             policy.is_read_field_row_independent(entity_name, field_name, policy_key)
         })
     }
@@ -1150,7 +992,7 @@ impl<B: OrmBackend> Database<B> {
     where
         H: crate::graphql::orm::RowPolicy<B> + 'static,
     {
-        self.row_policy = Some(Arc::new(policy));
+        self.inner_mut().row_policy = Some(Arc::new(policy));
     }
 
     /// Refuse exposed generated Keyset roots the installed row policy declares
@@ -1199,8 +1041,8 @@ impl<B: OrmBackend> Database<B> {
         entities: &[&crate::graphql::orm::EntityMetadata],
     ) -> Vec<crate::graphql::orm::KeysetReadPolicyError> {
         crate::graphql::orm::keyset_read_policy_findings(
-            self.row_policy.as_deref(),
-            self.authorization_mode != AuthorizationMode::LegacyPermissive,
+            self.inner.row_policy.as_deref(),
+            self.inner.authorization_mode != AuthorizationMode::LegacyPermissive,
             catalog,
             entities,
         )
@@ -1208,7 +1050,7 @@ impl<B: OrmBackend> Database<B> {
 
     /// Return the installed row access policy, if any.
     pub fn row_policy(&self) -> Option<&Arc<dyn crate::graphql::orm::RowPolicy<B>>> {
-        self.row_policy.as_ref()
+        self.inner.row_policy.as_ref()
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
@@ -1219,7 +1061,7 @@ impl<B: OrmBackend> Database<B> {
         H: crate::graphql::orm::WriteInputTransform<B> + 'static,
     {
         let transform: Arc<dyn crate::graphql::orm::WriteInputTransform<B>> = Arc::new(transform);
-        self.write_input_transform = Some(Arc::new(transform));
+        self.inner_mut().write_input_transform = Some(Arc::new(transform));
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
@@ -1230,9 +1072,12 @@ impl<B: OrmBackend> Database<B> {
     where
         B: WriteBackend,
     {
-        self.write_input_transform.as_ref().and_then(|transform| {
-            transform.downcast_ref::<Arc<dyn crate::graphql::orm::WriteInputTransform<B>>>()
-        })
+        self.inner
+            .write_input_transform
+            .as_ref()
+            .and_then(|transform| {
+                transform.downcast_ref::<Arc<dyn crate::graphql::orm::WriteInputTransform<B>>>()
+            })
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
@@ -1243,7 +1088,7 @@ impl<B: OrmBackend> Database<B> {
         H: crate::graphql::orm::PostCommitErrorHandler<B> + 'static,
     {
         let handler: Arc<dyn crate::graphql::orm::PostCommitErrorHandler<B>> = Arc::new(handler);
-        self.post_commit_error_handler = Some(Arc::new(handler));
+        self.inner_mut().post_commit_error_handler = Some(Arc::new(handler));
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
@@ -1254,9 +1099,12 @@ impl<B: OrmBackend> Database<B> {
     where
         B: WriteBackend,
     {
-        self.post_commit_error_handler.as_ref().and_then(|handler| {
-            handler.downcast_ref::<Arc<dyn crate::graphql::orm::PostCommitErrorHandler<B>>>()
-        })
+        self.inner
+            .post_commit_error_handler
+            .as_ref()
+            .and_then(|handler| {
+                handler.downcast_ref::<Arc<dyn crate::graphql::orm::PostCommitErrorHandler<B>>>()
+            })
     }
 
     /// Register or replace the broadcast sender for event type `T`.
@@ -1267,6 +1115,7 @@ impl<B: OrmBackend> Database<B> {
         T: Clone + Send + Sync + 'static,
     {
         let mut streams = self
+            .inner
             .event_senders
             .changed_replay
             .lock()
@@ -1282,7 +1131,7 @@ impl<B: OrmBackend> Database<B> {
             stream.retire();
             streams.remove(&TypeId::of::<T>());
         }
-        let mut senders = match self.event_senders.senders.write() {
+        let mut senders = match self.inner.event_senders.senders.write() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
@@ -1298,7 +1147,7 @@ impl<B: OrmBackend> Database<B> {
             return sender;
         }
 
-        let mut senders = match self.event_senders.senders.write() {
+        let mut senders = match self.inner.event_senders.senders.write() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
@@ -1320,7 +1169,7 @@ impl<B: OrmBackend> Database<B> {
     where
         T: Clone + Send + Sync + 'static,
     {
-        let senders = match self.event_senders.senders.read() {
+        let senders = match self.inner.event_senders.senders.read() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
@@ -1341,6 +1190,7 @@ impl<B: OrmBackend> Database<B> {
     {
         use crate::graphql::subscriptions::replay::ChangedReplay;
         let mut streams = self
+            .inner
             .event_senders
             .changed_replay
             .lock()
@@ -1423,12 +1273,12 @@ impl<B: OrmBackend> Database<B> {
         surface: crate::graphql::orm::EntityAccessSurface,
     ) -> async_graphql::Result<bool> {
         if kind == crate::graphql::orm::EntityAccessKind::Write
-            && !self.schema_policy.allows_entity_writes()
+            && !self.inner.schema_policy.allows_entity_writes()
         {
             return Ok(false);
         }
         if surface == crate::graphql::orm::EntityAccessSurface::RetentionMaintenance
-            && self.entity_policy.is_none()
+            && self.inner.entity_policy.is_none()
         {
             return Err(OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured)
                 .with_internal(format!(
@@ -1437,7 +1287,7 @@ impl<B: OrmBackend> Database<B> {
                 .into_graphql_error());
         }
 
-        if let Some(policy) = &self.entity_policy {
+        if let Some(policy) = &self.inner.entity_policy {
             return policy
                 .can_access_entity_with_authority(
                     authority,
@@ -1450,7 +1300,7 @@ impl<B: OrmBackend> Database<B> {
                 )
                 .await;
         }
-        missing_policy_access(self.authorization_mode, PolicyScope::Entity, policy_key.is_some(), || {
+        missing_policy_access(self.inner.authorization_mode, PolicyScope::Entity, policy_key.is_some(), || {
             format!("entity {entity_name} declares a policy key but no entity policy provider is registered")
         })
         .map_err(OrmPublicError::into_graphql_error)
@@ -1520,12 +1370,12 @@ impl<B: OrmBackend> Database<B> {
         policy_key: Option<&'static str>,
         record: Option<&(dyn Any + Send + Sync)>,
     ) -> async_graphql::Result<bool> {
-        if let Some(policy) = &self.field_policy {
+        if let Some(policy) = &self.inner.field_policy {
             return policy
                 .can_read_field(ctx, self, entity_name, field_name, policy_key, record)
                 .await;
         }
-        missing_policy_access(self.authorization_mode, PolicyScope::Field, policy_key.is_some(), || {
+        missing_policy_access(self.inner.authorization_mode, PolicyScope::Field, policy_key.is_some(), || {
             format!("field {entity_name}.{field_name} declares a policy key but no field policy provider is registered")
         })
         .map_err(OrmPublicError::into_graphql_error)
@@ -1545,10 +1395,10 @@ impl<B: OrmBackend> Database<B> {
         record: Option<&(dyn Any + Send + Sync)>,
         value: Option<&(dyn Any + Send + Sync)>,
     ) -> async_graphql::Result<bool> {
-        if !self.schema_policy.allows_entity_writes() {
+        if !self.inner.schema_policy.allows_entity_writes() {
             return Ok(false);
         }
-        if let Some(policy) = &self.field_policy {
+        if let Some(policy) = &self.inner.field_policy {
             return policy
                 .can_write_field(
                     ctx,
@@ -1561,7 +1411,7 @@ impl<B: OrmBackend> Database<B> {
                 )
                 .await;
         }
-        missing_policy_access(self.authorization_mode, PolicyScope::Field, policy_key.is_some(), || {
+        missing_policy_access(self.inner.authorization_mode, PolicyScope::Field, policy_key.is_some(), || {
             format!("field {entity_name}.{field_name} declares a write policy key but no field policy provider is registered")
         })
         .map_err(OrmPublicError::into_graphql_error)
@@ -1586,6 +1436,7 @@ impl<B: OrmBackend> Database<B> {
             .await?;
         if allowed
             || self
+                .inner
                 .field_policy
                 .as_ref()
                 .is_some_and(|policy| policy.ignore_denied_field_write(entity_name, field_name))
@@ -1658,7 +1509,7 @@ impl<B: OrmBackend> Database<B> {
         record: Option<&(dyn Any + Send + Sync)>,
     ) -> Result<(), OrmPublicError> {
         let access = self.repository_access(access);
-        let allowed = if let Some(policy) = &self.field_policy {
+        let allowed = if let Some(policy) = &self.inner.field_policy {
             policy
                 .can_read_repository_field_with_authority(
                     self.policy_authority(),
@@ -1673,7 +1524,7 @@ impl<B: OrmBackend> Database<B> {
                 .map_err(OrmPublicError::from_callback)?
         } else {
             missing_policy_access(
-                self.authorization_mode,
+                self.inner.authorization_mode,
                 PolicyScope::Field,
                 policy_key.is_some(),
                 || {
@@ -1697,7 +1548,8 @@ impl<B: OrmBackend> Database<B> {
         access: Option<crate::graphql::auth::AccessContext<'a>>,
     ) -> Option<crate::graphql::auth::AccessContext<'a>> {
         access.or_else(|| {
-            self.system_access
+            self.inner
+                .system_access
                 .as_deref()
                 .map(crate::graphql::auth::AccessContext::System)
         })
@@ -1720,11 +1572,11 @@ impl<B: OrmBackend> Database<B> {
         record: Option<&(dyn Any + Send + Sync)>,
         value: Option<&(dyn Any + Send + Sync)>,
     ) -> Result<(), OrmPublicError> {
-        if !self.schema_policy.allows_entity_writes() {
+        if !self.inner.schema_policy.allows_entity_writes() {
             return Err(OrmPublicError::forbidden());
         }
         let access = self.repository_access(access);
-        let allowed = if let Some(policy) = &self.field_policy {
+        let allowed = if let Some(policy) = &self.inner.field_policy {
             policy
                 .can_write_repository_field_with_authority(
                     self.policy_authority(),
@@ -1740,7 +1592,7 @@ impl<B: OrmBackend> Database<B> {
                 .map_err(OrmPublicError::from_callback)?
         } else {
             missing_policy_access(
-                self.authorization_mode,
+                self.inner.authorization_mode,
                 PolicyScope::Field,
                 policy_key.is_some(),
                 || {
@@ -1763,19 +1615,19 @@ impl<B: OrmBackend> Database<B> {
         mut self,
         config: crate::graphql::orm::AuthorizedScanConfig,
     ) -> Self {
-        self.scan_config = Some(config);
+        self.inner_mut().scan_config = Some(config);
         self
     }
 
     /// Return the bounded authorized scan configuration, if enabled.
     pub fn authorized_scan_config(&self) -> Option<&crate::graphql::orm::AuthorizedScanConfig> {
-        self.scan_config.as_ref()
+        self.inner.scan_config.as_ref()
     }
 
     /// Return the host [`ScanCursorBinding`](crate::graphql::orm::ScanCursorBinding)
     /// attached to this database handle, if any.
     pub fn scan_cursor_binding(&self) -> Option<&crate::graphql::orm::ScanCursorBinding> {
-        self.scan_cursor_binding.as_deref()
+        self.inner.scan_cursor_binding.as_deref()
     }
 
     /// Return a copy of this handle that contributes `binding` to every `goms2`
@@ -1793,7 +1645,7 @@ impl<B: OrmBackend> Database<B> {
         mut self,
         binding: impl Into<crate::graphql::orm::ScanCursorBinding>,
     ) -> Self {
-        self.scan_cursor_binding = Some(Arc::new(binding.into()));
+        self.inner_mut().scan_cursor_binding = Some(Arc::new(binding.into()));
         self
     }
 
@@ -1806,13 +1658,13 @@ impl<B: OrmBackend> Database<B> {
         mut self,
         config: crate::graphql::orm::AuthorizedPageConfig,
     ) -> Self {
-        self.page_config = Some(Arc::new(config));
+        self.inner_mut().page_config = Some(Arc::new(config));
         self
     }
 
     /// The installed context-bound page configuration, if any.
     pub fn authorized_page_config(&self) -> Option<&crate::graphql::orm::AuthorizedPageConfig> {
-        self.page_config.as_deref()
+        self.inner.page_config.as_deref()
     }
 
     /// Observe SQL text (without bind values) and database rows fetched by
@@ -1821,12 +1673,12 @@ impl<B: OrmBackend> Database<B> {
         mut self,
         observer: impl crate::graphql::orm::ReadQueryObserver + 'static,
     ) -> Self {
-        self.read_observer = Some(Arc::new(observer));
+        self.inner_mut().read_observer = Some(Arc::new(observer));
         self
     }
 
     pub(crate) fn observe_read(&self, sql: &str, rows: usize) {
-        if let Some(observer) = &self.read_observer {
+        if let Some(observer) = &self.inner.read_observer {
             observer.on_read(sql, rows);
         }
     }
@@ -1839,7 +1691,7 @@ impl<B: OrmBackend> Database<B> {
         surface: crate::graphql::orm::EntityAccessSurface,
         row: &(dyn Any + Send + Sync),
     ) -> async_graphql::Result<bool> {
-        match &self.row_policy {
+        match &self.inner.row_policy {
             Some(policy) => {
                 policy
                     .can_read_deleted_preimage(ctx, self, entity_name, policy_key, surface, row)
@@ -1885,7 +1737,7 @@ impl<B: OrmBackend> Database<B> {
         ctx: Option<&async_graphql::Context<'_>>,
         surface: crate::graphql::orm::EntityAccessSurface,
     ) -> async_graphql::Result<Option<crate::graphql::orm::ReadPredicate>> {
-        let Some(policy) = &self.row_policy else {
+        let Some(policy) = &self.inner.row_policy else {
             return Ok(None);
         };
         let metadata = T::metadata();
@@ -1956,7 +1808,7 @@ impl<B: OrmBackend> Database<B> {
         surface: crate::graphql::orm::EntityAccessSurface,
     ) -> async_graphql::Result<crate::graphql::orm::ReadVisibility> {
         use crate::graphql::orm::ReadVisibility;
-        let visibility = if let Some(policy) = &self.row_policy {
+        let visibility = if let Some(policy) = &self.inner.row_policy {
             policy
                 .read_visibility_with_authority(
                     authority,
@@ -1968,7 +1820,7 @@ impl<B: OrmBackend> Database<B> {
                 )
                 .await?
         } else if missing_policy_access(
-            self.authorization_mode,
+            self.inner.authorization_mode,
             PolicyScope::Row,
             metadata.read_policy.is_some(),
             || {
@@ -2025,7 +1877,7 @@ impl<B: OrmBackend> Database<B> {
         surface: crate::graphql::orm::EntityAccessSurface,
         row: &(dyn Any + Send + Sync),
     ) -> async_graphql::Result<bool> {
-        if let Some(policy) = &self.row_policy {
+        if let Some(policy) = &self.inner.row_policy {
             return policy
                 .can_read_row_with_authority(
                     authority,
@@ -2038,7 +1890,7 @@ impl<B: OrmBackend> Database<B> {
                 )
                 .await;
         }
-        missing_policy_access(self.authorization_mode, PolicyScope::Row, policy_key.is_some(), || {
+        missing_policy_access(self.inner.authorization_mode, PolicyScope::Row, policy_key.is_some(), || {
             format!("entity {entity_name} declares a row policy key but no row policy provider is registered")
         })
         .map_err(OrmPublicError::into_graphql_error)
@@ -2080,10 +1932,10 @@ impl<B: OrmBackend> Database<B> {
         surface: crate::graphql::orm::EntityAccessSurface,
         row: &(dyn Any + Send + Sync),
     ) -> async_graphql::Result<bool> {
-        if !self.schema_policy.allows_entity_writes() {
+        if !self.inner.schema_policy.allows_entity_writes() {
             return Ok(false);
         }
-        if let Some(policy) = &self.row_policy {
+        if let Some(policy) = &self.inner.row_policy {
             return policy
                 .can_write_row_with_authority(
                     authority,
@@ -2096,7 +1948,7 @@ impl<B: OrmBackend> Database<B> {
                 )
                 .await;
         }
-        missing_policy_access(self.authorization_mode, PolicyScope::Row, policy_key.is_some(), || {
+        missing_policy_access(self.inner.authorization_mode, PolicyScope::Row, policy_key.is_some(), || {
             format!("entity {entity_name} declares a row write policy key but no row policy provider is registered")
         })
         .map_err(OrmPublicError::into_graphql_error)
@@ -2158,7 +2010,7 @@ impl<B: OrmBackend> Database<B> {
         entity_name: &'static str,
         write_policy: Option<&'static str>,
     ) -> async_graphql::Result<()> {
-        if write_policy.is_some() && self.row_policy.is_none() {
+        if write_policy.is_some() && self.inner.row_policy.is_none() {
             return Err(OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured)
                 .with_internal(format!(
                     "entity {entity_name} declares a row write policy key but no row policy provider is registered"
@@ -2982,12 +2834,12 @@ impl Database<crate::graphql::orm::SqliteBackend> {
         let pool = pool_options.connect_with(connect_options).await?;
         let keeper_options = in_memory.then(|| pool.connect_options());
         let mut database = Self::new(pool);
-        database.sqlite_keeper_options = keeper_options;
+        database.inner_mut().sqlite_keeper_options = keeper_options;
         Ok(database)
     }
 
     pub(crate) fn sqlite_keeper_options(&self) -> Option<&Arc<sqlx::sqlite::SqliteConnectOptions>> {
-        self.sqlite_keeper_options.as_ref()
+        self.inner.sqlite_keeper_options.as_ref()
     }
 
     /// Start configuring a handle around an existing SQLite pool.
@@ -3093,7 +2945,7 @@ pub struct DatabaseBuilder<B: OrmBackend = DefaultBackend> {
 impl<B: OrmBackend> DatabaseBuilder<B> {
     /// Set the schema ownership policy for the resulting [`Database`].
     pub fn schema_policy(mut self, schema_policy: SchemaPolicy) -> Self {
-        self.database.schema_policy = schema_policy;
+        self.database.inner_mut().schema_policy = schema_policy;
         self
     }
 
@@ -3122,13 +2974,13 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
 
     /// Enable or disable change-journal recording for generated write paths.
     pub fn change_journal_enabled(mut self, enabled: bool) -> Self {
-        self.database.change_journal_enabled = enabled;
+        self.database.inner_mut().change_journal_enabled = enabled;
         self
     }
 
     /// Set pagination defaults and caps for generated connection resolvers.
     pub fn pagination_config(mut self, pagination_config: PaginationConfig) -> Self {
-        self.database.pagination_config = pagination_config;
+        self.database.inner_mut().pagination_config = pagination_config;
         self
     }
 
@@ -3136,7 +2988,7 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     ///
     /// Pass `None` to preserve unbounded omitted-limit behavior.
     pub fn default_page_limit(mut self, limit: Option<i64>) -> Self {
-        self.database.pagination_config.default_limit = limit;
+        self.database.inner_mut().pagination_config.default_limit = limit;
         self
     }
 
@@ -3144,7 +2996,7 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     ///
     /// Pass `None` to disable limit capping.
     pub fn max_page_limit(mut self, limit: Option<i64>) -> Self {
-        self.database.pagination_config.max_limit = limit;
+        self.database.inner_mut().pagination_config.max_limit = limit;
         self
     }
 
@@ -3152,7 +3004,7 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     /// `PAGE_LIMIT_EXCEEDED` instead of reducing it. Off by default; see
     /// [`Self::refuse_oversized_page_limit`].
     pub fn refuse_oversized_page_limit(mut self, refuse: bool) -> Self {
-        self.database.refuse_oversized_limit = refuse;
+        self.database.inner_mut().refuse_oversized_limit = refuse;
         self
     }
 
@@ -3160,7 +3012,7 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     /// uncoded host callback error; see
     /// [`Database::with_uncoded_callback_messages_exposed`]. Off by default.
     pub fn expose_uncoded_callback_messages(mut self, expose: bool) -> Self {
-        self.database.expose_uncoded_callback_messages = expose;
+        self.database.inner_mut().expose_uncoded_callback_messages = expose;
         self
     }
 
@@ -3183,7 +3035,7 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     /// `offset(n)`, including the search builders', is trusted code and is
     /// not bounded.
     pub fn max_page_offset(mut self, max_offset: Option<i64>) -> Self {
-        self.database.max_page_offset = max_offset;
+        self.database.inner_mut().max_page_offset = max_offset;
         self
     }
 
@@ -3193,13 +3045,16 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     /// more is refused with `PAGE_LIMIT_EXCEEDED`. Pass `None` to remove the
     /// bound.
     pub fn max_bulk_write_rows(mut self, limit: Option<i64>) -> Self {
-        self.database.pagination_config.max_bulk_write_rows = limit;
+        self.database
+            .inner_mut()
+            .pagination_config
+            .max_bulk_write_rows = limit;
         self
     }
 
     /// Disable both the default connection limit and max-limit cap.
     pub fn unbounded_pagination(mut self) -> Self {
-        self.database.pagination_config = PaginationConfig::unbounded();
+        self.database.inner_mut().pagination_config = PaginationConfig::unbounded();
         self
     }
 
@@ -3222,7 +3077,9 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     /// Other invalid stream input, such as a `Keys` list over its bound,
     /// stays `INVALID_INPUT`.
     pub fn subscription_selection_unsupported_code(mut self, enabled: bool) -> Self {
-        self.database.subscription_selection_unsupported_code = enabled;
+        self.database
+            .inner_mut()
+            .subscription_selection_unsupported_code = enabled;
         self
     }
 
@@ -3237,7 +3094,7 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     /// top-level error with `outcome: "unknown"` instead of returning
     /// `success: false`, so `success: false` always means nothing was written.
     pub fn mutation_error_outcome(mut self, enabled: bool) -> Self {
-        self.database.mutation_error_outcome = enabled;
+        self.database.inner_mut().mutation_error_outcome = enabled;
         self
     }
 
@@ -3275,7 +3132,9 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     /// row callbacks classify each one, so rows outside the caller's read
     /// visibility are locked and passed to the callbacks.
     pub fn narrow_bulk_writes_to_read_visibility(mut self, enabled: bool) -> Self {
-        self.database.narrow_bulk_writes_to_read_visibility = enabled;
+        self.database
+            .inner_mut()
+            .narrow_bulk_writes_to_read_visibility = enabled;
         self
     }
 
@@ -3310,7 +3169,9 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     /// [`MutationContext::run_mutation_hook`](crate::graphql::orm::MutationContext::run_mutation_hook)
     /// does not.
     pub fn propagate_request_authority_to_hooks(mut self, enabled: bool) -> Self {
-        self.database.propagate_request_authority_to_hooks = enabled;
+        self.database
+            .inner_mut()
+            .propagate_request_authority_to_hooks = enabled;
         self
     }
 
@@ -3346,13 +3207,13 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     /// SQL Server can escalate the write's row locks to a table lock, which
     /// covers hidden rows.
     pub fn mssql_snapshot_bulk_write_targets(mut self, enabled: bool) -> Self {
-        self.database.mssql_snapshot_bulk_write_targets = enabled;
+        self.database.inner_mut().mssql_snapshot_bulk_write_targets = enabled;
         self
     }
 
     /// Set the maximum `Keys` list length for generated `Changed` subscriptions.
     pub fn subscription_key_limit(mut self, limit: usize) -> Self {
-        self.database.subscription_key_limit = limit;
+        self.database.inner_mut().subscription_key_limit = limit;
         self
     }
 
@@ -3364,7 +3225,7 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
 
     /// Set the authorization policy enforcement mode.
     pub fn authorization_mode(mut self, authorization_mode: AuthorizationMode) -> Self {
-        self.database.authorization_mode = authorization_mode;
+        self.database.inner_mut().authorization_mode = authorization_mode;
         self
     }
 
@@ -3382,7 +3243,7 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     /// action already running when its caller is dropped finishes first.
     /// Writes whose callers are still waiting never take a turn.
     pub fn detached_write_concurrency(mut self, limit: usize) -> Self {
-        self.database.detached_writes = Arc::new(DetachedWrites::new(limit));
+        self.database.inner_mut().detached_writes = Arc::new(DetachedWrites::new(limit));
         self
     }
 
@@ -3604,5 +3465,27 @@ mod database_contract_tests {
             ));
         }
         assert_eq!(row_helpers::json_to_vec::<i32>("[1,2]"), [1, 2]);
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn database_clone_shares_inner_arc_with_fresh_identity_and_cow_setters() {
+        let db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+        let cloned = db.clone();
+        assert!(Arc::ptr_eq(&db.inner, &cloned.inner));
+        assert_ne!(db.handle_identity(), cloned.handle_identity());
+
+        let modified = cloned.with_change_journal();
+        assert!(!db.change_journal_enabled());
+        assert!(modified.change_journal_enabled());
+        assert!(!Arc::ptr_eq(&db.inner, &modified.inner));
+        assert!(Arc::ptr_eq(
+            &db.inner.event_senders,
+            &modified.inner.event_senders
+        ));
+        assert!(Arc::ptr_eq(
+            &db.inner.detached_writes,
+            &modified.inner.detached_writes
+        ));
     }
 }

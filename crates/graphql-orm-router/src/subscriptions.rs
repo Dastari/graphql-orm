@@ -6,7 +6,7 @@ use std::{
     rc::{Rc, Weak},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -243,7 +243,18 @@ pub(crate) struct SubscriptionGateway {
     /// Shared authority/verification generation change signal for all
     /// connections on this gateway, avoiding per-connection 500 ms polling.
     authority_watch_tx: hive_router::tokio::sync::watch::Sender<u64>,
-    authority_watch_started: AtomicBool,
+    authority_watch_state: Mutex<AuthorityWatchState>,
+}
+
+/// Serializes shared authority-monitor startup, clean idle shutdown, and
+/// abnormal drop cleanup so a concurrent subscriber can never observe a monitor
+/// as running right before shutdown clears it.
+#[derive(Default)]
+struct AuthorityWatchState {
+    /// Monotonic generation of the currently active monitor task, if any.
+    active_generation: Option<u64>,
+    /// Next monitor generation to assign on spawn.
+    next_generation: u64,
 }
 
 impl SubscriptionGateway {
@@ -277,7 +288,7 @@ impl SubscriptionGateway {
             connection_attempts,
             metrics,
             authority_watch_tx,
-            authority_watch_started: AtomicBool::new(false),
+            authority_watch_state: Mutex::new(AuthorityWatchState::default()),
         })
     }
 
@@ -299,31 +310,61 @@ impl SubscriptionGateway {
         hive_router::tokio::sync::watch::Receiver<u64>,
         Option<hive_router::tokio::task::JoinHandle<()>>,
     ) {
-        let rx = self.authority_watch_tx.subscribe();
-        // Capture baseline generations synchronously before spawning so any
-        // rotation committed before the monitor's first poll still wakes every
-        // subscriber.
+        // Capture baseline generations synchronously before locking or spawning
+        // so any rotation committed before the monitor's first poll still wakes
+        // every subscriber without holding the handover mutex across provider
+        // trait calls.
         let baseline = (
             self.authentication.authority_generation(),
             self.authentication.verification_generation(),
         );
-        let mut monitor = None;
-        if self
-            .authority_watch_started
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            if let Ok(handle) = hive_router::tokio::runtime::Handle::try_current() {
-                let gateway = Arc::downgrade(self);
-                let guard = AuthorityWatchGuard::new(gateway.clone());
-                monitor = Some(handle.spawn(async move {
-                    run_shared_authority_monitor(gateway, baseline, guard).await;
-                }));
+        let (rx, spawn_plan) = {
+            let mut state = self
+                .authority_watch_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let spawn_plan = if state.active_generation.is_none() {
+                if let Ok(handle) = hive_router::tokio::runtime::Handle::try_current() {
+                    if self.authority_watch_tx.receiver_count() > 0 {
+                        // Respawning after an abnormal monitor exit (abort,
+                        // panic, or worker shutdown) while earlier receivers
+                        // remain open: trigger an immediate broadcast before
+                        // subscribing the new receiver so already-open sockets
+                        // re-check their recorded generations against current
+                        // provider state.
+                        self.authority_watch_tx
+                            .send_modify(|seq| *seq = seq.wrapping_add(1));
+                    }
+                    let generation = state.next_generation;
+                    state.next_generation = state.next_generation.wrapping_add(1);
+                    state.active_generation = Some(generation);
+                    Some((handle, generation))
+                } else {
+                    None
+                }
             } else {
-                self.authority_watch_started.store(false, Ordering::Release);
-            }
-        }
+                None
+            };
+            let rx = self.authority_watch_tx.subscribe();
+            (rx, spawn_plan)
+        };
+        let monitor = spawn_plan.map(|(handle, generation)| {
+            let gateway = Arc::downgrade(self);
+            let guard = AuthorityWatchGuard::new(gateway.clone(), generation);
+            handle.spawn(async move {
+                run_shared_authority_monitor(gateway, baseline, guard).await;
+            })
+        });
         (rx, monitor)
+    }
+
+    #[cfg(test)]
+    fn authority_watch_started(&self) -> bool {
+        self.authority_watch_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active_generation
+            .is_some()
     }
 
     /// Subscribes a watched connection to the shared authority monitor and
@@ -2258,18 +2299,20 @@ async fn enforce_authority(state: &SharedConnectionState) -> AuthorityCheck {
     }
 }
 
-/// Resets [`SubscriptionGateway::authority_watch_started`] if the shared
+/// Resets [`SubscriptionGateway::authority_watch_state`] if the shared
 /// authority monitor task is cancelled, dropped before its first poll, or
 /// panics before reaching its normal idle shutdown.
 struct AuthorityWatchGuard {
     gateway: std::sync::Weak<SubscriptionGateway>,
+    generation: u64,
     active: bool,
 }
 
 impl AuthorityWatchGuard {
-    fn new(gateway: std::sync::Weak<SubscriptionGateway>) -> Self {
+    fn new(gateway: std::sync::Weak<SubscriptionGateway>, generation: u64) -> Self {
         Self {
             gateway,
+            generation,
             active: true,
         }
     }
@@ -2281,9 +2324,13 @@ impl Drop for AuthorityWatchGuard {
             return;
         }
         if let Some(gateway) = self.gateway.upgrade() {
-            gateway
-                .authority_watch_started
-                .store(false, Ordering::Release);
+            let mut state = gateway
+                .authority_watch_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.active_generation == Some(self.generation) {
+                state.active_generation = None;
+            }
         }
     }
 }
@@ -2339,21 +2386,20 @@ async fn run_shared_authority_monitor(
             }
         }
         if all_closed {
-            // Disarm the drop guard before releasing the flag so a newly
-            // spawned monitor claiming `true` is never clobbered when this
-            // exiting task drops.
-            guard.active = false;
-            gateway
-                .authority_watch_started
-                .store(false, Ordering::Release);
-            if gateway.authority_watch_tx.receiver_count() > 0
-                && gateway
-                    .authority_watch_started
-                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-            {
-                guard.active = true;
+            let mut state = gateway
+                .authority_watch_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if gateway.authority_watch_tx.receiver_count() > 0 {
                 continue;
+            }
+            // Disarm the drop guard and clear the active generation under the
+            // same mutex that serializes `subscribe_authority_watch_with_handle`
+            // so a concurrent subscriber can never observe the monitor as
+            // running right before shutdown clears it.
+            guard.active = false;
+            if state.active_generation == Some(guard.generation) {
+                state.active_generation = None;
             }
             return;
         }
@@ -3667,7 +3713,7 @@ mod tests {
         let mut rx1 = gateway.subscribe_authority_watch();
         let mut rx2 = gateway.subscribe_authority_watch();
         let mut rx3 = gateway.subscribe_authority_watch();
-        assert!(gateway.authority_watch_started.load(Ordering::Acquire));
+        assert!(gateway.authority_watch_started());
 
         // Yield briefly so the single shared monitor enters its select! wait.
         hive_router::tokio::time::sleep(Duration::from_millis(15)).await;
@@ -3686,10 +3732,10 @@ mod tests {
         // subsequent subscriber restarts it cleanly.
         drop((rx1, rx2, rx3));
         hive_router::tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(!gateway.authority_watch_started.load(Ordering::Acquire));
+        assert!(!gateway.authority_watch_started());
 
         let mut rx4 = gateway.subscribe_authority_watch();
-        assert!(gateway.authority_watch_started.load(Ordering::Acquire));
+        assert!(gateway.authority_watch_started());
         hive_router::tokio::time::sleep(Duration::from_millis(15)).await;
         provider.generation.store(3, Ordering::Release);
         provider.changes.send_modify(|n| *n += 1);
@@ -3810,7 +3856,7 @@ mod tests {
 
         let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
         let monitor = monitor.expect("first subscriber must spawn monitor");
-        assert!(gateway.authority_watch_started.load(Ordering::Acquire));
+        assert!(gateway.authority_watch_started());
 
         // Let the monitor enter its select! wait, then abort it to simulate
         // worker cancellation while a receiver is still open.
@@ -3818,8 +3864,8 @@ mod tests {
         monitor.abort();
         let _ = monitor.await;
         assert!(
-            !gateway.authority_watch_started.load(Ordering::Acquire),
-            "cancelling the monitor task must clear authority_watch_started"
+            !gateway.authority_watch_started(),
+            "cancelling the monitor task must clear authority_watch_state"
         );
 
         // A subsequent subscriber must respawn the monitor, and rotations must
@@ -3829,7 +3875,7 @@ mod tests {
             respawned.is_some(),
             "subsequent subscriber must respawn monitor"
         );
-        assert!(gateway.authority_watch_started.load(Ordering::Acquire));
+        assert!(gateway.authority_watch_started());
 
         provider.generation.store(2, Ordering::Release);
         provider.changes.send_modify(|n| *n += 1);
@@ -3840,6 +3886,256 @@ mod tests {
                 .expect("respawned monitor must deliver generation-change wakeups")
                 .expect("watch channel must remain open");
         }
+    }
+
+    #[ntex::test]
+    async fn shared_authority_monitor_respawn_wakes_existing_receivers_after_missed_rotation() {
+        #[derive(Debug)]
+        struct PushAuthProvider {
+            generation: std::sync::atomic::AtomicU64,
+            changes: hive_router::tokio::sync::watch::Sender<u64>,
+        }
+
+        impl AuthenticationProvider for PushAuthProvider {
+            fn authenticate_bearer(
+                &self,
+                _token: &str,
+            ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
+                crate::AuthenticatedPrincipal::new(
+                    "subject",
+                    ["scope"],
+                    SystemTime::now().checked_add(Duration::from_secs(60)),
+                )
+            }
+
+            fn verification_generation(&self) -> Option<u64> {
+                Some(self.generation.load(Ordering::Acquire))
+            }
+
+            fn wait_for_authority_change(&self) -> Option<futures::future::BoxFuture<'_, ()>> {
+                let mut rx = self.changes.subscribe();
+                Some(Box::pin(async move {
+                    let _ = rx.changed().await;
+                }))
+            }
+        }
+
+        let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
+        let provider = Arc::new(PushAuthProvider {
+            generation: std::sync::atomic::AtomicU64::new(1),
+            changes,
+        });
+        let gateway = SubscriptionGateway::new(
+            SubscriptionConfig::default(),
+            provider.clone(),
+            InternalSubscriptionEndpoint::generate().unwrap(),
+            "127.0.0.1:4000".parse().unwrap(),
+            Arc::new(RouterMetrics::default()),
+            None,
+            false,
+        );
+
+        let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
+        let monitor = monitor.expect("first subscriber must spawn monitor");
+
+        // Let the monitor enter its select! wait, then abort it abnormally
+        // while `rx1` remains subscribed.
+        hive_router::tokio::time::sleep(Duration::from_millis(15)).await;
+        monitor.abort();
+        let _ = monitor.await;
+
+        // Rotate while no monitor is running; `rx1` has not observed this yet.
+        provider.generation.store(2, Ordering::Release);
+        provider.changes.send_modify(|n| *n += 1);
+
+        // A new socket subscribes and respawns the monitor. Even though the
+        // respawned monitor observes generation 2 as its baseline, the
+        // already-open receiver `rx1` must wake promptly so it re-checks its
+        // recorded generation against current provider state.
+        let (mut rx2, respawned) = gateway.subscribe_authority_watch_with_handle();
+        assert!(
+            respawned.is_some(),
+            "subsequent subscriber must respawn monitor"
+        );
+
+        hive_router::tokio::time::timeout(Duration::from_millis(150), rx1.changed())
+            .await
+            .expect(
+                "respawning monitor while receivers exist must wake already-open receivers for missed rotations",
+            )
+            .expect("watch channel must remain open");
+
+        // The newly subscribed receiver starts at the current baseline and
+        // wakes when a subsequent rotation occurs.
+        assert!(
+            !rx2.has_changed().expect("watch channel must remain open"),
+            "new receiver should not spuriously wake on respawn broadcast"
+        );
+        provider.generation.store(3, Ordering::Release);
+        provider.changes.send_modify(|n| *n += 1);
+        for rx in [&mut rx1, &mut rx2] {
+            hive_router::tokio::time::timeout(Duration::from_millis(250), rx.changed())
+                .await
+                .expect("respawned monitor must deliver subsequent rotations")
+                .expect("watch channel must remain open");
+        }
+    }
+
+    #[test]
+    fn shared_authority_monitor_clean_shutdown_handover_never_strands_subscriber() {
+        #[derive(Debug)]
+        struct PushAuthProvider {
+            generation: std::sync::atomic::AtomicU64,
+            changes: hive_router::tokio::sync::watch::Sender<u64>,
+        }
+
+        impl AuthenticationProvider for PushAuthProvider {
+            fn authenticate_bearer(
+                &self,
+                _token: &str,
+            ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
+                crate::AuthenticatedPrincipal::new(
+                    "subject",
+                    ["scope"],
+                    SystemTime::now().checked_add(Duration::from_secs(60)),
+                )
+            }
+
+            fn verification_generation(&self) -> Option<u64> {
+                Some(self.generation.load(Ordering::Acquire))
+            }
+
+            fn wait_for_authority_change(&self) -> Option<futures::future::BoxFuture<'_, ()>> {
+                let mut rx = self.changes.subscribe();
+                Some(Box::pin(async move {
+                    let _ = rx.changed().await;
+                }))
+            }
+        }
+
+        let runtime = hive_router::tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("multi-thread tokio runtime should build");
+
+        runtime.block_on(async {
+            let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
+            let provider = Arc::new(PushAuthProvider {
+                generation: std::sync::atomic::AtomicU64::new(1),
+                changes,
+            });
+            let gateway = SubscriptionGateway::new(
+                SubscriptionConfig::default(),
+                provider.clone(),
+                InternalSubscriptionEndpoint::generate().unwrap(),
+                "127.0.0.1:4000".parse().unwrap(),
+                Arc::new(RouterMetrics::default()),
+                None,
+                false,
+            );
+
+            // Deterministic contention right at the `all_closed` shutdown
+            // handover mutex boundary: hold the handover lock while dropping
+            // the final receiver (parking the exiting monitor at the lock) and
+            // launching a concurrent subscriber (also parked at the lock), then
+            // release both simultaneously.
+            let (rx1, first_monitor) = gateway.subscribe_authority_watch_with_handle();
+            let first_monitor = first_monitor.expect("first subscriber must spawn monitor");
+            hive_router::tokio::time::sleep(Duration::from_millis(15)).await;
+
+            let (sub_tx, sub_rx) = hive_router::tokio::sync::oneshot::channel();
+            {
+                let _handover_lock = gateway
+                    .authority_watch_state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                drop(rx1);
+                let gateway_clone = gateway.clone();
+                hive_router::tokio::spawn(async move {
+                    let result = gateway_clone.subscribe_authority_watch_with_handle();
+                    let _ = sub_tx.send(result);
+                });
+                std::thread::sleep(Duration::from_millis(15));
+            }
+
+            let (mut rx2, maybe_respawned) =
+                hive_router::tokio::time::timeout(Duration::from_millis(250), sub_rx)
+                    .await
+                    .expect("concurrent subscriber must complete once handover lock drops")
+                    .expect("subscriber task must not panic");
+
+            assert!(
+                gateway.authority_watch_started(),
+                "monitor must remain active after concurrent shutdown handover"
+            );
+            let mut generation = 2_u64;
+            provider.generation.store(generation, Ordering::Release);
+            provider.changes.send_modify(|n| *n += 1);
+            hive_router::tokio::time::timeout(Duration::from_millis(250), rx2.changed())
+                .await
+                .expect("subscriber must never be stranded after shutdown handover")
+                .expect("watch channel must remain open");
+
+            // Drop `rx2` so whichever monitor is running exits cleanly before
+            // the repeated concurrent handover stress loop.
+            drop(rx2);
+            if let Some(respawned) = maybe_respawned {
+                hive_router::tokio::time::timeout(Duration::from_millis(250), respawned)
+                    .await
+                    .expect("respawned monitor must exit cleanly")
+                    .expect("respawned monitor must not panic");
+            }
+            hive_router::tokio::time::timeout(Duration::from_millis(250), first_monitor)
+                .await
+                .expect("initial monitor must exit cleanly")
+                .expect("initial monitor must not panic");
+            assert!(!gateway.authority_watch_started());
+
+            // Repeated barrier-synchronized concurrent drop-last + subscribe
+            // across worker threads must never strand a subscriber.
+            let mut active_rx = gateway.subscribe_authority_watch();
+            for _ in 0..100 {
+                let barrier = Arc::new(std::sync::Barrier::new(2));
+                let drop_barrier = barrier.clone();
+                let prev_rx = active_rx;
+                let dropper = hive_router::tokio::task::spawn_blocking(move || {
+                    drop_barrier.wait();
+                    drop(prev_rx);
+                });
+                let sub_barrier = barrier;
+                let gateway_clone = gateway.clone();
+                let handle = hive_router::tokio::runtime::Handle::current();
+                let subscriber = hive_router::tokio::task::spawn_blocking(move || {
+                    let _entered = handle.enter();
+                    sub_barrier.wait();
+                    gateway_clone.subscribe_authority_watch()
+                });
+                dropper.await.expect("dropper task must not panic");
+                active_rx = subscriber.await.expect("subscriber task must not panic");
+
+                assert!(
+                    gateway.authority_watch_started(),
+                    "live subscriber must always have a running monitor"
+                );
+                generation += 1;
+                provider.generation.store(generation, Ordering::Release);
+                provider.changes.send_modify(|n| *n += 1);
+                hive_router::tokio::time::timeout(Duration::from_millis(250), active_rx.changed())
+                    .await
+                    .expect("surviving receiver must wake promptly on rotation after handover")
+                    .expect("watch channel must remain open");
+            }
+
+            drop(active_rx);
+            hive_router::tokio::time::timeout(Duration::from_millis(250), async {
+                while gateway.authority_watch_started() {
+                    hive_router::tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("monitor must shut down cleanly once final receiver drops");
+        });
     }
 
     #[ntex::test]
@@ -3892,7 +4188,7 @@ mod tests {
         let principal = provider.authenticate_bearer("token").unwrap();
         // An unwatched principal produces `None` and never spawns the monitor.
         assert!(ConnectionAuthority::from_principal("token", &principal, None).is_none());
-        assert!(!gateway.authority_watch_started.load(Ordering::Acquire));
+        assert!(!gateway.authority_watch_started());
 
         // Simulate a rotation landing after authenticating at gen 1 and before
         // subscribing to the shared monitor.
@@ -3902,7 +4198,7 @@ mod tests {
         provider.changes.send_modify(|n| *n += 1);
 
         let mut rx = gateway.subscribe_authority_watch_for(&authority);
-        assert!(gateway.authority_watch_started.load(Ordering::Acquire));
+        assert!(gateway.authority_watch_started());
         hive_router::tokio::time::timeout(Duration::from_millis(100), rx.changed())
             .await
             .expect("rotation between auth and subscribe must immediately mark receiver changed")

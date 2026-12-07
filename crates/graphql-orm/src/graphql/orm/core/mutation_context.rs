@@ -1,0 +1,1285 @@
+use super::super::query::{DatabaseEntity, Entity, EntityQuery, FromSqlRow};
+use super::super::{DefaultWriteBackend, OrmBackend, WriteBackend};
+use super::auth_context::DbAuthContext;
+use super::helpers::{
+    REDACTED_EVENT_VALUE, entity_has_sensitive_fields, entity_has_sensitive_primary_key,
+    redact_mutation_changes,
+};
+use super::mutation_query::ReadScope;
+use super::mutation_types::{MutationEvent, MutationLimit, TransactionMode};
+use super::policies::{EntityAccessSurface, PostImageReader};
+use super::policy_handle::TransactionPolicyHandle;
+use super::sql_value::SqlValue;
+use crate::graphql::auth::{AuthExt, AuthSubject};
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+trait DeferredEventEmitter<B: OrmBackend>: Send {
+    fn requires_commit(&self) -> bool;
+    fn emit(self: Box<Self>, db: &crate::db::Database<B>);
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+trait PostCommitActionRunner<B: OrmBackend>: Send {
+    fn run(
+        self: Box<Self>,
+        db: crate::db::Database<B>,
+    ) -> futures::future::BoxFuture<'static, Result<(), String>>;
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+struct DeferredEvent<T, B: OrmBackend, const COMMIT_ONLY: bool>
+where
+    T: Clone + Send + Sync + 'static,
+{
+    event: T,
+    publish: fn(&crate::db::Database<B>, T),
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+impl<T, B, const COMMIT_ONLY: bool> DeferredEventEmitter<B> for DeferredEvent<T, B, COMMIT_ONLY>
+where
+    B: OrmBackend,
+    T: Clone + Send + Sync + 'static,
+{
+    fn requires_commit(&self) -> bool {
+        COMMIT_ONLY
+    }
+
+    fn emit(self: Box<Self>, db: &crate::db::Database<B>) {
+        (self.publish)(db, self.event);
+    }
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+struct DeferredAction<F> {
+    action: Option<F>,
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+impl<F, Fut, E, B> PostCommitActionRunner<B> for DeferredAction<F>
+where
+    B: OrmBackend,
+    F: FnOnce(crate::db::Database<B>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), E>> + Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+{
+    fn run(
+        mut self: Box<Self>,
+        db: crate::db::Database<B>,
+    ) -> futures::future::BoxFuture<'static, Result<(), String>> {
+        let action = self
+            .action
+            .take()
+            .expect("deferred post-commit action was already taken");
+        Box::pin(async move { action(db).await.map_err(|error| error.to_string()) })
+    }
+}
+
+/// Typed values scoped to one transaction; see
+/// [`MutationContext::insert_extension`]. Allocates nothing until a value is
+/// attached.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[derive(Default)]
+struct TransactionExtensions(
+    // One pointer wide: a `MutationContext` is stored in every generated
+    // write's future.
+    #[allow(clippy::box_collection)]
+    Option<Box<std::collections::HashMap<std::any::TypeId, Box<dyn std::any::Any + Send + Sync>>>>,
+);
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+impl TransactionExtensions {
+    fn get_or_insert_default<T: Default + Send + Sync + 'static>(&mut self) -> &mut T {
+        self.0
+            .get_or_insert_with(Default::default)
+            .entry(std::any::TypeId::of::<T>())
+            .or_insert_with(|| Box::new(T::default()))
+            .downcast_mut::<T>()
+            .expect("transaction extensions are stored under their own type IDs")
+    }
+
+    fn insert<T: Send + Sync + 'static>(&mut self, value: T) -> Option<T> {
+        self.0
+            .get_or_insert_with(Default::default)
+            .insert(std::any::TypeId::of::<T>(), Box::new(value))
+            .and_then(|previous| previous.downcast::<T>().ok())
+            .map(|previous| *previous)
+    }
+
+    fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.0
+            .as_ref()?
+            .get(&std::any::TypeId::of::<T>())?
+            .downcast_ref::<T>()
+    }
+
+    fn remove<T: Send + Sync + 'static>(&mut self) -> Option<T> {
+        self.0
+            .as_mut()?
+            .remove(&std::any::TypeId::of::<T>())
+            .and_then(|value| value.downcast::<T>().ok())
+            .map(|value| *value)
+    }
+}
+
+/// A mutation's typed transient input, stored apart from host-set
+/// transaction extensions so request data never reads as one.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+struct TransientMutationInput<T>(T);
+
+/// Whether the running generated write may be, or was, acknowledged without
+/// writing; see [`MutationContext::acknowledge_without_write`].
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[derive(Clone, Copy)]
+enum WriteAcknowledgement {
+    /// The `Before` hook running at this hook depth may acknowledge.
+    Armed(usize),
+    Acknowledged,
+}
+
+/// The acknowledgement state an enclosing generated write restores.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[doc(hidden)]
+pub struct __WriteAcknowledgementScope(Option<WriteAcknowledgement>);
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[derive(Default)]
+struct CommitOnlyEventKeys(
+    std::collections::HashSet<(std::any::TypeId, crate::graphql::loaders::RelationKey)>,
+);
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[derive(Default)]
+struct HoldEventsUntilCommit;
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+pub(in super::super) enum WriteTransaction<'tx, B: WriteBackend> {
+    Borrowed(B::Transaction<'tx>),
+    Owned(B::Transaction<'static>),
+}
+
+/// Whether an owned commit's driver has left its caller, and the bound its
+/// deferred actions then share with the database's other detached writes.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+struct DetachGate {
+    detached: std::sync::atomic::AtomicBool,
+    writes: std::sync::Arc<crate::db::DetachedWrites>,
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+impl DetachGate {
+    fn is_detached(&self) -> bool {
+        self.detached.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Drive an owned commit on the caller's task while it is waiting. If the
+/// caller drops an in-flight commit, keep polling the same driver future and
+/// its dispatch work on the runtime that was polling it, counted by the
+/// database's detached writes. Outside a Tokio runtime nothing can take the
+/// work over, so it is driven inline and ends with its caller.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+async fn finish_on_cancellation<F>(gate: std::sync::Arc<DetachGate>, future: F) -> crate::Result<()>
+where
+    F: std::future::Future<Output = crate::Result<()>> + Send + 'static,
+{
+    struct InFlight<F: std::future::Future<Output = crate::Result<()>> + Send + 'static> {
+        future: Option<std::pin::Pin<Box<F>>>,
+        runtime: tokio::runtime::Handle,
+        gate: std::sync::Arc<DetachGate>,
+    }
+
+    impl<F: std::future::Future<Output = crate::Result<()>> + Send + 'static> Drop for InFlight<F> {
+        fn drop(&mut self) {
+            if let Some(future) = self.future.take() {
+                use tracing::Instrument as _;
+                self.gate
+                    .detached
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                let tracked = self.gate.writes.track();
+                let task = async move {
+                    let _tracked = tracked;
+                    // Only the commit itself returns an error here: dispatch
+                    // failures are reported as they happen. Nobody is left to
+                    // receive it, so record it.
+                    if let Err(error) = future.await {
+                        tracing::error!(
+                            target: "graphql_orm::post_commit",
+                            error = %error,
+                            "graphql-orm detached write did not commit; its queued events and deferred actions were not dispatched"
+                        );
+                    }
+                };
+                drop(self.runtime.spawn(task.in_current_span()));
+            }
+        }
+    }
+
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return future.await;
+    };
+    let mut in_flight = InFlight {
+        future: Some(Box::pin(future)),
+        runtime,
+        gate,
+    };
+    std::future::poll_fn(|cx| {
+        // Leave the guard empty during poll so an unwinding callback is
+        // never restarted on another task. Restore it only when pending.
+        let mut future = in_flight
+            .future
+            .take()
+            .expect("commit polled after completion");
+        let result = future.as_mut().poll(cx);
+        if result.is_pending() {
+            in_flight.future = Some(future);
+        }
+        result
+    })
+    .await
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+pub struct MutationContext<'tx, B: WriteBackend = DefaultWriteBackend> {
+    /// Identifies this transaction; never reused.
+    pub(super) identity: u64,
+    /// The generated write invocation whose root admission began this
+    /// transaction, if one did.
+    pub(super) write_invocation: Option<std::sync::Arc<super::super::write_pipeline::Invocation>>,
+    pub(super) db: &'tx crate::db::Database<B>,
+    pub(in super::super) tx: WriteTransaction<'tx, B>,
+    pub(super) mode: TransactionMode,
+    pub(crate) runtime_state:
+        std::sync::Arc<super::super::runtime_transaction::RuntimeTransactionState>,
+    deferred_events: Vec<Box<dyn DeferredEventEmitter<B>>>,
+    deferred_actions: Vec<Box<dyn PostCommitActionRunner<B>>>,
+    pub(super) hook_depth: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// The handle policies see while a [`Self::with_system_access`] scope is open.
+    scoped_db: Option<Box<crate::db::Database<B>>>,
+    /// The originating request of the mutation hook that is running, when a
+    /// generated GraphQL mutation invoked it on a database that propagates
+    /// request authority. It lives on the transaction, never on a `Database`.
+    pub(super) hook_request: Option<std::sync::Arc<crate::graphql::auth::HookRequestAuthority>>,
+    /// Typed values attached by the code that began this transaction.
+    extensions: TransactionExtensions,
+    /// Tables whose PostgreSQL change journal recorder this transaction has verified.
+    #[cfg_attr(
+        not(all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))),
+        allow(dead_code)
+    )]
+    pub(crate) change_journal_verified_tables: Vec<&'static str>,
+}
+
+/// Whether a statement run through [`MutationContext::execute`] changed rows.
+///
+/// Savepoint and session statements change no rows. A data-modifying
+/// statement changed rows when its affected-row count is nonzero, which every
+/// backend reports exactly for its own `INSERT`, `UPDATE`, `DELETE` and
+/// `MERGE`. SQLite reports a stale count for any other statement, so those
+/// (for example a SQL Server `SELECT ... INTO` batch, or host SQL) count as
+/// writes.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+pub(super) fn statement_changed_rows(sql: &str, rows_affected: u64) -> bool {
+    let keyword = sql
+        .trim_start()
+        .split(|c: char| c.is_whitespace())
+        .next()
+        .unwrap_or("");
+    let is = |keywords: &[&str]| {
+        keywords
+            .iter()
+            .any(|candidate| keyword.eq_ignore_ascii_case(candidate))
+    };
+    if is(&[
+        "SAVEPOINT",
+        "RELEASE",
+        "ROLLBACK",
+        "SAVE",
+        "BEGIN",
+        "COMMIT",
+        "SET",
+    ]) {
+        false
+    } else if is(&["INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"]) {
+        rows_affected > 0
+    } else {
+        true
+    }
+}
+
+/// Tracks one generated write operation on a [`MutationContext`].
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[doc(hidden)]
+pub struct WriteTracker {
+    state: std::sync::Arc<super::super::runtime_transaction::RuntimeTransactionState>,
+    start: usize,
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+impl WriteTracker {
+    /// Poison the transaction when the operation failed after changing rows.
+    pub fn finish<T, E>(self, result: &Result<T, E>) {
+        if result.is_err() && self.state.writes() != self.start {
+            self.state.poison();
+        }
+    }
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+impl<'tx, B> MutationContext<'tx, B>
+where
+    B: WriteBackend,
+{
+    /// Construct a context from a backend-owned transaction.
+    #[doc(hidden)]
+    pub fn new(db: &'tx crate::db::Database<B>, tx: B::Transaction<'tx>) -> Self {
+        Self::new_with_mode(db, tx, TransactionMode::Default)
+    }
+
+    /// Construct a context with the backend-owned transaction's isolation
+    /// intent.
+    #[doc(hidden)]
+    pub fn new_with_mode(
+        db: &'tx crate::db::Database<B>,
+        tx: B::Transaction<'tx>,
+        mode: TransactionMode,
+    ) -> Self {
+        Self::with_write_transaction(db, WriteTransaction::Borrowed(tx), mode)
+    }
+
+    fn with_write_transaction(
+        db: &'tx crate::db::Database<B>,
+        tx: WriteTransaction<'tx, B>,
+        mode: TransactionMode,
+    ) -> Self {
+        Self {
+            identity: crate::db::fresh_identity(),
+            write_invocation: None,
+            db,
+            tx,
+            mode,
+            runtime_state: Default::default(),
+            deferred_events: Vec::new(),
+            deferred_actions: Vec::new(),
+            hook_depth: Default::default(),
+            scoped_db: (mode == TransactionMode::ReadSnapshot)
+                .then(|| Box::new(db.snapshot_policy_view())),
+            hook_request: None,
+            extensions: TransactionExtensions::default(),
+            change_journal_verified_tables: Vec::new(),
+        }
+    }
+
+    /// Begin a driver-neutral transaction for generated repository code.
+    #[doc(hidden)]
+    pub async fn begin(
+        db: &'tx crate::db::Database<B>,
+        mode: TransactionMode,
+    ) -> crate::Result<Self> {
+        Self::begin_inner(db, mode, None, false).await
+    }
+
+    /// Begin a driver-neutral transaction and install its database-visible
+    /// authorization context before any statement is executed.
+    #[doc(hidden)]
+    pub async fn begin_with_auth(
+        db: &'tx crate::db::Database<B>,
+        mode: TransactionMode,
+        auth: Option<&DbAuthContext>,
+    ) -> crate::Result<Self> {
+        Self::begin_inner(db, mode, auth, true).await
+    }
+
+    async fn begin_inner(
+        db: &'tx crate::db::Database<B>,
+        mode: TransactionMode,
+        auth: Option<&DbAuthContext>,
+        apply_auth: bool,
+    ) -> crate::Result<Self> {
+        async fn prepare<B: WriteBackend>(
+            db: &crate::db::Database<B>,
+            tx: &mut B::Transaction<'_>,
+            auth: Option<&DbAuthContext>,
+            apply_auth: bool,
+        ) -> crate::Result<()> {
+            if apply_auth {
+                B::apply_auth_context_to_write_transaction(tx, auth).await?;
+            }
+            super::super::begin_change_journal_transaction(db, tx).await
+        }
+
+        mode.require_write()?;
+        super::super::ensure_sql_write_allowed()?;
+        let tx = if let Some(begin) = B::begin_owned_write_transaction(db.pool(), mode) {
+            let mut tx = begin.await?;
+            prepare::<B>(db, &mut tx, auth, apply_auth).await?;
+            WriteTransaction::Owned(tx)
+        } else {
+            let mut tx = B::begin_write_transaction(db.pool(), mode).await?;
+            prepare::<B>(db, &mut tx, auth, apply_auth).await?;
+            WriteTransaction::Borrowed(tx)
+        };
+        Ok(Self::with_write_transaction(db, tx, mode))
+    }
+
+    /// Return the isolation intent used to create this pinned transaction.
+    #[doc(hidden)]
+    pub fn transaction_mode(&self) -> TransactionMode {
+        self.mode
+    }
+
+    /// Reject an absent-key write decision unless the caller selected the
+    /// portable state-machine isolation contract.
+    #[doc(hidden)]
+    pub fn require_state_machine(&self, operation: &'static str) -> crate::Result<()> {
+        self.mode.require_write()?;
+        if self.mode == TransactionMode::StateMachine {
+            return Ok(());
+        }
+        Err(crate::graphql::errors::sqlx_error_from_public(
+            crate::graphql::errors::OrmPublicError::new(
+                crate::graphql::errors::OrmErrorCode::Conflict,
+            )
+            .with_internal(format!(
+                "{operation} requires TransactionMode::StateMachine to fence an absent-key write decision"
+            )),
+        ))
+    }
+
+    /// Access the database handle in a write-capable transaction. Inside a
+    /// [`Self::with_system_access`] scope it carries the scope's access label.
+    ///
+    /// A read snapshot refuses access because the pool could run SQL outside
+    /// the pinned transaction. The refusal also causes the snapshot to fail.
+    /// The originating mutation hook request is available through this
+    /// context's operations.
+    pub fn database(&self) -> crate::Result<&crate::db::Database<B>> {
+        self.mode.require_write()?;
+        Ok(self.policy_database())
+    }
+
+    pub(crate) fn policy_database(&self) -> &crate::db::Database<B> {
+        match &self.scoped_db {
+            Some(scoped) => scoped,
+            None => self.db,
+        }
+    }
+
+    pub(crate) fn validate_keyset_order(
+        &self,
+        order: &[super::super::KeysetOrderColumn],
+    ) -> Result<(), crate::graphql::errors::OrmPublicError> {
+        B::validate_keyset_order(self.db.pool(), order)
+    }
+
+    #[doc(hidden)]
+    pub fn __keyset_pagination_config(&self) -> super::super::query::PaginationConfig {
+        self.policy_database().pagination_config()
+    }
+
+    /// The policy checks of this transaction's own operations.
+    ///
+    /// The handle evaluates entity and row policies under this transaction's
+    /// authority: the named access of [`Self::database`] and, while a
+    /// mutation hook that a generated GraphQL mutation invoked is running on
+    /// a database that propagates request authority, that request (outside a
+    /// [`Self::with_system_access`] scope). It is not a `Database`: nothing
+    /// can be written through it, it cannot be cloned, it borrows the
+    /// transaction's lifetime so it cannot move into a spawned task, and it
+    /// dereferences to a plain handle without the request or access to the
+    /// pool in a read snapshot. For
+    /// generated code only.
+    #[doc(hidden)]
+    pub fn __policy(&self) -> TransactionPolicyHandle<'tx, B> {
+        TransactionPolicyHandle {
+            db: self.policy_database().clone(),
+            // A named scope replaces the originating request.
+            hook_request: match self.scoped_db {
+                Some(_) => None,
+                None => self.hook_request.clone(),
+            },
+            _transaction: std::marker::PhantomData,
+        }
+    }
+
+    /// Run `scope` with this transaction's writes and reads presenting a named
+    /// [`SystemAccess`](crate::graphql::auth::SystemAccess) to policies.
+    ///
+    /// A mutation hook's nested writes reach entity, row and field policies
+    /// without the originating request (`ctx = None`, the `Repository`
+    /// surface), so a policy cannot tell them from any other in-process
+    /// caller. Inside the scope, the handle those policies receive carries
+    /// `access`: they read it with
+    /// [`Database::system_access`](crate::db::Database::system_access), and
+    /// repository field decisions receive it as
+    /// `AccessContext::System`. The hook decides from the request it was given
+    /// whether to open the scope, and the policy decides whether the named
+    /// access may do the write. Nothing is granted by the label itself.
+    ///
+    /// The previous access is restored when `scope` completes. If the returned
+    /// future is dropped before that, the transaction can no longer commit.
+    pub async fn with_system_access<T, F>(
+        &mut self,
+        access: crate::graphql::auth::SystemAccess,
+        scope: F,
+    ) -> T
+    where
+        F: for<'a> FnOnce(&'a mut Self) -> futures::future::BoxFuture<'a, T>,
+    {
+        /// Poisons the transaction unless the scope ran to completion.
+        struct Abandoned(
+            std::sync::Arc<super::super::runtime_transaction::RuntimeTransactionState>,
+            bool,
+        );
+        impl Drop for Abandoned {
+            fn drop(&mut self) {
+                if self.1 {
+                    self.0.poison();
+                }
+            }
+        }
+        let scoped = Box::new(self.policy_database().clone().with_system_access(access));
+        let previous = self.scoped_db.replace(scoped);
+        let mut abandoned = Abandoned(self.runtime_state.clone(), true);
+        let value = scope(self).await;
+        abandoned.1 = false;
+        self.scoped_db = previous;
+        value
+    }
+
+    /// Attach a typed value to this transaction for its mutation hooks to
+    /// read with [`Self::extension`], returning the value it replaces.
+    ///
+    /// The value belongs to this transaction only: it is dropped before the
+    /// commit or rollback, and is never visible to deferred post-commit
+    /// actions, queued events, other transactions, other handles or generated
+    /// GraphQL resolvers. Only the code that began the transaction sets it,
+    /// typically the callback of
+    /// [`Database::transaction`](crate::db::Database::transaction).
+    ///
+    /// # Errors
+    ///
+    /// Refused with `CONFLICT` while a mutation hook is running: a hook reads
+    /// extensions and cannot grant itself one.
+    pub fn insert_extension<T>(
+        &mut self,
+        value: T,
+    ) -> Result<Option<T>, crate::graphql::errors::OrmPublicError>
+    where
+        T: Send + Sync + 'static,
+    {
+        self.require_transaction_owner()?;
+        Ok(self.extensions.insert(value))
+    }
+
+    /// The value of type `T` attached to this transaction, if any.
+    pub fn extension<T>(&self) -> Option<&T>
+    where
+        T: Send + Sync + 'static,
+    {
+        self.extensions.get::<T>()
+    }
+
+    /// Remove and return the value of type `T` attached to this transaction.
+    ///
+    /// # Errors
+    ///
+    /// Refused with `CONFLICT` while a mutation hook is running.
+    pub fn remove_extension<T>(
+        &mut self,
+    ) -> Result<Option<T>, crate::graphql::errors::OrmPublicError>
+    where
+        T: Send + Sync + 'static,
+    {
+        self.require_transaction_owner()?;
+        Ok(self.extensions.remove::<T>())
+    }
+
+    /// The typed transient input of the mutation this transaction is running.
+    ///
+    /// A generated GraphQL mutation that declares
+    /// `transient_input(type = "...")` stores its argument here before the
+    /// input transform runs. Trusted code that owns the transaction can set
+    /// one with [`Self::set_transient_input`], so the same hooks serve
+    /// repository writes. The value is request data: it is never persisted,
+    /// never part of a `Changed` event or the change journal, and is dropped
+    /// with the transaction before the commit or rollback, so no deferred
+    /// post-commit action or queued event sees it. It is kept apart from
+    /// [`Self::extension`], which no request input can set.
+    pub fn transient_input<T>(&self) -> Option<&T>
+    where
+        T: Send + Sync + 'static,
+    {
+        self.extensions
+            .get::<TransientMutationInput<T>>()
+            .map(|slot| &slot.0)
+    }
+
+    /// Attach a typed transient mutation input for this transaction's hooks
+    /// and input transforms, returning the value it replaces.
+    ///
+    /// # Errors
+    ///
+    /// Refused with `CONFLICT` while a mutation hook is running.
+    pub fn set_transient_input<T>(
+        &mut self,
+        value: T,
+    ) -> Result<Option<T>, crate::graphql::errors::OrmPublicError>
+    where
+        T: Send + Sync + 'static,
+    {
+        self.require_transaction_owner()?;
+        Ok(self
+            .extensions
+            .insert(TransientMutationInput(value))
+            .map(|slot| slot.0))
+    }
+
+    /// Remove and return this transaction's transient input of type `T`.
+    ///
+    /// # Errors
+    ///
+    /// Refused with `CONFLICT` while a mutation hook is running.
+    pub fn take_transient_input<T>(
+        &mut self,
+    ) -> Result<Option<T>, crate::graphql::errors::OrmPublicError>
+    where
+        T: Send + Sync + 'static,
+    {
+        self.require_transaction_owner()?;
+        Ok(self
+            .extensions
+            .remove::<TransientMutationInput<T>>()
+            .map(|slot| slot.0))
+    }
+
+    /// Whether the running `Before` hook may call
+    /// [`Self::acknowledge_without_write`].
+    pub fn can_acknowledge_without_write(&self) -> bool {
+        matches!(
+            self.extensions.get::<WriteAcknowledgement>(),
+            Some(WriteAcknowledgement::Armed(depth))
+                if *depth == self.hook_depth.load(std::sync::atomic::Ordering::Relaxed)
+        )
+    }
+
+    /// Acknowledge the current request without writing: the generated
+    /// mutation skips its statement, its `After` hook and its `Changed`
+    /// event, commits whatever the hook itself wrote, and returns the locked
+    /// existing row with no action.
+    ///
+    /// Only the `Before` hook of a generated GraphQL upsert whose entity
+    /// declares `upsert_acknowledge = true` may call this, and only on the
+    /// update branch, where a locked existing row is the answer. Use it to
+    /// acknowledge an idempotent retry.
+    ///
+    /// # Errors
+    ///
+    /// Refused with `CONFLICT` everywhere else, including the insert branch,
+    /// repository and transaction writes, other mutations, the `After` phase
+    /// and the nested writes a hook makes. The refusal also marks the
+    /// transaction refused: a hook that swallows the error cannot let the
+    /// write through, because the commit then rolls back with `FORBIDDEN`. An
+    /// acknowledgement is never silently replaced by a write.
+    pub fn acknowledge_without_write(
+        &mut self,
+    ) -> Result<(), crate::graphql::errors::OrmPublicError> {
+        if !self.can_acknowledge_without_write() {
+            // A hook that ignores this error still cannot let the write
+            // through: the transaction no longer commits.
+            self.runtime_state.refuse_write();
+            return Err(crate::graphql::errors::OrmPublicError::with_message(
+                crate::graphql::errors::OrmErrorCode::Conflict,
+                "this write cannot be acknowledged without writing",
+            ));
+        }
+        self.extensions.insert(WriteAcknowledgement::Acknowledged);
+        Ok(())
+    }
+
+    /// Let the next `Before` hook acknowledge this generated write.
+    #[doc(hidden)]
+    pub fn __arm_write_acknowledgement(&mut self) -> __WriteAcknowledgementScope {
+        let depth = self.hook_depth.load(std::sync::atomic::Ordering::Relaxed) + 1;
+        __WriteAcknowledgementScope(self.extensions.insert(WriteAcknowledgement::Armed(depth)))
+    }
+
+    /// Close an acknowledgement scope, reporting whether the hook used it.
+    #[doc(hidden)]
+    pub fn __finish_write_acknowledgement(&mut self, scope: __WriteAcknowledgementScope) -> bool {
+        let state = match scope.0 {
+            Some(previous) => self.extensions.insert(previous),
+            None => self.extensions.remove::<WriteAcknowledgement>(),
+        };
+        matches!(state, Some(WriteAcknowledgement::Acknowledged))
+    }
+
+    /// Store a generated mutation's transient argument. Like
+    /// [`Self::set_transient_input`], refused inside a mutation hook.
+    #[doc(hidden)]
+    pub fn __set_transient_input<T>(&mut self, value: T) -> async_graphql::Result<()>
+    where
+        T: Send + Sync + 'static,
+    {
+        self.require_transaction_owner()
+            .map_err(crate::graphql::errors::OrmPublicError::into_graphql_error)?;
+        self.extensions.insert(TransientMutationInput(value));
+        Ok(())
+    }
+
+    /// Refuse a principal-bound upsert whose conflict lookup or write reached
+    /// a row that does not hold exactly the bound key, or whose written row
+    /// cannot be read back by that key. The refusal is the generic row-write
+    /// denial, so it does not reveal that another principal's row exists, and
+    /// it blocks the commit. Every such refusal is one identical response,
+    /// reported as `refused` whether or not a statement had run: the
+    /// transaction can no longer commit, so nothing was written either way.
+    #[doc(hidden)]
+    pub fn __refuse_principal_key_mismatch(
+        &mut self,
+        outcome: &crate::graphql::errors::MutationOutcomeTracker,
+    ) -> async_graphql::Error {
+        self.runtime_state.refuse_write();
+        outcome.__ownership_refused();
+        crate::graphql::errors::OrmPublicError::forbidden().into_graphql_error()
+    }
+
+    fn require_transaction_owner(&self) -> Result<(), crate::graphql::errors::OrmPublicError> {
+        if self.hook_depth.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            return Err(crate::graphql::errors::OrmPublicError::with_message(
+                crate::graphql::errors::OrmErrorCode::Conflict,
+                "transaction extensions are set by the code that began the transaction, not by a mutation hook",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn actor<T>(&self, ctx: Option<&async_graphql::Context<'_>>) -> Option<T>
+    where
+        T: Clone + Send + Sync + 'static,
+    {
+        ctx.and_then(|ctx| ctx.data_opt::<T>()).cloned()
+    }
+
+    pub fn auth_user(
+        &self,
+        ctx: Option<&async_graphql::Context<'_>>,
+    ) -> async_graphql::Result<String> {
+        ctx.ok_or_else(|| async_graphql::Error::new("missing GraphQL context for auth user"))?
+            .auth_user_id()
+    }
+
+    pub fn auth_subject(
+        &self,
+        ctx: Option<&async_graphql::Context<'_>>,
+    ) -> async_graphql::Result<AuthSubject> {
+        ctx.ok_or_else(|| async_graphql::Error::new("missing GraphQL context for auth subject"))?
+            .auth_subject()
+    }
+
+    /// Run parameterized SQL on the pinned write transaction.
+    ///
+    /// Raw SQL is refused in read snapshots. Use the typed query and projection APIs there.
+    #[doc(hidden)]
+    pub async fn fetch_rows(
+        &mut self,
+        sql: &str,
+        values: &[SqlValue],
+    ) -> crate::Result<Vec<B::Row>> {
+        self.mode.require_write()?;
+        self.fetch_read_rows(sql, values).await
+    }
+
+    pub(crate) async fn fetch_read_rows(
+        &mut self,
+        sql: &str,
+        values: &[SqlValue],
+    ) -> crate::Result<Vec<B::Row>> {
+        match &mut self.tx {
+            WriteTransaction::Borrowed(tx) => B::fetch_rows_in_transaction(tx, sql, values).await,
+            WriteTransaction::Owned(tx) => B::fetch_rows_in_transaction(tx, sql, values).await,
+        }
+    }
+
+    /// Execute a bound statement on this context's pinned transaction.
+    #[doc(hidden)]
+    pub async fn execute(
+        &mut self,
+        sql: &str,
+        values: &[SqlValue],
+    ) -> crate::Result<B::WriteResult> {
+        self.mode.require_write()?;
+        super::super::ensure_sql_write_allowed()?;
+        let result = match &mut self.tx {
+            WriteTransaction::Borrowed(tx) => B::execute_in_transaction(tx, sql, values).await?,
+            WriteTransaction::Owned(tx) => B::execute_in_transaction(tx, sql, values).await?,
+        };
+        if statement_changed_rows(sql, B::rows_affected(&result)) {
+            self.runtime_state.note_write();
+        }
+        Ok(result)
+    }
+
+    /// Record a write that changed rows through [`Self::fetch_rows`], such as
+    /// `UPDATE ... RETURNING`.
+    #[doc(hidden)]
+    pub fn __note_write(&self) {
+        self.runtime_state.note_write();
+    }
+
+    /// Start tracking one generated write operation. If it then fails after
+    /// changing rows, [`WriteTracker::finish`] makes this transaction
+    /// uncommittable, so a caller cannot commit its partial effects.
+    #[doc(hidden)]
+    pub fn __track_writes(&self) -> WriteTracker {
+        WriteTracker {
+            state: self.runtime_state.clone(),
+            start: self.runtime_state.writes(),
+        }
+    }
+
+    /// Exact affected-row count for a backend write result.
+    #[doc(hidden)]
+    pub fn rows_affected(result: &B::WriteResult) -> u64 {
+        B::rows_affected(result)
+    }
+
+    /// Execute the exact one-row-look-ahead selection used only by generated
+    /// bounded mutations and retention maintenance.
+    ///
+    /// This is a macro/runtime implementation detail, not a repository read
+    /// surface. It deliberately accepts [`MutationLimit`] instead of public
+    /// pagination input, orders by the complete primary key, and rejects
+    /// residual filters before execution.
+    #[doc(hidden)]
+    pub async fn __fetch_bounded_mutation_sentinel<T>(
+        &mut self,
+        query: EntityQuery<T, B>,
+        limit: MutationLimit,
+    ) -> crate::Result<Vec<T>>
+    where
+        T: DatabaseEntity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    {
+        query
+            .fetch_bounded_mutation_sentinel_in_transaction(self, limit)
+            .await
+    }
+
+    /// Queue a typed event to be emitted on the [`Database`](crate::db::Database)'s event channel after
+    /// this transaction commits. A rollback drops it.
+    pub fn queue_event<T>(&mut self, event: T)
+    where
+        T: Clone + Send + Sync + 'static,
+    {
+        if super::super::ensure_write_allowed().is_ok() {
+            self.deferred_events
+                .push(Box::new(DeferredEvent::<T, B, false> {
+                    event,
+                    publish: crate::db::Database::emit_event,
+                }));
+        }
+    }
+
+    /// Queue an opted-in Changed witness for publication only after commit.
+    #[doc(hidden)]
+    pub fn queue_changed_replay<T>(&mut self, event: T, publish: fn(&crate::db::Database<B>, T))
+    where
+        T: Clone + Send + Sync + 'static,
+    {
+        if super::super::ensure_write_allowed().is_ok() {
+            self.deferred_events
+                .push(Box::new(DeferredEvent::<T, B, true> { event, publish }));
+        }
+    }
+
+    /// Queue one event per type and key that an explicit drain holds until commit.
+    pub(crate) fn queue_commit_only_event<T>(
+        &mut self,
+        event: T,
+        key: crate::graphql::loaders::RelationKey,
+    ) where
+        T: Clone + Send + Sync + 'static,
+    {
+        if super::super::ensure_write_allowed().is_ok()
+            && self
+                .extensions
+                .get_or_insert_default::<CommitOnlyEventKeys>()
+                .0
+                .insert((std::any::TypeId::of::<T>(), key))
+        {
+            self.deferred_events
+                .push(Box::new(DeferredEvent::<T, B, true> {
+                    event,
+                    publish: crate::db::Database::emit_event,
+                }));
+        }
+    }
+
+    /// Register an action to run once, after this transaction commits.
+    ///
+    /// This is the after-commit callback for mutation hooks and for
+    /// [`Database::transaction`](crate::db::Database::transaction) callbacks. Use it for work a rollback
+    /// cannot undo or that must not hold the transaction open, such as waking a worker or calling a
+    /// service. It is available on every write path that commits through a `MutationContext`: generated
+    /// GraphQL creates, updates, deletes, upserts and bulk writes, repository helpers, and explicit
+    /// transactions.
+    ///
+    /// - It never runs when the transaction rolls back, whether because a hook or the callback returned
+    ///   an error, the database refused a write, or the commit failed. A bulk write is one transaction,
+    ///   so a later row's failure discards the actions registered for earlier rows.
+    /// - After a successful commit, queued `Changed` events are emitted first, then actions run one at a
+    ///   time in registration order, and the write returns only after they finish. Generated GraphQL
+    ///   resolvers call `notify_with` after that, so a handler runs after the actions.
+    /// - The action receives a [`Database`](crate::db::Database), so reads through it see the committed
+    ///   data. Copy anything it needs from the event before registering it, since it outlives the hook.
+    /// - It runs at most once and is not persisted: a crash after commit loses it. Put work that must
+    ///   happen in a durable job row written in the same transaction, and use the action only to wake
+    ///   whatever processes that row.
+    /// - A returned error does not change the committed result and does not stop the remaining
+    ///   actions. Its text goes to [`PostCommitErrorHandler`](super::PostCommitErrorHandler) through
+    ///   [`Database::report_post_commit_error`](crate::db::Database::report_post_commit_error), or to
+    ///   a `tracing` error event on the `graphql_orm::post_commit` target if no handler is installed.
+    pub fn defer<F, Fut, E>(&mut self, action: F)
+    where
+        F: FnOnce(crate::db::Database<B>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<(), E>> + Send + 'static,
+        E: std::fmt::Display + Send + 'static,
+    {
+        if super::super::ensure_write_allowed().is_err() {
+            return;
+        }
+        self.deferred_actions.push(Box::new(DeferredAction {
+            action: Some(action),
+        }));
+    }
+
+    /// The `Database` handle this transaction was begun on, whatever scope
+    /// is active.
+    pub(in super::super) fn __base_database(&self) -> &crate::db::Database<B> {
+        self.db
+    }
+
+    /// This transaction's identity.
+    pub(in super::super) fn __identity(&self) -> u64 {
+        self.identity
+    }
+
+    /// Mark this transaction as the one `invocation`'s root admission began.
+    pub(in super::super) fn __carry_write_invocation(
+        &mut self,
+        invocation: std::sync::Arc<super::super::write_pipeline::Invocation>,
+    ) {
+        self.write_invocation = Some(invocation);
+    }
+
+    /// Keep every queued event in the transaction until commit, including
+    /// events queued by a hook that explicitly drains the queue.
+    #[doc(hidden)]
+    pub fn __hold_events_until_commit(&mut self) {
+        self.extensions
+            .get_or_insert_default::<HoldEventsUntilCommit>();
+    }
+
+    pub fn emit_queued_events(&mut self) {
+        if self.extensions.get::<HoldEventsUntilCommit>().is_some() {
+            return;
+        }
+        for event in self
+            .deferred_events
+            .extract_if(.., |event| !event.requires_commit())
+        {
+            event.emit(self.db);
+        }
+    }
+
+    /// Whether a row this transaction wrote failed the row write policy.
+    pub(crate) fn write_refused(&self) -> bool {
+        self.runtime_state.write_refused()
+    }
+
+    pub(crate) fn runtime_cannot_commit(&self) -> bool {
+        self.runtime_state.cannot_commit()
+    }
+
+    /// Check a row this transaction has just written against the row write
+    /// policy. A refusal also blocks [`Self::commit_and_emit`], so a caller that
+    /// ignores the error cannot commit the refused row.
+    #[doc(hidden)]
+    pub async fn __ensure_written_row(
+        &mut self,
+        ctx: Option<&async_graphql::Context<'_>>,
+        entity_name: &'static str,
+        write_policy: Option<&'static str>,
+        surface: EntityAccessSurface,
+        row: &(dyn std::any::Any + Send + Sync),
+    ) -> async_graphql::Result<()> {
+        // The written row and its reader use the transaction's current authority.
+        self.mode
+            .require_write()
+            .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
+        let policy_handle = self.__policy();
+        let view = policy_handle.view();
+        let result = if let Some(policy) = view
+            .db
+            .row_policy()
+            .filter(|_| view.db.schema_policy().allows_entity_writes())
+        {
+            let reader = PostImageReader {
+                transaction: self,
+                scope: ReadScope { ctx, surface },
+            };
+            match policy
+                .can_write_post_image(
+                    view.authority,
+                    ctx,
+                    view.db,
+                    entity_name,
+                    write_policy,
+                    surface,
+                    row,
+                    reader,
+                )
+                .await
+            {
+                Ok(true) => Ok(()),
+                Ok(false) => {
+                    Err(crate::graphql::errors::OrmPublicError::forbidden().into_graphql_error())
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            policy_handle
+                .ensure_writable_row(ctx, entity_name, write_policy, surface, row)
+                .await
+        };
+        if result.is_err() {
+            self.runtime_state.refuse_write();
+        }
+        result
+    }
+
+    /// Commit, emit queued events, and await deferred actions.
+    ///
+    /// A standalone generated write on a built-in backend keeps running
+    /// this work once commit starts, even if the caller drops its future.
+    /// That detached work is bounded and counted; see
+    /// [`Database::drain_detached_writes`](crate::db::Database::drain_detached_writes).
+    pub async fn commit_and_emit(self) -> crate::Result<()> {
+        self.commit_and_emit_tracked(None).await
+    }
+
+    /// [`Self::commit_and_emit`], recording on `outcome` when the commit is
+    /// sent and when it succeeded. A refusal that rolls back first leaves it
+    /// where it was, since nothing was committed.
+    #[doc(hidden)]
+    pub async fn commit_and_emit_tracked(
+        self,
+        outcome: Option<&crate::graphql::errors::MutationOutcomeTracker>,
+    ) -> crate::Result<()> {
+        self.mode.require_write()?;
+        if self.runtime_state.write_refused() {
+            self.rollback().await?;
+            return Err(crate::graphql::errors::sqlx_error_from_public(
+                crate::graphql::errors::OrmPublicError::forbidden(),
+            ));
+        }
+        if self.runtime_cannot_commit() {
+            self.rollback().await?;
+            return Err(crate::graphql::errors::sqlx_error_from_public(
+                crate::graphql::errors::OrmPublicError::with_message(
+                    crate::graphql::errors::OrmErrorCode::Conflict,
+                    "unfinished or failed runtime work requires rollback",
+                ),
+            ));
+        }
+        let Self {
+            identity: _,
+            write_invocation: _,
+            db,
+            tx,
+            mode: _,
+            runtime_state: _,
+            deferred_events,
+            deferred_actions,
+            hook_depth: _,
+            scoped_db: _,
+            hook_request: _,
+            extensions,
+            change_journal_verified_tables: _,
+        } = self;
+        // Transaction extensions end before the commit: nothing that runs
+        // afterwards, including a deferred action, can observe one.
+        drop(extensions);
+        match tx {
+            WriteTransaction::Borrowed(tx) => {
+                Self::finish_commit(db, tx, outcome, deferred_events, deferred_actions, None).await
+            }
+            WriteTransaction::Owned(tx) => {
+                let db = db.clone();
+                let outcome = outcome.cloned();
+                let gate = std::sync::Arc::new(DetachGate {
+                    detached: std::sync::atomic::AtomicBool::new(false),
+                    writes: db.detached_writes().clone(),
+                });
+                let driver_gate = gate.clone();
+                finish_on_cancellation(gate, async move {
+                    Self::finish_commit(
+                        &db,
+                        tx,
+                        outcome.as_ref(),
+                        deferred_events,
+                        deferred_actions,
+                        Some(&driver_gate),
+                    )
+                    .await
+                })
+                .await
+            }
+        }
+    }
+
+    async fn finish_commit(
+        db: &crate::db::Database<B>,
+        tx: B::Transaction<'_>,
+        outcome: Option<&crate::graphql::errors::MutationOutcomeTracker>,
+        events: Vec<Box<dyn DeferredEventEmitter<B>>>,
+        actions: Vec<Box<dyn PostCommitActionRunner<B>>>,
+        gate: Option<&DetachGate>,
+    ) -> crate::Result<()> {
+        if let Some(outcome) = outcome {
+            outcome.commit_started();
+        }
+        tracing::trace!(
+            target: "graphql_orm::write",
+            "graphql-orm write transaction commit started"
+        );
+        B::commit_write_transaction(tx).await?;
+        if let Some(outcome) = outcome {
+            outcome.committed();
+        }
+        for event in events {
+            event.emit(db);
+        }
+        // Once its caller is gone, a write takes one of the database's
+        // detached turns before its next action and keeps it to the end.
+        let mut turn = None;
+        for action in actions {
+            if turn.is_none()
+                && let Some(gate) = gate.filter(|gate| gate.is_detached())
+            {
+                turn = Some(gate.writes.permit().await);
+            }
+            if let Err(error) = action.run(db.clone()).await {
+                db.report_post_commit_error(error).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Roll back and consume this transaction without emitting side effects.
+    #[doc(hidden)]
+    pub async fn rollback(mut self) -> crate::Result<()> {
+        // Transaction extensions end with the transaction.
+        self.extensions = TransactionExtensions::default();
+        match self.tx {
+            WriteTransaction::Borrowed(tx) => B::rollback_write_transaction(tx).await,
+            WriteTransaction::Owned(tx) => B::rollback_write_transaction(tx).await,
+        }
+    }
+
+    /// Run the installed mutation hook for `event`.
+    ///
+    /// The hook's nested operations present no originating request, whatever
+    /// `ctx` is: only a generated GraphQL mutation attaches one, after its
+    /// own admission.
+    pub async fn run_mutation_hook<'a>(
+        &'a mut self,
+        ctx: Option<&'a async_graphql::Context<'_>>,
+        event: &'a MutationEvent,
+    ) -> async_graphql::Result<()> {
+        self.dispatch_mutation_hook(ctx, event, None, None).await
+    }
+
+    /// [`Self::run_mutation_hook`] for an entity-scoped generated or repository
+    /// write.
+    ///
+    /// **Macro-internal.** Redacts `event.id` (for sensitive primary keys) and
+    /// `event.changes` (for sensitive fields) only on the copy passed to the
+    /// user hook, keeping the real row key intact for internal consumers such
+    /// as the change journal.
+    #[doc(hidden)]
+    pub async fn __run_entity_mutation_hook<'a, T: Entity>(
+        &'a mut self,
+        ctx: Option<&'a async_graphql::Context<'_>>,
+        event: &'a MutationEvent,
+    ) -> async_graphql::Result<()> {
+        self.dispatch_mutation_hook(ctx, event, Some(T::repository_field_policies()), None)
+            .await
+    }
+
+    pub(super) async fn dispatch_mutation_hook<'a>(
+        &'a mut self,
+        ctx: Option<&'a async_graphql::Context<'_>>,
+        event: &'a MutationEvent,
+        policies: Option<&'static [super::super::RepositoryFieldPolicyDef]>,
+        authority: Option<std::sync::Arc<crate::graphql::auth::HookRequestAuthority>>,
+    ) -> async_graphql::Result<()> {
+        super::super::ensure_write_allowed()
+            .map_err(crate::graphql::errors::OrmPublicError::into_graphql_error)?;
+        if let Some(hook) = self.db.mutation_hook() {
+            let redacted_event = policies
+                .filter(|policies| entity_has_sensitive_fields(policies))
+                .map(|policies| {
+                    let mut copy = event.clone();
+                    if entity_has_sensitive_primary_key(event.metadata, policies) {
+                        copy.id = REDACTED_EVENT_VALUE.to_string();
+                    }
+                    copy.changes = redact_mutation_changes(event.metadata, policies, copy.changes);
+                    copy
+                });
+            let hook_event = redacted_event.as_ref().unwrap_or(event);
+            // Restore the origin even on refusal or cancellation, including nested hooks.
+            struct HookDepth(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+            impl Drop for HookDepth {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            self.hook_depth
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let _depth = HookDepth(self.hook_depth.clone());
+            /// Revokes the authority when the invocation ends, however it ends.
+            struct Revoke(Option<std::sync::Arc<crate::graphql::auth::HookRequestAuthority>>);
+            impl Drop for Revoke {
+                fn drop(&mut self) {
+                    if let Some(authority) = &self.0 {
+                        authority.revoke();
+                    }
+                }
+            }
+            let revoke = Revoke(authority);
+            if let Some(authority) = &revoke.0 {
+                self.hook_request = Some(authority.clone());
+            }
+            let result = hook.on_mutation(ctx, self, hook_event).await;
+            if revoke.0.is_some() {
+                self.hook_request = None;
+            }
+            drop(revoke);
+            result?;
+        }
+        #[cfg(any(
+            all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
+            all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+        ))]
+        {
+            // Internal change journal always receives the unredacted row key so
+            // rows with sensitive primary keys stay distinct for incremental backups.
+            super::super::backup::record_change_journal_event(self, event)
+                .await
+                .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
+        }
+
+        Ok(())
+    }
+}

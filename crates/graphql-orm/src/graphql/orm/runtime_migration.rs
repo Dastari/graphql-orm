@@ -827,10 +827,7 @@ fn runtime_default(
                             RuntimeMigrationDiagnosticCode::UnsupportedDefault,
                         ));
                     };
-                    let hex = bytes
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect::<String>();
+                    let hex = super::core::encode_hex_lower(&bytes);
                     if backend == DatabaseBackend::Sqlite {
                         format!("X'{}'", hex.to_ascii_uppercase())
                     } else {

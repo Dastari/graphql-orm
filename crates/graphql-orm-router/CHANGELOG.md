@@ -10,6 +10,14 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.33.0 (breaking release)
+
+- **No action beyond 0.32.0.** Syncs main's `0.29.0` (shared WebSocket authority
+  monitor respawn and shutdown handover hardening, #1141) and `0.31.0`
+  (`missing_docs` lint coverage) into the breaking release while preserving
+  `0.32.0`'s `agql-auth` `v0.28.0` and `jsonwebtoken = "=12.0.0"` adoption.
+  [Migration](MIGRATION.md#0330-sync-main-0310-into-the-breaking-release)
+
 ## Unreleased - 0.32.0 (breaking release)
 
 - **Action needed — Breaking (#1119).** Adopted published `agql-auth` `v0.28.0`
@@ -22,12 +30,39 @@ supersedes: []
   `EncodingKey::from_secret`.
   [Migration](MIGRATION.md#0300-to-0320-adopt-agql-auth-v0280-and-jsonwebtoken-12-1119)
 
+## Unreleased - 0.31.0
+
+- **No action** (refs #1028; version `0.30.0` is reserved on `next/breaking`).
+  Restore `missing_docs = "warn"` under `[lints.rust]` in `Cargo.toml` so
+  documentation coverage applies across all router Cargo targets (library,
+  CLI binary, examples, and integration tests), and document the binary,
+  example, and Unix smoke-test crate roots. No public API or runtime behavior
+  changes.
+  [Migration](MIGRATION.md#0290-to-0310-restore-missing-docs-lint-coverage)
+
 ## Unreleased - 0.30.0 (breaking release)
 
 - **No action.** Merges main's 0.28.0 hot-path performance changes into the
   breaking line; 0.29.0 stays reserved for main and 0.27.0's renumbering note is
   retained below.
   [Migration](MIGRATION.md#0280-to-0300-sync-main-0280-into-the-breaking-release)
+
+## Unreleased - 0.29.0
+
+- **No action** (refs #1141). Harden the shared WebSocket authority monitor
+  lifecycle in `SubscriptionGateway`:
+  - Trigger an immediate initial watch broadcast before subscribing the new
+    receiver whenever the shared authority monitor respawns while existing
+    receivers are already subscribed (such as after an abnormal abort, panic, or
+    worker shutdown), so already-open sockets re-check their recorded
+    generations against current provider generations and never miss a rotation
+    across monitor death.
+  - Replace the lock-free `AtomicBool` start/stop handover with a small
+    `std::sync::Mutex` (never held across `.await`) and monotonic monitor
+    generation tracking serializing startup, `all_closed` idle shutdown, and
+    drop-guard cleanup so a concurrent subscriber can never be stranded without
+    a running monitor.
+  [Migration](MIGRATION.md#0280-to-0290-shared-authority-monitor-respawn-and-shutdown-handover-hardening)
 
 ## Unreleased - 0.27.0
 

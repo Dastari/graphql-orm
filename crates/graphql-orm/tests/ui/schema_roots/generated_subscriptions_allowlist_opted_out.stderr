@@ -1,0 +1,9 @@
+error[E0080]: evaluation panicked: schema_roots!: `Record` is listed in `generated_subscription_allowlist` but declares `subscriptions = false`
+  --> tests/ui/schema_roots/generated_subscriptions_allowlist_opted_out.rs:11:1
+   |
+11 | / schema_roots! {
+12 | |     generated_subscriptions: "allowlist",
+13 | |     generated_subscription_allowlist: [Record],
+14 | |     entities: [Record],
+15 | | }
+   | |_^ evaluation of `_` failed here

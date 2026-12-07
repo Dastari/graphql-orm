@@ -3,12 +3,42 @@ title: "graphql-orm-ai-tool-profiles"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-13
-review_by: 2027-02-11
+last_reviewed: 2026-12-07
+review_by: 2027-06-06
 supersedes: []
 ---
 
 # `graphql-orm-ai-tool-profiles`
+
+AI tool profiles 0.53.0 combines the breaking release (`0.35.0`–`0.49.0`) with
+main's `0.50.0`–`0.52.0` plan-schema sharing, direct subscription capability
+compilation, and internal `query_plans/` decomposition.
+[Migration guide](MIGRATION.md#0530-sync-main-0520-into-the-breaking-release)
+
+AI tool profiles 0.52.0 (**No action**) decomposes `src/query_plans.rs` into
+focused private submodules under `src/query_plans/` and moves 45 black-box
+public-API tests into a grouped integration test suite under
+`tests/query_plans/` (#1035). Public APIs, schemas, and fingerprints are
+unchanged.
+See the [migration guide](MIGRATION.md#0520-internal-query_plans-module-decomposition-and-black-box-test-extraction).
+
+AI tool profiles 0.51.0 (**No action**) compiles replayable subscription
+capabilities without building and discarding intermediate query-mode plan
+schemas and documents the deterministic lazy-rebuild invariant on
+`argument_schema()` (#1035). Public APIs, schemas, and fingerprints are
+unchanged.
+See the [migration guide](MIGRATION.md#0510-subscription-capability-compilation-and-argument-schema-invariant-docs).
+
+AI tool profiles 0.50.0 (**No action**; versions `0.35.0`–`0.49.0` are reserved
+on `next/breaking`) shares internal `PlanSchema` values via `Arc<Value>`,
+retains verbose query/mutation `argument_schema` trees lazily after
+compile-time validation and fingerprinting, releases the `variable_schema`
+mutex before validator compilation with bounded 128-entry LRU eviction, shares
+pre-initialization `AiCapabilityIndex` `OnceLock` caches via `Arc<OnceLock<_>>`
+without duplicating per-root entries, and measures JSON entry/schema sizes with
+a zero-allocation counting `io::Write` sink (#1035). Public APIs, schemas, and
+fingerprints are unchanged.
+See the [migration guide](MIGRATION.md#0500-plan-schema-sharing-lock-free-variable-schema-compilation-and-index-cache-sharing).
 
 Tool profiles 0.49.0 makes `AiDisclosureSchema` fields private with validated
 constructors (`new`, `from_verified_parts`) and immutable accessors

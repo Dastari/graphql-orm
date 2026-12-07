@@ -4,11 +4,18 @@ kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
 last_reviewed: 2026-12-07
-review_by: 2027-06-05
+review_by: 2027-06-06
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.6.0 (breaking release)
+
+- **No action beyond 0.5.0.** Syncs main's `0.4.0` selective harness discovery
+  resolution (#1137) into the breaking release while preserving `0.5.0`'s
+  `agql-auth` `v0.28.0` adoption and `0.3.0`'s explicit environment allowlist.
+  [Migration](MIGRATION.md#060-sync-main-040-into-the-breaking-release)
 
 ## Unreleased - 0.5.0 (breaking release)
 
@@ -17,6 +24,22 @@ supersedes: []
   `graphql-orm-ai` `0.207.0` (`0.4.0` remains reserved on `main`). Updated test
   fixtures for boxed `AuthPrincipal::User` and `#[non_exhaustive]` `AuthUser`.
   [Migration](MIGRATION.md#adopt-agql-auth-v0280-1119)
+
+## Unreleased - 0.4.0
+
+*(Version `0.3.0` is reserved on `next/breaking`.)*
+
+- **Fixed (selective discovery resolution, #1137):** override
+  `AiHarnessDiscoveryService::resolve_harnesses` on
+  `LocalHarnessControlPlaneHost` so it probes only the requested
+  `instance_ids` instead of delegating to `list_harnesses` across every
+  configured harness. An unrelated failing probe no longer blocks discovery or
+  consented external usage ingestion for healthy requested instances, while
+  scope- and instance-level `AiHarnessControlPlaneAccessPolicy` checks (even on
+  empty requests), deterministic lexicographic ordering, request deduplication,
+  unknown-instance omission, disabled-instance reporting, and fail-closed probe
+  and view validation for broken requested instances are preserved.
+  [Migration](MIGRATION.md#020-to-040-selective-harness-discovery-resolution)
 
 ## Unreleased - 0.3.0 (breaking release)
 
