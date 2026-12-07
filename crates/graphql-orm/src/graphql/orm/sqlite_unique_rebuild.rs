@@ -62,13 +62,13 @@ pub(crate) fn directive(sql: &str) -> Option<Result<Directive, sqlx::Error>> {
     })())
 }
 #[derive(Clone)]
-struct Token {
-    span: Range<usize>,
-    ident: Option<String>,
-    quoted: bool,
+pub(super) struct Token {
+    pub(super) span: Range<usize>,
+    pub(super) ident: Option<String>,
+    pub(super) quoted: bool,
 }
 impl Token {
-    fn keyword(&self, word: &str) -> bool {
+    pub(super) fn keyword(&self, word: &str) -> bool {
         !self.quoted
             && self
                 .ident
@@ -78,7 +78,7 @@ impl Token {
 }
 // Token offsets retain the original bytes, including comments and expressions.
 // Only identifiers and balanced delimiter boundaries are interpreted.
-fn tokens(sql: &str) -> Result<Vec<Token>, sqlx::Error> {
+pub(super) fn tokens(sql: &str) -> Result<Vec<Token>, sqlx::Error> {
     let b = sql.as_bytes();
     let mut i = 0;
     let mut out = Vec::new();
@@ -148,7 +148,7 @@ fn tokens(sql: &str) -> Result<Vec<Token>, sqlx::Error> {
     }
     Ok(out)
 }
-fn punctuation(sql: &str, t: &Token, value: &str) -> bool {
+pub(super) fn punctuation(sql: &str, t: &Token, value: &str) -> bool {
     t.ident.is_none() && &sql[t.span.clone()] == value
 }
 
@@ -463,6 +463,204 @@ fn primary_clauses(sql: &str) -> Result<BTreeSet<Vec<String>>, sqlx::Error> {
                 .collect()
         })
 }
+fn is_table_constraint_start(ts: &[Token]) -> bool {
+    ts.first().is_some_and(|first| {
+        ["constraint", "primary", "unique", "check", "foreign"]
+            .iter()
+            .any(|word| first.keyword(word))
+    })
+}
+
+fn is_synthetic_unnamed_check_name(name: &str) -> bool {
+    name.strip_prefix("__sqlite_unnamed_check_")
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CheckSignature {
+    name: Option<String>,
+    synthetic_unnamed: bool,
+    expr_sig: Vec<String>,
+}
+
+impl CheckSignature {
+    fn matches_live(&self, live: &CheckSignature) -> bool {
+        if self.expr_sig != live.expr_sig {
+            return false;
+        }
+        self.name == live.name || (self.synthetic_unnamed && live.name.is_none())
+    }
+}
+
+fn parse_check_clause(sql: &str) -> Result<Option<CheckSignature>, sqlx::Error> {
+    let ts = tokens(sql)?;
+    let (name, check_index) = if ts.first().is_some_and(|t| t.keyword("constraint"))
+        && let Some(ident) = ts.get(1).and_then(|t| t.ident.as_ref())
+        && ts.get(2).is_some_and(|t| t.keyword("check"))
+    {
+        (Some(ident.clone()), 2usize)
+    } else if ts.first().is_some_and(|t| t.keyword("check")) {
+        (None, 0usize)
+    } else {
+        return Ok(None);
+    };
+    if !ts
+        .get(check_index + 1)
+        .is_some_and(|t| punctuation(sql, t, "("))
+    {
+        return Err(unsupported());
+    }
+    let mut depth = 1usize;
+    let mut close = None;
+    for (idx, t) in ts.iter().enumerate().skip(check_index + 2) {
+        if punctuation(sql, t, "(") {
+            depth += 1;
+        } else if punctuation(sql, t, ")") {
+            depth -= 1;
+            if depth == 0 {
+                close = Some(idx);
+                break;
+            }
+        }
+    }
+    let Some(close) = close else {
+        return Err(unsupported());
+    };
+    if close + 1 != ts.len() {
+        return Err(unsupported());
+    }
+    let expr_sig = signature(&sql[ts[check_index].span.start..ts[close].span.end])?;
+    let synthetic_unnamed = name.as_deref().is_some_and(is_synthetic_unnamed_check_name);
+    Ok(Some(CheckSignature {
+        name,
+        synthetic_unnamed,
+        expr_sig,
+    }))
+}
+
+fn inline_check_spans(clause: &str) -> Result<Vec<Range<usize>>, sqlx::Error> {
+    let ts = tokens(clause)?;
+    if ts.is_empty() || is_table_constraint_start(&ts) {
+        return Ok(Vec::new());
+    }
+    let mut spans = Vec::new();
+    let mut depth = 0usize;
+    let mut i = 1usize; // ts[0] is the column name.
+    while i < ts.len() {
+        if punctuation(clause, &ts[i], "(") {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if punctuation(clause, &ts[i], ")") {
+            depth = depth.checked_sub(1).ok_or_else(unsupported)?;
+            i += 1;
+            continue;
+        }
+        if depth == 0 && ts[i].keyword("check") {
+            if !ts.get(i + 1).is_some_and(|t| punctuation(clause, t, "(")) {
+                return Err(unsupported());
+            }
+            let mut expr_depth = 1usize;
+            let mut close = None;
+            for (j, t) in ts.iter().enumerate().skip(i + 2) {
+                if punctuation(clause, t, "(") {
+                    expr_depth += 1;
+                } else if punctuation(clause, t, ")") {
+                    expr_depth -= 1;
+                    if expr_depth == 0 {
+                        close = Some(j);
+                        break;
+                    }
+                }
+            }
+            let close = close.ok_or_else(unsupported)?;
+            let start_tok =
+                if i >= 3 && ts[i - 2].keyword("constraint") && ts[i - 1].ident.is_some() {
+                    i - 2
+                } else {
+                    i
+                };
+            spans.push(ts[start_tok].span.start..ts[close].span.end);
+            i = close + 1;
+            continue;
+        }
+        i += 1;
+    }
+    if depth != 0 {
+        return Err(unsupported());
+    }
+    Ok(spans)
+}
+
+fn remove_span(clause: &str, span: Range<usize>) -> String {
+    let before = &clause[..span.start];
+    let after = &clause[span.end..];
+    let before_ends_ws = before
+        .as_bytes()
+        .last()
+        .is_some_and(u8::is_ascii_whitespace);
+    let after_starts_ws = after
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_whitespace);
+    let after_is_empty = after.trim().is_empty();
+
+    if after_is_empty {
+        // Trim only horizontal spaces/tabs immediately before the removed span;
+        // never trim newlines (which may terminate a `--` line comment).
+        let trimmed_before = before.trim_end_matches([' ', '\t']);
+        format!("{trimmed_before}{after}")
+    } else if before_ends_ws && after_starts_ws {
+        let trimmed_after = after.trim_start_matches([' ', '\t']);
+        format!("{before}{trimmed_after}")
+    } else if !before_ends_ws && !after_starts_ws && !before.is_empty() {
+        format!("{before} {after}")
+    } else {
+        format!("{before}{after}")
+    }
+}
+
+fn remove_spans(clause: &str, spans: &[Range<usize>]) -> String {
+    let mut out = clause.to_string();
+    for span in spans.iter().rev() {
+        out = remove_span(&out, span.clone());
+    }
+    out
+}
+
+enum LiveCheckMatch {
+    TableClause(usize),
+    Inline {
+        clause_index: usize,
+        span: Range<usize>,
+    },
+}
+
+fn find_live_check_matches(
+    live: &[String],
+    target: &CheckSignature,
+) -> Result<Vec<LiveCheckMatch>, sqlx::Error> {
+    let mut matches = Vec::new();
+    for (clause_index, clause) in live.iter().enumerate() {
+        if let Some(live_check) = parse_check_clause(clause)? {
+            if target.matches_live(&live_check) {
+                matches.push(LiveCheckMatch::TableClause(clause_index));
+            }
+            continue;
+        }
+        for span in inline_check_spans(clause)? {
+            let Some(live_check) = parse_check_clause(&clause[span.clone()])? else {
+                return Err(unsupported());
+            };
+            if target.matches_live(&live_check) {
+                matches.push(LiveCheckMatch::Inline { clause_index, span });
+            }
+        }
+    }
+    Ok(matches)
+}
+
 fn rewrite_table(
     sql: &str,
     temporary: &str,
@@ -473,9 +671,9 @@ fn rewrite_table(
     // First validate the live CREATE shape/tail using the established parser.
     rewrite(sql, temporary, &vec![], &vec![])?;
     let (mut live, tail) = clauses(sql)?;
-    let (old, _) = clauses(old)?;
+    let (old_clauses, _) = clauses(old)?;
     let (new, _) = clauses(new)?;
-    let old = old
+    let old = old_clauses
         .iter()
         .map(|s| signature(s))
         .collect::<Result<Vec<_>, _>>()?;
@@ -489,34 +687,121 @@ fn rewrite_table(
         .flatten()
         .cloned()
         .collect::<BTreeSet<_>>();
-    let mut replaced = BTreeSet::new();
-    for removed in old.iter().filter(|s| !new_signatures.contains(s)) {
+
+    // Partition `old` clauses into retained CHECKs, removed CHECKs, and other
+    // removed clauses so inline CHECKs are stripped before column matching and
+    // retained inline CHECKs on altered columns are preserved faithfully.
+    let mut retained_checks = Vec::new();
+    let mut removed_checks = Vec::new();
+    let mut removed_other = Vec::new();
+    for (raw, sig) in old_clauses.iter().zip(&old) {
+        if sig.is_empty() {
+            return Err(unsupported());
+        }
+        if new_signatures.contains(sig) {
+            if let Some(check) = parse_check_clause(raw)? {
+                retained_checks.push(check);
+            }
+            continue;
+        }
         // Changing primary keys could change SQLite's rowid alias contract.
         if (!empty_primary_change
-            && (primary_members.contains(&removed[0]) || removed.iter().any(|s| s == "primary")))
-            || removed.iter().any(|s| s == "autoincrement")
+            && (primary_members.contains(&sig[0]) || sig.iter().any(|s| s == "primary")))
+            || sig.iter().any(|s| s == "autoincrement")
         {
             return Err(unsupported());
         }
-        let matches = live
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| (signature(s).ok().as_ref() == Some(removed)).then_some(i))
-            .collect::<Vec<_>>();
+        if let Some(check) = parse_check_clause(raw)? {
+            removed_checks.push(check);
+        } else {
+            removed_other.push(sig);
+        }
+    }
+
+    // Phase 1: Strip or remove matched CHECK constraints (table-level or inline).
+    for removed_check in &removed_checks {
+        let mut matches = find_live_check_matches(&live, removed_check)?;
         if matches.len() != 1 {
             return Err(unsupported());
         }
+        match matches.pop().expect("single match checked above") {
+            LiveCheckMatch::TableClause(index) => {
+                live.remove(index);
+            }
+            LiveCheckMatch::Inline { clause_index, span } => {
+                live[clause_index] = remove_span(&live[clause_index], span);
+            }
+        }
+    }
+
+    // Phase 2: Replace or remove columns and non-CHECK table constraints.
+    let mut replaced = BTreeSet::new();
+    for removed in removed_other {
         let column =
             !["constraint", "primary", "unique", "check", "foreign"].contains(&removed[0].as_str());
         if column {
-            if let Some(replacement) = new_signatures
+            let replacement = new_signatures
                 .iter()
-                .position(|s| s.first() == removed.first())
-            {
-                live[matches[0]] = new[replacement].clone();
+                .position(|s| s.first() == removed.first());
+            let mut matches: Vec<(usize, Vec<String>)> = Vec::new();
+            for (i, clause) in live.iter().enumerate() {
+                if signature(clause).ok().as_ref() == Some(removed) {
+                    matches.push((i, Vec::new()));
+                    continue;
+                }
+                // Only column replacements (never drops) may carry retained inline
+                // CHECK constraints, and every inline CHECK on the column must be
+                // proven 1-to-1 with a retained check in `old`/`new`.
+                if replacement.is_some() {
+                    let spans = inline_check_spans(clause)?;
+                    if !spans.is_empty() {
+                        let base = remove_spans(clause, &spans);
+                        if signature(&base).ok().as_ref() == Some(removed) {
+                            let mut preserved = Vec::with_capacity(spans.len());
+                            let mut all_retained = true;
+                            for span in &spans {
+                                let Some(live_check) = parse_check_clause(&clause[span.clone()])?
+                                else {
+                                    return Err(unsupported());
+                                };
+                                let matching_retained = retained_checks
+                                    .iter()
+                                    .filter(|retained| retained.matches_live(&live_check))
+                                    .collect::<Vec<_>>();
+                                if matching_retained.len() != 1
+                                    || find_live_check_matches(&live, matching_retained[0])?.len()
+                                        != 1
+                                {
+                                    all_retained = false;
+                                    break;
+                                }
+                                preserved.push(clause[span.clone()].to_string());
+                            }
+                            if all_retained {
+                                matches.push((i, preserved));
+                            }
+                        }
+                    }
+                }
+            }
+            if matches.len() != 1 {
+                return Err(unsupported());
+            }
+            let (match_index, preserved_checks) =
+                matches.pop().expect("single match checked above");
+            if let Some(replacement) = replacement {
+                live[match_index] = if preserved_checks.is_empty() {
+                    new[replacement].clone()
+                } else {
+                    format!(
+                        "{} {}",
+                        new[replacement].trim_end_matches([' ', '\t']),
+                        preserved_checks.join(" ")
+                    )
+                };
                 replaced.insert(replacement);
             } else {
-                live.remove(matches[0]);
+                live.remove(match_index);
                 if live
                     .iter()
                     .any(|s| signature(s).map_or(true, |ts| ts.contains(&removed[0])))
@@ -525,10 +810,23 @@ fn rewrite_table(
                 }
             }
         } else {
+            let matches = live
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| (signature(s).ok().as_ref() == Some(removed)).then_some(i))
+                .collect::<Vec<_>>();
+            if matches.len() != 1 {
+                return Err(unsupported());
+            }
             live.remove(matches[0]);
         }
     }
+
+    // Phase 3: Add new columns and constraints from `new`.
     for (i, (part, sig)) in new.iter().zip(&new_signatures).enumerate() {
+        if sig.is_empty() {
+            return Err(unsupported());
+        }
         if !old.contains(sig) && !replaced.contains(&i) {
             if (!empty_primary_change && sig.iter().any(|s| s == "primary"))
                 || sig.iter().any(|s| s == "autoincrement")
@@ -790,6 +1088,86 @@ pub(crate) struct Prepared {
     expected: Keys,
     sequence: Option<Option<i64>>,
     tighten_text_primary_key: bool,
+    is_table_ddl_rebuild: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SqliteAffinity {
+    Integer,
+    Text,
+    Blob,
+    Real,
+    Numeric,
+}
+
+/// SQLite Datatypes §3.1 column affinity from declared column type.
+fn sqlite_column_affinity(declared: &str) -> SqliteAffinity {
+    let upper = declared.to_ascii_uppercase();
+    if upper.contains("INT") {
+        SqliteAffinity::Integer
+    } else if upper.contains("CHAR") || upper.contains("CLOB") || upper.contains("TEXT") {
+        SqliteAffinity::Text
+    } else if upper.is_empty() || upper.contains("BLOB") {
+        SqliteAffinity::Blob
+    } else if upper.contains("REAL") || upper.contains("FLOA") || upper.contains("DOUB") {
+        SqliteAffinity::Real
+    } else {
+        SqliteAffinity::Numeric
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CatalogColumnInfo {
+    declared_type: String,
+    pk: i64,
+    hidden: i64,
+}
+
+async fn read_catalog_columns(
+    conn: &mut sqlx::SqliteConnection,
+    table: &str,
+) -> Result<std::collections::BTreeMap<String, CatalogColumnInfo>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT name, type, pk, hidden FROM pragma_table_xinfo(?, 'main') ORDER BY cid",
+    )
+    .bind(table)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut columns = std::collections::BTreeMap::new();
+    for row in rows {
+        let name: String = row.try_get("name")?;
+        let declared_type: String = row.try_get("type")?;
+        let pk: i64 = row.try_get("pk")?;
+        let hidden: i64 = row.try_get("hidden")?;
+        columns.insert(
+            name.to_ascii_lowercase(),
+            CatalogColumnInfo {
+                declared_type,
+                pk,
+                hidden,
+            },
+        );
+    }
+    Ok(columns)
+}
+
+fn is_eligible_integer_to_real_column(
+    name: &str,
+    old: &CatalogColumnInfo,
+    new: &CatalogColumnInfo,
+) -> bool {
+    if old.pk != 0
+        || new.pk != 0
+        || old.hidden != 0
+        || new.hidden != 0
+        || ["rowid", "_rowid_", "oid"]
+            .iter()
+            .any(|alias| name.eq_ignore_ascii_case(alias))
+    {
+        return false;
+    }
+    sqlite_column_affinity(&old.declared_type) == SqliteAffinity::Integer
+        && sqlite_column_affinity(&new.declared_type) == SqliteAffinity::Real
 }
 pub(crate) async fn preflight<S: AsRef<str>>(
     pool: &sqlx::SqlitePool,
@@ -1127,6 +1505,7 @@ async fn prepare_scheduled(
         expected: after,
         sequence,
         tighten_text_primary_key,
+        is_table_ddl_rebuild: ddl.is_some() && !tighten_text_primary_key,
     })
 }
 async fn physical_keys(
@@ -1275,16 +1654,43 @@ impl Prepared {
         ))
         .execute(&mut *conn)
         .await?;
+        let widened_columns: Vec<&str> = if self.is_table_ddl_rebuild {
+            let old_info = read_catalog_columns(conn, &self.table).await?;
+            let new_info = read_catalog_columns(conn, &self.temporary).await?;
+            let mut widened = Vec::new();
+            for col in &self.all {
+                let key = col.to_ascii_lowercase();
+                let (Some(old_col), Some(new_col)) = (old_info.get(&key), new_info.get(&key))
+                else {
+                    return Err(unsupported());
+                };
+                if is_eligible_integer_to_real_column(col, old_col, new_col) {
+                    widened.push(col.as_str());
+                }
+            }
+            widened
+        } else {
+            Vec::new()
+        };
         // Generated values and SQLite storage classes must also remain exact;
         // binary comparison avoids column collations masking a changed value.
+        // For non-PK columns explicitly widened from integer affinity to real
+        // affinity, keep rowid + all non-widened columns under the symmetric
+        // EXCEPT check (proving exact rowid set equality) and verify widened
+        // columns row-by-row against the exact safe-integer range [-2^53, 2^53].
         let values = std::iter::once(quote(&self.rowid))
-            .chain(self.all.iter().flat_map(|c| {
-                [
-                    format!("typeof({})", quote(c)),
-                    format!("{} COLLATE BINARY", quote(c)),
-                    format!("CAST({} AS BLOB)", quote(c)),
-                ]
-            }))
+            .chain(
+                self.all
+                    .iter()
+                    .filter(|c| !widened_columns.contains(&c.as_str()))
+                    .flat_map(|c| {
+                        [
+                            format!("typeof({})", quote(c)),
+                            format!("{} COLLATE BINARY", quote(c)),
+                            format!("CAST({} AS BLOB)", quote(c)),
+                        ]
+                    }),
+            )
             .collect::<Vec<_>>()
             .join(", ");
         for (left, right) in [(&table, &temporary), (&temporary, &table)] {
@@ -1294,6 +1700,44 @@ impl Prepared {
             .fetch_one(&mut *conn)
             .await?;
             if mismatch {
+                return Err(unsupported());
+            }
+        }
+        if !widened_columns.is_empty() {
+            let rowid = quote(&self.rowid);
+            let mismatch_predicates = widened_columns
+                .iter()
+                .map(|c| {
+                    let col = quote(c);
+                    let old = format!(r#""__graphql_orm_old".{col}"#);
+                    let new = format!(r#""__graphql_orm_new".{col}"#);
+                    format!(
+                        "((\
+                            typeof({old}) IS typeof({new}) \
+                            AND ({old} COLLATE BINARY) IS ({new} COLLATE BINARY) \
+                            AND CAST({old} AS BLOB) IS CAST({new} AS BLOB)\
+                        ) OR (\
+                            typeof({old}) = 'integer' \
+                            AND typeof({new}) = 'real' \
+                            AND {old} BETWEEN -9007199254740992 AND 9007199254740992 \
+                            AND CAST({new} AS INTEGER) = {old} \
+                            AND {new} = {old}\
+                        )) IS NOT 1"
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let widened_mismatch: bool = sqlx::query_scalar(&format!(
+                "SELECT EXISTS(\
+                    SELECT 1 FROM {table} AS \"__graphql_orm_old\" \
+                    JOIN {temporary} AS \"__graphql_orm_new\" \
+                    ON \"__graphql_orm_old\".{rowid} = \"__graphql_orm_new\".{rowid} \
+                    WHERE {mismatch_predicates}\
+                )"
+            ))
+            .fetch_one(&mut *conn)
+            .await?;
+            if widened_mismatch {
                 return Err(unsupported());
             }
         }
@@ -1453,6 +1897,152 @@ mod recovery_tests {
         );
     }
 
+    #[test]
+    fn inline_column_check_constraints_rewrite_and_fail_closed_strictly() {
+        // 1. SetCheckConstraints + AlterColumn with unnamed inline column CHECKs.
+        let rewritten = rewrite_table(
+            "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, status TEXT NOT NULL CHECK (status IN ('A', 'B')), version INTEGER NOT NULL CHECK (version >= 0))",
+            "__graphql_orm_items_new",
+            r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, status TEXT NOT NULL, version INTEGER NOT NULL, CONSTRAINT "__sqlite_unnamed_check_0" CHECK (status IN ('A', 'B')), CONSTRAINT "__sqlite_unnamed_check_1" CHECK (version >= 0))"#,
+            r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, status TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0, CONSTRAINT "graphql_orm_check_items_status_one_of" CHECK (status IN ('A', 'B', 'C')), CONSTRAINT "graphql_orm_check_items_version_non_negative" CHECK (version >= 0))"#,
+            false,
+        )
+        .expect("inline unnamed CHECKs should be stripped and replaced");
+        assert!(
+            rewritten.contains("id TEXT PRIMARY KEY NOT NULL"),
+            "{rewritten}"
+        );
+        assert!(rewritten.contains("status TEXT NOT NULL,"), "{rewritten}");
+        assert!(
+            rewritten.contains("version INTEGER NOT NULL DEFAULT 0,"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains(
+                r#"CONSTRAINT "graphql_orm_check_items_status_one_of" CHECK (status IN ('A', 'B', 'C'))"#
+            ),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains(
+                r#"CONSTRAINT "graphql_orm_check_items_version_non_negative" CHECK (version >= 0)"#
+            ),
+            "{rewritten}"
+        );
+
+        // 2. Named inline CHECK, multiple inline CHECKs on one column, nested parens,
+        //    escaped quotes, bracket/backtick identifiers, and comments inside CHECK.
+        let complex = rewrite_table(
+            r#"CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, note TEXT COLLATE NOCASE CONSTRAINT ck_note CHECK (note NOT IN ('CHECK (x)', 'DEFAULT 0', 'a, b', 'it''s (nested)') AND [note] <> `note` /* ) CHECK (fake) */ -- )
+            ) CHECK (length(note) > 0) DEFAULT 'ok')"#,
+            "__graphql_orm_items_new",
+            r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, note TEXT DEFAULT 'ok', CONSTRAINT "ck_note" CHECK (note NOT IN ('CHECK (x)', 'DEFAULT 0', 'a, b', 'it''s (nested)') AND [note] <> `note` /* ) CHECK (fake) */ -- )
+            ), CONSTRAINT "__sqlite_unnamed_check_1" CHECK (length(note) > 0))"#,
+            r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, note TEXT DEFAULT 'ok', CONSTRAINT "ck_note_v2" CHECK (length(note) >= 2))"#,
+            false,
+        )
+        .expect("named and complex inline CHECKs should strip cleanly while preserving COLLATE/DEFAULT");
+        assert!(complex.contains("COLLATE NOCASE"), "{complex}");
+        assert!(complex.contains("DEFAULT 'ok'"), "{complex}");
+        assert!(!complex.contains("ck_note "), "{complex}");
+        assert!(
+            complex.contains(r#"CONSTRAINT "ck_note_v2" CHECK (length(note) >= 2)"#),
+            "{complex}"
+        );
+
+        // 3. AlterColumn-only preserves a retained inline CHECK (named and unnamed).
+        let retained = rewrite_table(
+            "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, version INTEGER NOT NULL CONSTRAINT ck_pos CHECK (version >= 0))",
+            "__graphql_orm_items_new",
+            r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL, CONSTRAINT "ck_pos" CHECK (version >= 0))"#,
+            r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL DEFAULT 0, CONSTRAINT "ck_pos" CHECK (version >= 0))"#,
+            false,
+        )
+        .expect("AlterColumn with retained inline CHECK should preserve the CHECK");
+        assert!(
+            retained.contains(
+                "version INTEGER NOT NULL DEFAULT 0 CONSTRAINT ck_pos CHECK (version >= 0)"
+            ),
+            "{retained}"
+        );
+
+        // 4. Fail-closed: unmodeled inline CHECK on an altered column must NOT be silently dropped.
+        assert!(
+            rewrite_table(
+                "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, version INTEGER NOT NULL CHECK (version >= 0))",
+                "__graphql_orm_items_new",
+                "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL)",
+                "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL DEFAULT 0)",
+                false,
+            )
+            .is_err(),
+            "unmodeled inline CHECK on an altered column must fail closed"
+        );
+
+        // 5. Fail-closed: dropping a column that still carries an unremoved inline CHECK.
+        assert!(
+            rewrite_table(
+                "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, legacy TEXT NOT NULL CHECK (legacy <> ''))",
+                "__graphql_orm_items_new",
+                r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, legacy TEXT NOT NULL, CONSTRAINT "__sqlite_unnamed_check_0" CHECK (legacy <> ''))"#,
+                r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, CONSTRAINT "__sqlite_unnamed_check_0" CHECK (legacy <> ''))"#,
+                false,
+            )
+            .is_err(),
+            "dropping a column with an unremoved inline CHECK must fail closed"
+        );
+
+        // 6. Fail-closed: unmodeled GENERATED ALWAYS AS on altered column still fails closed.
+        assert!(
+            rewrite_table(
+                "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, v INTEGER GENERATED ALWAYS AS (1) STORED CHECK (v >= 0))",
+                "__graphql_orm_items_new",
+                r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, v INTEGER, CONSTRAINT "__sqlite_unnamed_check_0" CHECK (v >= 0))"#,
+                "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, v INTEGER DEFAULT 0)",
+                false,
+            )
+            .is_err(),
+            "unmodeled GENERATED ALWAYS AS on altered column must fail closed"
+        );
+
+        // 7. Fail-closed: mismatched named vs unnamed inline CHECK.
+        assert!(
+            rewrite_table(
+                "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, version INTEGER NOT NULL CONSTRAINT ck_real CHECK (version >= 0))",
+                "__graphql_orm_items_new",
+                r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL, CONSTRAINT "__sqlite_unnamed_check_0" CHECK (version >= 0))"#,
+                "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL)",
+                false,
+            )
+            .is_err(),
+            "synthetic unnamed CHECK must not strip a differently named inline CHECK"
+        );
+        assert!(
+            rewrite_table(
+                "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, version INTEGER NOT NULL CHECK (version >= 0))",
+                "__graphql_orm_items_new",
+                r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL, CONSTRAINT "ck_wrong" CHECK (version >= 0))"#,
+                "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL)",
+                false,
+            )
+            .is_err(),
+            "explicitly named CHECK must not strip an unnamed inline CHECK"
+        );
+
+        // 8. Fail-closed: ambiguous duplicate inline CHECKs.
+        assert!(
+            rewrite_table(
+                "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, version INTEGER NOT NULL CHECK (version >= 0) CHECK (version >= 0))",
+                "__graphql_orm_items_new",
+                r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL, CONSTRAINT "__sqlite_unnamed_check_0" CHECK (version >= 0))"#,
+                "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL)",
+                false,
+            )
+            .is_err(),
+            "ambiguous duplicate inline CHECKs must fail closed"
+        );
+    }
+
     #[tokio::test]
     async fn live_rebuild_preserves_a_literal_delimited_dotted_column() -> Result<(), sqlx::Error> {
         let mut connection =
@@ -1606,6 +2196,169 @@ mod recovery_tests {
                 .await?;
         assert_eq!(cols, vec!["id", "a", "b", "unstaged"]);
         tx.rollback().await?;
+        Ok(())
+    }
+
+    #[test]
+    fn sqlite_affinity_and_widening_eligibility_enforce_scope_boundaries() {
+        assert_eq!(sqlite_column_affinity("INTEGER"), SqliteAffinity::Integer);
+        assert_eq!(sqlite_column_affinity("bigint"), SqliteAffinity::Integer);
+        assert_eq!(sqlite_column_affinity("INT2"), SqliteAffinity::Integer);
+        assert_eq!(sqlite_column_affinity("REAL"), SqliteAffinity::Real);
+        assert_eq!(
+            sqlite_column_affinity("DOUBLE PRECISION"),
+            SqliteAffinity::Real
+        );
+        assert_eq!(sqlite_column_affinity("float"), SqliteAffinity::Real);
+        assert_eq!(sqlite_column_affinity("TEXT"), SqliteAffinity::Text);
+        assert_eq!(sqlite_column_affinity("VARCHAR(64)"), SqliteAffinity::Text);
+        assert_eq!(sqlite_column_affinity("BLOB"), SqliteAffinity::Blob);
+        assert_eq!(sqlite_column_affinity(""), SqliteAffinity::Blob);
+        assert_eq!(sqlite_column_affinity("NUMERIC"), SqliteAffinity::Numeric);
+        assert_eq!(
+            sqlite_column_affinity("DECIMAL(10,2)"),
+            SqliteAffinity::Numeric
+        );
+
+        let col = |declared_type: &str, pk: i64, hidden: i64| CatalogColumnInfo {
+            declared_type: declared_type.into(),
+            pk,
+            hidden,
+        };
+
+        assert!(is_eligible_integer_to_real_column(
+            "amount",
+            &col("INTEGER", 0, 0),
+            &col("REAL", 0, 0),
+        ));
+        assert!(is_eligible_integer_to_real_column(
+            "amount",
+            &col("BIGINT", 0, 0),
+            &col("DOUBLE PRECISION", 0, 0),
+        ));
+        // Primary keys (including INTEGER PRIMARY KEY rowid aliases) are excluded.
+        assert!(!is_eligible_integer_to_real_column(
+            "id",
+            &col("INTEGER", 1, 0),
+            &col("REAL", 1, 0),
+        ));
+        assert!(!is_eligible_integer_to_real_column(
+            "id",
+            &col("INTEGER", 1, 0),
+            &col("REAL", 0, 0),
+        ));
+        assert!(!is_eligible_integer_to_real_column(
+            "id",
+            &col("INTEGER", 0, 0),
+            &col("REAL", 1, 0),
+        ));
+        // Generated / hidden columns and rowid-alias names are excluded.
+        assert!(!is_eligible_integer_to_real_column(
+            "gen",
+            &col("INTEGER", 0, 3),
+            &col("REAL", 0, 3),
+        ));
+        for alias in ["rowid", "_rowid_", "oid", "ROWID"] {
+            assert!(!is_eligible_integer_to_real_column(
+                alias,
+                &col("INTEGER", 0, 0),
+                &col("REAL", 0, 0),
+            ));
+        }
+        // Reverse and non-(INTEGER -> REAL) transitions are excluded.
+        assert!(!is_eligible_integer_to_real_column(
+            "amount",
+            &col("REAL", 0, 0),
+            &col("INTEGER", 0, 0),
+        ));
+        assert!(!is_eligible_integer_to_real_column(
+            "amount",
+            &col("TEXT", 0, 0),
+            &col("REAL", 0, 0),
+        ));
+        assert!(!is_eligible_integer_to_real_column(
+            "amount",
+            &col("NUMERIC", 0, 0),
+            &col("REAL", 0, 0),
+        ));
+        assert!(!is_eligible_integer_to_real_column(
+            "amount",
+            &col("INTEGER", 0, 0),
+            &col("INTEGER", 0, 0),
+        ));
+    }
+
+    #[tokio::test]
+    async fn cancelled_integer_to_real_rebuild_rolls_back_and_retries() -> Result<(), sqlx::Error> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        let old =
+            "CREATE TABLE probe(id INTEGER PRIMARY KEY AUTOINCREMENT, amount INTEGER NOT NULL)";
+        let new = "CREATE TABLE probe(id INTEGER PRIMARY KEY AUTOINCREMENT, amount REAL NOT NULL)";
+        for sql in [
+            old,
+            "INSERT INTO probe(id, amount) VALUES (99, 42), (999, 9007199254740992)",
+            "DELETE FROM probe WHERE id = 999",
+        ] {
+            sqlx::query(sql).execute(&pool).await?;
+        }
+        let input = move || Directive {
+            table: "probe".into(),
+            before: vec![],
+            after: vec![],
+            mixed: false,
+            ddl: Some((old.into(), new.into())),
+            tighten_text_primary_key: false,
+        };
+
+        let (ready, applied) = tokio::sync::oneshot::channel();
+        let task_pool = pool.clone();
+        let task = tokio::spawn(async move {
+            let mut tx = task_pool.begin().await.unwrap();
+            prepare(&mut tx, input())
+                .await
+                .unwrap()
+                .apply(&mut tx)
+                .await
+                .unwrap();
+            ready.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        applied.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+
+        let sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = 'probe'")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(sql, old);
+        let row: (i64, String, i64) =
+            sqlx::query_as("SELECT rowid, typeof(amount), amount FROM probe")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(row, (99, "integer".into(), 42));
+        let seq: i64 = sqlx::query_scalar("SELECT seq FROM sqlite_sequence WHERE name = 'probe'")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(seq, 999);
+        let leftovers: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = '__graphql_orm_probe_new'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(leftovers, 0);
+
+        let mut tx = pool.begin().await?;
+        prepare(&mut tx, input()).await?.apply(&mut tx).await?;
+        tx.commit().await?;
+
+        let migrated: (i64, String, f64) =
+            sqlx::query_as("SELECT rowid, typeof(amount), amount FROM probe")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(migrated, (99, "real".into(), 42.0_f64));
         Ok(())
     }
 }

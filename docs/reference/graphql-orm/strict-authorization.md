@@ -836,15 +836,16 @@ The authority belongs to the hook's transaction, and to nothing else:
   request authority, whichever handle it uses, also while the hook is still running.
 - **It is attached only with a pipeline admission,** and only when the request is admitted to
   write the event's entity: the entity decision is asked once more, on the `GraphqlMutation`
-  surface, before each hook invocation that attaches it. The hook dispatch of the
-  [write pipeline](#the-generated-write-pipeline) takes the request only together with the
+  surface, before each hook invocation that attaches it. The crate-private hook dispatcher of
+  the [write pipeline](#the-generated-write-pipeline) takes the request only together with the
   `GeneratedWriteAuthority` of that dispatch, which only the pipeline's admission issues, bound
-  to the request, invocation, operation, `Database`, transaction and rows it was earned for. A generated GraphQL mutation
-  runs that admission with the entity's declared authentication, scopes and assurance.
-  `MutationContext::run_mutation_hook`, the dispatcher for host code, runs the hook without
-  request authority.
-  Host Rust code is trusted and can still run the macro-internal admission itself; it cannot
-  choose its inputs or present its authority anywhere else. See
+  to the request, invocation, operation, `Database`, transaction and rows it was earned for.
+  Every generated GraphQL write family (standalone creates, nested creates, upserts, single-row
+  updates and deletes, bulk writes, and `dependent_deletes` roots and steps) runs inside the
+  runtime pipeline with the entity's declared authentication, scopes and assurance.
+  `MutationContext::run_mutation_hook`, the public dispatcher for host code, runs the hook
+  without request authority, and host crates cannot invoke the crate-private pipeline hook
+  dispatcher directly. See
   [what the pipeline does and does not enforce](#what-the-pipeline-does-and-does-not-enforce).
 - **It ends with the hook invocation,** including on an error or a dropped future, and every read
   of it checks that: `PolicyAuthority::hook_request()` and `HookRequestAuthority::subject()`

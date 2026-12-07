@@ -59,24 +59,38 @@ impl MssqlWriteResult {
 /// otherwise leak onto every later read. A server, database or login default
 /// of `NOCOUNT ON` or `IMPLICIT_TRANSACTIONS ON` would make every affected-row
 /// count 0 or leave autocommit writes uncommitted.
-const SESSION_RESET: &str = "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; \
+macro_rules! session_reset_sql {
+    () => {
+        "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; \
     SET TRANSACTION ISOLATION LEVEL READ COMMITTED; \
     SET NOCOUNT OFF; \
     SET IMPLICIT_TRANSACTIONS OFF; \
     WHILE APPLOCK_MODE('public', N'graphql_orm_restore', 'Session') <> 'NoLock' \
     EXEC sp_releaseapplock @Resource = N'graphql_orm_restore', @LockOwner = 'Session'; \
     WHILE APPLOCK_MODE('public', N'graphql_orm_restore_marker_install', 'Session') <> 'NoLock' \
-    EXEC sp_releaseapplock @Resource = N'graphql_orm_restore_marker_install', @LockOwner = 'Session';";
+    EXEC sp_releaseapplock @Resource = N'graphql_orm_restore_marker_install', @LockOwner = 'Session';"
+    };
+}
 
+macro_rules! commit_transaction_sql {
+    () => {
+        "COMMIT TRANSACTION; \
+    IF @@TRANCOUNT > 0 BEGIN \
+        ROLLBACK TRANSACTION; \
+        THROW 50000, N'SQL Server transaction was nested; its commit was not durable and was rolled back', 1; \
+    END;"
+    };
+}
+
+const SESSION_RESET: &str = session_reset_sql!();
+
+/// Pre-concatenated commit + session reset batch, avoiding a per-commit `format!`.
+///
 /// Ends an ORM transaction. A `COMMIT` that leaves `@@TRANCOUNT` above zero
 /// only decremented a nested transaction; nothing is durable yet. Roll back
 /// and raise rather than let the reset's rollback discard work that would
 /// otherwise be reported as committed.
-const COMMIT_TRANSACTION: &str = "COMMIT TRANSACTION; \
-    IF @@TRANCOUNT > 0 BEGIN \
-        ROLLBACK TRANSACTION; \
-        THROW 50000, N'SQL Server transaction was nested; its commit was not durable and was rolled back', 1; \
-    END;";
+const COMMIT_AND_RESET: &str = concat!(commit_transaction_sql!(), " ", session_reset_sql!());
 
 /// Connection bounds and transport policy for a SQL Server pool.
 ///
@@ -1469,8 +1483,7 @@ impl MssqlTransaction {
             self.finish(SESSION_RESET).await?;
             return Err(failed_transaction());
         }
-        self.finish(&format!("{COMMIT_TRANSACTION} {SESSION_RESET}"))
-            .await
+        self.finish(COMMIT_AND_RESET).await
     }
 
     /// Roll back whatever the server still holds open and return the
@@ -3735,5 +3748,13 @@ mod tests {
     fn writable_mode_requires_the_explicit_constructor() {
         let pool = MssqlPool::new_external_writable(config());
         assert_eq!(pool.access_mode(), MssqlAccessMode::ExternalWritable);
+    }
+
+    #[test]
+    fn commit_and_reset_matches_concatenated_constants() {
+        assert_eq!(
+            COMMIT_AND_RESET,
+            format!("{} {SESSION_RESET}", commit_transaction_sql!())
+        );
     }
 }

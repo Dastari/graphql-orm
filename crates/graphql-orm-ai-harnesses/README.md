@@ -4,11 +4,16 @@ kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
 last_reviewed: 2026-12-07
-review_by: 2027-06-05
+review_by: 2027-06-06
 supersedes: []
 ---
 
 # `graphql-orm-ai-harnesses`
+
+Version 0.6.0 combines 0.5.0's `agql-auth` `v0.28.0` adoption and 0.3.0's
+explicit environment allowlist with main's 0.4.0 selective harness discovery
+resolution (#1137).
+[Migration guide](MIGRATION.md#060-sync-main-040-into-the-breaking-release).
 
 Version 0.5.0 (skipping `0.4.0` on `main`) uses published `agql-auth` `v0.28.0`
 (commit `9069f57107e24d671e163173268d8a18adc35e07`) alongside `graphql-orm-ai`
@@ -24,7 +29,7 @@ Keeping concrete CLI drivers in this companion crate (`graphql-orm-ai-harnesses
 isolated from local executable probing, fixed-argv updater execution, and
 optional local-log scanning.
 
-## Scope and honest capability matrix (`0.3.0`)
+## Scope and honest capability matrix (`0.6.0`)
 
 Every built-in driver executes **only** subcommands verified via `--help`
 against a specific CLI version (recorded in `ReviewedCliCommands`), runs child
@@ -51,6 +56,10 @@ capability is not verified or implemented rather than faking success.
   `AiHarnessModelCatalogService`, `AiHarnessMaintenanceService`,
   `AiHarnessAccountService`, `AiHarnessQuotaService`) ready to mount directly
   into `graphql_orm_ai::AiHarnessQueryRoot` and `AiHarnessMutationRoot`.
+  Overrides `AiHarnessDiscoveryService::resolve_harnesses` to probe only the
+  requested `instance_ids` (so an unrelated failing probe never blocks
+  consented external usage ingestion while broken, disabled, denied, or unknown
+  requested instances remain fail-closed).
   Enforces `AiHarnessControlPlaneAccessPolicy` directly as defense in depth
   (default `DenyAllAiHarnessControlPlaneAccessPolicy`), allows consent
   revocation (`Denied`/`Unset`) even while a long-running update holds the

@@ -1,0 +1,1212 @@
+use super::primary_key::{PrimaryKeyField, keyset_order_fingerprint};
+use super::queries;
+use super::sql_binds::push_field_sql_value_tokens;
+use crate::backend::BackendKind;
+use crate::entity::{
+    EntityMetadata, FieldMetadata, decimal_definition_tokens, is_bool_type, is_option_type,
+    is_string_type, is_uuid_type, option_inner_type, parse_field_metadata, type_path_last_ident,
+};
+use crate::naming::{GraphqlNameCase, apply_graphql_case, graphql_field_name, selected_field_case};
+use quote::quote;
+use syn::spanned::Spanned;
+use syn::{DeriveInput, Field};
+
+pub(super) fn changed_where_field(
+    field: &syn::Field,
+    meta: &FieldMetadata,
+    graphql_name: &str,
+) -> syn::Result<(String, String, proc_macro2::TokenStream)> {
+    let inner = option_inner_type(&field.ty).unwrap_or(&field.ty);
+    let kind = meta.filterable.as_deref();
+    let scalar = match kind {
+        Some("string") => is_string_type(inner),
+        Some("uuid") => is_uuid_type(inner),
+        Some("bool" | "boolean") => is_bool_type(inner),
+        Some("int64") => type_path_last_ident(inner).is_some_and(|name| name == "i64"),
+        Some("number") => type_path_last_ident(inner).is_some_and(|name| {
+            ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"]
+                .iter()
+                .any(|kind| name == kind)
+        }),
+        Some("decimal") => {
+            (meta.decimal.is_some() || meta.mssql_money)
+                && type_path_last_ident(inner).is_some_and(|name| name == "Decimal")
+        }
+        _ => false,
+    };
+    if !scalar
+        || !meta.filter
+        || !meta.graphql_readable()
+        || !meta.subscribe
+        || meta.graphql_skip
+        || meta.subscription_custom_resolver
+        || meta.is_relation
+        || meta.skip_db
+        || meta.is_json_field
+        || meta.spatial.is_some()
+    {
+        return Err(syn::Error::new_spanned(
+            field,
+            "#[subscription_filterable] requires a persisted, subscribable scalar with an enabled string, uuid, boolean, integer, or decimal filter",
+        ));
+    }
+    let ident = &field.ident;
+    let value = if is_option_type(&field.ty) {
+        quote! { row.#ident.as_ref() }
+    } else {
+        quote! { ::std::option::Option::Some(&row.#ident) }
+    };
+    let read = quote! { |row: &Self::Row| #value };
+    let compile = match kind {
+        Some("int64") => quote! { operands.compile_signed64(#read) },
+        Some("decimal") => {
+            let definition = decimal_definition_tokens(meta);
+            quote! { operands.compile_decimal(#read, #definition) }
+        }
+        _ => quote! { operands.compile(#read) },
+    };
+    let scalar = match kind {
+        Some("string") => "String".to_owned(),
+        Some("uuid") => "UUID".to_owned(),
+        Some("bool" | "boolean") => "Boolean".to_owned(),
+        Some("int64") => "Signed64".to_owned(),
+        Some("number") => type_path_last_ident(inner)
+            .expect("validated integer type")
+            .to_string(),
+        Some("decimal") => match meta.decimal {
+            _ if meta.mssql_money => "Money".to_owned(),
+            Some((precision, scale)) => format!("Decimal:{precision}:{scale}"),
+            None => unreachable!("validated decimal definition"),
+        },
+        _ => unreachable!("validated Changed filter scalar"),
+    };
+    Ok((
+        graphql_name.to_owned(),
+        format!("{graphql_name}:{scalar}"),
+        quote! {
+            ::graphql_orm::graphql::subscriptions::ChangedWhereField {
+                name: #graphql_name,
+                compile: |operands| #compile,
+            }
+        },
+    ))
+}
+
+#[derive(Copy, Clone)]
+enum PropagationValueKind {
+    String,
+    Uuid,
+    Int,
+    Float,
+    Bool,
+}
+
+fn classify_propagation_value_type(ty: &syn::Type) -> Option<(PropagationValueKind, bool)> {
+    let mut current = ty;
+    let mut is_option = false;
+
+    loop {
+        match current {
+            syn::Type::Path(type_path) => {
+                let segment = type_path.path.segments.last()?;
+                let name = segment.ident.to_string();
+                if name == "Option" {
+                    if let syn::PathArguments::AngleBracketed(args) = &segment.arguments
+                        && let Some(syn::GenericArgument::Type(inner)) = args.args.first()
+                    {
+                        current = inner;
+                        is_option = true;
+                        continue;
+                    }
+                    return None;
+                }
+
+                let kind = match name.as_str() {
+                    "String" => PropagationValueKind::String,
+                    "Uuid" => PropagationValueKind::Uuid,
+                    "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64"
+                    | "usize" => PropagationValueKind::Int,
+                    "f32" | "f64" => PropagationValueKind::Float,
+                    "bool" => PropagationValueKind::Bool,
+                    _ => return None,
+                };
+                return Some((kind, is_option));
+            }
+            _ => return None,
+        }
+    }
+}
+
+pub(super) struct PropagatedRelation {
+    graphql_name: String,
+    report_as_updated: bool,
+    source_fields: Vec<(syn::Ident, syn::Type, FieldMetadata)>,
+    target_fields: Vec<String>,
+    target_type: syn::Ident,
+}
+
+pub(super) fn collect_propagated_relations(
+    fields: &syn::punctuated::Punctuated<Field, syn::token::Comma>,
+    pk_field: &syn::Ident,
+    graphql_rename_fields: Option<&str>,
+    serde_rename_all: Option<&str>,
+) -> syn::Result<Vec<PropagatedRelation>> {
+    let mut propagated_relations: Vec<PropagatedRelation> = Vec::new();
+    for field in fields {
+        let meta = parse_field_metadata(field)?;
+        if !meta.is_relation || meta.relation_propagate_change.as_deref() != Some("up") {
+            continue;
+        }
+
+        // The operations derive reaches this loop only for syn::Fields::Named.
+        let field_name = field.ident.clone().unwrap();
+        let rust_name = field_name.to_string();
+        let graphql_name =
+            graphql_field_name(&meta, &rust_name, graphql_rename_fields, serde_rename_all);
+        let source_names = meta.relation_from_fields.clone().unwrap_or_else(|| {
+            vec![
+                meta.relation_from
+                    .clone()
+                    .unwrap_or_else(|| pk_field.to_string()),
+            ]
+        });
+        let target_fields = meta
+            .relation_to_fields
+            .clone()
+            .unwrap_or_else(|| vec![meta.relation_to.clone().unwrap_or_else(|| "id".to_string())]);
+        if source_names.is_empty() || source_names.len() != target_fields.len() {
+            return Err(syn::Error::new_spanned(
+                field,
+                "propagate_change requires equal nonempty from/to tuples",
+            ));
+        }
+        let mut source_fields = Vec::new();
+        for source in source_names {
+            let candidate = fields.iter().find(|candidate| candidate.ident.as_ref().is_some_and(|ident| ident == source.as_str()))
+                .ok_or_else(|| syn::Error::new_spanned(field, format!("Relation '{rust_name}' references unknown propagation source field '{source}'")))?;
+            let metadata = parse_field_metadata(candidate)?;
+            if metadata.is_relation
+                || metadata.skip_db
+                || classify_propagation_value_type(&candidate.ty).is_none()
+            {
+                return Err(syn::Error::new_spanned(
+                    candidate,
+                    "propagate_change source fields must be persisted scalar fields",
+                ));
+            }
+            source_fields.push((
+                // The lookup searches only the validated named entity fields.
+                candidate.ident.clone().expect("named field"),
+                candidate.ty.clone(),
+                metadata,
+            ));
+        }
+        let target_type = crate::entity::relation_target_ident(
+            meta.relation_target.as_deref().unwrap_or("Unknown"),
+            meta.relation_target_span.unwrap_or_else(|| field.span()),
+        )?;
+        propagated_relations.push(PropagatedRelation {
+            graphql_name,
+            report_as_updated: meta.relation_propagate_as_updated,
+            source_fields,
+            target_fields,
+            target_type,
+        });
+    }
+    Ok(propagated_relations)
+}
+
+pub(super) struct SubscriptionPropagationInput<'a> {
+    pub(super) input: &'a DeriveInput,
+    pub(super) fields: &'a syn::punctuated::Punctuated<Field, syn::token::Comma>,
+    pub(super) entity_meta: &'a EntityMetadata,
+    pub(super) backend: BackendKind,
+    pub(super) struct_name: &'a syn::Ident,
+    pub(super) entity_name_lit: &'a str,
+    pub(super) backend_marker: &'a proc_macro2::TokenStream,
+    pub(super) resolver_auth_mode: &'a proc_macro2::TokenStream,
+    pub(super) rls_request_guard: &'a proc_macro2::TokenStream,
+    pub(super) primary_key_fields: &'a [PrimaryKeyField],
+    pub(super) has_composite_primary_key: bool,
+    pub(super) pk_field: &'a syn::Ident,
+    pub(super) pk_type: &'a proc_macro2::TokenStream,
+    pub(super) key_type: &'a syn::Ident,
+    pub(super) changed_event: &'a syn::Ident,
+    pub(super) subscription_name: &'a str,
+    pub(super) subscription_scope_enforcement: &'a proc_macro2::TokenStream,
+    pub(super) changed_replay: bool,
+    pub(super) keyset_parts: Option<&'a [queries::KeysetPart]>,
+    pub(super) propagated_relations: &'a [PropagatedRelation],
+}
+
+pub(super) struct SubscriptionPropagationEmission {
+    pub(super) subscription_key_visibility: proc_macro2::TokenStream,
+    pub(super) subscription_key_method: proc_macro2::TokenStream,
+    pub(super) subscription_identity_type: proc_macro2::TokenStream,
+    pub(super) subscription_extra_key_field: proc_macro2::TokenStream,
+    pub(super) subscription_key_initializer: proc_macro2::TokenStream,
+    pub(super) propagated_event_id: proc_macro2::TokenStream,
+    pub(super) propagation_entity_key: proc_macro2::TokenStream,
+    pub(super) queue_subscription_witness: proc_macro2::TokenStream,
+    pub(super) emit_subscription_witness: proc_macro2::TokenStream,
+    pub(super) propagated_subscription_emitter: proc_macro2::TokenStream,
+    pub(super) propagation_visited_seed: proc_macro2::TokenStream,
+    pub(super) propagation_blocks: Vec<proc_macro2::TokenStream>,
+}
+
+pub(super) fn emit_subscription_propagation_helpers(
+    args: SubscriptionPropagationInput<'_>,
+) -> syn::Result<SubscriptionPropagationEmission> {
+    let SubscriptionPropagationInput {
+        input,
+        fields,
+        entity_meta,
+        backend,
+        struct_name,
+        entity_name_lit,
+        backend_marker,
+        resolver_auth_mode,
+        rls_request_guard,
+        primary_key_fields,
+        has_composite_primary_key,
+        pk_field,
+        pk_type,
+        key_type,
+        changed_event,
+        subscription_name,
+        subscription_scope_enforcement,
+        changed_replay,
+        keyset_parts,
+        propagated_relations,
+    } = args;
+    let subscription_key_binds = primary_key_fields
+        .iter()
+        .map(|field| {
+            let name = &field.field_name;
+            push_field_sql_value_tokens(
+                backend,
+                struct_name,
+                quote! { entity.#name.clone() },
+                &field.field_type,
+                &field.meta,
+                quote! { ::graphql_orm::sqlx::Error },
+            )
+        })
+        .collect::<Vec<_>>();
+    let subscription_key_visibility =
+        if crate::entity::has_repository_entity_attribute(&input.attrs) {
+            quote! {}
+        } else {
+            quote! { pub }
+        };
+    // Compile-time inputs to the schema's interpretation fingerprint (#671):
+    // whether the entity serves `NodeId` (encoded from the entity name and key
+    // values) and the exact keyset order fingerprint its cursors are bound to.
+    // The runtime adds the entity name, the effective default sort and the
+    // key fields. Hashed, never served as text.
+    let interpretation_source = format!(
+        "node_id={};keyset={}",
+        entity_meta.node_id.is_some(),
+        keyset_parts
+            .map(keyset_order_fingerprint)
+            .unwrap_or_default(),
+    );
+    let changed_started_signal = entity_meta.changed_started;
+    let replay_publisher = if changed_replay {
+        let row_fields = fields.iter().map(|field| &field.ident);
+        let key_heap = if has_composite_primary_key {
+            let parts = primary_key_fields.iter().map(|field| &field.field_name);
+            quote! { #( .saturating_add(ChangedReplaySize::replay_heap_bytes(&payload.key.#parts)) )* }
+        } else {
+            quote! {}
+        };
+        quote! {
+            #[doc(hidden)]
+            fn __gom_publish_changed_replay(
+                db: &::graphql_orm::db::Database<#backend_marker>,
+                event: ::graphql_orm::graphql::subscriptions::SubscriptionEvent<#changed_event, #backend_marker>,
+            ) {
+                use ::graphql_orm::graphql::subscriptions::ChangedReplaySize;
+                let payload = event.event.as_ref();
+                let row_bytes = payload.entity.as_ref().map_or(0usize, |row| {
+                    0usize #( .saturating_add(ChangedReplaySize::replay_heap_bytes(&row.#row_fields)) )*
+                });
+                let event_bytes = ChangedReplaySize::replay_heap_bytes(&payload.id)
+                    .saturating_add(ChangedReplaySize::replay_heap_bytes(&payload.source_entity))
+                    .saturating_add(ChangedReplaySize::replay_heap_bytes(&payload.source_id))
+                    .saturating_add(ChangedReplaySize::replay_heap_bytes(&payload.path))
+                    .saturating_add(row_bytes)
+                    #key_heap;
+                ::graphql_orm::graphql::subscriptions::publish_changed_replay(db, event, event_bytes);
+            }
+        }
+    } else {
+        quote! {}
+    };
+    let subscription_key_method = quote! {
+        #[doc(hidden)]
+        pub const __GOM_CHANGED_ROOT_NAME: &'static str = #subscription_name;
+
+        #[doc(hidden)]
+        pub const __GOM_CHANGED_STARTED_SIGNAL: bool = #changed_started_signal;
+
+        #[doc(hidden)]
+        pub const __GOM_CHANGED_REPLAY: bool = #changed_replay;
+
+        #replay_publisher
+
+        #[doc(hidden)]
+        pub const __GOM_INTERPRETATION_SOURCE: &'static str = #interpretation_source;
+
+        #[doc(hidden)]
+        #subscription_key_visibility fn __gom_authorize_changed_operation(ctx: &::graphql_orm::async_graphql::Context<'_>)
+            -> ::graphql_orm::async_graphql::Result<()> {
+            let _auth_subject = ::graphql_orm::graphql::auth::enforce_resolver_auth(ctx, #resolver_auth_mode)?; #rls_request_guard
+            #subscription_scope_enforcement
+            ::graphql_orm::graphql::assurance::enforce_operation_assurance(
+                ctx, ::graphql_orm::graphql::orm::GraphqlOperationKind::Subscription, #subscription_name,
+            )
+        }
+        #[doc(hidden)]
+        #subscription_key_visibility fn __gom_subscription_key_values(entity: &Self) -> ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> {
+            let mut bind_values = ::std::vec::Vec::new();
+            #(#subscription_key_binds)*
+            bind_values
+        }
+    };
+    let subscription_identity_type = if has_composite_primary_key {
+        quote! { ::std::string::String }
+    } else {
+        quote! { #pk_type }
+    };
+    let subscription_extra_key_field = if has_composite_primary_key {
+        quote! { pub key: #key_type, }
+    } else {
+        quote! {}
+    };
+    let subscription_key_initializer = if has_composite_primary_key {
+        quote! { key: id.clone(), }
+    } else {
+        quote! {}
+    };
+    let propagated_event_id = if has_composite_primary_key {
+        quote! { ::graphql_orm::graphql::orm::composite_key_id(&Self::__gom_key_values(&id)) }
+    } else {
+        quote! { id.clone() }
+    };
+    let propagation_entity_key = if has_composite_primary_key {
+        let components = primary_key_fields.iter().map(|field| {
+            let name = &field.field_name;
+            quote! { #name: entity.#name.clone() }
+        });
+        quote! { #key_type { #(#components),* } }
+    } else {
+        quote! { entity.#pk_field.clone() }
+    };
+    // Repository-only observers keep their existing redacted event contract;
+    // these entities have no generated GraphQL subscription channel.
+    let subscription_witness_emission = |publish: proc_macro2::TokenStream| {
+        if crate::entity::has_repository_entity_attribute(&input.attrs) {
+            quote! {}
+        } else {
+            quote! {
+                let mut event = event;
+                if action != ::graphql_orm::graphql::orm::ChangeAction::Deleted { event.entity = ::std::option::Option::None; }
+                if let ::std::option::Option::Some(witness) = ::graphql_orm::graphql::subscriptions::SubscriptionEvent::<#changed_event, #backend_marker>::new(
+                    event, Self::__gom_subscription_key_values(entity), action == ::graphql_orm::graphql::orm::ChangeAction::Deleted, ::std::vec::Vec::new(),
+                ) { #publish }
+            }
+        }
+    };
+    let queue_witness = if changed_replay {
+        quote! { hook_ctx.queue_changed_replay(witness, Self::__gom_publish_changed_replay); }
+    } else {
+        quote! { hook_ctx.queue_event(witness); }
+    };
+    let queue_subscription_witness = subscription_witness_emission(queue_witness.clone());
+    let emit_subscription_witness = subscription_witness_emission(if changed_replay {
+        quote! { Self::__gom_publish_changed_replay(db, witness); }
+    } else {
+        quote! { db.emit_event(witness); }
+    });
+    let propagated_witness_emission = if crate::entity::has_repository_entity_attribute(
+        &input.attrs,
+    ) {
+        quote! {}
+    } else {
+        quote! {
+            if let ::std::option::Option::Some(parent_entity) = parent_entity {
+                let mut event = event;
+                event.entity = ::std::option::Option::None;
+                if let ::std::option::Option::Some(witness) = ::graphql_orm::graphql::subscriptions::SubscriptionEvent::<#changed_event, #backend_marker>::new(
+                    event, Self::__gom_subscription_key_values(parent_entity), false, provenance,
+                ) { #queue_witness }
+            }
+        }
+    };
+    // These are generated host-to-host hooks, like SubscriptionEvent::new.
+    // Public entity expansions may cross Rust crates. Keep repository-only
+    // entity hooks private; visibility grants no subscriber release authority.
+    let propagated_subscription_emitter = quote! {
+        #[doc(hidden)]
+        #subscription_key_visibility fn __gom_propagation_key(entity: &Self) -> #key_type {
+            #propagation_entity_key
+        }
+
+        #[doc(hidden)]
+        #[allow(clippy::too_many_arguments, unused_variables)]
+        #subscription_key_visibility fn __gom_queue_propagated_changed_event(
+            hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+            action: ::graphql_orm::graphql::orm::ChangeAction,
+            source_action: ::graphql_orm::graphql::orm::ChangeAction,
+            id: #key_type,
+            parent_entity: ::std::option::Option<&Self>,
+            source_entity: &str,
+            source_id: &str,
+            path: ::std::vec::Vec<::std::string::String>,
+            provenance: ::std::vec::Vec<::graphql_orm::graphql::subscriptions::SubscriptionEventSource<#backend_marker>>,
+        ) {
+            let event = #changed_event {
+                action,
+                change_kind: ::graphql_orm::graphql::orm::ChangeKind::Propagated,
+                id: #propagated_event_id,
+                #subscription_key_initializer
+                source_entity: (source_action != ::graphql_orm::graphql::orm::ChangeAction::Deleted).then(|| source_entity.to_string()),
+                source_id: (source_action != ::graphql_orm::graphql::orm::ChangeAction::Deleted).then(|| source_id.to_string()),
+                path,
+                entity: parent_entity.cloned(),
+            };
+            hook_ctx.queue_event(event.clone());
+            #propagated_witness_emission
+        }
+    };
+    // Direct and propagated events must share exactly the same typed target
+    // identity and origin encoding, so a cycle cannot re-emit its source.
+    let propagation_visited_seed = quote! {
+        let origin_target_id = ::graphql_orm::graphql::orm::composite_key_id(
+            &Self::__gom_subscription_key_values(entity),
+        );
+        let origin_dedupe_key = ::graphql_orm::serde_json::to_string(&(
+            #entity_name_lit, origin_target_id, #entity_name_lit, &source_id,
+        )).map_err(|error| ::graphql_orm::sqlx::Error::Protocol(error.to_string()))?;
+        let mut visited = ::std::collections::HashSet::from([origin_dedupe_key]);
+    };
+    let propagation_blocks: Vec<proc_macro2::TokenStream> = propagated_relations.iter()
+        .map(|relation| -> syn::Result<proc_macro2::TokenStream> {
+            let relation_name = &relation.graphql_name;
+            let target_type = &relation.target_type;
+            let target_fields = &relation.target_fields;
+            // This edge controls the emitted action. The original action still
+            // controls delete provenance and traversal through subsequent edges.
+            let parent_action = if relation.report_as_updated {
+                quote! { ::graphql_orm::graphql::orm::ChangeAction::Updated }
+            } else {
+                quote! { action }
+            };
+            let mut value_tokens = Vec::new();
+            let mut optional_checks = Vec::new();
+            let mut source_names = Vec::new();
+            for (field, ty, metadata) in &relation.source_fields {
+                source_names.push(field.to_string());
+                if is_option_type(ty) { optional_checks.push(quote! { entity.#field.is_some() }); }
+                value_tokens.push(push_field_sql_value_tokens(backend, struct_name,
+                    quote! { entity.#field.clone() }, ty, metadata, quote! { ::graphql_orm::sqlx::Error }));
+            }
+            Ok(quote! {
+                if true #(&& #optional_checks)* {
+                    if visited.len() >= ::graphql_orm::graphql::subscriptions::MAX_SUBSCRIPTION_PROPAGATION_EVENTS { return ::std::result::Result::Ok(()); }
+                    let mut bind_values = ::std::vec::Vec::new();
+                    #(#value_tokens)*
+                    let parent_entities = ::graphql_orm::graphql::subscriptions::propagation_targets::<#target_type, #backend_marker>(
+                        hook_ctx, &[#(#target_fields),*], &bind_values,
+                        ::graphql_orm::graphql::subscriptions::MAX_SUBSCRIPTION_PROPAGATION_EVENTS - visited.len(),
+                    ).await?;
+                    for parent_entity in parent_entities {
+                        let parent_id = <#target_type>::__gom_propagation_key(&parent_entity);
+                        let parent_keys = <#target_type>::__gom_subscription_key_values(&parent_entity);
+                        let parent_id_string = ::graphql_orm::graphql::orm::composite_key_id(&parent_keys);
+                        // Reject cycles within this path, without discarding a
+                        // different path with different authorization witnesses.
+                        if provenance.iter().any(|source| {
+                            let (entity, id, _) = source.propagation_identity();
+                            entity == <#target_type as ::graphql_orm::graphql::orm::Entity>::entity_name()
+                                && id == parent_id_string
+                        }) || (<Self as ::graphql_orm::graphql::orm::Entity>::entity_name()
+                            == <#target_type as ::graphql_orm::graphql::orm::Entity>::entity_name()
+                            && ::graphql_orm::graphql::orm::composite_key_id(&Self::__gom_subscription_key_values(entity)) == parent_id_string) {
+                            continue;
+                        }
+                        let mut next_path = path.clone();
+                        next_path.push(#relation_name.to_string());
+                        let mut next_provenance = provenance.to_vec();
+                        if action == ::graphql_orm::graphql::orm::ChangeAction::Deleted && provenance.is_empty() {
+                            // The FK tuple came from the deleted preimage inside this transaction.
+                            // Retain only the surviving parent's identity and authority.
+                            next_provenance.push(::graphql_orm::graphql::subscriptions::SubscriptionEventSource::<#backend_marker>::new_delete_target::<#target_type>(
+                                parent_keys.clone(), #relation_name, <#target_type>::__gom_authorize_changed_operation,
+                            ));
+                        } else {
+                            next_provenance.push(::graphql_orm::graphql::subscriptions::SubscriptionEventSource::<#backend_marker>::new_relation::<Self, #target_type>(
+                                Self::__gom_subscription_key_values(entity), #relation_name, ::std::vec![#((#source_names, #target_fields)),*], Self::__gom_authorize_changed_operation,
+                            ));
+                        }
+                        let dedupe_key = ::graphql_orm::serde_json::to_string(&(
+                            <#target_type as ::graphql_orm::graphql::orm::Entity>::entity_name(),
+                            parent_id_string, source_entity, source_id,
+                            next_provenance.iter().map(|source| source.propagation_identity()).collect::<::std::vec::Vec<_>>(),
+                        )).map_err(|error| ::graphql_orm::sqlx::Error::Protocol(error.to_string()))?;
+                        if visited.insert(dedupe_key) {
+                            <#target_type>::__gom_queue_propagated_changed_event(hook_ctx, #parent_action, action, parent_id,
+                                ::std::option::Option::Some(&parent_entity), source_entity, source_id, next_path.clone(), next_provenance.clone());
+                            <#target_type>::__gom_propagate_changed_event(hook_ctx, action, &parent_entity,
+                                source_entity, source_id, next_path, visited, &next_provenance).await?;
+                        }
+                    }
+                }
+            })
+        }).collect::<syn::Result<Vec<_>>>()?;
+    Ok(SubscriptionPropagationEmission {
+        subscription_key_visibility,
+        subscription_key_method,
+        subscription_identity_type,
+        subscription_extra_key_field,
+        subscription_key_initializer,
+        propagated_event_id,
+        propagation_entity_key,
+        queue_subscription_witness,
+        emit_subscription_witness,
+        propagated_subscription_emitter,
+        propagation_visited_seed,
+        propagation_blocks,
+    })
+}
+
+pub(super) struct ChangedFrameInput<'a> {
+    pub(super) entity_meta: &'a EntityMetadata,
+    pub(super) struct_name: &'a syn::Ident,
+    pub(super) changed_event: &'a syn::Ident,
+    pub(super) changed_event_str: &'a str,
+    pub(super) changed_replay: bool,
+    pub(super) argument_case: GraphqlNameCase,
+    pub(super) field_case_rule: &'a str,
+    pub(super) subscription_name: &'a str,
+    pub(super) has_composite_primary_key: bool,
+    pub(super) key_type: &'a syn::Ident,
+    pub(super) subscription_identity_type: &'a proc_macro2::TokenStream,
+    pub(super) change_kind_field_name: &'a str,
+    pub(super) source_entity_field_name: &'a str,
+    pub(super) source_id_field_name: &'a str,
+    pub(super) entity_result_field_name: &'a str,
+}
+
+pub(super) struct ChangedFrameEmission {
+    pub(super) changed_started: bool,
+    pub(super) changed_frame: syn::Ident,
+    pub(super) changed_payload_type: proc_macro2::TokenStream,
+    pub(super) subscription_started_arg: proc_macro2::TokenStream,
+    pub(super) subscription_after_arg: proc_macro2::TokenStream,
+    pub(super) open_changed: proc_macro2::TokenStream,
+    pub(super) after_arg: proc_macro2::TokenStream,
+    pub(super) replay_adapter: proc_macro2::TokenStream,
+    pub(super) changed_payload_value: proc_macro2::TokenStream,
+    pub(super) changed_frame_object: proc_macro2::TokenStream,
+}
+
+pub(super) fn emit_changed_frame_and_replay(args: ChangedFrameInput<'_>) -> ChangedFrameEmission {
+    let ChangedFrameInput {
+        entity_meta,
+        struct_name,
+        changed_event,
+        changed_event_str,
+        changed_replay,
+        argument_case,
+        field_case_rule,
+        subscription_name,
+        has_composite_primary_key,
+        key_type,
+        subscription_identity_type,
+        change_kind_field_name,
+        source_entity_field_name,
+        source_id_field_name,
+        entity_result_field_name,
+    } = args;
+    // Opt-in started signal (#341). The root gains `Started: Boolean` and,
+    // when a subscriber passes true, sends one frame with `Started: true` once
+    // the stream is authorized and its event receiver is subscribed. The
+    // frame type keeps the event's GraphQL name; only the fields a started
+    // frame cannot fill (`Action`, `ChangeKind`, `Id`, `Key`) become nullable.
+    // The internal event DTO and broadcast channel are unchanged.
+    let changed_started = entity_meta.changed_started;
+    let changed_frame = quote::format_ident!("{}ChangedFrame", struct_name);
+    let changed_payload_type = if changed_started {
+        quote! { #changed_frame }
+    } else {
+        quote! { #changed_event }
+    };
+    let subscription_started_arg_name = apply_graphql_case("started", argument_case);
+    let subscription_started_arg = if changed_started {
+        quote! {
+            #[__gom_catalogue_type(Option<bool>)]
+            #[graphql(name = #subscription_started_arg_name, desc = "Send one frame with Started true once the stream is authorized and listening; every change committed after it is delivered")] started: ::std::option::Option<bool>,
+        }
+    } else {
+        quote! {}
+    };
+    let subscription_after_arg_name = apply_graphql_case("after", argument_case);
+    let (
+        subscription_after_arg,
+        open_changed,
+        after_arg,
+        frame_cursor,
+        cursor_none,
+        replay_adapter,
+    ) = if changed_replay {
+        (
+            quote! {
+                #[__gom_catalogue_type(Option<String>)]
+                #[graphql(name = #subscription_after_arg_name, desc = "Resume from an opaque Changed cursor on the same server")]
+                after: ::std::option::Option<::std::string::String>,
+            },
+            quote! { open_generated_changed_after },
+            quote! { , after },
+            quote! { pub cursor: ::std::option::Option<::std::string::String>, },
+            quote! { cursor: ::std::option::Option::None, },
+            quote! {
+                const REPLAY_ROOT: ::std::option::Option<&'static str> = ::std::option::Option::Some(#subscription_name);
+
+                fn with_replay_cursor(mut payload: Self::Payload, cursor: ::std::string::String) -> Self::Payload {
+                    payload.cursor = ::std::option::Option::Some(cursor);
+                    payload
+                }
+            },
+        )
+    } else {
+        (
+            quote! {},
+            quote! { open_generated_changed },
+            quote! {},
+            quote! {},
+            quote! {},
+            quote! {},
+        )
+    };
+    let changed_payload_value = if changed_started {
+        quote! { #changed_frame::from(__gom_event) }
+    } else {
+        quote! { __gom_event }
+    };
+    let changed_frame_object = if changed_started {
+        let frame_key_field = if has_composite_primary_key {
+            quote! { pub key: ::std::option::Option<#key_type>, }
+        } else {
+            quote! {}
+        };
+        let frame_key_from = if has_composite_primary_key {
+            quote! { key: ::std::option::Option::Some(event.key), }
+        } else {
+            quote! {}
+        };
+        let frame_key_started = if has_composite_primary_key {
+            quote! { key: ::std::option::Option::None, }
+        } else {
+            quote! {}
+        };
+        let object = crate::wrapper_object::wrapper_object(quote! {
+            /// Subscription change event for this entity, or the started frame.
+            #[derive(Debug, Clone)]
+            #[graphql(name = #changed_event_str, rename_fields = #field_case_rule)]
+            pub struct #changed_frame {
+                /// True only on the started frame, which carries no change.
+                pub started: bool,
+                #frame_cursor
+                pub action: ::std::option::Option<::graphql_orm::graphql::orm::ChangeAction>,
+                #[graphql(name = #change_kind_field_name)]
+                pub change_kind: ::std::option::Option<::graphql_orm::graphql::orm::ChangeKind>,
+                pub id: ::std::option::Option<#subscription_identity_type>,
+                #frame_key_field
+                #[graphql(name = #source_entity_field_name)]
+                pub source_entity: ::std::option::Option<::std::string::String>,
+                #[graphql(name = #source_id_field_name)]
+                pub source_id: ::std::option::Option<::std::string::String>,
+                pub path: ::std::vec::Vec<::std::string::String>,
+                #[graphql(name = #entity_result_field_name)]
+                pub entity: ::std::option::Option<#struct_name>,
+            }
+        });
+        quote! {
+            #object
+
+            impl ::std::convert::From<#changed_event> for #changed_frame {
+                fn from(event: #changed_event) -> Self {
+                    Self {
+                        started: false,
+                        #cursor_none
+                        action: ::std::option::Option::Some(event.action),
+                        change_kind: ::std::option::Option::Some(event.change_kind),
+                        id: ::std::option::Option::Some(event.id),
+                        #frame_key_from
+                        source_entity: event.source_entity,
+                        source_id: event.source_id,
+                        path: event.path,
+                        entity: event.entity,
+                    }
+                }
+            }
+
+            impl #changed_frame {
+                #[doc(hidden)]
+                fn __gom_started() -> Self {
+                    Self {
+                        started: true,
+                        #cursor_none
+                        action: ::std::option::Option::None,
+                        change_kind: ::std::option::Option::None,
+                        id: ::std::option::Option::None,
+                        #frame_key_started
+                        source_entity: ::std::option::Option::None,
+                        source_id: ::std::option::Option::None,
+                        path: ::std::vec::Vec::new(),
+                        entity: ::std::option::Option::None,
+                    }
+                }
+            }
+        }
+    } else {
+        quote! {}
+    };
+    ChangedFrameEmission {
+        changed_started,
+        changed_frame,
+        changed_payload_type,
+        subscription_started_arg,
+        subscription_after_arg,
+        open_changed,
+        after_arg,
+        replay_adapter,
+        changed_payload_value,
+        changed_frame_object,
+    }
+}
+
+pub(super) struct SubscriptionSurfaceInput<'a> {
+    pub(super) entity_meta: &'a EntityMetadata,
+    pub(super) struct_name: &'a syn::Ident,
+    pub(super) entity_name_lit: &'a str,
+    pub(super) entity_result_field_name: &'a str,
+    pub(super) backend_marker: &'a proc_macro2::TokenStream,
+    pub(super) resolver_auth_mode: &'a proc_macro2::TokenStream,
+    pub(super) authenticated_directive: &'a proc_macro2::TokenStream,
+    pub(super) rls_request_guard: &'a proc_macro2::TokenStream,
+    pub(super) subscriptions_disabled: bool,
+    pub(super) omitted_subscription_root: &'a proc_macro2::TokenStream,
+    pub(super) subscriptions_struct: &'a syn::Ident,
+    pub(super) subscription_operation_description: &'a str,
+    pub(super) subscription_name: &'a str,
+    pub(super) subscription_requires_scopes: &'a proc_macro2::TokenStream,
+    pub(super) subscription_scope_enforcement: &'a proc_macro2::TokenStream,
+    pub(super) filter_arg_name: &'a str,
+    pub(super) filter_arg_description: &'a str,
+    pub(super) key_type: &'a syn::Ident,
+    pub(super) subscription_key_arg_name: &'a str,
+    pub(super) subscription_keys_arg_name: &'a str,
+    pub(super) subscription_keys_arg_description: &'a str,
+    pub(super) subscription_started_arg: &'a proc_macro2::TokenStream,
+    pub(super) subscription_after_arg: &'a proc_macro2::TokenStream,
+    pub(super) has_composite_primary_key: bool,
+    pub(super) changed_started: bool,
+    pub(super) changed_replay: bool,
+    pub(super) changed_frame: &'a syn::Ident,
+    pub(super) changed_event: &'a syn::Ident,
+    pub(super) changed_payload_type: &'a proc_macro2::TokenStream,
+    pub(super) changed_payload_value: &'a proc_macro2::TokenStream,
+    pub(super) open_changed: &'a proc_macro2::TokenStream,
+    pub(super) after_arg: &'a proc_macro2::TokenStream,
+    pub(super) replay_adapter: &'a proc_macro2::TokenStream,
+    pub(super) changed_where_fields: &'a [(String, String, proc_macro2::TokenStream)],
+    pub(super) argument_case: GraphqlNameCase,
+}
+
+pub(super) fn emit_generated_subscription_surface(
+    args: SubscriptionSurfaceInput<'_>,
+) -> proc_macro2::TokenStream {
+    let SubscriptionSurfaceInput {
+        entity_meta,
+        struct_name,
+        entity_name_lit,
+        entity_result_field_name,
+        backend_marker,
+        resolver_auth_mode,
+        authenticated_directive,
+        rls_request_guard,
+        subscriptions_disabled,
+        omitted_subscription_root,
+        subscriptions_struct,
+        subscription_operation_description,
+        subscription_name,
+        subscription_requires_scopes,
+        subscription_scope_enforcement,
+        filter_arg_name,
+        filter_arg_description,
+        key_type,
+        subscription_key_arg_name,
+        subscription_keys_arg_name,
+        subscription_keys_arg_description,
+        subscription_started_arg,
+        subscription_after_arg,
+        has_composite_primary_key,
+        changed_started,
+        changed_replay,
+        changed_frame,
+        changed_event,
+        changed_payload_type,
+        changed_payload_value,
+        open_changed,
+        after_arg,
+        replay_adapter,
+        changed_where_fields,
+        argument_case,
+    } = args;
+    if subscriptions_disabled {
+        omitted_subscription_root.clone()
+    } else {
+        let subscription_docs = if entity_meta.append_only {
+            quote! {}
+        } else {
+            quote! { /// Generated subscriptions for this entity
+            }
+        };
+        let event_key = if has_composite_primary_key {
+            quote! { &event.key }
+        } else {
+            quote! { &event.id }
+        };
+        let release_key_field = if has_composite_primary_key {
+            quote! { key: event.key.clone(), }
+        } else {
+            quote! {}
+        };
+        let started_arg = if changed_started {
+            quote! { started.unwrap_or(false) }
+        } else {
+            quote! { false }
+        };
+        let started_payload = if changed_started {
+            quote! { ::std::option::Option::Some(#changed_frame::__gom_started()) }
+        } else {
+            quote! { ::std::option::Option::None }
+        };
+        let key_only_deletes = entity_meta.key_only_deletes.is_some();
+        let adapter = quote::format_ident!("__Gom{}ChangedSubscriptionAdapter", struct_name);
+        let (where_arg, where_directive, where_adapter, open_subscription) = if changed_where_fields
+            .is_empty()
+        {
+            (
+                quote! {},
+                quote! {},
+                quote! {},
+                quote! {
+                    ::graphql_orm::graphql::subscriptions::#open_changed::<#backend_marker, #adapter>(
+                        ctx, _filter, key, keys, #started_arg #after_arg,
+                    ).await
+                },
+            )
+        } else {
+            let where_name = apply_graphql_case("where", argument_case);
+            let eq_name = apply_graphql_case("eq", selected_field_case());
+            let in_name = apply_graphql_case("in", selected_field_case());
+            let description = format!(
+                "Restrict delivery by {}. Use {} or a list with {} on each field. All predicates must match.",
+                changed_where_fields
+                    .iter()
+                    .map(|(name, _, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                eq_name,
+                in_name,
+            );
+            let fields = changed_where_fields.iter().map(|(_, _, field)| field);
+            let operands = changed_where_fields.iter().map(|(_, operand, _)| operand);
+            let after = if changed_replay {
+                quote! { after }
+            } else {
+                quote! { ::std::option::Option::None }
+            };
+            (
+                quote! {
+                    #[__gom_catalogue_type(Option<::graphql_orm::graphql::subscriptions::ChangedWhereInput>)]
+                    #[graphql(name = #where_name, desc = #description)]
+                    where_input: ::std::option::Option<::graphql_orm::graphql::subscriptions::ChangedWhereInput>,
+                },
+                quote! {
+                    directive = ::graphql_orm::graphql::subscriptions::changed_where_directive::apply(
+                        ::std::vec![#(::std::string::String::from(#operands)),*],
+                        ::std::string::String::from(#eq_name),
+                        ::std::string::String::from(#in_name),
+                        ::graphql_orm::db::DEFAULT_SUBSCRIPTION_KEY_LIMIT as u32,
+                    ),
+                },
+                quote! {
+                    const WHERE_OPERATORS: (&'static str, &'static str) = (#eq_name, #in_name);
+
+                    fn where_fields() -> &'static [::graphql_orm::graphql::subscriptions::ChangedWhereField<Self::Row>] {
+                        &[#(#fields),*]
+                    }
+                },
+                quote! {
+                    ::graphql_orm::graphql::subscriptions::open_generated_changed_filtered::<#backend_marker, #adapter>(
+                        ctx, _filter, key, keys, #started_arg, #after, where_input,
+                    ).await
+                },
+            )
+        };
+        // Replay implies Started. With Where the resolver then has eight
+        // Rust parameters, each needed to preserve its flat GraphQL surface.
+        let where_replay_lint = if changed_replay && !where_arg.is_empty() {
+            quote! { #[allow(clippy::too_many_arguments)] }
+        } else {
+            quote! {}
+        };
+        quote! {
+            #subscription_docs
+            #[derive(Default)]
+            pub struct #subscriptions_struct;
+
+            #[::graphql_orm::async_graphql::Subscription]
+            impl #subscriptions_struct {
+                #[doc = #subscription_operation_description]
+                #where_replay_lint
+                #[graphql(name = #subscription_name, #subscription_requires_scopes #authenticated_directive #where_directive)]
+                async fn on_changed(
+                    &self,
+                    ctx: &::graphql_orm::async_graphql::Context<'_>,
+                    #[__gom_catalogue_type(Option<::graphql_orm::graphql::orm::SubscriptionFilterInput>)]
+                    #[graphql(name = #filter_arg_name, desc = #filter_arg_description)] _filter: ::std::option::Option<::graphql_orm::graphql::orm::SubscriptionFilterInput>,
+                    #[__gom_catalogue_type(Option<#key_type>)]
+                    #[graphql(name = #subscription_key_arg_name, desc = "Exact complete primary key to observe")] key: ::std::option::Option<#key_type>,
+                    #[__gom_catalogue_type(Option<Vec<#key_type>>)]
+                    #[graphql(name = #subscription_keys_arg_name, desc = #subscription_keys_arg_description)] keys: ::std::option::Option<::std::vec::Vec<#key_type>>,
+                    #subscription_started_arg
+                    #subscription_after_arg
+                    #where_arg
+                ) -> ::graphql_orm::async_graphql::Result<impl ::graphql_orm::futures::Stream<Item = ::graphql_orm::async_graphql::Result<::graphql_orm::graphql::subscriptions::ChangedPayload<#changed_payload_type>>>> {
+                    // Keep the adapter local so private entity and key types stay private.
+                    struct #adapter;
+
+                    impl ::graphql_orm::graphql::subscriptions::ChangedSubscriptionAdapter<#backend_marker> for #adapter {
+                        type Event = #changed_event;
+                        type Row = #struct_name;
+                        type Key = #key_type;
+                        type Payload = #changed_payload_type;
+
+                        const ENTITY_NAME: &'static str = #entity_name_lit;
+                        const ENTITY_FIELD: &'static str = #entity_result_field_name;
+                        const KEY_ONLY_DELETES: bool = #key_only_deletes;
+                        #replay_adapter
+                        #where_adapter
+
+                        fn key_values(key: &Self::Key) -> ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> {
+                            #struct_name::__gom_key_values(key)
+                        }
+
+                        fn row_key_values(row: &Self::Row) -> ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> {
+                            #struct_name::__gom_subscription_key_values(row)
+                        }
+
+                        fn event_key(event: &Self::Event) -> &Self::Key {
+                            #event_key
+                        }
+
+                        fn view(event: &Self::Event) -> ::graphql_orm::graphql::subscriptions::ChangedEventView<'_, Self::Row> {
+                            ::graphql_orm::graphql::subscriptions::ChangedEventView {
+                                action: event.action,
+                                kind: event.change_kind,
+                                source_entity: event.source_entity.as_deref(),
+                                source_id: event.source_id.as_deref(),
+                                path: &event.path,
+                                entity: event.entity.as_ref(),
+                            }
+                        }
+
+                        fn payload(event: &Self::Event, row: ::std::option::Option<Self::Row>) -> Self::Payload {
+                            let (source_entity, source_id, path) = if row.is_some() {
+                                (event.source_entity.clone(), event.source_id.clone(), event.path.clone())
+                            } else {
+                                (::std::option::Option::None, ::std::option::Option::None, ::std::vec::Vec::new())
+                            };
+                            let __gom_event = #changed_event {
+                                action: event.action,
+                                change_kind: event.change_kind,
+                                id: event.id.clone(),
+                                #release_key_field
+                                source_entity,
+                                source_id,
+                                path,
+                                entity: row,
+                            };
+                            #changed_payload_value
+                        }
+
+                        fn started_payload() -> ::std::option::Option<Self::Payload> {
+                            #started_payload
+                        }
+
+                        fn authorize_resolver(ctx: &::graphql_orm::async_graphql::Context<'_>) -> ::graphql_orm::async_graphql::Result<()> {
+                            let _auth_subject = ::graphql_orm::graphql::auth::enforce_resolver_auth(ctx, #resolver_auth_mode)?; #rls_request_guard
+                            #subscription_scope_enforcement
+                            ::graphql_orm::graphql::assurance::enforce_resolver_assurance(
+                                ctx, ::graphql_orm::graphql::orm::GraphqlOperationKind::Subscription,
+                            )
+                        }
+
+                        fn authorize_operation(ctx: &::graphql_orm::async_graphql::Context<'_>) -> ::graphql_orm::async_graphql::Result<()> {
+                            #struct_name::__gom_authorize_changed_operation(ctx)
+                        }
+                    }
+
+                    #open_subscription
+                }
+            }
+        }
+    }
+}
+
+pub(super) struct PropagationAndReadonlyChangedInput<'a> {
+    pub(super) entity_meta: &'a EntityMetadata,
+    pub(super) struct_name: &'a syn::Ident,
+    pub(super) backend_marker: &'a proc_macro2::TokenStream,
+    pub(super) key_type: &'a syn::Ident,
+    pub(super) has_composite_primary_key: bool,
+    pub(super) schema_policy_read_only: bool,
+    pub(super) backend_writable: bool,
+    pub(super) repository_entity_hook_asks: bool,
+    pub(super) subscription_key_visibility: &'a proc_macro2::TokenStream,
+    pub(super) propagation_blocks: &'a [proc_macro2::TokenStream],
+    pub(super) changed_event: &'a syn::Ident,
+    pub(super) changed_event_str: &'a str,
+    pub(super) field_case_rule: &'a str,
+    pub(super) change_kind_field_name: &'a str,
+    pub(super) subscription_identity_type: &'a proc_macro2::TokenStream,
+    pub(super) subscription_extra_key_field: &'a proc_macro2::TokenStream,
+    pub(super) source_entity_field_name: &'a str,
+    pub(super) source_id_field_name: &'a str,
+    pub(super) entity_result_field_name: &'a str,
+    pub(super) changed_frame_object: &'a proc_macro2::TokenStream,
+    pub(super) generated_subscription_surface: &'a proc_macro2::TokenStream,
+    pub(super) subscription_key_method: &'a proc_macro2::TokenStream,
+    pub(super) propagated_subscription_emitter: &'a proc_macro2::TokenStream,
+}
+
+pub(super) fn emit_propagation_and_readonly_changed(
+    args: PropagationAndReadonlyChangedInput<'_>,
+) -> (
+    proc_macro2::TokenStream,
+    proc_macro2::TokenStream,
+    Option<proc_macro2::TokenStream>,
+) {
+    let PropagationAndReadonlyChangedInput {
+        entity_meta,
+        struct_name,
+        backend_marker,
+        key_type,
+        has_composite_primary_key,
+        schema_policy_read_only,
+        backend_writable,
+        repository_entity_hook_asks,
+        subscription_key_visibility,
+        propagation_blocks,
+        changed_event,
+        changed_event_str,
+        field_case_rule,
+        change_kind_field_name,
+        subscription_identity_type,
+        subscription_extra_key_field,
+        source_entity_field_name,
+        source_id_field_name,
+        entity_result_field_name,
+        changed_frame_object,
+        generated_subscription_surface,
+        subscription_key_method,
+        propagated_subscription_emitter,
+    } = args;
+    let generated_propagation_driver = quote! {
+            #[doc(hidden)]
+            #[allow(clippy::too_many_arguments)]
+            #subscription_key_visibility fn __gom_propagate_changed_event<'a>(
+                hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                action: ::graphql_orm::graphql::orm::ChangeAction,
+                entity: &'a Self,
+                source_entity: &'a str,
+                source_id: &'a str,
+                path: ::std::vec::Vec<::std::string::String>,
+                visited: &'a mut ::std::collections::HashSet<::std::string::String>,
+                provenance: &'a [::graphql_orm::graphql::subscriptions::SubscriptionEventSource<#backend_marker>],
+            ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
+                ::std::boxed::Box::pin(async move {
+                    if provenance.len() >= ::graphql_orm::graphql::subscriptions::MAX_SUBSCRIPTION_PROVENANCE_HOPS
+                            || visited.len() >= ::graphql_orm::graphql::subscriptions::MAX_SUBSCRIPTION_PROPAGATION_EVENTS { return ::std::result::Result::Ok(()); }
+                    #(#propagation_blocks)*
+                    ::std::result::Result::Ok(())
+                })
+            }
+
+    };
+    let readonly_composite_changed = if (has_composite_primary_key
+        || schema_policy_read_only
+        || !backend_writable)
+        && !entity_meta.append_only
+    {
+        let changed_event_object = crate::wrapper_object::wrapper_object(quote! {
+            #[derive(Debug, Clone, ::graphql_orm::serde::Serialize, ::graphql_orm::serde::Deserialize)]
+            #[serde(crate = "::graphql_orm::serde")]
+            #[graphql(name = #changed_event_str, rename_fields = #field_case_rule)]
+            pub struct #changed_event {
+                pub action: ::graphql_orm::graphql::orm::ChangeAction,
+                #[graphql(name = #change_kind_field_name)]
+                pub change_kind: ::graphql_orm::graphql::orm::ChangeKind,
+                pub id: #subscription_identity_type,
+                #subscription_extra_key_field
+                #[graphql(name = #source_entity_field_name)]
+                pub source_entity: ::std::option::Option<::std::string::String>,
+                #[graphql(name = #source_id_field_name)]
+                pub source_id: ::std::option::Option<::std::string::String>,
+                pub path: ::std::vec::Vec<::std::string::String>,
+                #[graphql(name = #entity_result_field_name)]
+                pub entity: ::std::option::Option<#struct_name>,
+            }
+        });
+        quote! {
+            #changed_event_object
+            #changed_frame_object
+            #generated_subscription_surface
+            impl #struct_name {
+                #subscription_key_method
+                #propagated_subscription_emitter
+                #generated_propagation_driver
+            }
+        }
+    } else {
+        quote! {}
+    };
+
+    let computed_field_invalidation_target = (!repository_entity_hook_asks).then(|| quote! {
+        impl ::graphql_orm::graphql::subscriptions::ComputedFieldInvalidationTarget<#backend_marker, #key_type> for #struct_name {
+            fn invalidation_key_values(key: &#key_type) -> ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> {
+                Self::__gom_key_values(key)
+            }
+
+            fn invalidation_row_key_values(&self) -> ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> {
+                Self::__gom_subscription_key_values(self)
+            }
+
+            fn authorize_invalidation_target_operation(ctx: &::graphql_orm::async_graphql::Context<'_>)
+                -> ::graphql_orm::async_graphql::Result<()> {
+                Self::__gom_authorize_changed_operation(ctx)
+            }
+        }
+    });
+    (
+        generated_propagation_driver,
+        readonly_composite_changed,
+        computed_field_invalidation_target,
+    )
+}

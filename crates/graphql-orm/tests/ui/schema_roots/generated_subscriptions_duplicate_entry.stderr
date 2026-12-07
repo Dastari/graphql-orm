@@ -1,0 +1,5 @@
+error: duplicate `generated_subscription_allowlist` entry
+  --> tests/ui/schema_roots/generated_subscriptions_duplicate_entry.rs:13:48
+   |
+13 |     generated_subscription_allowlist: [Record, Record],
+   |                                                ^^^^^^

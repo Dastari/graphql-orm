@@ -89,16 +89,20 @@
 //! only for trusted internal schemas or tests, and prefer smaller limits for
 //! public token surfaces when the application shape allows it.
 //!
-//! # Public Mutation Exposure
+//! # Public Mutation and Subscription Exposure
 //!
-//! `schema_roots!` can hide generated GraphQL mutation fields without disabling
-//! generated repository writes. The default is `generated_mutations: "all"`.
-//! Use `generated_mutations: "none"` when a public schema should expose only
-//! custom roots from `extra_mutation_types`, or use `"allowlist"` with
-//! `generated_mutation_allowlist: [Entity]` / `"denylist"` with
-//! `generated_mutation_denylist: [Entity]` for mixed exposure. Generated write
-//! inputs, repository helpers, mutation hooks, mutation contexts, and
-//! subscriptions remain available to application code.
+//! `schema_roots!` can hide generated GraphQL mutation or subscription fields
+//! without disabling generated repository writes or internal change events.
+//! Both `generated_mutations` and `generated_subscriptions` default to `"all"`.
+//! Use `"none"` when a public schema should expose only custom roots from
+//! `extra_*_types` / `described_*_types`, or use `"allowlist"` with
+//! `generated_mutation_allowlist` / `generated_subscription_allowlist` or
+//! `"denylist"` with `generated_mutation_denylist` /
+//! `generated_subscription_denylist` for mixed exposure. Individual entities
+//! can also omit generated roots with `#[graphql_entity(..., queries = false)]`,
+//! `mutations = false`, or `subscriptions = false`. Generated write inputs,
+//! repository helpers, mutation hooks, mutation contexts, and internal change
+//! events remain available to application code.
 //!
 //! # Generated Resolver Metadata
 //!
@@ -297,12 +301,13 @@
 //! See the repository `README.md` and `docs/` directory for full examples,
 //! backend notes, relation batching, schema policies, and migration guidance.
 
-// In-crate tests that share the integration-test support files name the
-// crate as `graphql_orm`.
+// In-crate tests that share the integration-test support files or derive
+// entities name the crate as `graphql_orm`.
 #[cfg(all(
     test,
     any(
         feature = "owned-planning-replay",
+        feature = "sqlite",
         feature = "postgres",
         feature = "mssql"
     )
@@ -431,9 +436,26 @@ pub mod __private {
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
     #[doc(hidden)]
     pub mod write_pipeline {
+        #[cfg(any(feature = "sqlite", feature = "postgres"))]
+        pub use crate::graphql::orm::write_pipeline::dependent_delete::{
+            __prepare_dependent_write, __run_generated_dependent_delete,
+            __run_generated_dependent_delete_with_transient, __select_dependent_rows,
+            GeneratedDependentDeleteOutcome, GeneratedDependentWrite,
+        };
+        pub use crate::graphql::orm::write_pipeline::graphql_upsert::{
+            __run_generated_upsert, GeneratedUpsert, GeneratedUpsertOutcome, GeneratedUpsertState,
+        };
+        #[cfg(feature = "mssql")]
+        pub use crate::graphql::orm::write_pipeline::nested_create::__mssql_temporal_identity_mismatch;
+        pub use crate::graphql::orm::write_pipeline::nested_create::{
+            __run_generated_nested_create, __run_generated_nested_create_with_transient,
+            GeneratedNestedCreateChild, GeneratedNestedCreateParent, GeneratedNestedCreateState,
+            NestedCreatePrepareContext, NestedCreateWriteContext, PreparedNestedCreateGroup,
+        };
         pub use crate::graphql::orm::write_pipeline::standalone_create::{
-            __generated_create_composite_hook_id, __run_generated_create, GeneratedCreate,
-            GeneratedCreateInsert, GeneratedCreateState,
+            __generated_create_composite_hook_id, __run_generated_create,
+            __run_generated_create_with_transient, GeneratedCreate, GeneratedCreateInsert,
+            GeneratedCreateState,
         };
     }
 

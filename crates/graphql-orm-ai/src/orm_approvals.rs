@@ -7,6 +7,7 @@ use crate::orm_support::{
     content_context, map_orm, map_transaction, page_input, principal_identity, record_scope,
 };
 use crate::persisted_state::ToolCallState;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use agql_auth::{
@@ -56,6 +57,7 @@ pub const AI_APPROVAL_LIFETIME_CEILING: Duration = Duration::days(7);
 
 /// Stored tool-call risk that forces step-up authentication on its approval.
 const HIGH_IMPACT_RISK: &str = "high_impact";
+const APPROVAL_BATCH_LOOKUP_SIZE: usize = 200;
 
 /// Deployment-owned approval freshness, lifetime, and preview bounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1206,7 +1208,33 @@ impl OrmAiApprovalService {
         record: &AiApprovalRecord,
         scope: &AiScope,
         policy: &AiContentProtectionPolicy,
-    ) -> Result<AiApprovalAccessEvidence, AiError> {
+    ) -> Result<(AiApprovalAccessEvidence, bool), AiError> {
+        let (preview, resources) = self
+            .open_and_validate_evidence_payloads(record, scope, policy)
+            .await?;
+        let call = AiToolCallRecord::find_by_id(&self.database, &record.tool_call_id)
+            .await
+            .map_err(|error| map_orm(OrmPublicError::from(error)))?
+            .ok_or(AiError::Forbidden)?;
+        let run = AiRunRecord::find_by_id(&self.database, &call.run_id)
+            .await
+            .map_err(|error| map_orm(OrmPublicError::from(error)))?
+            .ok_or(AiError::Forbidden)?;
+        Self::assemble_access_evidence(record, preview, resources, &call, &run)
+    }
+
+    async fn open_and_validate_evidence_payloads(
+        &self,
+        record: &AiApprovalRecord,
+        scope: &AiScope,
+        policy: &AiContentProtectionPolicy,
+    ) -> Result<
+        (
+            AiCanonicalActionPreview,
+            Vec<crate::AiApprovalResourceBinding>,
+        ),
+        AiError,
+    > {
         let preview: AiCanonicalActionPreview = serde_json::from_value(
             self.open_value(
                 policy,
@@ -1267,14 +1295,16 @@ impl OrmAiApprovalService {
         {
             return Err(AiError::Forbidden);
         }
-        let call = AiToolCallRecord::find_by_id(&self.database, &record.tool_call_id)
-            .await
-            .map_err(|error| map_orm(OrmPublicError::from(error)))?
-            .ok_or(AiError::Forbidden)?;
-        let run = AiRunRecord::find_by_id(&self.database, &call.run_id)
-            .await
-            .map_err(|error| map_orm(OrmPublicError::from(error)))?
-            .ok_or(AiError::Forbidden)?;
+        Ok((preview, resources))
+    }
+
+    fn assemble_access_evidence(
+        record: &AiApprovalRecord,
+        preview: AiCanonicalActionPreview,
+        resources: Vec<crate::AiApprovalResourceBinding>,
+        call: &AiToolCallRecord,
+        run: &AiRunRecord,
+    ) -> Result<(AiApprovalAccessEvidence, bool), AiError> {
         if run.session_id != record.session_id
             || call.approval_id != Some(record.id)
             || call.tool_fingerprint != record.tool_fingerprint
@@ -1282,24 +1312,28 @@ impl OrmAiApprovalService {
         {
             return Err(AiError::Forbidden);
         }
-        Ok(AiApprovalAccessEvidence {
-            approval_id: AiApprovalId(record.id),
-            tool_call_id: crate::AiToolCallId(record.tool_call_id),
-            binding_hash: record.binding_hash.clone(),
-            tool_fingerprint: record.tool_fingerprint.clone(),
-            argument_hash: record.argument_hash.clone(),
-            principal_reference_fingerprint: record.principal_reference_fingerprint.clone(),
-            execution_target_id: record.execution_target_id.clone(),
-            target_schema_fingerprint: record.target_schema_fingerprint.clone(),
-            operation_name: record.operation_name.clone(),
-            operation_document_hash: record.operation_document_hash.clone(),
-            result_projection_fingerprint: record.result_projection_fingerprint.clone(),
-            disclosure_schema_fingerprint: record.disclosure_schema_fingerprint.clone(),
-            policy_version: record.policy_version.clone(),
-            authorization_state_digest: record.authorization_state_digest.clone(),
-            resources,
-            preview,
-        })
+        let high_impact = call.risk == HIGH_IMPACT_RISK;
+        Ok((
+            AiApprovalAccessEvidence {
+                approval_id: AiApprovalId(record.id),
+                tool_call_id: crate::AiToolCallId(record.tool_call_id),
+                binding_hash: record.binding_hash.clone(),
+                tool_fingerprint: record.tool_fingerprint.clone(),
+                argument_hash: record.argument_hash.clone(),
+                principal_reference_fingerprint: record.principal_reference_fingerprint.clone(),
+                execution_target_id: record.execution_target_id.clone(),
+                target_schema_fingerprint: record.target_schema_fingerprint.clone(),
+                operation_name: record.operation_name.clone(),
+                operation_document_hash: record.operation_document_hash.clone(),
+                result_projection_fingerprint: record.result_projection_fingerprint.clone(),
+                disclosure_schema_fingerprint: record.disclosure_schema_fingerprint.clone(),
+                policy_version: record.policy_version.clone(),
+                authorization_state_digest: record.authorization_state_digest.clone(),
+                resources,
+                preview,
+            },
+            high_impact,
+        ))
     }
 
     async fn visible_context(
@@ -1307,7 +1341,15 @@ impl OrmAiApprovalService {
         principal: &AuthPrincipal,
         approval: &AiApprovalRecord,
         action: AiApprovalAction,
-    ) -> Result<(AiScope, AiContentProtectionPolicy, AiApprovalAccessEvidence), AiError> {
+    ) -> Result<
+        (
+            AiScope,
+            AiContentProtectionPolicy,
+            AiApprovalAccessEvidence,
+            bool,
+        ),
+        AiError,
+    > {
         let session = AiSessionRecord::find_by_id(&self.database, &approval.session_id)
             .await
             .map_err(|error| map_orm(OrmPublicError::from(error)))?
@@ -1325,7 +1367,7 @@ impl OrmAiApprovalService {
             return Err(AiError::NotFound);
         }
         let policy = self.protection_policy(principal, &scope).await?;
-        let evidence = self
+        let (evidence, high_impact) = self
             .retained_access_evidence(approval, &scope, &policy)
             .await?;
         if !self
@@ -1341,17 +1383,15 @@ impl OrmAiApprovalService {
         {
             return Err(AiError::NotFound);
         }
-        Ok((scope, policy, evidence))
+        Ok((scope, policy, evidence, high_impact))
     }
 
-    async fn view(
+    fn build_view(
         &self,
-        principal: &AuthPrincipal,
         record: &AiApprovalRecord,
+        evidence: &AiApprovalAccessEvidence,
+        high_impact: bool,
     ) -> Result<AiApprovalView, AiError> {
-        let (_, _, evidence) = self
-            .visible_context(principal, record, AiApprovalAction::Read)
-            .await?;
         let preview =
             serde_json::to_value(evidence.preview()).map_err(|_| AiError::PersistenceFailed)?;
         let state = if matches!(
@@ -1365,11 +1405,7 @@ impl OrmAiApprovalService {
         };
         // Report the requirement a decision will actually enforce, including
         // for a HighImpact approval staged before step-up was forced.
-        let recent_mfa_required = record.recent_mfa_required
-            || AiToolCallRecord::find_by_id(&self.database, &record.tool_call_id)
-                .await
-                .map_err(|error| map_orm(OrmPublicError::from(error)))?
-                .is_some_and(|call| call.risk == HIGH_IMPACT_RISK);
+        let recent_mfa_required = record.recent_mfa_required || high_impact;
         Ok(AiApprovalView {
             id: record.id,
             tool_call_id: record.tool_call_id,
@@ -1384,6 +1420,56 @@ impl OrmAiApprovalService {
             consumed_at: record.consumed_at,
             row_version: record.row_version,
         })
+    }
+
+    async fn view(
+        &self,
+        principal: &AuthPrincipal,
+        record: &AiApprovalRecord,
+    ) -> Result<AiApprovalView, AiError> {
+        let (_, _, evidence, high_impact) = self
+            .visible_context(principal, record, AiApprovalAction::Read)
+            .await?;
+        self.build_view(record, &evidence, high_impact)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn view_in_authorized_session(
+        &self,
+        principal: &AuthPrincipal,
+        authorized_session_id: AiSessionId,
+        scope: &AiScope,
+        policy: &AiContentProtectionPolicy,
+        record: &AiApprovalRecord,
+        calls_by_id: &HashMap<Uuid, AiToolCallRecord>,
+        runs_by_id: &HashMap<Uuid, AiRunRecord>,
+    ) -> Result<AiApprovalView, AiError> {
+        if record.session_id != authorized_session_id.0 {
+            return Err(AiError::Forbidden);
+        }
+        let (preview, resources) = self
+            .open_and_validate_evidence_payloads(record, scope, policy)
+            .await?;
+        let call = calls_by_id
+            .get(&record.tool_call_id)
+            .ok_or(AiError::Forbidden)?;
+        let run = runs_by_id.get(&call.run_id).ok_or(AiError::Forbidden)?;
+        let (evidence, high_impact) =
+            Self::assemble_access_evidence(record, preview, resources, call, run)?;
+        if !self
+            .access_policy
+            .can_access_bound_approval(
+                principal,
+                scope,
+                AiSessionId(record.session_id),
+                AiApprovalAction::Read,
+                &evidence,
+            )
+            .await
+        {
+            return Err(AiError::NotFound);
+        }
+        self.build_view(record, &evidence, high_impact)
     }
 
     async fn transition_decision(
@@ -1405,7 +1491,7 @@ impl OrmAiApprovalService {
             .await
             .map_err(|error| map_orm(OrmPublicError::from(error)))?
             .ok_or(AiError::NotFound)?;
-        let (scope, policy, _) = self.visible_context(&principal, &current, action).await?;
+        let (scope, policy, _, _) = self.visible_context(&principal, &current, action).await?;
         let now = canonical_second(self.clock.now());
         // Visibility (including the tenant predicate) is settled above. A
         // decision that lost to the run's closure (cancellation, completion,
@@ -1626,14 +1712,95 @@ impl AiApprovalService for OrmAiApprovalService {
         .await
         .map_err(map_orm)?;
         let mut edges = Vec::with_capacity(connection.edges.len());
-        for edge in connection.edges {
-            match self.view(&principal, &edge.node).await {
-                Ok(node) => edges.push(AiApprovalEdge {
-                    node,
-                    cursor: edge.cursor,
-                }),
-                Err(AiError::NotFound | AiError::Forbidden) => continue,
-                Err(error) => return Err(error),
+        if !connection.edges.is_empty() {
+            let policy = self.protection_policy(&principal, &scope).await?;
+            let call_ids = connection
+                .edges
+                .iter()
+                .map(|edge| edge.node.tool_call_id)
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            let (calls_by_id, runs_by_id) = self
+                .database
+                .transaction(TransactionMode::Default, move |tx| {
+                    Box::pin(async move {
+                        let mut calls_by_id = HashMap::with_capacity(call_ids.len());
+                        for chunk in call_ids.chunks(APPROVAL_BATCH_LOOKUP_SIZE) {
+                            let limit = i64::try_from(chunk.len())
+                                .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+                            let rows = tx
+                                .query::<AiToolCallRecord>()
+                                .filter(AiToolCallRecordWhereInput {
+                                    id: Some(UuidFilter {
+                                        in_list: Some(chunk.to_vec()),
+                                        ..Default::default()
+                                    }),
+                                    ..Default::default()
+                                })
+                                .internal_limit(limit)
+                                .fetch_all()
+                                .await
+                                .map_err(OrmPublicError::from)?;
+                            for call in rows {
+                                calls_by_id.insert(call.id, call);
+                            }
+                        }
+                        let run_ids = calls_by_id
+                            .values()
+                            .map(|call| call.run_id)
+                            .collect::<HashSet<_>>()
+                            .into_iter()
+                            .collect::<Vec<_>>();
+                        let mut runs_by_id = HashMap::with_capacity(run_ids.len());
+                        for chunk in run_ids.chunks(APPROVAL_BATCH_LOOKUP_SIZE) {
+                            let limit = i64::try_from(chunk.len())
+                                .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+                            let rows = tx
+                                .query::<AiRunRecord>()
+                                .filter(AiRunRecordWhereInput {
+                                    id: Some(UuidFilter {
+                                        in_list: Some(chunk.to_vec()),
+                                        ..Default::default()
+                                    }),
+                                    ..Default::default()
+                                })
+                                .internal_limit(limit)
+                                .fetch_all()
+                                .await
+                                .map_err(OrmPublicError::from)?;
+                            for run in rows {
+                                runs_by_id.insert(run.id, run);
+                            }
+                        }
+                        Ok((calls_by_id, runs_by_id))
+                    })
+                })
+                .await
+                .map_err(map_transaction)?;
+            for edge in connection.edges {
+                if edge.node.session_id != session_id.0 {
+                    continue;
+                }
+                match self
+                    .view_in_authorized_session(
+                        &principal,
+                        session_id,
+                        &scope,
+                        &policy,
+                        &edge.node,
+                        &calls_by_id,
+                        &runs_by_id,
+                    )
+                    .await
+                {
+                    Ok(node) => edges.push(AiApprovalEdge {
+                        node,
+                        cursor: edge.cursor,
+                    }),
+                    Err(AiError::NotFound | AiError::Forbidden) => continue,
+                    Err(error) => return Err(error),
+                }
             }
         }
         let mut page_info = connection.page_info;
@@ -5861,5 +6028,112 @@ type Record { id: ID! }
                         && payload["value"]["reason"] == "pending_approval"
                 })
         }));
+    }
+
+    #[tokio::test]
+    async fn batched_approval_listing_preserves_high_impact_mfa_and_expiry_views() {
+        let fixture = fixture().await;
+        let (lease, tool_call_id) = seed_running_tool(&fixture).await;
+        let session_id = lease.session_id();
+        let (binding, preview) = approval_binding(&fixture, &lease, tool_call_id);
+        let expiry = fixture.now + Duration::minutes(10);
+        let requested = fixture
+            .approval_service
+            .request_approval(&lease, binding, preview, expiry, false)
+            .await
+            .expect("approval request should succeed");
+        let approval_id = requested.approval_id();
+
+        // Mark the tool call high_impact even though the staged approval row
+        // recorded `recent_mfa_required = false`, verifying batched listing
+        // reflects the live tool call risk identically to single-row `approval`.
+        AiToolCallRecord::update_by_id(
+            &fixture.database,
+            &tool_call_id.0,
+            UpdateAiToolCallRecordInput {
+                risk: Some(HIGH_IMPACT_RISK.to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("high_impact update");
+
+        let page = KeysetConnectionInput {
+            first: Some(10),
+            after: None,
+            last: None,
+            before: None,
+            include_total_count: false,
+        }
+        .validate(10, 20)
+        .expect("valid page");
+        let connection = fixture
+            .approval_service
+            .approvals(&fixture.principal, session_id, page.clone())
+            .await
+            .expect("batched approvals listing should succeed");
+        assert_eq!(connection.edges.len(), 1);
+        assert_eq!(connection.edges[0].node.id, approval_id.0);
+        assert_eq!(connection.edges[0].node.state, "pending");
+        assert!(connection.edges[0].node.recent_mfa_required);
+
+        // Advancing past expiry reports the view as expired identically.
+        fixture.clock.advance_seconds(11 * 60);
+        let expired_connection = fixture
+            .approval_service
+            .approvals(&fixture.principal, session_id, page)
+            .await
+            .expect("expired batched listing should succeed");
+        assert_eq!(expired_connection.edges.len(), 1);
+        assert_eq!(expired_connection.edges[0].node.state, "expired");
+    }
+
+    #[tokio::test]
+    async fn view_in_authorized_session_rejects_cross_session_record() {
+        let fixture = fixture().await;
+        let (lease, tool_call_id) = seed_running_tool(&fixture).await;
+        let (binding, preview) = approval_binding(&fixture, &lease, tool_call_id);
+        let expiry = fixture.now + Duration::minutes(10);
+        let requested = fixture
+            .approval_service
+            .request_approval(&lease, binding, preview, expiry, false)
+            .await
+            .expect("approval request should succeed");
+        let record = AiApprovalRecord::find_by_id(&fixture.database, &requested.approval_id().0)
+            .await
+            .expect("approval query")
+            .expect("approval row");
+        let call = AiToolCallRecord::find_by_id(&fixture.database, &tool_call_id.0)
+            .await
+            .expect("call query")
+            .expect("call row");
+        let run = AiRunRecord::find_by_id(&fixture.database, &lease.run_id().0)
+            .await
+            .expect("run query")
+            .expect("run row");
+        let calls_by_id = HashMap::from([(call.id, call)]);
+        let runs_by_id = HashMap::from([(run.id, run)]);
+        let policy = fixture
+            .approval_service
+            .protection_policy(&fixture.principal, &fixture.scope)
+            .await
+            .expect("content protection policy");
+
+        let other_session_id = AiSessionId::new();
+        assert_ne!(other_session_id.0, record.session_id);
+        let error = fixture
+            .approval_service
+            .view_in_authorized_session(
+                &fixture.principal,
+                other_session_id,
+                &fixture.scope,
+                &policy,
+                &record,
+                &calls_by_id,
+                &runs_by_id,
+            )
+            .await
+            .expect_err("cross-session approval record must be rejected");
+        assert!(matches!(error, AiError::Forbidden));
     }
 }

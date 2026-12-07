@@ -1,0 +1,29 @@
+error: delete_expected_version accepts only "required"; omit it to keep ExpectedVersion optional
+ --> tests/ui/transient_input_delete_version/delete_expected_version_validation.rs:8:31
+  |
+8 |     delete_expected_version = "optional",
+  |                               ^^^^^^^^^^
+
+error: delete_expected_version = "required" requires a #[graphql_orm(version = "managed")] field
+  --> tests/ui/transient_input_delete_version/delete_expected_version_validation.rs:24:31
+   |
+24 |     delete_expected_version = "required",
+   |                               ^^^^^^^^^^
+
+error: delete_expected_version = "required" requires mutation_shapes without delete_many: a bulk delete removes existing rows without a per-row ExpectedVersion
+  --> tests/ui/transient_input_delete_version/delete_expected_version_validation.rs:38:31
+   |
+38 |     delete_expected_version = "required",
+   |                               ^^^^^^^^^^
+
+error: delete_expected_version = "required" requires mutation_shapes to select delete
+  --> tests/ui/transient_input_delete_version/delete_expected_version_validation.rs:54:31
+   |
+54 |     delete_expected_version = "required",
+   |                               ^^^^^^^^^^
+
+error: delete_expected_version = "required" cannot be combined with relation `parent` declaring on_delete = "cascade": deleting the related row would delete this row without its ExpectedVersion. Use restrict or set_null
+  --> tests/ui/transient_input_delete_version/delete_expected_version_validation.rs:79:31
+   |
+79 |     delete_expected_version = "required",
+   |                               ^^^^^^^^^^

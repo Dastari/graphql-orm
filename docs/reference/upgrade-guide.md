@@ -68,6 +68,25 @@ changelog to decide.
 
 ### Unreleased
 
+- **No action beyond the linked entries** (ORM/macros 0.312.0, storage 0.34.0,
+  AI tool profiles 0.53.0, AI 0.208.0, AI harnesses 0.6.0, router 0.33.0).
+  Syncs `main` through `workspace-2026.12.07.4` (`0.311.0`) into the breaking
+  release, keeping every breaking entry below (`agql-auth v0.28.0` /
+  `jsonwebtoken = "=12.0.0"`, opt-in `spatial`, `#542` MSSQL search and legacy
+  attribute rejections, `tool-media-image`, zeroizing S3 secret) while
+  carrying forward `main`'s `serde_json 1.0.157`, `#1171` (`transient_input`
+  and `delete_expected_version`), `#1179` (`schema_roots!` chunking,
+  `queries = false`, `generated_subscriptions`), `#1140` SQLite live rebuild,
+  `#724` sealed write pipeline, storage `0.33.0`, AI tool profiles `0.52.0`,
+  AI `0.204.0`, AI harnesses `0.4.0`, and router `0.31.0`. No AI schema-module
+  migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+  [Migration](../../MIGRATION.md#sync-main-workspace-202612074-into-the-breaking-release) ·
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0340-sync-main-0330-into-the-breaking-release) ·
+  [AI tool profiles migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0530-sync-main-0520-into-the-breaking-release) ·
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#02080-sync-main-02040-into-the-breaking-release) ·
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#060-sync-main-040-into-the-breaking-release) ·
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0330-sync-main-0310-into-the-breaking-release)
+
 - **Action needed** (ORM/macros 0.304.0, AI 0.207.0, AI harnesses 0.5.0, router
   0.32.0, #1119). Adopts published `agql-auth` `v0.28.0` (commit
   `9069f57107e24d671e163173268d8a18adc35e07`) and `jsonwebtoken = "=12.0.0"`
@@ -363,7 +382,216 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.286.0; `graphql-orm-macros` 0.286.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.29.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.200.0; `graphql-orm-ai-harnesses` 0.2.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.28.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.311.0**; **`graphql-orm-macros` 0.311.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+- **No action** — ORM/macros 0.311.0 (`0.307.0`–`0.310.0` folded into this release) decomposes the internal
+  `graphql::orm::authorized_pagination` (12 submodules) and `graphql::orm::core`
+  (17 submodules) monoliths and the internal `graphql-orm-macros` `entity.rs`
+  (16 submodules) and `operations.rs` (13 new submodules) monoliths with
+  explicit visibility-preserving re-exports, refactoring
+  `generate_entity_tokens` into internal collect/emit phase helpers and
+  `generate_graphql_operations_unfiltered` into internal validator/emitter
+  helpers (refs #1030). It also groups the remaining 15 unreferenced,
+  parallel-safe SQLite integration tests into four themed harnesses (refs
+  #771). Generated Rust code, GraphQL SDL, diagnostic order, the public Rust
+  API, and SemVer are byte-identical.
+  [Migration](../../MIGRATION.md#03110-decompose-authorized-pagination-core-entity-and-operations-modules-and-consolidate-sqlite-test-harnesses-slice-4)
+
+### workspace-2026.12.07.3
+
+Commit `607b2bd1284b` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.07.3)
+
+Packages (changed in bold): **`graphql-orm` 0.306.0**; **`graphql-orm-macros` 0.306.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+- **No action** — ORM/macros 0.306.0 (skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release) allows exact SQLite
+  `INTEGER -> REAL` live rebuild widening for non-primary-key,
+  non-rowid-alias, non-generated columns when every widened integer row lies
+  within `[-2^53, 2^53]` and round-trips exactly, while keeping plan-time
+  classification `MigrationRisk::Destructive` and keeping lossy integers,
+  primary keys, `REAL -> INTEGER`, non-integer stored values, generated
+  columns, and unchanged columns fail-closed (fixes #1140). It finishes
+  centralizing generated GraphQL writes in the runtime write pipeline by moving
+  `dependent_deletes` single-row `update`, root `delete`, and
+  cascade/`SET NULL` prepare-and-apply steps into
+  `graphql_orm::__private::write_pipeline`, removing `Hook::dispatch` and
+  token-stream re-parsing from `graphql-orm-macros`, and sealing
+  `MutationContext::__run_generated_write_hook` as `pub(crate)` with all
+  authorization, `transient_input`, `delete_expected_version`, hook ordering,
+  rollback, journal, and SDL invariants unchanged (fixes #724, refs #677,
+  #542). It also decomposes the internal `graphql::orm::migrations` module into
+  backend-gated submodules and the internal `graphql::orm::query` monolith into
+  a thin root plus 14 cohesive submodules with no public API, SemVer, SQL, or
+  error changes (refs #1030), and groups 20 more SQLite integration tests into
+  four harnesses with identical coverage (refs #771).
+  [Migration](../../MIGRATION.md#03060-sqlite-harnesses-migrations-and-query-module-decomposition-exact-integer-to-real-sqlite-rebuilds-and-sealed-dependent-delete-write-pipeline)
+
+### workspace-2026.12.07.2
+
+Commit `4103129b06b7` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.07.2)
+
+Packages (changed in bold): **`graphql-orm` 0.300.0**; **`graphql-orm-macros` 0.300.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+- **No action** — ORM/macros 0.300.0 (skipping `0.297.0`, reserved on
+  `next/breaking`; `0.298.0` and `0.299.0` are folded into this release)
+  improves `schema_roots!` ergonomics for large schemas (#1179): custom query,
+  mutation, and subscription root lists are chunked in groups of 12 (with
+  hierarchical grouping above 12 chunks) while keeping GraphQL SDL
+  byte-identical, entity-level `queries = false` supports write-only/delivery
+  entities with zero public GraphQL `Query` roots, and
+  `generated_subscriptions: "all" | "none" | "allowlist" | "denylist"` with
+  `generated_subscription_allowlist` / `generated_subscription_denylist`
+  mirrors `generated_mutations`. It also centralizes generated GraphQL nested
+  create execution in the doc-hidden runtime write pipeline
+  (`graphql_orm::__private::write_pipeline::__run_generated_nested_create` and
+  `__run_generated_nested_create_with_transient`), keeping all authorization,
+  parent `transient_input`, hook ordering, bound-key, rollback, journal, and SDL
+  invariants unchanged (refs #724, #677), and groups 21 additional SQLite-only
+  integration tests into four harnesses with identical coverage and no public
+  API or runtime changes (refs #771).
+  [Migration](../../MIGRATION.md#03000-large-schema-schema_roots-ergonomics-chunked-custom-roots-write-only-entities-and-subscription-exposure)
+
+### workspace-2026.12.07.1
+
+Commit `dae423db0475` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.07.1)
+
+Packages (changed in bold): **`graphql-orm` 0.296.0**; **`graphql-orm-macros` 0.296.0**; `graphql-orm-operation-catalog` 0.21.0; **`graphql-orm-storage` 0.33.0**; `graphql-orm-backup` 0.39.0; **`graphql-orm-ai-tool-profiles` 0.52.0**; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+- **No action** — ORM/macros 0.296.0 (skipping `0.293.0`–`0.295.0`, reserved on
+  concurrent branches) extends entity-level `transient_input` `on = ...` to
+  accept any non-empty subset of `create`, `update`, `delete`, and `upsert`
+  (delivering the bounded, `secret`, `@transientInput` argument to
+  `WriteInputTransform` and `Before`/`After` `MutationHook` callbacks) and adds
+  opt-in `delete_expected_version = "required"` (mirroring
+  `update_expected_version = "required"`) for atomic optimistic concurrency on
+  generated single-row deletes (#1171). It also centralizes generated GraphQL
+  `upsert` execution in the doc-hidden runtime write pipeline
+  (`graphql_orm::__private::write_pipeline::__run_generated_upsert`), keeping
+  all authorization, hook, principal-bound key, transient-input,
+  `upsert_acknowledge`, rollback, journal, and SDL invariants unchanged while
+  removing ~229 expanded Rust lines per upsert entity (refs #724, #677), and
+  groups 15 SQLite-only integration tests into three harnesses
+  (`sqlite_authorization_contracts`, `sqlite_federation_keys`, and
+  `sqlite_write_exposure_contracts`) with identical coverage and no public API
+  or runtime changes (refs #771). Existing entities without the new options are
+  unchanged.
+  [Migration](../../MIGRATION.md#02960-transient-input-on-create-update-delete-and-required-delete-expected-version)
+- **No action** — Storage 0.33.0 batches concurrent local multipart receipt
+  commits and directory syncs per upload while preserving strict crash-safety
+  ordering, hashes single-part local multipart completions in one SHA-256 pass,
+  and drops the unused `aws-sdk-s3/sigv4a` feature from the `s3` dependency
+  graph (refs #1032).
+  ([Migration](../../crates/graphql-orm-storage/MIGRATION.md#0320-to-0330-local-multipart-commit-batching-and-s3-sigv4a-trimming))
+- **No action** — AI tool profiles 0.52.0 decomposes internal
+  `src/query_plans.rs` into focused submodules under `src/query_plans/` and
+  moves 45 black-box public-API tests into `tests/query_plans/` with no public
+  API, schema, fingerprint, or behavioral changes (#1035).
+  [Migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0520-internal-query_plans-module-decomposition-and-black-box-test-extraction)
+
+### workspace-2026.12.06.4
+
+Commit `7091e1bc5885` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.06.4)
+
+Packages (changed in bold): **`graphql-orm` 0.292.0**; **`graphql-orm-macros` 0.292.0**; `graphql-orm-operation-catalog` 0.21.0; **`graphql-orm-storage` 0.32.0**; `graphql-orm-backup` 0.39.0; **`graphql-orm-ai-tool-profiles` 0.51.0**; **`graphql-orm-ai` 0.204.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.31.0**.
+
+- **No action** — ORM/macros 0.292.0 (skipping `0.291.0` reserved on
+  `next/breaking`) makes `ORDER BY` column deduplication handle dotted/quoted
+  column names and dialect-aware case rules across SQL Server, SQLite, and
+  PostgreSQL, respawns the `Changed` subscription replay expiry reaper if a
+  replay ring outlives a shut-down Tokio runtime, and drops the direct
+  `Inflector` dependency from `graphql-orm-macros` with byte-identical GraphQL
+  naming (refs #1030).
+  ([Migration](../../MIGRATION.md#02920-dialect-aware-sort-deduplication-replay-reaper-recovery-and-inflector-removal))
+- **No action** — AI 0.204.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+  `0.203.0` is reserved on `next/breaking`) switches
+  `OrmAiSessionRetentionService` chunked key deletes to single-statement bounded
+  set deletes (`delete_keys_set_bounded`), adds a local defense-in-depth
+  `record.session_id == session_id` check in `OrmAiApprovalService::approvals`,
+  pins non-claimable run exclusion in `load_claim_candidates` tests, refreshes
+  rustdoc notes for `LocalHarnessControlPlaneHost::resolve_harnesses` (`0.4.0+`),
+  and consolidates 27 unreferenced AI integration test files into 3 module
+  suites (#1035, #1127, #1128).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02020-to-02040-set-based-retention-deletes-approval-session-guard-and-test-consolidation)
+- **No action** — AI tool profiles 0.51.0 compiles replayable subscription
+  capabilities without building and discarding intermediate query-mode plan
+  schemas and documents the deterministic lazy-rebuild invariant on
+  `argument_schema()` (#1035).
+  [Migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0510-subscription-capability-compilation-and-argument-schema-invariant-docs)
+- **No action** — Storage 0.32.0 (versions `0.30.0` and `0.31.0` reserved on
+  `next/breaking`) restores `missing_docs = "warn"` under `[lints.rust]` across
+  all storage targets and adds crate-level documentation to the example and
+  integration test targets with no public API or runtime changes (#1028).
+  ([Migration](../../crates/graphql-orm-storage/MIGRATION.md#0290-to-0320-restore-missing-docs-lint-coverage))
+- **No action** — Router 0.31.0 (version `0.30.0` reserved on `next/breaking`)
+  restores `missing_docs = "warn"` under `[lints.rust]` across all router
+  targets and adds crate-level documentation to the CLI binary, example, and
+  Unix smoke-test targets with no public API or runtime changes (#1028).
+  ([Migration](../../crates/graphql-orm-router/MIGRATION.md#0290-to-0310-restore-missing-docs-lint-coverage))
+
+### workspace-2026.12.06.3
+
+Commit `6268b31902b4` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.06.3)
+
+Packages (changed in bold): **`graphql-orm` 0.290.0**; **`graphql-orm-macros` 0.290.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.29.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.50.0; `graphql-orm-ai` 0.202.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.29.0.
+
+- **No action** — ORM/macros 0.290.0 adds SQLite live table rebuild support for
+  legacy inline column-level `CHECK (...)` and `CONSTRAINT <name> CHECK (...)`
+  constraints across `SetCheckConstraints` and `AlterColumn` migrations while
+  preserving retained inline checks and keeping unmodeled, mismatched, or
+  ambiguous constraints fail-closed, and hardens SQLite `CHECK` introspection
+  tokenization for quoted names, bracket identifiers, and comments (#1155).
+  ([Migration](../../MIGRATION.md#02900-sqlite-live-rebuild-support-for-inline-column-check-constraints))
+
+### workspace-2026.12.06.2
+
+Commit `6ad11216aa2a` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.06.2)
+
+Packages (changed in bold): **`graphql-orm` 0.289.0**; **`graphql-orm-macros` 0.289.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.29.0; `graphql-orm-backup` 0.39.0; **`graphql-orm-ai-tool-profiles` 0.50.0**; **`graphql-orm-ai` 0.202.0**; **`graphql-orm-ai-harnesses` 0.4.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.29.0**.
+
+- **No action** — Router 0.29.0 hardens the shared WebSocket authority monitor
+  lifecycle: respawning the monitor while existing receivers remain subscribed
+  triggers an immediate broadcast so open sockets re-check recorded generations
+  across abnormal monitor exits, and startup, `all_closed` idle shutdown, and
+  drop-guard cleanup are serialized under a `std::sync::Mutex` (never held
+  across `.await`) so concurrent subscribers cannot be stranded (#1141).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0280-to-0290-shared-authority-monitor-respawn-and-shutdown-handover-hardening)
+- **No action** — AI harnesses 0.4.0 (skipping `0.3.0` reserved on
+  `next/breaking`) overrides `AiHarnessDiscoveryService::resolve_harnesses` on
+  `LocalHarnessControlPlaneHost` to probe only the requested `instance_ids` so
+  a failing probe on an unrelated configured harness no longer blocks consented
+  external usage ingestion or targeted discovery, while preserving
+  default-deny policy enforcement, deterministic ordering, deduplication, and
+  fail-closed behavior for broken, disabled, denied, or unknown requested
+  instances (#1137).
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#020-to-040-selective-harness-discovery-resolution)
+- **No action** — AI 0.202.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+  `0.201.0` is reserved on `next/breaking`) fixes two `SseDecoder` framing bugs
+  (earliest-delimiter selection for mixed `\r\n\r\n`/`\n\n` chunks and per-event
+  size enforcement on multi-event chunks) while replacing quadratic buffer
+  shifting with cursor scanning, batches sequential retention deletes and N+1
+  reads in `OrmAiSessionRetentionService`, combines claim-candidate queries and
+  adds bounded jittered retry backoff in `OrmAiRunService`, and eliminates N+1
+  policy/tool-call/run queries in `OrmAiApprovalService::approvals` (#1035).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02000-to-02020-sse-decoder-fixes-retention-batching-claim-backoff-and-batched-approval-listing)
+- **No action** — AI tool profiles 0.50.0 (versions `0.35.0`–`0.49.0` are
+  reserved on `next/breaking`) shares internal `PlanSchema` values via
+  `Arc<Value>`, retains verbose query/mutation `argument_schema` trees lazily
+  after compile-time validation and fingerprinting, releases the
+  `variable_schema` mutex before validator compilation with bounded 128-entry
+  LRU eviction, shares pre-initialization `AiCapabilityIndex` caches via
+  `Arc<OnceLock<_>>` without duplicating per-root entries, and counts JSON
+  entry/schema bytes with a zero-allocation `io::Write` sink (#1035).
+  [Migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0500-plan-schema-sharing-lock-free-variable-schema-compilation-and-index-cache-sharing)
+- **No action** — ORM/macros 0.289.0 deduplicates batched relation `ORDER BY`
+  terms against grouping foreign-key columns while preserving bound sort values,
+  fixes qualified and escaped sort/identifier parsing in `query`,
+  `runtime_schema`, and macro reserved-table checks, explicitly clears retention
+  context and rolls back poisoned `RetentionContext::commit_and_emit`
+  transactions, removes dead generated async helpers from #1134, and adds
+  internal runtime performance optimizations (`Arc<DatabaseInner<B>>`, single
+  `checked_filter()` validation, on-demand `ChangedReplay` expiry reaper,
+  unselected relation SQL skipping, borrowed column/sort rendering, and reduced
+  hex/MSSQL commit allocations; refs #1030).
+  ([Migration](../../MIGRATION.md#02890-batched-relation-ordering-sort-parsing-poisoned-retention-cleanup-and-runtime-performance))
 
 ### workspace-2026.12.06.1
 

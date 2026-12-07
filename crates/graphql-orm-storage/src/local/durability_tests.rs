@@ -723,3 +723,487 @@ async fn writes_recreate_removed_internal_dir_before_alias_checks() {
         Err(StorageError::InvalidStorageKey { .. })
     ));
 }
+
+/// Verifies every staged part receipt in `steps` obeys strict crash-safety
+/// ordering: its `.data` file was synced and its directory entry synced before
+/// the receipt rename, its temporary receipt file was synced before the rename,
+/// and the upload directory was synced again after the rename.
+fn assert_part_receipt_durability(steps: &Steps, upload_dir: &Path, part_number: u32) {
+    let receipt_path = upload_dir.join(format!("part-{part_number:05}.json"));
+    let data_prefix = format!("part-{part_number:05}.");
+    let published_indices: Vec<usize> = steps
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (step, path))| {
+            (*step == DurabilityStep::Published && path == &receipt_path).then_some(index)
+        })
+        .collect();
+    assert!(
+        !published_indices.is_empty(),
+        "receipt {receipt_path:?} was never published: {steps:?}"
+    );
+    for published in published_indices {
+        let temp_receipt = match published.checked_sub(1).map(|index| &steps[index]) {
+            Some((DurabilityStep::PublishedFrom, source)) => source,
+            _ => panic!("receipt {receipt_path:?} was not published from a temp file: {steps:?}"),
+        };
+        assert!(
+            position(
+                &steps[..published - 1],
+                DurabilityStep::FileSynced,
+                temp_receipt
+            )
+            .is_some(),
+            "receipt {receipt_path:?} published before temp {temp_receipt:?} was synced: {steps:?}"
+        );
+        let data_synced = steps[..published]
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, (step, path))| {
+                (*step == DurabilityStep::FileSynced
+                    && path.parent() == Some(upload_dir)
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            name.starts_with(&data_prefix) && name.ends_with(".data")
+                        }))
+                .then_some(index)
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "part {part_number} data file was not synced before receipt publish: {steps:?}"
+                )
+            });
+        assert!(
+            steps[data_synced + 1..published]
+                .iter()
+                .any(|(step, path)| *step == DurabilityStep::DirSynced && path == upload_dir),
+            "upload dir was not synced between part {part_number} data sync and receipt publish: {steps:?}"
+        );
+        assert!(
+            steps[published + 1..]
+                .iter()
+                .any(|(step, path)| *step == DurabilityStep::DirSynced && path == upload_dir),
+            "upload dir was not synced after receipt {receipt_path:?} publish: {steps:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn multipart_upload_part_preserves_strict_crash_ordering() {
+    let temp = TempDir::new().expect("temp dir");
+    let backend = LocalStorageBackend::new(temp.path());
+    let handle = backend
+        .start_multipart("uploads/single.bin", MultipartStartOptions::default())
+        .await
+        .expect("start");
+    let upload_dir = temp
+        .path()
+        .join(super::INTERNAL_STORAGE_DIR)
+        .join("multipart")
+        .join(&handle.upload_id);
+    let _ = durability_log::take_under(temp.path());
+
+    let first = backend
+        .upload_part(
+            &handle,
+            1,
+            StorageByteStream::from_bytes(Bytes::from_static(b"first-attempt")),
+        )
+        .await
+        .expect("upload part 1");
+    let steps = durability_log::take_under(temp.path());
+    assert_part_receipt_durability(&steps, &upload_dir, 1);
+
+    let replacement = backend
+        .upload_part(
+            &handle,
+            1,
+            StorageByteStream::from_bytes(Bytes::from_static(b"second-attempt")),
+        )
+        .await
+        .expect("replace part 1");
+    assert_ne!(first.sha256, replacement.sha256);
+    let steps = durability_log::take_under(temp.path());
+    assert_part_receipt_durability(&steps, &upload_dir, 1);
+
+    let data_files: Vec<_> = std::fs::read_dir(&upload_dir)
+        .expect("read upload dir")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(".data"))
+        })
+        .collect();
+    assert_eq!(
+        data_files.len(),
+        1,
+        "superseded part data file should be removed after post-rename sync"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn multipart_concurrent_upload_parts_batch_directory_syncs_and_preserve_ordering() {
+    let temp = TempDir::new().expect("temp dir");
+    let backend = LocalStorageBackend::new(temp.path());
+    let handle = backend
+        .start_multipart("uploads/batched.bin", MultipartStartOptions::default())
+        .await
+        .expect("start");
+    let multipart_root = temp
+        .path()
+        .join(super::INTERNAL_STORAGE_DIR)
+        .join("multipart");
+    let upload_dir = multipart_root.join(&handle.upload_id);
+    let lock_path = multipart_root.join(format!("{}.lock", handle.upload_id));
+    let _ = durability_log::take_under(temp.path());
+
+    // Hold the upload's advisory lock while 8 concurrent uploads finish writing
+    // their data and temporary receipt files and enqueue on the batcher.
+    let lock_file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .expect("open lock file");
+    lock_file.lock().expect("hold advisory lock");
+
+    let committer = backend.multipart_committer(&handle.upload_id);
+    let part_count = 8_u32;
+    let mut tasks = Vec::new();
+    for part_number in 1..=part_count {
+        let store = backend.clone();
+        let upload = handle.clone();
+        let payload = Bytes::from(vec![u8::try_from(part_number).unwrap(); 4096]);
+        tasks.push(tokio::spawn(async move {
+            store
+                .upload_part(&upload, part_number, StorageByteStream::from_bytes(payload))
+                .await
+        }));
+    }
+
+    // Wait until all 8 concurrent uploads have finished writing their data and
+    // temporary receipt files and submitted to the batcher while the advisory
+    // lock is held.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while committer.submitted_len() < part_count as usize {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for concurrent parts to enqueue (submitted: {})",
+            committer.submitted_len()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    drop(lock_file);
+
+    let mut receipts = Vec::new();
+    for task in tasks {
+        receipts.push(task.await.expect("join part task").expect("upload part"));
+    }
+    receipts.sort_by_key(|receipt| receipt.part_number);
+
+    let steps = durability_log::take_under(temp.path());
+    let dir_sync_count = steps
+        .iter()
+        .filter(|(step, path)| *step == DurabilityStep::DirSynced && path == &upload_dir)
+        .count();
+    assert!(
+        dir_sync_count <= 4,
+        "expected batched directory syncs (<= 4 for 8 parts, unbatched would be 16), got {dir_sync_count}: {steps:?}"
+    );
+    for part_number in 1..=part_count {
+        assert_part_receipt_durability(&steps, &upload_dir, part_number);
+    }
+
+    let outcome = backend
+        .complete_multipart(&handle, &receipts)
+        .await
+        .expect("complete batched upload");
+    let expected: Vec<u8> = (1..=part_count)
+        .flat_map(|n| vec![u8::try_from(n).unwrap(); 4096])
+        .collect();
+    assert_eq!(outcome.size_bytes, expected.len() as u64);
+    assert_eq!(
+        outcome.sha256_hex.as_deref(),
+        Some(crate::sha256_hex(&expected).as_str())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn multipart_concurrent_same_part_replacement_in_one_batch_reclaims_superseded_data() {
+    let temp = TempDir::new().expect("temp dir");
+    let backend = LocalStorageBackend::new(temp.path());
+    let handle = backend
+        .start_multipart(
+            "uploads/replace-batch.bin",
+            MultipartStartOptions::default(),
+        )
+        .await
+        .expect("start");
+    let multipart_root = temp
+        .path()
+        .join(super::INTERNAL_STORAGE_DIR)
+        .join("multipart");
+    let upload_dir = multipart_root.join(&handle.upload_id);
+    let lock_path = multipart_root.join(format!("{}.lock", handle.upload_id));
+
+    backend
+        .upload_part(
+            &handle,
+            1,
+            StorageByteStream::from_bytes(Bytes::from_static(b"initial")),
+        )
+        .await
+        .expect("initial part 1");
+
+    let lock_file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .expect("open lock file");
+    lock_file.lock().expect("hold advisory lock");
+
+    let committer = backend.multipart_committer(&handle.upload_id);
+    let candidates = [
+        Bytes::from_static(b"candidate-1"),
+        Bytes::from_static(b"candidate-2"),
+        Bytes::from_static(b"candidate-3"),
+    ];
+    let mut tasks = Vec::new();
+    for payload in &candidates {
+        let store = backend.clone();
+        let upload = handle.clone();
+        let body = payload.clone();
+        tasks.push(tokio::spawn(async move {
+            store
+                .upload_part(&upload, 1, StorageByteStream::from_bytes(body))
+                .await
+        }));
+    }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while committer.submitted_len() < candidates.len() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for replacements to enqueue (submitted: {})",
+            committer.submitted_len()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    drop(lock_file);
+
+    for task in tasks {
+        task.await.expect("join").expect("replace part 1");
+    }
+
+    let listed = backend.list_parts(&handle).await.expect("list parts");
+    assert_eq!(listed.len(), 1);
+    let data_files: Vec<_> = std::fs::read_dir(&upload_dir)
+        .expect("read upload dir")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(".data"))
+        })
+        .collect();
+    assert_eq!(
+        data_files.len(),
+        1,
+        "all superseded data files must be reclaimed after batched replacements"
+    );
+
+    let outcome = backend
+        .complete_multipart(&handle, &listed)
+        .await
+        .expect("complete");
+    let stored = crate::collect_storage_stream(
+        backend
+            .get_blob("uploads/replace-batch.bin")
+            .await
+            .expect("get")
+            .body,
+    )
+    .await
+    .expect("collect");
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.as_ref() == stored.as_ref()),
+        "published bytes must match one complete candidate, not an interleaving"
+    );
+    assert_eq!(
+        outcome.sha256_hex.as_deref(),
+        Some(crate::sha256_hex(&stored).as_str())
+    );
+}
+
+#[tokio::test]
+async fn multipart_upload_part_dir_sync_failures_preserve_safety() {
+    let temp = TempDir::new().expect("temp dir");
+    let backend = LocalStorageBackend::new(temp.path());
+    let handle = backend
+        .start_multipart("uploads/sync-fail.bin", MultipartStartOptions::default())
+        .await
+        .expect("start");
+    let upload_dir = temp
+        .path()
+        .join(super::INTERNAL_STORAGE_DIR)
+        .join("multipart")
+        .join(&handle.upload_id);
+
+    // 1. Pre-rename dir sync failure: no receipt is committed and temporary
+    //    staging files are cleaned up.
+    durability_log::fail_next_dir_sync(&upload_dir);
+    let err = backend
+        .upload_part(
+            &handle,
+            1,
+            StorageByteStream::from_bytes(Bytes::from_static(b"aborted-by-sync")),
+        )
+        .await
+        .expect_err("pre-rename dir sync failure");
+    assert!(matches!(err, StorageError::Io { .. }), "{err:?}");
+    assert!(
+        backend.list_parts(&handle).await.expect("list").is_empty(),
+        "pre-rename sync failure must not commit a receipt"
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&upload_dir)
+        .expect("read upload dir")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(".data") || name.ends_with(".tmp"))
+        })
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "pre-rename sync failure must clean up uncommitted files: {leftovers:?}"
+    );
+
+    // Commit an initial part 1 cleanly.
+    backend
+        .upload_part(
+            &handle,
+            1,
+            StorageByteStream::from_bytes(Bytes::from_static(b"committed-v1")),
+        )
+        .await
+        .expect("commit part 1");
+
+    // 2. Post-rename dir sync failure during replacement (skip the pre-rename
+    //    sync, fail the post-rename sync): both old and new `.data` files must
+    //    be retained because the rename already executed.
+    durability_log::fail_dir_sync_after_skipping(&upload_dir, 1);
+    let err = backend
+        .upload_part(
+            &handle,
+            1,
+            StorageByteStream::from_bytes(Bytes::from_static(b"replacement-v2")),
+        )
+        .await
+        .expect_err("post-rename dir sync failure");
+    assert!(matches!(err, StorageError::Io { .. }), "{err:?}");
+    let data_files: Vec<_> = std::fs::read_dir(&upload_dir)
+        .expect("read upload dir")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(".data"))
+        })
+        .collect();
+    assert_eq!(
+        data_files.len(),
+        2,
+        "post-rename sync failure must retain both old and new data files"
+    );
+}
+
+#[tokio::test]
+async fn multipart_single_part_completion_detects_tampered_data_and_reports_sha256() {
+    let temp = TempDir::new().expect("temp dir");
+    let backend = LocalStorageBackend::new(temp.path());
+
+    // Tampered single-part data file must still fail with ReceiptMismatch.
+    let tampered = backend
+        .start_multipart("uploads/tampered-one.bin", MultipartStartOptions::default())
+        .await
+        .expect("start tampered");
+    let receipt = backend
+        .upload_part(
+            &tampered,
+            1,
+            StorageByteStream::from_bytes(Bytes::from_static(b"original-bytes")),
+        )
+        .await
+        .expect("upload part");
+    let upload_dir = temp
+        .path()
+        .join(super::INTERNAL_STORAGE_DIR)
+        .join("multipart")
+        .join(&tampered.upload_id);
+    let data_path = std::fs::read_dir(&upload_dir)
+        .expect("read upload dir")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("data"))
+        .expect("staged part data file");
+    std::fs::write(&data_path, b"corruptedbytes").expect("tamper data file");
+
+    let err = backend
+        .complete_multipart(&tampered, &[receipt])
+        .await
+        .expect_err("tampered part must fail completion");
+    assert!(
+        matches!(
+            err,
+            StorageError::Multipart {
+                kind: crate::MultipartErrorKind::ReceiptMismatch,
+                ..
+            }
+        ),
+        "expected ReceiptMismatch, got {err:?}"
+    );
+    assert!(
+        !backend
+            .blob_exists("uploads/tampered-one.bin")
+            .await
+            .expect("exists")
+    );
+
+    // Untampered single-part upload computes the exact object SHA-256 in one pass.
+    let clean = backend
+        .start_multipart("uploads/clean-one.bin", MultipartStartOptions::default())
+        .await
+        .expect("start clean");
+    let payload = b"single-part-payload";
+    let receipt = backend
+        .upload_part(
+            &clean,
+            1,
+            StorageByteStream::from_bytes(Bytes::from_static(payload)),
+        )
+        .await
+        .expect("upload clean part");
+    let outcome = backend
+        .complete_multipart(&clean, &[receipt])
+        .await
+        .expect("complete clean single-part upload");
+    assert_eq!(outcome.size_bytes, payload.len() as u64);
+    assert_eq!(
+        outcome.sha256_hex.as_deref(),
+        Some(crate::sha256_hex(payload).as_str())
+    );
+}

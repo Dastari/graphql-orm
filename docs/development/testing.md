@@ -261,9 +261,11 @@ the lane.
 | Integration binary | Modules |
 | --- | --- |
 | `auth_contracts` | `agql_assurance`, `auth_bridge` |
+| `backup_and_identifier_contracts` | `identifier_length`, `keyword_identifiers`, `runtime_decimals`, `runtime_link_backup`, `static_composite_backup` |
 | `consumer_fixtures` | `backend_coexistence_fixture`, `migration_api_compatibility_fixture`, `relationship_capability_fixture`, `repository_aggregate_consumer_fixture` |
 | `core_contracts` | `bidirectional_keyset_input`, `canonical_json_properties`, `fenced_leases`, `rls_policy_sql` |
 | `cross_crate_fixtures` | `cross_crate_relations_fixture`, `federation_end_to_end_fixture` |
+| `filter_spatial_and_redaction_contracts` | `derived_scalar_filters`, `sensitive_hook_redaction`, `spatial_sqlite` |
 | `migration_apply_contracts` | `legacy_migration_history`, `migration_apply` |
 | `mssql_federation_contracts` | `federation_entity_keys_mssql`, `federation_operation_roots_mssql` |
 | `mssql_owned_connections` | `mssql_notifications`, `mssql_tls`, `mssql_transport` |
@@ -276,30 +278,43 @@ the lane.
 | `postgres_runtime_repository` | `repository_only_postgres`, `runtime_records_postgres`, `runtime_relations_postgres` |
 | `postgres_table_contracts` | `postgres_qualified_tables`, `retention_purge_postgres` |
 | `postgres_write_contracts` | `row_write_tracker`, `transaction_postgres` |
+| `read_authority_and_partition_contracts` | `authorization_partitions`, `referenced_field_read_authority`, `runtime_relation_filters`, `runtime_static_readability` |
 | `row_count_refusals` | `bulk_refusals`, `single_row_refusals` |
 | `runtime_format_contracts` | `runtime_compat_goldens`, `runtime_field_formats`, `runtime_typed_defaults` |
 | `runtime_read_contracts` | `runtime_key_reads`, `runtime_read_bind_budget` |
 | `runtime_record_contracts` | `query_ir`, `runtime_records` |
 | `runtime_repository_contracts` | `runtime_auto_actor`, `runtime_auto_timestamps`, `runtime_dependent_deletes` |
 | `runtime_schema_contracts` | `runtime_descriptions`, `runtime_filters`, `runtime_identity_goldens`, `runtime_label_fields` |
+| `schema_and_storage_evolution_contracts` | `backup_date_time_and_self_cycles`, `node_id_complex_object`, `schema_roots_large_schema`, `sqlite_integer_to_real_rebuild` |
 | `sqlite_append_only` | `append_only`, `append_only_composite`, `append_only_create_authorization` |
+| `sqlite_authorization_contracts` | `authorization_error_contract`, `custom_operation_authorization`, `field_safety`, `keyless_field_policy`, `post_image_reader_scope`, `read_predicate_negation_delivery`, `relation_operation_assurance` |
+| `sqlite_catalogue_and_sync_contracts` | `backup_metadata`, `cache_sync`, `fixture_target_dir`, `resolver_catalogue`, `semantic_catalogue` |
 | `sqlite_closure_contracts` | `closure_sqlite_collation`, `closure_sqlite_goldens` |
+| `sqlite_federation_keys` | `federation_entity_keys_execution`, `federation_entity_keys_sdl`, `federation_operation_roots` |
 | `sqlite_federation_subgraphs` | `federation_shareable_aggregate_results`, `federation_shareable_page_info`, `federation_stub_only_subgraph` |
 | `sqlite_generated_root_contracts` | `recheck386_descriptions`, `review386_error_probes`, `review386_hidden_probes` |
 | `sqlite_input_disclosure` | `custom_input_disclosure_roots`, `generated_input_disclosure` |
 | `sqlite_keyset_authority` | `keyset_cursor_binding`, `keyset_residual_policy` |
+| `sqlite_lifecycle_and_subscription_contracts` | `poisoned_error_buffer`, `retention_purge`, `standalone_create_lifetime`, `subscription_diagnostics`, `subscription_relation_tuples` |
 | `sqlite_migration_rebuilds` | `migration_sqlite_prefix`, `migration_sqlite_rebuild_preservation`, `migration_sqlite_unique_preservation` |
 | `sqlite_missing_database` | `generated_mutation_missing_database`, `generated_query_missing_database` |
+| `sqlite_ordering_and_pagination` | `computed_order_and_complex_relations`, `default_sort_primary_key`, `empty_order_workaround`, `keyset_cursor_field_authority`, `runtime_keyset_order` |
 | `sqlite_query_contracts` | `query_shape_selection`, `root_field_names` |
 | `sqlite_query_inputs` | `composite_keyset_pagination`, `date_filters`, `semantic_filter_contracts`, `static_signed64_capability` |
+| `sqlite_read_visibility_contracts` | `operation_assurance`, `point_read_visibility`, `recheck386_columns`, `scalar_policy_relations`, `search_similar_limits`, `transform_read` |
 | `sqlite_runtime_queries` | `runtime_queries`, `runtime_relations` |
+| `sqlite_schema_and_migration_contracts` | `compound_foreign_keys`, `generated_root_opt_out`, `mutation_shape_selection`, `sqlite_default_idempotency`, `unique_index_duplicates` |
 | `sqlite_schema_contracts` | `generated_input_member_inventory`, `graphql_attribute_composition` |
 | `sqlite_schema_metadata` | `generated_object_fields`, `schema_modules`, `wrapper_object_parity` |
+| `sqlite_sql_and_metadata_contracts` | `generated_filter_sql`, `mssql_ddl_rendering`, `resolver_operation_metadata`, `static_int64_filters`, `temporal_engine_compatibility` |
 | `sqlite_storage_contracts` | `portable_constraints`, `public_host_timestamps`, `sqlite_memory_lifetime` |
 | `sqlite_subscription_authority` | `composite_readonly_subscriptions`, `subscription_integer_keys` |
 | `sqlite_transaction_contracts` | `transaction_api`, `transaction_authority`, `transaction_extensions` |
+| `sqlite_write_authority_contracts` | `hook_request_authority`, `repository_only_entity`, `row_write_post_image`, `transient_input_and_delete_version`, `write_authority_binding` |
 | `sqlite_write_contracts` | `conditional_update`, `update_assignment_field_names`, `write_authorization_fences` |
+| `sqlite_write_exposure_contracts` | `generated_mutation_exposure`, `repository_field_write_decisions`, `sqlx_free_boundary`, `standalone_create_hook_id`, `zero_public_write_inputs` |
 | `write_assurance_contracts` | `managed_version`, `update_assurance`, `update_assurance_registry` |
+| `write_pipeline_contracts` | `nested_create_write_pipeline`, `sqlite_change_journal_sensitive_keys`, `upsert_write_pipeline`, `write_pipeline_seal` |
 | `write_scope_contracts` | `bulk_write_targets`, `transaction_scope_backends` |
 
 The existing `sqlserver-security` job executes `scripts/run-owned-database-lanes.sh mssql`,

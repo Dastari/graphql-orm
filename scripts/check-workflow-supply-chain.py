@@ -112,14 +112,14 @@ NON_IMAGE_TEST_LITERALS = {'crates/graphql-orm-ai/src/provider_calls/tests/stati
                                                                   'hook:Before',
                                                                   'read:entity',
                                                                   'read:row'],
- 'crates/graphql-orm/tests/authorization_partitions.rs': ['bin:ff'],
+ 'crates/graphql-orm/tests/read_authority_and_partition_contracts/authorization_partitions.rs': ['bin:ff'],
  'crates/graphql-orm/tests/complete_group_pages.rs': ['alpha:r1',
                                                       'alpha:r2',
                                                       'beta:r1',
                                                       'tenant-alpha:revision-1'],
  'crates/graphql-orm/tests/contract_gaps.rs': ['create:created-by-transform', 'create:repo-managed'],
  'crates/graphql-orm/tests/fixtures/federation-end-to-end/federation-e2e/tests/catalog_descriptor.rs': ['slug:String'],
- 'crates/graphql-orm/tests/referenced_field_read_authority.rs': ['deny:l_beta', 'deny:l_gamma'],
+ 'crates/graphql-orm/tests/read_authority_and_partition_contracts/referenced_field_read_authority.rs': ['deny:l_beta', 'deny:l_gamma'],
  'crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/examples/complete_events.rs': ['verified-tenant-a:public-revision-1'],
  'crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/examples/policy_projections.rs': ['verified-tenant-alpha:public-revision-1'],
  'crates/graphql-orm/tests/generated_error_sanitization.rs': ['graphql-orm-public:INTERNAL_ERROR'],
@@ -128,7 +128,7 @@ NON_IMAGE_TEST_LITERALS = {'crates/graphql-orm-ai/src/provider_calls/tests/stati
  'crates/graphql-orm/tests/postgres_rls_coverage.rs': ['bin:ab01ff'],
  'crates/graphql-orm/tests/sqlite_query_contracts/query_shape_selection.rs': ['legacy:old'],
  'crates/graphql-orm/tests/row_policy_and_input_transform.rs': ['create:actor-a', 'update:actor-a'],
- 'crates/graphql-orm/tests/spatial_sqlite.rs': ['row-secret:database-password'],
+ 'crates/graphql-orm/tests/filter_spatial_and_redaction_contracts/spatial_sqlite.rs': ['row-secret:database-password'],
  'crates/graphql-orm/tests/support/owned_mssql.rs': ['rsa:2048']}
 # Fixture descriptor digests and Cargo's dep: feature syntax are also data.
 NON_IMAGE_TEST_LITERALS.update(

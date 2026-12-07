@@ -6,6 +6,7 @@ use crate::orm_support::{heap_future, map_transaction};
 use crate::persisted_state::ToolCallState;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use agql_auth::{Clock, PrincipalReference};
 use graphql_orm::db::Database;
@@ -941,7 +942,7 @@ impl OrmAiRunService {
                     Err(TransactionError::Retryable(_))
                         if retry < self.limits.maximum_transaction_retries =>
                     {
-                        tokio::task::yield_now().await;
+                        tokio::time::sleep(retry_backoff_delay(retry)).await;
                     }
                     Err(error) => {
                         last_error = Some(map_transaction(error));
@@ -4724,8 +4725,43 @@ impl OrmAiRunService {
                     crate::orm_runtime_recovery::require_live_epoch(tx).await?;
                     // Select only eligible rows, oldest first, in SQL so rows
                     // not yet due cannot fill the bounded window.
-                    let mut candidates = Vec::new();
-                    for state in [AiRunState::Queued, AiRunState::RetryScheduled] {
+                    #[cfg(not(feature = "mssql"))]
+                    let mut candidates = tx
+                        .query::<AiRunRecord>()
+                        .filter(AiRunRecordWhereInput {
+                            state: Some(claimable_states()),
+                            or: Some(vec![
+                                AiRunRecordWhereInput {
+                                    next_attempt_at: Some(Int64Filter {
+                                        is_null: Some(true),
+                                        ..Default::default()
+                                    }),
+                                    ..Default::default()
+                                },
+                                AiRunRecordWhereInput {
+                                    next_attempt_at: Some(Int64Filter {
+                                        lte: Some(now.unix_timestamp()),
+                                        ..Default::default()
+                                    }),
+                                    ..Default::default()
+                                },
+                            ]),
+                            ..Default::default()
+                        })
+                        .order_by(AiRunRecordOrderByInput {
+                            recovery_examined_at: Some(OrderDirection::Asc),
+                            created_at: Some(OrderDirection::Asc),
+                        })
+                        .internal_limit(limits.maximum_candidate_scan as i64)
+                        .fetch_all()
+                        .await
+                        .map_err(OrmPublicError::from)?;
+                    #[cfg(feature = "mssql")]
+                    let mut candidates = {
+                        // Preserve SQL Server's distinct NULL / <= index-seek shapes on
+                        // `idx_graphql_orm_ai_runs_claim_candidates` while still combining
+                        // `queued` and `retry_scheduled` via `state IN (...)`.
+                        let mut rows = Vec::new();
                         for eligible in [
                             Int64Filter {
                                 is_null: Some(true),
@@ -4736,11 +4772,12 @@ impl OrmAiRunService {
                                 ..Default::default()
                             },
                         ] {
-                            let mut rows = tx
+                            let mut part = tx
                                 .query::<AiRunRecord>()
                                 .filter(AiRunRecordWhereInput {
+                                    state: Some(claimable_states()),
                                     next_attempt_at: Some(eligible),
-                                    ..exact_state(state.as_str())
+                                    ..Default::default()
                                 })
                                 .order_by(AiRunRecordOrderByInput {
                                     recovery_examined_at: Some(OrderDirection::Asc),
@@ -4750,9 +4787,10 @@ impl OrmAiRunService {
                                 .fetch_all()
                                 .await
                                 .map_err(OrmPublicError::from)?;
-                            candidates.append(&mut rows);
+                            rows.append(&mut part);
                         }
-                    }
+                        rows
+                    };
                     candidates.retain(|run| {
                         run.next_attempt_at
                             .is_none_or(|eligible_at| eligible_at <= now.unix_timestamp())
@@ -7397,6 +7435,16 @@ fn session_matches_tool_finish(session: &AiSessionRecord, finish: &PreparedToolC
         && session.tenant_id == finish.expected_tenant_id
 }
 
+fn claimable_states() -> StringFilter {
+    StringFilter {
+        in_list: Some(vec![
+            AiRunState::Queued.as_str().to_owned(),
+            AiRunState::RetryScheduled.as_str().to_owned(),
+        ]),
+        ..Default::default()
+    }
+}
+
 fn expired_lease_states() -> StringFilter {
     StringFilter {
         in_list: Some(
@@ -8038,6 +8086,26 @@ pub(crate) fn canonical_second(value: OffsetDateTime) -> OffsetDateTime {
         .expect("an existing OffsetDateTime timestamp remains representable")
 }
 
+/// Bounded jittered exponential backoff for retryable transaction conflicts.
+///
+/// Spreads concurrent workers across `[base, 2 * base]` microseconds (1–2 ms on
+/// retry 0 up to 16–32 ms on retry >= 4) so competing transactions do not
+/// immediately collide again in lockstep.
+fn retry_backoff_delay(retry: usize) -> std::time::Duration {
+    static JITTER_COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
+
+    let shift = retry.min(4) as u32;
+    let base_micros = 1_000_u64 << shift;
+    let mut mixed = JITTER_COUNTER
+        .fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed)
+        .wrapping_add((retry as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9));
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    mixed ^= mixed >> 31;
+    let jitter_micros = mixed % (base_micros + 1);
+    std::time::Duration::from_micros(base_micros + jitter_micros)
+}
+
 /// Runs one state-machine transaction, retrying the whole callback when the
 /// database classifies the failure as retryable (SQLite busy, PostgreSQL
 /// serialization failure or deadlock).
@@ -8061,8 +8129,8 @@ where
     loop {
         match attempt().await {
             Err(TransactionError::Retryable(_)) if retry < maximum_retries => {
+                tokio::time::sleep(retry_backoff_delay(retry)).await;
                 retry += 1;
-                tokio::task::yield_now().await;
             }
             outcome => return outcome,
         }
@@ -12209,5 +12277,106 @@ mod checkpoint_parity {
             outcomes[0].provider_response_id.as_deref(),
             Some(provider_response_id)
         );
+    }
+
+    #[test]
+    fn retry_backoff_delay_is_bounded_and_jittered() {
+        let mut distinct_retry_zero = BTreeSet::new();
+        for _ in 0..16 {
+            let delay = retry_backoff_delay(0);
+            assert!(delay >= std::time::Duration::from_millis(1));
+            assert!(delay <= std::time::Duration::from_millis(2));
+            distinct_retry_zero.insert(delay);
+        }
+        assert!(
+            distinct_retry_zero.len() > 1,
+            "jittered backoff should spread concurrent retry delays"
+        );
+        let capped = retry_backoff_delay(12);
+        assert!(capped >= std::time::Duration::from_millis(16));
+        assert!(capped <= std::time::Duration::from_millis(32));
+    }
+
+    #[tokio::test]
+    async fn load_claim_candidates_combines_queued_and_due_retry_scheduled_runs() {
+        let fixture = fixture().await;
+        let now = canonical_second(fixture.clock.now());
+        let queued_null = seed_queued(&fixture).await;
+        let queued_due = seed_queued(&fixture).await;
+        let retry_due = seed_queued(&fixture).await;
+        let retry_future = seed_queued(&fixture).await;
+        let running_null = seed_queued(&fixture).await;
+        let running_due = seed_queued(&fixture).await;
+
+        AiRunRecord::update_by_id(
+            &fixture.database,
+            &queued_due.0,
+            UpdateAiRunRecordInput {
+                next_attempt_at: Some(Some(now.unix_timestamp() - 5)),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("queued_due update");
+        AiRunRecord::update_by_id(
+            &fixture.database,
+            &retry_due.0,
+            UpdateAiRunRecordInput {
+                state: Some(AiRunState::RetryScheduled.as_str().to_owned()),
+                next_attempt_at: Some(Some(now.unix_timestamp())),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("retry_due update");
+        AiRunRecord::update_by_id(
+            &fixture.database,
+            &retry_future.0,
+            UpdateAiRunRecordInput {
+                state: Some(AiRunState::RetryScheduled.as_str().to_owned()),
+                next_attempt_at: Some(Some(now.unix_timestamp() + 60)),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("retry_future update");
+        AiRunRecord::update_by_id(
+            &fixture.database,
+            &running_null.0,
+            UpdateAiRunRecordInput {
+                state: Some(AiRunState::Running.as_str().to_owned()),
+                next_attempt_at: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("running_null update");
+        AiRunRecord::update_by_id(
+            &fixture.database,
+            &running_due.0,
+            UpdateAiRunRecordInput {
+                state: Some(AiRunState::Running.as_str().to_owned()),
+                next_attempt_at: Some(Some(now.unix_timestamp() - 5)),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("running_due update");
+
+        let candidates = fixture
+            .service
+            .load_claim_candidates(now)
+            .await
+            .expect("claim candidates should load");
+        let ids = candidates
+            .into_iter()
+            .map(|run| run.id)
+            .collect::<BTreeSet<_>>();
+        assert!(ids.contains(&queued_null.0));
+        assert!(ids.contains(&queued_due.0));
+        assert!(ids.contains(&retry_due.0));
+        assert!(!ids.contains(&retry_future.0));
+        assert!(!ids.contains(&running_null.0));
+        assert!(!ids.contains(&running_due.0));
     }
 }

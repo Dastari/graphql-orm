@@ -1,6 +1,3 @@
-use super::{Hook, admit_request, admitted_request, write_entity};
-use crate::dependent_deletes::Boundary;
-
 use proc_macro2::TokenStream;
 use quote::quote;
 
@@ -19,11 +16,13 @@ pub(in crate::operations) struct SingleInput<'a> {
     pub(in crate::operations) dependent_deletes: bool,
     pub(in crate::operations) backend_marker: &'a TokenStream,
     pub(in crate::operations) struct_name: &'a syn::Ident,
-    pub(in crate::operations) sql_dialect: &'a TokenStream,
     pub(in crate::operations) pk_bind_value: &'a TokenStream,
-    pub(in crate::operations) pk_id_for_entity: &'a TokenStream,
     pub(in crate::operations) sql_table_name: &'a str,
     pub(in crate::operations) notify_on_deleted: &'a TokenStream,
+    pub(in crate::operations) transient_argument: &'a TokenStream,
+    pub(in crate::operations) transient_default_check: &'a TokenStream,
+    pub(in crate::operations) transient_store: &'a TokenStream,
+    pub(in crate::operations) has_transient_input: bool,
 }
 
 pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, TokenStream) {
@@ -42,126 +41,81 @@ pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, Tok
         dependent_deletes,
         backend_marker,
         struct_name,
-        sql_dialect,
         pk_bind_value,
-        pk_id_for_entity,
         sql_table_name,
         notify_on_deleted,
+        transient_argument,
+        transient_default_check,
+        transient_store,
+        has_transient_input,
     } = input;
-    let (body, adapter) = if dependent_deletes {
-        // The dependent-delete emitter splits this body into prepare and
-        // apply, and reuses the authorization prefix immediately before DML.
-        let entity = write_entity(struct_name);
-        let request = admitted_request();
-        let admit = admit_request(struct_name, "Delete", delete_scope_arguments);
-        let hook = |phase, before_state| {
-            Hook {
-                request: &request,
-                phase,
-                action: quote! { ::graphql_orm::graphql::orm::ChangeAction::Deleted },
-                id: pk_id_for_entity.clone(),
-                changes: quote! { ::std::vec::Vec::new() },
-                before_state,
-                after_state: quote! { ::std::option::Option::None },
-            }
-            .dispatch()
-        };
-        let before_hook = hook(
-            "Before",
-            quote! { ::std::option::Option::Some(before_state.clone()) },
-        );
-        let after_hook = hook(
-            "After",
-            quote! { ::std::option::Option::Some(before_state) },
-        );
-        let transaction_start = Boundary::TransactionStart.emit(true);
-        let transaction_end = Boundary::TransactionEnd.emit(true);
-        let authority_boundary = Boundary::Authority.emit(true);
-        let write_boundary = Boundary::BeforeWrite.emit(true);
-        let body = quote! {
-                use ::graphql_orm::graphql::orm::{DatabaseEntity, EntityQuery, SqlValue};
-
-                #entity
-                #admit
-                let __gom_write = __gom_request.__admit_entity(ctx).await?;
-                let __gom_authority = __gom_write.authority();
-                let db = __gom_write.db();
-                let pool = db.pool();
-
-                #transaction_start
-                let mut hook_ctx = __gom_write.begin(::graphql_orm::graphql::orm::TransactionMode::StateMachine).await?;
-                #transaction_end
-
-                // The locked row is also the notification's entity. Missing,
-                // filtered out, or neither readable nor writable:
-                // indistinguishable to the client.
-                let entity = __gom_write.__lock_target(
+    let body = if dependent_deletes {
+        let run_delete = if has_transient_input {
+            quote! {
+                ::graphql_orm::__private::write_pipeline::__run_generated_dependent_delete_with_transient::<#struct_name, #backend_marker>(
                     ctx,
-                    &mut hook_ctx,
-                    EntityQuery::<#struct_name, #backend_marker>::new()
-                        .where_clause(
-                            &::std::format!("{} = {}", #sql_dialect.render_identifier_path(#struct_name::PRIMARY_KEY), #struct_name::__gom_placeholder(1)),
-                            #pk_bind_value
-                        ),
-                ).await?;
-                let ::std::option::Option::Some(entity) = entity else {
-                    return ::std::result::Result::Ok(#result_type::__gom_refusal(::graphql_orm::graphql::errors::OrmErrorCode::NotFound, "Entity not found"));
-                };
-                if __gom_expected_version.is_some()
-                    && #struct_name::__gom_managed_version_of(&entity) != __gom_expected_version
-                {
-                    return ::std::result::Result::Err(::graphql_orm::graphql::errors::OrmPublicError::new(
-                        ::graphql_orm::graphql::errors::OrmErrorCode::Conflict,
-                    ).into_graphql_error());
-                }
-                #authority_boundary
-                let before_state = #struct_name::__gom_capture_entity_state(&entity)
-                    .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-                #before_hook.await.map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
-
-                #write_boundary
-                let sql = #struct_name::__gom_rebind_sql(
-                    &::std::format!(
-                        "DELETE FROM {} WHERE {} = ?{}",
-                        #sql_table_name,
-                        #sql_dialect.render_identifier_path(#struct_name::PRIMARY_KEY),
-                        #struct_name::__gom_managed_version_expectation(__gom_expected_version),
-                    ),
-                    1
-                );
-                let values = [#pk_bind_value];
-                __gom_outcome.write_attempted();
-                let result = hook_ctx.execute(&sql, &values).await;
-
-                match result {
-                    ::std::result::Result::Ok(r) if <#backend_marker as ::graphql_orm::graphql::orm::WriteBackend>::rows_affected(&r) == 1 => {
-                        #after_hook.await.map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
-                        #struct_name::__gom_queue_changed_event(
-                            &mut hook_ctx,
-                            ::graphql_orm::graphql::orm::ChangeAction::Deleted,
-                            ::std::option::Option::Some(&entity),
-                        ).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-                        hook_ctx.commit_and_emit_tracked(::std::option::Option::Some(&__gom_outcome)).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-
-                        // Invoke optional post-mutation hook.
-                        #notify_on_deleted
-
-                        ::std::result::Result::Ok(#result_type::__gom_deleted())
+                    #delete_scope_arguments,
+                    || #pk_bind_value,
+                    __gom_expected_version,
+                    move |hook_ctx| {
+                        #transient_store
+                        ::std::result::Result::Ok(())
                     },
-                    ::std::result::Result::Ok(_) => ::std::result::Result::Err(::graphql_orm::async_graphql::Error::new("authorized delete did not affect the exact locked row")),
-                    ::std::result::Result::Err(e) => ::std::result::Result::Ok(#result_type::__gom_from_graphql_error(::graphql_orm::graphql::errors::graphql_error_from_sqlx(e))),
-                }
+                    &__gom_outcome,
+                ).await?
+            }
+        } else {
+            quote! {
+                ::graphql_orm::__private::write_pipeline::__run_generated_dependent_delete::<#struct_name, #backend_marker>(
+                    ctx,
+                    #delete_scope_arguments,
+                    || #pk_bind_value,
+                    __gom_expected_version,
+                    &__gom_outcome,
+                ).await?
+            }
         };
-        (body, TokenStream::new())
+        quote! {
+            match #run_delete {
+                ::graphql_orm::__private::write_pipeline::GeneratedDependentDeleteOutcome::NotFound => ::std::result::Result::Ok(#result_type::__gom_refusal(
+                    ::graphql_orm::graphql::errors::OrmErrorCode::NotFound, "Entity not found",
+                )),
+                ::graphql_orm::__private::write_pipeline::GeneratedDependentDeleteOutcome::Rejected(rejection) => {
+                    ::std::result::Result::Ok(#result_type::__gom_rejected(rejection.message, rejection.code))
+                }
+                ::graphql_orm::__private::write_pipeline::GeneratedDependentDeleteOutcome::Deleted => {
+                    ::std::result::Result::Ok(#result_type::__gom_deleted())
+                }
+            }
+        }
     } else {
-        let body = quote! {
-            match ::graphql_orm::graphql::orm::__run_generated_delete::<#struct_name, #backend_marker>(
-                ctx,
-                #delete_scope_arguments,
-                || #pk_bind_value,
-                __gom_expected_version,
-                &__gom_outcome,
-            ).await? {
+        let run_delete = if has_transient_input {
+            quote! {
+                ::graphql_orm::graphql::orm::__run_generated_delete_with_transient::<#struct_name, #backend_marker>(
+                    ctx,
+                    #delete_scope_arguments,
+                    || #pk_bind_value,
+                    __gom_expected_version,
+                    move |hook_ctx| {
+                        #transient_store
+                        ::std::result::Result::Ok(())
+                    },
+                    &__gom_outcome,
+                ).await?
+            }
+        } else {
+            quote! {
+                ::graphql_orm::graphql::orm::__run_generated_delete::<#struct_name, #backend_marker>(
+                    ctx,
+                    #delete_scope_arguments,
+                    || #pk_bind_value,
+                    __gom_expected_version,
+                    &__gom_outcome,
+                ).await?
+            }
+        };
+        quote! {
+            match #run_delete {
                 ::graphql_orm::graphql::orm::GeneratedDeleteOutcome::NotFound => ::std::result::Result::Ok(#result_type::__gom_refusal(
                     ::graphql_orm::graphql::errors::OrmErrorCode::NotFound, "Entity not found",
                 )),
@@ -174,32 +128,38 @@ pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, Tok
                     ::std::result::Result::Ok(#result_type::__gom_deleted())
                 }
             }
-        };
-        let adapter = quote! {
-            impl ::graphql_orm::graphql::orm::GeneratedDelete for #struct_name {
-                const __GOM_DELETE_TABLE: &'static str = #sql_table_name;
+        }
+    };
+    let adapter = quote! {
+        impl ::graphql_orm::graphql::orm::GeneratedDelete for #struct_name {
+            const __GOM_DELETE_TABLE: &'static str = #sql_table_name;
 
-                fn __gom_delete_version(&self) -> ::std::option::Option<i64> {
-                    Self::__gom_managed_version_of(self)
-                }
-
-                fn __gom_delete_version_predicate(expected: ::std::option::Option<i64>) -> ::std::string::String {
-                    Self::__gom_managed_version_expectation(expected)
-                }
-
-                async fn __gom_queue_delete_event<'a>(
-                    &'a self,
-                    tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                ) -> ::graphql_orm::Result<()> {
-                    Self::__gom_queue_changed_event(
-                        tx,
-                        ::graphql_orm::graphql::orm::ChangeAction::Deleted,
-                        ::std::option::Option::Some(self),
-                    ).await
-                }
+            fn __gom_delete_version(&self) -> ::std::option::Option<i64> {
+                Self::__gom_managed_version_of(self)
             }
-        };
-        (body, adapter)
+
+            fn __gom_delete_version_predicate(expected: ::std::option::Option<i64>) -> ::std::string::String {
+                Self::__gom_managed_version_expectation(expected)
+            }
+
+            async fn __gom_queue_delete_event<'a>(
+                &'a self,
+                tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+            ) -> ::graphql_orm::Result<()> {
+                Self::__gom_queue_changed_event(
+                    tx,
+                    ::graphql_orm::graphql::orm::ChangeAction::Deleted,
+                    ::std::option::Option::Some(self),
+                ).await
+            }
+        }
+    };
+    let transient_validation_check = if has_transient_input {
+        quote! {
+            ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
+        }
+    } else {
+        TokenStream::new()
     };
     let method = quote! {
         #[doc = #delete_operation_description]
@@ -209,9 +169,12 @@ pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, Tok
             ctx: &::graphql_orm::async_graphql::Context<'_>,
             #[graphql(name = #id_arg_name, desc = #id_arg_description)] id: #pk_type,
             #expected_version_param
+            #transient_argument
         ) -> ::graphql_orm::async_graphql::Result<#result_type> {
             let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
             let __gom_result: ::graphql_orm::async_graphql::Result<#result_type> = async {
+                #transient_validation_check
+                #transient_default_check
                 let __gom_expected_version: ::std::option::Option<i64> = #expected_version_binding;
                 #body
             }.await;

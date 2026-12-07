@@ -25,7 +25,8 @@ use crate::{
     AiApprovalRule, AiError, AiGraphqlMutationCapabilityCatalog, AiGraphqlQueryCapabilityCatalog,
     AiGraphqlResultRecordCostEstimate, AiGraphqlSubscriptionCapabilityCatalog, AiToolDescriptor,
     AiToolId, AiToolOperationDomain, AiToolOperationKind, AiToolRisk, DataClassification,
-    GraphqlExecutionTargetId, canonical_json::canonical_json_bytes,
+    GraphqlExecutionTargetId,
+    canonical_json::{canonical_json_byte_len, canonical_json_bytes},
 };
 
 /// Current compact capability-index contract version.
@@ -605,7 +606,7 @@ impl AiCapabilityIndex {
         }
         let mut total_bytes = 0_usize;
         for entry in entries.values() {
-            let bytes = canonical_json_bytes(entry).len();
+            let bytes = canonical_json_byte_len(entry);
             if bytes > limits.maximum_entry_bytes as usize {
                 return Err(configuration_error("capability index entry is too large"));
             }
@@ -656,25 +657,24 @@ impl AiCapabilityIndex {
         Ok(index)
     }
 
-    /// Executable roots of this index ranked one by one: every non-entity
-    /// entry, and every root an entity entry groups.
-    fn root_search_view(&self) -> &RootSearchView {
+    /// Precomputed search terms of every executable root of this index: every
+    /// non-entity entry, and every root an entity entry groups.
+    fn root_search_terms(&self) -> &SearchTermIndex {
         self.root_search.0.get_or_init(|| {
             let entries = self
                 .entries
                 .values()
                 .filter(|entry| entry.kind != AiCapabilityKind::GeneratedEntity)
-                .map(|entry| (entry.id.clone(), entry.clone()))
+                .map(|entry| (&entry.id, entry))
                 .chain(
                     self.operation_entries()
                         .by_entity
                         .iter()
                         .flat_map(|(_, roots)| roots)
-                        .map(|entry| (entry.id.clone(), entry.clone())),
+                        .map(|entry| (&entry.id, entry)),
                 )
                 .collect::<BTreeMap<_, _>>();
-            let terms = SearchTermIndex::compile(&self.target_id, &entries);
-            Arc::new(RootSearchView { entries, terms })
+            SearchTermIndex::compile(&self.target_id, entries)
         })
     }
 
@@ -702,7 +702,7 @@ impl AiCapabilityIndex {
                     .collect();
                 entries.by_entity.push((entity.id.clone(), roots));
             }
-            Arc::new(entries)
+            entries
         })
     }
 
@@ -710,7 +710,7 @@ impl AiCapabilityIndex {
     fn search_terms(&self) -> &SearchTermIndex {
         self.search_terms
             .0
-            .get_or_init(|| Arc::new(SearchTermIndex::compile(&self.target_id, &self.entries)))
+            .get_or_init(|| SearchTermIndex::compile(&self.target_id, self.entries.iter()))
     }
 
     /// Admits this index to an index set: applies the checks compilation
@@ -746,7 +746,7 @@ impl AiCapabilityIndex {
                     "capability index entry is stored under another ID",
                 ));
             }
-            let bytes = canonical_json_bytes(entry).len();
+            let bytes = canonical_json_byte_len(entry);
             if bytes > self.limits.maximum_entry_bytes as usize {
                 return Err(configuration_error("capability index entry is too large"));
             }
@@ -1637,18 +1637,20 @@ fn add_terms(fields: &mut BTreeMap<String, u16>, terms: BTreeSet<String>, field:
 }
 
 impl SearchTermIndex {
-    fn compile(
+    fn compile<'a>(
         target_id: &GraphqlExecutionTargetId,
-        entries: &BTreeMap<AiToolId, AiCapabilityIndexEntry>,
+        entries: impl IntoIterator<Item = (&'a AiToolId, &'a AiCapabilityIndexEntry)>,
     ) -> Self {
         let mut dictionary = BTreeMap::<String, u32>::new();
         let mut postings = Vec::<Vec<Posting>>::new();
         let target = search_terms(target_id.as_str());
-        let mut keys = Vec::with_capacity(entries.len());
+        let entries = entries.into_iter();
+        let (lower_bound, _) = entries.size_hint();
+        let mut keys = Vec::with_capacity(lower_bound);
         let mut positions = BTreeMap::new();
         let mut ids_match_keys = true;
         let mut namespaces = BTreeSet::new();
-        for (position, (id, entry)) in entries.iter().enumerate() {
+        for (position, (id, entry)) in entries.enumerate() {
             ids_match_keys &= id == &entry.id;
             if !namespaces.contains(&entry.namespace) {
                 namespaces.insert(entry.namespace.clone());
@@ -1935,18 +1937,12 @@ fn field_weights(fields: u16) -> (u32, u32) {
     (u32::from(root), u32::from(nested))
 }
 
-/// Executable roots of one index, each a standalone entry: every
-/// non-entity entry, and every root an entity entry groups. Ranked for
-/// per-root delivery, so no root's rank depends on its entity's other roots.
-#[derive(Debug)]
-struct RootSearchView {
-    entries: BTreeMap<AiToolId, AiCapabilityIndexEntry>,
-    terms: SearchTermIndex,
-}
-
-/// Lazily built, never serialized, never compared per-root search view.
+/// Lazily built, never serialized, never compared per-root search index.
+///
+/// Wrapped in `Arc<OnceLock<_>>` so clones created before the first search
+/// share the compiled inverted index without duplicating entries.
 #[derive(Clone, Debug, Default)]
-struct RootSearchCache(OnceLock<Arc<RootSearchView>>);
+struct RootSearchCache(Arc<OnceLock<SearchTermIndex>>);
 
 impl PartialEq for RootSearchCache {
     fn eq(&self, _: &Self) -> bool {
@@ -1960,7 +1956,7 @@ impl Eq for RootSearchCache {}
 /// Lazily built, never serialized, never compared cache of the root entries
 /// that entity entries group.
 #[derive(Clone, Debug, Default)]
-struct OperationEntryCache(OnceLock<Arc<OperationEntries>>);
+struct OperationEntryCache(Arc<OnceLock<OperationEntries>>);
 
 #[derive(Debug, Default)]
 struct OperationEntries {
@@ -1989,7 +1985,7 @@ impl Eq for OperationEntryCache {}
 /// Canonical entry bytes of an index that set admission has validated.
 /// Lazily measured, never serialized, never compared.
 #[derive(Clone, Debug, Default)]
-struct MembershipCache(OnceLock<u64>);
+struct MembershipCache(Arc<OnceLock<u64>>);
 
 impl PartialEq for MembershipCache {
     fn eq(&self, _: &Self) -> bool {
@@ -2002,7 +1998,7 @@ impl Eq for MembershipCache {}
 
 /// Lazily built, never serialized, never compared cache of search terms.
 #[derive(Clone, Debug, Default)]
-struct SearchTermCache(OnceLock<Arc<SearchTermIndex>>);
+struct SearchTermCache(Arc<OnceLock<SearchTermIndex>>);
 
 impl PartialEq for SearchTermCache {
     fn eq(&self, _: &Self) -> bool {
@@ -2051,7 +2047,7 @@ fn ranked_entries<'a>(
             &terms,
             query,
             index,
-            &index.entries,
+            |id| index.entries.get(id),
             index.search_terms(),
             &mut ranked,
         );
@@ -2064,7 +2060,7 @@ fn rank_view<'a>(
     terms: &SearchTerms,
     query: &AiCapabilitySearchQuery,
     index: &'a AiCapabilityIndex,
-    entries: &'a BTreeMap<AiToolId, AiCapabilityIndexEntry>,
+    lookup: impl Fn(&AiToolId) -> Option<&'a AiCapabilityIndexEntry>,
     searchable: &SearchTermIndex,
     ranked: &mut Vec<RankedEntry<'a>>,
 ) {
@@ -2096,7 +2092,8 @@ fn rank_view<'a>(
         return;
     }
     if searchable.ids_match_keys
-        && postings.iter().map(|list| list.len()).sum::<usize>() >= entries.len().div_ceil(2)
+        && postings.iter().map(|list| list.len()).sum::<usize>()
+            >= searchable.entries.len().div_ceil(2)
     {
         if let Some(name) = &terms.name_key {
             // An exact name can match the entity, its own operation or any
@@ -2105,7 +2102,7 @@ fn rank_view<'a>(
                 if (&keys.operation_key == name
                     || keys.entity_key.as_ref() == Some(name)
                     || keys.operation_keys.contains(name))
-                    && let Some(entry) = entries.get(&keys.id)
+                    && let Some(entry) = lookup(&keys.id)
                 {
                     let position = position as u32;
                     push_rank(
@@ -2122,15 +2119,17 @@ fn rank_view<'a>(
         // The dense path walks the same BTree order used to assign positions.
         // Its score buffer is local to this index. Sparse matches still avoid
         // visiting the rest of the index.
-        let mut scores = vec![(0, 0); entries.len()];
+        let mut scores = vec![(0, 0); searchable.entries.len()];
         for posting in postings.into_iter().flatten() {
             let (root, nested) = field_weights(posting.all);
             let score = &mut scores[posting.entry as usize];
             score.0 += root;
             score.1 += nested;
         }
-        for (position, (entry, score)) in entries.values().zip(scores).enumerate() {
-            if score != (0, 0) {
+        for (position, (keys, score)) in searchable.entries.iter().zip(scores).enumerate() {
+            if score != (0, 0)
+                && let Some(entry) = lookup(&keys.id)
+            {
                 push_rank(position as u32, entry, score);
             }
         }
@@ -2144,7 +2143,7 @@ fn rank_view<'a>(
         }
         for (position, score) in scores {
             let keys = &searchable.entries[position as usize];
-            if let Some(entry) = entries.get(&keys.id) {
+            if let Some(entry) = lookup(&keys.id) {
                 push_rank(position, entry, score);
             }
         }
@@ -2184,13 +2183,19 @@ fn rank_operation_entries<'a>(
     let terms = SearchTerms::parse(query);
     let mut ranked = Vec::new();
     for index in indexes {
-        let view = index.root_search_view();
+        let searchable = index.root_search_terms();
         rank_view(
             &terms,
             query,
             index,
-            &view.entries,
-            &view.terms,
+            |id| {
+                index
+                    .entries
+                    .get(id)
+                    .filter(|entry| entry.kind != AiCapabilityKind::GeneratedEntity)
+                    .or_else(|| index.operation_entries().get(id).map(|(_, entry)| entry))
+            },
+            searchable,
             &mut ranked,
         );
     }
@@ -5185,5 +5190,45 @@ mod tests {
             set_error.to_string().contains("recompile"),
             "expected recompile message on set admission, got: {set_error}"
         );
+    }
+
+    #[test]
+    fn pre_init_clones_share_once_lock_caches_and_entry_byte_counts_match_canonical_json() {
+        let compiled = synthetic_entity_index(6);
+        for entry in compiled.entries() {
+            assert_eq!(
+                canonical_json_byte_len(entry),
+                canonical_json_bytes(entry).len()
+            );
+        }
+
+        // Deserialized index has all lazy caches uninitialized.
+        let encoded = serde_json::to_string(&compiled).expect("serialize");
+        let decoded: AiCapabilityIndex = serde_json::from_str(&encoded).expect("deserialize");
+        let cloned_before_init = decoded.clone();
+
+        assert!(decoded.search_terms.0.get().is_none());
+        assert!(decoded.operation_entries.0.get().is_none());
+        assert!(decoded.root_search.0.get().is_none());
+        assert!(decoded.membership.0.get().is_none());
+
+        // Initializing caches through `decoded` populates the shared `Arc<OnceLock<_>>`
+        // for clones created before first use.
+        let _ = decoded.root_search_terms();
+        assert!(cloned_before_init.root_search.0.get().is_some());
+        assert!(cloned_before_init.operation_entries.0.get().is_some());
+        assert!(std::ptr::eq(
+            decoded.root_search_terms(),
+            cloned_before_init.root_search_terms()
+        ));
+
+        MEASURED_SET_ENTRIES.with(|count| count.set(0));
+        let _ = AiCapabilityIndexSet::compile([Arc::new(decoded)]).expect("set");
+        let measured_once = MEASURED_SET_ENTRIES.with(std::cell::Cell::get);
+        assert_eq!(measured_once, 6);
+
+        MEASURED_SET_ENTRIES.with(|count| count.set(0));
+        let _ = AiCapabilityIndexSet::compile([Arc::new(cloned_before_init)]).expect("set");
+        assert_eq!(MEASURED_SET_ENTRIES.with(std::cell::Cell::get), 0);
     }
 }

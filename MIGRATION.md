@@ -12,6 +12,29 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Sync main (`workspace-2026.12.07.4`) into the breaking release
+
+**No action** beyond the breaking-release sections below and the synced `main`
+entries (`0.289.0`–`0.311.0`).
+
+- `graphql-orm` and `graphql-orm-macros` advance to **`0.312.0`** (above `main`
+  `0.311.0` and previous `next/breaking` `0.304.0`).
+- Companion packages advance to strictly exceed both lines where published
+  source changed: `graphql-orm-storage` **`0.34.0`**,
+  `graphql-orm-ai-tool-profiles` **`0.53.0`**, `graphql-orm-ai` **`0.208.0`**
+  (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`), `graphql-orm-ai-harnesses`
+  **`0.6.0`**, and `graphql-orm-router` **`0.33.0`**. Unchanged packages retain
+  their versions (`graphql-orm-operation-catalog` `0.24.0`, `graphql-orm-backup`
+  `0.44.0`, `graphql-orm-router-protocol` `0.7.0`).
+- Preserves all `next/breaking` breaking changes (`agql-auth` `v0.28.0` /
+  `jsonwebtoken = "=12.0.0"`, opt-in `spatial` feature gating, `#542` MSSQL
+  search and legacy attribute compile-time rejections, `#1035` `tool-media-image`,
+  `storage` `SecretString`, streaming backup restore) propagated cleanly across
+  `main`'s decomposed `migrations/`, `query/`, `authorized_pagination/`,
+  `core/`, `entity/`, `operations/`, and `query_plans/` submodules, alongside
+  `main`'s `serde_json 1.0.157` update (`RUSTSEC-2026-0649`,
+  `RUSTSEC-2026-0650`), `#1171`, `#1179`, `#1140`, `#724`, and `#771`.
+
 ### Adopt `agql-auth` `v0.28.0` and `jsonwebtoken` 12 (#1119)
 
 **Action needed** in `graphql-orm` / `graphql-orm-macros` 0.304.0 (skipping
@@ -1481,6 +1504,327 @@ No schema or data migration is needed.
 
 This batch also adds [typed Changed filters for eligible brokered waits](#refresh-changed-subscription-schema-pins-1004).
 Direct GraphQL clients can continue using the opt-in scalar Changed `where` filter.
+
+## 0.311.0: Decompose authorized-pagination, core, entity, and operations modules and consolidate SQLite test harnesses (Slice 4)
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(`0.307.0`–`0.310.0` folded into this release). Generated Rust code, GraphQL SDL, compile-time diagnostics and their
+order and spans, operation catalogues, authorization invariants, the public
+Rust API, and SemVer are byte-identical to 0.306.0.
+
+- **Internal ORM `authorized_pagination` decomposition (refs #1030):** split
+  the 7,647-line `graphql::orm::authorized_pagination` monolith into a 68-line
+  module root plus 12 submodules under
+  `crates/graphql-orm/src/graphql/orm/authorized_pagination/` (`row_sql.rs`,
+  `policy_sql.rs`, `budget.rs`, `closure.rs`, `predicate.rs`,
+  `relation_filter.rs`, `visibility.rs`, `keyset.rs`, `scan_cursor.rs`,
+  `execution.rs`, `predicate_tests.rs`, and `scan_cursor_tests.rs`) with
+  explicit visibility-preserving re-exports.
+- **Internal ORM `core` decomposition (refs #1030):** split the 8,407-line
+  `graphql::orm::core` monolith into a 298-line module root plus 17 submodules
+  under `crates/graphql-orm/src/graphql/orm/core/` (`sql_value.rs`,
+  `decimal.rs`, `auth_context.rs`, `mutation_types.rs`, `transient_input.rs`,
+  `policy_handle.rs`, `mutation_context.rs`, `mutation_ops.rs`,
+  `mutation_query.rs`, `retention.rs`, `policies.rs`, `helpers.rs`,
+  `metadata.rs`, `schema_model.rs`, `schema_snapshot.rs`, `migration_types.rs`,
+  and `tests.rs`) with explicit visibility-preserving re-exports.
+- **Internal entity proc-macro decomposition (refs #1030):** split the
+  13,275-line `crates/graphql-orm-macros/src/entity.rs` monolith into a 55-line
+  module root plus 16 submodules under `crates/graphql-orm-macros/src/entity/`
+  (`metadata.rs`, `entity_attrs.rs`, `field_attrs.rs`, `helpers.rs`,
+  `policy_rls.rs`, `visibility.rs`, `sql_types.rs`, `projections.rs`,
+  `filters.rs`, `row_decode.rs`, `codegen.rs`, `codegen_relations.rs`,
+  `codegen_fields.rs`, `codegen_emit.rs`, `codegen_traits.rs`, and
+  `tests.rs`), and refactored `generate_entity_tokens` into internal collect
+  and emit phase helpers, with no changes to macro parsing rules, emitted
+  tokens, error messages, or spans.
+- **Internal operations proc-macro decomposition (refs #1030):** split the
+  10,289-line `crates/graphql-orm-macros/src/operations.rs` monolith into a
+  26-line module root plus 13 new submodules under
+  `crates/graphql-orm-macros/src/operations/` (`append_and_composite.rs`,
+  `authorization.rs`, `generate.rs`, `metadata.rs`, `primary_key.rs`,
+  `repository_extensions.rs`, `sql_binds.rs`, `standard_surface.rs`,
+  `subscriptions.rs`, `upsert.rs`, `validation.rs`, `write_fields.rs`, and
+  `tests.rs`, alongside the existing `mutations`, `nested_create`, `queries`,
+  and `standard_paths` submodules), and factored
+  `generate_graphql_operations_unfiltered` into internal validator and emitter
+  helpers while keeping diagnostic order unchanged. A doc-example parenthesis
+  was also corrected.
+- **SQLite integration test harnesses, Slice 4 (refs #771):** grouped the
+  remaining 15 unreferenced, parallel-safe integration tests into four themed
+  harnesses. Repository contributors can run them with
+  `cargo test -p graphql-orm --test filter_spatial_and_redaction_contracts`,
+  `cargo test -p graphql-orm --test read_authority_and_partition_contracts`,
+  `cargo test -p graphql-orm --test schema_and_storage_evolution_contracts`, and
+  `cargo test -p graphql-orm --test write_pipeline_contracts`.
+  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## 0.306.0: SQLite harnesses, migrations and query module decomposition, exact INTEGER to REAL SQLite rebuilds, and sealed dependent-delete write pipeline
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release). Public APIs, generated GraphQL SDL, operation catalogues, callback
+ordering, and authorization invariants remain unchanged.
+
+- **Exact `INTEGER -> REAL` live rebuild verification on SQLite (#1140):**
+  - Plan-time classification for SQLite `INTEGER -> REAL` column alterations
+    remains `MigrationRisk::Destructive` (requiring explicit
+    `allow_destructive: true`), because 64-bit signed integers with `|v| > 2^53`
+    round in IEEE-754 `f64`.
+  - At apply time, `sqlite_unique_rebuild` inspects `pragma_table_xinfo` for
+    both source and rebuilt tables and scopes the relaxed post-copy check
+    strictly to non-primary-key (`pk == 0`), non-rowid-alias, non-generated
+    (`hidden == 0`) columns changing from integer affinity to real affinity.
+  - Rows where `typeof(old) = 'integer'` and `typeof(new) = 'real'` pass iff
+    `old BETWEEN -9007199254740992 AND 9007199254740992 AND CAST(new AS INTEGER) = old AND new = old`.
+  - Lossy integers (`|v| > 2^53`, including `i64::MAX` and `i64::MIN`),
+    `INTEGER PRIMARY KEY` / rowid-alias columns, `REAL -> INTEGER` or other
+    affinity transitions, non-integer rows already stored in an `INTEGER`
+    column (`NULL`, `REAL`, `TEXT`, `BLOB`), generated columns, and all
+    unchanged columns continue to require exact `(typeof, COLLATE BINARY, CAST AS BLOB)`
+    preservation and fail closed on mismatch.
+- **Runtime write pipeline for `dependent_deletes` and sealed hook dispatch (closes #724, refs #677, #542):**
+  generated `dependent_deletes` single-row `update` resolvers now reuse
+  `__run_generated_update` / `__run_generated_update_with_transient`, and
+  `dependent_deletes` root deletes, dependent row selection, and cascade /
+  `SET NULL` prepare-and-apply steps delegate to the doc-hidden runtime helpers
+  in `graphql_orm::__private::write_pipeline`
+  (`__run_generated_dependent_delete`,
+  `__run_generated_dependent_delete_with_transient`,
+  `__select_dependent_rows`, and `__prepare_dependent_write`). This removes
+  `Hook::dispatch` and token-stream re-parsing from `graphql-orm-macros`, cuts
+  10,946 expanded Rust lines across 11 `dependent_deletes` entities
+  (`tests/dependent_delete_repro.rs`, -995 lines/entity; 66 -> 0 generated hook
+  dispatch calls; 30 -> 0 generated prepared/committed helper structs), and
+  narrows `MutationContext::__run_generated_write_hook` to `pub(crate)` so host
+  crates cannot attach originating-request authority outside the runtime write
+  pipeline (unsupported callers that previously invoked the doc-hidden
+  macro-internal `__run_generated_write_hook` directly must use
+  `MutationContext::run_mutation_hook`).
+- **Internal migrations module decomposition (refs #1030):** split the
+  8,457-line `graphql::orm::migrations` monolith into focused submodules
+  (`mod.rs`, `preflight.rs`, `diff.rs`, `render.rs`, `plan.rs`,
+  `catalog_shared.rs`, `sqlite.rs`, `postgres.rs`, `mssql.rs`, and `tests.rs`)
+  with module-level `#[cfg(feature = "...")]` gating on private SQLite,
+  PostgreSQL, MSSQL, and shared SQLite/PostgreSQL catalog-parsing submodules.
+  Migration planning, DDL rendering, introspection behavior, safety guards, and
+  error messages are unchanged.
+- **Internal query module decomposition (refs #1030):** split the 9,181-line
+  `graphql::orm::query` monolith into a thin module root (`query.rs`) plus 14
+  cohesive submodules under `crates/graphql-orm/src/graphql/orm/query/`
+  (`traits.rs`, `repository.rs`, `expressions.rs`, `filter_sql.rs`,
+  `pagination.rs`, `keyset.rs`, `render.rs`, `aggregate.rs`, `projection.rs`,
+  `entity_query.rs`, `entity_query_read.rs`, `entity_query_write.rs`,
+  `find.rs`, and `tests.rs`) with explicit visibility-preserving re-exports.
+  SQL rendering, filtering, authorization checks, and error messages are
+  unchanged.
+- **SQLite integration test harnesses, slice 3 (refs #771):** repository
+  contributors can run the grouped harnesses with
+  `cargo test -p graphql-orm --test backup_and_identifier_contracts`,
+  `cargo test -p graphql-orm --test sqlite_catalogue_and_sync_contracts`,
+  `cargo test -p graphql-orm --test sqlite_sql_and_metadata_contracts`, and
+  `cargo test -p graphql-orm --test sqlite_write_authority_contracts`.
+  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## 0.300.0: Large-schema `schema_roots!` ergonomics (chunked custom roots, write-only entities, and subscription exposure)
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.297.0`, reserved on `next/breaking`; `0.298.0` and `0.299.0` are folded into this release). Existing
+`schema_roots!` invocations and entities that do not opt into the new controls
+keep byte-identical generated GraphQL SDL, operation catalogues, and runtime
+behavior.
+
+- **Chunked custom operation root lists (#1179):** `schema_roots!` now chunks
+  custom query, mutation, and subscription root lists (`query_custom_ops`,
+  `extra_*_types`, and `described_*_types`) in groups of 12 (`*RootCustomOpsChunk0`,
+  `*RootCustomOpsChunk1`, ... when more than 12 custom roots are supplied; up
+  to 12 custom roots keep `*RootCustomOpsChunk`) and groups chunks
+  hierarchically when total chunks exceed 12, preventing deep flat
+  `MergedObject` / `MergedSubscription` expansions on large schemas while
+  preserving exact GraphQL SDL field order.
+- **Write-only / delivery entities (`queries = false`) (#1179):**
+  `#[graphql_entity(..., queries = false)]` omits all generated GraphQL `Query`
+  roots (`single`, `list`, `keyset`, `scan`, `search`, `aggregate`) for the
+  entity while keeping generated mutations (for example `mutation_shapes = "create"`
+  or `append_only = true`), transactional `Before`/`After` hooks, repository
+  helpers, `EntityMetadata` (migrations and backups), and semantic metadata
+  intact. Conflicting query declarations (`query_shapes`, `aggregate`,
+  `aggregate_source`, `federation_key`, `node_id`, and query
+  `operation_authorization` categories) and schemas where every entity sets
+  `queries = false` with no custom query root are rejected at compile time.
+  Under `require_policies: true`, a write-only entity with `write_policy`
+  satisfies the policy gate without weakening mutation output readback checks.
+- **Optional subscription allowlist / denylist / none (#1179):** `schema_roots!`
+  now accepts `generated_subscriptions: "all" | "none" | "allowlist" | "denylist"`
+  with `generated_subscription_allowlist: [...]` /
+  `generated_subscription_denylist: [...]`, mirroring `generated_mutations`.
+  Unknown entities, duplicates, mismatched mode/list pairs, empty lists, and
+  entities declaring `subscriptions = false` inside
+  `generated_subscription_allowlist` fail at compile time. SDL,
+  `graphql_orm_operation_catalog()`, `graphql_orm_semantic_catalog()`,
+  `graphql_orm_client_metadata()`, and `GeneratedSubscriptionAdmission` expose
+  only permitted subscriptions, collapsing cleanly to `EmptySubscription` when
+  no subscription root remains.
+- **Runtime write pipeline for generated GraphQL nested creates (refs #724, #677):**
+  generated GraphQL nested-create parent resolvers and `nested_create_keys`
+  child implementations now delegate request admission, entity admission,
+  50-row child bounds, parent `transient_input` attachment and variable-default
+  refusal, parent/child `WriteInputTransform` hooks, bound-key tampering checks,
+  field write-policy checks, duplicate child key detection, `Before`/`After`
+  mutation hook dispatch, transactional DML and readback, post-image row write
+  checks, held `Changed` event queueing, explicit rollback on failure, and
+  tracked commit to the doc-hidden runtime helpers
+  `graphql_orm::__private::write_pipeline::__run_generated_nested_create` and
+  `__run_generated_nested_create_with_transient`. Parent resolvers keep the
+  returned sealed `GeneratedNestedCreateState` alive through GraphQL output
+  release, and child entities no longer emit inline async prepare/write methods
+  or authority-bearing prepared structs, cutting 359 expanded Rust lines across
+  a nested-create parent+child pair (`tests/nested_create.rs`, -180 lines/entity).
+- **SQLite integration test harnesses, slice 2 (refs #771):** repository
+  contributors can run the new grouped harnesses with
+  `cargo test -p graphql-orm --test sqlite_lifecycle_and_subscription_contracts`,
+  `cargo test -p graphql-orm --test sqlite_ordering_and_pagination`,
+  `cargo test -p graphql-orm --test sqlite_read_visibility_contracts`, and
+  `cargo test -p graphql-orm --test sqlite_schema_and_migration_contracts`.
+  Public APIs and test coverage are unchanged.
+  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## 0.296.0: Transient input on create, update, delete and required delete expected version
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.293.0`–`0.295.0`, reserved on concurrent branches; `0.293.0` on `next/breaking`). Existing entities
+that do not declare `transient_input` on `create`/`update`/`delete` or
+`delete_expected_version = "required"` keep byte-identical generated GraphQL
+SDL, operation catalogues, and runtime behavior.
+
+- **Entity-level `transient_input` on `create`, `update`, `delete`, and `upsert` (#1171):**
+  `#[graphql_entity(transient_input(type = "...", on = "create,update,delete,upsert", ...))]`
+  now accepts any non-empty comma-separated subset of `create`, `update`,
+  `delete`, and `upsert`. Each selected mutation gains the bounded, `secret`,
+  `@transientInput`-annotated argument (supporting both scalar types such as
+  `String` and `#[derive(InputObject)]` types, and optional `required = false`)
+  and attaches the request value to `MutationContext` before
+  `WriteInputTransform` (`create`/`update`/`upsert`) and `Before`/`After`
+  `MutationHook` callbacks run. Values are never persisted, never appear in
+  `MutationEvent`, `Changed` events, or the change journal, and are dropped
+  before commit or rollback.
+- **Required `delete_expected_version = "required"` (#1171):**
+  mirroring `update_expected_version = "required"`, declaring
+  `delete_expected_version = "required"` on a managed-version entity makes
+  `expectedVersion` non-null (`Int!` / `i64`) on the generated single-row delete
+  mutation (including `dependent_deletes` roots), refuses missing/null inputs at
+  GraphQL validation, distinguishes `NotFound` from `Conflict`, enforces
+  `WHERE <pk> = ? AND <version> = <expected>` atomically across SQLite,
+  PostgreSQL, and SQL Server, rejects `delete_many` and `on_delete = "cascade"`
+  relations at compile time, and fails closed in `RuntimeSchema` conversion.
+- **Runtime write pipeline for generated GraphQL `upsert` (refs #724, #677):**
+  generated GraphQL `upsert` resolvers now delegate their request admission,
+  principal-bound key resolution/checks, entity admission, `before_upsert`
+  input transform, transient input storage, locked target lookup and row write
+  admission, field write policy checks (including ignored-denial column
+  omission), `Before` hook dispatch and `upsert_acknowledge` handling, managed
+  version headroom/advancement checks, transactional DML and readback,
+  post-image row write check, `After` hook dispatch, change-event queueing, and
+  tracked commit to the doc-hidden runtime helper
+  `graphql_orm::__private::write_pipeline::__run_generated_upsert`. Resolvers
+  keep the returned sealed `GeneratedUpsertState` alive through post-commit
+  notifications and GraphQL output release, cutting ~229 expanded Rust lines
+  per upsert entity (`write-modes` benchmark).
+- **SQLite integration test harnesses (refs #771):** contributors can run the
+  grouped SQLite-only harnesses with
+  `cargo test -p graphql-orm --test sqlite_authorization_contracts`,
+  `cargo test -p graphql-orm --test sqlite_federation_keys`, and
+  `cargo test -p graphql-orm --test sqlite_write_exposure_contracts`. Test
+  coverage is identical and there are no public API or runtime changes. See
+  the [Testing guide](docs/development/testing.md#orm-integration-test-harnesses).
+
+## 0.292.0: Dialect-aware sort deduplication, replay reaper recovery, and Inflector removal
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together (skipping
+`0.291.0`, reserved on `next/breaking`). Public APIs, GraphQL SDL, operation
+catalogues, and authorization invariants remain unchanged.
+
+- **Dialect-aware `ORDER BY` column deduplication (refs #1030):**
+  batched relation and primary-key `ORDER BY` deduplication now compares parsed
+  column names directly without re-parsing unquoted names, so quoted columns
+  containing dots or quote characters (such as `[a.b]` or `["q"]`) deduplicate
+  reliably. Matching is also dialect-aware: ASCII case-insensitive on SQL
+  Server and SQLite (preventing SQL Server error 169 on case-differing column
+  spellings), while PostgreSQL folds unquoted identifiers to lowercase and
+  preserves exact case on double-quoted identifiers. Debug builds also assert
+  that deduplicated sort clauses preserve exact bind-placeholder counts.
+- **`Changed` replay expiry reaper recovery across runtimes (refs #1030):**
+  reusing a subscription replay ring on a new Tokio runtime after an earlier
+  runtime shuts down now detects the finished reaper handle and spawns a fresh
+  expiry reaper instead of leaving the stale handle in place.
+- **Direct `Inflector` dependency removed from `graphql-orm-macros` (refs #1030):**
+  `graphql-orm-macros` no longer depends directly on the unmaintained
+  `Inflector` crate; handwritten resolver, input, wrapper, and relation naming
+  uses a local pure-Rust implementation matching `async-graphql-derive`
+  byte-for-byte.
+
+## 0.290.0: SQLite live rebuild support for inline column CHECK constraints
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Public
+APIs, GraphQL SDL, operation catalogues, and authorization invariants remain
+unchanged.
+
+- **SQLite live rebuilds with inline column-level `CHECK` constraints (#1155):**
+  `sqlite_unique_rebuild::rewrite_table` now recognizes both unnamed inline
+  `CHECK (...)` and named inline `CONSTRAINT <name> CHECK (...)` constraints on
+  legacy SQLite column definitions (including multiple inline checks on one
+  column and combinations with `NOT NULL`, `DEFAULT`, `UNIQUE`, `COLLATE`,
+  `REFERENCES`, and `PRIMARY KEY`). `SetCheckConstraints` migrations strip only
+  matched removed inline checks while leaving untouched column clauses intact,
+  and `AlterColumn` migrations preserve retained inline `CHECK` constraints on
+  altered columns rather than silently dropping them. Unmodeled, mismatched, or
+  ambiguous inline constraints and unrelated unmodeled column clauses (such as
+  `GENERATED ALWAYS AS (...)` or `COLLATE` on an altered column) continue to
+  fail closed with `UnsupportedCapability`.
+- **SQLite `CHECK` introspection tokenization (#1155):**
+  `parse_sqlite_check_constraints` now tokenizes `CREATE TABLE` DDL with the
+  SQLite scanner so constraint names only bind to an immediately preceding
+  `CONSTRAINT <name>`, quoted/escaped constraint names are unescaped properly,
+  bracket-quoted identifiers and SQL comments inside `CHECK (...)` expressions
+  are handled cleanly, and trailing line comments keep their terminating newline.
+
+## 0.289.0: Batched relation ordering, sort parsing, poisoned retention cleanup, and runtime performance
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Public
+APIs, GraphQL SDL, operation catalogues, and authorization invariants remain
+unchanged.
+
+- **Batched relation `ORDER BY` deduplication (refs #1030):**
+  `load_relation_statement` and `load_relation_statement_by_match` now filter
+  caller sort terms through `sort_terms_not_ordered_by` against grouping
+  foreign-key columns and earlier sort terms while retaining `sort.values` in
+  exact placeholder order, preventing SQL Server error 169 when caller ordering
+  overlaps a foreign-key column.
+- **Sort and identifier parsing fixes (refs #1030):**
+  `query::unquote_identifier` now parses qualified paths and unescapes doubled
+  delimiters instead of stripping outer delimiters across dots;
+  `query::split_sort_terms` keeps doubled closing delimiters (`]]`, `""`, `` `` ``)
+  inside quoted identifiers; `runtime_schema::parse_default_sort` splits on
+  top-level commas and respects quoted/parenthesized column tokens (and unwraps
+  double-quoted SQLite reserved names); and macro
+  `backend_table_name_is_reserved` evaluates backend-specific delimiters and
+  escapes instead of trimming arbitrary quote characters.
+- **Poisoned `RetentionContext` cleanup (refs #1030):**
+  `RetentionContext::commit_and_emit` now explicitly clears the retention context
+  and awaits `rollback()` on the poisoned path (and on `clear_context()` failure)
+  before returning the original error, instead of returning early and relying on
+  `Drop`.
+- **Internal runtime performance and dead macro helper cleanup (refs #1030):**
+  batched relation loading skips building unselected `count_sql` / `row_sql`;
+  `EntityQuery` validates its filter once per query instead of twice; `Database<B>`
+  stores shared configuration inside `Arc<DatabaseInner<B>>` so `Database::clone()`
+  performs one atomic increment while retaining a fresh `HandleIdentity` and
+  copy-on-write mutation semantics; `ChangedReplay<T>` replaces per-entity 1 Hz
+  idle polling tasks with an on-demand expiry-deadline reaper; `SELECT` rendering
+  borrows entity column slices and skips placeholder scanning on placeholder-free
+  sort clauses; hex encoding and MSSQL transaction commits avoid per-byte and
+  per-commit heap allocations; and unused generated async helpers
+  (`__gom_upsert_with_mutation_context`, append-only `__gom_fetch_by_id_on`, and
+  composite `__gom_fetch_created_by_key_on`) are no longer emitted.
 
 ## 0.286.0: SQLite migration rebuild fixes and opt-in opaque index replacement
 

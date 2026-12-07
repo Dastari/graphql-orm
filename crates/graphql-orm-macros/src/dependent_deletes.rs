@@ -1,103 +1,36 @@
-//! Opt-in transaction seams generated from the direct GraphQL resolver bodies.
+//! Opt-in dependent-delete trait implementations delegating to the runtime
+//! write pipeline (`graphql_orm::__private::write_pipeline`).
 use crate::{
     backend::{BackendKind, backend_marker_tokens, resolve_backend},
     entity::{is_option_type, parse_entity_metadata, parse_field_metadata},
 };
-use quote::{ToTokens, format_ident, quote, quote_spanned};
-use syn::{spanned::Spanned, visit_mut::VisitMut};
+use proc_macro2::TokenStream;
+use quote::{quote, quote_spanned};
+use syn::spanned::Spanned;
 
-/// Explicit seams shared by the direct mutation and dependent-delete emitter.
-/// These marker statements are consumed here before the derive returns Rust.
-#[derive(Clone, Copy)]
-pub(crate) enum Boundary {
-    TransactionStart,
-    TransactionEnd,
-    BeforeWrite,
-    Authority,
-    AfterTransform,
-    FieldChecksStart,
-    FieldChecksEnd,
+pub(crate) struct EmitInput<'a> {
+    pub(crate) mutations_struct: &'a syn::Ident,
+    pub(crate) delete_scope_arguments: &'a TokenStream,
+    pub(crate) update_scope_arguments: &'a TokenStream,
+    pub(crate) principal_key_update_reset: &'a TokenStream,
+    pub(crate) update_assignments_graphql_call: &'a TokenStream,
+    pub(crate) updated_at_assignment: &'a TokenStream,
+    pub(crate) version_assignment: &'a TokenStream,
+    pub(crate) has_notify_handler: bool,
+    pub(crate) notify_on_deleted: &'a TokenStream,
+    pub(crate) notify_on_updated: &'a TokenStream,
+    pub(crate) update_transient_arg_name: Option<&'a str>,
 }
 
-impl Boundary {
-    fn name(self) -> &'static str {
-        match self {
-            Self::TransactionStart => "transaction_start",
-            Self::TransactionEnd => "transaction_end",
-            Self::BeforeWrite => "before_write",
-            Self::Authority => "authority",
-            Self::AfterTransform => "after_transform",
-            Self::FieldChecksStart => "field_checks_start",
-            Self::FieldChecksEnd => "field_checks_end",
-        }
-    }
-
-    pub(crate) fn emit(self, enabled: bool) -> proc_macro2::TokenStream {
-        if !enabled {
-            return quote! {};
-        }
-        let name = format_ident!("{}", self.name());
-        quote! { __gom_dependent_write_boundary!(#name); }
-    }
-
-    fn position(self, block: &syn::Block, span: proc_macro2::Span) -> syn::Result<usize> {
-        let mut positions = block
-            .stmts
-            .iter()
-            .enumerate()
-            .filter_map(|(index, statement)| {
-                let boundary = boundary_statement(statement)?;
-                let name = boundary.mac.parse_body::<syn::Ident>().ok()?;
-                (name == self.name()).then_some(index)
-            });
-        match (positions.next(), positions.next()) {
-            (Some(index), None) => Ok(index),
-            _ => Err(syn::Error::new(
-                span,
-                format!(
-                    "expected one generated dependent-delete boundary: {}",
-                    self.name()
-                ),
-            )),
-        }
-    }
-}
-
-fn boundary_statement(statement: &syn::Stmt) -> Option<&syn::StmtMacro> {
-    match statement {
-        syn::Stmt::Macro(marker) if marker.mac.path.is_ident("__gom_dependent_write_boundary") => {
-            Some(marker)
-        }
-        _ => None,
-    }
-}
-
-fn transaction_range(
-    block: &syn::Block,
-    span: proc_macro2::Span,
-) -> syn::Result<std::ops::RangeInclusive<usize>> {
-    let start = Boundary::TransactionStart.position(block, span)?;
-    let end = Boundary::TransactionEnd.position(block, span)?;
-    if start >= end {
-        return Err(syn::Error::new(
-            span,
-            "generated transaction boundaries are out of order",
-        ));
-    }
-    Ok(start..=end)
-}
-
-fn strip_boundaries(statements: &mut Vec<syn::Stmt>) {
-    statements.retain(|statement| boundary_statement(statement).is_none());
-}
-
-pub(crate) fn generate(
-    input: &syn::DeriveInput,
-    output: proc_macro2::TokenStream,
-) -> syn::Result<proc_macro2::TokenStream> {
+/// Validate all compile-time invariants of `#[graphql_entity(dependent_deletes)]`.
+///
+/// Runs before the early `!full_write_surface` return in `operations.rs` so
+/// unsupported shapes (composite keys, MSSQL, append-only, schema-only, or
+/// zero publicly writable update fields) emit their exact diagnostics.
+pub(crate) fn validate(input: &syn::DeriveInput, generates_public_update: bool) -> syn::Result<()> {
     let meta = parse_entity_metadata(&input.attrs)?;
     if !meta.dependent_deletes {
-        return Ok(output);
+        return Ok(());
     }
     let error = |message| syn::Error::new(input.span(), message);
     if meta.mutation_shapes.as_ref().is_some_and(|shapes| {
@@ -140,6 +73,11 @@ pub(crate) fn generate(
             "dependent_deletes requires a single-column primary key; composite keys are unsupported",
         ));
     }
+    if keys[0].ident.is_none() {
+        return Err(error(
+            "dependent_deletes requires a named primary-key field",
+        ));
+    }
     for f in &data.fields {
         let m = parse_field_metadata(f)?;
         if m.relation_from_fields.as_ref().is_some_and(|f| f.len() > 1)
@@ -150,13 +88,39 @@ pub(crate) fn generate(
             ));
         }
     }
-    let name = &input.ident;
-    let marker = backend_marker_tokens(backend);
+    if !generates_public_update {
+        return Err(error(
+            "dependent_deletes requires the generated update mutation, but the entity has no publicly writable update field (each non-key column is a managed timestamp, skip_input or write = false), so no UpdateInput or update/update_many mutation is generated",
+        ));
+    }
+    Ok(())
+}
+
+/// Emit `StaticDeleteEntity`, `GeneratedDependentWrite`, optional
+/// post-commit notification forwarding on `#mutations_struct`, and
+/// parent opt-in trait assertions directly without re-parsing generated output.
+pub(crate) fn emit(input: &syn::DeriveInput, args: EmitInput<'_>) -> syn::Result<TokenStream> {
+    let meta = parse_entity_metadata(&input.attrs)?;
+    if !meta.dependent_deletes {
+        return Ok(TokenStream::new());
+    }
+    let error = |message| syn::Error::new(input.span(), message);
+    let backend = resolve_backend(meta.backend.as_ref(), input.span(), "dependent_deletes")?;
+    let syn::Data::Struct(data) = &input.data else {
+        return Err(error("dependent_deletes requires a struct"));
+    };
+    let keys = data
+        .fields
+        .iter()
+        .filter(|f| parse_field_metadata(f).is_ok_and(|m| m.is_primary_key))
+        .collect::<Vec<_>>();
     let pk = keys[0]
         .ident
         .as_ref()
         .ok_or_else(|| error("dependent_deletes requires a named primary-key field"))?;
-    let pkty = &keys[0].ty;
+    let name = &input.ident;
+    let marker = backend_marker_tokens(backend);
+
     let mut parent_assertions = Vec::new();
     for field in &data.fields {
         let relation = parse_field_metadata(field)?;
@@ -185,386 +149,7 @@ pub(crate) fn generate(
             });
         }
     }
-    let update_input = format_ident!("Update{}Input", name);
-    let mut file: syn::File = syn::parse2(output)?;
-    let target = format!("{}Mutations", name);
-    let implementation = file
-        .items
-        .iter_mut()
-        .find_map(|item| match item {
-            syn::Item::Impl(i) if i.self_ty.to_token_stream().to_string() == target => Some(i),
-            _ => None,
-        })
-        .ok_or_else(|| error("dependent_deletes requires generated GraphQL mutation roots"))?;
-    let result_type = implementation
-        .items
-        .iter()
-        .find_map(|i| match i {
-            syn::ImplItem::Fn(f) if f.sig.ident == "delete" => Some(f.sig.output.clone()),
-            _ => None,
-        })
-        .ok_or_else(|| error("dependent_deletes requires generated delete and update mutations"))?;
-    let syn::ReturnType::Type(_, result_return) = result_type else {
-        return Err(error("invalid delete return"));
-    };
-    let mut methods = Vec::new();
-    let mut structs = Vec::new();
-    let mut prep_names = Vec::new();
-    for action in ["delete", "update"] {
-        let method = implementation
-            .items
-            .iter_mut()
-            .find_map(|i| match i {
-                syn::ImplItem::Fn(f) if f.sig.ident == action => Some(f),
-                _ => None,
-            })
-            .ok_or_else(|| {
-                // Backend, profile and key checks above already passed and
-                // mutation_shapes selects update, so a missing update root
-                // means the entity has no publicly writable update field.
-                if action == "update" {
-                    error(
-                        "dependent_deletes requires the generated update mutation, but the entity has no publicly writable update field (each non-key column is a managed timestamp, skip_input or write = false), so no UpdateInput or update/update_many mutation is generated",
-                    )
-                } else {
-                    error("dependent_deletes requires delete and update mutation shapes")
-                }
-            })?;
-        // Generated roots wrap their body in an outcome tracker; the seams
-        // below work on the body itself.
-        let mut body = outcome_body(&method.block)
-            .ok_or_else(|| error("missing generated outcome boundary"))?
-            .clone();
-        // The GraphQL Context deliberately retains the caller's root selection.
-        // The runtime's request admission classifies this write by its own
-        // generated operation, which it reads from the entity's write
-        // configuration, never by the resolved field.
-        // Both paths share the same generated checks, transforms and hooks. Only
-        // transaction ownership and postcommit dispatch belong to the caller.
-        let transaction = transaction_range(&body, input.span())?;
-        body.stmts.drain(transaction);
-        body.stmts.retain(|s| !matches!(s,syn::Stmt::Local(l) if matches!(&l.pat,syn::Pat::Type(t) if t.pat.to_token_stream().to_string()=="__gom_expected_version")));
-        struct Clean {
-            handler: Option<syn::Path>,
-            notifications: Vec<syn::Stmt>,
-        }
-        impl VisitMut for Clean {
-            fn visit_block_mut(&mut self, block: &mut syn::Block) {
-                fn commits(e: &syn::Expr) -> bool {
-                    match e {
-                        syn::Expr::Try(e) => commits(&e.expr),
-                        syn::Expr::Await(e) => commits(&e.base),
-                        syn::Expr::MethodCall(e) => {
-                            e.method == "commit_and_emit"
-                                || e.method == "commit_and_emit_tracked"
-                                || commits(&e.receiver)
-                        }
-                        _ => false,
-                    }
-                }
-                fn notification(e: &syn::Expr, handler: &Option<syn::Path>) -> bool {
-                    match e {
-                        syn::Expr::Try(e) => notification(&e.expr, handler),
-                        syn::Expr::Await(e) => notification(&e.base, handler),
-                        syn::Expr::MethodCall(e) => notification(&e.receiver, handler),
-                        syn::Expr::If(e) => notification(&e.cond, handler),
-                        syn::Expr::Let(e) => notification(&e.expr, handler),
-                        syn::Expr::Call(e) => {
-                            matches!(e.func.as_ref(),syn::Expr::Path(p) if handler.as_ref()==Some(&p.path))
-                        }
-                        _ => false,
-                    }
-                }
-                block.stmts.retain(|stmt| {
-                    if matches!(stmt,syn::Stmt::Expr(e,_) if notification(e,&self.handler)) {
-                        self.notifications.push(stmt.clone());
-                        return false;
-                    }
-                    // Payload release belongs to the root resolver; a dependent
-                    // write keeps its committed row for notifications only.
-                    if matches!(stmt, syn::Stmt::Expr(syn::Expr::Assign(_), _))
-                        && stmt
-                            .to_token_stream()
-                            .to_string()
-                            .contains("__release_graphql_mutation_output")
-                    {
-                        return false;
-                    }
-                    // The root's outcome marks stay with the root resolver.
-                    if matches!(stmt, syn::Stmt::Expr(syn::Expr::MethodCall(call), _)
-                        if matches!(call.receiver.as_ref(), syn::Expr::Path(path) if path.path.is_ident("__gom_outcome")))
-                    {
-                        return false;
-                    }
-                    !matches!(stmt,syn::Stmt::Expr(e,_) if commits(e))
-                });
-                syn::visit_mut::visit_block_mut(self, block);
-            }
-            fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
-                // Dependent field denials refuse, never silently discard nulls.
-                if matches!(expr,syn::Expr::Assign(a) if matches!(a.left.as_ref(),syn::Expr::Field(f) if matches!(f.base.as_ref(),syn::Expr::Path(p) if p.path.is_ident("input"))) && matches!(a.right.as_ref(),syn::Expr::Path(p) if p.path.segments.last().is_some_and(|segment| segment.ident == "None")))
-                {
-                    *expr = syn::parse_quote! { return ::core::result::Result::Err(::graphql_orm::async_graphql::Error::new("Dependent delete refused")) };
-                } else {
-                    syn::visit_mut::visit_expr_mut(self, expr);
-                }
-            }
-        }
-        let mut clean = Clean {
-            handler: meta
-                .notify_handler
-                .as_ref()
-                .map(|path| path.parse())
-                .transpose()?,
-            notifications: Vec::new(),
-        };
-        clean.visit_block_mut(&mut body);
-        let mut notifications = clean.notifications;
-        // Bodies move out of the mutation-root impl. Preserve user callback
-        // paths qualified with its original `Self` (including notify_with).
-        struct ResolveSelf(syn::Ident);
-        impl VisitMut for ResolveSelf {
-            fn visit_path_mut(&mut self, path: &mut syn::Path) {
-                if let Some(first) = path.segments.first_mut()
-                    && first.ident == "Self"
-                {
-                    first.ident = self.0.clone();
-                }
-                syn::visit_mut::visit_path_mut(self, path);
-            }
-        }
-        let mut resolve = ResolveSelf(format_ident!("{}Mutations", name));
-        resolve.visit_block_mut(&mut body);
-        for notification in &mut notifications {
-            resolve.visit_stmt_mut(notification);
-        }
-        let split = Boundary::BeforeWrite.position(&body, input.span())?;
-        let mut suffix = body.stmts.split_off(split);
-        strip_boundaries(&mut suffix);
-        // Retain direct false/not-found results separately from GraphQL errors.
-        // The caller preserves root results and sanitizes dependent rejections.
-        struct CaptureRejections(syn::Type);
-        impl VisitMut for CaptureRejections {
-            fn visit_expr_return_mut(&mut self, r: &mut syn::ExprReturn) {
-                if r.expr
-                    .as_ref()
-                    .is_some_and(|expression| {
-                        matches!(expression.as_ref(), syn::Expr::Call(call)
-                            if matches!(call.func.as_ref(), syn::Expr::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Ok")))
-                    })
-                {
-                    // The predicate above only matches a return with a value.
-                    let result = r.expr.take().unwrap();
-                    let result_return = &self.0;
-                    r.expr = Some(Box::new(syn::parse_quote! {{
-                        let result: #result_return = #result;
-                        match result {
-                            ::core::result::Result::Ok(result) => {let code=result.__gom_error_code();::core::result::Result::Ok(::graphql_orm::graphql::orm::StaticWriteResult::Rejected(::graphql_orm::graphql::orm::StaticRejection::new(result.error.unwrap_or_default(),code)))}
-                            ::core::result::Result::Err(error) => ::core::result::Result::Err(error),
-                        }
-                    }}));
-                } else {
-                    syn::visit_mut::visit_expr_return_mut(self, r);
-                }
-            }
-        }
-        CaptureRejections((*result_return).clone()).visit_block_mut(&mut body);
-        // Prepare all grants before writes, then recheck the same direct
-        // GraphQL authority immediately before SQL: earlier dependent hooks may
-        // revoke a later grant. Input transforms and mutation hooks run once.
-        let auth_end = Boundary::Authority.position(&body, input.span())?;
-        let reauthorize = body.stmts[..auth_end].to_vec();
-        let reauthorize_fields = if action == "update" {
-            let after_transform = Boundary::AfterTransform.position(&body, input.span())?;
-            let start = Boundary::FieldChecksStart.position(&body, input.span())?;
-            let end = Boundary::FieldChecksEnd.position(&body, input.span())?;
-            if !(auth_end < after_transform && after_transform < start && start < end) {
-                return Err(error(
-                    "generated dependent-update boundaries are out of order",
-                ));
-            }
-            let fields = body.stmts[start + 1..end].to_vec();
-            body.stmts.insert(
-                after_transform + 1,
-                syn::parse_quote! {let __gom_authorized_input=input.clone();},
-            );
-            fields
-        } else {
-            Vec::new()
-        };
-        strip_boundaries(&mut body.stmts);
-        let prepared = format_ident!("__Gom{}Prepared{}", name, action);
-        let prep = format_ident!("__gom_prepare_graphql_{}", action);
-        prep_names.push(prep.clone());
-        let (extra_params, extra_fields, extra_init, extra_bind) = if action == "update" {
-            (
-                quote! {,mut input:#update_input},
-                quote! {set_clauses: ::std::vec::Vec<::std::string::String>,values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>,input:#update_input},
-                quote! {set_clauses,values,input:__gom_authorized_input,},
-                quote! {set_clauses,mut values,input,},
-            )
-        } else {
-            (quote! {}, quote! {}, quote! {}, quote! {})
-        };
-        let statements = &body.stmts;
-        let delete_changes = if action == "delete" {
-            quote! {let mutation_changes=::std::vec::Vec::new();}
-        } else {
-            quote! {}
-        };
-        methods.push(quote!{
-            #[allow(unused_variables, unused_mut)]
-            async fn #prep(
-                ctx:&::graphql_orm::async_graphql::Context<'_>,
-                mut hook_ctx:&mut ::graphql_orm::graphql::orm::MutationContext<'_,#marker>,
-                id:#pkty,
-                __gom_expected_version: ::std::option::Option<i64>
-                #extra_params
-            )->::graphql_orm::async_graphql::Result<::graphql_orm::graphql::orm::StaticWriteResult<::std::boxed::Box<dyn ::graphql_orm::graphql::orm::StaticPreparedWrite<#marker>>>> {
-                #(#statements)*
-                #delete_changes
-                ::std::result::Result::Ok(::graphql_orm::graphql::orm::StaticWriteResult::Ready(::std::boxed::Box::new(#prepared {id,__gom_expected_version,before_state,mutation_changes,#extra_init})))
-            }
-        });
-        let completed = format_ident!("__Gom{}Committed{}", name, action);
-        let completion = if notifications.is_empty() {
-            quote! {::std::result::Result::Ok(::graphql_orm::graphql::orm::StaticWriteResult::Ready(::std::option::Option::None))}
-        } else {
-            let image = if action == "delete" {
-                quote! {entity}
-            } else {
-                quote! {result.entity.ok_or_else(||::graphql_orm::async_graphql::Error::new("Dependent delete refused"))?}
-            };
-            structs.push(quote!{
-                #[allow(non_camel_case_types)]
-                struct #completed {entity:#name}
-                impl ::graphql_orm::graphql::orm::StaticCommittedNotification<#marker> for #completed {
-                    fn notify<'a>(self: ::std::boxed::Box<Self>,ctx:&'a ::graphql_orm::async_graphql::Context<'_>,db:&'a ::graphql_orm::db::Database<#marker>)->::graphql_orm::futures::future::BoxFuture<'a,::graphql_orm::async_graphql::Result<()>> {
-                        ::std::boxed::Box::pin(async move {
-                            let pool=db.pool();
-                            let entity=self.entity;
-                            #(#notifications)*
-                            ::std::result::Result::Ok(())
-                        })
-                    }
-                }
-            });
-            quote! {::std::result::Result::Ok(::graphql_orm::graphql::orm::StaticWriteResult::Ready(::std::option::Option::Some(::std::boxed::Box::new(#completed{entity:#image}) as ::std::boxed::Box<dyn ::graphql_orm::graphql::orm::StaticCommittedNotification<#marker>>)))}
-        };
-        structs.push(quote!{
-            #[allow(non_camel_case_types)]
-            struct #prepared {id:#pkty,__gom_expected_version: ::std::option::Option<i64>,before_state: ::graphql_orm::graphql::orm::EntityState,mutation_changes: ::std::vec::Vec<::graphql_orm::graphql::orm::MutationFieldValue>,#extra_fields}
-            #[allow(unused_variables, unused_mut)]
-            impl ::graphql_orm::graphql::orm::StaticPreparedWrite<#marker> for #prepared {
-                fn apply<'a>(self: ::std::boxed::Box<Self>,ctx:&'a ::graphql_orm::async_graphql::Context<'_>,mut hook_ctx:&'a mut ::graphql_orm::graphql::orm::MutationContext<'_,#marker>)->::graphql_orm::futures::future::BoxFuture<'a,::graphql_orm::async_graphql::Result<::graphql_orm::graphql::orm::StaticWriteResult<::graphql_orm::graphql::orm::StaticWriteCompletion<#marker>>>> {
-                    ::std::boxed::Box::pin(async move {
-                        let Self{id,__gom_expected_version,before_state,mutation_changes,#extra_bind}=*self;
-                        #(#reauthorize)*
-                        #(#reauthorize_fields)*
-                        let result: #result_return = async {#(#suffix)*}.await;
-                        let result=result?;
-                        if !result.success {let code=result.__gom_error_code();return ::std::result::Result::Ok(::graphql_orm::graphql::orm::StaticWriteResult::Rejected(::graphql_orm::graphql::orm::StaticRejection::new(result.error.unwrap_or_default(),code)));}
-                        #completion
-                    })
-                }
-            }
-        });
-        if action == "delete" {
-            let root = outcome_body_mut(&mut method.block)
-                .ok_or_else(|| error("missing generated outcome boundary"))?;
-            let transaction = transaction_range(root, input.span())?;
-            let end = Boundary::Authority.position(root, input.span())?;
-            if *transaction.end() >= end {
-                return Err(error(
-                    "generated dependent-delete boundaries are out of order",
-                ));
-            }
-            let mut admission = syn::Block {
-                brace_token: Default::default(),
-                stmts: root.stmts[..end].to_vec(),
-            };
-            admission.stmts.drain(transaction);
-            strip_boundaries(&mut admission.stmts);
-            // The root admits its target without a transaction: the plan
-            // locks and re-admits every row it writes.
-            struct UnlockedAdmission(bool);
-            impl VisitMut for UnlockedAdmission {
-                fn visit_expr_method_call_mut(&mut self, call: &mut syn::ExprMethodCall) {
-                    if call.method == "__lock_target" && call.args.len() == 3 {
-                        call.method = format_ident!("__read_target");
-                        // `(ctx, &mut hook_ctx, query)` becomes `(ctx, query)`.
-                        call.args = call
-                            .args
-                            .iter()
-                            .enumerate()
-                            .filter(|(index, _)| *index != 1)
-                            .map(|(_, argument)| argument.clone())
-                            .collect();
-                        self.0 = true;
-                    }
-                    syn::visit_mut::visit_expr_method_call_mut(self, call);
-                }
-            }
-            let mut unlocked = UnlockedAdmission(false);
-            unlocked.visit_block_mut(&mut admission);
-            if !unlocked.0 {
-                return Err(error("missing generated write target admission"));
-            }
-            let admission = &admission.stmts;
-            // The plan's own writes and commit are not tracked here, so an
-            // error once it runs reports `unknown`.
-            *root = syn::parse_quote! {{
-                #(#admission)*
-                let registry=ctx.data::<::graphql_orm::graphql::orm::StaticDependentDeletes<#marker>>()?;
-                __gom_outcome.commit_started();
-                let __gom_root_rejection=registry.delete::<#name>(ctx,#name::__gom_key_values(&id).remove(0),__gom_expected_version).await?;
-                ::core::result::Result::Ok(::std::default::Default::default())
-            }};
-        } else {
-            let root = outcome_body_mut(&mut method.block)
-                .ok_or_else(|| error("missing generated outcome boundary"))?;
-            strip_boundaries(&mut root.stmts);
-        }
-    }
-    // The old bulk route must not bypass dependent authorization or limits.
-    implementation.items.retain(
-        |item| !matches!(item,syn::ImplItem::Fn(method) if method.sig.ident=="delete_many"),
-    );
-    // Build the root result using the concrete generated result type.
-    // Discover the actual generic Result<T> argument rather than assuming names.
-    let syn::Type::Path(path) = result_return.as_ref() else {
-        return Err(error("invalid mutation result type"));
-    };
-    let Some(syn::PathArguments::AngleBracketed(args)) =
-        path.path.segments.last().map(|segment| &segment.arguments)
-    else {
-        return Err(error("invalid mutation result arguments"));
-    };
-    let actual = args
-        .args
-        .first()
-        .ok_or_else(|| error("missing generated mutation result type argument"))?;
-    for item in &mut implementation.items {
-        if let syn::ImplItem::Fn(method) = item
-            && method.sig.ident == "delete"
-        {
-            let root = outcome_body_mut(&mut method.block)
-                .ok_or_else(|| error("missing generated outcome boundary"))?;
-            let stmt = root
-                .stmts
-                .last_mut()
-                .ok_or_else(|| error("missing generated mutation outcome"))?;
-            *stmt = syn::Stmt::Expr(
-                syn::parse_quote! { ::core::result::Result::Ok(match __gom_root_rejection {
-                    // The root refusal keeps its code, as the direct
-                    // delete's coded refusal does.
-                    ::core::option::Option::Some(rejection) => #actual::__gom_rejected(rejection.message, rejection.code),
-                    ::core::option::Option::None => #actual::__gom_deleted(),
-                }) },
-                None,
-            );
-        }
-    }
+
     let mut null_fields = Vec::new();
     for f in &data.fields {
         let m = parse_field_metadata(f)?;
@@ -584,110 +169,198 @@ pub(crate) fn generate(
         }
         // Physical metadata owns column naming. Input members remain Rust names.
         let rust = ident.to_string();
-        null_fields.push(quote!{
-            if <Self as ::graphql_orm::graphql::orm::Entity>::metadata().fields.iter().any(|f|f.rust_name==#rust && f.name==column) { input.#ident=::std::option::Option::Some(::std::option::Option::None);matched=true; }
+        null_fields.push(quote! {
+            if <Self as ::graphql_orm::graphql::orm::Entity>::metadata().fields.iter().any(|f| f.rust_name == #rust && f.name == column) {
+                input.#ident = ::std::option::Option::Some(::std::option::Option::None);
+                matched = true;
+            }
         });
     }
-    let delete_prep = &prep_names[0];
-    let update_prep = &prep_names[1];
+
+    let EmitInput {
+        mutations_struct,
+        delete_scope_arguments,
+        update_scope_arguments,
+        principal_key_update_reset,
+        update_assignments_graphql_call,
+        updated_at_assignment,
+        version_assignment,
+        has_notify_handler,
+        notify_on_deleted,
+        notify_on_updated,
+        update_transient_arg_name,
+    } = args;
+
+    // Emit the post-commit notification forwarder inside `impl #mutations_struct`
+    // so `notify_with = "Self::..."` resolves naturally to the mutation root.
+    let (notify_impl, notify_method) = if has_notify_handler {
+        (
+            quote! {
+                impl #mutations_struct {
+                    #[allow(unused_variables)]
+                    async fn __gom_notify_dependent(
+                        ctx: &::graphql_orm::async_graphql::Context<'_>,
+                        db: &::graphql_orm::db::Database<#marker>,
+                        entity: #name,
+                        action: ::graphql_orm::graphql::orm::ChangeAction,
+                    ) -> ::graphql_orm::async_graphql::Result<()> {
+                        let pool = db.pool();
+                        match action {
+                            ::graphql_orm::graphql::orm::ChangeAction::Deleted => { #notify_on_deleted }
+                            ::graphql_orm::graphql::orm::ChangeAction::Updated => { #notify_on_updated }
+                            _ => {}
+                        }
+                        ::std::result::Result::Ok(())
+                    }
+                }
+            },
+            quote! {
+                async fn __gom_dependent_notify<'a>(
+                    self,
+                    ctx: &'a ::graphql_orm::async_graphql::Context<'_>,
+                    db: &'a ::graphql_orm::db::Database<#marker>,
+                    action: ::graphql_orm::graphql::orm::ChangeAction,
+                ) -> ::graphql_orm::async_graphql::Result<()> {
+                    #mutations_struct::__gom_notify_dependent(ctx, db, self, action).await
+                }
+            },
+        )
+    } else {
+        (quote! {}, quote! {})
+    };
+
+    let update_transient_const = match update_transient_arg_name {
+        Some(arg) => quote! { ::std::option::Option::Some(#arg) },
+        None => quote! { ::std::option::Option::None },
+    };
+
+    let delete_scope_method = if delete_scope_arguments.to_string().trim() == "& []" {
+        quote! {}
+    } else {
+        quote! {
+            fn __gom_dependent_delete_scope_arguments(&self) -> ::std::vec::Vec<(&'static str, ::std::string::String)> {
+                let id = self.#pk.clone();
+                ::std::iter::Iterator::collect(
+                    ::std::iter::Iterator::map(
+                        <[(&'static str, &str)]>::iter(#delete_scope_arguments),
+                        |(k, v)| (*k, ::std::borrow::ToOwned::to_owned(*v)),
+                    ),
+                )
+            }
+        }
+    };
+
+    let update_scope_method = if update_scope_arguments.to_string().trim() == "& []" {
+        quote! {}
+    } else {
+        quote! {
+            fn __gom_dependent_update_scope_arguments(&self) -> ::std::vec::Vec<(&'static str, ::std::string::String)> {
+                let id = self.#pk.clone();
+                ::std::iter::Iterator::collect(
+                    ::std::iter::Iterator::map(
+                        <[(&'static str, &str)]>::iter(#update_scope_arguments),
+                        |(k, v)| (*k, ::std::borrow::ToOwned::to_owned(*v)),
+                    ),
+                )
+            }
+        }
+    };
+
+    let reset_principal_keys_method = if principal_key_update_reset.is_empty() {
+        quote! {}
+    } else {
+        quote! {
+            fn __gom_dependent_reset_principal_keys(input: &mut <Self as ::graphql_orm::graphql::orm::GeneratedUpdate>::Input) {
+                #principal_key_update_reset
+            }
+        }
+    };
+
     Ok(quote! {
-        #file
         #(#parent_assertions)*
-        #(#structs)*
-        impl #name {#(#methods)*}
-        impl ::graphql_orm::graphql::orm::StaticDeleteEntity<#marker> for #name {
-            fn select<'a>(tx:&'a mut ::graphql_orm::graphql::orm::MutationContext<'_,#marker>,column_sql:&'a str,value: ::graphql_orm::graphql::orm::SqlValue,limit:usize)->::graphql_orm::futures::future::BoxFuture<'a,::graphql_orm::async_graphql::Result<::std::vec::Vec<::graphql_orm::graphql::orm::StaticDeleteRow>>> {
-                ::std::boxed::Box::pin(async move {
-                    use ::graphql_orm::graphql::orm::{DatabaseEntity,EntityQuery};
-                    // The caller renders the column: a declared key or a catalogue name.
-                    let clause=::std::format!("{} = {}",column_sql,Self::__gom_placeholder(1));
-                    let rows=EntityQuery::<Self,#marker>::new().where_values(&clause,::std::vec![value]).fetch_bounded_mutation_sentinel_in_transaction(tx,::graphql_orm::graphql::orm::MutationLimit::new(limit as u32).map_err(|_|::graphql_orm::async_graphql::Error::new("Dependent delete refused"))?).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-                    ::std::result::Result::Ok(rows.into_iter().map(|entity|::graphql_orm::graphql::orm::StaticDeleteRow{key:Self::__gom_key_values(&entity.#pk).remove(0),entity: ::std::sync::Arc::new(entity)}).collect())
+        #notify_impl
+        impl ::graphql_orm::__private::write_pipeline::GeneratedDependentWrite<#marker> for #name {
+            const __GOM_HAS_NOTIFY: bool = #has_notify_handler;
+            const __GOM_UPDATE_TRANSIENT_ARGUMENT: ::std::option::Option<&'static str> = #update_transient_const;
+            const __GOM_DEPENDENT_UPDATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedUpdateField<<Self as ::graphql_orm::graphql::orm::GeneratedUpdate>::Input>] = Self::__GOM_UPDATE_FIELDS;
+
+            fn __gom_dependent_key(&self) -> ::graphql_orm::graphql::orm::SqlValue {
+                Self::__gom_key_values(&self.#pk).remove(0)
+            }
+
+            #delete_scope_method
+            #update_scope_method
+
+            #[allow(unused_mut)]
+            fn __gom_dependent_null_input(
+                nulls: ::std::vec::Vec<::std::string::String>,
+            ) -> ::graphql_orm::async_graphql::Result<<Self as ::graphql_orm::graphql::orm::GeneratedUpdate>::Input> {
+                let mut input = <<Self as ::graphql_orm::graphql::orm::GeneratedUpdate>::Input as ::std::default::Default>::default();
+                for column in nulls {
+                    let mut matched = false;
+                    #(#null_fields)*
+                    if !matched {
+                        return ::std::result::Result::Err(::graphql_orm::async_graphql::Error::new("Dependent delete refused"));
+                    }
+                }
+                ::std::result::Result::Ok(input)
+            }
+
+            #reset_principal_keys_method
+
+            #[allow(unused_imports)]
+            fn __gom_dependent_build_update_assignments(
+                input: &<Self as ::graphql_orm::graphql::orm::GeneratedUpdate>::Input,
+            ) -> ::graphql_orm::async_graphql::Result<::graphql_orm::graphql::orm::GeneratedUpdateAssignments> {
+                use ::graphql_orm::graphql::orm::{DatabaseEntity, SqlValue};
+                let mut set_clauses = ::std::vec::Vec::new();
+                let mut changed_fields = ::std::vec::Vec::new();
+                let mut values = ::std::vec::Vec::new();
+                #update_assignments_graphql_call
+                #updated_at_assignment
+                #version_assignment
+                ::std::result::Result::Ok(::graphql_orm::graphql::orm::GeneratedUpdateAssignments {
+                    set_clauses,
+                    changed_fields,
+                    values,
                 })
             }
-            fn prepare<'a>(ctx:&'a ::graphql_orm::async_graphql::Context<'_>,tx:&'a mut ::graphql_orm::graphql::orm::MutationContext<'_,#marker>,row: ::graphql_orm::graphql::orm::StaticDeleteRow,nulls: ::std::vec::Vec<::std::string::String>,expected: ::std::option::Option<i64>)->::graphql_orm::futures::future::BoxFuture<'a,::graphql_orm::async_graphql::Result<::graphql_orm::graphql::orm::StaticWriteResult<::std::boxed::Box<dyn ::graphql_orm::graphql::orm::StaticPreparedWrite<#marker>>>>> {
-                ::std::boxed::Box::pin(async move {
-                    let entity=row.entity.downcast_ref::<Self>().ok_or_else(||::graphql_orm::async_graphql::Error::new("Dependent delete refused"))?;
-                    if nulls.is_empty() {Self::#delete_prep(ctx,tx,entity.#pk.clone(),expected).await}
-                    else {
-                        let mut input=#update_input::default();
-                        for column in nulls {
-                            let mut matched=false;
-                            #(#null_fields)*
-                            if !matched {return ::std::result::Result::Err(::graphql_orm::async_graphql::Error::new("Dependent delete refused"));}
-                        }
-                        Self::#update_prep(ctx,tx,entity.#pk.clone(),expected,input).await
-                    }
-                })
+
+            #notify_method
+        }
+        impl ::graphql_orm::graphql::orm::StaticDeleteEntity<#marker> for #name {
+            fn select<'a>(
+                tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #marker>,
+                column_sql: &'a str,
+                value: ::graphql_orm::graphql::orm::SqlValue,
+                limit: usize,
+            ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::async_graphql::Result<::std::vec::Vec<::graphql_orm::graphql::orm::StaticDeleteRow>>> {
+                ::std::boxed::Box::pin(
+                    ::graphql_orm::__private::write_pipeline::__select_dependent_rows::<Self, #marker>(
+                        tx,
+                        column_sql,
+                        value,
+                        limit,
+                    ),
+                )
+            }
+            fn prepare<'a>(
+                ctx: &'a ::graphql_orm::async_graphql::Context<'_>,
+                tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #marker>,
+                row: ::graphql_orm::graphql::orm::StaticDeleteRow,
+                nulls: ::std::vec::Vec<::std::string::String>,
+                expected: ::std::option::Option<i64>,
+            ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::async_graphql::Result<::graphql_orm::graphql::orm::StaticWriteResult<::std::boxed::Box<dyn ::graphql_orm::graphql::orm::StaticPreparedWrite<#marker>>>>> {
+                ::std::boxed::Box::pin(
+                    ::graphql_orm::__private::write_pipeline::__prepare_dependent_write::<Self, #marker>(
+                        ctx,
+                        tx,
+                        row,
+                        nulls,
+                        expected,
+                    ),
+                )
             }
         }
     })
-}
-
-/// The body a generated mutation root runs inside its outcome tracker:
-/// `{ let __gom_outcome = ..; let __gom_result: _ = async { BODY }.await; .. }`.
-fn outcome_body(block: &syn::Block) -> Option<&syn::Block> {
-    let syn::Stmt::Local(local) = block.stmts.get(1)? else {
-        return None;
-    };
-    let syn::Expr::Await(awaited) = local.init.as_ref()?.expr.as_ref() else {
-        return None;
-    };
-    let syn::Expr::Async(inner) = awaited.base.as_ref() else {
-        return None;
-    };
-    Some(&inner.block)
-}
-
-fn outcome_body_mut(block: &mut syn::Block) -> Option<&mut syn::Block> {
-    let syn::Stmt::Local(local) = block.stmts.get_mut(1)? else {
-        return None;
-    };
-    let syn::Expr::Await(awaited) = local.init.as_mut()?.expr.as_mut() else {
-        return None;
-    };
-    let syn::Expr::Async(inner) = awaited.base.as_mut() else {
-        return None;
-    };
-    Some(&mut inner.block)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn transaction_seam_is_independent_of_binding_names() {
-        let start = Boundary::TransactionStart.emit(true);
-        let end = Boundary::TransactionEnd.emit(true);
-        let mut body = syn::parse_quote! {{
-            before_transaction();
-            #start
-            let renamed = begin_transaction();
-            #end
-            after_transaction();
-        }};
-        let transaction = transaction_range(&body, proc_macro2::Span::call_site()).unwrap();
-        body.stmts.drain(transaction);
-        assert_eq!(
-            body.to_token_stream().to_string(),
-            quote!({
-                before_transaction();
-                after_transaction();
-            })
-            .to_string(),
-        );
-    }
-
-    #[test]
-    fn duplicate_and_inverted_transaction_seams_are_rejected() {
-        let start = Boundary::TransactionStart.emit(true);
-        let end = Boundary::TransactionEnd.emit(true);
-        for body in [
-            syn::parse_quote! {{ #start #start #end }},
-            syn::parse_quote! {{ #end #start }},
-        ] {
-            assert!(transaction_range(&body, proc_macro2::Span::call_site()).is_err());
-        }
-    }
 }

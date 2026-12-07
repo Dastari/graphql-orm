@@ -27,6 +27,11 @@ fn guarded_tables() -> &'static Mutex<BTreeSet<String>> {
     TABLES.get_or_init(|| Mutex::new(BTreeSet::new()))
 }
 
+fn guarded_delete_tables() -> &'static Mutex<BTreeSet<String>> {
+    static TABLES: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
+    TABLES.get_or_init(|| Mutex::new(BTreeSet::new()))
+}
+
 /// Normalizes a table path to its bare table component: the last
 /// dot-separated part, with identifier delimiters removed and ASCII letters
 /// lowercased. Any schema, default or not, is dropped.
@@ -59,9 +64,31 @@ pub(crate) fn is_guarded_update_table(table_name: &str) -> bool {
         .contains(&normalized(table_name))
 }
 
+/// Records a table whose generated delete requires `ExpectedVersion`.
+/// Public only for derive output.
+#[doc(hidden)]
+pub fn __register_guarded_delete_table(table_name: &str) {
+    guarded_delete_tables()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(normalized(table_name));
+}
+
+/// Whether a typed constructor recorded a table with the same bare table
+/// component as `table_name`, in any schema, as delete-version-guarded.
+pub(crate) fn is_guarded_delete_table(table_name: &str) -> bool {
+    guarded_delete_tables()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&normalized(table_name))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{__register_guarded_update_table, is_guarded_update_table, normalized};
+    use super::{
+        __register_guarded_delete_table, __register_guarded_update_table, is_guarded_delete_table,
+        is_guarded_update_table, normalized,
+    };
 
     #[test]
     fn equivalent_spellings_normalize_to_one_bare_name() {
@@ -94,5 +121,16 @@ mod tests {
         // Unrelated names pass.
         assert!(!is_guarded_update_table("unrelated_table"));
         assert!(!is_guarded_update_table("other.unrelated_table"));
+    }
+
+    #[test]
+    fn a_guarded_delete_table_matches_its_bare_name_in_any_schema() {
+        __register_guarded_delete_table("other.guarded_delete_in_other_schema");
+        assert!(is_guarded_delete_table("guarded_delete_in_other_schema"));
+        assert!(is_guarded_delete_table(
+            "public.guarded_delete_in_other_schema"
+        ));
+        assert!(!is_guarded_update_table("guarded_delete_in_other_schema"));
+        assert!(!is_guarded_delete_table("unrelated_delete_table"));
     }
 }

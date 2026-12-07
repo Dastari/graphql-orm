@@ -1,4 +1,6 @@
-use crate::graphql::orm::{DatabaseBackend, DbAuthContext, DefaultBackend, OrmBackend};
+use crate::graphql::orm::{
+    DatabaseBackend, DbAuthContext, DefaultBackend, OrmBackend, SortExpression,
+};
 use async_graphql::dataloader::Loader;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -1026,15 +1028,15 @@ fn render_relation_page(
     // Sort placeholders sit inside SELECT's ROW_NUMBER() OVER (ORDER BY ...)
     // ahead of WHERE, so normalize and collect their values first.
     let mut row_values = Vec::new();
-    let sort_sql = sorts
-        .iter()
-        .map(|sort| {
-            let rendered = dialect.normalize_sql(&sort.clause, row_values.len() + 1);
-            row_values.extend(sort.values.iter().cloned());
-            rendered
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+    let mut sort_sql = String::new();
+    for (index, sort) in sorts.iter().enumerate() {
+        if index > 0 {
+            sort_sql.push_str(", ");
+        }
+        let rendered = dialect.normalize_sql_cow(&sort.clause, row_values.len() + 1);
+        row_values.extend(sort.values.iter().cloned());
+        sort_sql.push_str(&rendered);
+    }
 
     // Keep payload columns out of the window's sort/materialization. The complete
     // primary key identifies exactly one entity even for composite identities.
@@ -1240,6 +1242,96 @@ where
         .collect()
 }
 
+/// Assemble the `ORDER BY` list for a batched relation statement: grouping FK
+/// columns first, then the caller's sort (or the target's default sort), then
+/// any missing primary-key tie-break columns.
+fn build_relation_sorts_with<S, FDefault, FHasPk>(
+    dialect: DatabaseBackend,
+    fk_columns: &[S],
+    caller_sorts: &[crate::graphql::orm::SortExpression],
+    primary_keys: &[&str],
+    append_default_sorts: FDefault,
+    has_primary_key: FHasPk,
+) -> Vec<crate::graphql::orm::SortExpression>
+where
+    S: AsRef<str>,
+    FDefault: FnOnce(&mut Vec<crate::graphql::orm::SortExpression>),
+    FHasPk: Fn(&SortExpression, &str) -> bool,
+{
+    let mut sorts = fk_columns
+        .iter()
+        .map(|column| SortExpression {
+            clause: format!("{} ASC", column.as_ref()),
+            values: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    // SQL Server refuses a column repeated in the ORDER BY (error 169). A
+    // default or caller term that names a grouping key or earlier sort column
+    // adds nothing to the order within each parent and is dropped. Plain
+    // column terms carry no placeholders, so preserving `sort.values` keeps
+    // parameter binding exact for any remaining expression terms in the same
+    // clause.
+    if caller_sorts.is_empty() {
+        append_default_sorts(&mut sorts);
+    } else {
+        for sort in caller_sorts {
+            if let Some(clause) =
+                crate::graphql::orm::sort_terms_not_ordered_by(dialect, &sort.clause, &sorts)
+            {
+                debug_assert_eq!(
+                    crate::graphql::orm::count_placeholders_for(dialect, &clause),
+                    sort.values.len(),
+                    "rebuilt sort clause placeholder count must match bound values"
+                );
+                sorts.push(SortExpression {
+                    clause,
+                    values: sort.values.clone(),
+                });
+            } else {
+                debug_assert!(
+                    sort.values.is_empty(),
+                    "dropped sort clause must not discard bound values"
+                );
+            }
+        }
+    }
+    for primary_key in primary_keys {
+        if !sorts.iter().any(|sort| has_primary_key(sort, primary_key)) {
+            sorts.push(SortExpression::unbound(format!(
+                "{} ASC",
+                dialect.render_identifier_path(primary_key)
+            )));
+        }
+    }
+    sorts
+}
+
+#[cfg(test)]
+fn build_relation_sorts(
+    dialect: DatabaseBackend,
+    fk_columns: &[&str],
+    caller_sorts: &[crate::graphql::orm::SortExpression],
+    default_sort: &str,
+    primary_keys: &[&str],
+) -> Vec<crate::graphql::orm::SortExpression> {
+    build_relation_sorts_with(
+        dialect,
+        fk_columns,
+        caller_sorts,
+        primary_keys,
+        |sorts| {
+            if let Some(default_sort) =
+                crate::graphql::orm::sort_terms_not_ordered_by(dialect, default_sort, sorts)
+            {
+                sorts.push(crate::graphql::orm::SortExpression::unbound(default_sort));
+            }
+        },
+        |sort, primary_key| {
+            crate::graphql::orm::sort_clause_orders_by_column(dialect, &sort.clause, primary_key)
+        },
+    )
+}
+
 /// Run one statement's worth of keys, which share everything but the parent
 /// key, and return their results in key order.
 async fn load_relation_statement<T, B>(
@@ -1252,7 +1344,7 @@ where
     T: RelationTarget<B>,
 {
     use crate::graphql::orm::{
-        FilterExpression, PaginationRequest, SelectQuery, SortExpression, render_filter_expression,
+        FilterExpression, PaginationRequest, SelectQuery, render_filter_expression,
         render_select_query,
     };
 
@@ -1294,51 +1386,25 @@ where
         None => parent_filter,
     };
 
-    let mut sorts = sample
-        .fk_columns
-        .iter()
-        .map(|column| SortExpression {
-            clause: format!("{column} ASC"),
-            values: Vec::new(),
-        })
-        .collect::<Vec<_>>();
-    let primary_key_tiebreakers = T::PRIMARY_KEYS
-        .iter()
-        .filter(|primary_key| {
-            let orders_by_key = |clause: &str| {
-                crate::graphql::orm::entity_sort_orders_by_column::<T>(
-                    B::DIALECT,
-                    clause,
-                    primary_key,
-                )
-            };
-            let grouped_by_key = sorts.iter().any(|sort| orders_by_key(&sort.clause));
-            let already_ordered = if sample.sorts.is_empty() {
-                orders_by_key(T::DEFAULT_SORT)
-            } else {
-                sample.sorts.iter().any(|sort| orders_by_key(&sort.clause))
-            };
-            !grouped_by_key && !already_ordered
-        })
-        .map(|primary_key| {
-            SortExpression::unbound(format!(
-                "{} ASC",
-                B::DIALECT.render_identifier_path(primary_key)
-            ))
-        })
-        .collect::<Vec<_>>();
-
-    // SQL Server refuses a column repeated in the ORDER BY. A default term
-    // that names a grouping key adds nothing to the order within each parent.
-    if sample.sorts.is_empty() {
-        sorts.extend(crate::graphql::orm::default_sort_terms_not_ordered_by::<T>(
-            B::DIALECT,
-            &sample.fk_columns,
-        ));
-    } else {
-        sorts.extend_from_slice(&sample.sorts);
-    }
-    sorts.extend(primary_key_tiebreakers);
+    let sorts = build_relation_sorts_with(
+        B::DIALECT,
+        &sample.fk_columns,
+        &sample.sorts,
+        T::PRIMARY_KEYS,
+        |sorts| {
+            sorts.extend(crate::graphql::orm::default_sort_terms_not_ordered_by::<T>(
+                B::DIALECT,
+                &sample.fk_columns,
+            ));
+        },
+        |sort, primary_key| {
+            crate::graphql::orm::entity_sort_orders_by_column::<T>(
+                B::DIALECT,
+                &sort.clause,
+                primary_key,
+            )
+        },
+    );
     let relation_key_columns = sample
         .fk_columns
         .iter()
@@ -1361,100 +1427,101 @@ where
                 limit: None,
                 offset: 0,
             });
-        let partition_columns = sample.fk_columns.join(", ");
-        let rendered = render_relation_page(
-            B::DIALECT,
-            SelectQuery {
-                table: T::TABLE_NAME,
-                columns: T::column_names()
-                    .iter()
-                    .map(|column| (*column).to_string())
-                    .collect(),
-                filter: Some(filter.clone()),
-                sorts: Vec::new(),
-                pagination: None,
-                count_only: false,
-            },
-            T::PRIMARY_KEYS,
-            &partition_columns,
-            &sorts,
-            &relation_key_columns,
-            &PaginationRequest {
-                limit: if !selection.count && selection.has_next_page {
-                    limit.map(|n| n.saturating_add(1))
-                } else {
-                    limit
-                },
-                offset,
-            },
-        );
         let start = offset.max(0);
-        let row_sql = rendered.sql;
-        let row_values = rendered.values;
-        ensure_within_bind_limit(B::DIALECT, row_values.len())?;
-
-        let mut count_values = Vec::new();
-        let mut next_index = 1usize;
-        let where_sql =
-            render_filter_expression(B::DIALECT, &filter, &mut next_index, &mut count_values);
-        let count_columns = relation_key_columns
-            .iter()
-            .cloned()
-            .chain(std::iter::once(
-                "COUNT(*) AS __gom_relation_total_count".to_string(),
-            ))
-            .collect::<Vec<_>>();
-        let mut count_sql = format!(
-            "SELECT {} FROM {}",
-            count_columns.join(", "),
-            B::DIALECT.render_identifier_path(T::TABLE_NAME)
-        );
-        if !where_sql.is_empty() {
-            count_sql.push_str(" WHERE ");
-            count_sql.push_str(&where_sql);
-        }
-        count_sql.push_str(" GROUP BY ");
-        count_sql.push_str(&partition_columns);
-        ensure_within_bind_limit(B::DIALECT, count_values.len())?;
-
+        let partition_columns = sample.fk_columns.join(", ");
         let needs_rows = selection.rows || (selection.has_next_page && !selection.count);
-        let (count_rows, rows) = if selection.count && needs_rows {
-            crate::graphql::orm::fetch_rows_pair_with_auth::<B>(
-                db.pool(),
-                &count_sql,
-                &count_values,
-                &row_sql,
-                &row_values,
-                sample.auth_context.as_ref(),
-            )
-            .await
-            .map_err(crate::graphql::errors::loader_error_from_sqlx)?
+
+        let row_query = if needs_rows {
+            let rendered = render_relation_page(
+                B::DIALECT,
+                SelectQuery {
+                    table: T::TABLE_NAME,
+                    columns: T::column_names()
+                        .iter()
+                        .map(|column| (*column).to_string())
+                        .collect(),
+                    filter: Some(filter.clone()),
+                    sorts: Vec::new(),
+                    pagination: None,
+                    count_only: false,
+                },
+                T::PRIMARY_KEYS,
+                &partition_columns,
+                &sorts,
+                &relation_key_columns,
+                &PaginationRequest {
+                    limit: if !selection.count && selection.has_next_page {
+                        limit.map(|n| n.saturating_add(1))
+                    } else {
+                        limit
+                    },
+                    offset,
+                },
+            );
+            ensure_within_bind_limit(B::DIALECT, rendered.values.len())?;
+            Some((rendered.sql, rendered.values))
         } else {
-            let count_rows = if selection.count {
-                crate::graphql::orm::fetch_rows_with_auth::<B>(
+            None
+        };
+
+        let count_query = if selection.count {
+            let mut count_values = Vec::new();
+            let mut next_index = 1usize;
+            let where_sql =
+                render_filter_expression(B::DIALECT, &filter, &mut next_index, &mut count_values);
+            let mut count_sql = format!(
+                "SELECT {}, COUNT(*) AS __gom_relation_total_count FROM {}",
+                relation_key_columns.join(", "),
+                B::DIALECT.render_identifier_path(T::TABLE_NAME)
+            );
+            if !where_sql.is_empty() {
+                count_sql.push_str(" WHERE ");
+                count_sql.push_str(&where_sql);
+            }
+            count_sql.push_str(" GROUP BY ");
+            count_sql.push_str(&partition_columns);
+            ensure_within_bind_limit(B::DIALECT, count_values.len())?;
+            Some((count_sql, count_values))
+        } else {
+            None
+        };
+
+        let (count_rows, rows) = match (count_query, row_query) {
+            (Some((count_sql, count_values)), Some((row_sql, row_values))) => {
+                crate::graphql::orm::fetch_rows_pair_with_auth::<B>(
                     db.pool(),
                     &count_sql,
                     &count_values,
-                    sample.auth_context.as_ref(),
-                )
-                .await
-                .map_err(crate::graphql::errors::loader_error_from_sqlx)?
-            } else {
-                Vec::new()
-            };
-            let rows = if needs_rows {
-                crate::graphql::orm::fetch_rows_with_auth::<B>(
-                    db.pool(),
                     &row_sql,
                     &row_values,
                     sample.auth_context.as_ref(),
                 )
                 .await
                 .map_err(crate::graphql::errors::loader_error_from_sqlx)?
-            } else {
-                Vec::new()
-            };
-            (count_rows, rows)
+            }
+            (Some((count_sql, count_values)), None) => {
+                let count_rows = crate::graphql::orm::fetch_rows_with_auth::<B>(
+                    db.pool(),
+                    &count_sql,
+                    &count_values,
+                    sample.auth_context.as_ref(),
+                )
+                .await
+                .map_err(crate::graphql::errors::loader_error_from_sqlx)?;
+                (count_rows, Vec::new())
+            }
+            (None, Some((row_sql, row_values))) => {
+                let rows = crate::graphql::orm::fetch_rows_with_auth::<B>(
+                    db.pool(),
+                    &row_sql,
+                    &row_values,
+                    sample.auth_context.as_ref(),
+                )
+                .await
+                .map_err(crate::graphql::errors::loader_error_from_sqlx)?;
+                (Vec::new(), rows)
+            }
+            (None, None) => (Vec::new(), Vec::new()),
         };
 
         let mut total_counts: HashMap<RelationKey, i64> = parent_key_order
@@ -1738,13 +1805,37 @@ where
         .collect::<Vec<_>>();
 
     // The direct query's order: the caller's, else the target's default,
-    // then the primary key as the final tie-break.
-    let mut sorts = if sample.sorts.is_empty() {
-        vec![SortExpression::unbound(T::DEFAULT_SORT.to_string())]
+    // then the primary key as the final tie-break. Deduplicate repeated
+    // columns so SQL Server never sees error 169 on duplicate ORDER BY terms.
+    let mut sorts: Vec<SortExpression> = Vec::new();
+    if sample.sorts.is_empty() {
+        if let Some(default_sort) =
+            crate::graphql::orm::sort_terms_not_ordered_by(dialect, T::DEFAULT_SORT, &sorts)
+        {
+            sorts.push(SortExpression::unbound(default_sort));
+        }
     } else {
-        sample.sorts.clone()
-    };
-    sorts.retain(|sort| !sort.clause.trim().is_empty());
+        for sort in &sample.sorts {
+            if let Some(clause) =
+                crate::graphql::orm::sort_terms_not_ordered_by(dialect, &sort.clause, &sorts)
+            {
+                debug_assert_eq!(
+                    crate::graphql::orm::count_placeholders_for(dialect, &clause),
+                    sort.values.len(),
+                    "rebuilt sort clause placeholder count must match bound values"
+                );
+                sorts.push(SortExpression {
+                    clause,
+                    values: sort.values.clone(),
+                });
+            } else {
+                debug_assert!(
+                    sort.values.is_empty(),
+                    "dropped sort clause must not discard bound values"
+                );
+            }
+        }
+    }
     for primary_key in T::PRIMARY_KEYS {
         if !sorts.iter().any(|sort| {
             crate::graphql::orm::entity_sort_orders_by_column::<T>(
@@ -1760,15 +1851,16 @@ where
         }
     }
     let render_sorts = |values: &mut Vec<SqlValue>| {
-        sorts
-            .iter()
-            .map(|sort| {
-                let rendered = dialect.normalize_sql(&sort.clause, values.len() + 1);
-                values.extend(sort.values.iter().cloned());
-                rendered
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
+        let mut rendered_all = String::new();
+        for (index, sort) in sorts.iter().enumerate() {
+            if index > 0 {
+                rendered_all.push_str(", ");
+            }
+            let rendered = dialect.normalize_sql_cow(&sort.clause, values.len() + 1);
+            values.extend(sort.values.iter().cloned());
+            rendered_all.push_str(&rendered);
+        }
+        rendered_all
     };
     // The parents' derived table and the WHERE clause, rendered after the
     // binds that precede them in the statement text.
@@ -2919,6 +3011,190 @@ mod relation_page_tests {
                 rendered.sql
             );
         }
+    }
+
+    #[test]
+    fn relation_sorts_deduplicate_fk_columns_and_preserve_bound_values() {
+        use crate::graphql::orm::{SortExpression, SqlDialect, render_select_query};
+
+        for (dialect, fk_col, qualified_fk_sort, pk_col) in [
+            (
+                DatabaseBackend::Mssql,
+                "[owner_id]",
+                "[dbo].[items].[owner_id] DESC",
+                "[id]",
+            ),
+            (
+                DatabaseBackend::Postgres,
+                "owner_id",
+                "\"items\".\"owner_id\" DESC",
+                "id",
+            ),
+            (
+                DatabaseBackend::Sqlite,
+                "owner_id",
+                "\"items\".\"owner_id\" DESC",
+                "id",
+            ),
+        ] {
+            let caller_sorts = vec![
+                SortExpression::unbound(format!("{fk_col} DESC")),
+                SortExpression {
+                    clause: format!(
+                        "{qualified_fk_sort}, (CASE WHEN rank <= ? THEN ? ELSE ? END) ASC, rank DESC"
+                    ),
+                    values: vec![SqlValue::Int(10), SqlValue::Int(1), SqlValue::Int(2)],
+                },
+                SortExpression::unbound("rank ASC".to_owned()),
+            ];
+            let sorts =
+                build_relation_sorts(dialect, &[fk_col], &caller_sorts, "rank ASC", &[pk_col]);
+
+            // Paginated window query: FK column appears once in ORDER BY, bound
+            // sort values remain in exact placeholder order before WHERE & bounds.
+            let paged = render_relation_page(
+                dialect,
+                SelectQuery {
+                    table: "items",
+                    columns: vec!["id".to_owned(), "owner_id".to_owned(), "rank".to_owned()],
+                    filter: Some(relation_key_filter(&[fk_col], &[vec![SqlValue::Int(7)]])),
+                    sorts: vec![],
+                    pagination: None,
+                    count_only: false,
+                },
+                &[pk_col],
+                fk_col,
+                &sorts,
+                &[format!(
+                    "{} AS __gom_relation_key_0",
+                    relation_key_projection(dialect, fk_col, RelationKeyPartKind::Int)
+                )],
+                &PaginationRequest {
+                    limit: Some(5),
+                    offset: 1,
+                },
+            );
+            let expected_pk = dialect.render_identifier_path(pk_col);
+            let expected_order = format!(
+                "PARTITION BY {fk_col} ORDER BY {fk_col} ASC, \
+                 (CASE WHEN rank <= {} THEN {} ELSE {} END) ASC, rank DESC, {expected_pk} ASC",
+                dialect.placeholder(1),
+                dialect.placeholder(2),
+                dialect.placeholder(3),
+            );
+            assert!(
+                paged.sql.contains(&expected_order),
+                "dialect={dialect:?} sql={}\nexpected={expected_order}",
+                paged.sql
+            );
+            assert_eq!(
+                paged.values,
+                vec![
+                    SqlValue::Int(10),
+                    SqlValue::Int(1),
+                    SqlValue::Int(2),
+                    SqlValue::Int(7),
+                    SqlValue::Int(1),
+                    SqlValue::Int(6),
+                ]
+            );
+
+            // Non-paginated query: FK column appears once and bound values follow WHERE.
+            let unpaged = render_select_query(
+                dialect,
+                &SelectQuery {
+                    table: "items",
+                    columns: vec!["id".to_owned(), "owner_id".to_owned(), "rank".to_owned()],
+                    filter: Some(relation_key_filter(&[fk_col], &[vec![SqlValue::Int(7)]])),
+                    sorts,
+                    pagination: None,
+                    count_only: false,
+                },
+            );
+            let expected_unpaged_order = format!(
+                "ORDER BY {fk_col} ASC, \
+                 (CASE WHEN rank <= {} THEN {} ELSE {} END) ASC, rank DESC, {expected_pk} ASC",
+                dialect.placeholder(2),
+                dialect.placeholder(3),
+                dialect.placeholder(4),
+            );
+            assert!(
+                unpaged.sql.contains(&expected_unpaged_order),
+                "dialect={dialect:?} sql={}\nexpected={expected_unpaged_order}",
+                unpaged.sql
+            );
+            assert_eq!(
+                unpaged.values,
+                vec![
+                    SqlValue::Int(7),
+                    SqlValue::Int(10),
+                    SqlValue::Int(1),
+                    SqlValue::Int(2),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn build_relation_sorts_deduplicates_case_differing_columns_dialect_aware() {
+        use crate::graphql::orm::{DatabaseBackend, SortExpression};
+
+        // SQL Server (CI collations): [Owner_Id] DESC duplicates FK [owner_id] and
+        // [Id] DESC satisfies PK tie-break [id].
+        let mssql_sorts = build_relation_sorts(
+            DatabaseBackend::Mssql,
+            &["[owner_id]"],
+            &[
+                SortExpression::unbound("[Owner_Id] DESC".to_owned()),
+                SortExpression::unbound("[Id] DESC".to_owned()),
+            ],
+            "rank ASC",
+            &["id"],
+        );
+        let mssql_clauses: Vec<&str> = mssql_sorts.iter().map(|s| s.clause.as_str()).collect();
+        assert_eq!(mssql_clauses, vec!["[owner_id] ASC", "[Id] DESC"]);
+
+        // SQLite: column names are ASCII case-insensitive even when quoted.
+        let sqlite_sorts = build_relation_sorts(
+            DatabaseBackend::Sqlite,
+            &["\"owner_id\""],
+            &[
+                SortExpression::unbound("\"Owner_Id\" DESC".to_owned()),
+                SortExpression::unbound("\"ID\" DESC".to_owned()),
+            ],
+            "rank ASC",
+            &["id"],
+        );
+        let sqlite_clauses: Vec<&str> = sqlite_sorts.iter().map(|s| s.clause.as_str()).collect();
+        assert_eq!(sqlite_clauses, vec!["\"owner_id\" ASC", "\"ID\" DESC"]);
+
+        // PostgreSQL: bare identifiers fold to lowercase (Owner_Id == owner_id),
+        // while double-quoted identifiers remain case-sensitive ("OwnerId" != "ownerid").
+        let pg_bare = build_relation_sorts(
+            DatabaseBackend::Postgres,
+            &["owner_id"],
+            &[
+                SortExpression::unbound("Owner_Id DESC".to_owned()),
+                SortExpression::unbound("ID DESC".to_owned()),
+            ],
+            "rank ASC",
+            &["id"],
+        );
+        let pg_bare_clauses: Vec<&str> = pg_bare.iter().map(|s| s.clause.as_str()).collect();
+        assert_eq!(pg_bare_clauses, vec!["owner_id ASC", "ID DESC"]);
+
+        let pg_quoted = build_relation_sorts(
+            DatabaseBackend::Postgres,
+            &["\"ownerid\""],
+            &[SortExpression::unbound("\"OwnerId\" DESC".to_owned())],
+            "rank ASC",
+            &["id"],
+        );
+        let pg_quoted_clauses: Vec<&str> = pg_quoted.iter().map(|s| s.clause.as_str()).collect();
+        assert_eq!(
+            pg_quoted_clauses,
+            vec!["\"ownerid\" ASC", "\"OwnerId\" DESC", "id ASC"]
+        );
     }
 }
 

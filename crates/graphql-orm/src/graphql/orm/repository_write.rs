@@ -242,7 +242,7 @@ where
     fetch_by_bound_id::<T, B>(hook_ctx, key, lock_mode).await
 }
 
-async fn fetch_by_bound_id<T, B>(
+pub(super) async fn fetch_by_bound_id<T, B>(
     hook_ctx: &mut MutationContext<'_, B>,
     key: SqlValue,
     lock_mode: RowLockMode,
@@ -1938,7 +1938,7 @@ where
     rows.first().map(T::from_row).transpose()
 }
 
-async fn fetch_by_upsert<T, B>(
+pub(super) async fn fetch_by_upsert<T, B>(
     hook_ctx: &mut MutationContext<'_, B>,
     input: &T::CreateInput,
 ) -> crate::Result<Option<T>>

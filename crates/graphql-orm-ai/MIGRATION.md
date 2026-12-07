@@ -4,11 +4,21 @@ kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
 last_reviewed: 2026-12-07
-review_by: 2027-06-04
+review_by: 2027-06-06
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.208.0: sync main 0.204.0 into the breaking release
+
+**No action** beyond the sections below. 0.208.0 combines the breaking release
+(`0.205.0`–`0.207.0`: opt-in `tool-media-image` + startup validation,
+`agql-auth` `v0.28.0`) with main's
+[0.202.0 SSE decoder, retention batching, claim backoff, and batched approval listing](#02000-to-02020-sse-decoder-fixes-retention-batching-claim-backoff-and-batched-approval-listing)
+and [0.204.0 set-based retention deletes and approval session guard](#02020-to-02040-set-based-retention-deletes-approval-session-guard-and-test-consolidation).
+No schema or data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`).
 
 ## Breaking release (unreleased)
 
@@ -1181,6 +1191,54 @@ No GraphQL SDL, AI schema-module or data migration is needed.
 **No action.** The breaking branch's test and benchmark fixtures select their
 ORM backends explicitly. Continue selecting one AI persistence backend. No
 schema or data migration is needed.
+
+## 0.202.0 to 0.204.0: set-based retention deletes, approval session guard, and test consolidation
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization invariants, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+version `0.203.0` is reserved on `next/breaking`).
+
+- **Set-based retention deletes (#1035):** `OrmAiSessionRetentionService` now
+  executes chunked retention deletes through single-statement
+  `MutationContext::delete_keys_set_bounded` (200 keys per chunk) instead of
+  per-row `delete_where` statements, preserving exact deleted-row-count checks,
+  CAS fences, transaction atomicity, and artifacts-before-attachments ordering.
+- **Defense-in-depth approval session check (#1035):** batched approval listing
+  (`OrmAiApprovalService::approvals`) now locally verifies
+  `record.session_id == session_id` in addition to the page filter before
+  decrypting or assembling approval evidence.
+- **Documentation and test hygiene (#1035, #1127, #1137):** updated rustdoc
+  references to `LocalHarnessControlPlaneHost::resolve_harnesses` (`0.4.0+`)
+  and consolidated 27 unreferenced standalone integration test files into 3
+  module suites without changing any CI- or script-referenced test binary names.
+
+No schema or data migration is needed.
+
+## 0.200.0 to 0.202.0: SSE decoder fixes, retention batching, claim backoff, and batched approval listing
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization invariants, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+version `0.201.0` is reserved on `next/breaking`).
+
+- **SSE framing fixes (#1035):** `SseDecoder` now scans incoming chunks with a
+  read cursor (removing per-frame shifting and heap copies), enforces
+  `maximum_event_bytes` per individual event rather than per multi-event HTTP
+  chunk (still failing closed on any oversized complete or incomplete event),
+  and finds the earliest `\n\n` or `\r\n\r\n` delimiter so mixed-delimiter
+  chunks never concatenate adjacent frames.
+- **Retention batching (#1035):** `OrmAiSessionRetentionService` batches
+  per-row deletes via chunked `delete_where` (verifying exact row counts) and
+  batch-loads linked runs, steps, checkpoints, and wait adoptions inside the
+  existing atomic state-machine transactions.
+- **Claim contention and approval listing (#1035):**
+  `OrmAiRunService::load_claim_candidates` reduces 4 sequential queries to 1 on
+  SQLite/PostgreSQL (2 on MSSQL, preserving SQL Server index seeks),
+  `claim_next` and `retry_transaction` use bounded jittered exponential backoff
+  instead of tight `yield_now()` spins, and `OrmAiApprovalService::approvals`
+  reuses the authorized session policy and batch-loads tool-call and run rows
+  for each page.
+
+No schema or data migration is needed.
 
 ## 0.196.0 to 0.200.0: scope key bounds, injectable session clock, and usage/waiter follow-ups
 

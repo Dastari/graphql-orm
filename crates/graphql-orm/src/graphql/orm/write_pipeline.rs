@@ -29,17 +29,21 @@
 //!    root admits its target unlocked
 //!    ([`GeneratedWriteAdmission::__read_target`]) and its plan admits each
 //!    row again under a lock.
-//! 4. **Hook dispatch** ([`MutationContext::__run_generated_write_hook`]): a
-//!    mutation hook's transaction presents the originating request only when
-//!    the caller holds the issued [`GeneratedWriteAuthority`] of this
-//!    dispatch, and the entity write decision is asked once more before each
-//!    invocation that attaches it.
+//! 4. **Hook dispatch** (`MutationContext::__run_generated_write_hook`,
+//!    crate-private): a mutation hook's transaction presents the originating
+//!    request only when invoked inside `graphql-orm` with the issued
+//!    [`GeneratedWriteAuthority`] of this dispatch, and the entity write
+//!    decision is asked once more before each invocation that attaches it.
 //!
-//! Ordinary single-row creates, updates and deletes run from request
-//! admission through commit in [`standalone_create::__run_generated_create`],
-//! [`__run_generated_update`] and [`__run_generated_delete`]. Nested create
-//! and dependent-delete plans coordinate the transactions shared by their rows.
-//! Create and upsert share the generated field-policy descriptors when both
+//! Ordinary single-row creates, nested creates, upserts, updates, deletes,
+//! bulk writes, and dependent-delete roots/steps all run inside this module
+//! (`standalone_create::__run_generated_create`,
+//! `nested_create::__run_generated_nested_create`,
+//! `graphql_upsert::__run_generated_upsert`, [`__run_generated_update`],
+//! [`__run_generated_delete`], [`__run_generated_bulk_update`],
+//! [`__run_generated_bulk_delete`], and `dependent_delete`). Generated code
+//! never calls `MutationContext::__run_generated_write_hook` directly. Create
+//! and upsert share the generated field-policy descriptors when both
 //! operations are available.
 //!
 //! # The authority
@@ -84,13 +88,13 @@
 //! written by the macros.
 //!
 //! Everything here is macro-internal and hidden from the documentation.
-//! These functions are `pub` because generated code compiles in the host's
-//! crate, so this is not a seal against host Rust code, which is trusted:
-//! host code can still run the whole pipeline itself, in order, for an entity
-//! and operation the macros generated. It cannot choose the authentication
-//! mode, scope declarations, assurance coordinate or backend of that
-//! admission, obtain an authority before the admission is complete, or
-//! present one anywhere else.
+//! Entry points that generated resolvers invoke are `pub` because generated
+//! code compiles in the host's crate, while
+//! `MutationContext::__run_generated_write_hook` is `pub(crate)` so host code
+//! cannot dispatch hooks with originating-request authority outside the
+//! pipeline. Host code cannot choose the authentication mode, scope
+//! declarations, assurance coordinate or backend of an admission, obtain an
+//! authority before admission is complete, or present one anywhere else.
 
 use super::{
     ChangeAction, DatabaseEntity, DatabaseRls, DbAuthContext, DependentDeleteGuard, Entity,
@@ -800,6 +804,55 @@ pub(crate) mod standalone_create {
         T: GeneratedCreate<B>,
         T::Row: DatabaseRls + Entity + serde::Serialize + Clone + Send + Sync + 'static,
     {
+        run_generated_create_inner(
+            ctx,
+            scope_arguments,
+            make_input,
+            None::<fn(&mut MutationContext<'_, B>) -> async_graphql::Result<()>>,
+            outcome,
+        )
+        .await
+    }
+
+    /// [`__run_generated_create`] with a request-scoped transient input
+    /// attached to the write transaction before `WriteInputTransform` and hooks
+    /// run.
+    #[doc(hidden)]
+    pub async fn __run_generated_create_with_transient<'ctx, T, B>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        make_input: impl FnOnce() -> T::Input + Send,
+        attach_transient: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<(GeneratedCreateState<'ctx, T, B>, T::Row, &'ctx Database<B>)>
+    where
+        B: WriteBackend,
+        T: GeneratedCreate<B>,
+        T::Row: DatabaseRls + Entity + serde::Serialize + Clone + Send + Sync + 'static,
+    {
+        run_generated_create_inner(
+            ctx,
+            scope_arguments,
+            make_input,
+            Some(attach_transient),
+            outcome,
+        )
+        .await
+    }
+
+    async fn run_generated_create_inner<'ctx, T, B, F>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        make_input: impl FnOnce() -> T::Input + Send,
+        attach_transient: Option<F>,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<(GeneratedCreateState<'ctx, T, B>, T::Row, &'ctx Database<B>)>
+    where
+        B: WriteBackend,
+        T: GeneratedCreate<B>,
+        T::Row: DatabaseRls + Entity + serde::Serialize + Clone + Send + Sync + 'static,
+        F: FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+    {
         crate::graphql::input_validation::require_generated_input_validation(ctx)?;
         let request = __admit_generated_write_request::<T::Row>(
             ctx,
@@ -811,9 +864,23 @@ pub(crate) mod standalone_create {
         let entity = GeneratedWriteEntity::of::<T::Row>();
         let mut input = make_input();
         let client_supplied = T::__gom_create_client_supplied(&input)?;
-        db.run_before_create(Some(ctx), entity.entity_name(), &mut input)
-            .await
-            .map_err(graphql_error_from_callback)?;
+        let mut early_tx = if let Some(attach_transient) = attach_transient {
+            let mut tx = write.begin(TransactionMode::Default).await?;
+            attach_transient(&mut tx)?;
+            {
+                let mut write_ctx =
+                    WriteInputContext::graphql_in_transaction(ctx, entity.entity_name(), &mut tx);
+                db.run_before_create_with_context(&mut write_ctx, &mut input)
+                    .await
+                    .map_err(graphql_error_from_callback)?;
+            }
+            Some(tx)
+        } else {
+            db.run_before_create(Some(ctx), entity.entity_name(), &mut input)
+                .await
+                .map_err(graphql_error_from_callback)?;
+            None
+        };
         let sql = B::DIALECT.normalize_sql(T::__GOM_INSERT_SQL, 1);
         let GeneratedCreateInsert { key, values } =
             T::__gom_prepare_create(ctx, db, &mut input, &client_supplied).await?;
@@ -821,7 +888,10 @@ pub(crate) mod standalone_create {
 
         // A create has no pre-existing target to admit or lock. Its authority is
         // tied to this admission and the transaction it starts.
-        let mut tx = write.begin(TransactionMode::Default).await?;
+        let mut tx = match early_tx.take() {
+            Some(tx) => tx,
+            None => write.begin(TransactionMode::Default).await?,
+        };
         let authority = Some((ctx, write.authority()));
         let action = ChangeAction::Created;
         {
@@ -894,6 +964,1141 @@ pub(crate) mod standalone_create {
     }
 }
 
+pub(crate) mod nested_create {
+    use super::*;
+    use crate::graphql::orm::repository_write::{
+        GeneratedSingleKeyRepository, RowLockMode, fetch_by_bound_id,
+    };
+
+    const MAX_NESTED_CREATE_CHILDREN: usize = 50;
+
+    /// Compare two MSSQL temporal string spellings at their declared SQL Server
+    /// physical type inside the active write transaction.
+    #[cfg(feature = "mssql")]
+    #[doc(hidden)]
+    pub async fn __mssql_temporal_identity_mismatch<B: WriteBackend>(
+        tx: &mut MutationContext<'_, B>,
+        sql_type: &str,
+        stored: &str,
+        expected: &str,
+    ) -> async_graphql::Result<bool> {
+        let sql = if sql_type.starts_with("DATETIMEOFFSET") {
+            "SELECT 1 AS matched WHERE @P1 = @P2 AND DATEPART(TZOFFSET, @P1) = DATEPART(TZOFFSET, @P2)"
+        } else {
+            "SELECT 1 AS matched WHERE @P1 = @P2"
+        };
+        Ok(tx
+            .fetch_rows(
+                sql,
+                &[
+                    SqlValue::String(stored.to_owned()).with_mssql_write_type(sql_type),
+                    SqlValue::String(expected.to_owned()).with_mssql_write_type(sql_type),
+                ],
+            )
+            .await
+            .map_err(graphql_error_from_sqlx)?
+            .is_empty())
+    }
+
+    /// Entity-specific hooks for a child entity participating in a generated
+    /// GraphQL nested create (`nested_create_keys`).
+    #[doc(hidden)]
+    pub trait GeneratedNestedCreateChild<B: WriteBackend>:
+        GeneratedSingleKeyRepository<RepoBackend = B> + FromSqlRow<B>
+    {
+        type NestedInput: Send + Sync;
+        type Binding: Clone + Send + Sync;
+
+        const __GOM_CREATE_MUTATION_NAME: &'static str;
+        const __GOM_INPUT_ARG_NAME: &'static str;
+
+        fn __gom_nested_context_bindings(
+            values: &mut async_graphql::indexmap::IndexMap<
+                async_graphql::Name,
+                async_graphql::Value,
+            >,
+            binding: &Self::Binding,
+        );
+
+        fn __gom_nested_into_create_input(
+            input: Self::NestedInput,
+            binding: &Self::Binding,
+        ) -> Self::CreateInput;
+
+        fn __gom_nested_supplied_key(input: &Self::CreateInput) -> Option<String>;
+
+        fn __gom_nested_client_supplied(
+            input: &Self::CreateInput,
+        ) -> async_graphql::Result<HashSet<&'static str>>;
+
+        fn __gom_nested_temporal_binding<'a>(
+            _db: &'a Database<B>,
+            binding: Self::Binding,
+            _parent_types: &'a [Option<&'static str>],
+        ) -> impl Future<Output = async_graphql::Result<Self::Binding>> + Send + 'a {
+            async move { Ok(binding) }
+        }
+
+        fn __gom_nested_input_matches_binding(
+            input: &Self::CreateInput,
+            binding: &Self::Binding,
+        ) -> bool;
+
+        fn __gom_nested_row_matches_binding<'a>(
+            hook_ctx: &'a mut MutationContext<'_, B>,
+            row: &'a Self,
+            binding: &'a Self::Binding,
+        ) -> impl Future<Output = async_graphql::Result<bool>> + Send + 'a;
+
+        fn __gom_nested_create_input_key_id(key: &Self::Id) -> (String, impl Send);
+
+        fn __gom_nested_created_row_key_id(row: &Self) -> (String, impl Send);
+    }
+
+    struct PreparedNestedCreateChild<C: GeneratedNestedCreateChild<B>, B: WriteBackend> {
+        supplied_key: Option<String>,
+        prepared_key: String,
+        key: C::Id,
+        values: Vec<SqlValue>,
+        binding: C::Binding,
+        field: async_graphql::Positioned<async_graphql::parser::types::Field>,
+        authority: GeneratedWriteAuthority,
+    }
+
+    /// Opaque prepared child rows for one relation of a nested create, plus the
+    /// parent binding they were prepared against. Private fields seal the child
+    /// write authorities.
+    #[doc(hidden)]
+    pub struct PreparedNestedCreateGroup<C: GeneratedNestedCreateChild<B>, B: WriteBackend> {
+        binding: C::Binding,
+        rows: Vec<PreparedNestedCreateChild<C, B>>,
+    }
+
+    /// Opaque prepare context handed to a nested-create parent's child
+    /// preparation callback. Keeps the parent's write admission private so
+    /// authority cannot escape, while tracking duplicate child keys across all
+    /// relations.
+    #[doc(hidden)]
+    pub struct NestedCreatePrepareContext<'p, 'ctx, B: OrmBackend> {
+        admission: &'p GeneratedWriteAdmission<'ctx, B>,
+        nested_values: async_graphql::indexmap::IndexMap<async_graphql::Name, async_graphql::Value>,
+        supplied_keys: HashSet<(&'static str, String)>,
+        child_keys: HashSet<(&'static str, String)>,
+    }
+
+    impl<'p, 'ctx, B: WriteBackend> NestedCreatePrepareContext<'p, 'ctx, B> {
+        fn new(
+            ctx: &async_graphql::Context<'_>,
+            admission: &'p GeneratedWriteAdmission<'ctx, B>,
+            input_arg_name: &str,
+            nested: bool,
+            child_count: usize,
+        ) -> async_graphql::Result<Self> {
+            let nested_values = if nested {
+                let async_graphql::Value::Object(values) =
+                    crate::graphql::input_validation::__nested_create_arguments(
+                        ctx,
+                        input_arg_name,
+                    )?
+                else {
+                    return Err(
+                        OrmPublicError::new(OrmErrorCode::InvalidInput).into_graphql_error()
+                    );
+                };
+                values
+            } else {
+                Default::default()
+            };
+            Ok(Self {
+                admission,
+                nested_values,
+                supplied_keys: HashSet::with_capacity(child_count),
+                child_keys: HashSet::with_capacity(child_count),
+            })
+        }
+
+        /// Admit, transform, check bindings and field policies, and detect
+        /// duplicate primary keys for one child relation list.
+        #[doc(hidden)]
+        pub async fn prepare_children<C>(
+            &mut self,
+            ctx: &async_graphql::Context<'_>,
+            relation_graphql_name: &str,
+            children: Vec<C::NestedInput>,
+            binding: C::Binding,
+            parent_types: &[Option<&'static str>],
+        ) -> async_graphql::Result<PreparedNestedCreateGroup<C, B>>
+        where
+            C: GeneratedNestedCreateChild<B>,
+        {
+            let values = crate::graphql::input_validation::__nested_create_list(
+                self.nested_values.shift_remove(relation_graphql_name),
+            );
+            if values.len() != children.len() {
+                return Err(OrmPublicError::new(OrmErrorCode::InvalidInput).into_graphql_error());
+            }
+            let binding = if children.is_empty() || !parent_types.iter().any(Option::is_some) {
+                binding
+            } else {
+                C::__gom_nested_temporal_binding(self.admission.db(), binding, parent_types).await?
+            };
+            let mut rows = Vec::with_capacity(children.len());
+            for (child, value) in children.into_iter().zip(values) {
+                let prepared = prepare_nested_create_child::<C, B>(
+                    ctx,
+                    self.admission,
+                    child,
+                    value,
+                    &binding,
+                )
+                .await?;
+                let table = <C as DatabaseEntity>::TABLE_NAME;
+                if prepared
+                    .supplied_key
+                    .as_deref()
+                    .is_some_and(|key| !self.supplied_keys.insert((table, key.to_owned())))
+                    || !self
+                        .child_keys
+                        .insert((table, prepared.prepared_key.clone()))
+                {
+                    return Err(OrmPublicError::with_message(
+                        OrmErrorCode::InvalidInput,
+                        "duplicate child primary key in nested create",
+                    )
+                    .into_graphql_error());
+                }
+                rows.push(prepared);
+            }
+            Ok(PreparedNestedCreateGroup { binding, rows })
+        }
+    }
+
+    /// Opaque write context handed to a nested-create parent's child write
+    /// callback. Private fields seal the transaction and outcome tracker.
+    #[doc(hidden)]
+    pub struct NestedCreateWriteContext<'tx, 'ctx, B: WriteBackend> {
+        hook_ctx: &'tx mut MutationContext<'ctx, B>,
+        outcome: &'tx MutationOutcomeTracker,
+    }
+
+    #[cfg(feature = "mssql")]
+    impl<B: WriteBackend> NestedCreateWriteContext<'_, '_, B> {
+        #[doc(hidden)]
+        pub async fn __mssql_temporal_identity_mismatch(
+            &mut self,
+            sql_type: &str,
+            stored: &str,
+            expected: &str,
+        ) -> async_graphql::Result<bool> {
+            __mssql_temporal_identity_mismatch(self.hook_ctx, sql_type, stored, expected).await
+        }
+    }
+
+    impl<C: GeneratedNestedCreateChild<B>, B: WriteBackend> PreparedNestedCreateGroup<C, B> {
+        /// Whether this prepared group has no child rows to write.
+        #[doc(hidden)]
+        pub fn is_empty(&self) -> bool {
+            self.rows.is_empty()
+        }
+
+        /// The parent key binding these child rows were prepared against.
+        #[doc(hidden)]
+        pub fn binding(&self) -> &C::Binding {
+            &self.binding
+        }
+
+        /// Verify the persisted parent still matches the prepared binding, then
+        /// write every prepared child row in list order inside the shared
+        /// transaction.
+        #[doc(hidden)]
+        pub async fn write(
+            self,
+            ctx: &async_graphql::Context<'_>,
+            tx: &mut NestedCreateWriteContext<'_, '_, B>,
+            parent_matches: bool,
+        ) -> async_graphql::Result<()> {
+            if !self.rows.is_empty() && !parent_matches {
+                return Err(OrmPublicError::forbidden().into_graphql_error());
+            }
+            for row in self.rows {
+                write_nested_create_child::<C, B>(ctx, tx.hook_ctx, tx.outcome, row).await?;
+            }
+            Ok(())
+        }
+    }
+
+    async fn prepare_nested_create_child<C, B>(
+        ctx: &async_graphql::Context<'_>,
+        parent: &GeneratedWriteAdmission<'_, B>,
+        child: C::NestedInput,
+        values: async_graphql::Value,
+        binding: &C::Binding,
+    ) -> async_graphql::Result<PreparedNestedCreateChild<C, B>>
+    where
+        B: WriteBackend,
+        C: GeneratedNestedCreateChild<B>,
+    {
+        let async_graphql::Value::Object(mut values) = values else {
+            return Err(OrmPublicError::new(OrmErrorCode::InvalidInput).into_graphql_error());
+        };
+        C::__gom_nested_context_bindings(&mut values, binding);
+        let field = crate::graphql::input_validation::__nested_create_field(
+            ctx,
+            C::__GOM_CREATE_MUTATION_NAME,
+            C::__GOM_INPUT_ARG_NAME,
+            async_graphql::Value::Object(values),
+        );
+        let child_ctx = &ctx.with_field(&field);
+        let entity = GeneratedWriteEntity::of::<C>();
+        let request = __admit_generated_nested_create_request::<C>(child_ctx, parent)?;
+        let authority = request.__admit_entity(child_ctx).await?.into_authority();
+        let db = parent.db();
+        let mut input = C::__gom_nested_into_create_input(child, binding);
+        let supplied_key = C::__gom_nested_supplied_key(&input);
+        let client_supplied = C::__gom_nested_client_supplied(&input)?;
+        db.run_before_create(Some(child_ctx), entity.entity_name(), &mut input)
+            .await
+            .map_err(graphql_error_from_callback)?;
+        if !C::__gom_nested_input_matches_binding(&input, binding) {
+            return Err(OrmPublicError::forbidden().into_graphql_error());
+        }
+        __apply_generated_create_fields(
+            db,
+            child_ctx,
+            entity.entity_name(),
+            &mut input,
+            &client_supplied,
+            C::__GOM_CREATE_FIELDS,
+            GeneratedCreateFieldMode::Create { nested: true },
+        )
+        .await?;
+        let (key, values) = C::__gom_prepare_insert(&input).map_err(graphql_error_from_sqlx)?;
+        let prepared_key = C::__gom_id_string(&key);
+        Ok(PreparedNestedCreateChild {
+            supplied_key,
+            prepared_key,
+            key,
+            values,
+            binding: binding.clone(),
+            field,
+            authority,
+        })
+    }
+
+    async fn write_nested_create_child<C, B>(
+        ctx: &async_graphql::Context<'_>,
+        tx: &mut MutationContext<'_, B>,
+        outcome: &MutationOutcomeTracker,
+        row: PreparedNestedCreateChild<C, B>,
+    ) -> async_graphql::Result<()>
+    where
+        B: WriteBackend,
+        C: GeneratedNestedCreateChild<B>,
+    {
+        let PreparedNestedCreateChild {
+            key,
+            values,
+            binding,
+            field,
+            authority,
+            ..
+        } = row;
+        let child_ctx = &ctx.with_field(&field);
+        let entity = GeneratedWriteEntity::of::<C>();
+        let sql = B::DIALECT.normalize_sql(C::__GOM_INSERT_SQL, 1);
+        let changes = mutation_changes(C::__GOM_CREATE_MUTATION_FIELDS, &values);
+        let request = Some((child_ctx, &authority));
+        let action = ChangeAction::Created;
+
+        {
+            let (id, _key_state) = C::__gom_nested_create_input_key_id(&key);
+            tx.__run_generated_write_hook(
+                &entity,
+                request,
+                MutationPhase::Before,
+                action,
+                id,
+                changes.clone(),
+                None,
+                None,
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        }
+
+        outcome.write_attempted();
+        tx.execute(&sql, &values)
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+
+        let created =
+            fetch_by_bound_id::<C, B>(tx, C::__gom_bind_id(&key), RowLockMode::CreatedRowReadback)
+                .await
+                .map_err(graphql_error_from_sqlx)?
+                .ok_or_else(|| async_graphql::Error::new("Entity not found after creation"))?;
+        if !C::__gom_nested_row_matches_binding(tx, &created, &binding).await? {
+            return Err(OrmPublicError::forbidden().into_graphql_error());
+        }
+        tx.__ensure_written_row(
+            Some(child_ctx),
+            entity.entity_name(),
+            entity.write_policy(),
+            EntityAccessSurface::GraphqlMutation,
+            &created,
+        )
+        .await
+        .map_err(graphql_error_from_callback)?;
+        let after = created
+            .__gom_capture_state()
+            .map_err(graphql_error_from_sqlx)?;
+
+        {
+            let (id, _key_state) = C::__gom_nested_created_row_key_id(&created);
+            tx.__run_generated_write_hook(
+                &entity,
+                request,
+                MutationPhase::After,
+                action,
+                id,
+                changes,
+                None,
+                Some(after),
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        }
+
+        C::__gom_queue_change(tx, action, &created)
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+        Ok(())
+    }
+
+    /// Entity-specific hooks for a parent entity with generated GraphQL
+    /// `nested_create` relations.
+    #[doc(hidden)]
+    pub trait GeneratedNestedCreateParent<B: WriteBackend> {
+        type Row: GeneratedSingleKeyRepository<RepoBackend = B> + FromSqlRow<B>;
+        type GraphqlInput: Send + Sync;
+        type ExtractedChildren: Send;
+        type PreparedChildren: Send;
+
+        const __GOM_INPUT_ARG_NAME: &'static str;
+        const __GOM_TRANSIENT_ARGUMENT: Option<&'static str> = None;
+
+        fn __gom_extract_nested_children(
+            input: Self::GraphqlInput,
+        ) -> (
+            <Self::Row as GeneratedSingleKeyRepository>::CreateInput,
+            Self::ExtractedChildren,
+            usize,
+        );
+
+        fn __gom_create_client_supplied(
+            input: &<Self::Row as GeneratedSingleKeyRepository>::CreateInput,
+        ) -> async_graphql::Result<HashSet<&'static str>>;
+
+        fn __gom_create_input_key_id(
+            key: &<Self::Row as GeneratedSingleKeyRepository>::Id,
+        ) -> (String, impl Send);
+
+        fn __gom_created_row_key_id(row: &Self::Row) -> (String, impl Send);
+
+        fn __gom_prepare_children<'a, 'p, 'ctx>(
+            ctx: &'a async_graphql::Context<'ctx>,
+            prepare: &'a mut NestedCreatePrepareContext<'p, 'ctx, B>,
+            input: &'a <Self::Row as GeneratedSingleKeyRepository>::CreateInput,
+            key: &'a <Self::Row as GeneratedSingleKeyRepository>::Id,
+            children: Self::ExtractedChildren,
+        ) -> impl Future<Output = async_graphql::Result<Self::PreparedChildren>> + Send + 'a;
+
+        fn __gom_write_children<'a, 'tx, 'ctx>(
+            ctx: &'a async_graphql::Context<'_>,
+            tx: &'a mut NestedCreateWriteContext<'tx, 'ctx, B>,
+            parent: &'a Self::Row,
+            prepared: Self::PreparedChildren,
+        ) -> impl Future<Output = async_graphql::Result<()>> + Send + 'a;
+    }
+
+    /// Keeps the nested create's resolver-scoped values alive through output
+    /// authorization. Private fields seal the admission used to dispatch hooks.
+    #[doc(hidden)]
+    pub struct GeneratedNestedCreateState<'ctx, T: GeneratedNestedCreateParent<B>, B: WriteBackend> {
+        // Rust drops fields in declaration order. Match the reverse order of
+        // the local bindings in the resolver that performed the write inline.
+        _changes: Vec<crate::graphql::orm::MutationFieldValue>,
+        _values: Vec<SqlValue>,
+        _sql: String,
+        _key: <T::Row as GeneratedSingleKeyRepository>::Id,
+        _client_supplied: HashSet<&'static str>,
+        _input: <T::Row as GeneratedSingleKeyRepository>::CreateInput,
+        _admission: GeneratedWriteAdmission<'ctx, B>,
+    }
+
+    /// Run a generated GraphQL nested create through commit. The resolver
+    /// releases the committed parent row for GraphQL output while keeping the
+    /// returned state in scope.
+    #[doc(hidden)]
+    pub async fn __run_generated_nested_create<'ctx, T, B>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        input: T::GraphqlInput,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<(
+        GeneratedNestedCreateState<'ctx, T, B>,
+        T::Row,
+        &'ctx Database<B>,
+    )>
+    where
+        B: WriteBackend,
+        T: GeneratedNestedCreateParent<B>,
+    {
+        run_generated_nested_create_inner::<T, B, _>(
+            ctx,
+            scope_arguments,
+            input,
+            None::<fn(&mut MutationContext<'_, B>) -> async_graphql::Result<()>>,
+            outcome,
+        )
+        .await
+    }
+
+    /// [`__run_generated_nested_create`] with a request-scoped transient input
+    /// attached to the write transaction before parent `WriteInputTransform`
+    /// and hooks run.
+    #[doc(hidden)]
+    pub async fn __run_generated_nested_create_with_transient<'ctx, T, B>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        input: T::GraphqlInput,
+        attach_transient: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<(
+        GeneratedNestedCreateState<'ctx, T, B>,
+        T::Row,
+        &'ctx Database<B>,
+    )>
+    where
+        B: WriteBackend,
+        T: GeneratedNestedCreateParent<B>,
+    {
+        run_generated_nested_create_inner::<T, B, _>(
+            ctx,
+            scope_arguments,
+            input,
+            Some(attach_transient),
+            outcome,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn write_nested_parent_and_children<T, B>(
+        ctx: &async_graphql::Context<'_>,
+        write: &GeneratedWriteAdmission<'_, B>,
+        entity: &GeneratedWriteEntity,
+        tx: &mut MutationContext<'_, B>,
+        outcome: &MutationOutcomeTracker,
+        sql: &str,
+        key: &<T::Row as GeneratedSingleKeyRepository>::Id,
+        values: &[SqlValue],
+        changes: &[crate::graphql::orm::MutationFieldValue],
+        prepared_children: T::PreparedChildren,
+    ) -> async_graphql::Result<T::Row>
+    where
+        B: WriteBackend,
+        T: GeneratedNestedCreateParent<B>,
+    {
+        let authority = Some((ctx, write.authority()));
+        let action = ChangeAction::Created;
+
+        {
+            let (id, _key_state) = T::__gom_create_input_key_id(key);
+            tx.__run_generated_write_hook(
+                entity,
+                authority,
+                MutationPhase::Before,
+                action,
+                id,
+                changes.to_vec(),
+                None,
+                None,
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        }
+
+        outcome.write_attempted();
+        tx.execute(sql, values)
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+
+        let row = fetch_by_bound_id::<T::Row, B>(
+            tx,
+            T::Row::__gom_bind_id(key),
+            RowLockMode::CreatedRowReadback,
+        )
+        .await
+        .map_err(graphql_error_from_sqlx)?
+        .ok_or_else(|| async_graphql::Error::new("Entity not found after creation"))?;
+        tx.__ensure_written_row(
+            Some(ctx),
+            entity.entity_name(),
+            entity.write_policy(),
+            EntityAccessSurface::GraphqlMutation,
+            &row,
+        )
+        .await
+        .map_err(graphql_error_from_callback)?;
+        let after = row.__gom_capture_state().map_err(graphql_error_from_sqlx)?;
+
+        {
+            let (id, _key_state) = T::__gom_created_row_key_id(&row);
+            tx.__run_generated_write_hook(
+                entity,
+                authority,
+                MutationPhase::After,
+                action,
+                id,
+                changes.to_vec(),
+                None,
+                Some(after),
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        }
+
+        T::Row::__gom_queue_change(tx, action, &row)
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+
+        let mut write_ctx = NestedCreateWriteContext {
+            hook_ctx: tx,
+            outcome,
+        };
+        T::__gom_write_children(ctx, &mut write_ctx, &row, prepared_children).await?;
+        Ok(row)
+    }
+
+    async fn run_generated_nested_create_inner<'ctx, T, B, F>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        graphql_input: T::GraphqlInput,
+        attach_transient: Option<F>,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<(
+        GeneratedNestedCreateState<'ctx, T, B>,
+        T::Row,
+        &'ctx Database<B>,
+    )>
+    where
+        B: WriteBackend,
+        T: GeneratedNestedCreateParent<B>,
+        F: FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+    {
+        crate::graphql::input_validation::require_generated_input_validation(ctx)?;
+        if let Some(argument) = T::__GOM_TRANSIENT_ARGUMENT {
+            crate::graphql::orm::__refuse_transient_variable_defaults(ctx, argument)?;
+        }
+        let entity = GeneratedWriteEntity::of::<T::Row>();
+        let request = __admit_generated_write_request::<T::Row>(
+            ctx,
+            GeneratedWriteKind::Create,
+            scope_arguments,
+        )?;
+        let write = request.__admit_entity(ctx).await?;
+        let db = write.db();
+        let (mut input, extracted_children, child_count) =
+            T::__gom_extract_nested_children(graphql_input);
+        if child_count > MAX_NESTED_CREATE_CHILDREN {
+            return Err(OrmPublicError::with_message(
+                OrmErrorCode::InvalidInput,
+                "nested create supports at most 50 child rows",
+            )
+            .into_graphql_error());
+        }
+        let nested = child_count != 0;
+
+        let (tx, row, changes, values, sql, key, client_supplied) = if let Some(attach_transient) =
+            attach_transient
+        {
+            let mut tx = write.begin(TransactionMode::Default).await?;
+            if let Err(error) = attach_transient(&mut tx) {
+                crate::db::log_failed_rollback(tx.rollback().await);
+                return Err(error);
+            }
+            if nested {
+                tx.__hold_events_until_commit();
+            }
+            let write_result = async {
+                let client_supplied = T::__gom_create_client_supplied(&input)?;
+                {
+                    let mut write_ctx = WriteInputContext::graphql_in_transaction(
+                        ctx,
+                        entity.entity_name(),
+                        &mut tx,
+                    );
+                    db.run_before_create_with_context(&mut write_ctx, &mut input)
+                        .await
+                        .map_err(graphql_error_from_callback)?;
+                }
+                let sql = B::DIALECT.normalize_sql(T::Row::__GOM_INSERT_SQL, 1);
+                __apply_generated_create_fields(
+                    db,
+                    ctx,
+                    entity.entity_name(),
+                    &mut input,
+                    &client_supplied,
+                    T::Row::__GOM_CREATE_FIELDS,
+                    GeneratedCreateFieldMode::Create { nested },
+                )
+                .await?;
+                let (key, values) =
+                    T::Row::__gom_prepare_insert(&input).map_err(graphql_error_from_sqlx)?;
+                let mut prepare = NestedCreatePrepareContext::new(
+                    ctx,
+                    &write,
+                    T::__GOM_INPUT_ARG_NAME,
+                    nested,
+                    child_count,
+                )?;
+                let prepared_children =
+                    T::__gom_prepare_children(ctx, &mut prepare, &input, &key, extracted_children)
+                        .await?;
+                let changes = mutation_changes(T::Row::__GOM_CREATE_MUTATION_FIELDS, &values);
+                let row = write_nested_parent_and_children::<T, B>(
+                    ctx,
+                    &write,
+                    &entity,
+                    &mut tx,
+                    outcome,
+                    &sql,
+                    &key,
+                    &values,
+                    &changes,
+                    prepared_children,
+                )
+                .await?;
+                Ok::<_, async_graphql::Error>((row, changes, values, sql, key, client_supplied))
+            }
+            .await;
+            match write_result {
+                Ok((row, changes, values, sql, key, client_supplied)) => {
+                    (tx, row, changes, values, sql, key, client_supplied)
+                }
+                Err(error) => {
+                    crate::db::log_failed_rollback(tx.rollback().await);
+                    return Err(error);
+                }
+            }
+        } else {
+            let client_supplied = T::__gom_create_client_supplied(&input)?;
+            db.run_before_create(Some(ctx), entity.entity_name(), &mut input)
+                .await
+                .map_err(graphql_error_from_callback)?;
+            let sql = B::DIALECT.normalize_sql(T::Row::__GOM_INSERT_SQL, 1);
+            __apply_generated_create_fields(
+                db,
+                ctx,
+                entity.entity_name(),
+                &mut input,
+                &client_supplied,
+                T::Row::__GOM_CREATE_FIELDS,
+                GeneratedCreateFieldMode::Create { nested },
+            )
+            .await?;
+            let (key, values) =
+                T::Row::__gom_prepare_insert(&input).map_err(graphql_error_from_sqlx)?;
+            let mut prepare = NestedCreatePrepareContext::new(
+                ctx,
+                &write,
+                T::__GOM_INPUT_ARG_NAME,
+                nested,
+                child_count,
+            )?;
+            let prepared_children =
+                T::__gom_prepare_children(ctx, &mut prepare, &input, &key, extracted_children)
+                    .await?;
+            let changes = mutation_changes(T::Row::__GOM_CREATE_MUTATION_FIELDS, &values);
+            let mut tx = write.begin(TransactionMode::Default).await?;
+            if nested {
+                tx.__hold_events_until_commit();
+            }
+            let write_result = write_nested_parent_and_children::<T, B>(
+                ctx,
+                &write,
+                &entity,
+                &mut tx,
+                outcome,
+                &sql,
+                &key,
+                &values,
+                &changes,
+                prepared_children,
+            )
+            .await;
+            match write_result {
+                Ok(row) => (tx, row, changes, values, sql, key, client_supplied),
+                Err(error) => {
+                    crate::db::log_failed_rollback(tx.rollback().await);
+                    return Err(error);
+                }
+            }
+        };
+
+        tx.commit_and_emit_tracked(Some(outcome))
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+        let state = GeneratedNestedCreateState {
+            _changes: changes,
+            _values: values,
+            _sql: sql,
+            _key: key,
+            _client_supplied: client_supplied,
+            _input: input,
+            _admission: write,
+        };
+        Ok((state, row, db))
+    }
+}
+
+pub(crate) mod graphql_upsert {
+    use super::*;
+    use crate::graphql::orm::repository_write::{GeneratedUpsertRepository, fetch_by_upsert};
+
+    /// Entity-specific hooks for a generated GraphQL `upsert` resolver.
+    #[doc(hidden)]
+    pub trait GeneratedUpsert<B: WriteBackend> {
+        type Row: GeneratedUpsertRepository<RepoBackend = B>
+            + GeneratedUpsertLookup<
+                Backend = B,
+                Input = <Self::Row as GeneratedUpsertRepository>::CreateInput,
+            > + FromSqlRow<B>;
+        type BoundKeys: Send + Sync;
+
+        const __GOM_UPSERT_ACKNOWLEDGE: bool = false;
+        const __GOM_HAS_BOUND_KEYS: bool = false;
+        const __GOM_TRANSIENT_ARGUMENT: Option<&'static str> = None;
+
+        fn __gom_upsert_client_supplied(
+            input: &<Self::Row as GeneratedUpsertRepository>::CreateInput,
+        ) -> async_graphql::Result<HashSet<&'static str>>;
+
+        fn __gom_resolve_principal_keys(
+            ctx: &async_graphql::Context<'_>,
+        ) -> async_graphql::Result<Self::BoundKeys>;
+
+        fn __gom_assign_principal_keys(
+            _keys: &Self::BoundKeys,
+            _input: &mut <Self::Row as GeneratedUpsertRepository>::CreateInput,
+        ) -> async_graphql::Result<()> {
+            Ok(())
+        }
+
+        fn __gom_matches_principal_keys<'a>(
+            _hook_ctx: &'a mut MutationContext<'_, B>,
+            _keys: &'a Self::BoundKeys,
+            _row: &'a Self::Row,
+        ) -> impl Future<Output = async_graphql::Result<bool>> + Send + 'a {
+            async move { Ok(true) }
+        }
+
+        fn __gom_matches_created_event_id<'a>(
+            _hook_ctx: &'a mut MutationContext<'_, B>,
+            written_id: &'a str,
+            created_event_id: &'a str,
+        ) -> impl Future<Output = async_graphql::Result<bool>> + Send + 'a {
+            async move { Ok(written_id == created_event_id) }
+        }
+    }
+
+    /// Keeps the upsert's resolver-scoped values alive through notification
+    /// and output authorization. Private fields seal the admission used to
+    /// dispatch hooks.
+    #[doc(hidden)]
+    pub struct GeneratedUpsertState<'ctx, T: GeneratedUpsert<B>, B: WriteBackend> {
+        // Rust drops fields in declaration order. Match the reverse order of
+        // the local bindings in the resolver that performed the write inline.
+        _changes: Vec<crate::graphql::orm::MutationFieldValue>,
+        _values: Vec<SqlValue>,
+        _sql: String,
+        _current: Option<T::Row>,
+        _client_supplied: HashSet<&'static str>,
+        _input: <T::Row as GeneratedUpsertRepository>::CreateInput,
+        _bound_keys: T::BoundKeys,
+        _admission: GeneratedWriteAdmission<'ctx, B>,
+    }
+
+    /// Outcome of a generated GraphQL `upsert` through commit.
+    #[doc(hidden)]
+    pub enum GeneratedUpsertOutcome<'ctx, T, B: OrmBackend> {
+        /// An acknowledging `Before` hook accepted the locked existing row
+        /// without executing DML, `After` hooks, `Changed` events, or
+        /// post-commit notifications.
+        Unchanged { row: T, db: &'ctx Database<B> },
+        /// The upsert inserted or updated a row and committed.
+        Written {
+            action: ChangeAction,
+            row: T,
+            db: &'ctx Database<B>,
+        },
+    }
+
+    /// Run a generated GraphQL `upsert` mutation through commit. The resolver
+    /// handles its entity-specific notifications (for `Written`) and GraphQL
+    /// output release (for both `Unchanged` and `Written`) while keeping the
+    /// returned state in scope.
+    #[doc(hidden)]
+    pub async fn __run_generated_upsert<'ctx, T, B>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        make_input: impl FnOnce() -> <T::Row as GeneratedUpsertRepository>::CreateInput + Send,
+        store_transient: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<(
+        GeneratedUpsertState<'ctx, T, B>,
+        GeneratedUpsertOutcome<'ctx, T::Row, B>,
+    )>
+    where
+        B: WriteBackend,
+        T: GeneratedUpsert<B>,
+    {
+        crate::graphql::input_validation::require_generated_input_validation(ctx)?;
+        if let Some(argument) = T::__GOM_TRANSIENT_ARGUMENT {
+            crate::graphql::orm::__refuse_transient_variable_defaults(ctx, argument)?;
+        }
+        let entity = GeneratedWriteEntity::of::<T::Row>();
+        let request = __admit_generated_write_request::<T::Row>(
+            ctx,
+            GeneratedWriteKind::Upsert,
+            scope_arguments,
+        )?;
+        // A principal-bound key is resolved from the verified request before
+        // the entity policy, the transaction and any read or write; a failed
+        // binding refuses the mutation.
+        let bound_keys = T::__gom_resolve_principal_keys(ctx)?;
+        let write = request.__admit_entity(ctx).await?;
+        let authority = Some((ctx, write.authority()));
+        let db = write.db();
+        let mut input = make_input();
+        T::__gom_assign_principal_keys(&bound_keys, &mut input)?;
+        let client_supplied = T::__gom_upsert_client_supplied(&input)?;
+        let mut hook_ctx = write.begin(TransactionMode::StateMachine).await?;
+        store_transient(&mut hook_ctx)?;
+        {
+            let mut write_ctx =
+                WriteInputContext::graphql_in_transaction(ctx, entity.entity_name(), &mut hook_ctx);
+            db.run_before_upsert_with_context(
+                &mut write_ctx,
+                &mut input as &mut (dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        }
+        // The input transform cannot replace a principal-bound key.
+        T::__gom_assign_principal_keys(&bound_keys, &mut input)?;
+        T::Row::__gom_upsert_validate_input(&input).map_err(graphql_error_from_sqlx)?;
+
+        // Target admission. The runtime looks the conflict key up itself,
+        // locked, in this transaction.
+        let current_entity = write
+            .__lookup_upsert_target::<T::Row>(ctx, &mut hook_ctx, &input)
+            .await?;
+        // Before any policy callback, hook or statement.
+        if T::__GOM_HAS_BOUND_KEYS
+            && let Some(current) = current_entity.as_ref()
+            && !T::__gom_matches_principal_keys(&mut hook_ctx, &bound_keys, current).await?
+        {
+            return Err(hook_ctx.__refuse_principal_key_mismatch(outcome));
+        }
+        // The row write decision on the row the key found, if any.
+        write.__admit_upsert_target::<T::Row>(ctx).await?;
+        let denied_columns = __apply_generated_create_fields(
+            db,
+            ctx,
+            entity.entity_name(),
+            &mut input,
+            &client_supplied,
+            T::Row::__GOM_CREATE_FIELDS,
+            GeneratedCreateFieldMode::Upsert {
+                current: current_entity.as_ref().map(|row| row as _),
+            },
+        )
+        .await?;
+
+        let action = if current_entity.is_some() {
+            ChangeAction::Updated
+        } else {
+            ChangeAction::Created
+        };
+        let before_state = current_entity
+            .as_ref()
+            .map(T::Row::__gom_upsert_capture_state)
+            .transpose()
+            .map_err(graphql_error_from_sqlx)?;
+        let update_columns: Vec<&'static str> = T::Row::__GOM_UPSERT_CHANGE_FIELDS
+            .iter()
+            .zip(T::Row::__GOM_UPSERT_UPDATE_COLUMNS.iter())
+            .filter(|(column, _)| !denied_columns.contains(column))
+            .map(|(_, rendered)| *rendered)
+            .collect();
+        let sql = B::DIALECT.normalize_sql(
+            &crate::graphql::orm::render_upsert_sql_with_clock(
+                B::DIALECT,
+                T::Row::TABLE_NAME,
+                T::Row::__GOM_UPSERT_INSERT_COLUMNS,
+                T::Row::__GOM_UPSERT_INSERT_VALUES,
+                T::Row::__GOM_UPSERT_CONFLICT_COLUMNS,
+                &update_columns,
+                T::Row::__gom_upsert_clock(),
+                T::Row::__GOM_UPSERT_MANAGED_VERSION_COLUMN,
+            ),
+            1,
+        );
+        let (created_pk_id, bind_values) =
+            T::Row::__gom_prepare_upsert(&input).map_err(graphql_error_from_sqlx)?;
+        let event_id = current_entity
+            .as_ref()
+            .map(T::Row::__gom_upsert_entity_id)
+            .unwrap_or(created_pk_id);
+        let created_event_id =
+            (T::__GOM_HAS_BOUND_KEYS && current_entity.is_none()).then(|| event_id.clone());
+        let changes = if action == ChangeAction::Updated {
+            let change_binds = T::Row::__gom_upsert_update_change_binds(&input)
+                .map_err(graphql_error_from_sqlx)?;
+            let mut changes = mutation_changes(T::Row::__GOM_UPSERT_CHANGE_FIELDS, &change_binds);
+            changes.retain(|change| !denied_columns.contains(&change.field.as_str()));
+            changes
+        } else {
+            mutation_changes(T::Row::__GOM_CREATE_MUTATION_FIELDS, &bind_values)
+        };
+
+        let acknowledgement = (T::__GOM_UPSERT_ACKNOWLEDGE && current_entity.is_some())
+            .then(|| hook_ctx.__arm_write_acknowledgement());
+        let before_hook = hook_ctx
+            .__run_generated_write_hook(
+                &entity,
+                authority,
+                MutationPhase::Before,
+                action,
+                event_id,
+                changes.clone(),
+                before_state.clone(),
+                None,
+            )
+            .await
+            .map_err(graphql_error_from_callback);
+        let acknowledged = match acknowledgement {
+            Some(scope) => hook_ctx.__finish_write_acknowledgement(scope),
+            None => false,
+        };
+        before_hook?;
+        if let (true, Some(existing)) = (acknowledged, current_entity.as_ref()) {
+            let existing = existing.clone();
+            hook_ctx
+                .commit_and_emit_tracked(Some(outcome))
+                .await
+                .map_err(graphql_error_from_sqlx)?;
+            let state = GeneratedUpsertState {
+                _changes: changes,
+                _values: bind_values,
+                _sql: sql,
+                _current: current_entity,
+                _client_supplied: client_supplied,
+                _input: input,
+                _bound_keys: bound_keys,
+                _admission: write,
+            };
+            return Ok((
+                state,
+                GeneratedUpsertOutcome::Unchanged { row: existing, db },
+            ));
+        }
+
+        if let Some(current) = current_entity.as_ref() {
+            current
+                .__gom_upsert_require_version_headroom()
+                .map_err(graphql_error_from_sqlx)?;
+        }
+        outcome.write_attempted();
+        hook_ctx
+            .execute(&sql, &bind_values)
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+        let row = fetch_by_upsert::<T::Row, B>(&mut hook_ctx, &input)
+            .await
+            .map_err(graphql_error_from_sqlx)?
+            .ok_or_else(|| {
+                if T::__GOM_HAS_BOUND_KEYS {
+                    hook_ctx.__refuse_principal_key_mismatch(outcome)
+                } else {
+                    async_graphql::Error::new("Entity not found after upsert")
+                }
+            })?;
+        if T::__GOM_HAS_BOUND_KEYS {
+            let written_id = row.__gom_upsert_entity_id();
+            let id_mismatch = match created_event_id.as_deref() {
+                Some(expected) => {
+                    !T::__gom_matches_created_event_id(&mut hook_ctx, &written_id, expected).await?
+                }
+                None => false,
+            };
+            if !T::__gom_matches_principal_keys(&mut hook_ctx, &bound_keys, &row).await?
+                || id_mismatch
+            {
+                return Err(hook_ctx.__refuse_principal_key_mismatch(outcome));
+            }
+        }
+        hook_ctx
+            .__ensure_written_row(
+                Some(ctx),
+                entity.entity_name(),
+                entity.write_policy(),
+                EntityAccessSurface::GraphqlMutation,
+                &row as &(dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        T::Row::__gom_upsert_require_version_advanced(current_entity.as_ref(), &row)
+            .map_err(graphql_error_from_sqlx)?;
+        let after_state = Some(
+            row.__gom_upsert_capture_state()
+                .map_err(graphql_error_from_sqlx)?,
+        );
+        hook_ctx
+            .__run_generated_write_hook(
+                &entity,
+                authority,
+                MutationPhase::After,
+                action,
+                row.__gom_upsert_entity_id(),
+                changes.clone(),
+                before_state,
+                after_state,
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        T::Row::__gom_upsert_queue_change(&mut hook_ctx, action, &row)
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+        hook_ctx
+            .commit_and_emit_tracked(Some(outcome))
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+        let state = GeneratedUpsertState {
+            _changes: changes,
+            _values: bind_values,
+            _sql: sql,
+            _current: current_entity,
+            _client_supplied: client_supplied,
+            _input: input,
+            _bound_keys: bound_keys,
+            _admission: write,
+        };
+        Ok((state, GeneratedUpsertOutcome::Written { action, row, db }))
+    }
+}
+
 /// Entity-specific parts of an ordinary single-row generated delete.
 #[doc(hidden)]
 pub trait GeneratedDelete: GeneratedWriteConfig + Sized
@@ -943,6 +2148,73 @@ where
         + Sync
         + 'static,
 {
+    run_generated_delete_inner(
+        ctx,
+        scope_arguments,
+        bind_key,
+        expected_version,
+        |_| Ok(()),
+        outcome,
+    )
+    .await
+}
+
+/// [`__run_generated_delete`] with a request-scoped transient input attached
+/// to the write transaction before hooks run.
+#[doc(hidden)]
+pub async fn __run_generated_delete_with_transient<'ctx, T, B>(
+    ctx: &async_graphql::Context<'ctx>,
+    scope_arguments: &[(&str, &str)],
+    bind_key: impl FnOnce() -> SqlValue + Send,
+    expected_version: Option<i64>,
+    attach_transient: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+    outcome: &MutationOutcomeTracker,
+) -> async_graphql::Result<GeneratedDeleteOutcome<'ctx, T, B>>
+where
+    B: WriteBackend,
+    T: DatabaseEntity
+        + DatabaseRls
+        + Entity
+        + FromSqlRow<B>
+        + GeneratedDelete<Backend = B>
+        + serde::Serialize
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
+    run_generated_delete_inner(
+        ctx,
+        scope_arguments,
+        bind_key,
+        expected_version,
+        attach_transient,
+        outcome,
+    )
+    .await
+}
+
+async fn run_generated_delete_inner<'ctx, T, B>(
+    ctx: &async_graphql::Context<'ctx>,
+    scope_arguments: &[(&str, &str)],
+    bind_key: impl FnOnce() -> SqlValue + Send,
+    expected_version: Option<i64>,
+    attach_transient: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+    outcome: &MutationOutcomeTracker,
+) -> async_graphql::Result<GeneratedDeleteOutcome<'ctx, T, B>>
+where
+    B: WriteBackend,
+    T: DatabaseEntity
+        + DatabaseRls
+        + Entity
+        + FromSqlRow<B>
+        + GeneratedDelete<Backend = B>
+        + serde::Serialize
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
     if ctx.data_opt::<DependentDeleteGuard>().is_some() {
         return Err(async_graphql::Error::new(
             "Dependent delete effect plan unavailable",
@@ -952,6 +2224,7 @@ where
         __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::Delete, scope_arguments)?;
     let write = request.__admit_entity(ctx).await?;
     let mut tx = write.begin(TransactionMode::StateMachine).await?;
+    attach_transient(&mut tx)?;
 
     let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
     let predicate = format!("{column} = {}", B::placeholder(1));
@@ -1112,6 +2385,75 @@ where
         + Sync
         + 'static,
 {
+    run_generated_update_inner(
+        ctx,
+        scope_arguments,
+        bind_key,
+        make_input,
+        expected_version,
+        |_| Ok(()),
+        outcome,
+    )
+    .await
+}
+
+/// [`__run_generated_update`] with a request-scoped transient input attached
+/// to the write transaction before `WriteInputTransform` and hooks run.
+#[doc(hidden)]
+pub async fn __run_generated_update_with_transient<'ctx, T, B>(
+    ctx: &async_graphql::Context<'ctx>,
+    scope_arguments: &[(&str, &str)],
+    bind_key: impl FnOnce() -> SqlValue + Send,
+    make_input: impl FnOnce() -> T::Input + Send,
+    expected_version: Option<i64>,
+    attach_transient: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+    outcome: &MutationOutcomeTracker,
+) -> async_graphql::Result<GeneratedUpdateOutcome<'ctx, T, B>>
+where
+    B: WriteBackend,
+    T: DatabaseRls
+        + Entity
+        + FromSqlRow<B>
+        + GeneratedUpdate<Backend = B>
+        + serde::Serialize
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
+    run_generated_update_inner(
+        ctx,
+        scope_arguments,
+        bind_key,
+        make_input,
+        expected_version,
+        attach_transient,
+        outcome,
+    )
+    .await
+}
+
+async fn run_generated_update_inner<'ctx, T, B>(
+    ctx: &async_graphql::Context<'ctx>,
+    scope_arguments: &[(&str, &str)],
+    bind_key: impl FnOnce() -> SqlValue + Send,
+    make_input: impl FnOnce() -> T::Input + Send,
+    expected_version: Option<i64>,
+    attach_transient: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+    outcome: &MutationOutcomeTracker,
+) -> async_graphql::Result<GeneratedUpdateOutcome<'ctx, T, B>>
+where
+    B: WriteBackend,
+    T: DatabaseRls
+        + Entity
+        + FromSqlRow<B>
+        + GeneratedUpdate<Backend = B>
+        + serde::Serialize
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
     crate::graphql::input_validation::require_generated_input_validation(ctx)?;
     let request =
         __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::Update, scope_arguments)?;
@@ -1120,6 +2462,7 @@ where
     let mut input = make_input();
     let client_supplied = T::__gom_validate_update(&input)?;
     let mut tx = write.begin(TransactionMode::StateMachine).await?;
+    attach_transient(&mut tx)?;
 
     let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
     let predicate = format!("{column} = {}", B::placeholder(1));
@@ -1232,6 +2575,743 @@ where
         .await
         .map_err(graphql_error_from_sqlx)?;
     Ok(GeneratedUpdateOutcome::Updated { row, db })
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub(crate) mod dependent_delete {
+    use super::*;
+    use crate::graphql::orm::{
+        MutationLimit, StaticCommittedNotification, StaticDeleteBackend, StaticDeleteEntity,
+        StaticDeleteRow, StaticDependentDeletes, StaticPreparedWrite, StaticRejection,
+        StaticWriteCompletion, StaticWriteResult,
+    };
+
+    /// Check dependent-delete (`SET NULL`) GraphQL update fields in declaration
+    /// order. Unlike ordinary single-row updates, a denied field always refuses
+    /// instead of silently clearing the field, even when
+    /// `FieldPolicy::ignore_denied_field_write` is enabled.
+    async fn check_dependent_update_fields<B: OrmBackend, I>(
+        db: &Database<B>,
+        ctx: &async_graphql::Context<'_>,
+        entity: &'static str,
+        current: &(dyn Any + Send + Sync),
+        input: &I,
+        supplied: &HashSet<&'static str>,
+        fields: &[GeneratedUpdateField<I>],
+    ) -> async_graphql::Result<()> {
+        for field in fields {
+            if !field.graphql_check.applies(field.name, supplied) {
+                continue;
+            }
+            let Some(value) = (field.value)(input) else {
+                continue;
+            };
+            let allowed = db
+                .check_field_write(
+                    ctx,
+                    entity,
+                    field.name,
+                    field.policy,
+                    Some(current),
+                    Some(value),
+                )
+                .await
+                .map_err(graphql_error_from_callback)?;
+            if !allowed {
+                return Err(async_graphql::Error::new("Dependent delete refused"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Outcome of a generated GraphQL root delete on a `dependent_deletes`
+    /// entity. Root field errors use the outer GraphQL result.
+    #[doc(hidden)]
+    pub enum GeneratedDependentDeleteOutcome {
+        NotFound,
+        Rejected(StaticRejection),
+        Deleted,
+    }
+
+    /// Entity-specific hooks for an opted-in `dependent_deletes` entity.
+    ///
+    /// Both direct root deletes and planned dependent cascade/set-null steps
+    /// delegate request admission, entity admission, target locking, field
+    /// policy checks, hooks, DML, post-image checks, and event queueing to
+    /// runtime pipeline helpers through this trait.
+    #[doc(hidden)]
+    pub trait GeneratedDependentWrite<B: StaticDeleteBackend>:
+        DatabaseEntity
+        + DatabaseRls
+        + Entity
+        + FromSqlRow<B>
+        + GeneratedDelete<Backend = B>
+        + GeneratedUpdate<Backend = B>
+        + StaticDeleteEntity<B>
+        + serde::Serialize
+        + Clone
+        + Send
+        + Sync
+        + 'static
+    where
+        <Self as GeneratedUpdate>::Input: Clone,
+    {
+        const __GOM_HAS_NOTIFY: bool;
+        const __GOM_UPDATE_TRANSIENT_ARGUMENT: Option<&'static str> = None;
+        const __GOM_DEPENDENT_UPDATE_FIELDS: &'static [GeneratedUpdateField<
+            <Self as GeneratedUpdate>::Input,
+        >];
+
+        fn __gom_dependent_key(&self) -> SqlValue;
+
+        fn __gom_dependent_delete_scope_arguments(&self) -> Vec<(&'static str, String)> {
+            Vec::new()
+        }
+
+        fn __gom_dependent_update_scope_arguments(&self) -> Vec<(&'static str, String)> {
+            Vec::new()
+        }
+
+        fn __gom_dependent_null_input(
+            nulls: Vec<String>,
+        ) -> async_graphql::Result<<Self as GeneratedUpdate>::Input>;
+
+        fn __gom_dependent_reset_principal_keys(_input: &mut <Self as GeneratedUpdate>::Input) {}
+
+        fn __gom_dependent_build_update_assignments(
+            input: &<Self as GeneratedUpdate>::Input,
+        ) -> async_graphql::Result<GeneratedUpdateAssignments>;
+
+        fn __gom_dependent_notify<'a>(
+            self,
+            _ctx: &'a async_graphql::Context<'_>,
+            _db: &'a Database<B>,
+            _action: ChangeAction,
+        ) -> impl Future<Output = async_graphql::Result<()>> + Send + 'a {
+            std::future::ready(Ok(()))
+        }
+    }
+
+    fn rejection_from_code(code: OrmErrorCode, message: &str) -> StaticRejection {
+        StaticRejection::new(message, Some(code.as_str().to_owned()))
+    }
+
+    fn rejection_from_graphql_error(error: async_graphql::Error) -> StaticRejection {
+        let code = error
+            .extensions
+            .as_ref()
+            .and_then(|ext| ext.get("code"))
+            .and_then(|value| match value {
+                async_graphql::Value::String(code) => Some(code.clone()),
+                _ => None,
+            });
+        StaticRejection::new(error.message, code)
+    }
+
+    /// Run a generated GraphQL root delete on a `dependent_deletes` entity.
+    /// Admits the root unlocked first so denials precede graph locks and
+    /// discovery, then runs the bounded dependent-delete plan.
+    #[doc(hidden)]
+    pub async fn __run_generated_dependent_delete<'ctx, T, B>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        bind_key: impl FnOnce() -> SqlValue + Send,
+        expected_version: Option<i64>,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<GeneratedDependentDeleteOutcome>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        run_generated_dependent_delete_inner::<T, B, _>(
+            ctx,
+            scope_arguments,
+            bind_key,
+            expected_version,
+            None::<fn(&mut MutationContext<'_, B>) -> async_graphql::Result<()>>,
+            outcome,
+        )
+        .await
+    }
+
+    /// [`__run_generated_dependent_delete`] with a request-scoped transient
+    /// input attached to the dependent-delete transaction before hooks run.
+    #[doc(hidden)]
+    pub async fn __run_generated_dependent_delete_with_transient<'ctx, T, B>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        bind_key: impl FnOnce() -> SqlValue + Send,
+        expected_version: Option<i64>,
+        attach_transient: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<GeneratedDependentDeleteOutcome>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        run_generated_dependent_delete_inner::<T, B, _>(
+            ctx,
+            scope_arguments,
+            bind_key,
+            expected_version,
+            Some(attach_transient),
+            outcome,
+        )
+        .await
+    }
+
+    async fn run_generated_dependent_delete_inner<'ctx, T, B, F>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        bind_key: impl FnOnce() -> SqlValue + Send,
+        expected_version: Option<i64>,
+        attach_transient: Option<F>,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<GeneratedDependentDeleteOutcome>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+        F: FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+    {
+        let request =
+            __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::Delete, scope_arguments)?;
+        let write = request.__admit_entity(ctx).await?;
+        let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
+        let predicate = format!("{column} = {}", B::placeholder(1));
+        let key = bind_key();
+        let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+        // The root admits its target unlocked first; the plan locks and
+        // re-admits every row it writes.
+        let Some(row) = write.__read_target(ctx, target).await? else {
+            return Ok(GeneratedDependentDeleteOutcome::NotFound);
+        };
+        if expected_version.is_some() && row.__gom_delete_version() != expected_version {
+            return Err(OrmPublicError::new(OrmErrorCode::Conflict).into_graphql_error());
+        }
+        let registry = ctx.data::<StaticDependentDeletes<B>>()?;
+        // The plan's own writes and commit are not tracked here, so an error
+        // once it runs reports `unknown`.
+        outcome.commit_started();
+        let rejection = match attach_transient {
+            Some(attach_transient) => {
+                registry
+                    .delete_with_transient::<T>(ctx, key, expected_version, attach_transient)
+                    .await?
+            }
+            None => registry.delete::<T>(ctx, key, expected_version).await?,
+        };
+        Ok(match rejection {
+            Some(rejection) => GeneratedDependentDeleteOutcome::Rejected(rejection),
+            None => GeneratedDependentDeleteOutcome::Deleted,
+        })
+    }
+
+    /// Select dependent rows matching `column_sql = value` within `limit`,
+    /// returning boxed rows for `StaticDeleteEntity::select`.
+    #[doc(hidden)]
+    pub async fn __select_dependent_rows<T, B>(
+        tx: &mut MutationContext<'_, B>,
+        column_sql: &str,
+        value: SqlValue,
+        limit: usize,
+    ) -> async_graphql::Result<Vec<StaticDeleteRow>>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        let clause = format!("{column_sql} = {}", B::placeholder(1));
+        let limit = MutationLimit::new(limit as u32)
+            .map_err(|_| async_graphql::Error::new("Dependent delete refused"))?;
+        let rows = EntityQuery::<T, B>::new()
+            .where_values(&clause, vec![value])
+            .fetch_bounded_mutation_sentinel_in_transaction(tx, limit)
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+        Ok(rows
+            .into_iter()
+            .map(|entity| StaticDeleteRow {
+                key: entity.__gom_dependent_key(),
+                entity: Arc::new(entity),
+            })
+            .collect())
+    }
+
+    /// Prepare one row in a dependent-delete plan: a cascade/root delete when
+    /// `nulls` is empty, or a `SET NULL` update otherwise.
+    #[doc(hidden)]
+    pub async fn __prepare_dependent_write<T, B>(
+        ctx: &async_graphql::Context<'_>,
+        tx: &mut MutationContext<'_, B>,
+        row: StaticDeleteRow,
+        nulls: Vec<String>,
+        expected: Option<i64>,
+    ) -> async_graphql::Result<StaticWriteResult<Box<dyn StaticPreparedWrite<B>>>>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        let entity = row
+            .entity
+            .downcast_ref::<T>()
+            .ok_or_else(|| async_graphql::Error::new("Dependent delete refused"))?;
+        if nulls.is_empty() {
+            prepare_dependent_delete::<T, B>(ctx, tx, entity, expected).await
+        } else {
+            let input = T::__gom_dependent_null_input(nulls)?;
+            prepare_dependent_update::<T, B>(ctx, tx, entity, expected, input).await
+        }
+    }
+
+    struct CommittedDependentNotification<T, B: StaticDeleteBackend> {
+        entity: T,
+        action: ChangeAction,
+        _marker: PhantomData<fn() -> B>,
+    }
+
+    impl<T, B> StaticCommittedNotification<B> for CommittedDependentNotification<T, B>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        fn notify<'a>(
+            self: Box<Self>,
+            ctx: &'a async_graphql::Context<'_>,
+            db: &'a Database<B>,
+        ) -> futures::future::BoxFuture<'a, async_graphql::Result<()>> {
+            Box::pin(async move {
+                self.entity
+                    .__gom_dependent_notify(ctx, db, self.action)
+                    .await
+            })
+        }
+    }
+
+    struct PreparedDependentDelete<T, B: StaticDeleteBackend> {
+        key: SqlValue,
+        scope_arguments: Vec<(&'static str, String)>,
+        expected_version: Option<i64>,
+        before_state: super::super::EntityState,
+        _marker: PhantomData<fn() -> (T, B)>,
+    }
+
+    async fn prepare_dependent_delete<T, B>(
+        ctx: &async_graphql::Context<'_>,
+        tx: &mut MutationContext<'_, B>,
+        entity: &T,
+        expected_version: Option<i64>,
+    ) -> async_graphql::Result<StaticWriteResult<Box<dyn StaticPreparedWrite<B>>>>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        let scope_arguments = entity.__gom_dependent_delete_scope_arguments();
+        let scope_refs: Vec<(&str, &str)> = scope_arguments
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let request =
+            __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::Delete, &scope_refs)?;
+        let write = request.__admit_entity(ctx).await?;
+        let key = entity.__gom_dependent_key();
+        let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
+        let predicate = format!("{column} = {}", B::placeholder(1));
+        let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+        let Some(locked) = write.__lock_target(ctx, tx, target).await? else {
+            return Ok(StaticWriteResult::Rejected(rejection_from_code(
+                OrmErrorCode::NotFound,
+                "Entity not found",
+            )));
+        };
+        if expected_version.is_some() && locked.__gom_delete_version() != expected_version {
+            return Err(OrmPublicError::new(OrmErrorCode::Conflict).into_graphql_error());
+        }
+        let write_entity = GeneratedWriteEntity::of::<T>();
+        let before_state = entity_state_for_entity(&locked).map_err(graphql_error_from_sqlx)?;
+        tx.__run_generated_write_hook(
+            &write_entity,
+            Some((ctx, write.authority())),
+            MutationPhase::Before,
+            ChangeAction::Deleted,
+            locked.__gom_write_key(),
+            Vec::new(),
+            Some(before_state.clone()),
+            None,
+        )
+        .await
+        .map_err(graphql_error_from_callback)?;
+        Ok(StaticWriteResult::Ready(Box::new(
+            PreparedDependentDelete::<T, B> {
+                key,
+                scope_arguments,
+                expected_version,
+                before_state,
+                _marker: PhantomData,
+            },
+        )))
+    }
+
+    impl<T, B> StaticPreparedWrite<B> for PreparedDependentDelete<T, B>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        fn apply<'a>(
+            self: Box<Self>,
+            ctx: &'a async_graphql::Context<'_>,
+            tx: &'a mut MutationContext<'_, B>,
+        ) -> futures::future::BoxFuture<
+            'a,
+            async_graphql::Result<StaticWriteResult<StaticWriteCompletion<B>>>,
+        > {
+            Box::pin(async move {
+                let Self {
+                    key,
+                    scope_arguments,
+                    expected_version,
+                    before_state,
+                    ..
+                } = *self;
+                // Recheck the direct GraphQL authority immediately before SQL:
+                // earlier dependent hooks may have revoked a later grant.
+                let scope_refs: Vec<(&str, &str)> = scope_arguments
+                    .iter()
+                    .map(|(name, value)| (*name, value.as_str()))
+                    .collect();
+                let request = __admit_generated_write_request::<T>(
+                    ctx,
+                    GeneratedWriteKind::Delete,
+                    &scope_refs,
+                )?;
+                let write = request.__admit_entity(ctx).await?;
+                let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
+                let predicate = format!("{column} = {}", B::placeholder(1));
+                let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+                let Some(locked) = write.__lock_target(ctx, tx, target).await? else {
+                    return Ok(StaticWriteResult::Rejected(rejection_from_code(
+                        OrmErrorCode::NotFound,
+                        "Entity not found",
+                    )));
+                };
+                if expected_version.is_some() && locked.__gom_delete_version() != expected_version {
+                    return Err(OrmPublicError::new(OrmErrorCode::Conflict).into_graphql_error());
+                }
+
+                let table = T::__GOM_DELETE_TABLE;
+                let version = T::__gom_delete_version_predicate(expected_version);
+                let sql = B::DIALECT.normalize_sql(
+                    &format!("DELETE FROM {table} WHERE {column} = ?{version}"),
+                    1,
+                );
+                let values = [key];
+                match tx.execute(&sql, &values).await {
+                    Ok(result) if B::rows_affected(&result) == 1 => {}
+                    Ok(_) => {
+                        return Err(async_graphql::Error::new(
+                            "authorized delete did not affect the exact locked row",
+                        ));
+                    }
+                    Err(error) => {
+                        return Ok(StaticWriteResult::Rejected(rejection_from_graphql_error(
+                            graphql_error_from_sqlx(error),
+                        )));
+                    }
+                }
+
+                let write_entity = GeneratedWriteEntity::of::<T>();
+                tx.__run_generated_write_hook(
+                    &write_entity,
+                    Some((ctx, write.authority())),
+                    MutationPhase::After,
+                    ChangeAction::Deleted,
+                    locked.__gom_write_key(),
+                    Vec::new(),
+                    Some(before_state),
+                    None,
+                )
+                .await
+                .map_err(graphql_error_from_callback)?;
+                locked
+                    .__gom_queue_delete_event(tx)
+                    .await
+                    .map_err(graphql_error_from_sqlx)?;
+                let notification = T::__GOM_HAS_NOTIFY.then(|| {
+                    Box::new(CommittedDependentNotification::<T, B> {
+                        entity: locked,
+                        action: ChangeAction::Deleted,
+                        _marker: PhantomData,
+                    }) as Box<dyn StaticCommittedNotification<B>>
+                });
+                Ok(StaticWriteResult::Ready(notification))
+            })
+        }
+    }
+
+    struct PreparedDependentUpdate<T, B: StaticDeleteBackend>
+    where
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        key: SqlValue,
+        scope_arguments: Vec<(&'static str, String)>,
+        expected_version: Option<i64>,
+        before_state: super::super::EntityState,
+        changes: Vec<super::super::MutationFieldValue>,
+        set_clauses: Vec<String>,
+        values: Vec<SqlValue>,
+        authorized_input: <T as GeneratedUpdate>::Input,
+        _marker: PhantomData<fn() -> B>,
+    }
+
+    async fn prepare_dependent_update<T, B>(
+        ctx: &async_graphql::Context<'_>,
+        tx: &mut MutationContext<'_, B>,
+        entity: &T,
+        expected_version: Option<i64>,
+        mut input: <T as GeneratedUpdate>::Input,
+    ) -> async_graphql::Result<StaticWriteResult<Box<dyn StaticPreparedWrite<B>>>>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        crate::graphql::input_validation::require_generated_input_validation(ctx)?;
+        if let Some(argument) = T::__GOM_UPDATE_TRANSIENT_ARGUMENT {
+            crate::graphql::orm::__refuse_transient_variable_defaults(ctx, argument)?;
+        }
+        let scope_arguments = entity.__gom_dependent_update_scope_arguments();
+        let scope_refs: Vec<(&str, &str)> = scope_arguments
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let request =
+            __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::Update, &scope_refs)?;
+        let write = request.__admit_entity(ctx).await?;
+        let db = write.db();
+        let client_supplied = T::__gom_validate_update(&input)?;
+        let key = entity.__gom_dependent_key();
+        let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
+        let predicate = format!("{column} = {}", B::placeholder(1));
+        let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+        let Some(current) = write.__lock_target(ctx, tx, target).await? else {
+            return Ok(StaticWriteResult::Rejected(rejection_from_code(
+                OrmErrorCode::NotFound,
+                "Entity not found",
+            )));
+        };
+        if expected_version.is_some() && current.__gom_update_version() != expected_version {
+            return Err(OrmPublicError::new(OrmErrorCode::Conflict).into_graphql_error());
+        }
+
+        let write_entity = GeneratedWriteEntity::of::<T>();
+        {
+            let mut write_ctx =
+                WriteInputContext::graphql_in_transaction(ctx, write_entity.entity_name(), tx);
+            db.run_before_update_with_context(&mut write_ctx, Some(&current), &mut input)
+                .await
+                .map_err(graphql_error_from_callback)?;
+        }
+        T::__gom_dependent_reset_principal_keys(&mut input);
+        let authorized_input = input.clone();
+        check_dependent_update_fields(
+            db,
+            ctx,
+            write_entity.entity_name(),
+            &current,
+            &input,
+            &client_supplied,
+            T::__GOM_DEPENDENT_UPDATE_FIELDS,
+        )
+        .await?;
+        let GeneratedUpdateAssignments {
+            set_clauses,
+            changed_fields,
+            values,
+        } = T::__gom_dependent_build_update_assignments(&input)?;
+        if set_clauses.is_empty() {
+            return Ok(StaticWriteResult::Rejected(rejection_from_code(
+                OrmErrorCode::InvalidInput,
+                "No fields to update",
+            )));
+        }
+        current
+            .__gom_require_update_version_headroom()
+            .map_err(graphql_error_from_sqlx)?;
+        current.__gom_select_update_assurance(ctx, &input)?;
+
+        let before_state = entity_state_for_entity(&current).map_err(graphql_error_from_sqlx)?;
+        let changes = mutation_changes(&changed_fields, &values);
+        tx.__run_generated_write_hook(
+            &write_entity,
+            Some((ctx, write.authority())),
+            MutationPhase::Before,
+            ChangeAction::Updated,
+            current.__gom_write_key(),
+            changes.clone(),
+            Some(before_state.clone()),
+            None,
+        )
+        .await
+        .map_err(graphql_error_from_callback)?;
+        Ok(StaticWriteResult::Ready(Box::new(
+            PreparedDependentUpdate::<T, B> {
+                key,
+                scope_arguments,
+                expected_version,
+                before_state,
+                changes,
+                set_clauses,
+                values,
+                authorized_input,
+                _marker: PhantomData,
+            },
+        )))
+    }
+
+    impl<T, B> StaticPreparedWrite<B> for PreparedDependentUpdate<T, B>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        fn apply<'a>(
+            self: Box<Self>,
+            ctx: &'a async_graphql::Context<'_>,
+            tx: &'a mut MutationContext<'_, B>,
+        ) -> futures::future::BoxFuture<
+            'a,
+            async_graphql::Result<StaticWriteResult<StaticWriteCompletion<B>>>,
+        > {
+            Box::pin(async move {
+                let Self {
+                    key,
+                    scope_arguments,
+                    expected_version,
+                    before_state,
+                    changes,
+                    set_clauses,
+                    mut values,
+                    authorized_input,
+                    ..
+                } = *self;
+                // Recheck direct GraphQL authority and field write policies
+                // immediately before SQL; transforms and Before hooks ran once.
+                crate::graphql::input_validation::require_generated_input_validation(ctx)?;
+                if let Some(argument) = T::__GOM_UPDATE_TRANSIENT_ARGUMENT {
+                    crate::graphql::orm::__refuse_transient_variable_defaults(ctx, argument)?;
+                }
+                let scope_refs: Vec<(&str, &str)> = scope_arguments
+                    .iter()
+                    .map(|(name, value)| (*name, value.as_str()))
+                    .collect();
+                let request = __admit_generated_write_request::<T>(
+                    ctx,
+                    GeneratedWriteKind::Update,
+                    &scope_refs,
+                )?;
+                let write = request.__admit_entity(ctx).await?;
+                let db = write.db();
+                let recheck_supplied = T::__gom_validate_update(&authorized_input)?;
+                let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
+                let predicate = format!("{column} = {}", B::placeholder(1));
+                let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+                let Some(current) = write.__lock_target(ctx, tx, target).await? else {
+                    return Ok(StaticWriteResult::Rejected(rejection_from_code(
+                        OrmErrorCode::NotFound,
+                        "Entity not found",
+                    )));
+                };
+                if expected_version.is_some() && current.__gom_update_version() != expected_version
+                {
+                    return Err(OrmPublicError::new(OrmErrorCode::Conflict).into_graphql_error());
+                }
+                let write_entity = GeneratedWriteEntity::of::<T>();
+                check_dependent_update_fields(
+                    db,
+                    ctx,
+                    write_entity.entity_name(),
+                    &current,
+                    &authorized_input,
+                    &recheck_supplied,
+                    T::__GOM_DEPENDENT_UPDATE_FIELDS,
+                )
+                .await?;
+
+                let table = T::__GOM_UPDATE_TABLE;
+                let assignments = set_clauses.join(", ");
+                let version = T::__gom_update_version_predicate(expected_version);
+                let sql = B::DIALECT.normalize_sql(
+                    &format!("UPDATE {table} SET {assignments} WHERE {column} = ?{version}"),
+                    1,
+                );
+                values.push(key.clone());
+                match tx.execute(&sql, &values).await {
+                    Ok(result) if B::rows_affected(&result) == 1 => {}
+                    Ok(_) => {
+                        return Err(async_graphql::Error::new(
+                            "authorized update did not affect the exact locked row",
+                        ));
+                    }
+                    Err(error) => {
+                        return Ok(StaticWriteResult::Rejected(rejection_from_graphql_error(
+                            graphql_error_from_sqlx(error),
+                        )));
+                    }
+                }
+
+                let Some(row) = T::__gom_read_updated_row(tx, key)
+                    .await
+                    .map_err(graphql_error_from_sqlx)?
+                else {
+                    return Ok(StaticWriteResult::Rejected(rejection_from_code(
+                        OrmErrorCode::NotFound,
+                        "Entity not found after update",
+                    )));
+                };
+                tx.__ensure_written_row(
+                    Some(ctx),
+                    write_entity.entity_name(),
+                    write_entity.write_policy(),
+                    EntityAccessSurface::GraphqlMutation,
+                    &row,
+                )
+                .await
+                .map_err(graphql_error_from_callback)?;
+                let after_state =
+                    Some(entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?);
+                tx.__run_generated_write_hook(
+                    &write_entity,
+                    Some((ctx, write.authority())),
+                    MutationPhase::After,
+                    ChangeAction::Updated,
+                    row.__gom_write_key(),
+                    changes,
+                    Some(before_state),
+                    after_state,
+                )
+                .await
+                .map_err(graphql_error_from_callback)?;
+                row.__gom_queue_update_event(tx)
+                    .await
+                    .map_err(graphql_error_from_sqlx)?;
+                let notification = T::__GOM_HAS_NOTIFY.then(|| {
+                    Box::new(CommittedDependentNotification::<T, B> {
+                        entity: row,
+                        action: ChangeAction::Updated,
+                        _marker: PhantomData,
+                    }) as Box<dyn StaticCommittedNotification<B>>
+                });
+                Ok(StaticWriteResult::Ready(notification))
+            })
+        }
+    }
 }
 
 /// The entity a generated write names in its policy decisions and hook events.
@@ -2140,3 +4220,11 @@ impl<'a, B: OrmBackend> GeneratedWriteAdmission<'a, B> {
         Ok(admitted.then_some(row))
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "sqlite",
+    not(any(feature = "postgres", feature = "mssql"))
+))]
+#[path = "write_pipeline_authority_tests.rs"]
+mod write_pipeline_authority_tests;

@@ -14,6 +14,21 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.312.0 (breaking release)
+
+- **No action beyond the linked entries.** Syncs `main` through
+  `workspace-2026.12.07.4` (ORM/macros `0.289.0`–`0.311.0`, `serde_json 1.0.157`
+  across all 13 lockfiles, `#1171` `transient_input` subset +
+  `delete_expected_version`, `#1179` `schema_roots!` chunking /
+  `queries = false` / `generated_subscriptions`, `#1140` SQLite exact
+  `INTEGER -> REAL` live rebuild, `#724` sealed `write_pipeline`, `#771`
+  consolidated SQLite integration harnesses, and `#1030` 6 ORM/macros monolith
+  decompositions) into the breaking release while preserving every breaking
+  change (`agql-auth` `v0.28.0` / `jsonwebtoken = "=12.0.0"`, opt-in `spatial`
+  feature gating, `#542` MSSQL search and legacy attribute rejections, `#1139`
+  `search_relation` exposure checks, and `#1130` streaming backup restore).
+  [Migration](MIGRATION.md#sync-main-workspace-202612074-into-the-breaking-release)
+
 ## Unreleased - ORM/macros 0.304.0 (breaking release)
 
 - **Action needed — Breaking (#1119).** Adopted published `agql-auth` `v0.28.0`
@@ -293,6 +308,256 @@ for historical context.
   with a literal dot must be explicitly delimited as a single identifier.
   Generated DDL, reads, writes and row decoding use that column. Conditional
   indexes on literal dotted predicate columns round-trip on SQLite and PostgreSQL.
+
+## Unreleased - ORM/macros 0.311.0
+
+- **No action** (refs #1030, #771). Split four internal monoliths into
+  cohesive submodules and group the final unreferenced SQLite integration tests
+  into themed harnesses (`0.307.0`–`0.310.0` folded into this release):
+  - (refs #1030) Decompose `crates/graphql-orm/src/graphql/orm/authorized_pagination.rs`
+    (7,647 lines) into a 68-line module root plus 12 submodules under
+    `authorized_pagination/` (`row_sql.rs`, `policy_sql.rs`, `budget.rs`,
+    `closure.rs`, `predicate.rs`, `relation_filter.rs`, `visibility.rs`,
+    `keyset.rs`, `scan_cursor.rs`, `execution.rs`, `predicate_tests.rs`, and
+    `scan_cursor_tests.rs`). Pagination, cursor sealing/validation, keyset
+    ordering, authorization logic, and error messages are unchanged.
+  - (refs #1030) Decompose `crates/graphql-orm/src/graphql/orm/core.rs` (8,407
+    lines) into a 298-line module root plus 17 submodules under `core/`
+    (`sql_value.rs`, `decimal.rs`, `auth_context.rs`, `mutation_types.rs`,
+    `transient_input.rs`, `policy_handle.rs`, `mutation_context.rs`,
+    `mutation_ops.rs`, `mutation_query.rs`, `retention.rs`, `policies.rs`,
+    `helpers.rs`, `metadata.rs`, `schema_model.rs`, `schema_snapshot.rs`,
+    `migration_types.rs`, and `tests.rs`). Transaction, hook, policy,
+    retention, SQL, and error behavior are unchanged.
+  - (refs #1030) Decompose `crates/graphql-orm-macros/src/entity.rs` (13,275
+    lines) into a 55-line module root plus 16 submodules under `entity/`
+    (`metadata.rs`, `entity_attrs.rs`, `field_attrs.rs`, `helpers.rs`,
+    `policy_rls.rs`, `visibility.rs`, `sql_types.rs`, `projections.rs`,
+    `filters.rs`, `row_decode.rs`, `codegen.rs`, `codegen_relations.rs`,
+    `codegen_fields.rs`, `codegen_emit.rs`, `codegen_traits.rs`, and
+    `tests.rs`), and refactor `generate_entity_tokens` into internal collect
+    and emit phase helpers.
+  - (refs #1030) Decompose `crates/graphql-orm-macros/src/operations.rs`
+    (10,289 lines) into a 26-line module root plus 13 new submodules under
+    `operations/` (`append_and_composite.rs`, `authorization.rs`,
+    `generate.rs`, `metadata.rs`, `primary_key.rs`, `repository_extensions.rs`,
+    `sql_binds.rs`, `standard_surface.rs`, `subscriptions.rs`, `upsert.rs`,
+    `validation.rs`, `write_fields.rs`, and `tests.rs`, alongside the existing
+    `mutations`, `nested_create`, `queries`, and `standard_paths` submodules),
+    factor `generate_graphql_operations_unfiltered` into internal validator and
+    emitter helpers, and correct a doc-example parenthesis.
+  - (refs #771) Group the remaining 15 unreferenced, parallel-safe SQLite
+    integration tests into four themed harnesses
+    (`filter_spatial_and_redaction_contracts`,
+    `read_authority_and_partition_contracts`,
+    `schema_and_storage_evolution_contracts`, and `write_pipeline_contracts`)
+    with identical coverage.
+  - Generated Rust code, GraphQL SDL, compile-time diagnostics and their order
+    and spans, the public Rust API, and SemVer are byte-identical.
+  [Migration](MIGRATION.md#03110-decompose-authorized-pagination-core-entity-and-operations-modules-and-consolidate-sqlite-test-harnesses-slice-4) ·
+  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## Unreleased - ORM/macros 0.306.0
+
+- **No action** (fixes #1140, #724; refs #771, #1030, #677, #542). Allow exact
+  SQLite `INTEGER -> REAL` live rebuilds, finish the runtime write pipeline for
+  `dependent_deletes`, and split the internal migrations and query monoliths
+  (skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release):
+  - (fixes #1140) Permit lossless `INTEGER -> REAL` column widening during
+    SQLite live table rebuilds on populated tables strictly for
+    non-primary-key, non-rowid-alias, non-generated columns whose
+    `pragma_table_xinfo` declared type transitions from integer affinity to
+    real affinity: integer rows widened to `REAL` pass iff
+    `old BETWEEN -9007199254740992 AND 9007199254740992`,
+    `CAST(new AS INTEGER) = old`, and `new = old`, while plan-time
+    classification remains `MigrationRisk::Destructive`, and lossy integers
+    (`|v| > 2^53`, including `i64::MAX` / `i64::MIN`), primary-key /
+    rowid-alias columns, `REAL -> INTEGER`, non-integer stored values (`NULL`,
+    `REAL`, `TEXT`, `BLOB`), generated columns, and all unchanged columns
+    remain under exact storage-class and binary verification.
+  - (fixes #724, refs #677, #542) Complete the runtime write pipeline
+    centralization by migrating the final `dependent_deletes` single-row
+    `update` and `delete` macro paths (including cascade/set-null prepare and
+    apply steps) into `graphql_orm::__private::write_pipeline`
+    (`__run_generated_dependent_delete`,
+    `__run_generated_dependent_delete_with_transient`,
+    `__select_dependent_rows`, and `__prepare_dependent_write`) and removing
+    `Hook::dispatch` and token-stream re-parsing from `graphql-orm-macros`.
+    Narrow `MutationContext::__run_generated_write_hook` to `pub(crate)` so
+    external crates cannot dispatch hooks with originating-request authority
+    outside the runtime pipeline; public APIs, authorization order,
+    `transient_input`, `delete_expected_version`, inherent `to_string()` /
+    `binary_key_id` hook IDs, post-image checks, rollback atomicity, change
+    journal entries, and generated GraphQL SDL remain unchanged while removing
+    10,946 expanded Rust lines across 11 `dependent_deletes` entities
+    (`tests/dependent_delete_repro.rs`, -995 lines/entity).
+  - (refs #1030) Decompose the internal ORM migrations module
+    (`crates/graphql-orm/src/graphql/orm/migrations.rs`, 8,457 lines) into
+    cohesive backend-oriented submodules (`mod.rs`, `preflight.rs`, `diff.rs`,
+    `render.rs`, `plan.rs`, `catalog_shared.rs`, `sqlite.rs`, `postgres.rs`,
+    `mssql.rs`, and `tests.rs`), gating private SQLite, PostgreSQL, MSSQL, and
+    shared SQLite/PostgreSQL catalog-parsing submodules cleanly at the module
+    boundary so single-backend builds skip parsing and compiling inactive
+    backend migration introspection code. Public API, SemVer, migration
+    semantics, safety guards, and error messages are unchanged.
+  - (refs #1030) Decompose the internal ORM query module
+    (`crates/graphql-orm/src/graphql/orm/query.rs`, 9,181 lines) into a thin
+    module root plus 14 cohesive submodules under
+    `crates/graphql-orm/src/graphql/orm/query/` (`traits.rs`, `repository.rs`,
+    `expressions.rs`, `filter_sql.rs`, `pagination.rs`, `keyset.rs`,
+    `render.rs`, `aggregate.rs`, `projection.rs`, `entity_query.rs`,
+    `entity_query_read.rs`, `entity_query_write.rs`, `find.rs`, and
+    `tests.rs`) with explicit re-exports. Public API, SemVer, SQL rendering,
+    filtering, authorization checks, error messages, and unit tests are
+    unchanged.
+  - (refs #771) Group 20 unreferenced, parallel-safe integration tests into
+    four themed harnesses (`backup_and_identifier_contracts`,
+    `sqlite_catalogue_and_sync_contracts`, `sqlite_sql_and_metadata_contracts`,
+    and `sqlite_write_authority_contracts`) with identical test coverage and no
+    public API or runtime changes.
+    [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+  [Migration](MIGRATION.md#03060-sqlite-harnesses-migrations-and-query-module-decomposition-exact-integer-to-real-sqlite-rebuilds-and-sealed-dependent-delete-write-pipeline)
+
+## Unreleased - ORM/macros 0.300.0
+
+- **No action** (refs #1179). Improve `schema_roots!` ergonomics for large
+  schemas (skipping `0.297.0`, reserved on `next/breaking`; `0.298.0` and `0.299.0` are folded into this release):
+  - Chunk custom operation root lists (`query_custom_ops`, `extra_*_types`, and
+    `described_*_types`) in groups of 12 (with hierarchical grouping when more
+    than 12 chunks exist) so large schemas with dozens of custom roots and 150+
+    entities stay within bounded `MergedObject` / `MergedSubscription` depth
+    while keeping GraphQL SDL byte-identical.
+  - Add entity-level `#[graphql_entity(..., queries = false)]` for write-only /
+    delivery entities so they emit zero public GraphQL `Query` roots while
+    retaining generated mutations, `Before`/`After` hooks, repository methods,
+    `EntityMetadata`, backups, and semantic metadata, with compile-time
+    validation for conflicting query options and empty `Query` roots.
+  - Add `generated_subscriptions: "all" | "none" | "allowlist" | "denylist"`
+    with `generated_subscription_allowlist` and
+    `generated_subscription_denylist` to `schema_roots!`, mirroring
+    `generated_mutations` across SDL, operation/semantic catalogues, client
+    metadata, `GeneratedSubscriptionAdmission`, and `EmptySubscription`
+    collapse, and failing closed when an allowlisted entity declares
+    `subscriptions = false`.
+  Existing invocations and entities without these options keep byte-identical
+  generated GraphQL SDL and runtime behavior.
+  Also folded into this release:
+  - (refs #724, #677) Centralize generated GraphQL nested create execution
+    (both parent orchestration and child preparation/writes) in the doc-hidden
+    runtime write pipeline
+    (`graphql_orm::__private::write_pipeline::__run_generated_nested_create` and
+    `__run_generated_nested_create_with_transient`), reusing
+    `GeneratedSingleKeyRepository` and keeping request/entity/field/post-image
+    admission, parent `transient_input` delivery and redaction, parent-child key
+    binding checks, `Before`/`After` hook ordering, atomic rollback, held
+    `Changed` events, change journal entries, output release, and generated
+    GraphQL SDL identical while removing 359 expanded Rust lines across a
+    nested-create parent+child pair (`tests/nested_create.rs`, -180
+    lines/entity).
+  - (refs #771) Group 21 additional SQLite-only integration tests into four
+    harnesses (`sqlite_lifecycle_and_subscription_contracts`,
+    `sqlite_ordering_and_pagination`, `sqlite_read_visibility_contracts`, and
+    `sqlite_schema_and_migration_contracts`) with identical test coverage and no
+    public API or runtime changes.
+    [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+  [Migration](MIGRATION.md#03000-large-schema-schema_roots-ergonomics-chunked-custom-roots-write-only-entities-and-subscription-exposure)
+
+## Unreleased - ORM/macros 0.296.0
+
+- **No action** (refs #1171). Extend entity-level `transient_input` `on = ...`
+  beyond `upsert` to accept any non-empty comma-separated subset of `create`,
+  `update`, `delete`, and `upsert`, delivering the bounded, `@transientInput`
+  `secret` argument to `WriteInputTransform` (`create`, `update`, `upsert`) and
+  `MutationHook` (`Before` and `After`, including `delete` and
+  `dependent_deletes`) without persisting or leaking it; and add opt-in
+  `delete_expected_version = "required"` (mirroring
+  `update_expected_version = "required"`) so generated single-row deletes on
+  managed-version entities require non-null `expectedVersion`, enforce
+  optimistic concurrency atomically in SQL across SQLite, PostgreSQL, and SQL
+  Server, and fail closed in `RuntimeSchema` conversion. Existing entities
+  without these options keep byte-identical generated GraphQL SDL and behavior
+  (versions `0.293.0`–`0.295.0` skipped to avoid concurrent branch reservations).
+  [Migration](MIGRATION.md#02960-transient-input-on-create-update-delete-and-required-delete-expected-version)
+- **No action** (refs #724, #677). Centralize generated GraphQL `upsert`
+  execution in the runtime write pipeline
+  (`graphql_orm::__private::write_pipeline::__run_generated_upsert`), keeping
+  request/entity/target/row/field admission, principal-bound conflict keys,
+  `before_upsert` transforms, transient input storage, `upsert_acknowledge`,
+  managed version checks, mutation hooks, post-image checks, change journal
+  entries, notifications, output release, and generated GraphQL SDL identical
+  while removing ~229 expanded Rust lines per upsert entity (`write-modes`
+  benchmark, -140 lines on a 2-field entity).
+  [Migration](MIGRATION.md#02960-transient-input-on-create-update-delete-and-required-delete-expected-version)
+- **No action** (refs #771). Group 15 SQLite-only integration tests into three
+  harnesses (`sqlite_authorization_contracts`, `sqlite_federation_keys`, and
+  `sqlite_write_exposure_contracts`) with identical test coverage and no public
+  API or runtime changes (skipping `0.293.0`, reserved on `next/breaking`).
+  [Migration](MIGRATION.md#02960-transient-input-on-create-update-delete-and-required-delete-expected-version) ·
+  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## Unreleased - ORM/macros 0.292.0
+
+- **No action** (refs #1030). Tighten dialect-aware `ORDER BY` column
+  deduplication for quoted column names containing dots or quote characters
+  (such as `[a.b]` and `["q"]`) and for case-differing spellings on SQL Server
+  and SQLite while keeping quoted PostgreSQL identifiers case-sensitive and
+  unquoted PostgreSQL identifiers lowercase-folded; guard sort-term
+  deduplication placeholder counts with debug assertions; respawn the
+  `Changed` subscription replay expiry reaper when a replay ring is reused on a
+  new Tokio runtime after an earlier runtime shuts down; and remove the direct
+  dependency on the unmaintained `Inflector` crate from `graphql-orm-macros`
+  while keeping every generated GraphQL type, field, and argument name
+  byte-identical.
+  [Migration](MIGRATION.md#02920-dialect-aware-sort-deduplication-replay-reaper-recovery-and-inflector-removal)
+
+## Unreleased - ORM/macros 0.290.0
+
+- **No action** (refs #1155). Support inline column-level `CHECK (...)` and
+  `CONSTRAINT <name> CHECK (...)` constraints during SQLite live table rebuilds
+  (`sqlite_unique_rebuild::rewrite_table`) and tighten SQLite `CHECK`
+  introspection (`parse_sqlite_check_constraints`). `SetCheckConstraints` and
+  `AlterColumn` migrations now recognize unnamed and named inline `CHECK`
+  constraints (including multiple inline checks, nested parentheses, quoted
+  strings/identifiers, comments, and combinations with other column constraints),
+  strip only matched removed checks, preserve retained inline checks on altered
+  columns, and continue to fail closed with `UnsupportedCapability` on
+  unmodeled, mismatched, or ambiguous inline constraints.
+  [Migration](MIGRATION.md#02900-sqlite-live-rebuild-support-for-inline-column-check-constraints)
+
+## Unreleased - ORM/macros 0.289.0
+
+- **No action** (refs #1030). Deduplicate caller `ORDER BY` terms against grouping
+  foreign-key columns (and earlier caller sort columns) in batched relation loaders
+  (`load_relation_statement` / `load_relation_statement_by_match`) while preserving
+  bound `sort.values` in exact placeholder order, preventing SQL Server error 169
+  when a relation sort overlaps a foreign-key column.
+  [Migration](MIGRATION.md#02890-batched-relation-ordering-sort-parsing-poisoned-retention-cleanup-and-runtime-performance)
+- **No action** (refs #1030). Fix sort and identifier parsing edge cases:
+  `unquote_identifier` now resolves dot-qualified paths and escaped delimiters
+  (`""`, `]]`, `` `` ``), `split_sort_terms` handles doubled closing delimiters
+  such as `[a]],b]` without splitting inside quoted identifiers,
+  `runtime_schema::parse_default_sort` respects quoted identifiers and parenthesized
+  expressions instead of naive comma/whitespace splitting (and unwraps double-quoted
+  SQLite reserved names), and macro `backend_table_name_is_reserved` respects
+  backend-specific delimiters and escapes.
+  [Migration](MIGRATION.md#02890-batched-relation-ordering-sort-parsing-poisoned-retention-cleanup-and-runtime-performance)
+- **No action** (refs #1030). Explicitly clear retention context and await
+  transaction rollback in `RetentionContext::commit_and_emit` when the context is
+  poisoned (or when clearing retention context fails) without masking the original
+  error, and clear retention context before rolling back in `RetentionContext::rollback`.
+  [Migration](MIGRATION.md#02890-batched-relation-ordering-sort-parsing-poisoned-retention-cleanup-and-runtime-performance)
+- **No action** (refs #1030). Internal runtime performance and codegen cleanups:
+  skip building unused `count_sql` / `row_sql` in batched relation loaders when
+  unselected, eliminate duplicate `checked_filter()` validation passes on entity
+  queries, share immutable `Database<B>` fields behind `Arc<DatabaseInner<B>>`
+  (preserving fresh per-clone `HandleIdentity` and copy-on-write setters), replace
+  per-entity 1 Hz idle `ChangedReplay` polling tasks with an on-demand
+  expiry-deadline reaper, borrow column lists and skip placeholder lexing on plain
+  sort clauses, eliminate per-byte `String` hex allocations and per-commit MSSQL
+  `format!` allocations, and remove dead generated async helpers left after #1134
+  (`__gom_upsert_with_mutation_context`, append-only `__gom_fetch_by_id_on`, and
+  composite `__gom_fetch_created_by_key_on`).
+  [Migration](MIGRATION.md#02890-batched-relation-ordering-sort-parsing-poisoned-retention-cleanup-and-runtime-performance)
 
 ## Unreleased - ORM/macros 0.286.0
 

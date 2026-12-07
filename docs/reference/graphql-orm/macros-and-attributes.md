@@ -65,7 +65,7 @@ surface. In a build with more than one backend feature, `backend` is required.
 | `nested_create_keys` | a Rust field name or an ordered array of Rust field names | absent; opts a child into [generated nested create](runtime-and-writes.md#creating-a-parent-with-child-rows) with those fields supplied by the parent |
 | `upsert` | comma-separated columns | at least one column; may appear once |
 | `upsert_bound_key` | `(field = "conflict_key_field", binding = "path::Type")` | absent; repeatable, once per field. The generated GraphQL upsert takes that private conflict-key member from `PrincipalKeyBinding::bind`, never from the client. Requires `mutation_shapes` without `create` and a column no other field or implicit writer shares; rejected on `repository_entity` and with nested creates. See [principal-bound conflict keys](runtime-and-writes.md#principal-bound-conflict-keys) |
-| `transient_input` | `(type = "path::InputType", on = "upsert", name = "argument", required = bool, max_bytes = n, max_nodes = n)` | absent; `on` is required and accepts `upsert`; `name` defaults to `transient`, `required` to `true`, `max_bytes` to 65536 and `max_nodes` to 1024. Adds a typed, size-bounded, `secret` argument that the input transform and hooks read and nothing stores. See [transient mutation input](runtime-and-writes.md#transient-mutation-input) |
+| `transient_input` | `(type = "path::InputType", on = "create,update,delete,upsert", name = "argument", required = bool, max_bytes = n, max_nodes = n)` | absent; `on` is required and accepts any non-empty comma-separated subset of `create`, `update`, `delete`, `upsert`; `name` defaults to `transient`, `required` to `true`, `max_bytes` to 65536 and `max_nodes` to 1024. Adds a typed, size-bounded, `secret` argument that the input transform and hooks read and nothing stores. Bulk mutations (`update_many` / `delete_many`) do not carry entity-level `transient_input`; exclude them via `mutation_shapes` (or use `delete_expected_version = "required"`, which forbids `delete_many`) when enforcing a required transient input, and treat `ctx.transient_input()` as optional in hooks. See [transient mutation input](runtime-and-writes.md#transient-mutation-input) |
 | `upsert_acknowledge` | `true` | absent; the generated GraphQL upsert's `Before` hook may answer with the existing row and `action: null` without writing. See [acknowledging a retry](runtime-and-writes.md#acknowledging-a-retry-without-writing) |
 | `unique_composite` | comma-separated columns | at least two columns; repeatable |
 | `index`, `unique_index` | `"a,b"` or `(name = "…", columns = ["…"], directions = ["asc" | "desc"])` | at least one column; direction count must match columns |
@@ -75,6 +75,7 @@ surface. In a build with more than one backend feature, `backend` is required.
 | `aggregate_source` | boolean | `false`; requires `aggregate = true`; the aggregate root returns `<Entity>AggregateResultRow` with a [`SourceEntity` field](client-metadata.md#aggregate-source-entity) |
 | `node_id` | marker | generates the global `NodeId: ID!` field and a resolvable `@key(fields: "NodeId")`; see [global NodeId](federation.md#global-nodeid); rejected on `repository_entity`, schema-only entities and on float, nullable or read-policy primary-key fields |
 | `update_expected_version` | `"required"` | absent; the generated update's `ExpectedVersion` becomes `Int!`. Requires a managed version and no generated `update_many` or `upsert`. See [required `ExpectedVersion`](#required-expectedversion) |
+| `delete_expected_version` | `"required"` | absent; the generated delete's `ExpectedVersion` becomes `Int!`. Requires a managed version, no generated `delete_many`, and no relation declaring `on_delete = "cascade"`. See [required `ExpectedVersion`](#required-expectedversion) |
 | `update_assurance` | `(select = "path::to::fn", levels = "policy,policy")` | absent; the generated update selects its assurance level per request. Requires no generated `update_many` or `upsert`. See [conditional update assurance](#conditional-update-assurance) |
 
 The bare `federation_key` keys on the primary key in declaration order.
@@ -706,7 +707,7 @@ A plain `#[ComplexObject]` impl is the entire complex object, so nothing can add
 `NodeId` to it: `node_id` on such an entity is a compile error that names this
 composed declaration. `compose_complex_object` with `node_id` is also a compile
 error when no `#[graphql_complex_object]` impl mounts the composed object, whether
-`GraphQLEntity` or `GraphQLRelations` emits it. `tests/node_id_complex_object.rs`
+`GraphQLEntity` or `GraphQLRelations` emits it. `tests/schema_and_storage_evolution_contracts/node_id_complex_object.rs`
 covers the layout.
 
 ### Handwritten fields on a generated object
@@ -972,6 +973,8 @@ schema_roots! {
     auth: "required",
     generated_mutations: "allowlist",
     generated_mutation_allowlist: [Account],
+    generated_subscriptions: "allowlist",
+    generated_subscription_allowlist: [Account],
     federation: false,
     query_custom_ops: [],
     described_query_types: [ApplicationQueries],
@@ -1086,6 +1089,26 @@ generated DML and in-process subscriptions, but never schema-management roots.
 This setting is per entity. It removes all of that entity's generated mutations and leaves repository
 writes and `Changed` subscriptions in place. [#286](https://github.com/Dastari/graphql-orm/issues/286)
 tracks selecting individual mutation categories.
+
+`generated_subscriptions` mirrors `generated_mutations` for generated `Changed`
+subscription roots. It defaults to `"all"` and accepts `"all"`, `"none"`,
+`"allowlist"` (with nonempty `generated_subscription_allowlist: [...]`), or
+`"denylist"` (with nonempty `generated_subscription_denylist: [...]`). Every
+listed entity must appear in `entities` without duplicates. Listing an entity
+that declares `subscriptions = false` in `generated_subscription_allowlist` is
+a compile error. Excluded entities remain available to internal event streams
+and propagation, while GraphQL SDL, `graphql_orm_operation_catalog()`,
+`graphql_orm_semantic_catalog()`, `graphql_orm_client_metadata()`, and
+`GeneratedSubscriptionAdmission` omit them. When no generated or custom
+subscription root remains, `schema_builder(database)` uses `EmptySubscription`.
+
+For large schemas, `schema_roots!` chunks both generated entity roots and
+custom root lists (`query_custom_ops`, `extra_*_types`, `described_*_types`) in
+groups of 12, and groups chunks hierarchically when more than 12 chunks exist,
+so no generated `MergedObject` or `MergedSubscription` tuple exceeds 12 fields
+while preserving exact GraphQL SDL field order. Up to 12 custom roots keep the
+single `*RootCustomOpsChunk` wrapper type; larger custom root lists emit
+numbered `*RootCustomOpsChunk0`, `*RootCustomOpsChunk1`, ... wrappers.
 
 `schema_roots!` also emits `graphql_orm_semantic_catalog()`. The strict,
 versioned value contains public API names, safe descriptions, typed field and
@@ -1449,30 +1472,57 @@ helpers, which run without a request, keep their residual checks. See the
 
 ## Omitting generated roots
 
-Entities that serve GraphQL reads can omit their generated write roots, Changed
-subscription, or both.
+Entities can omit their generated GraphQL query roots, write roots, Changed
+subscription, or any combination of them.
 
 ```rust,ignore
 #[derive(GraphQLEntity, GraphQLOperations)]
 #[graphql_entity(table = "records", mutations = false, subscriptions = false)]
 struct Record { /* entity fields */ }
+
+#[derive(GraphQLEntity, GraphQLOperations)]
+#[graphql_entity(
+    table = "delivery_submissions",
+    queries = false,
+    subscriptions = false,
+    mutation_shapes = "create",
+    write_policy = "delivery.write"
+)]
+struct DeliverySubmission { /* write-only ingestion entity */ }
 ```
 
-Both options default to `true`. The derive leaves out the opted-out resolvers
-and their GraphQL input and result types where those types have no repository
-use. Repository inputs, repository and transaction methods, and change-event
-records remain available. The existing `schema_roots!` entity list works with
-both opted-out and enabled entities. SDL, operation catalogues and Changed
+`queries`, `mutations`, and `subscriptions` all default to `true`. The derive
+leaves out the opted-out resolvers and their GraphQL input and result types
+where those types have no repository or relation use. Repository queries and
+inputs, repository and transaction methods, `Before`/`After` mutation hooks,
+`EntityMetadata` (migrations and backups), and change-event records remain
+available. The existing `schema_roots!` entity list works with both opted-out
+and enabled entities. SDL, operation and semantic catalogues, and Changed
 stream metadata omit the disabled fields.
 
-When an opt-out leaves a generated root with no fields, `schema_builder(database)`
-uses async-graphql's empty root type for that root. A manually assembled schema
-can pass `EmptyMutation` or `EmptySubscription` in the corresponding position.
+When an opt-out leaves `Mutation` or `Subscription` with no fields,
+`schema_builder(database)` uses async-graphql's empty root type
+(`EmptyMutation` or `EmptySubscription`) for that root. A manually assembled
+schema can pass `EmptyMutation` or `EmptySubscription` in the corresponding
+position. GraphQL schemas require at least one `Query` field, so `schema_roots!`
+fails to compile if every entity sets `queries = false` and no custom query
+root is composed.
 
-Remove stale declarations before opting out. `mutations = false` conflicts
-with `mutation_shapes`, dependent deletes, and GraphQL mutation authorization
-or AI policies. `subscriptions = false` conflicts with `changed_started`
-and subscription operation authorization.
+Under `schema_roots!(require_policies: true)`, a write-only entity
+(`queries = false`) with `write_policy = "..."` satisfies the policy-decision
+gate without needing a `read_policy`, while still enforcing `write_policy` on
+generated mutations. If a client selects the returned entity field on a
+mutation result (for example `createDeliverySubmission { deliverySubmission { id } }`),
+mutation output release still enforces `read_policy` and row read visibility;
+selecting only `{ success error }` skips entity readback.
+
+Remove stale declarations before opting out. `queries = false` conflicts with
+`query_shapes`, `aggregate`, `aggregate_source`, `federation_key`,
+`node_id`, and query operation authorization (`list`, `single_read`,
+`keyset_list`, `search`). `mutations = false` conflicts with `mutation_shapes`,
+dependent deletes, and GraphQL mutation authorization or AI policies.
+`subscriptions = false` conflicts with `changed_started` and subscription
+operation authorization.
 
 ## Generated mutation shapes
 
@@ -1720,9 +1770,10 @@ struct Review {
   `GRAPHQL_VALIDATION_FAILED`. A stale value fails with `CONFLICT`. In every case nothing is
   written and no `Changed` event is committed.
 - A matching value advances the version exactly once, as an optional `ExpectedVersion` does.
-- Delete keeps its optional argument. Repository and transaction writes are host writes and are
-  unaffected; use `compare_and_swap` for the same check there.
-- The derive refuses the option in these cases:
+- Delete keeps its optional argument unless `delete_expected_version = "required"` is also declared.
+  Repository and transaction writes are host writes and are unaffected; use `compare_and_swap` for
+  the same check there.
+- The derive refuses `update_expected_version = "required"` in these cases:
   - without a `version = "managed"` field;
   - without a generated update root (`mutations = false`, or `mutation_shapes` without `update`);
   - with `dependent_deletes`;
@@ -1730,9 +1781,27 @@ struct Review {
     [`mutation_shapes`](#generated-mutation-shapes).
   - with a relation declaring `on_delete = "set_null"`. Deleting the related row would clear this
     row's key in the database, or in a dependent-delete plan, without the version check. Use
-    `restrict`, or `cascade`, which deletes the row instead. Deletes are not guarded.
+    `restrict`, or `cascade`, which deletes the row instead.
 
   Each of those paths rewrites existing rows without a per-row `ExpectedVersion`.
+
+`#[graphql_entity(delete_expected_version = "required")]` applies the same requirement to the
+generated single-row delete of a managed-version entity:
+
+- The SDL declares `ExpectedVersion: Int!` on the delete (and `i64` in the operation catalogue).
+  Update keeps its optional argument unless `update_expected_version = "required"` is also declared.
+- An omitted or null value is refused by GraphQL validation before the resolver runs. A missing row
+  returns `NotFound`; a stale value fails with `CONFLICT` before any hook, dependent delete,
+  change-journal entry, or notification runs; and the `DELETE` statement enforces
+  `WHERE <pk> = ? AND <version> = <expected>` atomically across SQLite, PostgreSQL, and SQL Server.
+- Works on both standalone single-row deletes and `dependent_deletes` roots.
+- The derive refuses `delete_expected_version = "required"` without a `version = "managed"` field,
+  without a generated `delete` root, when `delete_many` is generated (omit `delete_many` via
+  `mutation_shapes` or use `dependent_deletes`), or when the entity declares a relation with
+  `on_delete = "cascade"` (which would delete the row without its `ExpectedVersion`).
+- `RuntimeSchema::from_static_entities` and `from_static_entities_for_repository` fail closed on
+  entities declaring `delete_expected_version = "required"`, because the runtime IR does not
+  represent required delete versions.
 
 See [paths these options do not cover](#paths-the-update-options-do-not-cover).
 

@@ -18,9 +18,10 @@ use graphql_orm_ai::{
     AiHarnessControlPlaneAction, AiHarnessCredentialOwner, AiHarnessDiscoveryService,
     AiHarnessDriverKind, AiHarnessInstallOrigin, AiHarnessInstanceId, AiHarnessMaintenanceService,
     AiHarnessModelCatalogEntry, AiHarnessModelCatalogService, AiHarnessQuotaService,
-    AiHarnessQuotaSnapshot, AiHarnessQuotaUpdate, AiHarnessUpdateArgvPlan, AiHarnessUsageAccess,
-    AiQuotaPatch, AiQuotaUnavailableReason, AiQuotaWindow, AiQuotaWindowKind, AiScope,
-    MAX_AI_HARNESS_TERMINAL_OUTPUT_BYTES, pool_harness_quotas,
+    AiHarnessQuotaSnapshot, AiHarnessQuotaUpdate, AiHarnessReadiness, AiHarnessUpdateArgvPlan,
+    AiHarnessUsageAccess, AiQuotaPatch, AiQuotaUnavailableReason, AiQuotaWindow, AiQuotaWindowKind,
+    AiScope, DenyAllAiHarnessControlPlaneAccessPolicy, MAX_AI_HARNESS_TERMINAL_OUTPUT_BYTES,
+    pool_harness_quotas,
 };
 use graphql_orm_ai_harnesses::{
     ANTIGRAVITY_REVIEWED_COMMANDS, AiHarnessCommandLimits, AiHarnessCommandOutput,
@@ -1698,4 +1699,586 @@ async fn mise_updater_receives_explicit_minimal_path_without_home_or_profile_env
     assert_eq!(update_call.env.get("CI").map(String::as_str), Some("1"));
     assert!(!update_call.env.contains_key("CODEX_HOME"));
     assert!(!update_call.env.contains_key("HOME"));
+}
+
+#[derive(Clone, Debug)]
+enum SelectiveProbeBehavior {
+    Healthy { version: String, signed_in: bool },
+    FailDiscovery,
+    FailAccount,
+    InvalidObservedVersion,
+}
+
+struct SelectiveProbeDriver {
+    behaviors: BTreeMap<String, SelectiveProbeBehavior>,
+    discovery_probes: Arc<Mutex<Vec<String>>>,
+    account_probes: Arc<Mutex<Vec<String>>>,
+}
+
+impl SelectiveProbeDriver {
+    fn new(behaviors: BTreeMap<String, SelectiveProbeBehavior>) -> Self {
+        Self {
+            behaviors,
+            discovery_probes: Arc::new(Mutex::new(Vec::new())),
+            account_probes: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    async fn take_probes(&self) -> (Vec<String>, Vec<String>) {
+        let discovery = std::mem::take(&mut *self.discovery_probes.lock().await);
+        let account = std::mem::take(&mut *self.account_probes.lock().await);
+        (discovery, account)
+    }
+}
+
+#[async_trait]
+impl LocalHarnessDriver for SelectiveProbeDriver {
+    fn driver_kind(&self) -> AiHarnessDriverKind {
+        AiHarnessDriverKind::new("selective-probe").unwrap()
+    }
+
+    fn default_binary_name(&self) -> &'static str {
+        "selective-probe"
+    }
+
+    fn profile_env_key(&self) -> &'static str {
+        "SELECTIVE_PROBE_HOME"
+    }
+
+    fn reviewed_commands(&self) -> ReviewedCliCommands {
+        ReviewedCliCommands {
+            verified_cli_version: "probe-1.0.0",
+            version: &["--version"],
+            native_update: None,
+            auth_status: None,
+            logout: None,
+        }
+    }
+
+    async fn probe_discovery(
+        &self,
+        config: &AiHarnessInstanceConfig,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
+    ) -> Result<DriverDiscoveryProbe, AiError> {
+        let id = config.instance_id.as_str().to_owned();
+        self.discovery_probes.lock().await.push(id.clone());
+        match self.behaviors.get(&id) {
+            Some(SelectiveProbeBehavior::Healthy { version, .. }) => Ok(DriverDiscoveryProbe {
+                installed: true,
+                observed_version: Some(version.clone()),
+                install_origin: AiHarnessInstallOrigin::Unknown,
+                capabilities: AiHarnessCapabilitiesView {
+                    supports_account_status: true,
+                    ..Default::default()
+                },
+            }),
+            Some(SelectiveProbeBehavior::FailDiscovery) => Err(AiError::ProviderFailed),
+            Some(SelectiveProbeBehavior::FailAccount) => Ok(DriverDiscoveryProbe {
+                installed: true,
+                observed_version: Some("1.0.0".to_owned()),
+                install_origin: AiHarnessInstallOrigin::Unknown,
+                capabilities: AiHarnessCapabilitiesView {
+                    supports_account_status: true,
+                    ..Default::default()
+                },
+            }),
+            Some(SelectiveProbeBehavior::InvalidObservedVersion) => Ok(DriverDiscoveryProbe {
+                installed: true,
+                observed_version: Some("bad\x00version".to_owned()),
+                install_origin: AiHarnessInstallOrigin::Unknown,
+                capabilities: AiHarnessCapabilitiesView {
+                    supports_account_status: false,
+                    ..Default::default()
+                },
+            }),
+            None => Err(AiError::NotFound),
+        }
+    }
+
+    async fn list_models(
+        &self,
+        _config: &AiHarnessInstanceConfig,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
+    ) -> Result<Vec<AiHarnessModelCatalogEntry>, AiError> {
+        Ok(Vec::new())
+    }
+
+    fn build_update_plan(
+        &self,
+        _config: &AiHarnessInstanceConfig,
+        _install_origin: AiHarnessInstallOrigin,
+    ) -> Result<Option<AiHarnessUpdateArgvPlan>, AiError> {
+        Ok(None)
+    }
+
+    fn manual_update_command(&self, _install_origin: AiHarnessInstallOrigin) -> String {
+        "manual".to_owned()
+    }
+
+    async fn probe_account(
+        &self,
+        config: &AiHarnessInstanceConfig,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
+    ) -> Result<DriverAccountProbe, AiError> {
+        let id = config.instance_id.as_str().to_owned();
+        self.account_probes.lock().await.push(id.clone());
+        match self.behaviors.get(&id) {
+            Some(SelectiveProbeBehavior::Healthy { signed_in, .. }) => Ok(DriverAccountProbe {
+                signed_in: *signed_in,
+                account_label: None,
+                plan_tier: None,
+                credential_owner: AiHarnessCredentialOwner::None,
+                credential_fingerprint: None,
+            }),
+            Some(SelectiveProbeBehavior::InvalidObservedVersion) => Ok(DriverAccountProbe {
+                signed_in: false,
+                account_label: None,
+                plan_tier: None,
+                credential_owner: AiHarnessCredentialOwner::None,
+                credential_fingerprint: None,
+            }),
+            Some(SelectiveProbeBehavior::FailAccount) => Err(AiError::ProviderFailed),
+            _ => Err(AiError::ProviderFailed),
+        }
+    }
+
+    async fn start_auth_flow(
+        &self,
+        _config: &AiHarnessInstanceConfig,
+        _flow_id: &str,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
+    ) -> Result<DriverAuthStepResult, AiError> {
+        Err(AiError::InvalidConfiguration("unsupported".to_owned()))
+    }
+
+    async fn submit_auth_callback(
+        &self,
+        _config: &AiHarnessInstanceConfig,
+        _submission: &AiHarnessAuthCallbackSubmission,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
+    ) -> Result<DriverAuthStepResult, AiError> {
+        Err(AiError::InvalidConfiguration("unsupported".to_owned()))
+    }
+
+    async fn submit_auth_credentials(
+        &self,
+        _config: &AiHarnessInstanceConfig,
+        _flow_id: &str,
+        _entries: &[AiHarnessAuthCredentialEntry],
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
+    ) -> Result<DriverAuthStepResult, AiError> {
+        Err(AiError::InvalidConfiguration("unsupported".to_owned()))
+    }
+
+    async fn sign_out(
+        &self,
+        _config: &AiHarnessInstanceConfig,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
+    ) -> Result<(), AiError> {
+        Ok(())
+    }
+
+    async fn probe_quota(
+        &self,
+        config: &AiHarnessInstanceConfig,
+        account: &DriverAccountProbe,
+        checked_at: i64,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
+    ) -> Result<AiHarnessQuotaSnapshot, AiError> {
+        Ok(AiHarnessQuotaSnapshot {
+            instance_id: config.instance_id.as_str().to_owned(),
+            driver_kind: config.driver_kind.as_str().to_owned(),
+            checked_at,
+            credential_fingerprint: account.credential_fingerprint.clone(),
+            needs_usage_access: false,
+            zero_spend_cap: false,
+            unavailable: Some(AiQuotaUnavailableReason::Unsupported),
+            reset_credits: None,
+            windows: Vec::new(),
+        })
+    }
+}
+
+struct DenySingleInstancePolicy {
+    denied_instance: String,
+}
+
+#[async_trait]
+impl AiHarnessControlPlaneAccessPolicy for DenySingleInstancePolicy {
+    async fn can_access_harness(
+        &self,
+        _principal: &AuthPrincipal,
+        _scope: &AiScope,
+        instance_id: Option<&AiHarnessInstanceId>,
+        _action: AiHarnessControlPlaneAction,
+    ) -> bool {
+        !matches!(instance_id, Some(id) if id.as_str() == self.denied_instance)
+    }
+}
+
+/// Regression test for #1137: `LocalHarnessControlPlaneHost::resolve_harnesses`
+/// probes only the requested `instance_ids` so unrelated broken probes do not
+/// block discovery or consented usage ingestion, while broken requested
+/// instances still fail closed, disabled instances preserve disabled discovery
+/// semantics, duplicate/unsorted IDs are deduplicated in deterministic sorted
+/// order, and unknown/empty requests behave cleanly without probing.
+#[tokio::test]
+async fn resolve_harnesses_skips_unrelated_broken_probes_and_preserves_fail_closed_invariants() {
+    let mut behaviors = BTreeMap::new();
+    behaviors.insert(
+        "alpha-healthy".to_owned(),
+        SelectiveProbeBehavior::Healthy {
+            version: "1.0.0".to_owned(),
+            signed_in: true,
+        },
+    );
+    behaviors.insert(
+        "zeta-healthy".to_owned(),
+        SelectiveProbeBehavior::Healthy {
+            version: "2.0.0".to_owned(),
+            signed_in: false,
+        },
+    );
+    behaviors.insert(
+        "broken-discovery".to_owned(),
+        SelectiveProbeBehavior::FailDiscovery,
+    );
+    behaviors.insert(
+        "broken-account".to_owned(),
+        SelectiveProbeBehavior::FailAccount,
+    );
+    behaviors.insert(
+        "broken-view".to_owned(),
+        SelectiveProbeBehavior::InvalidObservedVersion,
+    );
+    behaviors.insert(
+        "disabled-harness".to_owned(),
+        SelectiveProbeBehavior::FailAccount,
+    );
+
+    let driver = Arc::new(SelectiveProbeDriver::new(behaviors));
+    let mut registry = LocalHarnessDriverRegistry::new();
+    registry.register(driver.clone()).unwrap();
+
+    let kind = AiHarnessDriverKind::new("selective-probe").unwrap();
+    let alpha_id = AiHarnessInstanceId::new("alpha-healthy").unwrap();
+    let zeta_id = AiHarnessInstanceId::new("zeta-healthy").unwrap();
+    let broken_discovery_id = AiHarnessInstanceId::new("broken-discovery").unwrap();
+    let broken_account_id = AiHarnessInstanceId::new("broken-account").unwrap();
+    let broken_view_id = AiHarnessInstanceId::new("broken-view").unwrap();
+    let disabled_id = AiHarnessInstanceId::new("disabled-harness").unwrap();
+    let unknown_id = AiHarnessInstanceId::new("unknown-harness").unwrap();
+
+    let host = LocalHarnessControlPlaneHost::builder()
+        .with_access_policy(Arc::new(AllowAllPolicy))
+        .with_driver_registry(registry)
+        .with_command_runner(Arc::new(RecordingRunner::new(vec![])))
+        .with_instance(
+            AiHarnessInstanceConfig::new(alpha_id.clone(), kind.clone(), "Alpha Healthy")
+                .unwrap()
+                .with_usage_access(AiHarnessUsageAccess::Allowed),
+        )
+        .with_instance(
+            AiHarnessInstanceConfig::new(zeta_id.clone(), kind.clone(), "Zeta Healthy")
+                .unwrap()
+                .with_usage_access(AiHarnessUsageAccess::Allowed),
+        )
+        .with_instance(
+            AiHarnessInstanceConfig::new(
+                broken_discovery_id.clone(),
+                kind.clone(),
+                "Broken Discovery",
+            )
+            .unwrap()
+            .with_usage_access(AiHarnessUsageAccess::Allowed),
+        )
+        .with_instance(
+            AiHarnessInstanceConfig::new(broken_account_id.clone(), kind.clone(), "Broken Account")
+                .unwrap()
+                .with_usage_access(AiHarnessUsageAccess::Allowed),
+        )
+        .with_instance(
+            AiHarnessInstanceConfig::new(broken_view_id.clone(), kind.clone(), "Broken View")
+                .unwrap()
+                .with_usage_access(AiHarnessUsageAccess::Allowed),
+        )
+        .with_instance(
+            AiHarnessInstanceConfig::new(disabled_id.clone(), kind, "Disabled Harness")
+                .unwrap()
+                .with_enabled(false)
+                .with_usage_access(AiHarnessUsageAccess::Allowed),
+        )
+        .build()
+        .expect("build host");
+
+    let principal = admin_principal();
+    let scope = test_scope();
+
+    // Full discovery (`list_harnesses`) still fails closed because broken
+    // harnesses are configured on the host.
+    let list_err = host
+        .list_harnesses(&principal, scope.clone())
+        .await
+        .expect_err("list_harnesses must still fail closed on broken configured harness");
+    assert!(matches!(list_err, AiError::ProviderFailed));
+    let _ = driver.take_probes().await;
+
+    // (a) Unrelated broken harnesses MUST NOT block `resolve_harnesses` for a
+    // healthy requested instance, and unrelated harnesses MUST NOT be probed.
+    let resolved = host
+        .resolve_harnesses(&principal, scope.clone(), std::slice::from_ref(&alpha_id))
+        .await
+        .expect("unrelated broken harnesses must not block resolving a healthy instance");
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].instance_id, "alpha-healthy");
+    assert_eq!(resolved[0].observed_version.as_deref(), Some("1.0.0"));
+    assert_eq!(resolved[0].readiness, AiHarnessReadiness::Ready);
+    assert!(resolved[0].enabled);
+    assert_eq!(resolved[0].usage_access, AiHarnessUsageAccess::Allowed);
+    let (discovery_probes, account_probes) = driver.take_probes().await;
+    assert_eq!(discovery_probes, vec!["alpha-healthy".to_owned()]);
+    assert_eq!(account_probes, vec!["alpha-healthy".to_owned()]);
+
+    // (b) Broken requested harnesses MUST still fail closed across discovery
+    // failure, account probe failure, and view validation failure.
+    let err = host
+        .resolve_harnesses(
+            &principal,
+            scope.clone(),
+            std::slice::from_ref(&broken_discovery_id),
+        )
+        .await
+        .expect_err("broken discovery probe on requested instance must fail closed");
+    assert!(matches!(err, AiError::ProviderFailed));
+    let (discovery_probes, account_probes) = driver.take_probes().await;
+    assert_eq!(discovery_probes, vec!["broken-discovery".to_owned()]);
+    assert!(account_probes.is_empty());
+
+    let err = host
+        .resolve_harnesses(
+            &principal,
+            scope.clone(),
+            &[alpha_id.clone(), broken_discovery_id.clone()],
+        )
+        .await
+        .expect_err("mixed batch containing broken requested instance must fail closed");
+    assert!(matches!(err, AiError::ProviderFailed));
+    let _ = driver.take_probes().await;
+
+    let err = host
+        .resolve_harnesses(
+            &principal,
+            scope.clone(),
+            std::slice::from_ref(&broken_account_id),
+        )
+        .await
+        .expect_err("broken account probe on requested instance must fail closed");
+    assert!(matches!(err, AiError::ProviderFailed));
+    let (discovery_probes, account_probes) = driver.take_probes().await;
+    assert_eq!(discovery_probes, vec!["broken-account".to_owned()]);
+    assert_eq!(account_probes, vec!["broken-account".to_owned()]);
+
+    let err = host
+        .resolve_harnesses(
+            &principal,
+            scope.clone(),
+            std::slice::from_ref(&broken_view_id),
+        )
+        .await
+        .expect_err("invalid discovery view on requested instance must fail closed");
+    assert!(matches!(err, AiError::InvalidInput(_)));
+    let _ = driver.take_probes().await;
+
+    // Disabled requested instance matches `build_discovery_view` / `list_harnesses`:
+    // reports `enabled = false`, `readiness = Disabled`, and skips account probing.
+    let disabled_views = host
+        .resolve_harnesses(
+            &principal,
+            scope.clone(),
+            std::slice::from_ref(&disabled_id),
+        )
+        .await
+        .expect("disabled requested instance resolves with disabled view");
+    assert_eq!(disabled_views.len(), 1);
+    assert_eq!(disabled_views[0].instance_id, "disabled-harness");
+    assert!(!disabled_views[0].enabled);
+    assert_eq!(disabled_views[0].readiness, AiHarnessReadiness::Disabled);
+    let (discovery_probes, account_probes) = driver.take_probes().await;
+    assert_eq!(discovery_probes, vec!["disabled-harness".to_owned()]);
+    assert!(
+        account_probes.is_empty(),
+        "disabled instance must skip account probing just like list_harnesses"
+    );
+
+    // (c) Duplicate and unsorted requested IDs are deduplicated, probed once
+    // each, and returned in deterministic lexicographic order matching `list_harnesses`.
+    let deduped = host
+        .resolve_harnesses(
+            &principal,
+            scope.clone(),
+            &[
+                zeta_id.clone(),
+                alpha_id.clone(),
+                zeta_id.clone(),
+                alpha_id.clone(),
+            ],
+        )
+        .await
+        .expect("duplicate requested IDs resolve cleanly once each");
+    let ids: Vec<&str> = deduped
+        .iter()
+        .map(|view| view.instance_id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["alpha-healthy", "zeta-healthy"]);
+    assert_eq!(deduped[0].readiness, AiHarnessReadiness::Ready);
+    assert_eq!(deduped[1].readiness, AiHarnessReadiness::AuthRequired);
+    let (discovery_probes, account_probes) = driver.take_probes().await;
+    assert_eq!(
+        discovery_probes,
+        vec!["alpha-healthy".to_owned(), "zeta-healthy".to_owned()]
+    );
+    assert_eq!(
+        account_probes,
+        vec!["alpha-healthy".to_owned(), "zeta-healthy".to_owned()]
+    );
+
+    // Unknown requested IDs return empty (matching default `resolve_harnesses` /
+    // `list_harnesses` filtering so ingestion fails closed with `Forbidden`
+    // without leaking existence) and trigger zero probes.
+    let unknown_only = host
+        .resolve_harnesses(&principal, scope.clone(), std::slice::from_ref(&unknown_id))
+        .await
+        .expect("unknown requested ID omits entry without probing");
+    assert!(unknown_only.is_empty());
+    let (discovery_probes, account_probes) = driver.take_probes().await;
+    assert!(discovery_probes.is_empty());
+    assert!(account_probes.is_empty());
+
+    let healthy_and_unknown = host
+        .resolve_harnesses(&principal, scope.clone(), &[alpha_id, unknown_id])
+        .await
+        .expect("mixed healthy and unknown IDs resolve only healthy");
+    assert_eq!(healthy_and_unknown.len(), 1);
+    assert_eq!(healthy_and_unknown[0].instance_id, "alpha-healthy");
+    let (discovery_probes, account_probes) = driver.take_probes().await;
+    assert_eq!(discovery_probes, vec!["alpha-healthy".to_owned()]);
+    assert_eq!(account_probes, vec!["alpha-healthy".to_owned()]);
+
+    // Empty `instance_ids` returns empty immediately without probing anything.
+    let empty = host
+        .resolve_harnesses(&principal, scope, &[])
+        .await
+        .expect("empty instance_ids resolves cleanly");
+    assert!(empty.is_empty());
+    let (discovery_probes, account_probes) = driver.take_probes().await;
+    assert!(discovery_probes.is_empty());
+    assert!(account_probes.is_empty());
+}
+
+/// Regression test for #1137: `resolve_harnesses` enforces default-deny scope
+/// authorization (even on empty `instance_ids`) and per-instance authorization
+/// before probing so policy-denied broken instances never leak probe errors.
+#[tokio::test]
+async fn resolve_harnesses_enforces_policy_even_on_empty_or_denied_broken_instances() {
+    let mut behaviors = BTreeMap::new();
+    behaviors.insert(
+        "public-healthy".to_owned(),
+        SelectiveProbeBehavior::Healthy {
+            version: "1.0.0".to_owned(),
+            signed_in: true,
+        },
+    );
+    behaviors.insert(
+        "private-broken".to_owned(),
+        SelectiveProbeBehavior::FailDiscovery,
+    );
+
+    let driver = Arc::new(SelectiveProbeDriver::new(behaviors));
+    let mut registry = LocalHarnessDriverRegistry::new();
+    registry.register(driver.clone()).unwrap();
+
+    let kind = AiHarnessDriverKind::new("selective-probe").unwrap();
+    let public_id = AiHarnessInstanceId::new("public-healthy").unwrap();
+    let private_broken_id = AiHarnessInstanceId::new("private-broken").unwrap();
+
+    // 1. Default-deny policy refuses both non-empty and empty `instance_ids`.
+    let deny_all_host = LocalHarnessControlPlaneHost::builder()
+        .with_access_policy(Arc::new(DenyAllAiHarnessControlPlaneAccessPolicy))
+        .with_driver_registry(registry)
+        .with_command_runner(Arc::new(RecordingRunner::new(vec![])))
+        .with_instance(
+            AiHarnessInstanceConfig::new(public_id.clone(), kind.clone(), "Public Healthy")
+                .unwrap(),
+        )
+        .build()
+        .expect("build deny-all host");
+
+    let principal = admin_principal();
+    let scope = test_scope();
+
+    let err = deny_all_host
+        .resolve_harnesses(&principal, scope.clone(), std::slice::from_ref(&public_id))
+        .await
+        .expect_err("DenyAll policy must refuse resolve_harnesses");
+    assert!(matches!(err, AiError::Forbidden));
+
+    let err = deny_all_host
+        .resolve_harnesses(&principal, scope.clone(), &[])
+        .await
+        .expect_err("DenyAll policy must refuse resolve_harnesses even for empty instance_ids");
+    assert!(matches!(err, AiError::Forbidden));
+    let (discovery_probes, account_probes) = driver.take_probes().await;
+    assert!(discovery_probes.is_empty());
+    assert!(account_probes.is_empty());
+
+    // 2. Per-instance policy omits `private-broken` without probing it.
+    let mut registry = LocalHarnessDriverRegistry::new();
+    registry.register(driver.clone()).unwrap();
+    let scoped_host = LocalHarnessControlPlaneHost::builder()
+        .with_access_policy(Arc::new(DenySingleInstancePolicy {
+            denied_instance: "private-broken".to_owned(),
+        }))
+        .with_driver_registry(registry)
+        .with_command_runner(Arc::new(RecordingRunner::new(vec![])))
+        .with_instance(
+            AiHarnessInstanceConfig::new(public_id.clone(), kind.clone(), "Public Healthy")
+                .unwrap(),
+        )
+        .with_instance(
+            AiHarnessInstanceConfig::new(private_broken_id.clone(), kind, "Private Broken")
+                .unwrap(),
+        )
+        .build()
+        .expect("build scoped host");
+
+    let denied_only = scoped_host
+        .resolve_harnesses(
+            &principal,
+            scope.clone(),
+            std::slice::from_ref(&private_broken_id),
+        )
+        .await
+        .expect("policy-denied broken instance must be omitted rather than probed");
+    assert!(denied_only.is_empty());
+    let (discovery_probes, account_probes) = driver.take_probes().await;
+    assert!(discovery_probes.is_empty());
+    assert!(account_probes.is_empty());
+
+    let mixed = scoped_host
+        .resolve_harnesses(&principal, scope, &[public_id, private_broken_id])
+        .await
+        .expect("policy-denied broken instance must not block permitted healthy instance");
+    assert_eq!(mixed.len(), 1);
+    assert_eq!(mixed[0].instance_id, "public-healthy");
+    let (discovery_probes, account_probes) = driver.take_probes().await;
+    assert_eq!(discovery_probes, vec!["public-healthy".to_owned()]);
+    assert_eq!(account_probes, vec!["public-healthy".to_owned()]);
 }
