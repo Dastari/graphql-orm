@@ -3,12 +3,26 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-06
-review_by: 2027-06-06
+last_reviewed: 2026-12-07
+review_by: 2027-06-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.210.0
+
+- **Internal facade hygiene (explicit crate-root re-exports, #506):**
+  - Replaced 45 crate-root `pub use <module>::*;` glob re-exports in
+    `crates/graphql-orm-ai/src/lib.rs` (32 `orm_*` modules including
+    `provider-openai-core`-gated `orm_background` and `orm_webhooks`, plus 13
+    non-ORM modules including `local-harness`-gated `local_harness`) with
+    explicit visibility-preserving `pub use <module>::{...};` lists, reducing
+    crate-root globs from 80 to 35 while preserving every `#[cfg(...)]` gate.
+  - Zero public Rust API, GraphQL SDL, authorization, or persistence changes
+    (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; versions `0.205.0`–`0.207.0`
+    are reserved on `next/breaking` and `0.208.0`–`0.209.0` are reserved for
+    parallel `main` work).
 
 ## Unreleased - 0.204.0
 
