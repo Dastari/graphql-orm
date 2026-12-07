@@ -10,6 +10,18 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.317.0 completes multi-backend root-set composition (#247) with the
+live disposable SQL Server + SQLite acceptance suite
+(`composed_root_sets_mssql_sqlite`), runnable example
+`examples/composed_root_sets.rs` (`required-features = ["sqlite", "mssql"]`),
+and tightened fail-closed per-set `graphql_orm_schema_target()` /
+`graphql_orm_backup_entities()` emission (owned non-MSSQL policies `managed`,
+`plan_only`, and `validate_only` only; omitted for `external_writable`,
+`external_read_only`, and all SQL Server sets). See
+[Composed multi-backend root sets](../../docs/reference/graphql-orm/composed-root-sets.md)
+and
+[Migration](../../MIGRATION.md#03170-composed-root-set-owned-helper-tightening-and-live-mssqlsqlite-acceptance).
+
 Version 0.316.0 adds `compose_schema_roots!` (re-exported at the crate root and
 in `prelude`) together with runtime types `GraphqlRootSet`,
 `GraphqlRootSetDescriptor`, `GraphqlRootSetEntityExposure`,

@@ -1,0 +1,20 @@
+error[E0425]: cannot find function `graphql_orm_schema_target` in module `schema::cache`
+  --> tests/ui_composed/external_writable_set_schema_target_absent.rs:43:28
+   |
+22 |     graphql_orm::compose_schema_roots! {
+   |     ---------------------------------- similarly named function `graphql_orm_schema_snapshot` defined here
+...
+43 |     let _ = schema::cache::graphql_orm_schema_target();
+   |                            ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a function with a similar name exists
+   |
+43 -     let _ = schema::cache::graphql_orm_schema_target();
+43 +     let _ = schema::cache::graphql_orm_schema_snapshot();
+   |
+
+error[E0425]: cannot find function `graphql_orm_backup_entities` in module `schema::cache`
+  --> tests/ui_composed/external_writable_set_schema_target_absent.rs:44:28
+   |
+44 |     let _ = schema::cache::graphql_orm_backup_entities();
+   |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in `schema::cache`

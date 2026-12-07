@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.317.0: Composed root-set owned-helper tightening and live MSSQL+SQLite acceptance
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Existing
+`schema_roots!` invocations, generated GraphQL SDL, catalogues, and fingerprints
+are unchanged.
+
+- **Owned-schema helper emission tightened for `compose_schema_roots!` (fixes #247):**
+  per-set `graphql_orm_schema_target()` and `graphql_orm_backup_entities()` are
+  now emitted strictly for owned non-MSSQL root sets (`managed`, `plan_only`,
+  and `validate_only`) and omitted for externally owned sets
+  (`external_writable` and `external_read_only`) as well as all SQL Server sets.
+  See
+  [docs/reference/graphql-orm/composed-root-sets.md](docs/reference/graphql-orm/composed-root-sets.md).
+
 ## 0.316.0: Additive multi-backend root-set composition (`compose_schema_roots!`)
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Existing

@@ -99,6 +99,14 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   GraphQL SDL, persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02140-to-02160-internal-orm_provider_session-and-capability_delivery-module-decompositions)
 
+- **No action** — ORM/macros 0.317.0 restricts `compose_schema_roots!` per-set
+  `graphql_orm_schema_target()` / `graphql_orm_backup_entities()` emission to
+  owned non-MSSQL policies (`managed`, `plan_only`, `validate_only`), adds the
+  live disposable SQL Server + SQLite acceptance suite and runnable example
+  `examples/composed_root_sets.rs`, and wires them into CI and owned SQL Server
+  lanes (fixes #247).
+  [Migration](../../MIGRATION.md#03170-composed-root-set-owned-helper-tightening-and-live-mssqlsqlite-acceptance)
+
 ### workspace-2026.12.07.6
 
 Commit `ff6fa7500f16` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.07.6)
