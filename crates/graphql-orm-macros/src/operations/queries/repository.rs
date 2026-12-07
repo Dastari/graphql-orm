@@ -62,7 +62,7 @@ pub(in crate::operations) fn repository_key_methods(
 
         pub async fn get_by_key(pool: &#pool_type, key: &#key_type) -> ::graphql_orm::Result<::std::option::Option<Self>> {
             ::graphql_orm::graphql::orm::EntityQuery::<Self, #backend_marker>::new()
-                .where_values(&Self::__gom_key_where_clause(), Self::__gom_key_values(key))
+                .where_values(Self::__gom_key_where_clause(), Self::__gom_key_values(key))
                 .fetch_one(pool)
                 .await
         }

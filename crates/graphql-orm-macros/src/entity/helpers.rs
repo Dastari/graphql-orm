@@ -1,8 +1,13 @@
+use super::field_attrs::parse_field_metadata;
 use super::metadata::{FieldMetadata, LifetimeMetadata, ParsedField};
 use super::sql_types::{
-    is_byte_vec_type, is_option_type, is_uuid_type, option_inner_type, type_path_last_ident,
+    is_byte_vec_type, is_option_type, is_string_type, is_uuid_type, option_inner_type,
+    type_path_last_ident,
 };
-use crate::backend::{BackendKind, backend_quote_identifier_path, backend_render_identifier_path};
+use crate::backend::{
+    BackendKind, backend_current_epoch_expr, backend_current_offset_datetime_expr,
+    backend_current_timestamp_expr, backend_quote_identifier_path, backend_render_identifier_path,
+};
 use crate::{Case, Casing};
 use quote::quote;
 use syn::Field;
@@ -661,4 +666,31 @@ pub(super) fn lifetime_tokens(
             ::graphql_orm::graphql::orm::GraphqlLifetimeEncoding::#encoding,
         ))
     })
+}
+
+/// Compile-time SQL expression for updating an entity's `updated_at` column.
+pub(crate) fn current_updated_at_expr(
+    backend: BackendKind,
+    fields: &syn::punctuated::Punctuated<Field, syn::token::Comma>,
+) -> &'static str {
+    fields
+        .iter()
+        .find_map(|field| {
+            let ident = field.ident.as_ref()?;
+            let meta = parse_field_metadata(field).ok()?;
+            if !meta
+                .timestamp_behavior(&ident.to_string())
+                .update_updated_at
+            {
+                return None;
+            }
+            if meta.time_offset_datetime {
+                Some(backend_current_offset_datetime_expr(backend))
+            } else if is_string_type(&field.ty) {
+                Some(backend_current_timestamp_expr(backend, meta.is_date_field))
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| backend_current_epoch_expr(backend))
 }

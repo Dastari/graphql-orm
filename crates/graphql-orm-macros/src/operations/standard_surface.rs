@@ -1,3 +1,7 @@
+use crate::backend::{
+    BackendKind, StaticRowLockMode, backend_delimit_identifier_path, backend_placeholder,
+    backend_render_identifier_path, backend_row_lock_clauses,
+};
 use quote::quote;
 
 pub(super) struct NonFullWriteSurfaceInput<'a> {
@@ -409,6 +413,11 @@ pub(super) fn emit_standard_mutation_objects(
 }
 
 pub(super) struct StandardWriteSurfaceInput<'a> {
+    pub(super) backend: BackendKind,
+    pub(super) sql_table_name: &'a str,
+    pub(super) pk_column: &'a str,
+    pub(super) select_columns_sql: &'a str,
+    pub(super) managed_version_column: Option<&'a str>,
     pub(super) operation_metadata_impl: &'a proc_macro2::TokenStream,
     pub(super) key_type_definition: &'a proc_macro2::TokenStream,
     pub(super) query_connection: &'a proc_macro2::TokenStream,
@@ -491,6 +500,11 @@ pub(super) fn emit_standard_write_surface(
     args: StandardWriteSurfaceInput<'_>,
 ) -> proc_macro2::TokenStream {
     let StandardWriteSurfaceInput {
+        backend,
+        sql_table_name,
+        pk_column,
+        select_columns_sql,
+        managed_version_column,
         operation_metadata_impl,
         key_type_definition,
         query_connection,
@@ -596,6 +610,30 @@ pub(super) fn emit_standard_write_surface(
         quote! { action },
         quote! { entity },
     );
+    let pk_sql = backend_render_identifier_path(backend, pk_column);
+    let pk_placeholder = backend_placeholder(backend, 1);
+    let pk_predicate_sql = format!("{pk_sql} = {pk_placeholder}");
+    let select_by_id_for_mode = |mode| {
+        let (hint, suffix) = backend_row_lock_clauses(backend, mode);
+        format!(
+            "SELECT {select_columns_sql} FROM {sql_table_name}{hint} WHERE {pk_predicate_sql}{suffix}"
+        )
+    };
+    let select_by_id_sql = select_by_id_for_mode(StaticRowLockMode::None);
+    let select_by_id_created_sql = select_by_id_for_mode(StaticRowLockMode::CreatedRowReadback);
+    let select_by_id_for_update_sql = select_by_id_for_mode(StaticRowLockMode::ForUpdate);
+    let delete_by_id_sql = format!("DELETE FROM {sql_table_name} WHERE {pk_predicate_sql}");
+    let update_prefix_sql = format!("UPDATE {sql_table_name} SET ");
+    let update_where_base_sql = format!(" WHERE {pk_sql} = ?");
+    let managed_version_guard = match managed_version_column {
+        Some(column) => format!(
+            " AND {} < {}",
+            backend_delimit_identifier_path(backend, column),
+            i64::MAX
+        ),
+        None => String::new(),
+    };
+    let update_where_sql = format!("{update_where_base_sql}{managed_version_guard}");
     quote! {
         #operation_metadata_impl
 
@@ -962,6 +1000,14 @@ pub(super) fn emit_standard_write_surface(
             type WhereInput = #where_input;
 
             const __GOM_INSERT_SQL: &'static str = #insert_sql;
+            const __GOM_SELECT_BY_ID_SQL: &'static str = #select_by_id_sql;
+            const __GOM_SELECT_BY_ID_CREATED_SQL: &'static str = #select_by_id_created_sql;
+            const __GOM_SELECT_BY_ID_FOR_UPDATE_SQL: &'static str = #select_by_id_for_update_sql;
+            const __GOM_DELETE_BY_ID_SQL: &'static str = #delete_by_id_sql;
+            const __GOM_PK_PREDICATE_SQL: &'static str = #pk_predicate_sql;
+            const __GOM_UPDATE_PREFIX_SQL: &'static str = #update_prefix_sql;
+            const __GOM_UPDATE_WHERE_BASE_SQL: &'static str = #update_where_base_sql;
+            const __GOM_UPDATE_WHERE_SQL: &'static str = #update_where_sql;
             const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &[#(#create_mutation_field_literals),*];
             const __GOM_MANAGED_VERSION_COLUMN: ::std::option::Option<&'static str> = #managed_version_column_option;
             const __GOM_HAS_NOTIFY_HANDLER: bool = #has_notify_handler;

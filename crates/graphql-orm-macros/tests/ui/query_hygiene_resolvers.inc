@@ -485,7 +485,7 @@ impl RecordQueries {
             db,
             ctx,
             EntityQuery::<Record, ::graphql_orm::SqliteBackend>::new().where_values(
-                &Record::__gom_key_where_clause(),
+                Record::__gom_key_where_clause(),
                 Record::__gom_key_values(&key),
             ),
         )
@@ -702,7 +702,7 @@ impl RecordMutations {
                     ctx,
                     "record",
                     ::std::option::Option::Some(entity),
-                    &Record::__gom_key_where_clause(),
+                    Record::__gom_key_where_clause(),
                     Record::__gom_subscription_key_values,
                 )
                 .await
@@ -795,7 +795,7 @@ impl RecordMutations {
                 ctx,
                 "record",
                 result.entity.take(),
-                &Record::__gom_key_where_clause(),
+                Record::__gom_key_where_clause(),
                 Record::__gom_subscription_key_values,
             )
             .await
@@ -868,7 +868,7 @@ impl RecordMutations {
                         ctx,
                         "record",
                         result.entity.take(),
-                        &Record::__gom_key_where_clause(),
+                        Record::__gom_key_where_clause(),
                         Record::__gom_subscription_key_values,
                     )
                     .await
