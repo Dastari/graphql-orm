@@ -14,6 +14,18 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.308.0
+
+- **No action** (refs #771). Group the remaining 15 unreferenced,
+  parallel-safe integration tests into four themed harnesses
+  (`filter_spatial_and_redaction_contracts`,
+  `read_authority_and_partition_contracts`,
+  `schema_and_storage_evolution_contracts`, and `write_pipeline_contracts`)
+  with identical test coverage and no public API or runtime changes (skipping
+  `0.307.0`, reserved on PR #1192).
+  [Migration](MIGRATION.md#03080-integration-test-harnesses-slice-4) ·
+  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
 ## Unreleased - ORM/macros 0.306.0
 
 - **No action** (fixes #1140, #724; refs #771, #1030, #677, #542). Allow exact

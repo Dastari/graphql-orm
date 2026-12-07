@@ -222,7 +222,7 @@ Four record `chrono-tz` and `humantime`: the root lock, `crates/graphql-orm-rout
   `temporal_bind_compatibility.rs` (uses `graphql_orm::chrono`),
   `implicit_timestamp_defaults.rs` and
   `mssql_owned_queries/mssql_correctness.rs` use chrono directly.
-- `tests/backup_date_time_and_self_cycles.rs` and
+- `tests/schema_and_storage_evolution_contracts/backup_date_time_and_self_cycles.rs` and
   `tests/postgres_runtime_repository/runtime_records_postgres.rs` cover
   chrono's range limits (comments name chrono). They remain the regression
   tests for the replacement.
@@ -417,7 +417,7 @@ Acceptance gates:
   The tests pass with identical output, and the chrono side is removed only
   after they pass.
 - Existing backup fixtures give identical `BackupValue` text and row hashes.
-  `tests/backup_date_time_and_self_cycles.rs` and
+  `tests/schema_and_storage_evolution_contracts/backup_date_time_and_self_cycles.rs` and
   `tests/postgres_runtime_repository/runtime_records_postgres.rs` pass on the
   owned PostgreSQL lane, and the MSSQL date-time tests pass on the owned MSSQL
   lane.

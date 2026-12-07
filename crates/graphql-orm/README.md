@@ -10,6 +10,15 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.308.0 (skipping `0.307.0`, reserved on PR #1192) groups the remaining
+15 unreferenced, parallel-safe integration tests into four themed harnesses
+(`filter_spatial_and_redaction_contracts`,
+`read_authority_and_partition_contracts`,
+`schema_and_storage_evolution_contracts`, and `write_pipeline_contracts`) with
+identical coverage and no public API or runtime changes (refs #771;
+[Testing guide](../../docs/development/testing.md#orm-integration-test-harnesses)).
+[Migration](../../MIGRATION.md#03080-integration-test-harnesses-slice-4).
+
 Version 0.306.0 (skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release) allows exact SQLite `INTEGER -> REAL` widening
 during live table rebuilds on populated non-primary-key, non-rowid-alias,
 non-generated columns when every widened integer row lies within the exact

@@ -699,7 +699,7 @@ A plain `#[ComplexObject]` impl is the entire complex object, so nothing can add
 `NodeId` to it: `node_id` on such an entity is a compile error that names this
 composed declaration. `compose_complex_object` with `node_id` is also a compile
 error when no `#[graphql_complex_object]` impl mounts the composed object, whether
-`GraphQLEntity` or `GraphQLRelations` emits it. `tests/node_id_complex_object.rs`
+`GraphQLEntity` or `GraphQLRelations` emits it. `tests/schema_and_storage_evolution_contracts/node_id_complex_object.rs`
 covers the layout.
 
 ### Handwritten fields on a generated object

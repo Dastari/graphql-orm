@@ -315,8 +315,7 @@ mod sqlite_batch {
 }
 
 #[cfg(feature = "postgres")]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
+use super::owned_postgres;
 
 #[cfg(feature = "postgres")]
 mod postgres_batch {
