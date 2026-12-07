@@ -10,11 +10,19 @@ supersedes: []
 
 # graphql-orm-ai
 
-AI 0.207.0 (skipping `0.206.0` reserved in-flight) uses published `agql-auth`
-`v0.28.0` (commit `9069f57107e24d671e163173268d8a18adc35e07`) and ORM 0.304.0
-(no schema or data migration; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-(#1119). Hosts that pass Auth types must adopt the same `agql-auth` Git tag.
+AI 0.207.0 uses published `agql-auth` `v0.28.0` (commit
+`9069f57107e24d671e163173268d8a18adc35e07`) and ORM 0.304.0 (no schema or data
+migration; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) (#1119). Hosts that
+pass Auth types must adopt the same `agql-auth` Git tag.
 [Migration guide](MIGRATION.md#adopt-agql-auth-v0280-1119)
+
+AI 0.206.0 fails fast at startup in `AiRuntimeBuilder::build` with
+`AiError::InvalidConfiguration` (naming `tool-media-image`) when
+`tool-media-image` is disabled and any registered tool declares `result_media`
+or any `tool_result_media_resolver` is configured, keeping runtime
+`AiError::Forbidden` guards as defense-in-depth (no schema or data migration;
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) (#1035).
+[Migration guide](MIGRATION.md#opt-in-tool-media-image-feature-for-protected-tool-result-image-decoding-1035)
 
 AI 0.205.0 gates `image` (`=0.25.10`, JPEG/PNG codecs) behind the opt-in
 `tool-media-image` Cargo feature so hosts not decoding protected tool-result
