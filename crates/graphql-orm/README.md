@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.311.0 aligns with `graphql-orm-macros` 0.311.0 (skipping
+`0.307.0`–`0.310.0`, reserved on concurrent branches), which decomposes the
+internal `crates/graphql-orm-macros/src/operations.rs` monolith into a thin
+module root plus 13 new cohesive submodules under `src/operations/` with
+explicit visibility-preserving re-exports and no public API, SemVer, generated
+Rust, GraphQL SDL, diagnostic, or runtime changes (refs #1030).
+[Migration](../../MIGRATION.md#03110-decompose-macro-operations-module-into-cohesive-submodules).
+
 Version 0.306.0 (skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release) allows exact SQLite `INTEGER -> REAL` widening
 during live table rebuilds on populated non-primary-key, non-rowid-alias,
 non-generated columns when every widened integer row lies within the exact

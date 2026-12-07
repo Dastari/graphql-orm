@@ -14,6 +14,22 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.311.0
+
+- **No action** (refs #1030). Decompose the internal proc-macro operations
+  monolith (`crates/graphql-orm-macros/src/operations.rs`, 10,289 lines) into a
+  thin module root (`operations.rs`) plus 13 new cohesive submodules under
+  `crates/graphql-orm-macros/src/operations/` (`append_and_composite.rs`,
+  `authorization.rs`, `generate.rs`, `metadata.rs`, `primary_key.rs`,
+  `repository_extensions.rs`, `sql_binds.rs`, `standard_surface.rs`,
+  `subscriptions.rs`, `upsert.rs`, `validation.rs`, `write_fields.rs`, and
+  `tests.rs`, alongside the existing `mutations`, `nested_create`, `queries`,
+  and `standard_paths` submodules) with explicit visibility-preserving
+  re-exports (skipping `0.307.0`–`0.310.0`, reserved on concurrent branches).
+  All generated Rust code, GraphQL SDL, compile-time diagnostics and spans,
+  crate visibility, and macro unit tests remain unchanged.
+  [Migration](MIGRATION.md#03110-decompose-macro-operations-module-into-cohesive-submodules)
+
 ## Unreleased - ORM/macros 0.306.0
 
 - **No action** (fixes #1140, #724; refs #771, #1030, #677, #542). Allow exact

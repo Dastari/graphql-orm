@@ -10,6 +10,19 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.311.0 decomposes the internal `src/operations.rs` monolith (10,289
+lines) into a thin module root (`operations.rs`) plus 13 new cohesive
+submodules under `src/operations/` (`append_and_composite.rs`,
+`authorization.rs`, `generate.rs`, `metadata.rs`, `primary_key.rs`,
+`repository_extensions.rs`, `sql_binds.rs`, `standard_surface.rs`,
+`subscriptions.rs`, `upsert.rs`, `validation.rs`, `write_fields.rs`, and
+`tests.rs`, alongside `mutations`, `nested_create`, `queries`, and
+`standard_paths`) with explicit re-exports and `pub(super)` internal helpers,
+keeping all generated Rust code, GraphQL SDL, compile-time diagnostics/spans,
+crate visibility, and unit tests unchanged (refs #1030; skipping
+`0.307.0`–`0.310.0`, reserved on concurrent branches), and aligns with
+[ORM 0.311.0](../../MIGRATION.md#03110-decompose-macro-operations-module-into-cohesive-submodules).
+
 Version 0.306.0 migrates the remaining `dependent_deletes` single-row `update`
 and `delete` expansions (and `StaticDeleteEntity` prepare/apply adapters) into
 `graphql_orm::__private::write_pipeline`, removes `Hook::dispatch` and

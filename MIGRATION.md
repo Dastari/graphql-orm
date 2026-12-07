@@ -10,6 +10,24 @@ supersedes: []
 
 # Migration Guide
 
+## 0.311.0: Decompose macro operations module into cohesive submodules
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.307.0`–`0.310.0`, reserved on concurrent branches). Public APIs,
+generated Rust tokens, GraphQL SDL, compile-time diagnostics and spans,
+operation catalogues, authorization checks, and runtime behavior are unchanged.
+
+- **Internal proc-macro operations decomposition (refs #1030):** split the
+  10,289-line `crates/graphql-orm-macros/src/operations.rs` monolith into a
+  thin Rust 2018+ module root (`operations.rs`) plus 13 new cohesive submodules
+  under `crates/graphql-orm-macros/src/operations/` (`append_and_composite.rs`,
+  `authorization.rs`, `generate.rs`, `metadata.rs`, `primary_key.rs`,
+  `repository_extensions.rs`, `sql_binds.rs`, `standard_surface.rs`,
+  `subscriptions.rs`, `upsert.rs`, `validation.rs`, `write_fields.rs`, and
+  `tests.rs`, alongside the existing `mutations`, `nested_create`, `queries`,
+  and `standard_paths` submodules) with explicit visibility-preserving
+  re-exports and `pub(super)` internal helpers.
+
 ## 0.306.0: SQLite harnesses, migrations and query module decomposition, exact INTEGER to REAL SQLite rebuilds, and sealed dependent-delete write pipeline
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
