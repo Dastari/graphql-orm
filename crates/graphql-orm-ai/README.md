@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.218.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+decomposes `src/orm_background.rs` into a 24-line Rust 2018+ module root with
+explicit visibility-preserving re-exports and 8 production submodules under
+`src/orm_background/`, with no public Rust API, GraphQL SDL, persistence, or
+behavioral changes (#506).
+See the [migration guide](MIGRATION.md#02140-to-02180-internal-orm_background-module-decomposition).
+
 AI 0.214.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.211.0`–`0.213.0` are folded into this release) decomposes
 `src/provider_calls.rs` (33-line root, 10 production and 12 test submodules),

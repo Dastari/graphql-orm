@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.218.0
+
+- **Internal structure (`orm_background` module decomposition, #506):**
+  - Decomposed the 5,452-line `src/orm_background.rs` monolith into a 24-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`) and 8 cohesive production submodules under
+    `src/orm_background/` (`types`, `submission`, `reconciliation`,
+    `retrieval`, `terminal`, `terminal_replay`, `receipts`, `graph`),
+    preserving every `#[cfg(...)]` gate and all authorization, tenant,
+    fencing, reconciliation, retrieval, and terminal-outcome invariants.
+  - No public Rust API, SemVer, GraphQL SDL, persistence, or behavioral
+    changes.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.214.0
 
 - **Internal structure and facade hygiene (#506):** `0.211.0`–`0.213.0` are
