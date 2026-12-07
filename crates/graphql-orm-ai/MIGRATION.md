@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.210.0 to 0.213.0: explicit crate-root re-export facade (slice 2)
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization invariants, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+versions `0.211.0` and `0.212.0` are reserved by concurrent branches).
+
+- **Explicit crate-root re-export facade (#506):** replaced all 35 remaining
+  crate-root `pub use ...::*;` glob re-exports in
+  `crates/graphql-orm-ai/src/lib.rs` (34 internal modules, including all
+  feature-gated `providers` re-exports, plus the unconditional
+  `graphql_orm_ai_tool_profiles` re-export) with explicit visibility-preserving
+  `pub use <module>::{...};` lists (reducing crate-root globs from 35 to 0
+  while preserving all feature gates). No public items were added, removed, or
+  renamed.
+
+No schema or data migration is needed.
+
 ## 0.209.0 to 0.210.0: explicit crate-root re-export facade (slice 1)
 
 **No action.** Public Rust APIs, GraphQL SDL, authorization invariants, and

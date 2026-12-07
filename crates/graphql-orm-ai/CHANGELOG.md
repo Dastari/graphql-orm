@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.213.0
+
+- **Internal facade hygiene (explicit crate-root re-exports, slice 2, #506):**
+  Versions `0.211.0` (PR #1211) and `0.212.0` (PR #1210) are reserved by
+  concurrent branches.
+  - Replaced all 35 remaining crate-root `pub use ...::*;` glob re-exports in
+    `crates/graphql-orm-ai/src/lib.rs` (34 internal modules, including all
+    provider-feature-gated `providers` re-exports, plus the unconditional
+    `graphql_orm_ai_tool_profiles` workspace crate re-export) with explicit
+    visibility-preserving `pub use <module>::{...};` lists, reducing crate-root
+    globs from 35 to 0 while preserving every `#[cfg(...)]` gate.
+  - Zero public Rust API, GraphQL SDL, authorization, or persistence changes
+    (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
 ## Unreleased - 0.210.0
 
 - **Internal facade hygiene (explicit crate-root re-exports, #506):**
