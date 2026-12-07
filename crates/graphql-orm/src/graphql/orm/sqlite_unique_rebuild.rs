@@ -1088,6 +1088,86 @@ pub(crate) struct Prepared {
     expected: Keys,
     sequence: Option<Option<i64>>,
     tighten_text_primary_key: bool,
+    is_table_ddl_rebuild: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SqliteAffinity {
+    Integer,
+    Text,
+    Blob,
+    Real,
+    Numeric,
+}
+
+/// SQLite Datatypes §3.1 column affinity from declared column type.
+fn sqlite_column_affinity(declared: &str) -> SqliteAffinity {
+    let upper = declared.to_ascii_uppercase();
+    if upper.contains("INT") {
+        SqliteAffinity::Integer
+    } else if upper.contains("CHAR") || upper.contains("CLOB") || upper.contains("TEXT") {
+        SqliteAffinity::Text
+    } else if upper.is_empty() || upper.contains("BLOB") {
+        SqliteAffinity::Blob
+    } else if upper.contains("REAL") || upper.contains("FLOA") || upper.contains("DOUB") {
+        SqliteAffinity::Real
+    } else {
+        SqliteAffinity::Numeric
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CatalogColumnInfo {
+    declared_type: String,
+    pk: i64,
+    hidden: i64,
+}
+
+async fn read_catalog_columns(
+    conn: &mut sqlx::SqliteConnection,
+    table: &str,
+) -> Result<std::collections::BTreeMap<String, CatalogColumnInfo>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT name, type, pk, hidden FROM pragma_table_xinfo(?, 'main') ORDER BY cid",
+    )
+    .bind(table)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut columns = std::collections::BTreeMap::new();
+    for row in rows {
+        let name: String = row.try_get("name")?;
+        let declared_type: String = row.try_get("type")?;
+        let pk: i64 = row.try_get("pk")?;
+        let hidden: i64 = row.try_get("hidden")?;
+        columns.insert(
+            name.to_ascii_lowercase(),
+            CatalogColumnInfo {
+                declared_type,
+                pk,
+                hidden,
+            },
+        );
+    }
+    Ok(columns)
+}
+
+fn is_eligible_integer_to_real_column(
+    name: &str,
+    old: &CatalogColumnInfo,
+    new: &CatalogColumnInfo,
+) -> bool {
+    if old.pk != 0
+        || new.pk != 0
+        || old.hidden != 0
+        || new.hidden != 0
+        || ["rowid", "_rowid_", "oid"]
+            .iter()
+            .any(|alias| name.eq_ignore_ascii_case(alias))
+    {
+        return false;
+    }
+    sqlite_column_affinity(&old.declared_type) == SqliteAffinity::Integer
+        && sqlite_column_affinity(&new.declared_type) == SqliteAffinity::Real
 }
 pub(crate) async fn preflight<S: AsRef<str>>(
     pool: &sqlx::SqlitePool,
@@ -1430,6 +1510,7 @@ async fn prepare_scheduled(
         expected: after,
         sequence,
         tighten_text_primary_key,
+        is_table_ddl_rebuild: ddl.is_some() && !tighten_text_primary_key,
     })
 }
 async fn physical_keys(
@@ -1578,16 +1659,43 @@ impl Prepared {
         ))
         .execute(&mut *conn)
         .await?;
+        let widened_columns: Vec<&str> = if self.is_table_ddl_rebuild {
+            let old_info = read_catalog_columns(conn, &self.table).await?;
+            let new_info = read_catalog_columns(conn, &self.temporary).await?;
+            let mut widened = Vec::new();
+            for col in &self.all {
+                let key = col.to_ascii_lowercase();
+                let (Some(old_col), Some(new_col)) = (old_info.get(&key), new_info.get(&key))
+                else {
+                    return Err(unsupported());
+                };
+                if is_eligible_integer_to_real_column(col, old_col, new_col) {
+                    widened.push(col.as_str());
+                }
+            }
+            widened
+        } else {
+            Vec::new()
+        };
         // Generated values and SQLite storage classes must also remain exact;
         // binary comparison avoids column collations masking a changed value.
+        // For non-PK columns explicitly widened from integer affinity to real
+        // affinity, keep rowid + all non-widened columns under the symmetric
+        // EXCEPT check (proving exact rowid set equality) and verify widened
+        // columns row-by-row against the exact safe-integer range [-2^53, 2^53].
         let values = std::iter::once(quote(&self.rowid))
-            .chain(self.all.iter().flat_map(|c| {
-                [
-                    format!("typeof({})", quote(c)),
-                    format!("{} COLLATE BINARY", quote(c)),
-                    format!("CAST({} AS BLOB)", quote(c)),
-                ]
-            }))
+            .chain(
+                self.all
+                    .iter()
+                    .filter(|c| !widened_columns.contains(&c.as_str()))
+                    .flat_map(|c| {
+                        [
+                            format!("typeof({})", quote(c)),
+                            format!("{} COLLATE BINARY", quote(c)),
+                            format!("CAST({} AS BLOB)", quote(c)),
+                        ]
+                    }),
+            )
             .collect::<Vec<_>>()
             .join(", ");
         for (left, right) in [(&table, &temporary), (&temporary, &table)] {
@@ -1597,6 +1705,44 @@ impl Prepared {
             .fetch_one(&mut *conn)
             .await?;
             if mismatch {
+                return Err(unsupported());
+            }
+        }
+        if !widened_columns.is_empty() {
+            let rowid = quote(&self.rowid);
+            let mismatch_predicates = widened_columns
+                .iter()
+                .map(|c| {
+                    let col = quote(c);
+                    let old = format!(r#""__graphql_orm_old".{col}"#);
+                    let new = format!(r#""__graphql_orm_new".{col}"#);
+                    format!(
+                        "((\
+                            typeof({old}) IS typeof({new}) \
+                            AND ({old} COLLATE BINARY) IS ({new} COLLATE BINARY) \
+                            AND CAST({old} AS BLOB) IS CAST({new} AS BLOB)\
+                        ) OR (\
+                            typeof({old}) = 'integer' \
+                            AND typeof({new}) = 'real' \
+                            AND {old} BETWEEN -9007199254740992 AND 9007199254740992 \
+                            AND CAST({new} AS INTEGER) = {old} \
+                            AND {new} = {old}\
+                        )) IS NOT 1"
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let widened_mismatch: bool = sqlx::query_scalar(&format!(
+                "SELECT EXISTS(\
+                    SELECT 1 FROM {table} AS \"__graphql_orm_old\" \
+                    JOIN {temporary} AS \"__graphql_orm_new\" \
+                    ON \"__graphql_orm_old\".{rowid} = \"__graphql_orm_new\".{rowid} \
+                    WHERE {mismatch_predicates}\
+                )"
+            ))
+            .fetch_one(&mut *conn)
+            .await?;
+            if widened_mismatch {
                 return Err(unsupported());
             }
         }
@@ -2023,6 +2169,169 @@ mod recovery_tests {
                 .await?;
         assert_eq!(cols, vec!["id", "a", "b", "unstaged"]);
         tx.rollback().await?;
+        Ok(())
+    }
+
+    #[test]
+    fn sqlite_affinity_and_widening_eligibility_enforce_scope_boundaries() {
+        assert_eq!(sqlite_column_affinity("INTEGER"), SqliteAffinity::Integer);
+        assert_eq!(sqlite_column_affinity("bigint"), SqliteAffinity::Integer);
+        assert_eq!(sqlite_column_affinity("INT2"), SqliteAffinity::Integer);
+        assert_eq!(sqlite_column_affinity("REAL"), SqliteAffinity::Real);
+        assert_eq!(
+            sqlite_column_affinity("DOUBLE PRECISION"),
+            SqliteAffinity::Real
+        );
+        assert_eq!(sqlite_column_affinity("float"), SqliteAffinity::Real);
+        assert_eq!(sqlite_column_affinity("TEXT"), SqliteAffinity::Text);
+        assert_eq!(sqlite_column_affinity("VARCHAR(64)"), SqliteAffinity::Text);
+        assert_eq!(sqlite_column_affinity("BLOB"), SqliteAffinity::Blob);
+        assert_eq!(sqlite_column_affinity(""), SqliteAffinity::Blob);
+        assert_eq!(sqlite_column_affinity("NUMERIC"), SqliteAffinity::Numeric);
+        assert_eq!(
+            sqlite_column_affinity("DECIMAL(10,2)"),
+            SqliteAffinity::Numeric
+        );
+
+        let col = |declared_type: &str, pk: i64, hidden: i64| CatalogColumnInfo {
+            declared_type: declared_type.into(),
+            pk,
+            hidden,
+        };
+
+        assert!(is_eligible_integer_to_real_column(
+            "amount",
+            &col("INTEGER", 0, 0),
+            &col("REAL", 0, 0),
+        ));
+        assert!(is_eligible_integer_to_real_column(
+            "amount",
+            &col("BIGINT", 0, 0),
+            &col("DOUBLE PRECISION", 0, 0),
+        ));
+        // Primary keys (including INTEGER PRIMARY KEY rowid aliases) are excluded.
+        assert!(!is_eligible_integer_to_real_column(
+            "id",
+            &col("INTEGER", 1, 0),
+            &col("REAL", 1, 0),
+        ));
+        assert!(!is_eligible_integer_to_real_column(
+            "id",
+            &col("INTEGER", 1, 0),
+            &col("REAL", 0, 0),
+        ));
+        assert!(!is_eligible_integer_to_real_column(
+            "id",
+            &col("INTEGER", 0, 0),
+            &col("REAL", 1, 0),
+        ));
+        // Generated / hidden columns and rowid-alias names are excluded.
+        assert!(!is_eligible_integer_to_real_column(
+            "gen",
+            &col("INTEGER", 0, 3),
+            &col("REAL", 0, 3),
+        ));
+        for alias in ["rowid", "_rowid_", "oid", "ROWID"] {
+            assert!(!is_eligible_integer_to_real_column(
+                alias,
+                &col("INTEGER", 0, 0),
+                &col("REAL", 0, 0),
+            ));
+        }
+        // Reverse and non-(INTEGER -> REAL) transitions are excluded.
+        assert!(!is_eligible_integer_to_real_column(
+            "amount",
+            &col("REAL", 0, 0),
+            &col("INTEGER", 0, 0),
+        ));
+        assert!(!is_eligible_integer_to_real_column(
+            "amount",
+            &col("TEXT", 0, 0),
+            &col("REAL", 0, 0),
+        ));
+        assert!(!is_eligible_integer_to_real_column(
+            "amount",
+            &col("NUMERIC", 0, 0),
+            &col("REAL", 0, 0),
+        ));
+        assert!(!is_eligible_integer_to_real_column(
+            "amount",
+            &col("INTEGER", 0, 0),
+            &col("INTEGER", 0, 0),
+        ));
+    }
+
+    #[tokio::test]
+    async fn cancelled_integer_to_real_rebuild_rolls_back_and_retries() -> Result<(), sqlx::Error> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        let old =
+            "CREATE TABLE probe(id INTEGER PRIMARY KEY AUTOINCREMENT, amount INTEGER NOT NULL)";
+        let new = "CREATE TABLE probe(id INTEGER PRIMARY KEY AUTOINCREMENT, amount REAL NOT NULL)";
+        for sql in [
+            old,
+            "INSERT INTO probe(id, amount) VALUES (99, 42), (999, 9007199254740992)",
+            "DELETE FROM probe WHERE id = 999",
+        ] {
+            sqlx::query(sql).execute(&pool).await?;
+        }
+        let input = move || Directive {
+            table: "probe".into(),
+            before: vec![],
+            after: vec![],
+            mixed: false,
+            ddl: Some((old.into(), new.into())),
+            tighten_text_primary_key: false,
+        };
+
+        let (ready, applied) = tokio::sync::oneshot::channel();
+        let task_pool = pool.clone();
+        let task = tokio::spawn(async move {
+            let mut tx = task_pool.begin().await.unwrap();
+            prepare(&mut tx, input())
+                .await
+                .unwrap()
+                .apply(&mut tx)
+                .await
+                .unwrap();
+            ready.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        applied.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+
+        let sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = 'probe'")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(sql, old);
+        let row: (i64, String, i64) =
+            sqlx::query_as("SELECT rowid, typeof(amount), amount FROM probe")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(row, (99, "integer".into(), 42));
+        let seq: i64 = sqlx::query_scalar("SELECT seq FROM sqlite_sequence WHERE name = 'probe'")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(seq, 999);
+        let leftovers: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = '__graphql_orm_probe_new'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(leftovers, 0);
+
+        let mut tx = pool.begin().await?;
+        prepare(&mut tx, input()).await?.apply(&mut tx).await?;
+        tx.commit().await?;
+
+        let migrated: (i64, String, f64) =
+            sqlx::query_as("SELECT rowid, typeof(amount), amount FROM probe")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(migrated, (99, "real".into(), 42.0_f64));
         Ok(())
     }
 }

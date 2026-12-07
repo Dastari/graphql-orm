@@ -10,6 +10,17 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.303.0 updates SQLite live table rebuild post-copy verification to
+allow exact `INTEGER -> REAL` widening on populated non-primary-key,
+non-rowid-alias columns when every widened integer row lies within the exact
+IEEE-754 `f64` safe-integer range (`[-9007199254740992, 9007199254740992]`) and
+round-trips losslessly (`CAST(new AS INTEGER) = old AND new = old`), while
+keeping plan-time classification `MigrationRisk::Destructive` and keeping lossy
+integers, `INTEGER PRIMARY KEY` / rowid-alias columns, `REAL -> INTEGER`,
+non-integer stored values (`NULL`, `REAL`, `TEXT`, `BLOB`), and all unchanged
+columns under exact verification (#1140).
+[Migration](../../MIGRATION.md#03030-sqlite-live-rebuild-support-for-exact-integer-to-real-widening).
+
 Version 0.300.0 improves `schema_roots!` ergonomics for large schemas (#1179):
 custom query, mutation, and subscription root lists are chunked in groups of 12
 (with hierarchical grouping above 12 chunks so no generated `MergedObject` or

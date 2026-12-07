@@ -14,6 +14,22 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.303.0
+
+- **No action** (refs #1140). Permit lossless `INTEGER -> REAL` column widening
+  during SQLite live table rebuilds on populated tables strictly for
+  non-primary-key, non-rowid-alias, non-generated columns whose `pragma_table_xinfo`
+  declared type transitions from integer affinity to real affinity: integer rows
+  widened to `REAL` pass iff `old BETWEEN -9007199254740992 AND 9007199254740992`,
+  `CAST(new AS INTEGER) = old`, and `new = old`, while plan-time classification
+  remains `MigrationRisk::Destructive`, and lossy integers (`|v| > 2^53`,
+  including `i64::MAX` / `i64::MIN`), primary-key / rowid-alias columns,
+  `REAL -> INTEGER`, non-integer stored values (`NULL`, `REAL`, `TEXT`, `BLOB`),
+  generated columns, and all unchanged columns remain under exact storage-class
+  and binary verification (versions `0.301.0`–`0.302.0` skipped to avoid
+  concurrent branch reservations).
+  [Migration](MIGRATION.md#03030-sqlite-live-rebuild-support-for-exact-integer-to-real-widening)
+
 ## Unreleased - ORM/macros 0.300.0
 
 - **No action** (refs #1179). Improve `schema_roots!` ergonomics for large
