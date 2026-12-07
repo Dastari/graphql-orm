@@ -449,7 +449,7 @@ where
         Self::ensure_read_access(self.hook_ctx.__policy().view(), self.scope).await?;
         let bound = self
             .hook_ctx
-            .database()?
+            .policy_database()
             .pagination_config()
             .with_read_maximum(self.max_limit)
             .repository_bound(self.limit)?

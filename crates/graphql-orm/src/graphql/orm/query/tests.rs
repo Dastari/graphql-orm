@@ -443,6 +443,26 @@ mod visible_row_scan_tests {
     }
 
     #[test]
+    fn text_only_sorts_keep_commas_inside_escaped_identifiers() {
+        for (dialect, clause, identifier) in [
+            (
+                DatabaseBackend::Mssql,
+                "[a]],[parent_id] DESC, [id]",
+                "[a]],[parent_id]",
+            ),
+            (
+                DatabaseBackend::Sqlite,
+                r#""a"",""parent_id" DESC, "id""#,
+                r#""a"",""parent_id""#,
+            ),
+        ] {
+            assert!(sort_clause_orders_by_column(dialect, clause, identifier));
+            assert!(sort_clause_orders_by_column(dialect, clause, "id"));
+            assert!(!sort_clause_orders_by_column(dialect, clause, "parent_id"));
+        }
+    }
+
+    #[test]
     fn composite_keys_and_nullable_sort_columns_keep_missing_key_terms() {
         // One component of a composite key present: only the other is missing.
         let clause = "\"tenant\" ASC";
