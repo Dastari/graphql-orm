@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.214.0
+
+- **Internal structure (`orm_subscription_waits` module decomposition, #506):**
+  versions `0.211.0`–`0.213.0` are reserved for parallel `main` work (PR #1211,
+  PR #1210, and explicit facade slice 2).
+  - Decomposed the 7,477-line `src/orm_subscription_waits.rs` monolith into a
+    28-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports), 10 production submodules under
+    `src/orm_subscription_waits/` (`types`, `service`, `adapters`, `auth`,
+    `support`, `registration`, `claiming`, `processing`, `outcomes`,
+    `adoption`), and 4 test submodules (`tests_support`, `tests_lifecycle`,
+    `tests_conditions`, `tests_claim_quarantine`).
+  - No public Rust API, SemVer, GraphQL SDL, authorization, tenant, fencing,
+    wait-expiration, subscription-privacy, persistence, or behavioral changes.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.210.0
 
 - **Internal facade hygiene (explicit crate-root re-exports, #506):**

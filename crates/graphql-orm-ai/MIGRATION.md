@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.210.0 to 0.214.0: internal `orm_subscription_waits` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization, tenant, fencing,
+wait-expiration, subscription-privacy invariants, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+versions `0.211.0`–`0.213.0` are reserved for parallel `main` work).
+
+- **Internal decomposition (#506):** `src/orm_subscription_waits.rs` is now a
+  28-line Rust 2018+ module root with explicit visibility-preserving re-exports
+  (no glob re-exports), 10 production submodules (`types`, `service`,
+  `adapters`, `auth`, `support`, `registration`, `claiming`, `processing`,
+  `outcomes`, `adoption`), and 4 test submodules (`tests_support`,
+  `tests_lifecycle`, `tests_conditions`, `tests_claim_quarantine`) under
+  `src/orm_subscription_waits/`. All public types
+  (`AiSubscriptionWaitLimits`, `AiSubscriptionWaitRegistrationContext`,
+  `AiRegisteredSubscriptionWait`, `AiSubscriptionWaitClaim`,
+  `AiSubscriptionWaitWorkerOutcome`, `AiSubscriptionCheckpointAdopter`,
+  `AiSupervisedSubscriptionCheckpointControl`, and
+  `OrmAiSubscriptionWaitService`), methods, error contracts, and security
+  invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.209.0 to 0.210.0: explicit crate-root re-export facade (slice 1)
 
 **No action.** Public Rust APIs, GraphQL SDL, authorization invariants, and

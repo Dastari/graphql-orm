@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.214.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+versions `0.211.0`–`0.213.0` are reserved for parallel `main` work) decomposes
+`src/orm_subscription_waits.rs` into a 28-line Rust 2018+ module root with
+explicit visibility-preserving re-exports, 10 production submodules, and 4 test
+submodules under `src/orm_subscription_waits/`, with no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506).
+See the [migration guide](MIGRATION.md#02100-to-02140-internal-orm_subscription_waits-module-decomposition).
+
 AI 0.210.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
 replaces 45 crate-root `pub use <module>::*;` glob re-exports in `src/lib.rs`
 with explicit visibility-preserving `pub use <module>::{...};` lists (80 → 35
