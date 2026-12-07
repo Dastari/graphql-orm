@@ -14,6 +14,35 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.317.0
+
+- **No action** (fixes #247). Tighten `compose_schema_roots!` per-set
+  owned-schema helper emission and add live disposable SQL Server + SQLite
+  acceptance coverage completing #247:
+  - `graphql-orm-macros`: restrict per-set `graphql_orm_schema_target()` and
+    `graphql_orm_backup_entities()` emission in `compose_schema_roots!` to owned
+    non-MSSQL policies (`managed`, `plan_only`, `validate_only`), omitting both
+    helpers for externally owned sets (`external_writable`,
+    `external_read_only`) and all SQL Server sets; align
+    [composed-root-sets.md](docs/reference/graphql-orm/composed-root-sets.md)
+    and add compile-fail UI tests for `external_writable` and undeclared entity
+    `schema_policy` rejections (folding PR #1218 follow-ups).
+  - `graphql-orm`: add live container-backed acceptance suite
+    `composed_root_sets_mssql_sqlite` on test-owned disposable SQL Server
+    (`db_datareader`-only login, explicit DML/DDL `DENY`s, DML + DDL audit
+    triggers, and `ReadQueryObserver`) paired with a temporary SQLite database,
+    proving SDL/catalogue/router parity, `RelationLoader` batching, `_entities`
+    and `NodeId` across both backends, missing-context fail-closed behavior,
+    SQLite snapshot-to-customer/item projection relations, transactional
+    `PickerFreshnessChanged` commit/rollback delivery, the full authorization
+    and assurance denial matrix across both graphs, live-session authority
+    recheck revocation, and zero SQL Server DML/DDL/schema-management/restore.
+  - Add runnable example `crates/graphql-orm/examples/composed_root_sets.rs`
+    (`required-features = ["sqlite", "mssql"]`), wire `composed-service` into
+    `backend_coexistence_fixture`, and wire `composed_root_sets_mssql_sqlite`,
+    `composed_root_sets_contracts`, and `ui_composed` into CI and owned SQL
+    Server lanes.
+
 ## Unreleased - ORM/macros 0.316.0
 
 - **No action** (refs #247). Add `compose_schema_roots!`, a purely additive

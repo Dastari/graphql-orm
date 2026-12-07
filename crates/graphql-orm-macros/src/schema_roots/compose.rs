@@ -285,10 +285,16 @@ fn plan_root_sets(
             .map(ToString::to_string)
             .collect();
 
-        // Only owned/writable non-MSSQL root sets expose migration target and
-        // backup helpers. Read-only sets and externally managed MSSQL sets omit
-        // them at compile time.
-        let emits_owned_schema_helpers = !is_read_only && backend != BackendKind::Mssql;
+        // Only owned non-MSSQL root sets (`managed`, `plan_only`,
+        // `validate_only`) expose migration target and backup helpers.
+        // Externally owned sets (`external_read_only`, `external_writable`) and
+        // all MSSQL sets omit them at compile time.
+        let emits_owned_schema_helpers = !is_read_only
+            && backend != BackendKind::Mssql
+            && matches!(
+                spec.schema_policy.as_str(),
+                "managed" | "plan_only" | "validate_only"
+            );
 
         planned.push(PlannedRootSet {
             spec,
@@ -2249,5 +2255,59 @@ mod tests {
         assert!(!top_level_idents.contains(&"graphql_orm_schema_snapshot".to_string()));
         assert!(!top_level_idents.contains(&"graphql_orm_schema_target".to_string()));
         assert!(!top_level_idents.contains(&"graphql_orm_backup_entities".to_string()));
+    }
+
+    #[cfg(all(feature = "sqlite", feature = "mssql"))]
+    #[test]
+    fn owned_schema_helpers_omitted_for_external_writable_and_emitted_for_owned_policies() {
+        for (sqlite_policy, expect_helpers) in [
+            ("managed", true),
+            ("plan_only", true),
+            ("validate_only", true),
+            ("external_writable", false),
+        ] {
+            let tokens = expand_tokens(quote! {
+                root_sets: {
+                    erp: {
+                        backend: "mssql",
+                        schema_policy: "external_read_only",
+                        generated_mutations: "none",
+                        generated_subscriptions: "none",
+                        entities: [Customer],
+                    },
+                    local: {
+                        backend: "sqlite",
+                        schema_policy: #sqlite_policy,
+                        generated_mutations: "none",
+                        generated_subscriptions: "none",
+                        entities: [PickerOption],
+                    },
+                },
+            });
+            let file: syn::File = syn::parse2(tokens).expect("valid Rust file");
+            let local_mod = file
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    syn::Item::Mod(m) if m.ident == "local" => Some(m),
+                    _ => None,
+                })
+                .expect("local module emitted");
+            let local_str = quote!(#local_mod).to_string();
+            assert_eq!(
+                local_str.contains("graphql_orm_schema_target"),
+                expect_helpers,
+                "schema_policy={sqlite_policy}"
+            );
+            assert_eq!(
+                local_str.contains("graphql_orm_backup_entities"),
+                expect_helpers,
+                "schema_policy={sqlite_policy}"
+            );
+            assert!(
+                local_str.contains("graphql_orm_schema_snapshot"),
+                "schema_policy={sqlite_policy}"
+            );
+        }
     }
 }

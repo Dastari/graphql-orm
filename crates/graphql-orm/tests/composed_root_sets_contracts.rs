@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use graphql_orm::async_graphql::{self, EmptyMutation, Object, Schema};
+use graphql_orm::async_graphql::{self, Object, Schema};
 use graphql_orm::db::Database;
 use graphql_orm::prelude::*;
 use graphql_orm_router_protocol::{
@@ -278,9 +278,9 @@ fn sdl_object_fields(sdl: &str, type_name: &str) -> BTreeSet<String> {
 
 #[test]
 fn sdl_and_catalog_parity_for_mixed_mssql_readonly_and_sqlite_managed() {
-    let schema = Schema::build(
+    let schema: schema_primary::AppSchema = Schema::build(
         schema_primary::QueryRoot::default(),
-        EmptyMutation,
+        schema_primary::MutationRoot::default(),
         schema_primary::SubscriptionRoot::default(),
     )
     .enable_federation()
@@ -503,9 +503,9 @@ fn fingerprints_are_independent_of_root_set_order_and_labels() {
 
 #[test]
 fn router_subgraph_descriptor_builder_validates_composed_schema() {
-    let schema = Schema::build(
+    let schema: schema_primary::AppSchema = Schema::build(
         schema_primary::QueryRoot::default(),
-        EmptyMutation,
+        schema_primary::MutationRoot::default(),
         schema_primary::SubscriptionRoot::default(),
     )
     .enable_federation()
@@ -657,13 +657,27 @@ async fn build_time_database_admission_and_missing_context_fail_closed() {
             });
     sqlite_managed.set_entity_policy(AllowAllEntityPolicy);
 
-    // 1. Valid handles build cleanly, and SQLite queries execute on the built schema.
+    // 1. Valid handles build cleanly, expose no Mutation root, and execute SQLite queries.
     let built = schema_primary::try_schema_builder(schema_primary::RootSetDatabases {
         erp: mssql_ro.clone(),
         cache: sqlite_managed.clone(),
     })
     .expect("valid handles build composed schema");
-    let schema = built.finish();
+    let schema: schema_primary::AppSchema = built.finish();
+    assert!(
+        !schema.sdl().contains("type Mutation {"),
+        "schema built by try_schema_builder must not expose Mutation type"
+    );
+    let introspect = schema
+        .execute(async_graphql::Request::new(
+            "{ __schema { mutationType { name } } }",
+        ))
+        .await;
+    assert!(introspect.errors.is_empty(), "{:?}", introspect.errors);
+    assert_eq!(
+        introspect.data.into_json().expect("introspection json"),
+        serde_json::json!({ "__schema": { "mutationType": null } })
+    );
 
     // Create the SQLite table for CacheFreshness and verify query execution works.
     graphql_orm::sqlx::query(
@@ -767,9 +781,9 @@ async fn build_time_database_admission_and_missing_context_fail_closed() {
     );
 
     // 6. Hand-built schema missing Database<SqliteBackend> fails closed.
-    let hand_built = Schema::build(
+    let hand_built: schema_primary::AppSchema = Schema::build(
         schema_primary::QueryRoot::default(),
-        EmptyMutation,
+        schema_primary::MutationRoot::default(),
         schema_primary::SubscriptionRoot::default(),
     )
     .extension(graphql_orm::graphql::input_validation::GeneratedInputValidation)

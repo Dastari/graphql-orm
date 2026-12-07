@@ -109,8 +109,10 @@ Each root set emits a child module named after its `snake_case` label:
 - `graphql_orm_entity_metadata()` and `graphql_orm_schema_snapshot(version)`:
   available for validation and drift detection on every set.
 - `graphql_orm_schema_target()` and `graphql_orm_backup_entities()`: emitted
-  **only** for owned, writable non-MSSQL sets. Read-only sets and externally
-  managed SQL Server sets omit both functions at compile time.
+  **only** for owned non-MSSQL root sets (`managed`, `plan_only`, and
+  `validate_only`). Externally owned sets (`external_read_only` and
+  `external_writable`) and all SQL Server sets omit both functions at compile
+  time.
 
 ## Ownership, backend, and security invariants
 
@@ -187,9 +189,14 @@ reconstruction is needed:
 - Router `SubgraphDescriptorBuilder` consumes the finished composed SDL and the
   composed catalogues through the same host path used by `schema_roots!`.
 
-## Example
+## Examples
 
-See the external-consumer example crate in
-`crates/graphql-orm/tests/fixtures/backend-coexistence/composed-service/` for a
-complete SQL Server (`external_read_only`) + SQLite (`managed` with allowlisted
-`Changed` and `generated_mutations: "none"`) workspace member.
+- Single-file runnable example:
+  `crates/graphql-orm/examples/composed_root_sets.rs`
+  (`cargo run -p graphql-orm --no-default-features --features sqlite,mssql --example composed_root_sets`).
+- External-consumer workspace crate:
+  `crates/graphql-orm/tests/fixtures/backend-coexistence/composed-service/` for a
+  complete SQL Server (`external_read_only`) + SQLite (`managed` with
+  allowlisted `Changed` and `generated_mutations: "none"`) workspace member.
+- Live container-backed acceptance suite:
+  `crates/graphql-orm/tests/composed_root_sets_mssql_sqlite.rs`.

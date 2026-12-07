@@ -248,6 +248,8 @@ run_mssql() {
     --test ordinary_write_pipeline -- --ignored --test-threads=1
   # Closure rendering and depth refusals need no server.
   cargo test -p graphql-orm --locked --no-default-features --features mssql --test read_predicate_closure
+  cargo test -p graphql-orm --locked --no-default-features --features sqlite,mssql,router-protocol \
+    --test composed_root_sets_contracts --test composed_root_sets_mssql_sqlite -- --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features sqlite \
     --test cross_crate_fixtures -- --ignored federation_end_to_end_fixture::node_lookup_through_the_router_on_owned_mssql
 }

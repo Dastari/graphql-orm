@@ -10,6 +10,15 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.317.0 tightens `compose_schema_roots!` so per-set
+`graphql_orm_schema_target()` and `graphql_orm_backup_entities()` are emitted
+only for owned non-MSSQL root sets (`managed`, `plan_only`, and `validate_only`)
+and omitted for externally owned sets (`external_writable` and
+`external_read_only`) and all SQL Server sets, completing #247 alongside the
+live disposable SQL Server + SQLite acceptance suite in `graphql-orm` 0.317.0.
+It aligns with
+[ORM 0.317.0](../../MIGRATION.md#03170-composed-root-set-owned-helper-tightening-and-live-mssqlsqlite-acceptance).
+
 Version 0.316.0 adds the `compose_schema_roots!` proc macro for declarative
 multi-backend root-set composition, extracts shared root-planning helpers into
 `schema_roots/plan.rs` with byte-identical `schema_roots!` output, and emits
