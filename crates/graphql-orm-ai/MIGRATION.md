@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.216.0 to 0.219.0: internal `orm_coordinator` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization, checkpoint,
+recovery, turn-planning, and provider-session deferral invariants, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.90.0`; `0.217.0`–`0.218.0` are folded into this release).
+
+- **Internal decomposition (#506):** `src/orm_coordinator.rs` is now a 38-line
+  Rust 2018+ module root with 11 production submodules and 4 SQLite test
+  submodules under `src/orm_coordinator/`. The module root explicitly
+  re-exports all 16 public items and the crate-private
+  `brokered_static_tools_follow_rules` helper with no glob re-exports.
+- All public types, traits, methods, error contracts, and security invariants
+  remain unchanged. No public Rust API, GraphQL SDL, schema, or data migration
+  is needed.
+
 ## 0.214.0 to 0.216.0: internal `orm_provider_session` and `capability_delivery` module decompositions
 
 **No action.** Public Rust APIs, GraphQL SDL, authorization, tenant,

@@ -99,6 +99,14 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   GraphQL SDL, persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02140-to-02160-internal-orm_provider_session-and-capability_delivery-module-decompositions)
 
+- **No action** — AI 0.219.0 (`0.217.0`–`0.218.0` folded into this release;
+  `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
+  `orm_coordinator.rs` monolith into a Rust 2018+ module root with explicit
+  visibility-preserving re-exports and cohesive submodules under
+  `crates/graphql-orm-ai/src/orm_coordinator/`, with no public Rust API,
+  GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02160-to-02190-internal-orm_coordinator-module-decomposition)
+
 ### workspace-2026.12.07.6
 
 Commit `ff6fa7500f16` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.07.6)
