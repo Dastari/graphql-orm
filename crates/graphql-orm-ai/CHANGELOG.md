@@ -10,6 +10,52 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.214.0
+
+- **Internal structure and facade hygiene (#506):** `0.211.0`–`0.213.0` are
+  folded into this release.
+  - Decomposed the 18,694-line `src/provider_calls.rs` monolith into a 33-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`), 10 new production submodules under
+    `src/provider_calls/` (`limits`, `plan`, `plan_tools`, `usage`, `result`,
+    `dynamic_tools`, `executor`, `retained_turn`, `dispatch`, `egress`,
+    alongside the existing `static_offering`, `tool_media`,
+    `tool_source_delivery`, and `maintenance`), and a 77-line SQLite test
+    harness root (`src/provider_calls/tests.rs`) with 12 new cohesive test
+    submodules under `src/provider_calls/tests/` (`mocks`, `fixtures`,
+    `classified_mutations_tests`, `background_reconciliation_tests`,
+    `background_submission_tests`, `read_capabilities_tests`,
+    `execution_lifecycle_tests`, `broker_tests`, `native_approval_tests`,
+    `dynamic_tool_wire_tests`, `continuation_tests`,
+    `supervised_mutation_tests`).
+  - Decomposed the 18,624-line `src/providers/codex_app_server.rs` monolith
+    into a 62-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 11 production submodules under
+    `src/providers/codex_app_server/` (`constants`, `registration`,
+    `turn_input`, `provider`, `process`, `run_pool`, `web_search`,
+    `protocol_wire`, `protocol_actor`, `protocol_inbound`,
+    `schema_projection`), and 7 test submodules (`tests`, `tests_support`,
+    `tests_version_readiness`, `tests_registration_and_projection`,
+    `tests_lifecycle_and_pool`, `tests_protocol_web_search_and_timing`,
+    `tests_protocol_actor`, alongside the existing `codex_tool_media.rs`),
+    preserving documented live-CLI `--exact` test paths.
+  - Decomposed the 7,477-line `src/orm_subscription_waits.rs` monolith into a
+    28-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 10 production submodules under `src/orm_subscription_waits/`
+    (`types`, `service`, `adapters`, `auth`, `support`, `registration`,
+    `claiming`, `processing`, `outcomes`, `adoption`), and 4 test submodules
+    (`tests_support`, `tests_lifecycle`, `tests_conditions`,
+    `tests_claim_quarantine`).
+  - Replaced all 35 remaining crate-root `pub use ...::*;` glob re-exports in
+    `crates/graphql-orm-ai/src/lib.rs` (34 internal modules, including all
+    provider-feature-gated `providers` re-exports, plus the unconditional
+    `graphql_orm_ai_tool_profiles` workspace crate re-export) with explicit
+    visibility-preserving `pub use <module>::{...};` lists, reducing crate-root
+    globs from 35 to 0 while preserving every `#[cfg(...)]` gate.
+  - No public Rust API, SemVer, GraphQL SDL, authorization, tenant, egress,
+    budget, fencing, protocol, persistence, or behavioral changes.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.210.0
 
 - **Internal facade hygiene (explicit crate-root re-exports, #506):**

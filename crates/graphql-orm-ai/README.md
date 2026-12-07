@@ -10,6 +10,18 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.214.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.211.0`–`0.213.0` are folded into this release) decomposes
+`src/provider_calls.rs` (33-line root, 10 production and 12 test submodules),
+`src/providers/codex_app_server.rs` (62-line root, 11 production and 7 test
+submodules), and `src/orm_subscription_waits.rs` (28-line root, 10 production
+and 4 test submodules) into Rust 2018+ module roots with explicit
+visibility-preserving re-exports, and replaces the remaining 35 crate-root
+`pub use ...::*;` glob re-exports in `src/lib.rs` with explicit lists (35 → 0
+crate-root globs), with no public Rust API, GraphQL SDL, persistence, or
+behavioral changes (#506).
+See the [migration guide](MIGRATION.md#02100-to-02140-internal-module-decompositions-and-explicit-crate-root-facade).
+
 AI 0.210.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
 replaces 45 crate-root `pub use <module>::*;` glob re-exports in `src/lib.rs`
 with explicit visibility-preserving `pub use <module>::{...};` lists (80 → 35
