@@ -3,12 +3,28 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-07
 review_by: 2027-06-06
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.208.0
+
+- **Internal structure (`orm_runs` module decomposition, #506):**
+  - Decomposed the `crates/graphql-orm-ai/src/orm_runs.rs` monolith into a thin
+    Rust 2018+ module root (`src/orm_runs.rs`) with explicit
+    visibility-preserving re-exports (no glob re-exports) and cohesive
+    submodules under `src/orm_runs/` (`types`, `prepared`, `lifecycle`,
+    `checkpoints`, `events`, `tool_calls`, `approvals`, `approval_handoff`,
+    `recovery`, `dependents`, `fencing`, plus existing `native_checkpoints` and
+    `tool_media`) and separated inline unit tests into `checkpoint_parity`,
+    `tests`, `tests_recovery_policy`, and `tests_native_approvals`.
+  - No public Rust API, SemVer, GraphQL SDL, authorization, fencing, or
+    behavioral changes.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0` (versions
+  `0.205.0`–`0.207.0` are reserved on `next/breaking`).
 
 ## Unreleased - 0.204.0
 

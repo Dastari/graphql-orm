@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.306.0**; **`graphql-orm-macros` 0.306.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.208.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+  versions `0.205.0`–`0.207.0` are reserved on `next/breaking`) decomposes the
+  internal `crates/graphql-orm-ai/src/orm_runs.rs` monolith into a thin module
+  root with explicit visibility-preserving re-exports and cohesive submodules
+  under `src/orm_runs/` with no public Rust API, GraphQL SDL, schema, or
+  behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02040-to-02080-internal-orm_runs-module-decomposition)
+
 - **No action** — ORM/macros 0.306.0 (skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release) allows exact SQLite
   `INTEGER -> REAL` live rebuild widening for non-primary-key,
   non-rowid-alias, non-generated columns when every widened integer row lies
