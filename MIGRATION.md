@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.302.0: Decompose ORM migrations module into backend-gated submodules
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.297.0`–`0.301.0`, reserved on concurrent branches). Public API,
+SemVer, migration planning, DDL rendering, introspection behavior, safety
+guards, and error messages are unchanged.
+
+- **Internal migrations module decomposition (refs #1030):** split the
+  8,457-line `graphql::orm::migrations` monolith into focused submodules
+  (`mod.rs`, `preflight.rs`, `diff.rs`, `render.rs`, `plan.rs`,
+  `catalog_shared.rs`, `sqlite.rs`, `postgres.rs`, `mssql.rs`, and `tests.rs`)
+  with module-level `#[cfg(feature = "...")]` gating on private SQLite,
+  PostgreSQL, MSSQL, and shared SQLite/PostgreSQL catalog-parsing submodules.
+
 ## 0.296.0: Transient input on create, update, delete and required delete expected version
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together

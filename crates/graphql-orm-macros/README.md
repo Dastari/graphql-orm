@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.302.0 aligns with
+[ORM 0.302.0](../../MIGRATION.md#03020-decompose-orm-migrations-module-into-backend-gated-submodules).
+
 Version 0.296.0 extends `transient_input` `on = ...` to accept any non-empty
 comma-separated subset of `create`, `update`, `delete`, and `upsert`, adds
 `delete_expected_version = "required"` (mirroring

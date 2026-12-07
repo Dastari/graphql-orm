@@ -14,6 +14,20 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.302.0
+
+- **No action** (refs #1030). Decompose the internal ORM migrations module
+  (`crates/graphql-orm/src/graphql/orm/migrations.rs`) into cohesive
+  backend-oriented submodules (`mod.rs`, `preflight.rs`, `diff.rs`,
+  `render.rs`, `plan.rs`, `catalog_shared.rs`, `sqlite.rs`, `postgres.rs`,
+  `mssql.rs`, and `tests.rs`), gating private SQLite, PostgreSQL, MSSQL, and
+  shared SQLite/PostgreSQL catalog-parsing submodules cleanly at the module
+  boundary so single-backend builds skip parsing and compiling inactive backend
+  migration introspection code. Public API, SemVer, migration semantics, safety
+  guards, and error messages are unchanged (versions `0.297.0`–`0.301.0` skipped
+  to avoid concurrent branch reservations).
+  [Migration](MIGRATION.md#03020-decompose-orm-migrations-module-into-backend-gated-submodules)
+
 ## Unreleased - ORM/macros 0.296.0
 
 - **No action** (refs #1171). Extend entity-level `transient_input` `on = ...`
