@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.306.0**; **`graphql-orm-macros` 0.306.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — ORM/macros 0.310.0 (skipping `0.307.0`–`0.309.0`, reserved on
+  concurrent branches) decomposes the internal `graphql-orm-macros` `entity.rs`
+  monolith into a thin module root plus 16 cohesive submodules under
+  `crates/graphql-orm-macros/src/entity/` with explicit visibility-preserving
+  re-exports, keeping all public APIs, generated Rust code, GraphQL SDL,
+  compile-time diagnostics and spans, and macro unit tests unchanged
+  (refs #1030).
+  [Migration](../../MIGRATION.md#03100-decompose-entity-proc-macro-module-into-cohesive-submodules)
 - **No action** — ORM/macros 0.306.0 (skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release) allows exact SQLite
   `INTEGER -> REAL` live rebuild widening for non-primary-key,
   non-rowid-alias, non-generated columns when every widened integer row lies

@@ -10,6 +10,24 @@ supersedes: []
 
 # Migration Guide
 
+## 0.310.0: Decompose entity proc-macro module into cohesive submodules
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.307.0`–`0.309.0`, reserved on concurrent branches). Public APIs,
+generated Rust code, GraphQL SDL, compile-time diagnostics and spans, and macro
+unit tests remain unchanged.
+
+- **Entity proc-macro decomposition (refs #1030):** splits the internal
+  `crates/graphql-orm-macros/src/entity.rs` monolith (13,275 lines) into a thin
+  module root (`entity.rs`, 55 lines) plus 16 cohesive submodules under
+  `crates/graphql-orm-macros/src/entity/` (`metadata.rs`, `entity_attrs.rs`,
+  `field_attrs.rs`, `helpers.rs`, `policy_rls.rs`, `visibility.rs`,
+  `sql_types.rs`, `projections.rs`, `filters.rs`, `row_decode.rs`,
+  `codegen.rs`, `codegen_relations.rs`, `codegen_fields.rs`, `codegen_emit.rs`,
+  `codegen_traits.rs`, and `tests.rs`) using explicit `pub(crate)` re-exports
+  and `pub(super)` internal helpers, with zero changes to macro parsing rules,
+  emitted tokens, error messages, or spans.
+
 ## 0.306.0: SQLite harnesses, migrations and query module decomposition, exact INTEGER to REAL SQLite rebuilds, and sealed dependent-delete write pipeline
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together

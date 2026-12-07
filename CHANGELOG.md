@@ -14,6 +14,22 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.310.0
+
+- **No action** (refs #1030). Decompose the internal proc-macro entity monolith
+  (`crates/graphql-orm-macros/src/entity.rs`, 13,275 lines) into a thin Rust
+  2018+ module root (`entity.rs`, 55 lines) plus 16 cohesive submodules under
+  `crates/graphql-orm-macros/src/entity/` (`metadata.rs`, `entity_attrs.rs`,
+  `field_attrs.rs`, `helpers.rs`, `policy_rls.rs`, `visibility.rs`,
+  `sql_types.rs`, `projections.rs`, `filters.rs`, `row_decode.rs`,
+  `codegen.rs`, `codegen_relations.rs`, `codegen_fields.rs`, `codegen_emit.rs`,
+  `codegen_traits.rs`, and `tests.rs`) with explicit crate-visibility
+  re-exports and `pub(super)` internal helpers. Public APIs, generated Rust
+  code, GraphQL SDL, compile-time diagnostics and spans, and macro unit tests
+  are unchanged (versions `0.307.0`–`0.309.0` skipped as reserved on concurrent
+  branches).
+  [Migration](MIGRATION.md#03100-decompose-entity-proc-macro-module-into-cohesive-submodules)
+
 ## Unreleased - ORM/macros 0.306.0
 
 - **No action** (fixes #1140, #724; refs #771, #1030, #677, #542). Allow exact

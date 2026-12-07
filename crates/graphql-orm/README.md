@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.310.0 aligns with `graphql-orm-macros` 0.310.0, which decomposes the
+internal `entity` proc-macro monolith into a thin module root (`entity.rs`) plus
+16 cohesive submodules under `crates/graphql-orm-macros/src/entity/` with
+explicit re-exports and no changes to public APIs, SemVer, generated Rust code,
+GraphQL SDL, or compile-time diagnostics (refs #1030; skipping
+`0.307.0`–`0.309.0`, reserved on concurrent branches).
+[Migration](../../MIGRATION.md#03100-decompose-entity-proc-macro-module-into-cohesive-submodules).
+
 Version 0.306.0 (skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release) allows exact SQLite `INTEGER -> REAL` widening
 during live table rebuilds on populated non-primary-key, non-rowid-alias,
 non-generated columns when every widened integer row lies within the exact

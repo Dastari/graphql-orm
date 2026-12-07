@@ -10,6 +10,18 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.310.0 decomposes the internal `entity` proc-macro monolith
+(`src/entity.rs`, 13,275 lines) into a thin Rust 2018+ module root (`entity.rs`)
+plus 16 cohesive submodules under `src/entity/` (`metadata.rs`,
+`entity_attrs.rs`, `field_attrs.rs`, `helpers.rs`, `policy_rls.rs`,
+`visibility.rs`, `sql_types.rs`, `projections.rs`, `filters.rs`,
+`row_decode.rs`, `codegen.rs`, `codegen_relations.rs`, `codegen_fields.rs`,
+`codegen_emit.rs`, `codegen_traits.rs`, and `tests.rs`) with explicit
+re-exports and no changes to macro parsing rules, generated Rust code, GraphQL
+SDL, or compile-time diagnostics/spans (refs #1030; skipping
+`0.307.0`–`0.309.0`, reserved on concurrent branches), and aligns with
+[ORM 0.310.0](../../MIGRATION.md#03100-decompose-entity-proc-macro-module-into-cohesive-submodules).
+
 Version 0.306.0 migrates the remaining `dependent_deletes` single-row `update`
 and `delete` expansions (and `StaticDeleteEntity` prepare/apply adapters) into
 `graphql_orm::__private::write_pipeline`, removes `Hook::dispatch` and
