@@ -44,6 +44,7 @@ mod review386_ui;
 mod rls_ui;
 mod root_field_collisions_ui;
 mod schema_only_entity_ui;
+mod schema_roots_ergonomics_ui;
 mod search_json_ui;
 mod search_relation_ui;
 mod semantic_catalogue_ui;

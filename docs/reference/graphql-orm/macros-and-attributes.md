@@ -959,6 +959,8 @@ schema_roots! {
     auth: "required",
     generated_mutations: "allowlist",
     generated_mutation_allowlist: [Account],
+    generated_subscriptions: "allowlist",
+    generated_subscription_allowlist: [Account],
     federation: false,
     query_custom_ops: [],
     described_query_types: [ApplicationQueries],
@@ -1073,6 +1075,26 @@ generated DML and in-process subscriptions, but never schema-management roots.
 This setting is per entity. It removes all of that entity's generated mutations and leaves repository
 writes and `Changed` subscriptions in place. [#286](https://github.com/Dastari/graphql-orm/issues/286)
 tracks selecting individual mutation categories.
+
+`generated_subscriptions` mirrors `generated_mutations` for generated `Changed`
+subscription roots. It defaults to `"all"` and accepts `"all"`, `"none"`,
+`"allowlist"` (with nonempty `generated_subscription_allowlist: [...]`), or
+`"denylist"` (with nonempty `generated_subscription_denylist: [...]`). Every
+listed entity must appear in `entities` without duplicates. Listing an entity
+that declares `subscriptions = false` in `generated_subscription_allowlist` is
+a compile error. Excluded entities remain available to internal event streams
+and propagation, while GraphQL SDL, `graphql_orm_operation_catalog()`,
+`graphql_orm_semantic_catalog()`, `graphql_orm_client_metadata()`, and
+`GeneratedSubscriptionAdmission` omit them. When no generated or custom
+subscription root remains, `schema_builder(database)` uses `EmptySubscription`.
+
+For large schemas, `schema_roots!` chunks both generated entity roots and
+custom root lists (`query_custom_ops`, `extra_*_types`, `described_*_types`) in
+groups of 12, and groups chunks hierarchically when more than 12 chunks exist,
+so no generated `MergedObject` or `MergedSubscription` tuple exceeds 12 fields
+while preserving exact GraphQL SDL field order. Up to 12 custom roots keep the
+single `*RootCustomOpsChunk` wrapper type; larger custom root lists emit
+numbered `*RootCustomOpsChunk0`, `*RootCustomOpsChunk1`, ... wrappers.
 
 `schema_roots!` also emits `graphql_orm_semantic_catalog()`. The strict,
 versioned value contains public API names, safe descriptions, typed field and
@@ -1436,30 +1458,57 @@ helpers, which run without a request, keep their residual checks. See the
 
 ## Omitting generated roots
 
-Entities that serve GraphQL reads can omit their generated write roots, Changed
-subscription, or both.
+Entities can omit their generated GraphQL query roots, write roots, Changed
+subscription, or any combination of them.
 
 ```rust,ignore
 #[derive(GraphQLEntity, GraphQLOperations)]
 #[graphql_entity(table = "records", mutations = false, subscriptions = false)]
 struct Record { /* entity fields */ }
+
+#[derive(GraphQLEntity, GraphQLOperations)]
+#[graphql_entity(
+    table = "delivery_submissions",
+    queries = false,
+    subscriptions = false,
+    mutation_shapes = "create",
+    write_policy = "delivery.write"
+)]
+struct DeliverySubmission { /* write-only ingestion entity */ }
 ```
 
-Both options default to `true`. The derive leaves out the opted-out resolvers
-and their GraphQL input and result types where those types have no repository
-use. Repository inputs, repository and transaction methods, and change-event
-records remain available. The existing `schema_roots!` entity list works with
-both opted-out and enabled entities. SDL, operation catalogues and Changed
+`queries`, `mutations`, and `subscriptions` all default to `true`. The derive
+leaves out the opted-out resolvers and their GraphQL input and result types
+where those types have no repository or relation use. Repository queries and
+inputs, repository and transaction methods, `Before`/`After` mutation hooks,
+`EntityMetadata` (migrations and backups), and change-event records remain
+available. The existing `schema_roots!` entity list works with both opted-out
+and enabled entities. SDL, operation and semantic catalogues, and Changed
 stream metadata omit the disabled fields.
 
-When an opt-out leaves a generated root with no fields, `schema_builder(database)`
-uses async-graphql's empty root type for that root. A manually assembled schema
-can pass `EmptyMutation` or `EmptySubscription` in the corresponding position.
+When an opt-out leaves `Mutation` or `Subscription` with no fields,
+`schema_builder(database)` uses async-graphql's empty root type
+(`EmptyMutation` or `EmptySubscription`) for that root. A manually assembled
+schema can pass `EmptyMutation` or `EmptySubscription` in the corresponding
+position. GraphQL schemas require at least one `Query` field, so `schema_roots!`
+fails to compile if every entity sets `queries = false` and no custom query
+root is composed.
 
-Remove stale declarations before opting out. `mutations = false` conflicts
-with `mutation_shapes`, dependent deletes, and GraphQL mutation authorization
-or AI policies. `subscriptions = false` conflicts with `changed_started`
-and subscription operation authorization.
+Under `schema_roots!(require_policies: true)`, a write-only entity
+(`queries = false`) with `write_policy = "..."` satisfies the policy-decision
+gate without needing a `read_policy`, while still enforcing `write_policy` on
+generated mutations. If a client selects the returned entity field on a
+mutation result (for example `createDeliverySubmission { deliverySubmission { id } }`),
+mutation output release still enforces `read_policy` and row read visibility;
+selecting only `{ success error }` skips entity readback.
+
+Remove stale declarations before opting out. `queries = false` conflicts with
+`query_shapes`, `aggregate`, `aggregate_source`, `federation_key`,
+`node_id`, and query operation authorization (`list`, `single_read`,
+`keyset_list`, `search`). `mutations = false` conflicts with `mutation_shapes`,
+dependent deletes, and GraphQL mutation authorization or AI policies.
+`subscriptions = false` conflicts with `changed_started` and subscription
+operation authorization.
 
 ## Generated mutation shapes
 

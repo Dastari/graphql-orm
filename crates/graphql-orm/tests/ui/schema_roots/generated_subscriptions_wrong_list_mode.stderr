@@ -1,0 +1,5 @@
+error: `generated_subscription_allowlist` requires `generated_subscriptions: "allowlist"`
+  --> tests/ui/schema_roots/generated_subscriptions_wrong_list_mode.rs:13:5
+   |
+13 |     generated_subscription_allowlist: [Record],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

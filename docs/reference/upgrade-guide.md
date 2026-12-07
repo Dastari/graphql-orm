@@ -70,7 +70,32 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.292.0; `graphql-orm-macros` 0.292.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.32.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.51.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.300.0**; **`graphql-orm-macros` 0.300.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+- **No action** — ORM/macros 0.300.0 (skipping `0.297.0`, reserved on
+  `next/breaking`; `0.298.0` and `0.299.0` are folded into this release)
+  improves `schema_roots!` ergonomics for large schemas (#1179): custom query,
+  mutation, and subscription root lists are chunked in groups of 12 (with
+  hierarchical grouping above 12 chunks) while keeping GraphQL SDL
+  byte-identical, entity-level `queries = false` supports write-only/delivery
+  entities with zero public GraphQL `Query` roots, and
+  `generated_subscriptions: "all" | "none" | "allowlist" | "denylist"` with
+  `generated_subscription_allowlist` / `generated_subscription_denylist`
+  mirrors `generated_mutations`. It also centralizes generated GraphQL nested
+  create execution in the doc-hidden runtime write pipeline
+  (`graphql_orm::__private::write_pipeline::__run_generated_nested_create` and
+  `__run_generated_nested_create_with_transient`), keeping all authorization,
+  parent `transient_input`, hook ordering, bound-key, rollback, journal, and SDL
+  invariants unchanged (refs #724, #677), and groups 21 additional SQLite-only
+  integration tests into four harnesses with identical coverage and no public
+  API or runtime changes (refs #771).
+  [Migration](../../MIGRATION.md#03000-large-schema-schema_roots-ergonomics-chunked-custom-roots-write-only-entities-and-subscription-exposure)
+
+### workspace-2026.12.07.1
+
+Commit `dae423db0475` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.07.1)
+
+Packages (changed in bold): **`graphql-orm` 0.296.0**; **`graphql-orm-macros` 0.296.0**; `graphql-orm-operation-catalog` 0.21.0; **`graphql-orm-storage` 0.33.0**; `graphql-orm-backup` 0.39.0; **`graphql-orm-ai-tool-profiles` 0.52.0**; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
 - **No action** — ORM/macros 0.296.0 (skipping `0.293.0`–`0.295.0`, reserved on
   concurrent branches) extends entity-level `transient_input` `on = ...` to

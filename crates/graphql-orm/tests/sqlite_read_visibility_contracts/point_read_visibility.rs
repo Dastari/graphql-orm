@@ -17,7 +17,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-#[path = "support/graphql_case.rs"]
+#[path = "../support/graphql_case.rs"]
 mod graphql_case;
 use graphql_case::{argument_name, field_name, resolver_name};
 
