@@ -76,7 +76,8 @@ IMAGE_DEFAULTS = {
 # Exact reviewed non-image test data (policy IDs, blob keys, sockets, failure
 # codes, and one intentional negative Samba-runner fixture). No prefix/path-wide
 # exemption: a new image-shaped literal in these files must still be reviewed.
-NON_IMAGE_TEST_LITERALS = {'crates/graphql-orm-ai/src/provider_calls/tests/static_offering_media_tests.rs': ['data:image'],
+NON_IMAGE_TEST_LITERALS = {'crates/graphql-orm-ai/src/provider_calls/tests/continuation_tests.rs': ['host:preview'],
+ 'crates/graphql-orm-ai/src/provider_calls/tests/static_offering_media_tests.rs': ['data:image'],
  'crates/graphql-orm-ai/src/provider_calls/tests/tool_media_tests.rs': ['data:image', 'v2:unknown'],
  'crates/graphql-orm-ai/tests/agql_session_bound_delegation.rs': ['sha256:reviewed-document'],
  'crates/graphql-orm-ai/tests/configuration_graphql.rs': ['ai:configure', 'pricing:test-v1'],
