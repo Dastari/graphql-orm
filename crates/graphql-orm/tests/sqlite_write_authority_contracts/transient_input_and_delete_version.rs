@@ -15,7 +15,7 @@
 ))]
 #![cfg_attr(not(feature = "sqlite"), allow(dead_code, unused_imports))]
 
-#[path = "support/graphql_case.rs"]
+#[path = "../support/graphql_case.rs"]
 mod graphql_case;
 
 use graphql_case::{argument_name as a, field_name as f, resolver_name as r};

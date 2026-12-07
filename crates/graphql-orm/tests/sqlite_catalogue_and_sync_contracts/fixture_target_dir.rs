@@ -1,4 +1,4 @@
-#[path = "support/fixture_target.rs"]
+#[path = "../support/fixture_target.rs"]
 mod fixture_target;
 
 use std::path::Path;

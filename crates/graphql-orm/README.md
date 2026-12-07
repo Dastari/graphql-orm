@@ -10,6 +10,15 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.301.0 (skipping `0.297.0`–`0.300.0`, reserved on `next/breaking` and
+concurrent branches) groups 20 unreferenced, parallel-safe integration tests
+into four themed harnesses (`backup_and_identifier_contracts`,
+`sqlite_catalogue_and_sync_contracts`, `sqlite_sql_and_metadata_contracts`, and
+`sqlite_write_authority_contracts`) with identical coverage and no public API
+or runtime changes (refs #771).
+[Migration](../../MIGRATION.md#03010-sqlite-integration-test-harnesses-slice-3).
+[Testing guide](../../docs/development/testing.md#orm-integration-test-harnesses).
+
 Version 0.296.0 extends entity-level `transient_input` `on = ...` to support any
 non-empty subset of `create`, `update`, `delete`, and `upsert` (delivering the
 bounded, `secret`, `@transientInput` argument to `WriteInputTransform` and

@@ -4,13 +4,11 @@
     all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
     all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
 ))]
+#[cfg(feature = "postgres")]
+use super::owned_postgres;
 use graphql_orm::graphql::orm::*;
 use graphql_orm::prelude::*;
 use std::collections::BTreeMap;
-#[cfg(feature = "postgres")]
-#[allow(dead_code)]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
 
 #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[repository_entity(table = "sc_memberships", plural = "ScMemberships")]

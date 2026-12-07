@@ -7,9 +7,7 @@
 ))]
 
 #[cfg(feature = "postgres")]
-#[allow(dead_code)]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
+use super::owned_postgres;
 
 use futures::future::BoxFuture;
 use graphql_orm::{graphql::errors::OrmPublicError, graphql::orm::*, prelude::*};
