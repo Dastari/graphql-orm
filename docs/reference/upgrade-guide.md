@@ -72,6 +72,16 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.300.0**; **`graphql-orm-macros` 0.300.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — ORM/macros 0.303.0 (skipping `0.301.0`–`0.302.0`, reserved on
+  concurrent branches) allows SQLite live table rebuilds on populated tables to
+  widen non-primary-key, non-rowid-alias, non-generated integer-affinity columns
+  to real affinity when every widened integer row lies within `[-2^53, 2^53]`
+  and round-trips exactly (`CAST(new AS INTEGER) = old AND new = old`), while
+  keeping plan-time classification `MigrationRisk::Destructive` and keeping
+  lossy integers, primary keys, `REAL -> INTEGER`, non-integer stored values,
+  generated columns, and unchanged columns fail-closed under exact verification
+  (#1140).
+  [Migration](../../MIGRATION.md#03030-sqlite-live-rebuild-support-for-exact-integer-to-real-widening)
 - **No action** — ORM/macros 0.300.0 (skipping `0.297.0`, reserved on
   `next/breaking`; `0.298.0` and `0.299.0` are folded into this release)
   improves `schema_roots!` ergonomics for large schemas (#1179): custom query,

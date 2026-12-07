@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.303.0 aligns with
+[ORM 0.303.0](../../MIGRATION.md#03030-sqlite-live-rebuild-support-for-exact-integer-to-real-widening).
+
 Version 0.300.0 chunks custom operation root lists in `schema_roots!` (groups
 of 12, with hierarchical grouping above 12 chunks), adds entity-level
 `queries = false` for write-only entities, adds `generated_subscriptions`

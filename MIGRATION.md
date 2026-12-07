@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.303.0: SQLite live rebuild support for exact INTEGER to REAL widening
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.301.0`–`0.302.0`, reserved on concurrent branches).
+
+- **Exact `INTEGER -> REAL` live rebuild verification on SQLite (#1140):**
+  - Plan-time classification for SQLite `INTEGER -> REAL` column alterations
+    remains `MigrationRisk::Destructive` (requiring explicit
+    `allow_destructive: true`), because 64-bit signed integers with `|v| > 2^53`
+    round in IEEE-754 `f64`.
+  - At apply time, `sqlite_unique_rebuild` inspects `pragma_table_xinfo` for
+    both source and rebuilt tables and scopes the relaxed post-copy check
+    strictly to non-primary-key (`pk == 0`), non-rowid-alias, non-generated
+    (`hidden == 0`) columns changing from integer affinity to real affinity.
+  - Rows where `typeof(old) = 'integer'` and `typeof(new) = 'real'` pass iff
+    `old BETWEEN -9007199254740992 AND 9007199254740992 AND CAST(new AS INTEGER) = old AND new = old`.
+  - Lossy integers (`|v| > 2^53`, including `i64::MAX` and `i64::MIN`),
+    `INTEGER PRIMARY KEY` / rowid-alias columns, `REAL -> INTEGER` or other
+    affinity transitions, non-integer rows already stored in an `INTEGER`
+    column (`NULL`, `REAL`, `TEXT`, `BLOB`), generated columns, and all
+    unchanged columns continue to require exact `(typeof, COLLATE BINARY, CAST AS BLOB)`
+    preservation and fail closed on mismatch.
+
 ## 0.300.0: Large-schema `schema_roots!` ergonomics (chunked custom roots, write-only entities, and subscription exposure)
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
