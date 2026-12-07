@@ -18,6 +18,15 @@ tests into four harnesses (`sqlite_lifecycle_and_subscription_contracts`,
 (refs #771).
 [Testing guide](../../docs/development/testing.md#orm-integration-test-harnesses).
 
+Version 0.298.0 centralizes generated GraphQL nested create execution (parent
+orchestration and child preparation/writes) in the doc-hidden runtime write
+pipeline (`graphql_orm::__private::write_pipeline::__run_generated_nested_create`
+and `__run_generated_nested_create_with_transient`), preserving every
+authorization, `transient_input`, hook ordering, bound-key verification,
+rollback, journal, and SDL invariant while reducing per-entity macro expansion
+size (refs #724, #677; skipping `0.297.0`, reserved on `next/breaking`).
+[Migration](../../MIGRATION.md#02980-runtime-write-pipeline-for-generated-graphql-nested-creates).
+
 Version 0.296.0 extends entity-level `transient_input` `on = ...` to support any
 non-empty subset of `create`, `update`, `delete`, and `upsert` (delivering the
 bounded, `secret`, `@transientInput` argument to `WriteInputTransform` and

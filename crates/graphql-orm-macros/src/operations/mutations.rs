@@ -39,18 +39,6 @@ pub(super) fn admit_request(
     }
 }
 
-/// Bind `__gom_request`: request admission of a nested child row's create,
-/// through its parent's admission (`__gom_parent`), whose invocation it
-/// inherits.
-pub(super) fn admit_nested_create_request(struct_name: &syn::Ident) -> TokenStream {
-    quote! {
-        let __gom_request = ::graphql_orm::graphql::orm::__admit_generated_nested_create_request::<#struct_name>(
-            ctx,
-            __gom_parent,
-        )?;
-    }
-}
-
 /// One hook dispatch of a generated write.
 pub(super) struct Hook<'a> {
     /// `Option<(&Context, &GeneratedWriteAuthority)>`: the request and its

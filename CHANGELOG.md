@@ -25,6 +25,22 @@ for historical context.
   [Migration](MIGRATION.md#02990-sqlite-integration-test-harnesses-slice-2) ·
   [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
 
+## Unreleased - ORM/macros 0.298.0
+
+- **No action** (refs #724, #677). Centralize generated GraphQL nested create
+  execution (both parent orchestration and child preparation/writes) in the
+  doc-hidden runtime write pipeline
+  (`graphql_orm::__private::write_pipeline::__run_generated_nested_create` and
+  `__run_generated_nested_create_with_transient`), reusing
+  `GeneratedSingleKeyRepository` and keeping request/entity/field/post-image
+  admission, parent `transient_input` delivery and redaction, parent-child key
+  binding checks, `Before`/`After` hook ordering, atomic rollback, held
+  `Changed` events, change journal entries, output release, and generated
+  GraphQL SDL identical while removing 359 expanded Rust lines across a
+  nested-create parent+child pair (`tests/nested_create.rs`, -180 lines/entity;
+  version `0.297.0` skipped as reserved on `next/breaking`).
+  [Migration](MIGRATION.md#02980-runtime-write-pipeline-for-generated-graphql-nested-creates)
+
 ## Unreleased - ORM/macros 0.296.0
 
 - **No action** (refs #1171). Extend entity-level `transient_input` `on = ...`

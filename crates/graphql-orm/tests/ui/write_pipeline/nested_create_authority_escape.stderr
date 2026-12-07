@@ -1,0 +1,23 @@
+error[E0616]: field `_admission` of struct `orm::write_pipeline::nested_create::GeneratedNestedCreateState` is private
+  --> tests/ui/write_pipeline/nested_create_authority_escape.rs:22:28
+   |
+22 |     let _authority = state._admission.into_authority();
+   |                            ^^^^^^^^^^ private field
+
+error[E0616]: field `admission` of struct `orm::write_pipeline::nested_create::NestedCreatePrepareContext` is private
+  --> tests/ui/write_pipeline/nested_create_authority_escape.rs:27:21
+   |
+27 |     let _ = prepare.admission;
+   |                     ^^^^^^^^^ private field
+
+error[E0616]: field `hook_ctx` of struct `orm::write_pipeline::nested_create::NestedCreateWriteContext` is private
+  --> tests/ui/write_pipeline/nested_create_authority_escape.rs:31:24
+   |
+31 |     let _ = &mut write.hook_ctx;
+   |                        ^^^^^^^^ private field
+
+error[E0616]: field `rows` of struct `orm::write_pipeline::nested_create::PreparedNestedCreateGroup` is private
+  --> tests/ui/write_pipeline/nested_create_authority_escape.rs:39:19
+   |
+39 |     let _ = group.rows;
+   |                   ^^^^ private field

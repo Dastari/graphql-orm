@@ -14,6 +14,14 @@ Version 0.299.0 (skipping `0.297.0`, reserved on `next/breaking`, and `0.298.0`,
 reserved on a concurrent branch) aligns with
 [ORM 0.299.0](../../MIGRATION.md#02990-sqlite-integration-test-harnesses-slice-2).
 
+Version 0.298.0 delegates generated GraphQL nested-create parent resolvers and
+`nested_create_keys` child implementations to
+`graphql_orm::__private::write_pipeline::__run_generated_nested_create` and
+`__run_generated_nested_create_with_transient` (removing 359 expanded Rust lines
+across a nested-create parent+child pair in `tests/nested_create.rs`; refs #724,
+#677; skipping `0.297.0`, reserved on `next/breaking`), and aligns with
+[ORM 0.298.0](../../MIGRATION.md#02980-runtime-write-pipeline-for-generated-graphql-nested-creates).
+
 Version 0.296.0 extends `transient_input` `on = ...` to accept any non-empty
 comma-separated subset of `create`, `update`, `delete`, and `upsert`, adds
 `delete_expected_version = "required"` (mirroring

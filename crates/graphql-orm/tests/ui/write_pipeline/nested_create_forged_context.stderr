@@ -1,0 +1,21 @@
+error[E0451]: fields `admission`, `nested_values`, `supplied_keys` and `child_keys` of struct `orm::write_pipeline::nested_create::NestedCreatePrepareContext` are private
+  --> tests/ui/write_pipeline/nested_create_forged_context.rs:14:9
+   |
+13 |     let _ = NestedCreatePrepareContext {
+   |             -------------------------- in this type
+14 |         admission,
+   |         ^^^^^^^^^ private field
+15 |         nested_values: Default::default(),
+   |         ^^^^^^^^^^^^^ private field
+16 |         supplied_keys: Default::default(),
+   |         ^^^^^^^^^^^^^ private field
+17 |         child_keys: Default::default(),
+   |         ^^^^^^^^^^ private field
+
+error[E0451]: fields `hook_ctx` and `outcome` of struct `orm::write_pipeline::nested_create::NestedCreateWriteContext` are private
+  --> tests/ui/write_pipeline/nested_create_forged_context.rs:25:40
+   |
+25 |     let _ = NestedCreateWriteContext { hook_ctx, outcome };
+   |                                        ^^^^^^^^  ^^^^^^^ private field
+   |                                        |
+   |                                        private field
