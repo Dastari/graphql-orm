@@ -72,6 +72,16 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.292.0; `graphql-orm-macros` 0.292.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.32.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.51.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — ORM/macros 0.298.0 (skipping `0.297.0`, reserved on
+  `next/breaking`) centralizes generated GraphQL nested create execution (parent
+  orchestration and `nested_create_keys` child preparation/writes) in the
+  doc-hidden runtime write pipeline
+  (`graphql_orm::__private::write_pipeline::__run_generated_nested_create` and
+  `__run_generated_nested_create_with_transient`), keeping all authorization,
+  parent `transient_input`, hook ordering, bound-key, rollback, journal, and SDL
+  invariants unchanged while removing 359 expanded Rust lines across a
+  nested-create parent+child pair (refs #724, #677).
+  [Migration](../../MIGRATION.md#02980-runtime-write-pipeline-for-generated-graphql-nested-creates)
 - **No action** — ORM/macros 0.296.0 (skipping `0.293.0`–`0.295.0`, reserved on
   concurrent branches) extends entity-level `transient_input` `on = ...` to
   accept any non-empty subset of `create`, `update`, `delete`, and `upsert`

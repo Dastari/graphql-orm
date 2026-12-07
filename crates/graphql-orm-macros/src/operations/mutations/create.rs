@@ -1,4 +1,3 @@
-use super::{Hook, admit_nested_create_request, admit_request, admitted_request, write_entity};
 use crate::operations::nested_create::{Child, ChildPipeline, Parent};
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -20,7 +19,6 @@ pub(in crate::operations) struct CreateInput<'a> {
     pub(in crate::operations) create_scope_arguments: &'a TokenStream,
     pub(in crate::operations) create_key_type: &'a syn::Ident,
     pub(in crate::operations) backend_marker: &'a TokenStream,
-    pub(in crate::operations) entity_name_lit: &'a str,
     pub(in crate::operations) struct_name: &'a syn::Ident,
     pub(in crate::operations) create_client_supplied: &'a TokenStream,
     pub(in crate::operations) created_key_init: &'a TokenStream,
@@ -29,12 +27,8 @@ pub(in crate::operations) struct CreateInput<'a> {
     pub(in crate::operations) prepend_pk_bind: &'a TokenStream,
     pub(in crate::operations) insert_binds_graphql: &'a [TokenStream],
     pub(in crate::operations) create_mutation_field_literals: &'a [syn::LitStr],
-    pub(in crate::operations) table_name: &'a str,
-    pub(in crate::operations) created_key_id: &'a TokenStream,
     pub(in crate::operations) create_hook_input_key_id: &'a TokenStream,
     pub(in crate::operations) create_hook_row_key_id: &'a TokenStream,
-    pub(in crate::operations) graphql_post_image_check: &'a TokenStream,
-    pub(in crate::operations) create_graphql_entity_id: &'a TokenStream,
     pub(in crate::operations) create_graphql_event_entity: &'a TokenStream,
     pub(in crate::operations) create_output_binding: &'a TokenStream,
     pub(in crate::operations) create_output_authorization: &'a TokenStream,
@@ -43,6 +37,7 @@ pub(in crate::operations) struct CreateInput<'a> {
     pub(in crate::operations) generates_public_create: bool,
     pub(in crate::operations) nested_parent: Option<&'a Parent>,
     pub(in crate::operations) nested_child: Option<Child<'a>>,
+    pub(in crate::operations) transient_arg_name: Option<&'a str>,
     pub(in crate::operations) transient_argument: &'a TokenStream,
     pub(in crate::operations) transient_default_check: &'a TokenStream,
     pub(in crate::operations) transient_store: &'a TokenStream,
@@ -69,7 +64,6 @@ pub(in crate::operations) fn create(
         create_scope_arguments,
         create_key_type,
         backend_marker,
-        entity_name_lit,
         struct_name,
         create_client_supplied,
         created_key_init,
@@ -78,12 +72,8 @@ pub(in crate::operations) fn create(
         prepend_pk_bind,
         insert_binds_graphql,
         create_mutation_field_literals,
-        table_name,
-        created_key_id,
         create_hook_input_key_id,
         create_hook_row_key_id,
-        graphql_post_image_check,
-        create_graphql_entity_id,
         create_graphql_event_entity,
         create_output_binding,
         create_output_authorization,
@@ -92,17 +82,14 @@ pub(in crate::operations) fn create(
         generates_public_create,
         nested_parent,
         nested_child,
+        transient_arg_name,
         transient_argument,
         transient_default_check,
         transient_store,
         has_transient_input,
     } = input;
-    let has_nested_parent = nested_parent.is_some();
     let nested_fields = nested_parent.map(Parent::fields);
     let nested_assertions = nested_parent.map(Parent::assertions);
-    let nested_extract = nested_parent.map(Parent::extract);
-    let prepare_children = nested_parent.map(|parent| parent.prepare(input_arg_name));
-    let write_children = nested_parent.map(Parent::write);
     let nested_child_only = (nested_child.is_some() && nested_parent.is_none()).then(|| {
         quote! {
             let __gom_nested = false;
@@ -134,220 +121,130 @@ pub(in crate::operations) fn create(
     } else {
         quote! {}
     };
-    let entity = write_entity(struct_name);
-    let request = admitted_request();
-    let admit_parent = admit_request(struct_name, "Create", create_scope_arguments);
-    // A child row is admitted through its parent's admission, under its own
-    // field context, which carries the parent's request and database. It
-    // enforces its entity's own create root.
-    let admit_child = {
-        let admit_request = admit_nested_create_request(struct_name);
-        quote! {
-            #entity
-            #admit_request
-            let __gom_authority = __gom_request
-                .__admit_entity(ctx)
-                .await?
-                .into_authority();
-        }
-    };
-    let rebind_insert = quote! { let sql = #struct_name::__gom_rebind_sql(#insert_sql, 1); };
-    let prepare_insert = |rebind: &TokenStream| {
-        quote! {
-            #created_key_init
-            #rebind
-            let mut bind_values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
-            #create_policy_checks
-            #prepend_pk_bind
-            #(#insert_binds_graphql)*
-        }
-    };
-    let prepare_row = |check_binding: TokenStream, rebind: &TokenStream, in_transaction: bool| {
-        let insert = prepare_insert(rebind);
-        let run_transform = if in_transaction {
-            quote! {
-                {
-                    let mut write_ctx = ::graphql_orm::graphql::orm::WriteInputContext::graphql_in_transaction(
-                        ctx,
-                        #entity_name_lit,
-                        &mut hook_ctx,
-                    );
-                    db.run_before_create_with_context(
-                        &mut write_ctx,
-                        &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                    ).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
-                }
-            }
-        } else {
-            quote! {
-                db.run_before_create(
-                    ::std::option::Option::Some(ctx),
-                    #entity_name_lit,
-                    &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                ).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
-            }
-        };
-        quote! {
-            #create_client_supplied
-            #run_transform
-            #check_binding
-            let __gom_client_supplied = &__gom_client_supplied;
-            #insert
-        }
-    };
-    let write_setup = quote! {
-                let mutation_fields = [#(#create_mutation_field_literals),*];
-                let mutation_changes = ::graphql_orm::graphql::orm::mutation_changes(&mutation_fields, &bind_values);
-    };
-    let write_row = |check_binding: TokenStream| {
-        let before_hook = Hook {
-            request: &request,
-            phase: "Before",
-            action: quote! { ::graphql_orm::graphql::orm::ChangeAction::Created },
-            id: created_key_id.clone(),
-            changes: quote! { mutation_changes.clone() },
-            before_state: quote! { ::std::option::Option::None },
-            after_state: quote! { ::std::option::Option::None },
-        }
-        .dispatch();
-        let after_hook = Hook {
-            request: &request,
-            phase: "After",
-            action: quote! { ::graphql_orm::graphql::orm::ChangeAction::Created },
-            id: create_graphql_entity_id.clone(),
-            changes: quote! { mutation_changes.clone() },
-            before_state: quote! { ::std::option::Option::None },
-            after_state: quote! { after_state },
-        }
-        .dispatch();
-        quote! {
-                    #before_hook.await.map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
-
-                    __gom_outcome.write_attempted();
-                    hook_ctx.execute(&sql, &bind_values)
-                        .await
-                        .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-
-                    let entity = #struct_name::__gom_fetch_created_by_id_on(&mut hook_ctx, &created_pk)
-                        .await
-                        .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?
-                        .ok_or_else(|| ::graphql_orm::async_graphql::Error::new("Entity not found after creation"))?;
-                    #check_binding
-                    #graphql_post_image_check
-                    let after_state = ::std::option::Option::Some(
-                        ::graphql_orm::graphql::orm::entity_state_for_entity(&entity)
-                            .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?
-                    );
-
-                    #after_hook.await.map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
-
-                    #struct_name::__gom_queue_changed_event(
-                        &mut hook_ctx,
-                        ::graphql_orm::graphql::orm::ChangeAction::Created,
-                        #create_graphql_event_entity,
-                    ).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-        }
+    let prepare_insert = quote! {
+        #created_key_init
+        let mut bind_values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
+        #create_policy_checks
+        #prepend_pk_bind
+        #(#insert_binds_graphql)*
     };
     let nested_child_definition = nested_child.map_or_else(TokenStream::new, |child| {
-        let child_write_setup = quote! { #rebind_insert #write_setup };
-        child.generate(
-            ChildPipeline {
-                struct_name,
-                field_case_rule,
-                table_name,
-                backend_marker,
-                create_mutation_name,
-                input_arg_name,
-                create_input,
-                created_key_id,
-                admit: &admit_child,
-                entity: &entity,
-                write_setup: &child_write_setup,
-            },
-            |check_binding| prepare_row(check_binding, &TokenStream::new(), false),
-            write_row,
-        )
+        child.generate(ChildPipeline {
+            struct_name,
+            field_case_rule,
+            backend_marker,
+            create_mutation_name,
+            input_arg_name,
+            create_input,
+            create_client_supplied,
+        })
     });
 
-    let body = if has_nested_parent {
-        let prepare_parent = prepare_row(TokenStream::new(), &rebind_insert, has_transient_input);
-        let write_parent = write_row(TokenStream::new());
+    let body = if let Some(parent) = nested_parent {
+        let adapter_name = quote::format_ident!("__Gom{}NestedCreateAdapter", struct_name);
+        let extracted_type = parent.extracted_type();
+        let prepared_type = parent.prepared_type(backend_marker);
+        let parent_guards = parent.hygiene_guards();
+        let extract_body = parent.extract_body();
+        let prepare_children_body = parent.prepare_body();
+        let write_children_body = parent.write_body();
+        let transient_arg_const = transient_arg_name.map(|name| {
+            quote! {
+                const __GOM_TRANSIENT_ARGUMENT: ::std::option::Option<&'static str> =
+                    ::std::option::Option::Some(#name);
+            }
+        });
+        let adapter = quote! {
+            enum #adapter_name {}
 
+            #[allow(unused_imports)]
+            use ::std::convert::{identity as __gom_tx, identity as hook_ctx};
+            #parent_guards
+
+            impl ::graphql_orm::__private::write_pipeline::GeneratedNestedCreateParent<#backend_marker> for #adapter_name {
+                type Row = #struct_name;
+                type GraphqlInput = #graphql_create_input;
+                type ExtractedChildren = #extracted_type;
+                type PreparedChildren = #prepared_type;
+
+                const __GOM_INPUT_ARG_NAME: &'static str = #input_arg_name;
+                #transient_arg_const
+
+                fn __gom_extract_nested_children(
+                    input: Self::GraphqlInput,
+                ) -> (#create_input, Self::ExtractedChildren, usize) {
+                    #extract_body
+                }
+
+                #[allow(unused_variables)]
+                fn __gom_create_client_supplied(input: &#create_input) -> ::std::collections::HashSet<&'static str> {
+                    #create_client_supplied
+                    __gom_client_supplied
+                }
+
+                #[allow(unused_variables)]
+                async fn __gom_prepare_children<'a, 'p, 'ctx>(
+                    ctx: &'a ::graphql_orm::async_graphql::Context<'ctx>,
+                    __gom_prepare: &'a mut ::graphql_orm::__private::write_pipeline::NestedCreatePrepareContext<'p, 'ctx, #backend_marker>,
+                    input: &'a #create_input,
+                    created_pk: &'a #create_key_type,
+                    __gom_children: Self::ExtractedChildren,
+                ) -> ::graphql_orm::async_graphql::Result<Self::PreparedChildren> {
+                    #prepare_children_body
+                }
+
+                async fn __gom_write_children<'a, 'tx, 'ctx>(
+                    ctx: &'a ::graphql_orm::async_graphql::Context<'_>,
+                    __gom_tx: &'a mut ::graphql_orm::__private::write_pipeline::NestedCreateWriteContext<'tx, 'ctx, #backend_marker>,
+                    entity: &'a Self::Row,
+                    __gom_prepared: Self::PreparedChildren,
+                ) -> ::graphql_orm::async_graphql::Result<()> {
+                    #write_children_body
+                }
+            }
+        };
         if has_transient_input {
             quote! {
-                ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
-                #transient_default_check
-                use ::graphql_orm::graphql::orm::{DatabaseEntity, EntityQuery, FromSqlRow, SqlValue};
-
-                #entity
-                #admit_parent
-                let __gom_write = __gom_request.__admit_entity(ctx).await?;
-                let __gom_authority = __gom_write.authority();
-                let db = __gom_write.db();
-                #nested_extract
-                let mut input: #create_input = input.into();
-                let mut hook_ctx = __gom_write.begin(::graphql_orm::graphql::orm::TransactionMode::Default).await?;
-                #transient_store
-                if __gom_nested {
-                    hook_ctx.__hold_events_until_commit();
-                }
-                let __gom_write_result = async {
-                    #prepare_parent
-                    #prepare_children
-                    #write_setup
-                    #write_parent
-                    #write_children
-                    ::std::result::Result::<_, ::graphql_orm::async_graphql::Error>::Ok(entity)
-                }.await;
-                let entity = match __gom_write_result {
-                    ::std::result::Result::Ok(entity) => entity,
-                    ::std::result::Result::Err(error) => {
-                        ::graphql_orm::db::log_failed_rollback(hook_ctx.rollback().await);
-                        return ::std::result::Result::Err(error);
-                    }
+                // The state is the first binding, so it drops after the row.
+                // Output authorization runs while both are alive.
+                let (__gom_write, entity, db) = {
+                    #adapter
+                    ::graphql_orm::__private::write_pipeline::__run_generated_nested_create_with_transient::<#adapter_name, #backend_marker>(
+                        ctx,
+                        #create_scope_arguments,
+                        input,
+                        move |hook_ctx| {
+                            #transient_store
+                            ::std::result::Result::Ok(())
+                        },
+                        &__gom_outcome,
+                    ).await?
                 };
-                hook_ctx.commit_and_emit_tracked(::std::option::Option::Some(&__gom_outcome)).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
             }
         } else {
-            let nested_execute = quote! {
-                if __gom_nested {
-                    hook_ctx.__hold_events_until_commit();
-                }
-                let __gom_write_result = async {
-                    #write_parent
-                    #write_children
-                    ::std::result::Result::<_, ::graphql_orm::async_graphql::Error>::Ok(entity)
-                }.await;
-                let entity = match __gom_write_result {
-                    ::std::result::Result::Ok(entity) => entity,
-                    ::std::result::Result::Err(error) => {
-                        ::graphql_orm::db::log_failed_rollback(hook_ctx.rollback().await);
-                        return ::std::result::Result::Err(error);
-                    }
-                };
-            };
             quote! {
-                ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
-                use ::graphql_orm::graphql::orm::{DatabaseEntity, EntityQuery, FromSqlRow, SqlValue};
-
-                #entity
-                #admit_parent
-                let __gom_write = __gom_request.__admit_entity(ctx).await?;
-                let __gom_authority = __gom_write.authority();
-                let db = __gom_write.db();
-                #nested_extract
-                let mut input: #create_input = input.into();
-                #prepare_parent
-                #prepare_children
-                #write_setup
-                let mut hook_ctx = __gom_write.begin(::graphql_orm::graphql::orm::TransactionMode::Default).await?;
-                #nested_execute
-                hook_ctx.commit_and_emit_tracked(::std::option::Option::Some(&__gom_outcome)).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
+                // The state is the first binding, so it drops after the row.
+                // Output authorization runs while both are alive.
+                let (__gom_write, entity, db) = {
+                    #adapter
+                    ::graphql_orm::__private::write_pipeline::__run_generated_nested_create::<#adapter_name, #backend_marker>(
+                        ctx,
+                        #create_scope_arguments,
+                        input,
+                        &__gom_outcome,
+                    ).await?
+                };
             }
         }
     } else if generates_public_create {
-        let insert = prepare_insert(&TokenStream::new());
+        let insert = prepare_insert;
         let adapter_name = quote::format_ident!("__Gom{}CreateAdapter", struct_name);
+        let nested_child_guard = nested_child_only.is_some().then(|| {
+            quote! {
+                #[allow(unused_imports)]
+                use ::std::convert::identity as __gom_nested;
+            }
+        });
         let adapter = quote! {
             // Keep the key type private even when the entity is public.
             // The enum is local to the resolver, so a host item of the same
@@ -359,6 +256,7 @@ pub(in crate::operations) fn create(
             // into constant patterns; the parameters bind over the imports.
             #[allow(unused_imports)]
             use ::std::convert::{identity as __gom_tx, identity as __gom_key};
+            #nested_child_guard
 
             impl ::graphql_orm::__private::write_pipeline::GeneratedCreate<#backend_marker> for #adapter_name {
                 type Row = #struct_name;

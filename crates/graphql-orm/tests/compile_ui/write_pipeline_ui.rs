@@ -32,6 +32,12 @@ fn a_generated_upsert_does_not_return_hook_authority() {
 }
 
 #[test]
+fn a_generated_nested_create_does_not_return_hook_authority() {
+    let cases = ui::test_cases();
+    cases.compile_fail("tests/ui/write_pipeline/nested_create_authority_escape.rs");
+}
+
+#[test]
 fn an_upsert_lookup_cannot_be_supplied_by_the_host() {
     let cases = ui::test_cases();
     cases.compile_fail("tests/ui/write_pipeline/foreign_upsert_lookup.rs");

@@ -431,6 +431,11 @@ pub mod __private {
         pub use crate::graphql::orm::write_pipeline::graphql_upsert::{
             __run_generated_upsert, GeneratedUpsert, GeneratedUpsertOutcome, GeneratedUpsertState,
         };
+        pub use crate::graphql::orm::write_pipeline::nested_create::{
+            __run_generated_nested_create, __run_generated_nested_create_with_transient,
+            GeneratedNestedCreateChild, GeneratedNestedCreateParent, GeneratedNestedCreateState,
+            NestedCreatePrepareContext, NestedCreateWriteContext, PreparedNestedCreateGroup,
+        };
         pub use crate::graphql::orm::write_pipeline::standalone_create::{
             __generated_create_composite_hook_id, __run_generated_create,
             __run_generated_create_with_transient, GeneratedCreate, GeneratedCreateInsert,

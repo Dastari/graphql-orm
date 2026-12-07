@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.298.0: Runtime write pipeline for generated GraphQL nested creates
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.297.0`, reserved on `next/breaking`). Public APIs, generated
+GraphQL SDL, operation catalogues, callback ordering, and authorization
+invariants remain unchanged.
+
+- **Runtime write pipeline for generated GraphQL nested creates (refs #724, #677):**
+  generated GraphQL nested-create parent resolvers and `nested_create_keys`
+  child implementations now delegate request admission, entity admission,
+  50-row child bounds, parent `transient_input` attachment and variable-default
+  refusal, parent/child `WriteInputTransform` hooks, bound-key tampering checks,
+  field write-policy checks, duplicate child key detection, `Before`/`After`
+  mutation hook dispatch, transactional DML and readback, post-image row write
+  checks, held `Changed` event queueing, explicit rollback on failure, and
+  tracked commit to the doc-hidden runtime helpers
+  `graphql_orm::__private::write_pipeline::__run_generated_nested_create` and
+  `__run_generated_nested_create_with_transient`. Parent resolvers keep the
+  returned sealed `GeneratedNestedCreateState` alive through GraphQL output
+  release, and child entities no longer emit inline async prepare/write methods
+  or authority-bearing prepared structs, cutting 359 expanded Rust lines across
+  a nested-create parent+child pair (`tests/nested_create.rs`, -180 lines/entity).
+
 ## 0.296.0: Transient input on create, update, delete and required delete expected version
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
