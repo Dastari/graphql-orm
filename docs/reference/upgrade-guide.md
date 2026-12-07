@@ -105,6 +105,13 @@ Commit `237e18b5a383` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): **`graphql-orm` 0.311.0**; **`graphql-orm-macros` 0.311.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.210.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+  versions `0.205.0`–`0.207.0` reserved on `next/breaking`, `0.208.0`–`0.209.0`
+  reserved on `main`) replaces 45 crate-root `pub use <module>::*;` glob
+  re-exports in `crates/graphql-orm-ai/src/lib.rs` with explicit
+  visibility-preserving `pub use <module>::{...};` lists (80 → 35 globs) with
+  zero public Rust API, GraphQL SDL, or persistence changes (#506). See
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#02040-to-02100-explicit-crate-root-re-export-facade-slice-1).
 - **No action** — ORM/macros 0.311.0 (`0.307.0`–`0.310.0` folded into this release) decomposes the internal
   `graphql::orm::authorized_pagination` (12 submodules) and `graphql::orm::core`
   (17 submodules) monoliths and the internal `graphql-orm-macros` `entity.rs`
