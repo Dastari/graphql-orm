@@ -630,6 +630,9 @@ impl OrmAiApplicationToolCallService {
         if context.images().is_empty() {
             return Ok(Vec::new());
         }
+        if !cfg!(feature = "tool-media-image") {
+            return Err(AiError::Forbidden);
+        }
         let policy = descriptor.result_media.as_ref().ok_or(AiError::Forbidden)?;
         crate::tool_media::validate_image_reference_batch(context.images(), policy.limits())?;
         let resolver = self.runtime.tool_media_resolver(policy.resolver_id())?;

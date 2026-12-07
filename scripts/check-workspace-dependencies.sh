@@ -307,3 +307,29 @@ if grep -q 'time feature "large-dates"' <<<"${orm_time_features}"; then
   echo "workspace-dependencies: graphql-orm changes consumer time parsing by enabling time/large-dates" >&2
   exit 1
 fi
+
+# Keep image codecs opt-in behind graphql-orm-ai/tool-media-image (#1035).
+for backend in sqlite postgres mssql; do
+  if cargo tree \
+    --manifest-path "${repository_root}/Cargo.toml" \
+    -p graphql-orm-ai \
+    --no-default-features \
+    --features "${backend}" \
+    --edges normal,build \
+    --prefix none \
+    --locked | grep -qE '^(image|zune-jpeg|png|fdeflate) v'; then
+    echo "workspace-dependencies: graphql-orm-ai (${backend}) resolves image codecs with tool-media-image disabled" >&2
+    exit 1
+  fi
+done
+
+if ! cargo tree \
+  --manifest-path "${repository_root}/Cargo.toml" \
+  -p graphql-orm-ai \
+  --features tool-media-image \
+  --edges normal,build \
+  --prefix none \
+  --locked | grep -q '^image v'; then
+  echo "workspace-dependencies: graphql-orm-ai tool-media-image feature does not resolve image" >&2
+  exit 1
+fi
