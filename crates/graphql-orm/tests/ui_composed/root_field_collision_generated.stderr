@@ -1,0 +1,29 @@
+error[E0080]: evaluation panicked: graphql-orm: generated Query root field `sharedRecords` is produced by both entity `ErpRecord` and entity `LocalRecord`. A merged root serves only one of them, so one entity's operation would silently replace the other's. Give one entity a different `plural` or GraphQL name, or remove the operation from one of them with `query_shapes`/`mutation_shapes`.
+  --> tests/ui_composed/root_field_collision_generated.rs:19:1
+   |
+19 | / compose_schema_roots! {
+20 | |     root_sets: {
+21 | |         erp: {
+22 | |             backend: "mssql",
+...  |
+35 | |     },
+36 | | }
+   | |_^ evaluation of `_` failed inside this call
+   |
+note: inside `graphql_orm::prelude::assert_unique_root_fields`
+  --> $RUST/core/src/panic.rs
+   |
+   |           $crate::panicking::panic_display(&$arg);
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+   |
+  ::: src/graphql/orm/root_fields.rs
+   |
+   | /                         fail!(Message::new()
+   | |                             .push("graphql-orm: generated ")
+   | |                             .push(root)
+   | |                             .push(" root field `")
+...  |
+   | |                             .push(generated[other].owner)
+   | |                             .push("`. A merged root serves only one of them, so one entity's operation would silently replace the other's. Give one entity a different `plural` or GraphQL name, or remove the operation from one of them with `query_shapes`/`mutation_shapes`."));
+   | |___________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________- in this macro invocation
+   = note: this error originates in the macro `compose_schema_roots` which comes from the expansion of the macro `fail` (in Nightly builds, run with -Z macro-backtrace for more info)

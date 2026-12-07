@@ -186,7 +186,6 @@
 use convert_case::{Case, Casing};
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::punctuated::Punctuated;
 use syn::{
     Data, DeriveInput, Fields, Ident, Meta, Token, parse::Parse, parse::ParseStream,
     parse_macro_input,
@@ -765,6 +764,19 @@ pub fn derive_graphql_semantic_object(input: TokenStream) -> TokenStream {
 /// the macro can choose the correct root behavior.
 pub fn schema_roots(input: TokenStream) -> TokenStream {
     schema_roots::expand(input)
+}
+
+#[proc_macro]
+/// Compose multiple named backend/policy root sets into one GraphQL schema.
+///
+/// Each root set declares its own `backend`, `schema_policy`,
+/// `generated_mutations`, `generated_subscriptions`, and `entities` list. The
+/// macro emits unified `QueryRoot`, `MutationRoot`, `SubscriptionRoot`,
+/// `AppSchema`, merged operation/semantic/resolver/client catalogues, a typed
+/// `RootSetDatabases` struct, fallible builders (`try_schema_builder`,
+/// `try_schema_builder_with_limits`), and per-set submodules.
+pub fn compose_schema_roots(input: TokenStream) -> TokenStream {
+    schema_roots::compose::expand(input)
 }
 
 #[proc_macro_attribute]

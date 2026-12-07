@@ -10,6 +10,17 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.316.0 adds `compose_schema_roots!` (re-exported at the crate root and
+in `prelude`) together with runtime types `GraphqlRootSet`,
+`GraphqlRootSetDescriptor`, `GraphqlRootSetEntityExposure`,
+`RootSetCompositionError`, `admit_root_set_database`, and
+`interpretation_fingerprint_for_root_sets` for composing two or more distinct
+backend/policy root sets into one GraphQL schema and merged discovery catalogue
+with zero impact on existing `schema_roots!` users (refs #247). See
+[Composed multi-backend root sets](../../docs/reference/graphql-orm/composed-root-sets.md)
+and
+[Migration](../../MIGRATION.md#03160-additive-multi-backend-root-set-composition-compose_schema_roots).
+
 Version 0.315.0 (`0.314.0` folded in) consumes compile-time `&'static str` SQL
 templates emitted by `graphql-orm-macros` 0.315.0 inside
 `graphql_orm::__private::{repository_write, write_pipeline}` for static point

@@ -1,0 +1,29 @@
+error[E0080]: evaluation panicked: graphql-orm: handwritten Query root field `accounts` of `ExtraCacheQueries` collides with the generated operation `accounts` of entity `Account`. A merged root serves only one of them, so one would silently replace the other. Rename the handwritten field with `#[graphql(name = "...")]`, or remove the generated operation with the entity's `query_shapes`/`mutation_shapes` or `generated_mutations` in `schema_roots!`.
+  --> tests/ui_composed/root_field_collision_handwritten.rs:30:1
+   |
+30 | / compose_schema_roots! {
+31 | |     root_sets: {
+32 | |         erp: {
+33 | |             backend: "mssql",
+...  |
+47 | |     },
+48 | | }
+   | |_^ evaluation of `_` failed inside this call
+   |
+note: inside `graphql_orm::prelude::assert_unique_root_fields`
+  --> $RUST/core/src/panic.rs
+   |
+   |           $crate::panicking::panic_display(&$arg);
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+   |
+  ::: src/graphql/orm/root_fields.rs
+   |
+   | /                         fail!(Message::new()
+   | |                             .push("graphql-orm: handwritten ")
+   | |                             .push(root)
+   | |                             .push(" root field `")
+...  |
+   | |                             .push(generated[entity].owner)
+   | |                             .push("`. A merged root serves only one of them, so one would silently replace the other. Rename the handwritten field with `#[graphql(name = \"...\")]`, or remove the generated operation with the entity's `query_shapes`/`mutation_shapes` or `generated_mutations` in `schema_roots!`."));
+   | |__________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________- in this macro invocation
+   = note: this error originates in the macro `compose_schema_roots` which comes from the expansion of the macro `fail` (in Nightly builds, run with -Z macro-backtrace for more info)

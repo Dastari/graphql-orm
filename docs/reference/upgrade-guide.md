@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.315.0; `graphql-orm-macros` 0.315.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.214.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.316.0**; **`graphql-orm-macros` 0.316.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.216.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
 - **No action** — AI 0.214.0 (`0.211.0`–`0.213.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
@@ -81,6 +81,23 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   no public Rust API, GraphQL SDL, persistence, or behavioral changes
   (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02100-to-02140-internal-module-decompositions-and-explicit-crate-root-facade)
+
+- **No action** — ORM/macros 0.316.0 adds `compose_schema_roots!` and additive
+  runtime root-set types (`GraphqlRootSet`, `GraphqlRootSetDescriptor`,
+  `GraphqlRootSetEntityExposure`, `RootSetCompositionError`,
+  `admit_root_set_database`, `interpretation_fingerprint_for_root_sets`) for
+  composing two or more distinct backend/policy root sets into one GraphQL
+  schema and unified operation/semantic/resolver/client catalogue, with
+  compile-time and build-time policy/ownership guards and zero changes to
+  `schema_roots!` output or existing fingerprints (refs #247).
+  [Migration](../../MIGRATION.md#03160-additive-multi-backend-root-set-composition-compose_schema_roots)
+
+- **No action** — AI 0.216.0 (`0.215.0` folded into this release;
+  `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
+  `orm_provider_session.rs` and `capability_delivery.rs` monoliths into
+  Rust 2018+ submodules with explicit re-exports, with no public Rust API,
+  GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02140-to-02160-internal-orm_provider_session-and-capability_delivery-module-decompositions)
 
 ### workspace-2026.12.07.6
 

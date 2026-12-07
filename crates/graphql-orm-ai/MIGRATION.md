@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.214.0 to 0.216.0: internal `orm_provider_session` and `capability_delivery` module decompositions
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization, tenant,
+session-binding, fingerprint, rebind, deletion, fencing, capability-filtering,
+manifest-pinning, and disclosure invariants, runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; `0.215.0`
+is folded into this release).
+
+- **Internal decompositions (#506):**
+  - `src/orm_provider_session.rs` is now a 32-line Rust 2018+ module root with
+    10 production submodules and 3 SQLite test submodules under
+    `src/orm_provider_session/`. The module root explicitly re-exports
+    `OrmAiProviderSessionService` and the macro-generated
+    `AiProviderSessionBindingRecord` GraphQL companion types with no glob
+    re-exports.
+  - `src/capability_delivery.rs` is now a 56-line Rust 2018+ module root that
+    explicitly re-exports all 40 public items and the crate-private
+    `AiCapabilityOfferingPlanGuard` from 10 production submodules under
+    `src/capability_delivery/`, with its unit tests split into 5 sibling test
+    submodules.
+  - All public types, traits, constants, methods, error contracts, and security
+    invariants remain unchanged.
+
 ## 0.210.0 to 0.214.0: internal module decompositions and explicit crate-root facade
 
 **No action.** Public Rust APIs, GraphQL SDL, authorization, tenant, egress,

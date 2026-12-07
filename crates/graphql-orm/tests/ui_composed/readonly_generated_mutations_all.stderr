@@ -1,0 +1,5 @@
+error: compose_schema_roots!: root set `erp` is read-only (mssql with schema_policy "external_read_only") and must set `generated_mutations: "none"`
+  --> tests/ui_composed/readonly_generated_mutations_all.rs:24:13
+   |
+24 |             generated_mutations: "all",
+   |             ^^^^^^^^^^^^^^^^^^^
