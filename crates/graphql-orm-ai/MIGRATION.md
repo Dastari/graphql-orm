@@ -3,12 +3,30 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-07
 review_by: 2027-06-06
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.204.0 to 0.208.0: internal `orm_runs` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization and fencing
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; versions `0.205.0`–`0.207.0` are
+reserved on `next/breaking`).
+
+- **Internal `orm_runs` decomposition (#506):** decomposed
+  `crates/graphql-orm-ai/src/orm_runs.rs` into a thin Rust 2018+ module root
+  with explicit visibility-preserving re-exports and cohesive submodules under
+  `crates/graphql-orm-ai/src/orm_runs/` (including separated unit test
+  submodules). All public types (`AiRunServiceLimits`, `AiRunLease`,
+  `AiRunCompletion`, `AiRunRecoveryReport`, `AiApprovedRunClaim`, and
+  `OrmAiRunService`), methods, error contracts, and security invariants remain
+  unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
 
 ## 0.202.0 to 0.204.0: set-based retention deletes, approval session guard, and test consolidation
 

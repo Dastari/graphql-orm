@@ -3,12 +3,20 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-07
 review_by: 2027-06-06
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.208.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+versions `0.205.0`–`0.207.0` are reserved on `next/breaking`) decomposes
+`src/orm_runs.rs` into a thin Rust 2018+ module root with explicit
+visibility-preserving re-exports and cohesive submodules under `src/orm_runs/`
+(including separated unit test submodules) with no public Rust API, GraphQL
+SDL, schema, or behavioral changes (#506).
+See the [migration guide](MIGRATION.md#02040-to-02080-internal-orm_runs-module-decomposition).
 
 AI 0.204.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; version
 `0.203.0` is reserved on `next/breaking`) switches `OrmAiSessionRetentionService`

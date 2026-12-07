@@ -1,7 +1,23 @@
 //! Transaction-only native checkpoint graph checks. Protected proof is opened by its owner.
 
-use super::*;
-use crate::AiOrmBackend;
+use std::collections::BTreeSet;
+
+use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
+use graphql_orm::graphql::filters::UuidFilter;
+use graphql_orm::graphql::orm::{MutationContext, TransactionMode};
+use uuid::Uuid;
+
+use super::fencing::{
+    canonical_second, coordinator_checkpoint_hash, load_and_validate_active_lease, persisted_state,
+    valid_digest, valid_provider_reference,
+};
+use super::types::{AiRunLease, OrmAiRunService};
+use crate::orm_provider_session::AiProviderSessionBindingRecord;
+use crate::orm_read_bounds::InternalReadBound as _;
+use crate::orm_support::map_transaction;
+use crate::persisted_state::ToolCallState;
+use crate::persistence::*;
+use crate::{AiApprovalId, AiError, AiOrmBackend, AiRunId, AiRunState, AiToolCallId};
 
 pub(crate) const COMPLETED_KIND: &str = "native_completed_provider_turn_persisted";
 
