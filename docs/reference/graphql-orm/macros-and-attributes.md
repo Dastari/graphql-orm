@@ -28,6 +28,7 @@ does not.
 | `graphql_object_fields` | handwritten resolver fields added to the object `GraphQLEntity` generates | the entity does not declare `object_fields`, or owns its object through `SimpleObject` |
 | `GraphQLOperations` | generated query, mutation, and subscription operation types plus discovery descriptors | the entity uses `#[repository_entity(...)]` |
 | `schema_roots!` | `QueryRoot`, `MutationRoot`, `SubscriptionRoot`, `AppSchema`, schema builders, schema metadata helpers, and operation/semantic catalogs | no generated operation types participate in the schema |
+| `compose_schema_roots!` | unified multi-backend `QueryRoot`/`MutationRoot`/`SubscriptionRoot`/`AppSchema`, typed `RootSetDatabases`, fallible `try_schema_builder*`, per-set submodules, and merged catalogues | the schema serves only one backend/policy root set (use `schema_roots!`) |
 | `graphql_orm_custom_operations` | canonical semantic metadata beside one handwritten `async-graphql` root impl | the impl is not actually composed into the finished schema |
 | `GraphQLSemanticObject` | canonical fields, descriptions, classifications, export rules, and bounded object/list shape for a handwritten result object | the object is private or never returned by a semantic root |
 | `mutation_result!` | a `SimpleObject` mutation result with `success: bool`, optional `message`, and optional typed field | a normal application GraphQL object is more appropriate |
@@ -969,6 +970,11 @@ schema_roots! {
     entities: [Account],
 }
 ```
+
+`schema_roots!` serves one backend marker and one `schema_policy`. To compose
+two or more distinct backend/policy root sets into one GraphQL schema with typed
+per-set `Database<B>` handles, per-set exposure rules, and unified catalogues,
+use [`compose_schema_roots!`](composed-root-sets.md).
 
 `entities` is required. The optional `backend`, `schema_policy`, and `auth`
 take the same values as the entity options. `query_custom_ops`,

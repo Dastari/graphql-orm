@@ -1,0 +1,8 @@
+error[E0308]: mismatched types
+  --> tests/ui_composed/database_type_mismatch.rs:47:14
+   |
+47 |         erp: sqlite_a,
+   |              ^^^^^^^^ expected `Database<MssqlBackend>`, found `Database<SqliteBackend>`
+   |
+   = note: expected struct `graphql_orm::db::Database<MssqlBackend>`
+              found struct `graphql_orm::db::Database<graphql_orm::SqliteBackend>`

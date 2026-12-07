@@ -1,0 +1,5 @@
+error: compose_schema_roots!: root set `erp` is read-only; subscription custom root types are not supported
+  --> tests/ui_composed/readonly_described_subscription_types.rs:38:44
+   |
+38 |             described_subscription_types: [DescribedSub],
+   |                                            ^^^^^^^^^^^^

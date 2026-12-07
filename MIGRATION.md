@@ -10,6 +10,28 @@ supersedes: []
 
 # Migration Guide
 
+## 0.316.0: Additive multi-backend root-set composition (`compose_schema_roots!`)
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Existing
+`schema_roots!` invocations, generated GraphQL SDL, catalogues, and
+fingerprints are 100% unchanged.
+
+- **Optional adoption of `compose_schema_roots!` (refs #247):** services that
+  compose entities across two or more distinct backends and ownership policies
+  (for example, an `external_read_only` SQL Server root set alongside a
+  `managed` SQLite projection cache with allowlisted `Changed` subscriptions and
+  no public mutations) can adopt `compose_schema_roots!` directly instead of
+  handwritten `MergedObject`/`MergedSubscription` wrappers. See
+  [docs/reference/graphql-orm/composed-root-sets.md](docs/reference/graphql-orm/composed-root-sets.md).
+- **Cursor / interpretation fingerprint note:** `compose_schema_roots!` computes
+  `graphql_orm_interpretation_fingerprint(salt)` through
+  `interpretation_fingerprint_for_root_sets`
+  (`graphql-orm-composed-interpretation-sha256-v1`), which intentionally differs
+  from single-set `schema_roots!` (`interpretation_fingerprint`). Moving an
+  entity from a single-set schema to a composed schema changes the cursor
+  interpretation fingerprint, while reordering or renaming root sets inside a
+  composed schema preserves all catalogue and interpretation fingerprints.
+
 ## 0.315.0: Static SQL templates, schema-only trait deduplication, and backend-gated internals
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together

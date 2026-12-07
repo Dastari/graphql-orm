@@ -1,0 +1,5 @@
+error: compose_schema_roots!: entity `Account` is listed in both root set `erp` and root set `cache`; each entity may belong to only one root set
+  --> tests/ui_composed/entity_in_two_sets.rs:25:24
+   |
+25 |             entities: [Account],
+   |                        ^^^^^^^

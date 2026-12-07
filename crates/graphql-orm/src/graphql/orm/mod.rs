@@ -56,6 +56,7 @@ mod journal_key;
 mod restore_marker;
 mod rls;
 mod root_fields;
+mod root_sets;
 mod runtime_backup;
 mod runtime_decimal;
 mod runtime_description;
@@ -140,6 +141,7 @@ pub use restore_marker::{
 };
 pub use rls::*;
 pub use root_fields::*;
+pub use root_sets::*;
 pub use runtime_backup::*;
 #[cfg(feature = "runtime-graphql")]
 pub(crate) use runtime_decimal::runtime_decimal_syntax;

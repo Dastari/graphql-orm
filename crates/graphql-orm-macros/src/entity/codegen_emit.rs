@@ -9,6 +9,7 @@ use super::policy_rls::schema_policy_tokens;
 use super::projections::generate_projection_definitions;
 use super::sql_types::is_byte_vec_type;
 use crate::backend::{BackendKind, backend_quote_identifier_path};
+use crate::naming::graphql_field_name;
 use proc_macro2::TokenStream;
 use quote::quote;
 
@@ -691,6 +692,22 @@ pub(super) fn emit_entity_tokens(
     } else {
         (quote! { vec![#(#semantic_field_defs),*] }, quote! {})
     };
+    let backend_name = backend.name();
+    let relation_targets: Vec<TokenStream> = parsed_fields
+        .iter()
+        .filter(|parsed| parsed.meta.is_relation)
+        .filter_map(|parsed| {
+            let target = parsed.meta.relation_target.as_deref()?;
+            let field_name = parsed.field.ident.as_ref()?.to_string();
+            let graphql_name = graphql_field_name(
+                &parsed.meta,
+                &field_name,
+                graphql_rename_fields,
+                serde_rename_all,
+            );
+            Some(quote! { (#graphql_name, #target) })
+        })
+        .collect();
     let persisted_field_names_impl = quote! {
         impl #struct_name {
             /// Rust names of the entity's persisted fields, for generated
@@ -698,6 +715,16 @@ pub(super) fn emit_entity_tokens(
             #[doc(hidden)]
             pub const __GOM_PERSISTED_FIELD_NAMES: &'static [&'static str] =
                 &[#(#persisted_field_rust_names),*];
+            /// Canonical backend name this entity was derived for, used by
+            /// `compose_schema_roots!` to refuse backend reinterpretation.
+            #[doc(hidden)]
+            pub const __GOM_BACKEND: &'static str = #backend_name;
+            /// Declared `(graphql_field_name, target_entity_name)` pairs for
+            /// this entity's relations, used by `compose_schema_roots!` to
+            /// refuse cross-set relation targets at compile time.
+            #[doc(hidden)]
+            pub const __GOM_RELATION_TARGETS: &'static [(&'static str, &'static str)] =
+                &[#(#relation_targets),*];
         }
     };
     let parameter_types_impl = (!mssql_parameter_types.is_empty()).then(|| {

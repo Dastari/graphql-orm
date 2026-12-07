@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.316.0 adds the `compose_schema_roots!` proc macro for declarative
+multi-backend root-set composition, extracts shared root-planning helpers into
+`schema_roots/plan.rs` with byte-identical `schema_roots!` output, and emits
+additive `#[doc(hidden)]` `__GOM_BACKEND` and `__GOM_RELATION_TARGETS` entity
+constants for compile-time backend and cross-set relation guards (refs #247).
+It aligns with
+[ORM 0.316.0](../../MIGRATION.md#03160-additive-multi-backend-root-set-composition-compose_schema_roots).
+
 Version 0.315.0 (`0.314.0` folded in) emits compile-time `&'static str` SQL
 templates for static point `SELECT`, `DELETE`, `INSERT`, `INSERT IF ABSENT`,
 `UPSERT`, and `UPDATE` statements (including schema-qualified tables,

@@ -1,0 +1,29 @@
+error[E0080]: evaluation panicked: compose_schema_roots!: entity `LocalAccount` in root set `erp` was derived for backend "sqlite", but root set `erp` declares backend "mssql"
+  --> tests/ui_composed/entity_backend_mismatch.rs:19:1
+   |
+19 | / compose_schema_roots! {
+20 | |     root_sets: {
+21 | |         erp: {
+22 | |             backend: "mssql",
+...  |
+35 | |     },
+36 | | }
+   | |_^ evaluation of `_` failed inside this call
+   |
+note: inside `graphql_orm::prelude::assert_root_set_entity_backend`
+  --> $RUST/core/src/panic.rs
+   |
+   |           $crate::panicking::panic_display(&$arg);
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+   |
+  ::: src/graphql/orm/root_sets.rs
+   |
+   | /         const_fail!(
+   | |             ConstMessage::new()
+   | |                 .push("compose_schema_roots!: entity `")
+   | |                 .push(entity_name)
+...  |
+   | |                 .push("\"")
+   | |         );
+   | |_________- in this macro invocation
+   = note: this error originates in the macro `compose_schema_roots` which comes from the expansion of the macro `const_fail` (in Nightly builds, run with -Z macro-backtrace for more info)
