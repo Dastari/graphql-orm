@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.309.0: Decompose ORM core module into cohesive submodules
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.307.0` and `0.308.0`, reserved on concurrent branches). Public
+API, SemVer, transaction, hook, policy, retention, SQL, error messages, and
+unit tests are unchanged.
+
+- **Internal core module decomposition (refs #1030):** split the 8,407-line
+  `graphql::orm::core` monolith into a thin module root (`core.rs`) plus 17
+  cohesive submodules under `crates/graphql-orm/src/graphql/orm/core/`
+  (`sql_value.rs`, `decimal.rs`, `auth_context.rs`, `mutation_types.rs`,
+  `transient_input.rs`, `policy_handle.rs`, `mutation_context.rs`,
+  `mutation_ops.rs`, `mutation_query.rs`, `retention.rs`, `policies.rs`,
+  `helpers.rs`, `metadata.rs`, `schema_model.rs`, `schema_snapshot.rs`,
+  `migration_types.rs`, and `tests.rs`) with explicit visibility-preserving
+  re-exports.
+
 ## 0.306.0: SQLite harnesses, migrations and query module decomposition, exact INTEGER to REAL SQLite rebuilds, and sealed dependent-delete write pipeline
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together

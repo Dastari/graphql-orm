@@ -10,6 +10,18 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.309.0 decomposes the internal `graphql::orm::core` monolith into a
+thin module root (`core.rs`) plus 17 cohesive submodules under
+`src/graphql/orm/core/` (`sql_value.rs`, `decimal.rs`, `auth_context.rs`,
+`mutation_types.rs`, `transient_input.rs`, `policy_handle.rs`,
+`mutation_context.rs`, `mutation_ops.rs`, `mutation_query.rs`, `retention.rs`,
+`policies.rs`, `helpers.rs`, `metadata.rs`, `schema_model.rs`,
+`schema_snapshot.rs`, `migration_types.rs`, and `tests.rs`) with explicit
+re-exports and no public API, SemVer, transaction, hook, policy, retention, or
+error changes (refs #1030; skipping `0.307.0` and `0.308.0`, reserved on
+concurrent branches).
+[Migration](../../MIGRATION.md#03090-decompose-orm-core-module-into-cohesive-submodules).
+
 Version 0.306.0 (skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release) allows exact SQLite `INTEGER -> REAL` widening
 during live table rebuilds on populated non-primary-key, non-rowid-alias,
 non-generated columns when every widened integer row lies within the exact

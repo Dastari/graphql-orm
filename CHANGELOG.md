@@ -14,6 +14,22 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.309.0
+
+- **No action** (refs #1030). Decompose the internal ORM core module
+  (`crates/graphql-orm/src/graphql/orm/core.rs`, 8,407 lines) into a thin
+  module root plus 17 cohesive submodules under
+  `crates/graphql-orm/src/graphql/orm/core/` (`sql_value.rs`, `decimal.rs`,
+  `auth_context.rs`, `mutation_types.rs`, `transient_input.rs`,
+  `policy_handle.rs`, `mutation_context.rs`, `mutation_ops.rs`,
+  `mutation_query.rs`, `retention.rs`, `policies.rs`, `helpers.rs`,
+  `metadata.rs`, `schema_model.rs`, `schema_snapshot.rs`, `migration_types.rs`,
+  and `tests.rs`) with explicit visibility-preserving re-exports. Public API,
+  SemVer, transaction/hook/policy/retention semantics, error messages, and unit
+  tests are unchanged (skipping `0.307.0` and `0.308.0`, reserved on concurrent
+  branches).
+  [Migration](MIGRATION.md#03090-decompose-orm-core-module-into-cohesive-submodules)
+
 ## Unreleased - ORM/macros 0.306.0
 
 - **No action** (fixes #1140, #724; refs #771, #1030, #677, #542). Allow exact

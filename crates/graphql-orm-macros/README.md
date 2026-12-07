@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.309.0 aligns with
+[ORM 0.309.0](../../MIGRATION.md#03090-decompose-orm-core-module-into-cohesive-submodules).
+
 Version 0.306.0 migrates the remaining `dependent_deletes` single-row `update`
 and `delete` expansions (and `StaticDeleteEntity` prepare/apply adapters) into
 `graphql_orm::__private::write_pipeline`, removes `Hook::dispatch` and
