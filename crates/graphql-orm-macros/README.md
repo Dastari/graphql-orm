@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.296.0 extends `transient_input` `on = ...` to accept any non-empty
+comma-separated subset of `create`, `update`, `delete`, and `upsert`, adds
+`delete_expected_version = "required"` (mirroring
+`update_expected_version = "required"`), delegates generated GraphQL `upsert` resolvers to
+`graphql_orm::__private::write_pipeline::__run_generated_upsert` (removing ~229
+expanded Rust lines per upsert entity; refs #724, #677), and aligns with
+[ORM 0.296.0](../../MIGRATION.md#02960-transient-input-on-create-update-delete-and-required-delete-expected-version).
+
 Version 0.292.0 drops the direct dependency on the unmaintained `Inflector`
 crate in favour of a local pure-Rust case converter matching
 `async-graphql-derive` byte-for-byte, and aligns with

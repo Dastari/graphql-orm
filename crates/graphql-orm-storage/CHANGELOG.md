@@ -10,6 +10,24 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.33.0
+
+- **No action** (refs #1032). Batch concurrent local multipart part receipt
+  commits and directory syncs per upload in `LocalStorageBackend::upload_part`
+  (writing and fsyncing temporary receipt files outside the upload lock,
+  coalescing redundant pre-receipt `sync_dir` calls across concurrent parts,
+  and sharing a single post-rename `sync_dir` per batch while strictly
+  preserving data-before-receipt crash-safety ordering), and compute single-part
+  local multipart completion digests in one SHA-256 pass while retaining
+  tampering verification.
+- Drop the unused `sigv4a` feature from `aws-sdk-s3` under the `s3` feature
+  (removing `p256` and elliptic-curve transitive dependencies from S3-only
+  graphs). Retain `md-5` for legacy multipart ETag fallback on S3-compatible
+  providers without composite SHA-256 checksums, and keep the exact `picky` and
+  `picky-krb` resolution pins (`default-features = false`) required for
+  lockfile-free downstream builds against `sspi 0.16.1`.
+  [Migration](MIGRATION.md#0320-to-0330-local-multipart-commit-batching-and-s3-sigv4a-trimming)
+
 ## Unreleased - 0.32.0
 
 - **No action** (refs #1028; versions `0.30.0` and `0.31.0` are reserved on

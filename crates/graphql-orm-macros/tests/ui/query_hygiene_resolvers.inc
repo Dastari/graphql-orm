@@ -834,197 +834,57 @@ impl RecordMutations {
     ) -> ::graphql_orm::async_graphql::Result<UpsertRecordResult> {
         let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
         let __gom_result: ::graphql_orm::async_graphql::Result<UpsertRecordResult> = async {
-            ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
-            let __gom_entity = ::graphql_orm::graphql::orm::GeneratedWriteEntity::of::<Record>();
-            let __gom_request =
-                ::graphql_orm::graphql::orm::__admit_generated_write_request::<Record>(
+            let (__gom_write, __gom_upsert) = {
+                enum __GomRecordUpsertAdapter {}
+                #[allow(unused_imports)]
+                use ::std::convert::identity as __gom_tx;
+                impl
+                    ::graphql_orm::__private::write_pipeline::GeneratedUpsert<
+                        ::graphql_orm::SqliteBackend,
+                    > for __GomRecordUpsertAdapter
+                {
+                    type Row = Record;
+                    type BoundKeys = ();
+                    #[allow(unused_variables)]
+                    fn __gom_upsert_client_supplied(
+                        input: &CreateRecordInput,
+                    ) -> ::std::collections::HashSet<&'static str> {
+                        let __gom_client_supplied: ::std::collections::HashSet<&'static str> = {
+                            let input = &input;
+                            let fields: &[::std::option::Option<&'static str>] = &[];
+                            fields.iter().flatten().copied().collect()
+                        };
+                        __gom_client_supplied
+                    }
+                    fn __gom_resolve_principal_keys(
+                        _: &::graphql_orm::async_graphql::Context<'_>,
+                    ) -> ::graphql_orm::async_graphql::Result<()> {
+                        ::std::result::Result::Ok(())
+                    }
+                }
+                ::graphql_orm::__private::write_pipeline::__run_generated_upsert::<
+                    __GomRecordUpsertAdapter,
+                    ::graphql_orm::SqliteBackend,
+                >(
                     ctx,
-                    ::graphql_orm::graphql::orm::GeneratedWriteKind::Upsert,
                     &[],
-                )?;
-            let __gom_write = __gom_request.__admit_entity(ctx).await?;
-            let __gom_authority = __gom_write.authority();
-            let db = __gom_write.db();
-            let pool = db.pool();
-            let mut input: CreateRecordInput = input.into();
-            let __gom_client_supplied: ::std::collections::HashSet<&'static str> = {
-                let input = &input;
-                let fields: &[::std::option::Option<&'static str>] = &[];
-                fields.iter().flatten().copied().collect()
-            };
-            let mut hook_ctx = __gom_write
-                .begin(::graphql_orm::graphql::orm::TransactionMode::StateMachine)
-                .await?;
-            {
-                let mut write_ctx =
-                    ::graphql_orm::graphql::orm::WriteInputContext::graphql_in_transaction(
-                        ctx,
-                        "Record",
-                        &mut hook_ctx,
-                    );
-                db.run_before_upsert_with_context(
-                    &mut write_ctx,
-                    &mut input
-                        as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
+                    || input.into(),
+                    |_| ::std::result::Result::Ok(()),
+                    &__gom_outcome,
                 )
-                .await
-                .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
-            }
-            let current_entity = __gom_write
-                .__lookup_upsert_target::<Record>(ctx, &mut hook_ctx, &input)
-                .await?;
-            __gom_write.__admit_upsert_target::<Record>(ctx).await?;
-            let __gom_denied_upsert_columns =
-                ::graphql_orm::graphql::orm::__apply_generated_create_fields(
+                .await?
+            };
+            let (mut result, db) = match __gom_upsert {
+                ::graphql_orm::__private::write_pipeline::GeneratedUpsertOutcome::Unchanged {
+                    row: existing,
                     db,
-                    ctx,
-                    "Record",
-                    &mut input,
-                    &__gom_client_supplied,
-                    Record::__GOM_CREATE_FIELDS,
-                    ::graphql_orm::graphql::orm::GeneratedCreateFieldMode::Upsert {
-                        current: current_entity.as_ref().map(|row| row as _),
-                    },
-                )
-                .await?;
-            let created_pk = input.id.clone();
-            let action = if current_entity.is_some() {
-                ::graphql_orm::graphql::orm::ChangeAction::Updated
-            } else {
-                ::graphql_orm::graphql::orm::ChangeAction::Created
-            };
-            let before_state = current_entity
-                .as_ref()
-                .map(Record::__gom_capture_entity_state)
-                .transpose()
-                .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-            let event_id = current_entity
-                .as_ref()
-                .map(|entity| entity.id.to_string())
-                .unwrap_or_else(|| created_pk.to_string());
-            let lookup_input = input.clone();
-            let change_input = input.clone();
-            let sql = Record::__gom_rebind_sql(
-                &{
-                    let __gom_update_candidates: &[(&'static str, &'static str)] =
-                        &[("title", "title")];
-                    let __gom_update_columns: ::std::vec::Vec<&'static str> =
-                        __gom_update_candidates
-                            .iter()
-                            .filter(|(column, _)| !__gom_denied_upsert_columns.contains(column))
-                            .map(|(_, rendered)| *rendered)
-                            .collect();
-                    ::graphql_orm::graphql::orm::render_upsert_sql_with_clock(
-                        ::graphql_orm::graphql::orm::DatabaseBackend::Sqlite,
-                        "records",
-                        &["id", "title"],
-                        &["?", "?"],
-                        &["id"],
-                        &__gom_update_columns,
-                        ::std::option::Option::None,
-                        ::std::option::Option::None,
-                    )
-                },
-                1,
-            );
-            let mut bind_values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> =
-                ::std::vec::Vec::new();
-            bind_values.push(::graphql_orm::graphql::orm::SqlValue::String(
-                (&input.id).to_string(),
-            ));
-            bind_values.push(::graphql_orm::graphql::orm::SqlValue::String(
-                (&input.title).to_string(),
-            ));
-            let mutation_changes = if action == ::graphql_orm::graphql::orm::ChangeAction::Updated {
-                let input = change_input;
-                let mut bind_values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> =
-                    ::std::vec::Vec::new();
-                bind_values.push(::graphql_orm::graphql::orm::SqlValue::String(
-                    (&(input.title.clone())).to_string(),
-                ));
-                let mut changes =
-                    ::graphql_orm::graphql::orm::mutation_changes(&["title"], &bind_values);
-                changes
-                    .retain(|change| !__gom_denied_upsert_columns.contains(&change.field.as_str()));
-                changes
-            } else {
-                ::graphql_orm::graphql::orm::mutation_changes(&["id", "title"], &bind_values)
-            };
-            let __gom_before_hook = hook_ctx
-                .__run_generated_write_hook(
-                    &__gom_entity,
-                    ::std::option::Option::Some((ctx, __gom_authority)),
-                    ::graphql_orm::graphql::orm::MutationPhase::Before,
+                } => (UpsertRecordResult::unchanged(existing), db),
+                ::graphql_orm::__private::write_pipeline::GeneratedUpsertOutcome::Written {
                     action,
-                    event_id,
-                    mutation_changes.clone(),
-                    before_state.clone(),
-                    ::std::option::Option::None,
-                )
-                .await
-                .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback);
-            __gom_before_hook?;
-            if let ::std::option::Option::Some(current_entity) = current_entity.as_ref() {
-                Record::__gom_require_managed_version_headroom(current_entity)
-                    .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-            }
-            __gom_outcome.write_attempted();
-            hook_ctx
-                .execute(&sql, &bind_values)
-                .await
-                .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-            let entity = Record::__gom_fetch_by_upsert_on(&mut hook_ctx, &lookup_input)
-                .await
-                .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?
-                .ok_or_else(|| {
-                    ::graphql_orm::async_graphql::Error::new("Entity not found after upsert")
-                })?;
-            hook_ctx
-                .__ensure_written_row(
-                    ::std::option::Option::Some(ctx),
-                    "Record",
-                    <Record as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-                    ::graphql_orm::graphql::orm::EntityAccessSurface::GraphqlMutation,
-                    &entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                )
-                .await
-                .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
-            Record::__gom_require_managed_version_advanced(current_entity.as_ref(), &entity)
-                .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-            let after_state = ::std::option::Option::Some(
-                Record::__gom_capture_entity_state(&entity)
-                    .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?,
-            );
-            hook_ctx
-                .__run_generated_write_hook(
-                    &__gom_entity,
-                    ::std::option::Option::Some((ctx, __gom_authority)),
-                    ::graphql_orm::graphql::orm::MutationPhase::After,
-                    action,
-                    entity.id.to_string(),
-                    mutation_changes.clone(),
-                    before_state,
-                    after_state,
-                )
-                .await
-                .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
-            Record::__gom_queue_changed_event(
-                &mut hook_ctx,
-                action,
-                ::std::option::Option::Some(&entity),
-            )
-            .await
-            .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-            hook_ctx
-                .commit_and_emit_tracked(::std::option::Option::Some(&__gom_outcome))
-                .await
-                .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-            match action {
-                ::graphql_orm::graphql::orm::ChangeAction::Created => {}
-                ::graphql_orm::graphql::orm::ChangeAction::Updated => {}
-                ::graphql_orm::graphql::orm::ChangeAction::Deleted => {}
-            }
-            let mut result = UpsertRecordResult::ok(action, entity);
+                    row: entity,
+                    db,
+                } => (UpsertRecordResult::ok(action, entity), db),
+            };
             result.entity = db
                 .__release_graphql_mutation_output(
                     ctx,

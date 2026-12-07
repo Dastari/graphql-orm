@@ -1928,7 +1928,7 @@ where
     rows.first().map(T::from_row).transpose()
 }
 
-async fn fetch_by_upsert<T, B>(
+pub(super) async fn fetch_by_upsert<T, B>(
     hook_ctx: &mut MutationContext<'_, B>,
     input: &T::CreateInput,
 ) -> crate::Result<Option<T>>

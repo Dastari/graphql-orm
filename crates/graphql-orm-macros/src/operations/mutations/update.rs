@@ -58,6 +58,10 @@ pub(in crate::operations) struct UpdateInput<'a> {
     pub(in crate::operations) update_many_scope_arguments: &'a TokenStream,
     pub(in crate::operations) notify_bulk_updated: &'a TokenStream,
     pub(in crate::operations) generates_public_update: bool,
+    pub(in crate::operations) transient_argument: &'a TokenStream,
+    pub(in crate::operations) transient_default_check: &'a TokenStream,
+    pub(in crate::operations) transient_store: &'a TokenStream,
+    pub(in crate::operations) has_transient_input: bool,
 }
 
 pub(in crate::operations) fn update(
@@ -114,6 +118,10 @@ pub(in crate::operations) fn update(
         update_many_scope_arguments,
         notify_bulk_updated,
         generates_public_update,
+        transient_argument,
+        transient_default_check,
+        transient_store,
+        has_transient_input,
     } = input;
     let entity = write_entity(struct_name);
     let request = admitted_request();
@@ -230,6 +238,7 @@ pub(in crate::operations) fn update(
         // The dependent-delete adapter still splits this body at its boundaries.
         quote! {
                 ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
+                #transient_default_check
                 use ::graphql_orm::graphql::orm::{DatabaseEntity, EntityQuery, FromSqlRow, SqlValue};
                 let __gom_expected_version: ::std::option::Option<i64> = #expected_version_binding;
 
@@ -244,6 +253,7 @@ pub(in crate::operations) fn update(
                 #update_client_supplied
                 #transaction_start
                 let mut hook_ctx = __gom_write.begin(::graphql_orm::graphql::orm::TransactionMode::StateMachine).await?;
+                #transient_store
                 #transaction_end
                 // Missing, filtered out, or neither readable nor writable:
                 // indistinguishable to the client.
@@ -366,16 +376,46 @@ pub(in crate::operations) fn update(
                 }
         }
     } else {
+        let (prefix, run_update) = if has_transient_input {
+            (
+                quote! {
+                    ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
+                    #transient_default_check
+                },
+                quote! {
+                    ::graphql_orm::graphql::orm::__run_generated_update_with_transient::<#struct_name, #backend_marker>(
+                        ctx,
+                        #update_scope_arguments,
+                        || #pk_bind_value,
+                        || ::std::convert::Into::into(input),
+                        __gom_expected_version,
+                        move |hook_ctx| {
+                            #transient_store
+                            ::std::result::Result::Ok(())
+                        },
+                        &__gom_outcome,
+                    ).await?
+                },
+            )
+        } else {
+            (
+                quote! {},
+                quote! {
+                    ::graphql_orm::graphql::orm::__run_generated_update::<#struct_name, #backend_marker>(
+                        ctx,
+                        #update_scope_arguments,
+                        || #pk_bind_value,
+                        || ::std::convert::Into::into(input),
+                        __gom_expected_version,
+                        &__gom_outcome,
+                    ).await?
+                },
+            )
+        };
         quote! {
+            #prefix
             let __gom_expected_version: ::std::option::Option<i64> = #expected_version_binding;
-            match ::graphql_orm::graphql::orm::__run_generated_update::<#struct_name, #backend_marker>(
-                ctx,
-                #update_scope_arguments,
-                || #pk_bind_value,
-                || ::std::convert::Into::into(input),
-                __gom_expected_version,
-                &__gom_outcome,
-            ).await? {
+            match #run_update {
                 ::graphql_orm::graphql::orm::GeneratedUpdateOutcome::NotFound => ::std::result::Result::Ok(#result_type::__gom_refusal(
                     ::graphql_orm::graphql::errors::OrmErrorCode::NotFound, "Entity not found",
                 )),
@@ -504,6 +544,7 @@ pub(in crate::operations) fn update(
                 #[graphql(name = #id_arg_name, desc = #id_arg_description)] id: #pk_type,
                 #[graphql(name = #input_arg_name, desc = #input_arg_description)] input: #graphql_update_input,
                 #expected_version_param
+                #transient_argument
             ) -> ::graphql_orm::async_graphql::Result<#result_type> {
                 // The root's error reports what its write did (opt-in).
                 let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();

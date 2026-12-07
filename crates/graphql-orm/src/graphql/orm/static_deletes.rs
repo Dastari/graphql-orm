@@ -698,6 +698,20 @@ impl<B: StaticDeleteBackend> StaticDependentDeletes<B> {
         key: SqlValue,
         expected: Option<i64>,
     ) -> Result<Option<StaticRejection>> {
+        self.delete_with_transient::<T>(ctx, key, expected, |_| Ok(()))
+            .await
+    }
+
+    /// [`Self::delete`] with a request-scoped transient input attached to the
+    /// write transaction before hooks run.
+    #[doc(hidden)]
+    pub async fn delete_with_transient<T: StaticDeleteEntity<B>>(
+        &self,
+        ctx: &Context<'_>,
+        key: SqlValue,
+        expected: Option<i64>,
+        attach_transient: impl FnOnce(&mut MutationContext<'_, B>) -> Result<()> + Send,
+    ) -> Result<Option<StaticRejection>> {
         let table = T::TABLE_NAME;
         // A physical table may have multiple GraphQL views. Never substitute
         // another view's policies, assurance, hooks or event type for this root.
@@ -708,7 +722,9 @@ impl<B: StaticDeleteBackend> StaticDependentDeletes<B> {
         {
             return Err(refusal());
         }
-        let (rejection, notifications) = self.delete_inner(ctx, table, key, expected).await?;
+        let (rejection, notifications) = self
+            .delete_inner(ctx, table, key, expected, attach_transient)
+            .await?;
         if rejection.is_some() {
             return Ok(rejection);
         }
@@ -730,6 +746,7 @@ impl<B: StaticDeleteBackend> StaticDependentDeletes<B> {
         table: &str,
         key: SqlValue,
         expected: Option<i64>,
+        attach_transient: impl FnOnce(&mut MutationContext<'_, B>) -> Result<()> + Send,
     ) -> Result<(
         Option<StaticRejection>,
         Vec<Box<dyn StaticCommittedNotification<B>>>,
@@ -745,6 +762,7 @@ impl<B: StaticDeleteBackend> StaticDependentDeletes<B> {
         let mut tx = MutationContext::<B>::begin(db, TransactionMode::StateMachine)
             .await
             .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
+        attach_transient(&mut tx)?;
         let declarations = self.entities.keys().copied().collect::<Vec<_>>();
         let ownership = static_delete_ownership::<B>(&declarations).map_err(|_| refusal())?;
         let physical = dependencies_for_context::<B>(&mut tx, &ownership, &declarations)

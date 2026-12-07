@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -58,6 +58,9 @@ pub struct LocalStorageBackend {
     /// Directories below the root whose entries, and every ancestor's entry up
     /// to the root, this backend (or a clone) has synced.
     durable_dirs: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Per-upload multipart receipt commit batchers, shared across clones.
+    multipart_committers:
+        Arc<Mutex<HashMap<String, Arc<crate::local_multipart::UploadCommitBatcher>>>>,
 }
 
 impl LocalStorageBackend {
@@ -97,7 +100,35 @@ impl LocalStorageBackend {
             multipart_max_part_size: crate::local_multipart::DEFAULT_MAX_PART_SIZE,
             canonical_keys: false,
             durable_dirs: Arc::default(),
+            multipart_committers: Arc::default(),
         }
+    }
+
+    pub(crate) fn multipart_committer(
+        &self,
+        upload_id: &str,
+    ) -> Arc<crate::local_multipart::UploadCommitBatcher> {
+        let mut committers = self
+            .multipart_committers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = committers.get(upload_id) {
+            return Arc::clone(existing);
+        }
+        if committers.len() >= MAX_DURABLE_DIRS {
+            committers.retain(|_, committer| committer.is_active());
+        }
+        let committer = Arc::new(crate::local_multipart::UploadCommitBatcher::default());
+        committers.insert(upload_id.to_string(), Arc::clone(&committer));
+        committer
+    }
+
+    pub(crate) fn forget_multipart_committer(&self, upload_id: &str) {
+        let mut committers = self
+            .multipart_committers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        committers.remove(upload_id);
     }
 
     /// Refuses new writes whose key [`validate_canonical_blob_key`] refuses;
@@ -1685,22 +1716,32 @@ mod durability_log {
     use super::DurabilityStep;
 
     static EVENTS: Mutex<Vec<(DurabilityStep, PathBuf)>> = Mutex::new(Vec::new());
-    static FAILING_DIR_SYNCS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static FAILING_DIR_SYNCS: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
 
     /// Makes the next sync of the directory `dir` fail with `EIO`.
     pub(super) fn fail_next_dir_sync(dir: &Path) {
+        fail_dir_sync_after_skipping(dir, 0);
+    }
+
+    /// Skips `skip` syncs of `dir`, then makes the following sync fail with `EIO`.
+    pub(super) fn fail_dir_sync_after_skipping(dir: &Path, skip: usize) {
         FAILING_DIR_SYNCS
             .lock()
             .expect("injected failures")
-            .push(dir.to_path_buf());
+            .push((dir.to_path_buf(), skip));
     }
 
     pub(super) fn take_injected_failure(dir: &Path) -> bool {
         let mut failing = FAILING_DIR_SYNCS.lock().expect("injected failures");
-        match failing.iter().position(|path| path == dir) {
+        match failing.iter().position(|(path, _)| path == dir) {
             Some(index) => {
-                failing.remove(index);
-                true
+                if failing[index].1 == 0 {
+                    failing.remove(index);
+                    true
+                } else {
+                    failing[index].1 -= 1;
+                    false
+                }
             }
             None => false,
         }

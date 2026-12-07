@@ -10,6 +10,23 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.296.0 extends entity-level `transient_input` `on = ...` to support any
+non-empty subset of `create`, `update`, `delete`, and `upsert` (delivering the
+bounded, `secret`, `@transientInput` argument to `WriteInputTransform` and
+`Before`/`After` `MutationHook` callbacks without persisting or leaking it) and
+adds `delete_expected_version = "required"` (mirroring
+`update_expected_version = "required"`) for atomic optimistic concurrency on
+generated single-row deletes (#1171). It also moves generated GraphQL `upsert` execution into the doc-hidden
+runtime write pipeline (`graphql_orm::__private::write_pipeline::__run_generated_upsert`),
+preserving every authorization, hook, principal-bound key, transient-input,
+`upsert_acknowledge`, rollback, journal, and SDL invariant while reducing
+per-entity macro expansion size (refs #724, #677), and groups 15 SQLite-only
+integration tests into three harnesses (`sqlite_authorization_contracts`,
+`sqlite_federation_keys`, and `sqlite_write_exposure_contracts`) with no public
+API or runtime changes (refs #771).
+[Migration](../../MIGRATION.md#02960-transient-input-on-create-update-delete-and-required-delete-expected-version).
+[Testing guide](../../docs/development/testing.md#orm-integration-test-harnesses).
+
 Version 0.292.0 makes `ORDER BY` column deduplication handle quoted column names
 containing dots or quote characters and apply dialect-aware case matching across
 SQL Server, SQLite, and PostgreSQL, guards sort-deduplication placeholder counts

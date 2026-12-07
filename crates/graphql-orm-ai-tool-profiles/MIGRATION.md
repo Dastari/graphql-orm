@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.52.0 internal query_plans module decomposition and black-box test extraction
+
+**No action.** Public Rust APIs, re-exports, error variants, compiled JSON
+schemas, capability fingerprints, index fingerprints, and validation behavior
+are unchanged.
+
+- Internal `src/query_plans.rs` has been decomposed into focused private
+  submodules under `src/query_plans/` re-exported identically from the crate
+  root.
+- Black-box public-API query-plan tests have been moved out of `src/` into a
+  grouped integration test binary under `tests/query_plans/` while keeping
+  white-box unit tests in `src/query_plans/tests.rs`.
+
+No schema or data migration is needed.
+
 ## 0.51.0 subscription capability compilation and argument schema invariant docs
 
 **No action.** Public Rust APIs, compiled JSON schemas, capability

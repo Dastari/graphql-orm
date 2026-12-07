@@ -6468,6 +6468,9 @@ impl EntityMetadata {
         if T::__gom_guarded_update() {
             super::__register_guarded_update_table(T::TABLE_NAME);
         }
+        if T::__gom_guarded_delete() {
+            super::__register_guarded_delete_table(T::TABLE_NAME);
+        }
         Self {
             entity_name,
             table_name: T::TABLE_NAME,

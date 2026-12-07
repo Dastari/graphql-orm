@@ -511,13 +511,41 @@ pub(crate) fn generate(
                 return Err(error("missing generated write target admission"));
             }
             let admission = &admission.stmts;
+            let registry_delete = match meta.transient_input.as_ref().filter(|t| t.on.delete) {
+                Some(transient) => {
+                    let ty = &transient.ty;
+                    let store = if transient.required {
+                        quote! { hook_ctx.__set_transient_input::<#ty>(__gom_transient.0)?; }
+                    } else {
+                        quote! {
+                            if let ::std::option::Option::Some(__gom_transient) = __gom_transient {
+                                hook_ctx.__set_transient_input::<#ty>(__gom_transient.0)?;
+                            }
+                        }
+                    };
+                    quote! {
+                        registry.delete_with_transient::<#name>(
+                            ctx,
+                            #name::__gom_key_values(&id).remove(0),
+                            __gom_expected_version,
+                            move |hook_ctx| {
+                                #store
+                                ::std::result::Result::Ok(())
+                            },
+                        ).await?
+                    }
+                }
+                None => quote! {
+                    registry.delete::<#name>(ctx,#name::__gom_key_values(&id).remove(0),__gom_expected_version).await?
+                },
+            };
             // The plan's own writes and commit are not tracked here, so an
             // error once it runs reports `unknown`.
             *root = syn::parse_quote! {{
                 #(#admission)*
                 let registry=ctx.data::<::graphql_orm::graphql::orm::StaticDependentDeletes<#marker>>()?;
                 __gom_outcome.commit_started();
-                let __gom_root_rejection=registry.delete::<#name>(ctx,#name::__gom_key_values(&id).remove(0),__gom_expected_version).await?;
+                let __gom_root_rejection=#registry_delete;
                 ::core::result::Result::Ok(::std::default::Default::default())
             }};
         } else {
