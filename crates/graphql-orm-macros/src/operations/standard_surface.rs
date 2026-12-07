@@ -1068,7 +1068,7 @@ pub(super) fn emit_standard_write_surface(
             ///     Some(EntityWhereInput {
             ///         name: Some(StringFilter::contains("ex")),
             ///         ..Default::default()
-            ///     },
+            ///     }),
             ///     Some(25),
             /// ).await?;
             ///
