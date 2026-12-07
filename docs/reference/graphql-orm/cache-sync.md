@@ -59,7 +59,7 @@ closed. All replicas use the same durable store. `save` uses generated writes,
 which enqueue the generated status change event on this transaction. Do not
 open another connection, commit independently or call the provider in the adapter.
 A complete SQL-free SQLite adapter and schema fixture is in
-[the integration tests](../../../crates/graphql-orm/tests/cache_sync.rs).
+[the integration tests](../../../crates/graphql-orm/tests/sqlite_catalogue_and_sync_contracts/cache_sync.rs).
 
 The coordinator always uses `TransactionMode::StateMachine`: SQLite takes its
 write lock before reads; PostgreSQL uses serializable transactions. The store
@@ -157,7 +157,7 @@ raw bearer credentials. With `auth-agql`, prefer `changes_with_agql` with an
 and mandatory owned binding/business authorizers. It reuses the existing
 post-await original-status/current-grant checks rather than fabricating context.
 No registration or callback type alone grants authority. The
-[SQL-free integration fixture](../../../crates/graphql-orm/tests/cache_sync.rs)
+[SQL-free integration fixture](../../../crates/graphql-orm/tests/sqlite_catalogue_and_sync_contracts/cache_sync.rs)
 shows native GraphQL initial/committed delivery, denied signals, racing commits,
 rollback silence and authorized lag recovery. Declare the host's custom root
 and equivalent authorization in its operation/router metadata.

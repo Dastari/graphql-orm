@@ -1,13 +1,11 @@
-//! A generated write's authority is derived from the entity's generated
-//! configuration, issued only once the admission its operation needs is
-//! complete, and bound to the request, invocation, operation, `Database`,
-//! transaction and rows it was earned for (#921).
-//!
-//! Host Rust code is trusted and can run the macro-internal write pipeline
-//! itself, as the resolvers below do. Every step that does not match the
-//! admission it presents is refused before a hook runs.
-
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+// A generated write's authority is derived from the entity's generated
+// configuration, issued only once the admission its operation needs is
+// complete, and bound to the request, invocation, operation, `Database`,
+// transaction and rows it was earned for (#921).
+//
+// Host Rust code is trusted and can run the macro-internal write pipeline
+// itself, as the resolvers below do. Every step that does not match the
+// admission it presents is refused before a hook runs.
 
 use graphql_orm::async_graphql::{Context, ErrorExtensions, Object, Value};
 use graphql_orm::futures::future::BoxFuture;

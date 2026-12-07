@@ -11,9 +11,7 @@ type Backend = SqliteBackend;
 #[cfg(feature = "postgres")]
 type Backend = PostgresBackend;
 #[cfg(feature = "postgres")]
-#[allow(dead_code)]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
+use super::owned_postgres;
 
 fn cid(s: &str) -> CollectionId {
     CollectionId::new(s).unwrap()

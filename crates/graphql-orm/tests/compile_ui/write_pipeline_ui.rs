@@ -62,6 +62,12 @@ fn private_auth_bulk_helpers_are_not_exported() {
 }
 
 #[test]
+fn generated_write_hook_dispatcher_is_private() {
+    let cases = ui::test_cases();
+    cases.compile_fail("tests/ui/write_pipeline/hook_dispatcher_is_private.rs");
+}
+
+#[test]
 fn sensitive_field_rejects_unsupported_serde_rename_form() {
     let cases = ui::test_cases();
     cases.compile_fail("tests/ui/write_pipeline/sensitive_serde_unsupported_rename.rs");

@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.306.0 migrates the remaining `dependent_deletes` single-row `update`
+and `delete` expansions (and `StaticDeleteEntity` prepare/apply adapters) into
+`graphql_orm::__private::write_pipeline`, removes `Hook::dispatch` and
+token-stream re-parsing from `dependent_deletes.rs` (removing ~995 expanded
+Rust lines per `dependent_deletes` entity and leaving zero generated calls to
+`__run_generated_write_hook`; closes #724, refs #677, #542; skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release), and aligns
+with [ORM 0.306.0](../../MIGRATION.md#03060-sqlite-harnesses-migrations-and-query-module-decomposition-exact-integer-to-real-sqlite-rebuilds-and-sealed-dependent-delete-write-pipeline).
+
 Version 0.300.0 chunks custom operation root lists in `schema_roots!` (groups
 of 12, with hierarchical grouping above 12 chunks), adds entity-level
 `queries = false` for write-only entities, adds `generated_subscriptions`

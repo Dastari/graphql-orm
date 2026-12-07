@@ -261,6 +261,7 @@ the lane.
 | Integration binary | Modules |
 | --- | --- |
 | `auth_contracts` | `agql_assurance`, `auth_bridge` |
+| `backup_and_identifier_contracts` | `identifier_length`, `keyword_identifiers`, `runtime_decimals`, `runtime_link_backup`, `static_composite_backup` |
 | `consumer_fixtures` | `backend_coexistence_fixture`, `migration_api_compatibility_fixture`, `relationship_capability_fixture`, `repository_aggregate_consumer_fixture` |
 | `core_contracts` | `bidirectional_keyset_input`, `canonical_json_properties`, `fenced_leases`, `rls_policy_sql` |
 | `cross_crate_fixtures` | `cross_crate_relations_fixture`, `federation_end_to_end_fixture` |
@@ -284,6 +285,7 @@ the lane.
 | `runtime_schema_contracts` | `runtime_descriptions`, `runtime_filters`, `runtime_identity_goldens`, `runtime_label_fields` |
 | `sqlite_append_only` | `append_only`, `append_only_composite`, `append_only_create_authorization` |
 | `sqlite_authorization_contracts` | `authorization_error_contract`, `custom_operation_authorization`, `field_safety`, `keyless_field_policy`, `post_image_reader_scope`, `read_predicate_negation_delivery`, `relation_operation_assurance` |
+| `sqlite_catalogue_and_sync_contracts` | `backup_metadata`, `cache_sync`, `fixture_target_dir`, `resolver_catalogue`, `semantic_catalogue` |
 | `sqlite_closure_contracts` | `closure_sqlite_collation`, `closure_sqlite_goldens` |
 | `sqlite_federation_keys` | `federation_entity_keys_execution`, `federation_entity_keys_sdl`, `federation_operation_roots` |
 | `sqlite_federation_subgraphs` | `federation_shareable_aggregate_results`, `federation_shareable_page_info`, `federation_stub_only_subgraph` |
@@ -301,9 +303,11 @@ the lane.
 | `sqlite_schema_and_migration_contracts` | `compound_foreign_keys`, `generated_root_opt_out`, `mutation_shape_selection`, `sqlite_default_idempotency`, `unique_index_duplicates` |
 | `sqlite_schema_contracts` | `generated_input_member_inventory`, `graphql_attribute_composition` |
 | `sqlite_schema_metadata` | `generated_object_fields`, `schema_modules`, `wrapper_object_parity` |
+| `sqlite_sql_and_metadata_contracts` | `generated_filter_sql`, `mssql_ddl_rendering`, `resolver_operation_metadata`, `static_int64_filters`, `temporal_engine_compatibility` |
 | `sqlite_storage_contracts` | `portable_constraints`, `public_host_timestamps`, `sqlite_memory_lifetime` |
 | `sqlite_subscription_authority` | `composite_readonly_subscriptions`, `subscription_integer_keys` |
 | `sqlite_transaction_contracts` | `transaction_api`, `transaction_authority`, `transaction_extensions` |
+| `sqlite_write_authority_contracts` | `hook_request_authority`, `repository_only_entity`, `row_write_post_image`, `transient_input_and_delete_version`, `write_authority_binding` |
 | `sqlite_write_contracts` | `conditional_update`, `update_assignment_field_names`, `write_authorization_fences` |
 | `sqlite_write_exposure_contracts` | `generated_mutation_exposure`, `repository_field_write_decisions`, `sqlx_free_boundary`, `standalone_create_hook_id`, `zero_public_write_inputs` |
 | `write_assurance_contracts` | `managed_version`, `update_assurance`, `update_assurance_registry` |
