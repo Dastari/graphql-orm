@@ -16,8 +16,7 @@ type Backend = SqliteBackend;
 #[cfg(feature = "postgres")]
 type Backend = PostgresBackend;
 #[cfg(feature = "postgres")]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
+use super::owned_postgres;
 
 const TABLE: &str = "ledger";
 

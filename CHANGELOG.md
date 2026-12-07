@@ -57,6 +57,16 @@ for historical context.
     public API or runtime changes.
     [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
   [Migration](MIGRATION.md#03000-large-schema-schema_roots-ergonomics-chunked-custom-roots-write-only-entities-and-subscription-exposure)
+## Unreleased - ORM/macros 0.301.0
+
+- **No action** (refs #771). Group 20 unreferenced, parallel-safe integration
+  tests into four themed harnesses (`backup_and_identifier_contracts`,
+  `sqlite_catalogue_and_sync_contracts`, `sqlite_sql_and_metadata_contracts`,
+  and `sqlite_write_authority_contracts`) with identical test coverage and no
+  public API or runtime changes (skipping `0.297.0`–`0.300.0`, reserved on
+  `next/breaking` and concurrent branches).
+  [Migration](MIGRATION.md#03010-sqlite-integration-test-harnesses-slice-3) ·
+  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
 
 ## Unreleased - ORM/macros 0.296.0
 

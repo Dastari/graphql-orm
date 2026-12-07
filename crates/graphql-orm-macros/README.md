@@ -19,6 +19,9 @@ of 12, with hierarchical grouping above 12 chunks), adds entity-level
 `0.299.0` folded in; `0.298.0` also delegates generated GraphQL nested creates
 to the runtime write pipeline, refs #724, #677), and aligns with
 [ORM 0.300.0](../../MIGRATION.md#03000-large-schema-schema_roots-ergonomics-chunked-custom-roots-write-only-entities-and-subscription-exposure).
+Version 0.301.0 (skipping `0.297.0`–`0.300.0`, reserved on `next/breaking` and
+concurrent branches) aligns with
+[ORM 0.301.0](../../MIGRATION.md#03010-sqlite-integration-test-harnesses-slice-3).
 
 Version 0.296.0 extends `transient_input` `on = ...` to accept any non-empty
 comma-separated subset of `create`, `update`, `delete`, and `upsert`, adds

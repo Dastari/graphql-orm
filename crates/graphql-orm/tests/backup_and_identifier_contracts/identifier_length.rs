@@ -9,9 +9,7 @@
 ))]
 
 #[cfg(feature = "postgres")]
-#[allow(dead_code)]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
+use super::owned_postgres;
 
 use graphql_orm::{graphql::orm::*, prelude::*};
 
