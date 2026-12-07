@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-07
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -68,6 +68,20 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (ORM/macros 0.304.0, AI 0.207.0, AI harnesses 0.5.0, router
+  0.32.0, #1119). Adopts published `agql-auth` `v0.28.0` (commit
+  `9069f57107e24d671e163173268d8a18adc35e07`) and `jsonwebtoken = "=12.0.0"`
+  (`rust_crypto`) across the workspace. Hosts with direct `agql-auth` or
+  `jsonwebtoken` dependencies must align on `tag = "v0.28.0"` and `jsonwebtoken`
+  12, refresh all lockfiles, and update call sites for boxed
+  `AuthPrincipal::User(Box<AuthUser>)`, `#[non_exhaustive]` auth types,
+  `ResolvedPrincipal::new` expiry enforcement, and fallible
+  `EncodingKey`/`DecodingKey::from_secret`. No database or AI schema-module
+  migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+  [Workspace migration](../../MIGRATION.md#adopt-agql-auth-v0280-and-jsonwebtoken-12-1119) ·
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#adopt-agql-auth-v0280-1119) ·
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#adopt-agql-auth-v0280-1119) ·
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0300-to-0320-adopt-agql-auth-v0280-and-jsonwebtoken-12-1119)
 - **Action needed** (ORM/macros 0.297.0, #542). Rejects full-text search
   declarations on `backend = "mssql"` (`search(...)`, `searchable(...)`,
   `search_json(...)`, `search_relation(...)`, `allow_search_document`,

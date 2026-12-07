@@ -1915,17 +1915,17 @@ mod tests {
     }
 
     fn principal() -> ResolvedPrincipal {
-        let principal = AuthPrincipal::User(AuthUser {
-            user_id: "generated-query-user".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: Vec::new(),
-            scopes: Vec::new(),
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                tenant_id: Some("generated-query-tenant".to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        });
+        let principal = AuthPrincipal::from(
+            AuthUser::new("generated-query-user".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    tenant_id: Some("generated-query-tenant".to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        );
         ResolvedPrincipal::new(principal.reference(), principal, OffsetDateTime::now_utc())
             .expect("test principal should resolve")
     }

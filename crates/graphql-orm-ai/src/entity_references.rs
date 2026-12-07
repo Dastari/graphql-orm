@@ -1163,14 +1163,16 @@ impl ModelDispatchRequest {
         )
         .expect("test entity-reference registry should build");
         request.input.push(registry.model_input_block(&reference));
-        let principal = AuthPrincipal::User(agql_auth::AuthUser {
-            user_id: "reference-test-user".to_owned(),
-            session_id: uuid::Uuid::new_v4(),
-            roles: vec![],
-            scopes: vec![],
-            session: agql_auth::SessionContext::default(),
-            token_claims: agql_auth::AccessTokenMetadata::default(),
-        });
+        let principal = AuthPrincipal::from(
+            agql_auth::AuthUser::new("reference-test-user".to_owned(), uuid::Uuid::new_v4())
+                .with_session(agql_auth::SessionContext::default())
+                .with_token_claims(agql_auth::AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    ..agql_auth::AccessTokenMetadata::default()
+                }),
+        );
         Self::resolve(
             Some(&registry),
             &principal,
@@ -1461,14 +1463,16 @@ mod tests {
     }
 
     fn user(subject: &str) -> AuthPrincipal {
-        AuthPrincipal::User(agql_auth::AuthUser {
-            user_id: subject.to_owned(),
-            session_id: uuid::Uuid::new_v4(),
-            roles: vec![],
-            scopes: vec![],
-            session: agql_auth::SessionContext::default(),
-            token_claims: agql_auth::AccessTokenMetadata::default(),
-        })
+        AuthPrincipal::from(
+            agql_auth::AuthUser::new(subject.to_owned(), uuid::Uuid::new_v4())
+                .with_session(agql_auth::SessionContext::default())
+                .with_token_claims(agql_auth::AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    ..agql_auth::AccessTokenMetadata::default()
+                }),
+        )
     }
 
     /// Resolves `widget:*` for `reader` only and counts every call.

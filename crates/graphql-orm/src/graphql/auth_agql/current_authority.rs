@@ -2,12 +2,11 @@
 
 use std::any::{Any, TypeId};
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use agql_auth::{
     ApiTokenPrincipal, AuthError, AuthPrincipal, AuthResult, AuthUser, Clock,
-    CurrentPrincipalResolver, PrincipalReference, ResolvedPrincipal, TokenStatusChecker,
-    revalidate_sensitive_principal,
+    CurrentPrincipalResolver, TokenStatusChecker, revalidate_sensitive_principal_with_deadline,
 };
 use async_graphql::{Context, Data, ErrorExtensions, Guard, Request};
 use futures::future::BoxFuture;
@@ -114,20 +113,22 @@ impl AgqlAcceptedRequest {
             || match &self.principal {
                 AuthPrincipal::User(user) => {
                     data_value::<ApiTokenPrincipal>(data).is_some()
-                        || data_value::<AuthUser>(data).is_some_and(|value| value != user)
+                        || data_value::<AuthUser>(data).is_some_and(|value| value != user.as_ref())
                 }
                 AuthPrincipal::ApiToken(token) => {
                     data_value::<AuthUser>(data).is_some()
                         || data_value::<ApiTokenPrincipal>(data).is_some_and(|value| value != token)
                 }
+                _ => true,
             };
         if conflict {
             return Err(forbidden());
         }
         data.insert(self.principal.clone());
         match &self.principal {
-            AuthPrincipal::User(user) => data.insert(user.clone()),
+            AuthPrincipal::User(user) => data.insert((**user).clone()),
             AuthPrincipal::ApiToken(token) => data.insert(token.clone()),
+            _ => return Err(forbidden()),
         }
         data.insert(self.subject.clone());
         data.insert(self.db_context.clone());
@@ -159,15 +160,17 @@ impl AgqlAcceptedRequest {
             return Err(forbidden());
         }
         match &accepted.principal {
-            AuthPrincipal::User(user) if ctx.data_opt::<AuthUser>() != Some(user) => {
-                return Err(forbidden());
+            AuthPrincipal::User(user) => {
+                if ctx.data_opt::<AuthUser>() != Some(user.as_ref()) {
+                    return Err(forbidden());
+                }
             }
-            AuthPrincipal::ApiToken(token)
-                if ctx.data_opt::<ApiTokenPrincipal>() != Some(token) =>
-            {
-                return Err(forbidden());
+            AuthPrincipal::ApiToken(token) => {
+                if ctx.data_opt::<ApiTokenPrincipal>() != Some(token) {
+                    return Err(forbidden());
+                }
             }
-            _ => {}
+            _ => return Err(forbidden()),
         }
         for data in layers.into_iter().flatten() {
             if data_value::<Self>(data).is_some_and(|value| value != accepted)
@@ -182,7 +185,7 @@ impl AgqlAcceptedRequest {
             match &accepted.principal {
                 AuthPrincipal::User(user) => {
                     if data_value::<ApiTokenPrincipal>(data).is_some()
-                        || data_value::<AuthUser>(data).is_some_and(|value| value != user)
+                        || data_value::<AuthUser>(data).is_some_and(|value| value != user.as_ref())
                     {
                         return Err(forbidden());
                     }
@@ -194,6 +197,7 @@ impl AgqlAcceptedRequest {
                         return Err(forbidden());
                     }
                 }
+                _ => return Err(forbidden()),
             }
         }
         Ok(accepted)
@@ -222,6 +226,7 @@ fn expiry_nanos(principal: &AuthPrincipal) -> Option<i128> {
             .expires_at
             .map(|expiry| expiry.unix_timestamp_nanos()),
         AuthPrincipal::ApiToken(token) => Some(token.expires_at.unix_timestamp_nanos()),
+        _ => None,
     }
 }
 
@@ -381,28 +386,41 @@ impl AgqlCurrentAuthorityEnforcement {
         &self,
         accepted: &AgqlAcceptedRequest,
     ) -> async_graphql::Result<i128> {
-        let observed = ExpiryObservingResolver {
-            inner: self.resolver.as_ref(),
-            expiry: OnceLock::new(),
-        };
-        let current = revalidate_sensitive_principal(
+        let revalidated = revalidate_sensitive_principal_with_deadline(
             &accepted.principal,
-            &observed,
+            self.resolver.as_ref(),
             self.checker.as_ref(),
             self.clock.now(),
         )
         .await
         .map_err(|error| error.extend())?;
         let deadline = expiry_nanos(&accepted.principal)
-            .zip(expiry_nanos(&current))
-            .zip(observed.expiry.get().copied().flatten())
-            .map(|((accepted, current), resolved)| accepted.min(current).min(resolved))
+            .zip(expiry_nanos(&revalidated.principal))
+            .map(|(accepted_exp, current_exp)| {
+                accepted_exp
+                    .min(current_exp)
+                    .min(revalidated.effective_expires_at.unix_timestamp_nanos())
+            })
             .ok_or_else(|| AuthError::AccessTokenExpired.extend())?;
         self.check_deadline(deadline)?;
+        // `revalidate_sensitive_principal_with_deadline` clamps `expires_at` to
+        // `effective_expires_at` (for example when a delegation parent expires
+        // sooner than the delegated token); enforce that shorter deadline above
+        // while requiring every other authority field to remain unchanged.
+        let mut expected = accepted.principal.clone();
+        match &mut expected {
+            AuthPrincipal::User(user) => {
+                user.token_claims.expires_at = Some(revalidated.effective_expires_at);
+            }
+            AuthPrincipal::ApiToken(token) => {
+                token.expires_at = revalidated.effective_expires_at;
+            }
+            _ => return Err(forbidden()),
+        }
         // `accepted` has passed `from_context`, so a purpose-bound principal here
         // has been admitted and compares by its real projection.
-        let (subject, db_context) = project_bundle(&current);
-        if current != accepted.principal
+        let (subject, db_context) = project_bundle(&revalidated.principal);
+        if revalidated.principal != expected
             || subject != accepted.subject
             || db_context != accepted.db_context
         {
@@ -418,23 +436,6 @@ impl AgqlCurrentAuthorityEnforcement {
             return Err(AuthError::AccessTokenExpired.extend());
         }
         Ok(())
-    }
-}
-
-// Local to one evaluation. Preserve the helper's checker/resolver ordering while
-// retaining the authoritative parent's expiry for checks after asynchronous work.
-struct ExpiryObservingResolver<'a> {
-    inner: &'a dyn CurrentPrincipalResolver,
-    expiry: OnceLock<Option<i128>>,
-}
-#[async_trait::async_trait]
-impl CurrentPrincipalResolver for ExpiryObservingResolver<'_> {
-    async fn resolve(&self, reference: &PrincipalReference) -> AuthResult<ResolvedPrincipal> {
-        let resolved = self.inner.resolve(reference).await?;
-        self.expiry
-            .set(expiry_nanos(resolved.principal()))
-            .map_err(|_| AuthError::AuthServiceUnavailable)?;
-        Ok(resolved)
     }
 }
 

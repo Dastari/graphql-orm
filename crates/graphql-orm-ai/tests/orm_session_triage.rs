@@ -152,45 +152,44 @@ impl CurrentPrincipalResolver for StaticPrincipalResolver {
 }
 
 fn user_principal(subject: &str) -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: subject.to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec![],
-        scopes: vec!["ai:chat".to_owned()],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata {
-            tenant_id: Some("tenant-triage".to_owned()),
-            ..AccessTokenMetadata::default()
-        },
-    })
+    AuthPrincipal::from(
+        AuthUser::new(subject.to_owned(), Uuid::new_v4())
+            .with_scopes(vec!["ai:chat".to_owned()])
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                tenant_id: Some("tenant-triage".to_owned()),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 fn delegated_user_principal(subject: &str) -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: subject.to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec![],
-        scopes: vec!["ai:chat".to_owned()],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata {
-            tenant_id: Some("tenant-triage".to_owned()),
-            grant_kind: Some(AccessTokenGrantKind::SessionBoundDelegation),
-            ..AccessTokenMetadata::default()
-        },
-    })
+    AuthPrincipal::from(
+        AuthUser::new(subject.to_owned(), Uuid::new_v4())
+            .with_scopes(vec!["ai:chat".to_owned()])
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                tenant_id: Some("tenant-triage".to_owned()),
+                grant_kind: Some(AccessTokenGrantKind::SessionBoundDelegation),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 fn api_token_principal(subject: &str) -> AuthPrincipal {
-    AuthPrincipal::ApiToken(ApiTokenPrincipal {
-        token_id: Uuid::new_v4(),
-        subject: subject.to_owned(),
-        principal_kind: ApiTokenPrincipalKind::integration(),
-        scopes: vec!["ai:chat".to_owned()],
-        audience: None,
-        resource_type: None,
-        resource_id: None,
-        expires_at: OffsetDateTime::now_utc() + Duration::hours(1),
-    })
+    AuthPrincipal::ApiToken(
+        ApiTokenPrincipal::new(
+            Uuid::new_v4(),
+            subject.to_owned(),
+            ApiTokenPrincipalKind::integration(),
+            OffsetDateTime::now_utc() + Duration::hours(1),
+        )
+        .with_scopes(vec!["ai:chat".to_owned()])
+        .with_audience(None)
+        .with_resource(None, None),
+    )
 }
 
 fn scope_input() -> AiScopeInput {
@@ -2085,20 +2084,19 @@ async fn session_deletion_retention_purges_triage_and_visit_rows_atomically() {
         MfaAcceptance::Satisfied,
     )
     .expect("test assurance should validate");
-    let admin = AuthPrincipal::User(AuthUser {
-        user_id: "retention-admin".to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec!["admin".to_owned()],
-        scopes: vec![],
-        session: SessionContext::default().with_assurance(assurance),
-        token_claims: AccessTokenMetadata {
-            auth_time: Some(now.unix_timestamp()),
-            amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
-            acr: Some("urn:test:loa:2".to_owned()),
-            tenant_id: Some("tenant-triage".to_owned()),
-            ..AccessTokenMetadata::default()
-        },
-    });
+    let admin = AuthPrincipal::from(
+        AuthUser::new("retention-admin".to_owned(), Uuid::new_v4())
+            .with_roles(vec!["admin".to_owned()])
+            .with_session(SessionContext::default().with_assurance(assurance))
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                auth_time: Some(now.unix_timestamp()),
+                amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
+                acr: Some("urn:test:loa:2".to_owned()),
+                tenant_id: Some("tenant-triage".to_owned()),
+                ..AccessTokenMetadata::default()
+            }),
+    );
     let configuration = OrmAiConfigurationService::new(
         fx.database.clone(),
         Arc::new(AllowConfiguration),

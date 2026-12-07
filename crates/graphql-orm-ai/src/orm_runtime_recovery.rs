@@ -1664,14 +1664,16 @@ mod tests {
     }
 
     fn principal_reference() -> agql_auth::PrincipalReference {
-        agql_auth::AuthPrincipal::User(agql_auth::AuthUser {
-            user_id: "recovery-user".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: vec![],
-            scopes: vec![],
-            session: agql_auth::SessionContext::default(),
-            token_claims: agql_auth::AccessTokenMetadata::default(),
-        })
+        agql_auth::AuthPrincipal::from(
+            agql_auth::AuthUser::new("recovery-user".to_owned(), Uuid::new_v4())
+                .with_session(agql_auth::SessionContext::default())
+                .with_token_claims(agql_auth::AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    ..agql_auth::AccessTokenMetadata::default()
+                }),
+        )
         .reference()
     }
 

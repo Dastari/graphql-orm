@@ -104,14 +104,14 @@ impl AiCapabilityAuthorityPolicy for AllowReads {
 }
 
 fn principal() -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: "broker-parity-user".to_owned(),
-        session_id: Uuid::from_u128(551),
-        roles: Vec::new(),
-        scopes: Vec::new(),
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata::default(),
-    })
+    AuthPrincipal::from(
+        AuthUser::new("broker-parity-user".to_owned(), Uuid::from_u128(551))
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 /// Runs the version 2 broker round trip against `database`, which must be

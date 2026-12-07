@@ -14,7 +14,7 @@ mssql = ["zones-subgraph/mssql", "readings-subgraph/mssql", "fixture-database/ms
 graphql-orm-ai = { path = "../../../../../graphql-orm-ai", default-features = false, optional = true }
 
 [dev-dependencies]
-agql-auth = { git = "https://github.com/Dastari/agql-auth.git", tag = "v0.27.0" }
+agql-auth = { git = "https://github.com/Dastari/agql-auth.git", tag = "v0.28.0", version = "0.28.0" }
 async-trait = "0.1"
 uuid = { version = "1", features = ["v4"] }
 async-graphql = { version = "7", default-features = false, features = ["dataloader", "uuid", "decimal"] }

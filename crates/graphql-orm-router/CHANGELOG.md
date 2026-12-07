@@ -3,12 +3,24 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-07
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.32.0 (breaking release)
+
+- **Action needed — Breaking (#1119).** Adopted published `agql-auth` `v0.28.0`
+  (commit `9069f57107e24d671e163173268d8a18adc35e07`) for the optional
+  `auth-agql` feature and upgraded direct router JWT validation to
+  `jsonwebtoken = "=12.0.0"` (`rust_crypto`), skipping `0.31.0` reserved on
+  `main`. Updated `AgqlScopeMatcher::hierarchical` to check configured
+  `exact_only_scope_patterns` directly so embedded wildcards remain refused
+  under `agql-auth` `v0.28.0`, and updated the fuzzing harness for fallible
+  `EncodingKey::from_secret`.
+  [Migration](MIGRATION.md#0300-to-0320-adopt-agql-auth-v0280-and-jsonwebtoken-12-1119)
 
 ## Unreleased - 0.30.0 (breaking release)
 

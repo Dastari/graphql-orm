@@ -839,32 +839,29 @@ mod tests {
     }
 
     fn current_rule_principal(expires_at: Option<OffsetDateTime>) -> AuthPrincipal {
-        AuthPrincipal::User(AuthUser {
-            user_id: "current-rule-user".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: Vec::new(),
-            scopes: Vec::new(),
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                expires_at,
-                tenant_id: Some("current-rule-tenant".to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        })
+        AuthPrincipal::from(
+            AuthUser::new("current-rule-user".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at,
+                    tenant_id: Some("current-rule-tenant".to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        )
     }
 
     fn alternate_principal() -> AuthPrincipal {
-        AuthPrincipal::User(AuthUser {
-            user_id: "other-rule-user".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: Vec::new(),
-            scopes: Vec::new(),
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                tenant_id: Some("current-rule-tenant".to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        })
+        AuthPrincipal::from(
+            AuthUser::new("other-rule-user".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    tenant_id: Some("current-rule-tenant".to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        )
     }
 
     fn deployment_constraints(maximum_steps: u64) -> AiRuleConstraints {
@@ -958,14 +955,16 @@ mod tests {
     async fn durable_rule_resolution_rehydrates_around_the_exact_hierarchy() {
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000)
             .expect("fixed rule time should validate");
-        let principal = AuthPrincipal::User(AuthUser {
-            user_id: "current-rule-user".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: Vec::new(),
-            scopes: Vec::new(),
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata::default(),
-        });
+        let principal = AuthPrincipal::from(
+            AuthUser::new("current-rule-user".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    ..AccessTokenMetadata::default()
+                }),
+        );
         let lease = AiRunLease::test_running(principal.reference());
         let principal_resolver = Arc::new(CountingPrincipalResolver {
             principal,
@@ -995,7 +994,8 @@ mod tests {
     async fn deployment_rules_are_deterministic_scope_bound_and_authority_neutral() {
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000)
             .expect("fixed rule time should validate");
-        let principal = current_rule_principal(None);
+        let valid_expiry = Some(now + time::Duration::hours(1));
+        let principal = current_rule_principal(valid_expiry);
         let lease = AiRunLease::test_running(principal.reference());
         let principal_resolver = Arc::new(BoundaryPrincipalResolver {
             principal,
@@ -1047,7 +1047,7 @@ mod tests {
             false,
         ));
 
-        let changed_principal = current_rule_principal(None);
+        let changed_principal = current_rule_principal(valid_expiry);
         let changed_lease = AiRunLease::test_running(changed_principal.reference());
         let changed_resolver = deployment_resolver(
             Arc::new(BoundaryPrincipalResolver {
@@ -1071,9 +1071,10 @@ mod tests {
     async fn deployment_rule_resolution_fails_on_revocation_or_reference_change() {
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000)
             .expect("fixed rule time should validate");
+        let valid_expiry = Some(now + time::Duration::hours(1));
         let scope = AiScope::new("workspace", "default");
         for mode in [BoundaryMode::RevokeOnSecond, BoundaryMode::MismatchOnSecond] {
-            let principal = current_rule_principal(None);
+            let principal = current_rule_principal(valid_expiry);
             let lease = AiRunLease::test_running(principal.reference());
             let resolver = deployment_resolver(
                 Arc::new(BoundaryPrincipalResolver {
@@ -1097,9 +1098,10 @@ mod tests {
     async fn shared_current_rule_boundary_rejects_stale_future_and_expired_principals() {
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000)
             .expect("fixed rule time should validate");
+        let valid_expiry = Some(now + time::Duration::hours(1));
         let scope = AiScope::new("workspace", "default");
         for mode in [BoundaryMode::Stale, BoundaryMode::Future] {
-            let principal = current_rule_principal(None);
+            let principal = current_rule_principal(valid_expiry);
             let lease = AiRunLease::test_running(principal.reference());
             let resolver = deployment_resolver(
                 Arc::new(BoundaryPrincipalResolver {
@@ -1141,7 +1143,7 @@ mod tests {
     async fn deployment_rule_resolution_rejects_malformed_target_scope() {
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000)
             .expect("fixed rule time should validate");
-        let principal = current_rule_principal(None);
+        let principal = current_rule_principal(Some(now + time::Duration::hours(1)));
         let lease = AiRunLease::test_running(principal.reference());
         let resolver = deployment_resolver(
             Arc::new(BoundaryPrincipalResolver {

@@ -3141,20 +3141,20 @@ type Record { id: ID! }
         )
         .expect("test assurance should validate");
         let principal = principal.unwrap_or_else(|| {
-            AuthPrincipal::User(AuthUser {
-                user_id: "approval-user".to_owned(),
-                session_id: Uuid::new_v4(),
-                roles: vec![],
-                scopes: vec![],
-                session: SessionContext::default().with_assurance(assurance),
-                token_claims: AccessTokenMetadata {
-                    tenant_id: Some("tenant-approval".to_owned()),
-                    auth_time: Some(now.unix_timestamp()),
-                    amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
-                    acr: Some("urn:test:loa:2".to_owned()),
-                    ..AccessTokenMetadata::default()
-                },
-            })
+            AuthPrincipal::from(
+                AuthUser::new("approval-user".to_owned(), Uuid::new_v4())
+                    .with_session(SessionContext::default().with_assurance(assurance))
+                    .with_token_claims(AccessTokenMetadata {
+                        expires_at: Some(
+                            time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                        ),
+                        tenant_id: Some("tenant-approval".to_owned()),
+                        auth_time: Some(now.unix_timestamp()),
+                        amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
+                        acr: Some("urn:test:loa:2".to_owned()),
+                        ..AccessTokenMetadata::default()
+                    }),
+            )
         });
         let scope = AiScope::new("tenant", "tenant-approval").with_tenant_id("tenant-approval");
         let run_limits = AiRunServiceLimits::new(Duration::hours(1), Duration::hours(1), 16, 2, 8)

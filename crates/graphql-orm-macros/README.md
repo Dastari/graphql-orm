@@ -3,12 +3,17 @@ title: "graphql-orm-macros"
 kind: reference
 status: active
 owner: graphql-orm-macros-maintainers
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-07
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm-macros`
+
+Version 0.304.0 stays aligned with
+[ORM 0.304.0](../../MIGRATION.md#adopt-agql-auth-v0280-and-jsonwebtoken-12-1119)
+for the workspace `agql-auth` `v0.28.0` and `jsonwebtoken` 12 upgrade (#1119;
+`0.298.0`–`0.303.0` remain reserved on `main`).
 
 Version 0.297.0 aligns with
 [ORM 0.297.0](../../MIGRATION.md#reject-sql-server-search-declarations-and-legacy-no-op-attribute-forms-542):

@@ -47,14 +47,14 @@ async fn fixture(retries: usize) -> Fixture {
         .unwrap();
     crate::orm_runtime_recovery::open_test_epoch(&database).await;
     let clock = FixedClock::new(OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap());
-    let principal = AuthPrincipal::User(AuthUser {
-        user_id: "heartbeat-owner".into(),
-        session_id: Uuid::new_v4(),
-        roles: vec![],
-        scopes: vec![],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata::default(),
-    });
+    let principal = AuthPrincipal::from(
+        AuthUser::new("heartbeat-owner", Uuid::new_v4())
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                ..AccessTokenMetadata::default()
+            }),
+    );
     let session_id = Uuid::new_v4();
     AiSessionRecord::insert(
         &database,

@@ -640,14 +640,14 @@ async fn direct_broker_host_with_active_targets_rejects_stale_index() {
         .register_query_capability_catalog(&old_queries)
         .expect("catalog should register");
 
-    let principal = AuthPrincipal::User(AuthUser {
-        user_id: "direct-broker-user".to_owned(),
-        session_id: Uuid::from_u128(912),
-        roles: Vec::new(),
-        scopes: Vec::new(),
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata::default(),
-    });
+    let principal = AuthPrincipal::from(
+        AuthUser::new("direct-broker-user".to_owned(), Uuid::from_u128(912))
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                ..AccessTokenMetadata::default()
+            }),
+    );
     let principal_ref = principal.reference();
     let base_broker = AiCapabilityDiscoveryBroker::new(
         Arc::new(StaticResolver(principal)),

@@ -46,17 +46,15 @@ async fn database() -> Database<SqliteBackend> {
 }
 
 fn principal(subject: &str) -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: subject.to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec![],
-        scopes: vec![],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata {
-            tenant_id: Some("tenant-a".to_owned()),
-            ..AccessTokenMetadata::default()
-        },
-    })
+    AuthPrincipal::from(
+        AuthUser::new(subject.to_owned(), Uuid::new_v4())
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                tenant_id: Some("tenant-a".to_owned()),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 async fn seed(

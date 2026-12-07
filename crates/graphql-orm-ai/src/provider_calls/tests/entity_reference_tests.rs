@@ -1006,14 +1006,14 @@ async fn debug_output_of_resolved_values_is_redacted() {
         &calls,
         crate::AiEntityReferenceLimits::new(8, 64, 512, 2_048).expect("limits should validate"),
     );
-    let principal = AuthPrincipal::User(agql_auth::AuthUser {
-        user_id: "debug-user".to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: Vec::new(),
-        scopes: Vec::new(),
-        session: agql_auth::SessionContext::default(),
-        token_claims: agql_auth::AccessTokenMetadata::default(),
-    });
+    let principal = AuthPrincipal::from(
+        agql_auth::AuthUser::new("debug-user".to_owned(), Uuid::new_v4())
+            .with_session(agql_auth::SessionContext::default())
+            .with_token_claims(agql_auth::AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                ..agql_auth::AccessTokenMetadata::default()
+            }),
+    );
     let scope = AiScope::new("test", "scope");
 
     let host_value = crate::AiResolvedEntityReference::new(json!({"owner_note": FIELD}));

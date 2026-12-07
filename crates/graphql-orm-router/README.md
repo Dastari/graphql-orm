@@ -3,12 +3,18 @@ title: graphql-orm-router
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-07
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router
+
+Version 0.32.0 (skipping `0.31.0` on `main`) uses published `agql-auth`
+`v0.28.0` (commit `9069f57107e24d671e163173268d8a18adc35e07`) for the optional
+`auth-agql` feature and `jsonwebtoken = "=12.0.0"` for direct JWT validation
+(#1119). Hosts that pass Auth types must adopt the same `agql-auth` Git tag.
+See [MIGRATION.md](MIGRATION.md#0300-to-0320-adopt-agql-auth-v0280-and-jsonwebtoken-12-1119).
 
 Version 0.30.0 merges main's 0.28.0 into the next/breaking line without further
 changes; `0.29.0` stays reserved for main. See

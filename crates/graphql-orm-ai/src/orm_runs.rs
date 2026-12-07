@@ -8917,17 +8917,18 @@ mod tests {
         let broken = seed_queued_with_id(&fixture, Uuid::from_u128(101)).await;
         let current = run_record(&fixture, broken).await;
         let broken_session_id = current.session_id;
-        let owner = AuthPrincipal::User(AuthUser {
-            user_id: "run-user".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: vec![],
-            scopes: vec!["ai:chat".to_owned()],
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                tenant_id: Some("tenant-run".to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        });
+        let owner = AuthPrincipal::from(
+            AuthUser::new("run-user".to_owned(), Uuid::new_v4())
+                .with_scopes(vec!["ai:chat".to_owned()])
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    tenant_id: Some("tenant-run".to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        );
         let triage = OrmAiSessionTriageService::new(
             fixture.database.clone(),
             Arc::new(AllowTriage),
@@ -11944,17 +11945,17 @@ mod checkpoint_parity {
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000)
             .expect("test timestamp should be valid");
         let clock = FixedClock::new(now);
-        let principal = AuthPrincipal::User(AuthUser {
-            user_id: "run-user".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: vec![],
-            scopes: vec![],
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                tenant_id: Some("tenant-run".to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        });
+        let principal = AuthPrincipal::from(
+            AuthUser::new("run-user".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    tenant_id: Some("tenant-run".to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        );
         // These tests pin recovery at the instant a lease expires; the
         // default clock-skew grace has its own test.
         let limits = AiRunServiceLimits::new(Duration::seconds(60), Duration::hours(1), 16, 2, 8)

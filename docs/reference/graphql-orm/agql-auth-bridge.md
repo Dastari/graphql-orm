@@ -3,7 +3,7 @@ title: "agql-auth Bridge Guide"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -16,14 +16,14 @@ supersedes: []
 ## Accepted request and current authority
 
 Enable `auth-agql` and use the same published `agql-auth` selector as the workspace:
-`git = "https://github.com/Dastari/agql-auth.git", tag = "v0.27.0", version = "0.27.0"`.
-The tag peels to `71a3acee5942bd5b6aac57dcaccbb6391b383880`.
+`git = "https://github.com/Dastari/agql-auth.git", tag = "v0.28.0", version = "0.28.0"`.
+The tag peels to `9069f57107e24d671e163173268d8a18adc35e07`.
 The host lockfile must select that tag and full commit. Matching only the commit is
 not enough: Cargo treats a revision, tag and path as different sources, which
 can split principal types. Refresh the host lockfile and verify one Auth source
 across ORM, AI, router and host. Git release metadata retains the full locked
 revision; `tag` is present only for an actually selected published tag. See the
-[Auth 0.27.0 migration](../../../MIGRATION.md#02130-to-02140-agql-auth-v0270).
+[Breaking release migration](../../../MIGRATION.md#breaking-release-unreleased).
 
 Authenticate the credential before constructing a bundle. Signature/secret,
 issuer, audience and transport proof validation belong to the trusted host

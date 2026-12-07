@@ -8644,14 +8644,16 @@ pub(crate) mod tests {
     }
 
     fn principal_reference_for_owner(owner: u8) -> PrincipalReference {
-        AuthPrincipal::User(AuthUser {
-            user_id: format!("codex-provider-test-{owner}"),
-            session_id: Uuid::new_v4(),
-            roles: Vec::new(),
-            scopes: Vec::new(),
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata::default(),
-        })
+        AuthPrincipal::from(
+            AuthUser::new(format!("codex-provider-test-{owner}"), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    ..AccessTokenMetadata::default()
+                }),
+        )
         .reference()
     }
 

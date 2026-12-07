@@ -3,12 +3,20 @@ title: "graphql-orm-ai-harnesses changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-07
 review_by: 2027-06-05
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.5.0 (breaking release)
+
+- **Breaking (Action needed, #1119):** Adopted published `agql-auth` `v0.28.0`
+  (commit `9069f57107e24d671e163173268d8a18adc35e07`) alongside
+  `graphql-orm-ai` `0.207.0` (`0.4.0` remains reserved on `main`). Updated test
+  fixtures for boxed `AuthPrincipal::User` and `#[non_exhaustive]` `AuthUser`.
+  [Migration](MIGRATION.md#adopt-agql-auth-v0280-1119)
 
 ## Unreleased - 0.3.0 (breaking release)
 

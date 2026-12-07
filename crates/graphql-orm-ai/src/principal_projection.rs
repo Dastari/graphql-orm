@@ -403,25 +403,24 @@ mod tests {
     use uuid::Uuid;
 
     fn user(audience_like_tenant: &str) -> AuthPrincipal {
-        AuthPrincipal::User(AuthUser {
-            user_id: "owner".into(),
-            session_id: Uuid::from_u128(1),
-            roles: vec!["admin".into()],
-            scopes: vec!["records.read".into()],
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                jti: Some("token-1".into()),
-                session_family_id: Some("family-1".into()),
-                grant_kind: Some(AccessTokenGrantKind::UserSession),
-                session_version: Some("v3".into()),
-                tenant_id: Some(audience_like_tenant.into()),
-                resource_type: Some("project".into()),
-                resource_id: Some("p1".into()),
-                expires_at: Some(OffsetDateTime::UNIX_EPOCH + Duration::days(20_000)),
-                correlation_id: Some("corr".into()),
-                ..Default::default()
-            },
-        })
+        AuthPrincipal::from(
+            AuthUser::new("owner", Uuid::from_u128(1))
+                .with_roles(["admin"])
+                .with_scopes(["records.read"])
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    jti: Some("token-1".into()),
+                    session_family_id: Some("family-1".into()),
+                    grant_kind: Some(AccessTokenGrantKind::UserSession),
+                    session_version: Some("v3".into()),
+                    tenant_id: Some(audience_like_tenant.into()),
+                    resource_type: Some("project".into()),
+                    resource_id: Some("p1".into()),
+                    expires_at: Some(OffsetDateTime::UNIX_EPOCH + Duration::days(20_000)),
+                    correlation_id: Some("corr".into()),
+                    ..Default::default()
+                }),
+        )
     }
 
     fn namespace(value: &str) -> AiPrincipalNamespace {
@@ -466,16 +465,16 @@ mod tests {
     #[test]
     fn api_tokens_keep_their_audience_and_are_never_rebound() {
         let token = |audience: Option<&str>| {
-            AuthPrincipal::ApiToken(ApiTokenPrincipal {
-                token_id: Uuid::from_u128(9),
-                subject: "service".into(),
-                principal_kind: agql_auth::ApiTokenPrincipalKind::service(),
-                scopes: vec![],
-                audience: audience.map(str::to_owned),
-                resource_type: None,
-                resource_id: None,
-                expires_at: OffsetDateTime::UNIX_EPOCH + Duration::days(20_000),
-            })
+            AuthPrincipal::ApiToken(
+                ApiTokenPrincipal::new(
+                    Uuid::from_u128(9),
+                    "service",
+                    agql_auth::ApiTokenPrincipalKind::service(),
+                    OffsetDateTime::UNIX_EPOCH + Duration::days(20_000),
+                )
+                .with_audience(audience.map(str::to_owned))
+                .with_resource(None, None),
+            )
         };
         let projection = AiPrincipalProjection::fixed(namespace("host:api"));
         let same = token(Some("host:api"));
@@ -599,16 +598,16 @@ mod tests {
         ));
         assert!(is_delegated_reference(&operation_only));
         // API-token references carry no grant kind and are never refused here.
-        let token = AuthPrincipal::ApiToken(ApiTokenPrincipal {
-            token_id: Uuid::from_u128(9),
-            subject: "service".into(),
-            principal_kind: agql_auth::ApiTokenPrincipalKind::service(),
-            scopes: vec![],
-            audience: None,
-            resource_type: None,
-            resource_id: None,
-            expires_at: OffsetDateTime::UNIX_EPOCH + Duration::days(20_000),
-        });
+        let token = AuthPrincipal::ApiToken(
+            ApiTokenPrincipal::new(
+                Uuid::from_u128(9),
+                "service",
+                agql_auth::ApiTokenPrincipalKind::service(),
+                OffsetDateTime::UNIX_EPOCH + Duration::days(20_000),
+            )
+            .with_audience(None)
+            .with_resource(None, None),
+        );
         assert!(!is_delegated_reference(&token.reference()));
     }
 
@@ -626,20 +625,14 @@ mod tests {
         }
         let principal = user("tenant");
         let reference = principal.reference();
-        let expired = agql_auth::ResolvedPrincipal::new(
-            reference.clone(),
-            principal.clone(),
-            reference.expires_at.unwrap(),
-        )
-        .unwrap();
-        assert!(
-            resolve_current_reference(
-                &(Arc::new(Fixed(expired)) as Arc<dyn agql_auth::CurrentPrincipalResolver>).into(),
-                &reference
-            )
-            .await
-            .is_err()
-        );
+        assert!(matches!(
+            agql_auth::ResolvedPrincipal::new(
+                reference.clone(),
+                principal.clone(),
+                reference.expires_at.unwrap(),
+            ),
+            Err(agql_auth::AuthError::AccessTokenExpired)
+        ));
         let current = agql_auth::ResolvedPrincipal::new(
             reference.clone(),
             principal.clone(),
