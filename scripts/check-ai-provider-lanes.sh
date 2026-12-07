@@ -81,29 +81,20 @@ run_tests() {
   fi
 }
 
-for provider in "${providers[@]}"; do
-  lane_started=${SECONDS}
-  features="sqlite,${provider}"
-  echo "provider-lanes: ${mode} ${provider}"
-  case "${mode}" in
-    test)
-      # The ordinary AI library and its large unit-test harness can otherwise
-      # compile together and exhaust a hosted runner. Build the harness first;
-      # retain normal build parallelism for the remaining, smaller targets.
-      CARGO_BUILD_JOBS=1 cargo test -p graphql-orm-ai --no-default-features \
-        --features "${features}" --locked --lib --no-run
-      if [[ "${GRAPHQL_ORM_AI_PRUNE_TEST_EXECUTABLES:-0}" == 1 ]]; then
-        # Cargo identifies the exact executables for this lane, including fresh
-        # cached artifacts. Prune only after all tests/doc-tests have succeeded;
-        # retain dependency libraries, build scripts and other packages' tests.
-        artifacts=$(mktemp)
-        trap 'rm -f "${artifacts}"' EXIT
-        if [[ "${GRAPHQL_ORM_AI_NEXTEST:-0}" == 1 ]]; then
-          run_tests "${features}" --cargo-message-format=json | tee "${artifacts}"
-        else
-          run_tests "${features}" --message-format=json | tee "${artifacts}"
-        fi
-        python3 - "${artifacts}" <<'PYTHON'
+run_lib_filtered_tests() {
+  local features=$1
+  local filter=$2
+  shift 2
+  if [[ "${GRAPHQL_ORM_AI_NEXTEST:-0}" == 1 ]]; then
+    cargo nextest run -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib "$@" "${filter}"
+  else
+    cargo test -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib "$@" "${filter}"
+  fi
+}
+
+prune_test_executables() {
+  local artifacts=$1
+  python3 - "${artifacts}" <<'PYTHON'
 import json
 from pathlib import Path
 import sys
@@ -126,6 +117,31 @@ for path in executables:
     path.unlink(missing_ok=True)
 print(f"provider-lanes: pruned {len(executables)} completed test executable(s)")
 PYTHON
+}
+
+for provider in "${providers[@]}"; do
+  lane_started=${SECONDS}
+  features="sqlite,${provider}"
+  echo "provider-lanes: ${mode} ${provider}"
+  case "${mode}" in
+    test)
+      # The ordinary AI library and its large unit-test harness can otherwise
+      # compile together and exhaust a hosted runner. Build the harness first;
+      # retain normal build parallelism for the remaining, smaller targets.
+      CARGO_BUILD_JOBS=1 cargo test -p graphql-orm-ai --no-default-features \
+        --features "${features}" --locked --lib --no-run
+      if [[ "${GRAPHQL_ORM_AI_PRUNE_TEST_EXECUTABLES:-0}" == 1 ]]; then
+        # Cargo identifies the exact executables for this lane, including fresh
+        # cached artifacts. Prune only after all tests/doc-tests have succeeded;
+        # retain dependency libraries, build scripts and other packages' tests.
+        artifacts=$(mktemp)
+        trap 'rm -f "${artifacts}"' EXIT
+        if [[ "${GRAPHQL_ORM_AI_NEXTEST:-0}" == 1 ]]; then
+          run_tests "${features}" --cargo-message-format=json | tee "${artifacts}"
+        else
+          run_tests "${features}" --message-format=json | tee "${artifacts}"
+        fi
+        prune_test_executables "${artifacts}"
         rm -f "${artifacts}"
         trap - EXIT
       else
@@ -156,12 +172,19 @@ PYTHON
       test)
         CARGO_BUILD_JOBS=1 cargo test -p graphql-orm-ai --no-default-features \
           --features "${media_features}" --locked --lib --no-run
-        if [[ "${GRAPHQL_ORM_AI_NEXTEST:-0}" == 1 ]]; then
-          cargo nextest run -p graphql-orm-ai --no-default-features \
-            --features "${media_features}" --locked --lib tool_media
+        if [[ "${GRAPHQL_ORM_AI_PRUNE_TEST_EXECUTABLES:-0}" == 1 ]]; then
+          artifacts=$(mktemp)
+          trap 'rm -f "${artifacts}"' EXIT
+          if [[ "${GRAPHQL_ORM_AI_NEXTEST:-0}" == 1 ]]; then
+            run_lib_filtered_tests "${media_features}" tool_media --cargo-message-format=json | tee "${artifacts}"
+          else
+            run_lib_filtered_tests "${media_features}" tool_media --message-format=json | tee "${artifacts}"
+          fi
+          prune_test_executables "${artifacts}"
+          rm -f "${artifacts}"
+          trap - EXIT
         else
-          cargo test -p graphql-orm-ai --no-default-features \
-            --features "${media_features}" --locked --lib tool_media
+          run_lib_filtered_tests "${media_features}" tool_media
         fi
         ;;
       check)

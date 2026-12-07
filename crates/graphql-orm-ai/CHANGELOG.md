@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.206.0 (breaking release)
+
+- **Breaking (Action needed, #1035):** `AiRuntimeBuilder::build` now fails fast
+  at startup with `AiError::InvalidConfiguration` naming the `graphql-orm-ai`
+  `tool-media-image` feature when `tool-media-image` is disabled and either any
+  registered tool declares `result_media` or any `tool_result_media_resolver`
+  is configured. Legitimate non-media runtimes continue to build normally, and
+  existing runtime `AiError::Forbidden` guards (`AiResolvedToolImage::new`,
+  `AiResolvedToolImage::decode_bounded`, `preflight_tool_result_media`, and
+  `reopen_tool_images`) remain in place as defense-in-depth. Added
+  disabled-feature regression tests covering startup validation, preflight, and
+  retained-image reopening (including empty image lists), and aligned
+  `scripts/check-ai-provider-lanes.sh` to prune the second test executable when
+  `GRAPHQL_ORM_AI_PRUNE_TEST_EXECUTABLES=1`. No schema or data migration is
+  needed (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+  [Migration](MIGRATION.md#opt-in-tool-media-image-feature-for-protected-tool-result-image-decoding-1035)
+
 ## Unreleased - 0.205.0 (breaking release)
 
 - **Breaking (Action needed, #1035):** Made the `image` (`=0.25.10`, JPEG/PNG

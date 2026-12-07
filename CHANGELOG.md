@@ -14,6 +14,23 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - AI 0.206.0 / 0.205.0 (breaking release)
+
+- **Action needed — Breaking (#1035).** `graphql-orm-ai` gates `image`
+  (`=0.25.10`, JPEG/PNG codecs) behind the opt-in `tool-media-image` Cargo
+  feature (not in `default`) so non-media builds exclude `image`, `zune-jpeg`,
+  `png`, and `fdeflate` (0.205.0), and fails fast at startup in
+  `AiRuntimeBuilder::build` with `AiError::InvalidConfiguration` naming
+  `tool-media-image` whenever a tool declaring `result_media` or a
+  `tool_result_media_resolver` is configured while `tool-media-image` is
+  disabled (0.206.0). Runtime `AiError::Forbidden` guards on
+  `AiResolvedToolImage::new`, `AiResolvedToolImage::decode_bounded`,
+  media-declaring tool preflight, and retained image reopening remain in place
+  as defense-in-depth. Hosts using protected tool-result image decoding must
+  enable `features = ["tool-media-image"]` on `graphql-orm-ai`; no schema or
+  data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+  [Migration](MIGRATION.md#opt-in-tool-media-image-feature-for-protected-tool-result-image-decoding-1035)
+
 ## Unreleased - ORM/macros 0.293.0 (breaking release)
 
 - **Action needed — Breaking (#1028).** Gated `geo`, `geo-types`, `geojson`,

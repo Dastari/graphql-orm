@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.206.0 fails fast at startup in `AiRuntimeBuilder::build` with
+`AiError::InvalidConfiguration` (naming `tool-media-image`) when
+`tool-media-image` is disabled and any registered tool declares `result_media`
+or any `tool_result_media_resolver` is configured, keeping runtime
+`AiError::Forbidden` guards as defense-in-depth (no schema or data migration;
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) (#1035).
+[Migration guide](MIGRATION.md#opt-in-tool-media-image-feature-for-protected-tool-result-image-decoding-1035)
+
 AI 0.205.0 gates `image` (`=0.25.10`, JPEG/PNG codecs) behind the opt-in
 `tool-media-image` Cargo feature so hosts not decoding protected tool-result
 images do not compile image codecs; builds without `tool-media-image` fail

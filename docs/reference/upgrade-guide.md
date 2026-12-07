@@ -68,6 +68,14 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (AI 0.206.0, #1035). Adds startup fail-fast validation in
+  `AiRuntimeBuilder::build`: builds without `tool-media-image` now return
+  `AiError::InvalidConfiguration` naming `tool-media-image` when any registered
+  tool declares `result_media` or any `tool_result_media_resolver` is
+  configured, while keeping runtime `AiError::Forbidden` guards as
+  defense-in-depth. Hosts using protected tool-result image decoding must
+  enable `features = ["tool-media-image"]` on `graphql-orm-ai`.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#opt-in-tool-media-image-feature-for-protected-tool-result-image-decoding-1035)
 - **Action needed** (AI 0.205.0, #1035). Gates `image` (`=0.25.10`, JPEG/PNG
   codecs) behind the explicit opt-in `tool-media-image` feature on
   `graphql-orm-ai` (not in `default`). Builds without `tool-media-image`
