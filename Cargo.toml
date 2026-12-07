@@ -48,8 +48,8 @@ cynic-parser = { version = "=0.11.2", features = ["pretty"] }
 futures = "0.3"
 getrandom = "0.3"
 graphql-composition = "=0.12.2"
-graphql-orm = { path = "crates/graphql-orm", version = "0.313.0", default-features = false }
-graphql-orm-ai = { path = "crates/graphql-orm-ai", version = "0.209.0", default-features = false }
+graphql-orm = { path = "crates/graphql-orm", version = "0.315.0", default-features = false }
+graphql-orm-ai = { path = "crates/graphql-orm-ai", version = "0.210.0", default-features = false }
 graphql-orm-ai-harnesses = { path = "crates/graphql-orm-ai-harnesses", version = "0.4.0", default-features = false }
 graphql-orm-ai-tool-profiles = { path = "crates/graphql-orm-ai-tool-profiles", version = "0.52.0" }
 graphql-orm-backup = { path = "crates/graphql-orm-backup", version = "0.39.0", default-features = false }

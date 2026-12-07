@@ -138,20 +138,38 @@ mod ui_intents;
 mod usage;
 mod usage_rollup;
 
-pub use access::*;
-pub use agent_loop::*;
+pub use access::{
+    AiAccessDecision, AiAccessOutcome, AiAccessPolicy, AiSessionAction, DenyAllAiAccessPolicy,
+};
+pub use agent_loop::{
+    AiAgentContinuation, AiAgentContinuationTaskContextState, AiAgentLoopGuard, AiAgentLoopLimits,
+    AiAgentLoopTurn, AiPreparedTaskContinuationContext,
+};
 pub use approvals::*;
 pub use attachments::*;
-pub use budget::*;
+pub use budget::{
+    AiBudgetAmounts, AiBudgetReconciliation, AiBudgetReconciliationOutcome,
+    AiBudgetReconciliationResult, AiBudgetReservation, AiBudgetReservationRequest,
+    AiBudgetReservationState, AiBudgetService, AiUsageRecordingDetails,
+    AuthorizedBudgetReservation,
+};
 pub use capability_delivery::*;
 pub use configuration::*;
-pub use content_protection::*;
+pub use content_protection::{
+    AiContentProtectionMode, AiContentProtectionPolicy, AiContentProtectionPolicyResolver,
+    AiContentProtector, ContentProtectionContext, ContentProtectionError,
+    DatabaseManagedContentProtector, ProtectedContentEnvelope,
+};
 pub use control_plane::ai_control_plane_root_fields;
 pub use dependent_effects::{
     AiDependentEffect, AiDependentEffectKind, AiDependentEffectPolicy, AiDependentEffectRefusal,
 };
 pub use domain::*;
-pub use egress::*;
+pub use egress::{
+    AiDeploymentEgressBoundary, AiDestinationTrust, AiEgressCapability, AiEgressDecision,
+    AiEgressDecisionAudit, AiEgressManifest, AiEgressOutcome, AiEgressPolicy, AiEgressReason,
+    AuthorizedEgress, DenyAllEgressPolicy,
+};
 pub use entity_references::{
     AI_ENTITY_REFERENCE_BLOCK_KIND, AI_ENTITY_REFERENCE_ENVELOPE_RESERVED_BYTES,
     AI_ENTITY_REFERENCE_MODEL_BLOCK_TYPE, AI_ENTITY_REFERENCE_PROVENANCE,
@@ -161,68 +179,141 @@ pub use entity_references::{
     AiResolvedEntityReference, ModelDispatchReferences, ModelDispatchRequest,
     is_entity_reference_block_kind, withhold_request_entity_references,
 };
-pub use execution::*;
+pub use execution::{
+    AiRegisteredToolExecutionBinding, AiRegisteredToolExecutionKind, AiToolExecutionProvenance,
+    AuthenticatedGraphqlExecutor, AuthenticatedToolBridge, GraphqlExecutionTarget,
+    GraphqlExecutionTargetClass, GraphqlExecutionTargetRegistry, GraphqlInvocationContext,
+    GraphqlRequestContext, GraphqlRequestContextFactory, ToolGraphqlRequest, ToolGraphqlResponse,
+};
 pub use graphql_orm_ai_tool_profiles::*;
 // Disambiguate the public helper from the crate-private ORM wrapper.
 pub use graphql_orm_ai_tool_profiles::canonical_json_hash;
 pub use harness_control_plane::*;
-pub use inbox::*;
+pub use inbox::{
+    AiInboxEventEnvelope, AiInboxEventPage, AiInboxEventStream, AiInboxEventView,
+    AiInboxPruningReport, AiInboxPruningService, AiInboxService, AiInboxWakeup,
+};
 pub use live_delta::{
     AiLiveDeltaBatch, AiLiveDeltaCoalescer, AiLiveDeltaCoalescerLimits, AiLiveDeltaKind,
     AiLiveDeltaPersistenceContext, AiLiveDeltaSink,
 };
 #[cfg(feature = "local-harness")]
-pub use local_harness::*;
-pub use orm_approvals::*;
-pub use orm_attachments::*;
+pub use local_harness::{
+    AiJsonLinesLocalHarnessDriver, AiLocalHarnessDriver, AiLocalHarnessLimits,
+    AiLocalHarnessProcess, AiLocalHarnessProcessError, AiLocalHarnessProcessLauncher,
+    AiLocalHarnessProcessOutput, AiLocalHarnessProvider, AiLocalHarnessRegistration,
+    AiLocalHarnessRegistry,
+};
+pub use orm_approvals::{
+    AI_APPROVAL_LIFETIME_CEILING, AI_DEFAULT_MAXIMUM_APPROVAL_LIFETIME, AiApprovalServiceLimits,
+    AiApprovalWaitPolicyContext, AiApprovalWaitPolicyDecision, AiApprovalWaitReconciliationLimits,
+    AiApprovalWaitReconciliationPolicy, AiApprovalWaitReconciliationReport, AiConsumedApproval,
+    AiRequestedApproval, OrmAiApprovalService, OrmAiApprovalWaitReconciliationService,
+};
+pub use orm_attachments::{
+    AiAttachmentCleanupLimits, AiAttachmentServiceLimits, OrmAiAttachmentService,
+};
 #[cfg(feature = "provider-openai-core")]
-pub use orm_background::*;
-pub use orm_budget::*;
+pub use orm_background::{
+    AiOpenAiBackgroundReconciliationClaim, AiOpenAiBackgroundReconciliationLimits,
+    AiOpenAiBackgroundReconciliationWindows, AiOpenAiBackgroundRetrievalAttempt,
+    AiOpenAiBackgroundRetrievalFailure, AiOpenAiBackgroundRetrievalLimits,
+    AiOpenAiBackgroundRetrievalObservation, AiOpenAiBackgroundRetrievalRoute,
+    AiOpenAiBackgroundSubmission, AiOpenAiBackgroundTerminalOutcome,
+    OrmAiOpenAiBackgroundReconciliationService, OrmAiOpenAiBackgroundRetrievalService,
+    OrmAiOpenAiBackgroundSubmissionService, OrmAiOpenAiBackgroundTerminalService,
+};
+pub use orm_budget::{AiBudgetServiceLimits, OrmAiBudgetService};
 pub use orm_budget_provisioning::{
     AI_DEPLOYMENT_ACTOR_KIND, AI_DEPLOYMENT_BUDGET_POLICY_ACTION, AiDeploymentActor,
     AiDeploymentBudgetPolicy, AiDeploymentBudgetPolicyOutcome, OrmAiBudgetPolicyProvisioner,
 };
-pub use orm_checkpoints::*;
-pub use orm_configuration::*;
-pub use orm_context_compaction::*;
-pub use orm_coordinator::*;
-pub use orm_egress::*;
-pub use orm_inbox::*;
-pub use orm_live_delta::*;
-pub use orm_native_approvals::*;
-pub use orm_pricing::*;
-pub use orm_proposals::*;
-pub use orm_provider_output::*;
+pub use orm_checkpoints::{
+    AiAdoptedSupervisedProviderTurn, AiAdoptedSupervisedToolBatch, AiCoordinatorCheckpointLimits,
+    AiProtectedSupervisedToolBatch, OrmAiCoordinatorCheckpointService,
+};
+pub use orm_configuration::{
+    AiBudgetPolicyManagementLimits, AiBudgetReclamationLimits, AiPendingSecretCleanup,
+    AiPendingSecretCleanupPage, AiProviderProfileEndpointIssue, OrmAiConfigurationService,
+};
+pub use orm_context_compaction::{
+    AiContextCompactionLimits, AiContextSourceMessage, AiLoadedContextCheckpoint,
+    AiPersistedContextCheckpoint, AiPreparedContextCompaction, OrmAiContextCompactionService,
+};
+pub use orm_coordinator::{
+    AiAdoptedAutomaticMutationBatch, AiAdoptedReadOnlyToolBatch, AiAgentCheckpointAdopter,
+    AiAgentCheckpointWriter, AiAgentProviderOutputWriter, AiAgentProviderTurnExecutor,
+    AiAgentReadOnlyToolExecutor, AiAgentRecoveryPhase, AiAgentRuleResolver, AiAgentRunControl,
+    AiProviderSessionDeferralReason, AiReadOnlyAgentCoordinator, AiReadOnlyAgentCoordinatorLimits,
+    AiReadOnlyAgentRunOutcome, AiReadOnlyAgentTurnPlan, AiReadOnlyAgentTurnPlanner,
+};
+pub use orm_egress::OrmAiEgressDecisionAudit;
+pub use orm_inbox::{AiInboxPruningLimits, OrmAiInboxPruningService, OrmAiInboxService};
+pub use orm_live_delta::{AiLiveDeltaPersistenceLimits, OrmAiLiveDeltaService};
+pub use orm_native_approvals::{
+    AiNativeToolControlKind, AiNativeToolControlReceipt, AiPreparedNativeApproval,
+};
+pub use orm_pricing::{AiPricingCatalogManagementLimits, OrmAiPricingService};
+pub use orm_proposals::{AiPersistedProposal, AiProposalServiceLimits, OrmAiProposalService};
+pub use orm_provider_output::{
+    AiPersistedProviderOutput, AiProviderOutputLimits, OrmAiProviderOutputService,
+};
 pub use orm_provider_session::*;
-pub use orm_restore::*;
-pub use orm_rules::*;
-pub use orm_run_cancellation::*;
-pub use orm_run_disposition::*;
+pub use orm_restore::{
+    AiRestoreAttachmentMetadataAuditLimits, AiRestoreCollectorLimits, AiRestorePolicyAuditLimits,
+    OrmAiRestoreFactCollector,
+};
+pub use orm_rules::{
+    AiCurrentRuleResolverLimits, DeploymentAiCurrentRuleResolver, OrmAiCurrentRuleResolver,
+    OrmAiRulePolicyService,
+};
+pub use orm_run_cancellation::{AiRunCancellationLimits, OrmAiRunCancellationService};
+pub use orm_run_disposition::{AiRunDispositionLimits, OrmAiRunDispositionService};
 pub use orm_runs::*;
-pub use orm_runtime_recovery::*;
-pub use orm_session_execution::*;
+pub use orm_runtime_recovery::{
+    AiAppliedRestore, AiRuntimeClosureCounts, AiRuntimeEpochAnchor, AiRuntimeEpochAnchorStore,
+    OrmAiRuntimeRecoveryService,
+};
+pub use orm_session_execution::OrmAiRunExecutionSelectionReader;
 pub use orm_session_retention::*;
-pub use orm_session_title_work::*;
-pub use orm_session_triage::*;
-pub use orm_sessions::*;
-pub use orm_skills::*;
-pub use orm_subscription_waits::*;
-pub use orm_subscriptions::*;
-pub use orm_supervised::*;
-pub use orm_supervised_coordinator::*;
-pub use orm_tool_result_preview::*;
+pub use orm_session_title_work::{AiSessionTitleWorkLimits, OrmAiSessionTitleWorkService};
+pub use orm_session_triage::{AiSessionTriageLimits, OrmAiSessionTriageService};
+pub use orm_sessions::{AiSessionServiceLimits, OrmAiSessionService};
+pub use orm_skills::{AiLegacySkillSchema, OrmAiSkillCatalogService};
+pub use orm_subscription_waits::{
+    AiRegisteredSubscriptionWait, AiSubscriptionCheckpointAdopter, AiSubscriptionWaitClaim,
+    AiSubscriptionWaitLimits, AiSubscriptionWaitRegistrationContext,
+    AiSubscriptionWaitWorkerOutcome, AiSupervisedSubscriptionCheckpointControl,
+    OrmAiSubscriptionWaitService,
+};
+pub use orm_subscriptions::OrmAiSubscriptionService;
+pub use orm_supervised::{AiSupervisedResumeOutcome, OrmAiSupervisedResumeService};
+pub use orm_supervised_coordinator::{
+    AiAdoptedClassifiedMutationBatch, AiAgentAutomaticMutationExecutor,
+    AiAgentSupervisedApprovalStager, AiAgentSupervisedCheckpointControl,
+    AiAgentSupervisedResumeExecutor, AiSupervisedAgentCoordinator,
+    AiSupervisedAgentCoordinatorLimits, AiSupervisedAgentRunOutcome, AiSupervisedAgentTurnPlan,
+    AiSupervisedAgentTurnPlanner, AiSupervisedApprovalWait,
+};
+pub use orm_tool_result_preview::OrmAiToolCallResultPreviewService;
 pub use orm_tools::*;
-pub use orm_ui_intents::*;
+pub use orm_ui_intents::{AiUiIntentDeliveryLimits, OrmAiUiIntentDeliveryService};
 pub use orm_usage::OrmAiUsageService;
 pub use orm_usage_rollup::{
     AiUsageRollupLimits, OrmAiExternalUsageIngestionService, OrmAiUsageRollupService,
 };
 #[cfg(feature = "provider-openai-core")]
-pub use orm_webhooks::*;
+pub use orm_webhooks::{
+    AiProviderWebhookReceiptOutcome, AiTrustedWorkerEntityFallback,
+    OrmAiProviderWebhookReceiptService,
+};
 pub use persistence::{
     AI_SCHEMA_MODULE_ID, AI_SCHEMA_MODULE_VERSION, AI_TABLE_NAMESPACE, AiSchemaModule,
 };
-pub use pricing::*;
+pub use pricing::{
+    AiPricedBuiltinToolKind, AiPricingCatalogService, AiPricingCostBreakdown, AiPricingPolicyView,
+    AiPricingQuoteRequest, AiPricingQuoteService, CreateAiPricingPolicyInput,
+};
 pub use principal_projection::{
     AiPrincipalNamespace, AiPrincipalProjection, AiPrincipalProjector,
     MAX_AI_PRINCIPAL_NAMESPACE_BYTES,
@@ -234,14 +325,22 @@ pub use provider_activity::{
     AiProviderActivitySink,
 };
 pub use provider_calls::*;
-pub use provider_projection::*;
-pub use provider_run::*;
+pub use provider_projection::{OPENAI_STRICT_TOOL_PROJECTION_VERSION, OpenAiStrictToolProjection};
+pub use provider_run::{
+    AiProviderRunBinding, AiProviderRunCloseOutcome, AiProviderRunCloseReason,
+    AiProviderRunInterruptOutcome, AiRunInterruptSettlement,
+};
 pub use provider_session::*;
 pub use providers::*;
-pub use remote_execution::*;
+pub use remote_execution::{
+    AiRemoteAuthenticatedGraphqlAdapter, AiRemoteGraphqlAuthority, AiRemoteGraphqlAuthorityIssuer,
+    AiRemoteGraphqlCapabilityBinding, AiRemoteGraphqlCapabilityKind,
+    AiRemoteGraphqlDelegationRequest, AiRemoteGraphqlExecutionLimits,
+    AiRemoteGraphqlOperationPolicy, AiRemoteGraphqlTransport,
+};
 pub use restore::*;
 pub use rules::*;
-pub use run_authorization::*;
+pub use run_authorization::{AiRunAuthorization, AiRunAuthorizationIssuer};
 pub use run_cancellation::*;
 pub use run_disposition::*;
 pub use run_state::*;

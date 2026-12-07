@@ -1,28 +1,29 @@
 use super::primary_key::PrimaryKeyField;
 use super::sql_binds::push_create_input_sql_value_tokens;
-use crate::backend::BackendKind;
+use crate::backend::{
+    BackendKind, backend_delimit_identifier_path, backend_render_table_identifier_path,
+};
 use crate::entity::EntityMetadata;
 use quote::quote;
 
 pub(super) fn emit_managed_version_helper_methods(
-    backend_marker: &proc_macro2::TokenStream,
+    backend: BackendKind,
     managed_version_field: Option<&(syn::Ident, syn::Type, String)>,
 ) -> proc_macro2::TokenStream {
     if let Some((version_ident, _, version_column)) = managed_version_field {
+        let quoted_version_column = backend_delimit_identifier_path(backend, version_column);
+        let assignment = format!("{quoted_version_column} = {quoted_version_column} + 1");
+        let guard = format!(" AND {quoted_version_column} < {}", i64::MAX);
+        let expectation_prefix = format!(" AND {quoted_version_column} = ");
         quote! {
             #[doc(hidden)]
-            pub(crate) fn __gom_managed_version_assignment() -> ::std::option::Option<::std::string::String> {
-                use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect};
-                let dialect = <#backend_marker as OrmBackend>::DIALECT;
-                let column = dialect.quote_identifier_path(#version_column);
-                ::std::option::Option::Some(::std::format!("{column} = {column} + 1"))
+            pub(crate) fn __gom_managed_version_assignment() -> ::std::option::Option<&'static str> {
+                ::std::option::Option::Some(#assignment)
             }
 
             #[doc(hidden)]
-            pub(crate) fn __gom_managed_version_guard() -> ::std::string::String {
-                use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect};
-                let dialect = <#backend_marker as OrmBackend>::DIALECT;
-                ::std::format!(" AND {} < {}", dialect.quote_identifier_path(#version_column), i64::MAX)
+            pub(crate) fn __gom_managed_version_guard() -> &'static str {
+                #guard
             }
 
             #[doc(hidden)]
@@ -32,11 +33,9 @@ pub(super) fn emit_managed_version_helper_methods(
 
             #[doc(hidden)]
             pub(crate) fn __gom_managed_version_expectation(expected: ::std::option::Option<i64>) -> ::std::string::String {
-                use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect};
-                let dialect = <#backend_marker as OrmBackend>::DIALECT;
                 // An i64 literal cannot carry SQL; it keeps the bind order unchanged.
                 expected
-                    .map(|expected| ::std::format!(" AND {} = {expected}", dialect.quote_identifier_path(#version_column)))
+                    .map(|expected| ::std::format!("{}{expected}", #expectation_prefix))
                     .unwrap_or_default()
             }
 
@@ -64,13 +63,13 @@ pub(super) fn emit_managed_version_helper_methods(
     } else {
         quote! {
             #[doc(hidden)]
-            pub(crate) fn __gom_managed_version_assignment() -> ::std::option::Option<::std::string::String> {
+            pub(crate) fn __gom_managed_version_assignment() -> ::std::option::Option<&'static str> {
                 ::std::option::Option::None
             }
 
             #[doc(hidden)]
-            pub(crate) fn __gom_managed_version_guard() -> ::std::string::String {
-                ::std::string::String::new()
+            pub(crate) fn __gom_managed_version_guard() -> &'static str {
+                ""
             }
 
             #[doc(hidden)]
@@ -98,8 +97,12 @@ pub(super) fn emit_managed_version_helper_methods(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_cas_surface(
+    backend: BackendKind,
     struct_name: &syn::Ident,
     backend_marker: &proc_macro2::TokenStream,
+    table_name: &str,
+    pk_column: &str,
+    cas_output_columns_sql: &str,
     pk_type_ty: &syn::Type,
     where_input: &syn::Ident,
     update_input: &syn::Ident,
@@ -111,6 +114,24 @@ pub(super) fn emit_cas_surface(
         version_field
     {
         let version_column = version_column.clone();
+        let cas_table_sql = backend_render_table_identifier_path(backend, table_name);
+        let cas_pk_column_sql = backend_delimit_identifier_path(backend, pk_column);
+        let cas_version_column_sql = backend_delimit_identifier_path(backend, &version_column);
+        let version_set_lit = format!("{cas_version_column_sql} = {cas_version_column_sql} + 1");
+        let requote_set_clauses = if backend == BackendKind::Mssql {
+            quote! {}
+        } else {
+            quote! {
+                let dialect = <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT;
+                for (clause, column) in set_clauses.iter_mut().zip(changed_fields.iter()).skip(1) {
+                    let rhs = clause.split_once('=').map(|(_, rhs)| rhs.trim()).unwrap_or("?");
+                    *clause = ::std::format!(
+                        "{} = {rhs}",
+                        ::graphql_orm::graphql::orm::SqlDialect::quote_identifier_path(&dialect, column)
+                    );
+                }
+            }
+        };
         (
             quote! {
                 /// Atomically update this versioned entity when all typed expectations match.
@@ -136,6 +157,10 @@ pub(super) fn emit_cas_surface(
             quote! {
                 impl ::graphql_orm::__private::repository_write::GeneratedCompareAndSwapRepository for #struct_name {
                     const __GOM_CAS_VERSION_COLUMN: &'static str = #version_column;
+                    const __GOM_CAS_TABLE_SQL: &'static str = #cas_table_sql;
+                    const __GOM_CAS_PK_COLUMN_SQL: &'static str = #cas_pk_column_sql;
+                    const __GOM_CAS_VERSION_COLUMN_SQL: &'static str = #cas_version_column_sql;
+                    const __GOM_CAS_OUTPUT_COLUMNS_SQL: &'static str = #cas_output_columns_sql;
 
                     #[allow(unused_mut, unused_variables)]
                     fn __gom_cas_build_assignments(
@@ -145,17 +170,11 @@ pub(super) fn emit_cas_surface(
                         ::std::vec::Vec<&'static str>,
                         ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>,
                     )> {
-                        use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect, SqlValue};
-                        let dialect = <#backend_marker as OrmBackend>::DIALECT;
-                        let quoted_version_column = dialect.quote_identifier_path(#version_column);
-                        let mut set_clauses = ::std::vec![::std::format!("{quoted_version_column} = {quoted_version_column} + 1")];
+                        let mut set_clauses = ::std::vec![::std::string::String::from(#version_set_lit)];
                         let mut changed_fields = ::std::vec![#version_column];
-                        let mut values: ::std::vec::Vec<SqlValue> = ::std::vec::Vec::new();
+                        let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
                         #update_assignments_repo_call
-                        for (clause, column) in set_clauses.iter_mut().zip(changed_fields.iter()) {
-                            let rhs = clause.split_once('=').map(|(_, rhs)| rhs.trim()).unwrap_or("?");
-                            *clause = ::std::format!("{} = {rhs}", dialect.quote_identifier_path(column));
-                        }
+                        #requote_set_clauses
                         #repository_updated_at
                         ::std::result::Result::Ok((set_clauses, changed_fields, values))
                     }

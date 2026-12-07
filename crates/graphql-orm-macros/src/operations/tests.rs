@@ -526,20 +526,23 @@ fn generated_updates_quote_the_implicit_timestamp_column() {
         }
     };
     let backend = resolve_backend(None, proc_macro2::Span::call_site(), "test").unwrap();
+    let epoch = crate::backend::backend_current_epoch_expr(backend);
     let expected = if backend == BackendKind::Mssql {
-        "[updated_at] = {}"
+        format!("[updated_at] = {epoch}")
     } else {
-        r#""updated_at" = {}"#
+        format!(r#""updated_at" = {epoch}"#)
     };
-    let quoted = syn::LitStr::new(expected, proc_macro2::Span::call_site())
+    let quoted = syn::LitStr::new(&expected, proc_macro2::Span::call_site())
         .to_token_stream()
         .to_string();
     let generated = generate_graphql_operations(&input).unwrap().to_string();
     assert!(
         generated.contains(&quoted),
-        "missing quoted timestamp assignment"
+        "missing static quoted timestamp assignment `{quoted}`"
     );
     assert!(!generated.contains(r#""updated_at = {}""#));
+    assert!(!generated.contains(r#""\"updated_at\" = {}""#));
+    assert!(!generated.contains(r#""[updated_at] = {}""#));
 }
 
 mod changed_resolver_tests {
@@ -854,5 +857,285 @@ mod hoisted_write_modes_tests {
         assert!(!child.contains("__admit_generated_write_request"));
         assert!(!child.contains("__gom_dependent_write_boundary"));
         assert!(!child.contains("__gom_prepare_graphql_"));
+    }
+}
+
+mod static_sql_template_tests {
+    use super::generate_graphql_operations;
+    use crate::backend::{BackendKind, resolve_backend};
+
+    fn extract_const_str(generated: &str, const_name: &str) -> String {
+        let needle = format!("const {const_name} : & 'static str = ");
+        let start = generated
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing `{needle}` in generated output"))
+            + needle.len();
+        let rest = &generated[start..];
+        let end = rest
+            .find(" ;")
+            .unwrap_or_else(|| panic!("unterminated literal for `{const_name}`"));
+        let lit: syn::LitStr = syn::parse_str(&rest[..end])
+            .unwrap_or_else(|err| panic!("failed to parse `{const_name}` literal: {err}"));
+        lit.value()
+    }
+
+    #[test]
+    fn single_key_entity_emits_exact_static_sql_templates_for_active_backend() {
+        let backend = resolve_backend(None, proc_macro2::Span::call_site(), "test").unwrap();
+        let policy = super::writable_fixture_arguments();
+        let table = if backend == BackendKind::Mssql {
+            "dbo.widgets"
+        } else {
+            "app.widgets"
+        };
+        let generated = generate_graphql_operations(&syn::parse_quote! {
+            #[graphql_entity(table = #table #policy)]
+            struct StaticWidget {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                id: String,
+                #[graphql_orm(db_column = "order")]
+                order_num: i64,
+                title: String,
+                #[graphql_orm(version = "managed")]
+                version: i64,
+                updated_at: i64,
+            }
+        })
+        .expect("operations generate")
+        .to_string();
+
+        match backend {
+            BackendKind::Sqlite => {
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_INSERT_SQL"),
+                    "INSERT INTO app.widgets (id, \"order\", title) VALUES (?, ?, ?)"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_SQL"),
+                    "SELECT id, \"order\", title, version, updated_at FROM app.widgets WHERE id = ?"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_CREATED_SQL"),
+                    "SELECT id, \"order\", title, version, updated_at FROM app.widgets WHERE id = ?"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_FOR_UPDATE_SQL"),
+                    "SELECT id, \"order\", title, version, updated_at FROM app.widgets WHERE id = ?"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_DELETE_BY_ID_SQL"),
+                    "DELETE FROM app.widgets WHERE id = ?"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_PK_PREDICATE_SQL"),
+                    "id = ?"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPDATE_PREFIX_SQL"),
+                    "UPDATE app.widgets SET "
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPDATE_WHERE_SQL"),
+                    format!(" WHERE id = ? AND \"version\" < {}", i64::MAX)
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_CAS_TABLE_SQL"),
+                    "\"app\".\"widgets\""
+                );
+            }
+            BackendKind::Postgres => {
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_INSERT_SQL"),
+                    "INSERT INTO app.widgets (id, \"order\", title) VALUES ($1, $2, $3)"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_SQL"),
+                    "SELECT id, \"order\", title, version, updated_at FROM app.widgets WHERE id = $1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_CREATED_SQL"),
+                    "SELECT id, \"order\", title, version, updated_at FROM app.widgets WHERE id = $1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_FOR_UPDATE_SQL"),
+                    "SELECT id, \"order\", title, version, updated_at FROM app.widgets WHERE id = $1 FOR UPDATE"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_DELETE_BY_ID_SQL"),
+                    "DELETE FROM app.widgets WHERE id = $1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_PK_PREDICATE_SQL"),
+                    "id = $1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPDATE_PREFIX_SQL"),
+                    "UPDATE app.widgets SET "
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPDATE_WHERE_SQL"),
+                    format!(" WHERE id = ? AND \"version\" < {}", i64::MAX)
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_CAS_TABLE_SQL"),
+                    "\"app\".\"widgets\""
+                );
+            }
+            BackendKind::Mssql => {
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_INSERT_SQL"),
+                    "INSERT INTO [dbo].[widgets] ([id], [order], [title]) VALUES (@P1, @P2, @P3)"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_SQL"),
+                    "SELECT [id], [order], [title], [version], [updated_at] FROM [dbo].[widgets] WHERE [id] = @P1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_CREATED_SQL"),
+                    "SELECT [id], [order], [title], [version], [updated_at] FROM [dbo].[widgets] WITH (UPDLOCK, HOLDLOCK) WHERE [id] = @P1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_FOR_UPDATE_SQL"),
+                    "SELECT [id], [order], [title], [version], [updated_at] FROM [dbo].[widgets] WITH (UPDLOCK, HOLDLOCK) WHERE [id] = @P1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_DELETE_BY_ID_SQL"),
+                    "DELETE FROM [dbo].[widgets] WHERE [id] = @P1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_PK_PREDICATE_SQL"),
+                    "[id] = @P1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPDATE_PREFIX_SQL"),
+                    "UPDATE [dbo].[widgets] SET "
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPDATE_WHERE_SQL"),
+                    format!(" WHERE [id] = ? AND [version] < {}", i64::MAX)
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_CAS_TABLE_SQL"),
+                    "[dbo].[widgets]"
+                );
+            }
+        }
+
+        // Static key WHERE clause and static update assignments emit no runtime dialect quoting or format!
+        assert!(generated.contains("pub fn __gom_key_where_clause () -> & 'static str"));
+        assert!(!generated.contains("dialect . quote_identifier_path"));
+        assert!(!generated.contains("set_clauses . push (:: std :: format !"));
+    }
+
+    #[test]
+    fn composite_key_and_upsert_emit_exact_static_sql_templates() {
+        let backend = resolve_backend(None, proc_macro2::Span::call_site(), "test").unwrap();
+        let policy = super::writable_fixture_arguments();
+        let table = if backend == BackendKind::Mssql {
+            "dbo.composite_items"
+        } else {
+            "app.composite_items"
+        };
+        let generated = generate_graphql_operations(&syn::parse_quote! {
+            #[graphql_entity(
+                table = #table,
+                repository_mutations = true,
+                upsert = "tenant_id, code"
+                #policy
+            )]
+            struct CompositeStaticItem {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                tenant_id: String,
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                code: String,
+                label: String,
+            }
+        })
+        .expect("operations generate")
+        .to_string();
+
+        match backend {
+            BackendKind::Sqlite => {
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_COMPOSITE_INSERT_SQL"),
+                    "INSERT INTO \"app\".\"composite_items\" (\"tenant_id\", \"code\", \"label\") VALUES (?, ?, ?)"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_INSERT_IF_ABSENT_SQL"),
+                    "INSERT INTO \"app\".\"composite_items\" (\"tenant_id\", \"code\", \"label\") VALUES (?, ?, ?) ON CONFLICT (\"tenant_id\", \"code\") DO NOTHING"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_KEY_FOR_UPDATE_SQL"),
+                    "SELECT \"tenant_id\", \"code\", \"label\" FROM \"app\".\"composite_items\" WHERE \"tenant_id\" = ? AND \"code\" = ?"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_DELETE_BY_KEY_SQL"),
+                    "DELETE FROM \"app\".\"composite_items\" WHERE \"tenant_id\" = ? AND \"code\" = ?"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPSERT_SELECT_SQL"),
+                    "SELECT tenant_id, code, label FROM app.composite_items WHERE \"tenant_id\" = ? AND \"code\" = ?"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPSERT_SQL"),
+                    "INSERT INTO \"app\".\"composite_items\" (\"tenant_id\", \"code\", \"label\") VALUES (?, ?, ?) ON CONFLICT (\"tenant_id\", \"code\") DO UPDATE SET \"label\" = EXCLUDED.\"label\""
+                );
+            }
+            BackendKind::Postgres => {
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_COMPOSITE_INSERT_SQL"),
+                    "INSERT INTO \"app\".\"composite_items\" (\"tenant_id\", \"code\", \"label\") VALUES ($1, $2, $3)"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_INSERT_IF_ABSENT_SQL"),
+                    "INSERT INTO \"app\".\"composite_items\" (\"tenant_id\", \"code\", \"label\") VALUES ($1, $2, $3) ON CONFLICT (\"tenant_id\", \"code\") DO NOTHING"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_KEY_FOR_UPDATE_SQL"),
+                    "SELECT \"tenant_id\", \"code\", \"label\" FROM \"app\".\"composite_items\" WHERE \"tenant_id\" = $1 AND \"code\" = $2 FOR UPDATE"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_DELETE_BY_KEY_SQL"),
+                    "DELETE FROM \"app\".\"composite_items\" WHERE \"tenant_id\" = $1 AND \"code\" = $2"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPSERT_SELECT_SQL"),
+                    "SELECT tenant_id, code, label FROM app.composite_items WHERE \"tenant_id\" = $1 AND \"code\" = $2 FOR UPDATE"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPSERT_SQL"),
+                    "INSERT INTO \"app\".\"composite_items\" (\"tenant_id\", \"code\", \"label\") VALUES ($1, $2, $3) ON CONFLICT (\"tenant_id\", \"code\") DO UPDATE SET \"label\" = EXCLUDED.\"label\""
+                );
+            }
+            BackendKind::Mssql => {
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_COMPOSITE_INSERT_SQL"),
+                    "INSERT INTO [dbo].[composite_items] ([tenant_id], [code], [label]) VALUES (@P1, @P2, @P3)"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_KEY_FOR_UPDATE_SQL"),
+                    "SELECT [tenant_id], [code], [label] FROM [dbo].[composite_items] WITH (UPDLOCK, HOLDLOCK) WHERE [tenant_id] = @P1 AND [code] = @P2"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_DELETE_BY_KEY_SQL"),
+                    "DELETE FROM [dbo].[composite_items] WHERE [tenant_id] = @P1 AND [code] = @P2"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPSERT_SELECT_SQL"),
+                    "SELECT [tenant_id], [code], [label] FROM [dbo].[composite_items] WITH (UPDLOCK, HOLDLOCK) WHERE [tenant_id] = @P1 AND [code] = @P2"
+                );
+                assert!(
+                    extract_const_str(&generated, "__GOM_INSERT_IF_ABSENT_SQL")
+                        .contains("VALUES (@P1, @P2, @P3)")
+                );
+                assert!(
+                    extract_const_str(&generated, "__GOM_UPSERT_SQL")
+                        .starts_with("SELECT @P1 AS [tenant_id], @P2 AS [code], @P3 AS [label],")
+                );
+            }
+        }
     }
 }

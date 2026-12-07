@@ -1,6 +1,6 @@
 use super::queries;
 use super::sql_binds::push_create_input_sql_value_tokens;
-use crate::backend::BackendKind;
+use crate::backend::{BackendKind, backend_render_key_where_clause};
 use crate::entity::{
     FieldMetadata, decimal_definition_tokens, is_bool_type, is_byte_vec_type, is_string_type,
     is_uuid_type, option_inner_type, parse_field_metadata,
@@ -394,7 +394,6 @@ pub(super) fn emit_key_type_and_single_query_args(
 pub(super) fn emit_key_condition_method(
     backend: BackendKind,
     struct_name: &syn::Ident,
-    backend_marker: &proc_macro2::TokenStream,
     key_type: &syn::Ident,
     primary_key_fields: &[PrimaryKeyField],
     first_primary_key: &PrimaryKeyField,
@@ -426,23 +425,21 @@ pub(super) fn emit_key_condition_method(
             quote! { ::graphql_orm::sqlx::Error },
         )]
     };
+    let key_columns: Vec<&str> = primary_key_fields
+        .iter()
+        .map(|field| {
+            field
+                .meta
+                .db_column
+                .as_deref()
+                .unwrap_or(field.rust_name.as_str())
+        })
+        .collect();
+    let key_where_clause = backend_render_key_where_clause(backend, &key_columns);
     let key_condition_method = quote! {
         #[doc(hidden)]
-        pub fn __gom_key_where_clause() -> ::std::string::String {
-            use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect};
-            let dialect = <#backend_marker as OrmBackend>::DIALECT;
-            <Self as ::graphql_orm::graphql::orm::DatabaseEntity>::PRIMARY_KEYS
-                .iter()
-                .enumerate()
-                .map(|(index, column)| {
-                    ::std::format!(
-                        "{} = {}",
-                        dialect.quote_identifier_path(column),
-                        dialect.placeholder(index + 1),
-                    )
-                })
-                .collect::<::std::vec::Vec<_>>()
-                .join(" AND ")
+        pub fn __gom_key_where_clause() -> &'static str {
+            #key_where_clause
         }
 
         #[doc(hidden)]

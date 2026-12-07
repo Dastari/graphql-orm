@@ -22,8 +22,7 @@ use super::visibility::{
     has_policy_object_marker, relation_certified_columns, relation_column_identity,
 };
 use crate::backend::{
-    BackendKind, backend_current_epoch_expr, backend_current_offset_datetime_expr,
-    backend_current_timestamp_expr, backend_helper_import_tokens, backend_marker_tokens,
+    BackendKind, backend_helper_import_tokens, backend_marker_tokens,
     backend_quote_identifier_path, backend_render_identifier_path, backend_row_type_tokens,
     resolve_backend,
 };
@@ -372,25 +371,7 @@ fn generate_entity_tokens(
     }
 
     // Generated updates target the physical updated_at column, including aliases.
-    let current_updated_at_runtime = fields.iter().find_map(|field| {
-        let ident = field.ident.as_ref()?;
-        let meta = parse_field_metadata(field).ok()?;
-        if !meta
-            .timestamp_behavior(&ident.to_string())
-            .update_updated_at
-        {
-            return None;
-        }
-        if meta.time_offset_datetime {
-            Some(backend_current_offset_datetime_expr(backend))
-        } else if is_string_type(&field.ty) {
-            Some(backend_current_timestamp_expr(backend, meta.is_date_field))
-        } else {
-            None
-        }
-    });
-    let current_updated_at_runtime =
-        current_updated_at_runtime.unwrap_or_else(|| backend_current_epoch_expr(backend));
+    let current_updated_at_runtime = super::helpers::current_updated_at_expr(backend, fields);
 
     let entity_name_lit = struct_name.to_string();
     if backend != BackendKind::Mssql {

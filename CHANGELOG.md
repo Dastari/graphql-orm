@@ -14,6 +14,72 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.315.0
+
+- **No action** (refs #1030, #677; `0.314.0` is folded into this release).
+  Emit compile-time `&'static str` SQL templates for static point `SELECT`,
+  `DELETE`, `INSERT`, `INSERT IF ABSENT`, `UPSERT`, and `UPDATE` queries
+  across SQLite, PostgreSQL, and SQL Server, and deduplicate `schema_only` vs
+  full entity trait emission in `graphql-orm-macros`:
+  - Emit pre-rendered `&'static str` SQL templates with dialect-native
+    placeholders (`?`, `$1..$N`, `@P1..@PN`), schema-qualified table quoting,
+    row-lock clauses (`FOR UPDATE`, `WITH (UPDLOCK, HOLDLOCK)`), spatial and
+    SQL Server `money` projections, and managed `RecordVersion` guards on
+    `GeneratedSingleKeyRepository`, `GeneratedAppendOnlyRepository`,
+    `GeneratedCompositeKeyRepository`, `GeneratedUpsertRepository`, and
+    `GeneratedCompareAndSwapRepository`.
+  - Pre-render `__gom_key_where_clause() -> &'static str`, managed-version
+    assignment/guard fragments, per-field `UPDATE` `SET` clauses, and implicit
+    `updated_at` assignments at macro expansion time, removing dead
+    `__gom_rebind_sql`, runtime `dialect.quote_identifier_path` calls,
+    per-field `::std::format!` expansions, and runtime `normalize_sql` lexing
+    on static statements.
+  - Composite-key `INSERT` and `INSERT IF ABSENT` statements in multi-backend
+    builds now render with the entity's declared backend dialect instead of
+    falling back to SQLite `ON CONFLICT ... DO NOTHING` syntax.
+  - Deduplicate shared `DatabaseEntity`, `DatabaseSchema`, `EntityRelations`,
+    `Entity`, and `GraphqlSemanticResultTypeMetadata` emission between
+    `schema_only` and full entity derives in `entity/codegen_traits.rs`.
+  - Reduces expanded Rust on `write_pipeline_contracts` (12 entities) by
+    `-418` lines (`119,238` -> `118,820`, `-0.35%`), cutting expanded
+    `::fmt::format` calls from `196` to `144` (`-26.5%`), runtime
+    `quote_identifier_path` calls from `27` to `3` (`-88.9%`), and
+    `__gom_rebind_sql` from `12` to `0`, with zero public Rust API, SemVer,
+    GraphQL SDL, SQL semantics, placeholder ordering, or
+    authorization/policy/hook/CAS/journal behavior changes.
+- **No action** (refs #1030). Gate backend-specific PostgreSQL RLS /
+  change-journal internals and SQL Server Unicode 3.2 identifier tables behind
+  their backend Cargo features so single-backend builds (such as default
+  `sqlite`) do not compile dead code for unused backends while preserving
+  SemVer compatibility across all feature combinations:
+  - Split `crates/graphql-orm/src/graphql/orm/rls.rs` (3,056 lines) into an
+    unconditional 917-line root retaining every public API item, metadata type,
+    and backend-neutral helper, plus a `#[cfg(feature = "postgres")]` submodule
+    `rls/postgres.rs` (2,190 lines) containing PostgreSQL search-table RLS DDL,
+    change-journal recorder DDL, live probe/validation logic, and PostgreSQL
+    RLS unit tests.
+  - Gate `graphql::orm::journal_key` (303 lines), PostgreSQL change-journal
+    recorder runtime verification/diagnosis in `backup/journal.rs` (~336 lines),
+    PostgreSQL RLS target-validation calls in `schema_manager.rs` (~65 lines),
+    and `dialect::identifier_path_is_bare` (7 lines) behind
+    `#[cfg(feature = "postgres")]` (~2,901 PostgreSQL-only lines gated out of
+    non-Postgres builds).
+  - In builds without `feature = "postgres"`, offline
+    `build_schema_target_rls_plan(DatabaseBackend::Postgres, Managed | PlanOnly, target)`
+    returns only the base `build_rls_policy_plan` statements; search-table
+    RLS, change-log lockdown, and journal recorder DDL require
+    `feature = "postgres"`.
+  - Gate `graphql::orm::mssql_identifier_tables` (422 lines) and the binary
+    search lookup helper in `dialect.rs` (17 lines) behind
+    `#[cfg(feature = "mssql")]` (439 MSSQL-only lines gated out of non-MSSQL
+    builds). Without `feature = "mssql"`, `DatabaseBackend::Mssql`
+    conservatively bracket-delimits non-ASCII identifiers; with
+    `feature = "mssql"`, full Unicode 3.2 BMP regular-identifier rendering is
+    unchanged.
+  - Public Rust API signatures, `cargo semver-checks` across `sqlite`,
+    `postgres`, and `mssql`, GraphQL SDL, and active-backend runtime behavior
+    are unchanged.
+
 ## Unreleased - ORM/macros 0.313.0
 
 - **No action** (refs #1030, #677; skipping `0.312.0`, reserved on

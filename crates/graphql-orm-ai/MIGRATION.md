@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.209.0 to 0.210.0: explicit crate-root re-export facade (slice 1)
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization invariants, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Explicit crate-root re-export facade (#506):** replaced 45 crate-root
+  `pub use <module>::*;` glob re-exports in `crates/graphql-orm-ai/src/lib.rs`
+  with explicit visibility-preserving `pub use <module>::{...};` lists
+  (reducing crate-root globs from 80 to 35 while preserving all feature gates,
+  including `local-harness` and `provider-openai-core`). No public items were
+  added, removed, or renamed.
+
+No schema or data migration is needed.
+
 ## 0.204.0 to 0.209.0: internal `orm_runs` and `orm_session_retention` module decompositions
 
 **No action.** Public Rust APIs, GraphQL SDL, authorization, fencing and

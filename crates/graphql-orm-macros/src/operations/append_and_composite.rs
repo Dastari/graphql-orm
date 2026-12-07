@@ -1,12 +1,22 @@
 use super::primary_key::PrimaryKeyField;
 use super::upsert::ResolvedUpsertConfig;
+use crate::backend::{
+    BackendKind, StaticRowLockMode, backend_delimit_identifier_path,
+    backend_render_insert_if_absent_sql, backend_render_key_where_clause,
+    backend_render_key_where_qmarks, backend_render_table_identifier_path,
+    backend_row_lock_clauses,
+};
 use crate::entity::EntityMetadata;
 use quote::quote;
 
 pub(super) struct AppendOnlySurfaceInput<'a> {
+    pub(super) backend: BackendKind,
     pub(super) entity_meta: &'a EntityMetadata,
     pub(super) struct_name: &'a syn::Ident,
     pub(super) entity_name_lit: &'a str,
+    pub(super) sql_table_name: &'a str,
+    pub(super) select_columns_sql: &'a str,
+    pub(super) primary_key_fields: &'a [PrimaryKeyField],
     pub(super) backend_marker: &'a proc_macro2::TokenStream,
     pub(super) has_composite_primary_key: bool,
     pub(super) mutations_disabled: bool,
@@ -58,9 +68,13 @@ pub(super) fn emit_append_only_surface(
     args: AppendOnlySurfaceInput<'_>,
 ) -> proc_macro2::TokenStream {
     let AppendOnlySurfaceInput {
+        backend,
         entity_meta,
         struct_name,
         entity_name_lit,
+        sql_table_name,
+        select_columns_sql,
+        primary_key_fields,
         backend_marker,
         has_composite_primary_key,
         mutations_disabled,
@@ -229,6 +243,26 @@ pub(super) fn emit_append_only_surface(
                 pub entity: ::std::option::Option<#struct_name>,
             }
         });
+        let key_columns: Vec<&str> = primary_key_fields
+            .iter()
+            .map(|field| {
+                field
+                    .meta
+                    .db_column
+                    .as_deref()
+                    .unwrap_or(field.rust_name.as_str())
+            })
+            .collect();
+        let key_where_clause = backend_render_key_where_clause(backend, &key_columns);
+        let select_for_mode = |mode| {
+            let (hint, suffix) = backend_row_lock_clauses(backend, mode);
+            format!(
+                "SELECT {select_columns_sql} FROM {sql_table_name}{hint} WHERE {key_where_clause}{suffix}"
+            )
+        };
+        let append_select_sql = select_for_mode(StaticRowLockMode::None);
+        let append_select_created_sql = select_for_mode(StaticRowLockMode::CreatedRowReadback);
+        let append_select_for_update_sql = select_for_mode(StaticRowLockMode::ForUpdate);
         quote! {
             #[derive(Clone, Debug)]
             pub struct #create_input { #(#create_input_fields)* }
@@ -296,6 +330,9 @@ pub(super) fn emit_append_only_surface(
                 type CreateInput = #create_input;
 
                 const __GOM_INSERT_SQL: &'static str = #insert_sql;
+                const __GOM_SELECT_BY_KEY_SQL: &'static str = #append_select_sql;
+                const __GOM_SELECT_BY_KEY_CREATED_SQL: &'static str = #append_select_created_sql;
+                const __GOM_SELECT_BY_KEY_FOR_UPDATE_SQL: &'static str = #append_select_for_update_sql;
                 const __GOM_CREATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedCreateField<#create_input>] = Self::__GOM_CREATE_FIELDS;
                 const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &[#(#create_mutation_field_literals),*];
 
@@ -349,7 +386,10 @@ pub(super) fn emit_append_only_surface(
 }
 
 pub(super) struct CompositeMutationSurfaceInput<'a> {
+    pub(super) backend: BackendKind,
     pub(super) composite_repository_mutations: bool,
+    pub(super) table_name: &'a str,
+    pub(super) composite_select_columns_sql: &'a str,
     pub(super) primary_key_fields: &'a [PrimaryKeyField],
     pub(super) upsert_config: Option<&'a ResolvedUpsertConfig>,
     pub(super) struct_name: &'a syn::Ident,
@@ -370,14 +410,17 @@ pub(super) struct CompositeMutationSurfaceInput<'a> {
     pub(super) changed_replay: bool,
     pub(super) upsert_helper_methods: &'a proc_macro2::TokenStream,
     pub(super) upsert_repository_method: &'a proc_macro2::TokenStream,
+    pub(super) upsert_insert_columns: &'a [String],
+    pub(super) upsert_insert_values_numbered: &'a [String],
     pub(super) upsert_insert_column_literals: &'a [syn::LitStr],
     pub(super) upsert_insert_value_literals: &'a [syn::LitStr],
     pub(super) create_mutation_field_literals: &'a [syn::LitStr],
+    pub(super) managed_version_column: Option<&'a str>,
     pub(super) managed_version_column_option: &'a proc_macro2::TokenStream,
     pub(super) insert_binds_repo: &'a [proc_macro2::TokenStream],
     pub(super) update_unsigned_checks: &'a [proc_macro2::TokenStream],
     pub(super) update_assignments_repo_call: &'a proc_macro2::TokenStream,
-    pub(super) has_updated_at_column: bool,
+    pub(super) repository_updated_at: &'a proc_macro2::TokenStream,
     pub(super) repository_version_assignment: &'a proc_macro2::TokenStream,
     pub(super) upsert_trait_impl: &'a proc_macro2::TokenStream,
 }
@@ -386,7 +429,10 @@ pub(super) fn emit_composite_mutation_surface(
     args: CompositeMutationSurfaceInput<'_>,
 ) -> proc_macro2::TokenStream {
     let CompositeMutationSurfaceInput {
+        backend,
         composite_repository_mutations,
+        table_name,
+        composite_select_columns_sql,
         primary_key_fields,
         upsert_config,
         struct_name,
@@ -407,14 +453,17 @@ pub(super) fn emit_composite_mutation_surface(
         changed_replay,
         upsert_helper_methods,
         upsert_repository_method,
+        upsert_insert_columns,
+        upsert_insert_values_numbered,
         upsert_insert_column_literals,
         upsert_insert_value_literals,
         create_mutation_field_literals,
+        managed_version_column,
         managed_version_column_option,
         insert_binds_repo,
         update_unsigned_checks,
         update_assignments_repo_call,
-        has_updated_at_column,
+        repository_updated_at,
         repository_version_assignment,
         upsert_trait_impl,
     } = args;
@@ -507,6 +556,72 @@ pub(super) fn emit_composite_mutation_surface(
                 quote! { action },
                 quote! { entity },
             );
+        let rendered_table = backend_render_table_identifier_path(backend, table_name);
+        let key_columns: Vec<&str> = primary_key_fields
+            .iter()
+            .map(|field| {
+                field
+                    .meta
+                    .db_column
+                    .as_deref()
+                    .unwrap_or(field.rust_name.as_str())
+            })
+            .collect();
+        let key_where_clause = backend_render_key_where_clause(backend, &key_columns);
+        let key_where_qmarks = backend_render_key_where_qmarks(backend, &key_columns);
+        let managed_version_guard = match managed_version_column {
+            Some(column) => format!(
+                " AND {} < {}",
+                backend_delimit_identifier_path(backend, column),
+                i64::MAX
+            ),
+            None => String::new(),
+        };
+        let composite_select_for_mode = |mode| {
+            let (hint, suffix) = backend_row_lock_clauses(backend, mode);
+            format!(
+                "SELECT {composite_select_columns_sql} FROM {rendered_table}{hint} WHERE {key_where_clause}{suffix}"
+            )
+        };
+        let composite_select_sql = composite_select_for_mode(StaticRowLockMode::None);
+        let composite_select_created_sql =
+            composite_select_for_mode(StaticRowLockMode::CreatedRowReadback);
+        let composite_select_for_update_sql =
+            composite_select_for_mode(StaticRowLockMode::ForUpdate);
+        let composite_insert_cols = upsert_insert_columns
+            .iter()
+            .map(|column| backend_delimit_identifier_path(backend, column))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let composite_insert_sql = format!(
+            "INSERT INTO {rendered_table} ({composite_insert_cols}) VALUES ({})",
+            upsert_insert_values_numbered.join(", ")
+        );
+        let composite_insert_if_absent_sql = backend_render_insert_if_absent_sql(
+            backend,
+            table_name,
+            upsert_insert_columns,
+            upsert_insert_values_numbered,
+            &insert_if_absent_conflicts,
+        );
+        let composite_delete_sql = format!("DELETE FROM {rendered_table} WHERE {key_where_clause}");
+        let composite_update_prefix_sql = format!("UPDATE {rendered_table} SET ");
+        let composite_update_where_sql =
+            format!(" WHERE {key_where_qmarks}{managed_version_guard}");
+        let requote_set_clauses = if backend == BackendKind::Mssql {
+            quote! {}
+        } else {
+            quote! {
+                let dialect = <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT;
+                for (clause, column) in set_clauses.iter_mut().zip(changed_fields.iter()) {
+                    let rhs = clause.split_once('=').map(|(_, rhs)| rhs.trim()).unwrap_or("?");
+                    *clause = ::std::format!(
+                        "{} = {rhs}",
+                        ::graphql_orm::graphql::orm::SqlDialect::quote_identifier_path(&dialect, column)
+                    );
+                }
+            }
+        };
 
         quote! {
             #[derive(Clone, Debug)]
@@ -640,6 +755,14 @@ pub(super) fn emit_composite_mutation_surface(
 
                 const __GOM_CREATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedCreateField<#create_input>] = Self::__GOM_CREATE_FIELDS;
                 const __GOM_UPDATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedUpdateField<#update_input>] = Self::__GOM_UPDATE_FIELDS;
+                const __GOM_COMPOSITE_INSERT_SQL: &'static str = #composite_insert_sql;
+                const __GOM_INSERT_IF_ABSENT_SQL: &'static str = #composite_insert_if_absent_sql;
+                const __GOM_SELECT_BY_KEY_SQL: &'static str = #composite_select_sql;
+                const __GOM_SELECT_BY_KEY_CREATED_SQL: &'static str = #composite_select_created_sql;
+                const __GOM_SELECT_BY_KEY_FOR_UPDATE_SQL: &'static str = #composite_select_for_update_sql;
+                const __GOM_DELETE_BY_KEY_SQL: &'static str = #composite_delete_sql;
+                const __GOM_COMPOSITE_UPDATE_PREFIX_SQL: &'static str = #composite_update_prefix_sql;
+                const __GOM_COMPOSITE_UPDATE_WHERE_SQL: &'static str = #composite_update_where_sql;
                 const __GOM_INSERT_COLUMNS: &'static [&'static str] = &[#(#upsert_insert_column_literals),*];
                 const __GOM_INSERT_VALUES: &'static [&'static str] = &[#(#upsert_insert_value_literals),*];
                 const __GOM_INSERT_IF_ABSENT_CONFLICTS: &'static [&'static str] = &[#(#insert_if_absent_conflict_literals),*];
@@ -682,23 +805,12 @@ pub(super) fn emit_composite_mutation_surface(
                     ::std::vec::Vec<&'static str>,
                     ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>,
                 )> {
-                    use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect};
                     let mut set_clauses: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
                     let mut changed_fields: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
                     let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
                     #update_assignments_repo_call
-                    let dialect = <#backend_marker as OrmBackend>::DIALECT;
-                    for (clause, column) in set_clauses.iter_mut().zip(changed_fields.iter()) {
-                        let rhs = clause.split_once('=').map(|(_, rhs)| rhs.trim()).unwrap_or("?");
-                        *clause = ::std::format!("{} = {rhs}", dialect.quote_identifier_path(column));
-                    }
-                    if #has_updated_at_column {
-                        set_clauses.push(::std::format!(
-                            "{} = {}",
-                            dialect.quote_identifier("updated_at"),
-                            Self::__gom_current_updated_at_expr(),
-                        ));
-                    }
+                    #requote_set_clauses
+                    #repository_updated_at
                     #repository_version_assignment
                     ::std::result::Result::Ok((set_clauses, changed_fields, values))
                 }

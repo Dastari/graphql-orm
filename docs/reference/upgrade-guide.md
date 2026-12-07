@@ -70,7 +70,40 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.313.0**; **`graphql-orm-macros` 0.313.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.209.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.315.0**; **`graphql-orm-macros` 0.315.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.210.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+- **No action** — ORM/macros 0.315.0 (`0.314.0` folded into this release)
+  emits compile-time `&'static str` SQL templates for static point `SELECT`,
+  `DELETE`, `INSERT`, `INSERT IF ABSENT`, `UPSERT`, and `UPDATE` queries across
+  SQLite, PostgreSQL, and SQL Server, removes per-field `format!` expansions
+  and dead `__gom_rebind_sql`, and deduplicates `schema_only` vs full entity
+  trait emission (`-418` expanded lines and `-52` `::fmt::format` calls on
+  `write_pipeline_contracts`; refs #1030, #677). Composite-key `INSERT` /
+  `INSERT IF ABSENT` in multi-backend builds now render with the entity's
+  declared backend dialect rather than falling back to SQLite
+  `ON CONFLICT ... DO NOTHING`. It also gates PostgreSQL-only RLS and
+  change-journal internals (~2,901 lines) behind
+  `#[cfg(feature = "postgres")]` and SQL Server Unicode 3.2 identifier tables
+  (439 lines) behind `#[cfg(feature = "mssql")]`, so single-backend builds skip
+  ~3,340 lines of dead backend code (refs #1030). Without
+  `feature = "postgres"`, offline
+  `build_schema_target_rls_plan(DatabaseBackend::Postgres, Managed | PlanOnly, target)`
+  returns only the base `build_rls_policy_plan` statements. Public Rust API,
+  SemVer, and GraphQL SDL are unchanged.
+  [Migration](../../MIGRATION.md#03150-static-sql-templates-schema-only-trait-deduplication-and-backend-gated-internals)
+
+- **No action** — AI 0.210.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+  replaces 45 crate-root `pub use <module>::*;` glob re-exports in
+  `crates/graphql-orm-ai/src/lib.rs` with explicit visibility-preserving
+  `pub use <module>::{...};` lists (80 → 35 crate-root globs) with zero public
+  Rust API, GraphQL SDL, or persistence changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02090-to-02100-explicit-crate-root-re-export-facade-slice-1)
+
+### workspace-2026.12.07.5
+
+Commit `df4eb8a556d1` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.07.5)
+
+Packages (changed in bold): **`graphql-orm` 0.313.0**; **`graphql-orm-macros` 0.313.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.209.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
 - **No action** — ORM/macros 0.313.0 (skipping `0.312.0`, reserved on
   `next/breaking`) hoists remaining per-entity repository write, search

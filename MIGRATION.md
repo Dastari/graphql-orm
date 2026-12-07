@@ -10,6 +10,64 @@ supersedes: []
 
 # Migration Guide
 
+## 0.315.0: Static SQL templates, schema-only trait deduplication, and backend-gated internals
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(`0.314.0` is folded into this release). There are zero public Rust API,
+SemVer, GraphQL SDL, SQL semantics, placeholder ordering, or
+authorization/policy/hook/CAS/journal behavior changes compared with
+`0.313.0`, except for the two notes below. Every unconditional public Rust
+type, function, constant, and trait method is preserved across all feature
+combinations (`cargo semver-checks` passes on `sqlite`, `postgres`, and
+`mssql`).
+
+- **Static `&'static str` SQL templates across SQLite, PostgreSQL, and SQL Server (refs #1030, #677):**
+  `graphql-orm-macros` now pre-renders static `SELECT`, `DELETE`, `INSERT`,
+  `INSERT IF ABSENT`, `UPSERT`, key-predicate, `UPDATE` prefix/where,
+  managed-version, and CAS SQL templates with dialect-native placeholders
+  (`?`, `$1..$N`, `@P1..@PN`) and identifier quoting at macro expansion time.
+  `graphql_orm::__private::{repository_write, write_pipeline}` consume these
+  constants directly instead of performing runtime identifier re-quoting,
+  `.join(", ")`, `format!`, and `normalize_sql` lexing on static statements.
+  Per-field `UPDATE` `SET` clauses and implicit `updated_at` assignments are
+  likewise emitted as static string literals without per-field `format!`
+  expansions, and dead `__gom_rebind_sql` emission is removed.
+- **Composite-key inserts use the declared backend dialect (refs #1030):**
+  composite-key `INSERT` and `INSERT IF ABSENT` statements in multi-backend
+  builds now render with the entity's declared backend dialect rather than
+  falling back to SQLite `ON CONFLICT ... DO NOTHING` syntax.
+- **Deduplicated `schema_only` vs full entity trait emission (refs #1030):**
+  `graphql-orm-macros` now emits `DatabaseEntity`, `DatabaseSchema`,
+  `EntityRelations`, `Entity`, and `GraphqlSemanticResultTypeMetadata` through
+  one shared helper in `entity/codegen_traits.rs` for both `schema_only` and
+  full entity derives.
+- **PostgreSQL RLS and change-journal internal gating (refs #1030):** split
+  `crates/graphql-orm/src/graphql/orm/rls.rs` (3,056 lines) into an
+  unconditional 917-line root plus a `#[cfg(feature = "postgres")]` submodule
+  `rls/postgres.rs` (2,190 lines) for PostgreSQL search-table RLS DDL,
+  change-journal recorder DDL, live probe/validation logic, and PostgreSQL RLS
+  unit tests. Also gated `journal_key.rs` (303 lines), PostgreSQL recorder
+  verification/diagnosis in `backup/journal.rs` (~336 lines), PostgreSQL RLS
+  validation paths in `schema_manager.rs` (~65 lines), and
+  `dialect::identifier_path_is_bare` (7 lines) behind
+  `#[cfg(feature = "postgres")]` (~2,901 lines excluded from non-Postgres
+  builds).
+- **Offline PostgreSQL RLS plans without `feature = "postgres"`:** in builds
+  without `feature = "postgres"`, offline
+  `build_schema_target_rls_plan(DatabaseBackend::Postgres, Managed | PlanOnly, target)`
+  returns only the base `build_rls_policy_plan` statements. Search-table RLS,
+  change-log lockdown, and journal recorder DDL are omitted because they
+  require `feature = "postgres"`; enable it when generating complete offline
+  PostgreSQL plans.
+- **SQL Server identifier-table gating (refs #1030):** gated
+  `crates/graphql-orm/src/graphql/orm/mssql_identifier_tables.rs` (422 lines)
+  and its binary-search lookup helper in `dialect.rs` (17 lines) behind
+  `#[cfg(feature = "mssql")]` (439 lines excluded from non-MSSQL builds). When
+  `feature = "mssql"` is disabled, `DatabaseBackend::Mssql::render_identifier`
+  conservatively bracket-delimits non-ASCII identifiers; with
+  `feature = "mssql"` enabled, Unicode 3.2 BMP regular-identifier rendering is
+  unchanged.
+
 ## 0.313.0: Hoist remaining repository write and write-pipeline async state machines
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together

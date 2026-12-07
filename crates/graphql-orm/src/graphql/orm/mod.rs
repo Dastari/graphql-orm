@@ -32,6 +32,7 @@ mod execution;
 mod lease;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
 mod migrations;
+#[cfg(feature = "mssql")]
 mod mssql_identifier_tables;
 mod operation_metadata;
 mod owned_foreign_keys;
@@ -50,6 +51,7 @@ pub(crate) use read_snapshot::{SNAPSHOT_WRITE_REFUSED, ensure_write_allowed};
 mod read_authorization;
 mod resolver_catalog;
 pub use resolver_catalog::*;
+#[cfg(feature = "postgres")]
 mod journal_key;
 mod restore_marker;
 mod rls;

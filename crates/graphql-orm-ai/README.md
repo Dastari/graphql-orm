@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.210.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+replaces 45 crate-root `pub use <module>::*;` glob re-exports in `src/lib.rs`
+with explicit visibility-preserving `pub use <module>::{...};` lists (80 → 35
+crate-root globs) while preserving every feature gate and making zero public
+Rust API, GraphQL SDL, or persistence changes (#506).
+See the [migration guide](MIGRATION.md#02090-to-02100-explicit-crate-root-re-export-facade-slice-1).
+
 AI 0.209.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.208.0` is folded into this release and versions `0.205.0`–`0.207.0` are
 reserved on `next/breaking`) decomposes `src/orm_runs.rs` (58-line root, 11

@@ -18,10 +18,9 @@ use super::{
     MutationContextInsertIfAbsent, MutationContextPredicateUpdate, MutationContextUpdateByKey,
     MutationEvent, MutationFieldValue, MutationLimit, MutationPhase, OrmBackend, PoolProvider,
     PredicateUpdateOutcome, SearchableEntity, SqlDialect, SqlValue, TransactionMode, UpsertOutcome,
-    WriteBackend, WriteInputContext, build_insert_if_absent_sql, build_insert_sql,
-    bulk_write_targets, composite_key_id, delete_search_document_on, mutation_changes_for_entity,
-    render_upsert_sql_with_clock, similar_search_candidate_limit, upsert_search_document_on,
-    with_repository_read_visibility,
+    WriteBackend, WriteInputContext, bulk_write_targets, composite_key_id,
+    delete_search_document_on, mutation_changes_for_entity, similar_search_candidate_limit,
+    upsert_search_document_on, with_repository_read_visibility,
 };
 use crate::db::Database;
 use crate::graphql::errors::{
@@ -30,6 +29,7 @@ use crate::graphql::errors::{
 };
 use crate::graphql::subscriptions::SubscriptionEvent;
 use std::any::Any;
+#[cfg(test)]
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::future::Future;
@@ -108,6 +108,7 @@ impl RowLockMode {
     }
 }
 
+#[cfg(test)]
 fn render_repository_table_name(
     dialect: DatabaseBackend,
     table_name: &'static str,
@@ -116,25 +117,6 @@ fn render_repository_table_name(
         Cow::Owned(dialect.render_table_identifier_path(table_name))
     } else {
         dialect.render_identifier_path(table_name)
-    }
-}
-
-fn sql_table_name<T: DatabaseEntity, B: OrmBackend>() -> Cow<'static, str> {
-    render_repository_table_name(B::DIALECT, T::TABLE_NAME)
-}
-
-fn managed_version_guard_sql<T, B>() -> String
-where
-    B: WriteBackend,
-    T: GeneratedSingleKeyRepository<RepoBackend = B>,
-{
-    match T::__GOM_MANAGED_VERSION_COLUMN {
-        Some(column) => format!(
-            " AND {} < {}",
-            B::DIALECT.quote_identifier_path(column),
-            i64::MAX
-        ),
-        None => String::new(),
     }
 }
 
@@ -186,6 +168,14 @@ where
     /// macro-synthesized column expressions (spatial constructors, temporal
     /// casts, and default expressions); it is never caller-supplied at runtime.
     const __GOM_INSERT_SQL: &'static str;
+    const __GOM_SELECT_BY_ID_SQL: &'static str;
+    const __GOM_SELECT_BY_ID_CREATED_SQL: &'static str;
+    const __GOM_SELECT_BY_ID_FOR_UPDATE_SQL: &'static str;
+    const __GOM_DELETE_BY_ID_SQL: &'static str;
+    const __GOM_PK_PREDICATE_SQL: &'static str;
+    const __GOM_UPDATE_PREFIX_SQL: &'static str;
+    const __GOM_UPDATE_WHERE_BASE_SQL: &'static str;
+    const __GOM_UPDATE_WHERE_SQL: &'static str;
     const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str];
     const __GOM_MANAGED_VERSION_COLUMN: Option<&'static str>;
     const __GOM_HAS_NOTIFY_HANDLER: bool;
@@ -249,19 +239,13 @@ where
     B: WriteBackend,
     T: GeneratedSingleKeyRepository<RepoBackend = B> + FromSqlRow<B>,
 {
-    let sql = B::DIALECT.normalize_sql(
-        &format!(
-            "SELECT {} FROM {}{} WHERE {} = ?{}",
-            <T as DatabaseEntity>::column_names().join(", "),
-            sql_table_name::<T, B>(),
-            lock_mode.__gom_table_hint(B::DIALECT),
-            B::DIALECT.render_identifier_path(T::PRIMARY_KEY),
-            lock_mode.__gom_suffix(B::DIALECT),
-        ),
-        1,
-    );
+    let sql = match lock_mode {
+        RowLockMode::None => T::__GOM_SELECT_BY_ID_SQL,
+        RowLockMode::CreatedRowReadback => T::__GOM_SELECT_BY_ID_CREATED_SQL,
+        RowLockMode::ForUpdate => T::__GOM_SELECT_BY_ID_FOR_UPDATE_SQL,
+    };
     let values = [key];
-    let rows = hook_ctx.fetch_rows(&sql, &values).await?;
+    let rows = hook_ctx.fetch_rows(sql, &values).await?;
     rows.first().map(T::from_row).transpose()
 }
 
@@ -312,7 +296,6 @@ where
         .await?;
 
         let (created_pk, bind_values) = T::__gom_prepare_insert(&input)?;
-        let sql = B::DIALECT.normalize_sql(T::__GOM_INSERT_SQL, 1);
 
         hook_ctx
             .__run_entity_mutation_hook::<T>(
@@ -335,7 +318,7 @@ where
             .await
             .map_err(sqlx_error_from_graphql)?;
 
-        hook_ctx.execute(&sql, &bind_values).await?;
+        hook_ctx.execute(T::__GOM_INSERT_SQL, &bind_values).await?;
         let entity = fetch_by_bound_id::<T, B>(
             hook_ctx,
             T::__gom_bind_id(&created_pk),
@@ -552,16 +535,13 @@ where
         .await
         .map_err(sqlx_error_from_graphql)?;
 
-    let sql = B::DIALECT.normalize_sql(
-        &format!(
-            "UPDATE {} SET {} WHERE {} = ?{}",
-            sql_table_name::<T, B>(),
-            set_clauses.join(", "),
-            B::DIALECT.render_identifier_path(T::PRIMARY_KEY),
-            managed_version_guard_sql::<T, B>(),
-        ),
-        1,
+    let raw_sql = format!(
+        "{}{}{}",
+        T::__GOM_UPDATE_PREFIX_SQL,
+        set_clauses.join(", "),
+        T::__GOM_UPDATE_WHERE_SQL,
     );
+    let sql = B::DIALECT.normalize_sql_cow(&raw_sql, 1);
     values.push(T::__gom_bind_id(id));
 
     let result = hook_ctx.execute(&sql, &values).await?;
@@ -694,16 +674,13 @@ where
         return Err(runtime_error("No fields to update"));
     }
     let changes = mutation_changes_for_entity::<T>(&changed_fields, &values);
-    let sql = B::DIALECT.normalize_sql(
-        &format!(
-            "UPDATE {} SET {} WHERE {} = ?{}",
-            sql_table_name::<T, B>(),
-            set_clauses.join(", "),
-            B::DIALECT.render_identifier_path(T::PRIMARY_KEY),
-            managed_version_guard_sql::<T, B>(),
-        ),
-        1,
+    let raw_sql = format!(
+        "{}{}{}",
+        T::__GOM_UPDATE_PREFIX_SQL,
+        set_clauses.join(", "),
+        T::__GOM_UPDATE_WHERE_SQL,
     );
+    let sql = B::DIALECT.normalize_sql_cow(&raw_sql, 1).into_owned();
     Ok((sql, values, changes))
 }
 
@@ -1105,16 +1082,8 @@ where
         .await
         .map_err(sqlx_error_from_graphql)?;
 
-    let sql = B::DIALECT.normalize_sql(
-        &format!(
-            "DELETE FROM {} WHERE {} = ?",
-            sql_table_name::<T, B>(),
-            B::DIALECT.render_identifier_path(T::PRIMARY_KEY),
-        ),
-        1,
-    );
     let values = [T::__gom_bind_id(id)];
-    let result = hook_ctx.execute(&sql, &values).await?;
+    let result = hook_ctx.execute(T::__GOM_DELETE_BY_ID_SQL, &values).await?;
     if B::rows_affected(&result) != 1 {
         return Err(runtime_error(
             "authorized delete did not affect the exact locked row",
@@ -1236,21 +1205,13 @@ where
             .map_err(sqlx_error_from_graphql)?;
     }
 
-    let sql = B::DIALECT.normalize_sql(
-        &format!(
-            "DELETE FROM {} WHERE {} = ?",
-            sql_table_name::<T, B>(),
-            B::DIALECT.render_identifier_path(T::PRIMARY_KEY),
-        ),
-        1,
-    );
     if let Some(outcome) = outcome {
         outcome.write_attempted();
     }
     let mut deleted = 0_i64;
     for entity in matched_entities {
         let values = [T::__gom_bind_id(entity.__gom_pk_ref())];
-        let result = hook_ctx.execute(&sql, &values).await?;
+        let result = hook_ctx.execute(T::__GOM_DELETE_BY_ID_SQL, &values).await?;
         if B::rows_affected(&result) != 1 {
             return Err(runtime_error(
                 "authorized bulk delete did not affect an exact locked row",
@@ -1490,17 +1451,9 @@ where
     }
 
     if !existing_entities.is_empty() {
-        let sql = B::DIALECT.normalize_sql(
-            &format!(
-                "DELETE FROM {} WHERE {} = ?",
-                sql_table_name::<T, B>(),
-                B::DIALECT.render_identifier_path(T::PRIMARY_KEY),
-            ),
-            1,
-        );
         for entity in &existing_entities {
             let values = [T::__gom_bind_id(entity.__gom_pk_ref())];
-            let result = hook_ctx.execute(&sql, &values).await?;
+            let result = hook_ctx.execute(T::__GOM_DELETE_BY_ID_SQL, &values).await?;
             if B::rows_affected(&result) != 1 {
                 return Err(runtime_error(
                     "replace_all did not delete an exact locked row",
@@ -1801,37 +1754,6 @@ fn require_composite_repository_write_policy<B: OrmBackend>(db: &Database<B>) ->
     Ok(())
 }
 
-fn composite_key_where_clause_at<T: DatabaseEntity, B: OrmBackend>(start: usize) -> String {
-    let dialect = B::DIALECT;
-    T::PRIMARY_KEYS
-        .iter()
-        .enumerate()
-        .map(|(index, column)| {
-            format!(
-                "{} = {}",
-                dialect.quote_identifier_path(column),
-                dialect.placeholder(start + index),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" AND ")
-}
-
-fn composite_managed_version_guard_sql<T, B>() -> String
-where
-    B: WriteBackend,
-    T: GeneratedCompositeKeyRepository<RepoBackend = B>,
-{
-    match T::__GOM_MANAGED_VERSION_COLUMN {
-        Some(column) => format!(
-            " AND {} < {}",
-            B::DIALECT.quote_identifier_path(column),
-            i64::MAX
-        ),
-        None => String::new(),
-    }
-}
-
 /// Entity-specific accessors for repository upserts (single-key and composite-key).
 #[doc(hidden)]
 pub trait GeneratedUpsertRepository:
@@ -1843,6 +1765,8 @@ where
     type CreateInput: Clone + Send + Sync + 'static;
 
     const __GOM_UPSERT_REQUIRE_COMPOSITE_POLICY: bool;
+    const __GOM_UPSERT_SELECT_SQL: &'static str;
+    const __GOM_UPSERT_SQL: &'static str;
     const __GOM_UPSERT_KEY_COLUMNS: &'static [&'static str];
     const __GOM_UPSERT_INSERT_COLUMNS: &'static [&'static str];
     const __GOM_UPSERT_INSERT_VALUES: &'static [&'static str];
@@ -1938,30 +1862,9 @@ where
     B: WriteBackend,
     T: GeneratedUpsertRepository<RepoBackend = B> + FromSqlRow<B>,
 {
-    let where_clause = T::__GOM_UPSERT_KEY_COLUMNS
-        .iter()
-        .enumerate()
-        .map(|(index, column)| {
-            format!(
-                "{} = {}",
-                B::DIALECT.quote_identifier_path(column),
-                B::DIALECT.placeholder(index + 1),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" AND ");
-    let sql = B::DIALECT.normalize_sql(
-        &format!(
-            "SELECT {} FROM {}{} WHERE {}{}",
-            <T as DatabaseEntity>::column_names().join(", "),
-            sql_table_name::<T, B>(),
-            RowLockMode::ForUpdate.__gom_table_hint(B::DIALECT),
-            where_clause,
-            RowLockMode::ForUpdate.__gom_suffix(B::DIALECT),
-        ),
-        1,
-    );
-    let rows = hook_ctx.fetch_rows(&sql, bind_values).await?;
+    let rows = hook_ctx
+        .fetch_rows(T::__GOM_UPSERT_SELECT_SQL, bind_values)
+        .await?;
     rows.first().map(T::from_row).transpose()
 }
 
@@ -2050,19 +1953,7 @@ where
             .map(T::__gom_upsert_entity_id)
             .unwrap_or(created_pk_id);
         let lookup_input = input.clone();
-        let sql = B::DIALECT.normalize_sql(
-            &render_upsert_sql_with_clock(
-                B::DIALECT,
-                T::TABLE_NAME,
-                T::__GOM_UPSERT_INSERT_COLUMNS,
-                T::__GOM_UPSERT_INSERT_VALUES,
-                T::__GOM_UPSERT_CONFLICT_COLUMNS,
-                T::__GOM_UPSERT_UPDATE_COLUMNS,
-                T::__gom_upsert_clock(),
-                T::__GOM_UPSERT_MANAGED_VERSION_COLUMN,
-            ),
-            1,
-        );
+        let sql = T::__GOM_UPSERT_SQL;
         let mutation_changes = if action == ChangeAction::Updated {
             let change_binds = T::__gom_upsert_update_change_binds(&input)?;
             mutation_changes_for_entity::<T>(T::__GOM_UPSERT_CHANGE_FIELDS, &change_binds)
@@ -2091,7 +1982,7 @@ where
         if let Some(current_entity) = current_entity.as_ref() {
             current_entity.__gom_upsert_require_version_headroom()?;
         }
-        hook_ctx.execute(&sql, &bind_values).await?;
+        hook_ctx.execute(sql, &bind_values).await?;
         let entity = fetch_by_upsert::<T, B>(hook_ctx, &lookup_input)
             .await?
             .ok_or(sqlx::Error::RowNotFound)?;
@@ -2252,6 +2143,10 @@ where
     Self::RepoBackend: WriteBackend,
 {
     const __GOM_CAS_VERSION_COLUMN: &'static str;
+    const __GOM_CAS_TABLE_SQL: &'static str;
+    const __GOM_CAS_PK_COLUMN_SQL: &'static str;
+    const __GOM_CAS_VERSION_COLUMN_SQL: &'static str;
+    const __GOM_CAS_OUTPUT_COLUMNS_SQL: &'static str;
 
     fn __gom_cas_build_assignments(
         input: &Self::UpdateInput,
@@ -2394,7 +2289,9 @@ where
             .await?;
 
             let dialect = B::DIALECT;
-            let quoted_version_column = dialect.quote_identifier_path(T::__GOM_CAS_VERSION_COLUMN);
+            let quoted_version_column = T::__GOM_CAS_VERSION_COLUMN_SQL;
+            let quoted_table = T::__GOM_CAS_TABLE_SQL;
+            let quoted_pk = T::__GOM_CAS_PK_COLUMN_SQL;
             let (set_clauses, changed_fields, mut values) = T::__gom_cas_build_assignments(&input)?;
             let before_state = current_entity
                 .as_ref()
@@ -2417,11 +2314,7 @@ where
             let version_placeholder = dialect.placeholder(values.len() + 1);
             values.push(SqlValue::Int(expected_version));
             let mut predicates = vec![
-                format!(
-                    "{} = {}",
-                    dialect.quote_identifier_path(T::PRIMARY_KEY),
-                    pk_placeholder
-                ),
+                format!("{quoted_pk} = {pk_placeholder}"),
                 format!("{quoted_version_column} = {version_placeholder}"),
                 format!("{quoted_version_column} < {}", i64::MAX),
             ];
@@ -2430,19 +2323,7 @@ where
                 values.extend(expected_values);
             }
             let raw_sql = if dialect == DatabaseBackend::Mssql {
-                let output_columns = <T as DatabaseSchema>::columns()
-                    .iter()
-                    .map(|column| {
-                        let quoted = dialect.quote_identifier_path(column.name);
-                        if column.decimal.is_some_and(|definition| definition.is_mssql_money()) {
-                            format!("CAST({quoted} AS DECIMAL(19,4)) AS {quoted}")
-                        } else {
-                            quoted
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let quoted_table = dialect.render_table_identifier_path(T::TABLE_NAME);
+                let output_columns = T::__GOM_CAS_OUTPUT_COLUMNS_SQL;
                 let update = format!(
                     "UPDATE {quoted_table} SET {} WHERE {}",
                     set_clauses.join(", "),
@@ -2454,26 +2335,20 @@ where
                         values.push(SqlValue::Int(written_version));
                         format!(
                             "{update}; IF @@ROWCOUNT = 1 SELECT {output_columns} FROM {quoted_table} \
-                             WHERE {} = ? AND {quoted_version_column} = ?",
-                            dialect.quote_identifier_path(T::PRIMARY_KEY),
+                             WHERE {quoted_pk} = ? AND {quoted_version_column} = ?",
                         )
                     }
                     None => update,
                 }
             } else {
                 format!(
-                    "UPDATE {} SET {} WHERE {} RETURNING {}",
-                    dialect.render_table_identifier_path(T::TABLE_NAME),
+                    "UPDATE {quoted_table} SET {} WHERE {} RETURNING {}",
                     set_clauses.join(", "),
                     predicates.join(" AND "),
-                    <T as DatabaseEntity>::column_names()
-                        .iter()
-                        .map(|column| dialect.quote_identifier_path(column))
-                        .collect::<Vec<_>>()
-                        .join(", "),
+                    T::__GOM_CAS_OUTPUT_COLUMNS_SQL,
                 )
             };
-            let sql = dialect.normalize_sql(&raw_sql, 1);
+            let sql = dialect.normalize_sql_cow(&raw_sql, 1);
             let rows = hook_ctx.fetch_rows(&sql, &values).await?;
             if !rows.is_empty() {
                 hook_ctx.__note_write();
@@ -2603,6 +2478,9 @@ where
     type CreateInput: Send + Sync + 'static;
 
     const __GOM_INSERT_SQL: &'static str;
+    const __GOM_SELECT_BY_KEY_SQL: &'static str;
+    const __GOM_SELECT_BY_KEY_CREATED_SQL: &'static str;
+    const __GOM_SELECT_BY_KEY_FOR_UPDATE_SQL: &'static str;
     const __GOM_CREATE_FIELDS: &'static [GeneratedCreateField<Self::CreateInput>];
     const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str];
 
@@ -2668,20 +2546,12 @@ where
             bound_key.len(),
         )));
     }
-    let dialect = B::DIALECT;
-    let where_clause = build_primary_key_where_clause(dialect, primary_keys)?;
-    let sql = dialect.normalize_sql(
-        &format!(
-            "SELECT {} FROM {}{} WHERE {}{}",
-            <T as DatabaseEntity>::column_names().join(", "),
-            sql_table_name::<T, B>(),
-            lock_mode.__gom_table_hint(dialect),
-            where_clause,
-            lock_mode.__gom_suffix(dialect),
-        ),
-        1,
-    );
-    let rows = hook_ctx.fetch_rows(&sql, bound_key).await?;
+    let sql = match lock_mode {
+        RowLockMode::None => T::__GOM_SELECT_BY_KEY_SQL,
+        RowLockMode::CreatedRowReadback => T::__GOM_SELECT_BY_KEY_CREATED_SQL,
+        RowLockMode::ForUpdate => T::__GOM_SELECT_BY_KEY_FOR_UPDATE_SQL,
+    };
+    let rows = hook_ctx.fetch_rows(sql, bound_key).await?;
     rows.first().map(T::from_row).transpose()
 }
 
@@ -2721,7 +2591,6 @@ where
         )
         .await?;
         let (created_pk, created_key_id, bind_values) = T::__gom_prepare_insert(&input)?;
-        let sql = B::DIALECT.normalize_sql(T::__GOM_INSERT_SQL, 1);
         hook_ctx
             .__run_entity_mutation_hook::<T>(
                 None,
@@ -2742,7 +2611,7 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
-        hook_ctx.execute(&sql, &bind_values).await?;
+        hook_ctx.execute(T::__GOM_INSERT_SQL, &bind_values).await?;
         let entity = append_only_fetch_by_id_locking::<T, B>(
             hook_ctx,
             &created_pk,
@@ -2803,6 +2672,14 @@ where
 
     const __GOM_CREATE_FIELDS: &'static [GeneratedCreateField<Self::CreateInput>];
     const __GOM_UPDATE_FIELDS: &'static [GeneratedUpdateField<Self::UpdateInput>];
+    const __GOM_COMPOSITE_INSERT_SQL: &'static str;
+    const __GOM_INSERT_IF_ABSENT_SQL: &'static str;
+    const __GOM_SELECT_BY_KEY_SQL: &'static str;
+    const __GOM_SELECT_BY_KEY_CREATED_SQL: &'static str;
+    const __GOM_SELECT_BY_KEY_FOR_UPDATE_SQL: &'static str;
+    const __GOM_DELETE_BY_KEY_SQL: &'static str;
+    const __GOM_COMPOSITE_UPDATE_PREFIX_SQL: &'static str;
+    const __GOM_COMPOSITE_UPDATE_WHERE_SQL: &'static str;
     const __GOM_INSERT_COLUMNS: &'static [&'static str];
     const __GOM_INSERT_VALUES: &'static [&'static str];
     const __GOM_INSERT_IF_ABSENT_CONFLICTS: &'static [&'static str];
@@ -2866,26 +2743,12 @@ where
     B: WriteBackend,
     T: GeneratedCompositeKeyRepository<RepoBackend = B> + FromSqlRow<B>,
 {
-    let dialect = B::DIALECT;
-    let columns = <T as DatabaseEntity>::column_names()
-        .iter()
-        .map(|column| {
-            if dialect == DatabaseBackend::Mssql {
-                (*column).to_string()
-            } else {
-                dialect.quote_identifier_path(column)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!(
-        "SELECT {columns} FROM {}{} WHERE {}{}",
-        dialect.render_table_identifier_path(T::TABLE_NAME),
-        lock_mode.__gom_table_hint(dialect),
-        composite_key_where_clause_at::<T, B>(1),
-        lock_mode.__gom_suffix(dialect),
-    );
-    let rows = hook_ctx.fetch_rows(&sql, &T::__gom_key_values(key)).await?;
+    let sql = match lock_mode {
+        RowLockMode::None => T::__GOM_SELECT_BY_KEY_SQL,
+        RowLockMode::CreatedRowReadback => T::__GOM_SELECT_BY_KEY_CREATED_SQL,
+        RowLockMode::ForUpdate => T::__GOM_SELECT_BY_KEY_FOR_UPDATE_SQL,
+    };
+    let rows = hook_ctx.fetch_rows(sql, &T::__gom_key_values(key)).await?;
     if rows.len() > 1 {
         return Err(runtime_error(
             "complete composite key matched more than one row",
@@ -2963,14 +2826,6 @@ where
         .await?;
         let key = T::__gom_key_from_create_input(&input);
         let event_id = composite_key_id(&T::__gom_key_values(&key));
-        let sql = B::DIALECT.normalize_sql(
-            &build_insert_sql(
-                T::TABLE_NAME,
-                T::__GOM_INSERT_COLUMNS,
-                T::__GOM_INSERT_VALUES,
-            ),
-            1,
-        );
         let bind_values = T::__gom_insert_binds(&input)?;
         let changes =
             mutation_changes_for_entity::<T>(T::__GOM_CREATE_MUTATION_FIELDS, &bind_values);
@@ -2991,7 +2846,9 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
-        let result = hook_ctx.execute(&sql, &bind_values).await?;
+        let result = hook_ctx
+            .execute(T::__GOM_COMPOSITE_INSERT_SQL, &bind_values)
+            .await?;
         if B::rows_affected(&result) != 1 {
             return Err(runtime_error(
                 "composite-key insert did not affect exactly one row",
@@ -3075,15 +2932,6 @@ where
         let key = T::__gom_key_from_create_input(&input);
         let event_id = composite_key_id(&T::__gom_key_values(&key));
         let lookup_input = input.clone();
-        let sql = B::DIALECT.normalize_sql(
-            &build_insert_if_absent_sql(
-                T::TABLE_NAME,
-                T::__GOM_INSERT_COLUMNS,
-                T::__GOM_INSERT_VALUES,
-                T::__GOM_INSERT_IF_ABSENT_CONFLICTS,
-            ),
-            1,
-        );
         let bind_values = T::__gom_insert_binds(&input)?;
         let changes =
             mutation_changes_for_entity::<T>(T::__GOM_CREATE_MUTATION_FIELDS, &bind_values);
@@ -3104,7 +2952,9 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
-        let result = hook_ctx.execute(&sql, &bind_values).await?;
+        let result = hook_ctx
+            .execute(T::__GOM_INSERT_IF_ABSENT_SQL, &bind_values)
+            .await?;
         match B::rows_affected(&result) {
             0 => {
                 let existing =
@@ -3259,18 +3109,13 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
-        let dialect = B::DIALECT;
-        let key_start = values.len() + 1;
-        let sql = dialect.normalize_sql(
-            &format!(
-                "UPDATE {} SET {} WHERE {}{}",
-                dialect.render_table_identifier_path(T::TABLE_NAME),
-                set_clauses.join(", "),
-                composite_key_where_clause_at::<T, B>(key_start),
-                composite_managed_version_guard_sql::<T, B>(),
-            ),
-            1,
+        let raw_sql = format!(
+            "{}{}{}",
+            T::__GOM_COMPOSITE_UPDATE_PREFIX_SQL,
+            set_clauses.join(", "),
+            T::__GOM_COMPOSITE_UPDATE_WHERE_SQL,
         );
+        let sql = B::DIALECT.normalize_sql_cow(&raw_sql, 1);
         values.extend(T::__gom_key_values(key));
         let result = hook_ctx.execute(&sql, &values).await?;
         match B::rows_affected(&result) {
@@ -3383,13 +3228,9 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
-        let dialect = B::DIALECT;
-        let sql = format!(
-            "DELETE FROM {} WHERE {}",
-            dialect.render_table_identifier_path(T::TABLE_NAME),
-            composite_key_where_clause_at::<T, B>(1),
-        );
-        let result = hook_ctx.execute(&sql, &T::__gom_key_values(key)).await?;
+        let result = hook_ctx
+            .execute(T::__GOM_DELETE_BY_KEY_SQL, &T::__gom_key_values(key))
+            .await?;
         match B::rows_affected(&result) {
             0 => return Ok(false),
             1 => {}
@@ -3665,20 +3506,13 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
-        let dialect = B::DIALECT;
-        let key_start = values.len() + 1;
-        let expected_start = key_start + <T as DatabaseEntity>::PRIMARY_KEYS.len();
-        let expected_clause = dialect.normalize_sql(expected_clause, expected_start);
-        let sql = dialect.normalize_sql(
-            &format!(
-                "UPDATE {} SET {} WHERE {}{} AND ({expected_clause})",
-                dialect.render_table_identifier_path(T::TABLE_NAME),
-                set_clauses.join(", "),
-                composite_key_where_clause_at::<T, B>(key_start),
-                composite_managed_version_guard_sql::<T, B>(),
-            ),
-            1,
+        let raw_sql = format!(
+            "{}{}{} AND ({expected_clause})",
+            T::__GOM_COMPOSITE_UPDATE_PREFIX_SQL,
+            set_clauses.join(", "),
+            T::__GOM_COMPOSITE_UPDATE_WHERE_SQL,
         );
+        let sql = B::DIALECT.normalize_sql_cow(&raw_sql, 1);
         values.extend(T::__gom_key_values(key));
         values.extend(expected_values);
         let result = hook_ctx.execute(&sql, &values).await?;

@@ -10,6 +10,28 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.315.0 (`0.314.0` folded in) consumes compile-time `&'static str` SQL
+templates emitted by `graphql-orm-macros` 0.315.0 inside
+`graphql_orm::__private::{repository_write, write_pipeline}` for static point
+`SELECT`, `DELETE`, `INSERT`, `INSERT IF ABSENT`, `UPSERT`, and `UPDATE`
+statements across SQLite, PostgreSQL, and SQL Server, avoiding runtime
+identifier re-quoting, `.join(", ")`, `format!`, and `normalize_sql` lexing on
+static queries; composite-key `INSERT` / `INSERT IF ABSENT` in multi-backend
+builds now render with the entity's declared backend dialect rather than
+falling back to SQLite `ON CONFLICT ... DO NOTHING` (refs #1030, #677). It
+also gates PostgreSQL-only RLS / change-journal internals (~2,901 lines across
+`rls/postgres.rs`, `journal_key.rs`, `backup/journal.rs`, `schema_manager.rs`,
+and `dialect.rs`) behind `#[cfg(feature = "postgres")]` and SQL Server's
+Unicode 3.2 identifier tables (439 lines across `mssql_identifier_tables.rs`
+and `dialect.rs`) behind `#[cfg(feature = "mssql")]`, so single-backend builds
+(such as default `sqlite`) skip ~3,340 lines of dead backend code (refs
+#1030). Without `feature = "postgres"`, offline
+`build_schema_target_rls_plan(DatabaseBackend::Postgres, Managed | PlanOnly, target)`
+returns only the base `build_rls_policy_plan` statements. Public Rust API,
+SemVer, GraphQL SDL, and authorization/policy/hook/CAS/journal invariants are
+unchanged.
+[Migration](../../MIGRATION.md#03150-static-sql-templates-schema-only-trait-deduplication-and-backend-gated-internals).
+
 Version 0.313.0 (skipping `0.312.0`, reserved on `next/breaking`) adds shared
 `#[doc(hidden)]` runtime helpers under
 `graphql_orm::__private::{repository_write, write_pipeline}` for upsert
