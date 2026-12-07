@@ -39,14 +39,15 @@ const FP_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 const FP_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 fn principal(subject: &str, roles: &[&str]) -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: subject.to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: roles.iter().map(|role| (*role).to_owned()).collect(),
-        scopes: vec![],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata::default(),
-    })
+    AuthPrincipal::from(
+        AuthUser::new(subject.to_owned(), Uuid::new_v4())
+            .with_roles(roles.iter().copied())
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 fn error_code(response: &async_graphql::Response) -> Option<String> {

@@ -122,33 +122,28 @@ fn assured_user(now: OffsetDateTime) -> AuthPrincipal {
         MfaAcceptance::Satisfied,
     )
     .unwrap();
-    AuthPrincipal::User(AuthUser {
-        user_id: "user-1".to_string(),
-        session_id: graphql_orm::uuid::Uuid::nil(),
-        roles: vec![],
-        scopes: vec![],
-        session: SessionContext::for_auth_method(AuthMethod::Password)
-            .with_assurance(assurance.clone()),
-        token_claims: AccessTokenMetadata {
-            auth_time: Some(assurance.auth_time()),
-            amr: Some(assurance.methods.clone()),
-            acr: assurance.acr.clone(),
-            ..AccessTokenMetadata::default()
-        },
-    })
+    AuthPrincipal::from(
+        AuthUser::new("user-1", graphql_orm::uuid::Uuid::nil())
+            .with_session(
+                SessionContext::for_auth_method(AuthMethod::Password)
+                    .with_assurance(assurance.clone()),
+            )
+            .with_token_claims(AccessTokenMetadata {
+                auth_time: Some(assurance.auth_time()),
+                amr: Some(assurance.methods.clone()),
+                acr: assurance.acr.clone(),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 fn machine_principal(now: OffsetDateTime) -> AuthPrincipal {
-    AuthPrincipal::ApiToken(ApiTokenPrincipal {
-        token_id: graphql_orm::uuid::Uuid::nil(),
-        subject: "machine-1".to_string(),
-        principal_kind: ApiTokenPrincipalKind::machine(),
-        scopes: vec![],
-        audience: None,
-        resource_type: None,
-        resource_id: None,
-        expires_at: now + std::time::Duration::from_secs(300),
-    })
+    AuthPrincipal::ApiToken(ApiTokenPrincipal::new(
+        graphql_orm::uuid::Uuid::nil(),
+        "machine-1",
+        ApiTokenPrincipalKind::machine(),
+        now + std::time::Duration::from_secs(300),
+    ))
 }
 
 fn extension_code(response: &graphql_orm::async_graphql::Response) -> Option<String> {
@@ -187,14 +182,7 @@ async fn agql_guard_emits_stable_lowercase_code_extension_for_all_denial_categor
             .is_none()
     );
 
-    let weak_user = AuthPrincipal::User(AuthUser {
-        user_id: "user-1".to_string(),
-        session_id: graphql_orm::uuid::Uuid::nil(),
-        roles: vec![],
-        scopes: vec![],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata::default(),
-    });
+    let weak_user = AuthPrincipal::from(AuthUser::new("user-1", graphql_orm::uuid::Uuid::nil()));
     let step_up = schema
         .execute(
             graphql_orm::async_graphql::Request::new("mutation { protectedChange }")

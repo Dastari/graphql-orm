@@ -839,32 +839,29 @@ mod tests {
     }
 
     fn current_rule_principal(expires_at: Option<OffsetDateTime>) -> AuthPrincipal {
-        AuthPrincipal::User(AuthUser {
-            user_id: "current-rule-user".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: Vec::new(),
-            scopes: Vec::new(),
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                expires_at,
-                tenant_id: Some("current-rule-tenant".to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        })
+        AuthPrincipal::from(
+            AuthUser::new("current-rule-user".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at,
+                    tenant_id: Some("current-rule-tenant".to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        )
     }
 
     fn alternate_principal() -> AuthPrincipal {
-        AuthPrincipal::User(AuthUser {
-            user_id: "other-rule-user".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: Vec::new(),
-            scopes: Vec::new(),
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                tenant_id: Some("current-rule-tenant".to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        })
+        AuthPrincipal::from(
+            AuthUser::new("other-rule-user".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    tenant_id: Some("current-rule-tenant".to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        )
     }
 
     fn deployment_constraints(maximum_steps: u64) -> AiRuleConstraints {
@@ -958,14 +955,16 @@ mod tests {
     async fn durable_rule_resolution_rehydrates_around_the_exact_hierarchy() {
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000)
             .expect("fixed rule time should validate");
-        let principal = AuthPrincipal::User(AuthUser {
-            user_id: "current-rule-user".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: Vec::new(),
-            scopes: Vec::new(),
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata::default(),
-        });
+        let principal = AuthPrincipal::from(
+            AuthUser::new("current-rule-user".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    ..AccessTokenMetadata::default()
+                }),
+        );
         let lease = AiRunLease::test_running(principal.reference());
         let principal_resolver = Arc::new(CountingPrincipalResolver {
             principal,

@@ -5989,17 +5989,17 @@ mod tests {
     }
 
     fn test_principal() -> AuthPrincipal {
-        AuthPrincipal::User(AuthUser {
-            user_id: "subscription-owner".to_owned(),
-            session_id: Uuid::from_u128(61),
-            roles: Vec::new(),
-            scopes: Vec::new(),
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                tenant_id: Some("tenant-subscription".to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        })
+        AuthPrincipal::from(
+            AuthUser::new("subscription-owner".to_owned(), Uuid::from_u128(61))
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    tenant_id: Some("tenant-subscription".to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        )
     }
 
     fn test_semantics() -> GraphqlSemanticCatalog {

@@ -1029,17 +1029,17 @@ mod tests {
         crate::orm_runtime_recovery::open_test_epoch(&database).await;
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000)
             .expect("fixed test timestamp should be valid");
-        let principal = AuthPrincipal::User(AuthUser {
-            user_id: "proposal-user".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: vec![],
-            scopes: vec![],
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                tenant_id: Some("tenant-proposal".to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        });
+        let principal = AuthPrincipal::from(
+            AuthUser::new("proposal-user".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    tenant_id: Some("tenant-proposal".to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        );
         let scope = AiScope::new("tenant", "tenant-proposal").with_tenant_id("tenant-proposal");
         let run_limits = AiRunServiceLimits::new(Duration::hours(1), Duration::hours(1), 16, 2, 8)
             .expect("test run limits should validate");

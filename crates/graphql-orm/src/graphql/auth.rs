@@ -978,14 +978,10 @@ mod hook_request_authority_tests {
     #[test]
     fn an_accepted_agql_identity_is_not_readable_after_revocation() {
         use crate::graphql::auth_agql::AgqlAcceptedRequest;
-        let principal = agql_auth::AuthPrincipal::User(agql_auth::AuthUser {
-            user_id: "user-1".into(),
-            session_id: uuid::Uuid::from_u128(1),
-            roles: Vec::new(),
-            scopes: vec!["shop.write".into()],
-            session: Default::default(),
-            token_claims: Default::default(),
-        });
+        let principal = agql_auth::AuthPrincipal::from(
+            agql_auth::AuthUser::new("user-1", uuid::Uuid::from_u128(1))
+                .with_scopes(["shop.write"]),
+        );
         let accepted = AgqlAcceptedRequest::new(principal);
         let request = HookRequestAuthority {
             subject: Some(accepted.subject().clone()),

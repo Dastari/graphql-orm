@@ -185,6 +185,7 @@ fn project_subject(principal: &AuthPrincipal) -> AuthSubject {
             .scopes(token.scopes.clone())
             .token_id(token.token_id.to_string())
             .build(),
+        _ => AuthSubject::builder(UNADMITTED_SUBJECT).build(),
     }
 }
 
@@ -282,7 +283,7 @@ impl AssuranceRequirementEvaluator for AgqlAssuranceEvaluator {
                 self.policies
                     .evaluate(&requirement, Some(user), self.clock.as_ref())
             }
-            Some(AuthPrincipal::ApiToken(_)) => {
+            Some(AuthPrincipal::ApiToken(_)) | Some(_) => {
                 return Err(assurance_graphql_error("forbidden", "FORBIDDEN"));
             }
         };
@@ -310,7 +311,7 @@ fn principal_from_check(check: &AssuranceCheck<'_>) -> Option<AuthPrincipal> {
         return Some(principal.clone());
     }
     if let Some(user) = check.data_opt::<AuthUser>() {
-        return Some(AuthPrincipal::User(user.clone()));
+        return Some(AuthPrincipal::User(Box::new(user.clone())));
     }
     check
         .data_opt::<ApiTokenPrincipal>()
@@ -337,18 +338,13 @@ mod tests {
     use uuid::Uuid;
 
     fn user_principal(session: SessionContext, token_claims: AccessTokenMetadata) -> AuthPrincipal {
-        AuthPrincipal::User(AuthUser {
-            user_id: "user-1".into(),
-            session_id: Uuid::nil(),
-            roles: vec!["operator".into(), "admin".into(), "operator".into()],
-            scopes: vec![
-                "records.write".into(),
-                "records.read".into(),
-                "records.read".into(),
-            ],
-            session,
-            token_claims,
-        })
+        AuthPrincipal::from(
+            AuthUser::new("user-1", Uuid::nil())
+                .with_roles(["operator", "admin", "operator"])
+                .with_scopes(["records.write", "records.read", "records.read"])
+                .with_session(session)
+                .with_token_claims(token_claims),
+        )
     }
 
     fn matching_token_claims(
@@ -602,16 +598,17 @@ mod tests {
 
     #[test]
     fn api_tokens_never_gain_user_assurance_or_authority() {
-        let principal = AuthPrincipal::ApiToken(ApiTokenPrincipal {
-            token_id: Uuid::nil(),
-            subject: "svc-1".into(),
-            principal_kind: ApiTokenPrincipalKind::service(),
-            scopes: vec!["svc.write".into(), "svc.read".into(), "svc.read".into()],
-            audience: Some("api".into()),
-            resource_type: Some("record".into()),
-            resource_id: Some("record-1".into()),
-            expires_at: SystemClock.now(),
-        });
+        let principal = AuthPrincipal::ApiToken(
+            ApiTokenPrincipal::new(
+                Uuid::nil(),
+                "svc-1",
+                ApiTokenPrincipalKind::service(),
+                SystemClock.now(),
+            )
+            .with_scopes(["svc.write", "svc.read", "svc.read"])
+            .with_audience(Some("api".into()))
+            .with_resource(Some("record".into()), Some("record-1".into())),
+        );
         let (subject, db) = auth_bundle_from_principal(&principal);
         let nil_token_id = Uuid::nil().to_string();
         assert_eq!(subject.id, "svc-1");

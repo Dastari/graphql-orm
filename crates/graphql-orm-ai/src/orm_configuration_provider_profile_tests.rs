@@ -126,20 +126,19 @@ fn principal() -> AuthPrincipal {
         MfaAcceptance::Satisfied,
     )
     .expect("test assurance should validate");
-    AuthPrincipal::User(AuthUser {
-        user_id: "profile-admin".to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec!["admin".to_owned()],
-        scopes: vec![],
-        session: SessionContext::default().with_assurance(assurance),
-        token_claims: AccessTokenMetadata {
-            auth_time: Some(now.unix_timestamp()),
-            amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
-            acr: Some("urn:test:loa:2".to_owned()),
-            tenant_id: Some(TENANT.to_owned()),
-            ..AccessTokenMetadata::default()
-        },
-    })
+    AuthPrincipal::from(
+        AuthUser::new("profile-admin".to_owned(), Uuid::new_v4())
+            .with_roles(vec!["admin".to_owned()])
+            .with_session(SessionContext::default().with_assurance(assurance))
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                auth_time: Some(now.unix_timestamp()),
+                amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
+                acr: Some("urn:test:loa:2".to_owned()),
+                tenant_id: Some(TENANT.to_owned()),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 async fn database() -> Database<SqliteBackend> {

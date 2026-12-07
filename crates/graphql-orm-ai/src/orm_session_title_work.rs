@@ -1300,17 +1300,17 @@ mod delegated_reference_tests {
         crate::orm_runtime_recovery::open_test_epoch(&database).await;
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
         let clock = FixedClock::new(now);
-        let owner = AuthPrincipal::User(AuthUser {
-            user_id: "title-owner".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: vec![],
-            scopes: vec![],
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                tenant_id: Some("tenant-title".to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        });
+        let owner = AuthPrincipal::from(
+            AuthUser::new("title-owner".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    tenant_id: Some("tenant-title".to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        );
         let calls = Arc::new(Calls::default());
         let service = OrmAiSessionTitleWorkService::new(
             database.clone(),
@@ -1382,14 +1382,16 @@ mod delegated_reference_tests {
     #[tokio::test]
     async fn in_flight_delegated_title_work_cannot_resolve_its_reference() {
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
-        let owner = AuthPrincipal::User(AuthUser {
-            user_id: "title-owner".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: vec![],
-            scopes: vec![],
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata::default(),
-        });
+        let owner = AuthPrincipal::from(
+            AuthUser::new("title-owner".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    ..AccessTokenMetadata::default()
+                }),
+        );
         let calls = Arc::new(Calls::default());
         let clock = FixedClock::new(now);
         let database = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")

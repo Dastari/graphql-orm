@@ -3,12 +3,34 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-07
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.30.0 to 0.32.0: adopt `agql-auth` `v0.28.0` and `jsonwebtoken` 12 (#1119)
+
+**Action needed** in `graphql-orm-router` 0.32.0 (skipping `0.31.0` on `main`)
+for hosts enabling `auth-agql` or passing direct `agql-auth` / `jsonwebtoken`
+types.
+
+- Align direct `agql-auth` dependencies on
+  `tag = "v0.28.0", version = "0.28.0"` (locked commit
+  `9069f57107e24d671e163173268d8a18adc35e07`) and `jsonwebtoken = "=12.0.0"`
+  (`rust_crypto`), and refresh all lockfiles.
+- `AgqlScopeMatcher::hierarchical` continues to refuse embedded wildcards in
+  `exactOnlyScopePatterns` by inspecting `matcher.options().exact_only_scope_patterns`
+  directly (since `agql-auth` `v0.28.0` emits `WildcardExactOnlyPattern`
+  warnings only for whole-segment wildcards and rejects
+  `WildcardContainsSeparator` during `HierarchicalScopeMatch::new`).
+- Router direct JWT validation now uses `jsonwebtoken` 12 (`rsa 0.10.0`,
+  `crypto-bigint 0.7.11`, `curve25519-dalek 5.1.0`); `hive-router` `0.2.19`
+  retains a separate transitive `jsonwebtoken 11` dependency while router
+  configuration keeps Hive JWT disabled.
+
+[Workspace migration guide](../../MIGRATION.md#adopt-agql-auth-v0280-and-jsonwebtoken-12-1119)
 
 ## 0.28.0 to 0.30.0: sync main 0.28.0 into the breaking release
 

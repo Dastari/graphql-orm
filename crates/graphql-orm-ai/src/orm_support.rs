@@ -60,6 +60,7 @@ pub(crate) fn principal_kind(principal: &AuthPrincipal) -> String {
         AuthPrincipal::ApiToken(token) => {
             format!("api_token:{}", token.principal_kind.as_str())
         }
+        _ => "unknown".to_owned(),
     }
 }
 

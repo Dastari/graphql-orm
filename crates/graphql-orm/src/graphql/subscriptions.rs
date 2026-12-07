@@ -1568,7 +1568,6 @@ mod authority_timer_tests {
             AuthError::TokenCreation("private signing diagnostic".into()),
             AuthError::PasswordHashing("private hashing diagnostic".into()),
             AuthError::InvalidConfiguration("private configuration".into()),
-            AuthError::Config("private legacy configuration".into()),
             AuthError::InvalidOidcAuthorizationOptions("private options".into()),
             AuthError::JwksUnsupported,
         ] {

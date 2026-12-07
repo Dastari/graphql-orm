@@ -7,7 +7,7 @@ use agql_auth::{
     AccessTokenGrantKind, AccessTokenMetadata, ActorIdentity, AuthConfig, AuthError, AuthPrincipal,
     AuthResult, AuthService, AuthUser, ExactOperationBinding, PrincipalReference,
     RefreshTokenRevocationReason, RefreshTokenStore, ResolvedPrincipal,
-    SessionBoundDelegationBinding, SessionContext, StoredRefreshToken, StoredUser, UserStore,
+    SessionBoundDelegationBinding, StoredRefreshToken, StoredUser, UserStore,
     VerifiedActiveUserSession, VerifiedActiveUserSessionResolver,
 };
 use async_trait::async_trait;
@@ -77,17 +77,6 @@ impl RefreshTokenStore for NoRefreshTokens {
         Ok(0)
     }
 
-    async fn touch_refresh_token(
-        &self,
-        _token_id: Uuid,
-        _used_at: OffsetDateTime,
-        _ip_address: Option<String>,
-        _user_agent: Option<String>,
-    ) -> AuthResult<()> {
-        self.mutations.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    }
-
     async fn rotate_refresh_token(
         &self,
         _current_token_id: Uuid,
@@ -103,14 +92,11 @@ impl RefreshTokenStore for NoRefreshTokens {
 
 impl EnabledUser {
     fn from_session(user: &AuthUser) -> Self {
-        Self(StoredUser {
-            id: user.user_id.clone(),
-            principal: user.user_id.clone(),
-            password_hash: String::new(),
-            roles: user.roles.clone(),
-            scopes: user.scopes.clone(),
-            disabled: false,
-        })
+        Self(
+            StoredUser::new(user.user_id.clone(), user.user_id.clone(), String::new())
+                .with_roles(user.roles.clone())
+                .with_scopes(user.scopes.clone()),
+        )
     }
 }
 
@@ -126,7 +112,7 @@ impl VerifiedActiveUserSessionResolver for ActiveSession {
         &self,
         reference: &PrincipalReference,
     ) -> AuthResult<VerifiedActiveUserSession> {
-        let mut expected = AuthPrincipal::User(self.user.clone()).reference();
+        let mut expected = AuthPrincipal::from(self.user.clone()).reference();
         let mut requested = reference.clone();
         expected.session_version = None;
         requested.session_version = None;
@@ -149,20 +135,17 @@ async fn normal_ai_consumer_can_issue_an_exact_session_bound_delegation() {
     let now = OffsetDateTime::now_utc();
     let session_id = Uuid::new_v4();
     let session_family_id = Uuid::new_v4();
-    let user = AuthUser {
-        user_id: "session-owner".to_owned(),
-        session_id,
-        roles: vec!["Operator".to_owned()],
-        scopes: vec!["records.read".to_owned()],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata {
+    let user = AuthUser::new("session-owner", session_id)
+        .with_roles(["Operator"])
+        .with_scopes(["records.read"])
+        .with_token_claims(AccessTokenMetadata {
             tenant_id: Some("tenant-1".to_owned()),
             session_family_id: Some(session_family_id.to_string()),
             grant_kind: Some(AccessTokenGrantKind::UserSession),
+            expires_at: Some(now + Duration::hours(1)),
             ..AccessTokenMetadata::default()
-        },
-    };
-    let principal = AuthPrincipal::User(user.clone());
+        });
+    let principal = AuthPrincipal::from(user.clone());
     let resolved = ResolvedPrincipal::new(principal.reference(), principal, now)
         .expect("source user session should resolve");
     let active_session = ActiveSession {
@@ -246,7 +229,7 @@ async fn normal_ai_consumer_can_issue_an_exact_session_bound_delegation() {
         ))
     );
     assert_eq!(
-        AuthPrincipal::User(decoded).reference().session_id,
+        AuthPrincipal::from(decoded).reference().session_id,
         Some(session_id.to_string())
     );
     assert_eq!(refresh_tokens.mutations.load(Ordering::SeqCst), 0);

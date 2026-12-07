@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::sync::Arc;
 
-use agql_auth::{AccessTokenMetadata, AuthPrincipal, AuthUser, SessionContext};
+use agql_auth::{AuthPrincipal, AuthUser};
 use async_trait::async_trait;
 use graphql_orm_ai::{
     AiError, AiHarnessControlPlaneAccessPolicy, AiHarnessControlPlaneAction, AiHarnessDriverKind,
@@ -39,14 +39,7 @@ impl AiHarnessControlPlaneAccessPolicy for AllowAll {
 }
 
 fn admin_caller() -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: "admin-trigger-99".to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec!["ai-admin".to_owned()],
-        scopes: Vec::new(),
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata::default(),
-    })
+    AuthPrincipal::from(AuthUser::new("admin-trigger-99", Uuid::new_v4()).with_roles(["ai-admin"]))
 }
 
 fn rfc3339_utc(date: &str, h: u8, m: u8, s: u8) -> String {

@@ -8,7 +8,7 @@ use std::sync::{
 
 use agql_auth::{
     AccessTokenMetadata, AuthPrincipal, AuthUser, CurrentPrincipalResolver, FixedClock,
-    PrincipalReference, ResolvedPrincipal, SessionContext,
+    PrincipalReference, ResolvedPrincipal,
 };
 use async_graphql::{
     Context, EmptyMutation, EmptySubscription, ID, Object, Request, SDLExportOptions, Schema,
@@ -282,14 +282,14 @@ impl AiCapabilityAuthorityPolicy for Rights {
 }
 
 fn principal(name: &str, scopes: Vec<String>) -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: name.to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec![],
-        scopes,
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata::default(),
-    })
+    AuthPrincipal::from(
+        AuthUser::new(name, Uuid::new_v4())
+            .with_scopes(scopes)
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1)),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

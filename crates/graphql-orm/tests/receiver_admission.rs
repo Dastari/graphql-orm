@@ -6,7 +6,7 @@ use agql_auth::{
     AccessTokenGrantKind, AccessTokenMetadata, ActorIdentity, AuthConfig, AuthPrincipal,
     AuthResult, AuthService, AuthUser, ExactOperationBinding, PrincipalReference,
     RefreshTokenRevocationReason, RefreshTokenStore, ResolvedPrincipal,
-    SessionBoundDelegationBinding, SessionContext, StoredRefreshToken, StoredUser, UserStore,
+    SessionBoundDelegationBinding, StoredRefreshToken, StoredUser, UserStore,
     VerifiedActiveUserSession, VerifiedActiveUserSessionResolver,
 };
 use async_trait::async_trait;
@@ -76,17 +76,6 @@ impl RefreshTokenStore for NoRefreshTokens {
         Ok(0)
     }
 
-    async fn touch_refresh_token(
-        &self,
-        _token_id: Uuid,
-        _used_at: OffsetDateTime,
-        _ip_address: Option<String>,
-        _user_agent: Option<String>,
-    ) -> AuthResult<()> {
-        self.mutations.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    }
-
     async fn rotate_refresh_token(
         &self,
         _current_token_id: Uuid,
@@ -102,14 +91,11 @@ impl RefreshTokenStore for NoRefreshTokens {
 
 impl EnabledUser {
     fn from_session(user: &AuthUser) -> Self {
-        Self(StoredUser {
-            id: user.user_id.clone(),
-            principal: user.user_id.clone(),
-            password_hash: String::new(),
-            roles: user.roles.clone(),
-            scopes: user.scopes.clone(),
-            disabled: false,
-        })
+        Self(
+            StoredUser::new(user.user_id.clone(), user.user_id.clone(), String::new())
+                .with_roles(user.roles.clone())
+                .with_scopes(user.scopes.clone()),
+        )
     }
 }
 
@@ -165,21 +151,18 @@ impl AgqlReceiverPolicy for Policy {
 #[tokio::test]
 async fn exact_signed_delegation_is_admitted_before_context_and_unrelated_read_is_refused() {
     let now = OffsetDateTime::now_utc();
-    let user = AuthUser {
-        user_id: "owner".into(),
-        session_id: Uuid::new_v4(),
-        roles: vec!["Reader".into()],
-        scopes: vec!["item.read".into()],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata {
+    let user = AuthUser::new("owner", Uuid::new_v4())
+        .with_roles(["Reader"])
+        .with_scopes(["item.read"])
+        .with_token_claims(AccessTokenMetadata {
             tenant_id: Some("tenant-a".into()),
             organization_id: Some("organization-a".into()),
             session_family_id: Some(Uuid::new_v4().to_string()),
             grant_kind: Some(AccessTokenGrantKind::UserSession),
+            expires_at: Some(now + Duration::hours(1)),
             ..Default::default()
-        },
-    };
-    let principal = AuthPrincipal::User(user.clone());
+        });
+    let principal = AuthPrincipal::from(user.clone());
     let resolved = ResolvedPrincipal::new(principal.reference(), principal, now).unwrap();
     let active = Arc::new(ActiveSession {
         user,
@@ -233,7 +216,7 @@ async fn exact_signed_delegation_is_admitted_before_context_and_unrelated_read_i
         .await
         .unwrap();
     let accepted =
-        AuthPrincipal::User(auth.authenticate_access_token(&grant.access_token).unwrap());
+        AuthPrincipal::from(auth.authenticate_access_token(&grant.access_token).unwrap());
     let mut other_metadata = metadata.clone();
     other_metadata.resource_id = "read-b".into();
     other_metadata.capability = "capability-b".into();
@@ -339,7 +322,7 @@ async fn exact_signed_delegation_is_admitted_before_context_and_unrelated_read_i
             .await
             .unwrap();
         let principal =
-            AuthPrincipal::User(auth.authenticate_access_token(&token.access_token).unwrap());
+            AuthPrincipal::from(auth.authenticate_access_token(&token.access_token).unwrap());
         let registry = AgqlReceiverRegistry::new(
             vec![AgqlReceiverContract::new("ReadA", document, "item", metadata.clone()).unwrap()],
             4096,
@@ -691,7 +674,7 @@ async fn exact_signed_delegation_is_admitted_before_context_and_unrelated_read_i
         .await
         .unwrap();
     let principal =
-        AuthPrincipal::User(auth.authenticate_access_token(&token.access_token).unwrap());
+        AuthPrincipal::from(auth.authenticate_access_token(&token.access_token).unwrap());
     let other_tenant_body = serde_json::to_vec(&serde_json::json!({"query":DOCUMENT,"operationName":"ReadA","variables":other_tenant_variables})).unwrap();
     refused(
         &registry,
@@ -708,11 +691,10 @@ async fn exact_signed_delegation_is_admitted_before_context_and_unrelated_read_i
     let secret = b"test-only-secret-that-is-at-least-thirty-two-bytes";
     let wire: serde_json::Value = jsonwebtoken::decode(
         &grant.access_token,
-        &jsonwebtoken::DecodingKey::from_secret(secret),
-        &{
-            let mut v = jsonwebtoken::Validation::default();
-            v.validate_aud = false;
-            v
+        &jsonwebtoken::DecodingKey::from_secret(secret).unwrap(),
+        &jsonwebtoken::Validation {
+            validate_aud: false,
+            ..Default::default()
         },
     )
     .unwrap()
@@ -785,14 +767,14 @@ async fn exact_signed_delegation_is_admitted_before_context_and_unrelated_read_i
         let token = jsonwebtoken::encode(
             &jsonwebtoken::Header::default(),
             &claims,
-            &jsonwebtoken::EncodingKey::from_secret(secret),
+            &jsonwebtoken::EncodingKey::from_secret(secret).unwrap(),
         )
         .unwrap();
         if let Ok(user) = auth.authenticate_access_token(&token) {
             refused(
                 &registry,
                 &body,
-                AuthPrincipal::User(user),
+                AuthPrincipal::from(user),
                 active.as_ref(),
                 &Policy,
                 &schema,
@@ -817,14 +799,14 @@ async fn exact_signed_delegation_is_admitted_before_context_and_unrelated_read_i
         let token = jsonwebtoken::encode(
             &jsonwebtoken::Header::default(),
             &claims,
-            &jsonwebtoken::EncodingKey::from_secret(secret),
+            &jsonwebtoken::EncodingKey::from_secret(secret).unwrap(),
         )
         .unwrap();
         let user = auth.authenticate_access_token(&token).unwrap();
         refused(
             &registry,
             &body,
-            AuthPrincipal::User(user),
+            AuthPrincipal::from(user),
             active.as_ref(),
             &Policy,
             &schema,
@@ -848,14 +830,14 @@ async fn exact_signed_delegation_is_admitted_before_context_and_unrelated_read_i
         let token = jsonwebtoken::encode(
             &jsonwebtoken::Header::default(),
             &claims,
-            &jsonwebtoken::EncodingKey::from_secret(secret),
+            &jsonwebtoken::EncodingKey::from_secret(secret).unwrap(),
         )
         .unwrap();
         if let Ok(user) = auth.authenticate_access_token(&token) {
             refused(
                 &registry,
                 &body,
-                AuthPrincipal::User(user),
+                AuthPrincipal::from(user),
                 active.as_ref(),
                 &Policy,
                 &schema,
@@ -899,21 +881,18 @@ struct Issued {
     registry: AgqlReceiverRegistry,
 }
 
-fn parent_user() -> AuthUser {
-    AuthUser {
-        user_id: "owner".into(),
-        session_id: Uuid::new_v4(),
-        roles: vec!["Reader".into()],
-        scopes: vec!["item.read".into()],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata {
+fn parent_user(now: OffsetDateTime) -> AuthUser {
+    AuthUser::new("owner", Uuid::new_v4())
+        .with_roles(["Reader"])
+        .with_scopes(["item.read"])
+        .with_token_claims(AccessTokenMetadata {
             tenant_id: Some("tenant-a".into()),
             organization_id: Some("organization-a".into()),
             session_family_id: Some(Uuid::new_v4().to_string()),
             grant_kind: Some(AccessTokenGrantKind::UserSession),
+            expires_at: Some(now + Duration::hours(1)),
             ..Default::default()
-        },
-    }
+        })
 }
 
 fn boundary_metadata() -> ReceiverPurposeMetadata {
@@ -937,8 +916,8 @@ async fn issue(
     arguments: serde_json::Value,
 ) -> Issued {
     let now = OffsetDateTime::now_utc();
-    let parent = parent_user();
-    let principal = AuthPrincipal::User(parent.clone());
+    let parent = parent_user(now);
+    let principal = AuthPrincipal::from(parent.clone());
     let resolved = ResolvedPrincipal::new(principal.reference(), principal, now).unwrap();
     let active = Arc::new(ActiveSession {
         user: parent.clone(),
@@ -983,7 +962,7 @@ async fn issue(
     let user = auth.authenticate_access_token(&grant.access_token).unwrap();
     let expires_at = user.token_claims.expires_at.unwrap();
     Issued {
-        principal: AuthPrincipal::User(user),
+        principal: AuthPrincipal::from(user),
         parent,
         expires_at,
         body: serde_json::to_vec(
@@ -1247,7 +1226,7 @@ async fn purpose_bound_tokens_cannot_skip_admission_through_identity_paths() {
     );
 
     // Control: a principal without the claim is unchanged on the generic path.
-    let plain = AgqlAcceptedRequest::new(AuthPrincipal::User(issued.parent.clone()));
+    let plain = AgqlAcceptedRequest::new(AuthPrincipal::from(issued.parent.clone()));
     assert_eq!(plain.subject().scopes, ["item.read"]);
     let response = schema
         .execute(plain.inject(async_graphql::Request::new(document)).unwrap())

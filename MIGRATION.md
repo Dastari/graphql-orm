@@ -3,7 +3,7 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-07
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -11,6 +11,62 @@ supersedes: []
 # Migration Guide
 
 ## Breaking release (unreleased)
+
+### Adopt `agql-auth` `v0.28.0` and `jsonwebtoken` 12 (#1119)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.304.0 (skipping
+`0.298.0`–`0.303.0` on `main`), `graphql-orm-ai` 0.207.0 (skipping `0.206.0`
+in-flight), `graphql-orm-ai-harnesses` 0.5.0 (skipping `0.4.0` on `main`), and
+`graphql-orm-router` 0.32.0 (skipping `0.31.0` on `main`) for every host with
+direct `agql-auth` or `jsonwebtoken` dependencies or custom
+`CurrentPrincipalResolver` / `RefreshTokenStore` / `agql-auth` integration code.
+No database or AI schema-module migration is needed (`AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`).
+
+1. **Align your direct `agql-auth` and `jsonwebtoken` dependencies:**
+
+   ```toml
+   agql-auth = { git = "https://github.com/Dastari/agql-auth.git", tag = "v0.28.0", version = "0.28.0" }
+   jsonwebtoken = { version = "=12.0.0", features = ["rust_crypto"] }
+   ```
+
+   Tag `v0.28.0` peels to full commit
+   `9069f57107e24d671e163173268d8a18adc35e07`. Refresh your root and any nested
+   `Cargo.lock` files so the host, ORM, AI, AI harnesses, and router resolve one
+   `agql-auth` type universe and one `jsonwebtoken` 12 dependency (note that
+   `hive-router` `0.2.19` still retains a separate transitive `jsonwebtoken 11`
+   edge inside the router's lockfile).
+
+2. **Update code for `agql-auth` `v0.28.0` and `jsonwebtoken` 12 API breaks:**
+   - `AuthPrincipal::User(Box<AuthUser>)` is now boxed: update construction from
+     `AuthPrincipal::User(user)` to `AuthPrincipal::from(user)` or
+     `AuthPrincipal::User(Box::new(user))`, and dereference by-value matches or
+     `Data::insert` calls (`(**user).clone()` / `*user`) so `AuthUser` is stored
+     unboxed in `async_graphql::Data`.
+   - `AuthPrincipal`, `AuthPrincipalRef`, `AuthError`, `AuthUser`,
+     `ApiTokenPrincipal`, `StoredUser`, `AuthConfig`, `ClientMetadata`, and
+     other `agql-auth` models/configs are now `#[non_exhaustive]`: add fail-closed
+     `_ => ...` match arms and use constructors + `with_*` builders
+     (`AuthUser::new`, `ApiTokenPrincipal::new`, `StoredUser::new`).
+   - `ResolvedPrincipal::new` now rejects expiry-less or expired principals
+     (`AuthError::AccessTokenExpired` / `AuthError::ApiTokenExpired`) and
+     `PrincipalReference::matches` now compares `self.audience` against
+     `AuthUser.token_claims.audience`: ensure `CurrentPrincipalResolver`
+     implementations populate `token_claims.expires_at` and (when resolving a
+     namespace-projected or audience-bound user reference) `token_claims.audience`.
+   - `AgqlCurrentAuthorityEnforcement::revalidate` now uses
+     `revalidate_sensitive_principal_with_deadline`, clamping effective expiry
+     to `min(accepted.expires_at, current.expires_at)` (for example when a
+     delegation parent expires sooner than the delegated token) while continuing
+     to fail closed on any narrowing of roles, scopes, authorization roles, MFA,
+     or assurance.
+   - `jsonwebtoken::EncodingKey::from_secret` and `DecodingKey::from_secret` now
+     return `Result<_, Error>` (rejecting empty secrets).
+   - `AuthError::Config` and `RefreshTokenStore::touch_refresh_token` were
+     removed upstream, and `AuthService::issue_session(SessionIssueRequest)`
+     replaces the older `issue_session_for_user*` methods. Review the upstream
+     `agql-auth` `0.27.0` to `0.28.0` migration guide for complete store,
+     delegation, and zeroization details.
 
 ### Reject SQL Server search declarations and legacy no-op attribute forms (#542)
 

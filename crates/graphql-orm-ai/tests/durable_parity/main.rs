@@ -281,20 +281,18 @@ fn principal(now: OffsetDateTime) -> AuthPrincipal {
         MfaAcceptance::Satisfied,
     )
     .expect("test assurance should validate");
-    AuthPrincipal::User(AuthUser {
-        user_id: "postgres-parity-owner".to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec![],
-        scopes: vec![],
-        session: SessionContext::default().with_assurance(assurance),
-        token_claims: AccessTokenMetadata {
-            auth_time: Some(now.unix_timestamp()),
-            amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
-            acr: Some("urn:durable-parity:loa:2".to_owned()),
-            tenant_id: Some("durable-parity-tenant".to_owned()),
-            ..AccessTokenMetadata::default()
-        },
-    })
+    AuthPrincipal::from(
+        AuthUser::new("postgres-parity-owner".to_owned(), Uuid::new_v4())
+            .with_session(SessionContext::default().with_assurance(assurance))
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                auth_time: Some(now.unix_timestamp()),
+                amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
+                acr: Some("urn:durable-parity:loa:2".to_owned()),
+                tenant_id: Some("durable-parity-tenant".to_owned()),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 /// A database created at schema module 0.72.0 holds the provider webhook-receipt
@@ -1298,14 +1296,14 @@ async fn owned_postgres_upgrades_a_prior_store_to_the_recovery_ledger() {
         .apply_migration(&prior, ApplyOptions::default())
         .await
         .expect("prior AI schema should apply");
-    let principal = AuthPrincipal::User(AuthUser {
-        user_id: "upgrade-user".to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec![],
-        scopes: vec![],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata::default(),
-    });
+    let principal = AuthPrincipal::from(
+        AuthUser::new("upgrade-user".to_owned(), Uuid::new_v4())
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                ..AccessTokenMetadata::default()
+            }),
+    );
     let legacy_run = |id: Uuid, state: &str| CreateLegacyAiRunRecordInput {
         execution_selection: None,
         id,
@@ -2720,28 +2718,26 @@ async fn owned_database_session_triage_and_visit_tracking_roundtrip() {
     .with_clock(clock.clone());
     let triage = OrmAiSessionTriageService::new(database.clone(), access.clone(), clock.clone());
 
-    let alice = AuthPrincipal::User(AuthUser {
-        user_id: "parity-alice".to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec![],
-        scopes: vec!["ai:chat".to_owned()],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata {
-            tenant_id: Some("tenant-parity".to_owned()),
-            ..AccessTokenMetadata::default()
-        },
-    });
-    let bob = AuthPrincipal::User(AuthUser {
-        user_id: "parity-bob".to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec![],
-        scopes: vec!["ai:chat".to_owned()],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata {
-            tenant_id: Some("tenant-parity".to_owned()),
-            ..AccessTokenMetadata::default()
-        },
-    });
+    let alice = AuthPrincipal::from(
+        AuthUser::new("parity-alice".to_owned(), Uuid::new_v4())
+            .with_scopes(vec!["ai:chat".to_owned()])
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                tenant_id: Some("tenant-parity".to_owned()),
+                ..AccessTokenMetadata::default()
+            }),
+    );
+    let bob = AuthPrincipal::from(
+        AuthUser::new("parity-bob".to_owned(), Uuid::new_v4())
+            .with_scopes(vec!["ai:chat".to_owned()])
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                tenant_id: Some("tenant-parity".to_owned()),
+                ..AccessTokenMetadata::default()
+            }),
+    );
     let scope = AiScopeInput {
         kind: "workspace".to_owned(),
         id: "parity-triage".to_owned(),
@@ -2908,20 +2904,20 @@ async fn owned_database_usage_rollup_and_external_ingestion_roundtrip() {
             MfaAcceptance::Satisfied,
         )
         .expect("test assurance should validate");
-        AuthPrincipal::User(AuthUser {
-            user_id: subject.to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: vec![],
-            scopes: vec![],
-            session: SessionContext::default().with_assurance(assurance),
-            token_claims: AccessTokenMetadata {
-                auth_time: Some(now.unix_timestamp()),
-                amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
-                acr: Some("urn:durable-parity:loa:2".to_owned()),
-                tenant_id: Some(tenant_id.to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        })
+        AuthPrincipal::from(
+            AuthUser::new(subject.to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default().with_assurance(assurance))
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    auth_time: Some(now.unix_timestamp()),
+                    amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
+                    acr: Some("urn:durable-parity:loa:2".to_owned()),
+                    tenant_id: Some(tenant_id.to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        )
     }
 
     let Some((server, database)) = owned_database().await else {
@@ -3675,20 +3671,20 @@ async fn owned_database_scope_bounds_fit_mssql_index_key_limit() {
             MfaAcceptance::Satisfied,
         )
         .expect("test assurance should validate");
-        AuthPrincipal::User(AuthUser {
-            user_id: subject.to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: vec![],
-            scopes: vec![],
-            session: SessionContext::default().with_assurance(assurance),
-            token_claims: AccessTokenMetadata {
-                auth_time: Some(now.unix_timestamp()),
-                amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
-                acr: Some("urn:durable-parity:loa:2".to_owned()),
-                tenant_id,
-                ..AccessTokenMetadata::default()
-            },
-        })
+        AuthPrincipal::from(
+            AuthUser::new(subject.to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default().with_assurance(assurance))
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    auth_time: Some(now.unix_timestamp()),
+                    amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
+                    acr: Some("urn:durable-parity:loa:2".to_owned()),
+                    tenant_id,
+                    ..AccessTokenMetadata::default()
+                }),
+        )
     }
 
     let Some((server, database)) = owned_database().await else {

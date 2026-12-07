@@ -1258,17 +1258,19 @@ mod tests {
     ) {
         let now =
             OffsetDateTime::from_unix_timestamp(2_000_000_000).expect("test time should validate");
-        let principal = AuthPrincipal::User(AuthUser {
-            user_id: "remote-user".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: vec!["reader".to_owned()],
-            scopes: vec!["records:read".to_owned()],
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                tenant_id: Some("tenant-1".to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        });
+        let principal = AuthPrincipal::from(
+            AuthUser::new("remote-user".to_owned(), Uuid::new_v4())
+                .with_roles(vec!["reader".to_owned()])
+                .with_scopes(vec!["records:read".to_owned()])
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    tenant_id: Some("tenant-1".to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        );
         let target_id =
             GraphqlExecutionTargetId::parse("private-router").expect("target ID should parse");
         let target = GraphqlExecutionTarget {

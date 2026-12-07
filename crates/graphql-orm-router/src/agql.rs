@@ -4,10 +4,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use agql_auth::{
-    AccessTokenValidator, AuthError, HierarchicalScopeMatch, HierarchicalScopeValidationWarning,
-    ScopeMatch,
-};
+use agql_auth::{AccessTokenValidator, AuthError, HierarchicalScopeMatch, ScopeMatch};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 
@@ -231,14 +228,12 @@ impl AgqlScopeMatcher {
         let separator = matcher.options().separator;
         let wildcard = matcher.options().wildcard.as_str();
         validate_hierarchical_syntax(separator, wildcard)?;
-        // Auth warns for both whole-segment and embedded wildcards. Embedded
-        // wildcards now match literally and can remove an exact-only requirement.
-        for warning in matcher.validation_warnings() {
-            if let HierarchicalScopeValidationWarning::WildcardExactOnlyPattern { pattern } =
-                warning
-                && pattern
-                    .split(separator)
-                    .any(|segment| segment != wildcard && segment.contains(wildcard))
+        // Embedded wildcards match literally and can remove an exact-only
+        // requirement, so check the configured patterns directly.
+        for pattern in &matcher.options().exact_only_scope_patterns {
+            if pattern
+                .split(separator)
+                .any(|segment| segment != wildcard && segment.contains(wildcard))
             {
                 return Err(RouterError::new(
                     RouterErrorKind::InvalidConfiguration,
@@ -362,10 +357,11 @@ mod tests {
 
     #[test]
     fn hierarchical_adapter_refuses_wildcard_containing_separator() {
-        let matcher =
+        assert!(
             HierarchicalScopeMatch::new(HierarchicalScopeOptions::default().with_wildcard("*.*"))
-                .unwrap();
-        let error = AgqlScopeMatcher::hierarchical(matcher).unwrap_err();
+                .is_err()
+        );
+        let error = validate_hierarchical_syntax('.', "*.*").unwrap_err();
         assert_eq!(error.kind(), RouterErrorKind::InvalidConfiguration);
         assert!(
             error

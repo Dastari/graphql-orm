@@ -126,18 +126,16 @@ mod tests {
         }
     }
     fn principal(now: OffsetDateTime) -> AuthPrincipal {
-        AuthPrincipal::User(AuthUser {
-            user_id: "owner".into(),
-            session_id: Uuid::from_u128(1),
-            roles: vec![],
-            scopes: vec!["records.read".into()],
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                expires_at: Some(now + Duration::seconds(95)),
-                tenant_id: Some("tenant".into()),
-                ..Default::default()
-            },
-        })
+        AuthPrincipal::from(
+            AuthUser::new("owner", Uuid::from_u128(1))
+                .with_scopes(["records.read"])
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(now + Duration::seconds(95)),
+                    tenant_id: Some("tenant".into()),
+                    ..Default::default()
+                }),
+        )
     }
     async fn admit(
         principal: &AuthPrincipal,

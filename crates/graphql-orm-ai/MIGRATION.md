@@ -3,7 +3,7 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-07
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -11,6 +11,27 @@ supersedes: []
 # Migration Guide
 
 ## Breaking release (unreleased)
+
+### Adopt `agql-auth` `v0.28.0` (#1119)
+
+**Action needed** in AI 0.207.0 (skipping `0.206.0` reserved for an in-flight
+PR on `next/breaking`) for every host that passes `agql-auth` principals,
+references, or resolvers into `graphql-orm-ai`. No database or AI schema-module
+migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+- Update direct `agql-auth` dependencies to
+  `tag = "v0.28.0", version = "0.28.0"` (locked commit
+  `9069f57107e24d671e163173268d8a18adc35e07`) so host, ORM, AI, and router
+  resolve one `agql-auth` type universe.
+- Update construction and matches for boxed `AuthPrincipal::User(Box<AuthUser>)`
+  and `#[non_exhaustive]` `AuthPrincipal`, `AuthUser`, and `ApiTokenPrincipal`.
+- Ensure `CurrentPrincipalResolver` implementations populate
+  `token_claims.expires_at` and (when resolving a namespace-projected or
+  audience-bound user reference) `token_claims.audience` on resolved user
+  principals, because `agql-auth` `v0.28.0`'s `ResolvedPrincipal::new` rejects
+  expiry-less/expired principals and checks `reference.audience == metadata.audience`.
+
+[Workspace migration guide](../../MIGRATION.md#adopt-agql-auth-v0280-and-jsonwebtoken-12-1119)
 
 ### Opt-in `tool-media-image` feature for protected tool-result image decoding (#1035)
 

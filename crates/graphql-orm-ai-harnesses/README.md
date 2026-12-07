@@ -3,12 +3,17 @@ title: "graphql-orm-ai-harnesses"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-07
 review_by: 2027-06-05
 supersedes: []
 ---
 
 # `graphql-orm-ai-harnesses`
+
+Version 0.5.0 (skipping `0.4.0` on `main`) uses published `agql-auth` `v0.28.0`
+(commit `9069f57107e24d671e163173268d8a18adc35e07`) alongside `graphql-orm-ai`
+0.207.0 (#1119). Hosts that pass Auth types must adopt the same `agql-auth` Git
+tag. [Migration guide](MIGRATION.md#adopt-agql-auth-v0280-1119).
 
 Local-CLI AI harness control-plane drivers and optional local-transcript usage
 scanner implementing the Phase 1 contracts from `graphql-orm-ai`

@@ -2038,17 +2038,17 @@ mod tests {
     }
 
     fn resolved_principal(now: OffsetDateTime) -> ResolvedPrincipal {
-        let principal = AuthPrincipal::User(AuthUser {
-            user_id: SUBJECT.to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: vec![],
-            scopes: vec![],
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                tenant_id: Some(TENANT.to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        });
+        let principal = AuthPrincipal::from(
+            AuthUser::new(SUBJECT.to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    tenant_id: Some(TENANT.to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        );
         ResolvedPrincipal::new(principal.reference(), principal, now)
             .expect("matching fresh principal should resolve")
     }

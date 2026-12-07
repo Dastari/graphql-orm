@@ -120,7 +120,8 @@ impl BearerHarness {
             provider,
             trusted,
             untrusted,
-            public_key_as_secret: EncodingKey::from_secret(public_pem.as_bytes()),
+            public_key_as_secret: EncodingKey::from_secret(public_pem.as_bytes())
+                .expect("public PEM bytes are non-empty"),
             verifying,
             valid_token: String::new(),
         };

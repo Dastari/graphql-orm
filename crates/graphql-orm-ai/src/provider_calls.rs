@@ -7733,20 +7733,20 @@ type Record { recordId: ID!, subject: String! }
                 agql_auth::MfaAcceptance::Satisfied,
             )
             .expect("test assurance should validate");
-            let principal = AuthPrincipal::User(AuthUser {
-                user_id: "provider-user".to_owned(),
-                session_id: Uuid::new_v4(),
-                roles: vec![],
-                scopes: vec![],
-                session: SessionContext::default().with_assurance(assurance),
-                token_claims: AccessTokenMetadata {
-                    tenant_id: Some("provider-tenant".to_owned()),
-                    auth_time: Some(authenticated_at.unix_timestamp()),
-                    amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
-                    acr: Some("urn:test:loa:2".to_owned()),
-                    ..AccessTokenMetadata::default()
-                },
-            });
+            let principal = AuthPrincipal::from(
+                AuthUser::new("provider-user".to_owned(), Uuid::new_v4())
+                    .with_session(SessionContext::default().with_assurance(assurance))
+                    .with_token_claims(AccessTokenMetadata {
+                        expires_at: Some(
+                            time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                        ),
+                        tenant_id: Some("provider-tenant".to_owned()),
+                        auth_time: Some(authenticated_at.unix_timestamp()),
+                        amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
+                        acr: Some("urn:test:loa:2".to_owned()),
+                        ..AccessTokenMetadata::default()
+                    }),
+            );
             let scope = AiScope::new("tenant", "provider-tenant").with_tenant_id("provider-tenant");
             let session_id = AiSessionId::new();
             let run_id = AiRunId::new();
@@ -17488,17 +17488,17 @@ type Record { recordId: ID!, subject: String! }
                 .await,
             Err(AiError::NotFound)
         ));
-        let foreign_principal = AuthPrincipal::User(AuthUser {
-            user_id: "foreign-preview-user".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: vec![],
-            scopes: vec![],
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                tenant_id: Some("other-tenant".to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        });
+        let foreign_principal = AuthPrincipal::from(
+            AuthUser::new("foreign-preview-user".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    tenant_id: Some("other-tenant".to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        );
         assert!(matches!(
             preview_service
                 .result_preview(
@@ -20231,14 +20231,16 @@ type Record { recordId: ID!, subject: String! }
 
     #[test]
     fn parked_wait_request_is_opaque_exact_and_provider_retained_only() {
-        let principal = AuthPrincipal::User(AuthUser {
-            user_id: "parked-wait-owner".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: Vec::new(),
-            scopes: Vec::new(),
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata::default(),
-        });
+        let principal = AuthPrincipal::from(
+            AuthUser::new("parked-wait-owner".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    ..AccessTokenMetadata::default()
+                }),
+        );
         let lease = AiRunLease::test_running(principal.reference());
         let descriptor = AiProviderSessionDescriptor::new(
             ProviderKind::OpenAi,

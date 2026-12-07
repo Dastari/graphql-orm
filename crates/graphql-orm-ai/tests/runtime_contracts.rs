@@ -18,19 +18,18 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 fn principal(scopes: &[&str]) -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: "user-1".to_owned(),
-        session_id: Uuid::from_u128(1),
-        roles: vec![],
-        scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata {
-            tenant_id: Some("tenant-1".to_owned()),
-            resource_type: Some("project".to_owned()),
-            resource_id: Some("project-1".to_owned()),
-            ..AccessTokenMetadata::default()
-        },
-    })
+    AuthPrincipal::from(
+        AuthUser::new("user-1".to_owned(), Uuid::from_u128(1))
+            .with_scopes(scopes.iter().copied())
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                tenant_id: Some("tenant-1".to_owned()),
+                resource_type: Some("project".to_owned()),
+                resource_id: Some("project-1".to_owned()),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 struct Resolver(AuthPrincipal);

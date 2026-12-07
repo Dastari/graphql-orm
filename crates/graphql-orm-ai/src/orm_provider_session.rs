@@ -4526,17 +4526,17 @@ mod service {
                 .epoch_id();
             let now = OffsetDateTime::now_utc();
             let clock = Arc::new(FixedClock::new(now));
-            let principal = AuthPrincipal::User(AuthUser {
-                user_id: "parked-wait-owner".to_owned(),
-                session_id: Uuid::new_v4(),
-                roles: Vec::new(),
-                scopes: Vec::new(),
-                session: SessionContext::default(),
-                token_claims: AccessTokenMetadata {
-                    tenant_id: Some("parked-wait-tenant".to_owned()),
-                    ..AccessTokenMetadata::default()
-                },
-            });
+            let principal = AuthPrincipal::from(
+                AuthUser::new("parked-wait-owner".to_owned(), Uuid::new_v4())
+                    .with_session(SessionContext::default())
+                    .with_token_claims(AccessTokenMetadata {
+                        expires_at: Some(
+                            time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                        ),
+                        tenant_id: Some("parked-wait-tenant".to_owned()),
+                        ..AccessTokenMetadata::default()
+                    }),
+            );
             let scope = AiScope::new("workspace", "parked-wait-workspace")
                 .with_tenant_id("parked-wait-tenant");
             let service = Arc::new(
@@ -5370,17 +5370,17 @@ mod service {
         fn service_with_host_policy(fixture: &ParkFixture) -> Arc<OrmAiProviderSessionService> {
             let mut database = fixture.database.clone();
             database.set_entity_policy(RepositoryOnlyHostPolicy);
-            let principal = AuthPrincipal::User(AuthUser {
-                user_id: "parked-wait-owner".to_owned(),
-                session_id: Uuid::new_v4(),
-                roles: Vec::new(),
-                scopes: Vec::new(),
-                session: SessionContext::default(),
-                token_claims: AccessTokenMetadata {
-                    tenant_id: Some("parked-wait-tenant".to_owned()),
-                    ..AccessTokenMetadata::default()
-                },
-            });
+            let principal = AuthPrincipal::from(
+                AuthUser::new("parked-wait-owner".to_owned(), Uuid::new_v4())
+                    .with_session(SessionContext::default())
+                    .with_token_claims(AccessTokenMetadata {
+                        expires_at: Some(
+                            time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                        ),
+                        tenant_id: Some("parked-wait-tenant".to_owned()),
+                        ..AccessTokenMetadata::default()
+                    }),
+            );
             Arc::new(
                 OrmAiProviderSessionService::new(
                     database,

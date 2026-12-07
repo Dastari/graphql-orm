@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-07
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,6 +13,19 @@ supersedes: []
 This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
+
+## Unreleased - ORM/macros 0.304.0 (breaking release)
+
+- **Action needed — Breaking (#1119).** Adopted published `agql-auth` `v0.28.0`
+  (locked to commit `9069f57107e24d671e163173268d8a18adc35e07`) and
+  `jsonwebtoken = "=12.0.0"` (`rust_crypto`) across the workspace (`0.298.0`–
+  `0.303.0` remain reserved on `main`). Updated the optional `auth-agql` bridge
+  for boxed `AuthPrincipal::User(Box<AuthUser>)`, `#[non_exhaustive]` auth
+  enums/models, and `revalidate_sensitive_principal_with_deadline` so effective
+  expiry clamping (such as a shorter delegation parent expiry) is enforced
+  alongside strict grant/assurance invariance. No database or data migration is
+  needed.
+  [Migration](MIGRATION.md#adopt-agql-auth-v0280-and-jsonwebtoken-12-1119)
 
 ## Unreleased - ORM/macros 0.297.0 (breaking release)
 

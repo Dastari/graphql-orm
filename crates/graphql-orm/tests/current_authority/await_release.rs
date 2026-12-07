@@ -96,19 +96,17 @@ async fn issued_fixture() -> (AppSchema, Arc<Host>, AgqlAcceptedRequest) {
     )
     .unwrap();
     let issued = auth
-        .issue_session_for_user_with_scopes(
-            "user-1",
-            vec!["reader".into()],
-            vec!["records.read".into(), "records.write".into()],
-            Default::default(),
-            Default::default(),
+        .issue_session(
+            agql_auth::SessionIssueRequest::for_session_context("user-1", Default::default())
+                .with_roles(["reader"])
+                .with_scopes(["records.read", "records.write"]),
         )
         .await
         .unwrap();
     let accepted = auth
         .authenticate_access_token(&issued.access_token)
         .unwrap();
-    let fixture = fixture_for(AuthPrincipal::User(accepted), None, false).await;
+    let fixture = fixture_for(AuthPrincipal::from(accepted), None, false).await;
     fixture.1.clock.set(OffsetDateTime::now_utc());
     fixture
 }
@@ -280,24 +278,22 @@ async fn ordinary_current_session_proof_preserves_original_status_and_owned_ceil
         .unwrap()
         .with_additional_token_roles_provider(Arc::new(IssuedRoles));
     let issued = auth
-        .issue_session_for_user_with_metadata(
-            "user-1",
-            vec!["reader".into()],
-            vec!["records.read".into(), "records.write".into()],
-            Default::default(),
-            agql_auth::RefreshableTokenMetadata {
-                tenant_id: Some("tenant-1".into()),
-                correlation_id: Some("original-access-correlation".into()),
-                ..Default::default()
-            },
-            Default::default(),
+        .issue_session(
+            agql_auth::SessionIssueRequest::for_session_context("user-1", Default::default())
+                .with_roles(["reader"])
+                .with_scopes(["records.read", "records.write"])
+                .with_refreshable_metadata(agql_auth::RefreshableTokenMetadata {
+                    tenant_id: Some("tenant-1".into()),
+                    correlation_id: Some("original-access-correlation".into()),
+                    ..Default::default()
+                }),
         )
         .await
         .unwrap();
     let authenticated = auth
         .authenticate_access_token(&issued.access_token)
         .unwrap();
-    let (schema, host, bundle) = fixture_for(AuthPrincipal::User(authenticated), None, false).await;
+    let (schema, host, bundle) = fixture_for(AuthPrincipal::from(authenticated), None, false).await;
     host.clock.set(OffsetDateTime::now_utc());
     let now = host.clock.now();
     let original = bundle.clone();

@@ -3,12 +3,19 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-07
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.304.0 (skipping `0.298.0`–`0.303.0` on `main`) aligns the optional
+`auth-agql` bridge and tests with published `agql-auth` `v0.28.0` (commit
+`9069f57107e24d671e163173268d8a18adc35e07`) and `jsonwebtoken = "=12.0.0"`
+(#1119). Hosts that pass Auth types must adopt the same `agql-auth` Git tag and
+`jsonwebtoken` 12.
+[Migration](../../MIGRATION.md#adopt-agql-auth-v0280-and-jsonwebtoken-12-1119).
 
 Version 0.297.0 aligns with `graphql-orm-macros` 0.297.0 to reject full-text
 search declarations on `backend = "mssql"` and remaining legacy/no-op attribute

@@ -3,12 +3,23 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-07
 review_by: 2027-06-04
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.207.0 (breaking release)
+
+- **Breaking (Action needed, #1119):** Adopted published `agql-auth` `v0.28.0`
+  (commit `9069f57107e24d671e163173268d8a18adc35e07`) alongside `graphql-orm`
+  `0.304.0` (`0.206.0` remains reserved for an in-flight PR on `next/breaking`).
+  Updated principal-kind classification for `#[non_exhaustive]` `AuthPrincipal`
+  and aligned test/example fixtures with boxed `AuthPrincipal::User`, builder
+  constructors, and `ResolvedPrincipal::new` expiry validation. No schema or
+  data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+  [Migration](MIGRATION.md#adopt-agql-auth-v0280-1119)
 
 ## Unreleased - 0.205.0 (breaking release)
 

@@ -1449,17 +1449,17 @@ mod tests {
         crate::orm_runtime_recovery::open_test_epoch(&database).await;
 
         let now = OffsetDateTime::now_utc();
-        let principal = AuthPrincipal::User(AuthUser {
-            user_id: "context-user".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: Vec::new(),
-            scopes: Vec::new(),
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                tenant_id: Some("context-tenant".to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        });
+        let principal = AuthPrincipal::from(
+            AuthUser::new("context-user".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    tenant_id: Some("context-tenant".to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        );
         let scope = AiScope::new("tenant", "context-tenant").with_tenant_id("context-tenant");
         let session_id = Uuid::new_v4();
         let execution_selection = crate::AiSessionExecutionSelection::new(
@@ -1725,14 +1725,16 @@ mod tests {
             kind: "record".to_owned(),
             id: "r-compacted".to_owned(),
         };
-        let principal = AuthPrincipal::User(AuthUser {
-            user_id: "context-user".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: Vec::new(),
-            scopes: Vec::new(),
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata::default(),
-        });
+        let principal = AuthPrincipal::from(
+            AuthUser::new("context-user".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    ..AccessTokenMetadata::default()
+                }),
+        );
 
         // Message one carries the reference, stored as a handle block.
         let first_block =
