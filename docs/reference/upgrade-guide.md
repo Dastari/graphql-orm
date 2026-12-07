@@ -68,6 +68,18 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (ORM/macros 0.297.0, #542). Rejects full-text search
+  declarations on `backend = "mssql"` (`search(...)`, `searchable(...)`,
+  `search_json(...)`, `search_relation(...)`, `allow_search_document`,
+  `query_shapes` containing `"search"`, and `operation_authorization` targeting
+  `"search"`) and remaining legacy/no-op or malformed attribute forms (unknown
+  entity/field/`spatial` options, standalone `#[index]`/`#[unique_index]`, empty
+  `#[graphql_orm()]`/`#[backup()]`/`#[transform()]`/`#[filterable()]`,
+  malformed `#[db_column]`/`#[filterable = "..."]`, and arguments on bare field
+  marker attributes) at compile time with spanned diagnostics. Remove search
+  declarations from MSSQL entities (or gate them behind your crate's own
+  SQLite/PostgreSQL backend feature) and fix any flagged attribute.
+  [Migration](../../MIGRATION.md#reject-sql-server-search-declarations-and-legacy-no-op-attribute-forms-542)
 - **Action needed** (AI 0.205.0, #1035). Gates `image` (`=0.25.10`, JPEG/PNG
   codecs) behind the explicit opt-in `tool-media-image` feature on
   `graphql-orm-ai` (not in `default`). Builds without `tool-media-image`

@@ -1,0 +1,5 @@
+error: unsupported field graphql_orm option
+ --> tests/ui/legacy_noop_field_graphql_orm_unknown.rs:8:19
+  |
+8 |     #[graphql_orm(unknown_option)]
+  |                   ^^^^^^^^^^^^^^

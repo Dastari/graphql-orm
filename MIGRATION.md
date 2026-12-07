@@ -12,6 +12,58 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Reject SQL Server search declarations and legacy no-op attribute forms (#542)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.297.0 for SQL Server
+(`mssql`) entities that declared full-text search attributes, and for any entity
+using previously ignored legacy/no-op attribute forms.
+
+1. **SQL Server (`backend = "mssql"`) rejects full-text search declarations at
+   compile time.** Previously, declaring search attributes on an `mssql` entity
+   silently omitted native index maintenance and rebuild helpers while falling
+   back to unindexed scans. In 0.297.0, `GraphQLEntity`, `RepositoryEntity`,
+   `GraphQLSchemaEntity`, and `GraphQLOperations` emit a spanned compile error
+   pointing at the offending attribute whenever an `mssql` entity declares any
+   of:
+   - `#[graphql_orm(search(...))]`
+   - `#[graphql_entity(query_shapes = "...search...")]`
+   - `#[graphql_orm(operation_authorization(categories = ["search"], ...))]`
+   - `#[graphql_orm(searchable(...))]`
+   - `#[graphql_orm(search_json(...))]`
+   - `#[graphql_orm(search_relation(...))]`
+   - `#[graphql_orm(allow_search_document)]`
+
+   **How to update:** Remove full-text search declarations from SQL Server
+   entities, or gate them behind your crate's own SQLite/PostgreSQL backend
+   feature (for example `#[cfg_attr(any(feature = "my-sqlite", feature = "my-postgres"), ...)]`,
+   rather than `not(feature = "mssql")`, which checks your crate's own features
+   and breaks combined PostgreSQL + SQL Server builds). Full-text search on
+   SQLite and PostgreSQL is unchanged.
+
+2. **Legacy/no-op and malformed attribute forms are now compile errors.**
+   Previously, several macro attribute parsers silently ignored unknown bare
+   options or malformed attribute shapes instead of rejecting them:
+   - Unknown options inside `#[graphql_entity(...)]`, `#[repository_entity(...)]`,
+     entity-level `#[graphql_orm(...)]`, field-level `#[graphql_orm(...)]`, and
+     `#[graphql_orm(spatial(...))]`.
+   - Standalone `#[index(...)]` and `#[unique_index(...)]` attributes on structs
+     or fields (move them inside `#[graphql_entity(index(...))]` or
+     `#[repository_entity(index(...))]`).
+   - Empty `#[graphql_orm()]`, `#[backup()]`, `#[transform()]`, and
+     `#[filterable()]` attribute lists.
+   - Malformed `#[db_column]` forms such as `#[db_column("col")]` or
+     `#[db_column]` (use `#[db_column = "col"]` or
+     `#[graphql_orm(db_column = "col")]`).
+   - `#[filterable = "..."]` name-value form, which previously ignored the type
+     and defaulted to `"string"` (use `#[filterable]` or
+     `#[filterable(type = "...")]`), and duplicate `type = "..."` entries.
+   - Arguments passed to bare field marker attributes (`#[primary_key]`,
+     `#[sortable]`, `#[unique]`, `#[skip_db]`, `#[date_field]`,
+     `#[boolean_field]`, `#[json_field]`, `#[input_only]`).
+
+   **How to update:** Fix or remove any attribute flagged by the compiler using
+   the spanned diagnostic message. No database or data migration is required.
+
 ### Opt-in `tool-media-image` feature for protected tool-result image decoding (#1035)
 
 **Action needed** in `graphql-orm-ai` 0.205.0 for hosts that use protected

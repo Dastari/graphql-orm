@@ -41,7 +41,7 @@ mod owned_postgres;
         plural = "BoundedRows"
     )
 )]
-#[graphql_orm(search(index = false))]
+#[cfg_attr(not(feature = "mssql"), graphql_orm(search(index = false)))]
 struct BoundedRow {
     #[primary_key]
     #[graphql_orm(auto_generated = false)]
@@ -50,7 +50,7 @@ struct BoundedRow {
     id: String,
     #[filterable(type = "string")]
     owner: String,
-    #[graphql_orm(searchable(weight = "A"))]
+    #[cfg_attr(not(feature = "mssql"), graphql_orm(searchable(weight = "A")))]
     title: String,
 }
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -275,6 +275,7 @@ fn assert_budget_denial(response: async_graphql::Response) {
     assert_eq!(response.data, async_graphql::Value::Null);
 }
 const LIST: &str = "{ boundedRows(page: {limit: 1, offset: 2}) { edges {node {id owner}} pageInfo {totalCount hasNextPage hasPreviousPage} } }";
+#[cfg(not(feature = "mssql"))]
 const SEARCH: &str = "{ boundedRowsSearch(search: {query: \"needle\"}, page: {limit: 1, offset: 2}) { edges {node {id owner} score} pageInfo {totalCount hasNextPage hasPreviousPage} } }";
 #[tokio::test]
 async fn protected_list_and_fallback_search_enforce_actual_candidate_budgets()
@@ -292,41 +293,48 @@ async fn protected_list_and_fallback_search_enforce_actual_candidate_budgets()
         .await?;
     }
     let capture = Capture::default();
-    // Database-side RLS is not discoverable through the RowPolicy registry.
-    // Every generated fallback therefore requires the same explicit budget.
-    let no_policy = db.clone().with_read_query_observer(capture.clone());
-    assert_budget_denial(request(&no_policy, SEARCH).await);
-    assert!(capture.take().is_empty());
-    let no_policy_limited = no_policy
-        .clone()
-        .with_authorized_scan_config(AuthorizedScanConfig::new([11; 32], 4, 7));
-    assert_budget_denial(request(&no_policy_limited, SEARCH).await);
-    assert_eq!(
-        capture
-            .take()
-            .iter()
-            .map(|(_, count)| *count)
-            .sum::<usize>(),
-        7
-    );
-    let no_policy_bounded =
-        no_policy.with_authorized_scan_config(AuthorizedScanConfig::new([11; 32], 7, 64));
-    let response = request(&no_policy_bounded, SEARCH).await;
-    assert!(response.errors.is_empty(), "{:?}", response.errors);
-    assert_eq!(
-        response.data.into_json()?["boundedRowsSearch"]["pageInfo"]["totalCount"],
-        40
-    );
-    let reads = capture.take();
-    assert_eq!(reads.iter().map(|(_, count)| *count).sum::<usize>(), 40);
-    assert!(reads.iter().all(|(_, count)| *count <= 7));
+    #[cfg(not(feature = "mssql"))]
+    {
+        // Database-side RLS is not discoverable through the RowPolicy registry.
+        // Every generated fallback therefore requires the same explicit budget.
+        let no_policy = db.clone().with_read_query_observer(capture.clone());
+        assert_budget_denial(request(&no_policy, SEARCH).await);
+        assert!(capture.take().is_empty());
+        let no_policy_limited = no_policy
+            .clone()
+            .with_authorized_scan_config(AuthorizedScanConfig::new([11; 32], 4, 7));
+        assert_budget_denial(request(&no_policy_limited, SEARCH).await);
+        assert_eq!(
+            capture
+                .take()
+                .iter()
+                .map(|(_, count)| *count)
+                .sum::<usize>(),
+            7
+        );
+        let no_policy_bounded =
+            no_policy.with_authorized_scan_config(AuthorizedScanConfig::new([11; 32], 7, 64));
+        let response = request(&no_policy_bounded, SEARCH).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json()?["boundedRowsSearch"]["pageInfo"]["totalCount"],
+            40
+        );
+        let reads = capture.take();
+        assert_eq!(reads.iter().map(|(_, count)| *count).sum::<usize>(), 40);
+        assert!(reads.iter().all(|(_, count)| *count <= 7));
+    }
     let calls = Arc::new(AtomicUsize::new(0));
     db.set_row_policy(OwnedRowPolicy {
         complete: false,
         calls: calls.clone(),
     });
     let db = db.with_read_query_observer(capture.clone());
-    for query in [LIST, SEARCH] {
+    #[cfg(not(feature = "mssql"))]
+    let queries = [LIST, SEARCH];
+    #[cfg(feature = "mssql")]
+    let queries = [LIST];
+    for query in queries {
         assert_budget_denial(request(&db, query).await);
         assert!(
             capture.take().is_empty(),
@@ -358,21 +366,24 @@ async fn protected_list_and_fallback_search_enforce_actual_candidate_budgets()
         assert_eq!(reads.iter().map(|(_, count)| *count).sum::<usize>(), 40);
         assert!(reads.iter().all(|(_, count)| *count <= 7));
     }
-    execute(
-        &db,
-        "UPDATE bounded_candidate_rows SET title = 'needle needle needle needle' WHERE id = '039'",
-    )
-    .await?;
-    let bounded = db
-        .clone()
-        .with_authorized_scan_config(AuthorizedScanConfig::new([11; 32], 7, 64));
-    let response = request(&bounded, &SEARCH.replace("offset: 2", "offset: 0")).await;
-    assert!(response.errors.is_empty(), "{:?}", response.errors);
-    assert_eq!(
-        response.data.into_json()?["boundedRowsSearch"]["edges"][0]["node"]["id"],
-        "039"
-    );
-    capture.take();
+    #[cfg(not(feature = "mssql"))]
+    {
+        execute(
+            &db,
+            "UPDATE bounded_candidate_rows SET title = 'needle needle needle needle' WHERE id = '039'",
+        )
+        .await?;
+        let bounded = db
+            .clone()
+            .with_authorized_scan_config(AuthorizedScanConfig::new([11; 32], 7, 64));
+        let response = request(&bounded, &SEARCH.replace("offset: 2", "offset: 0")).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json()?["boundedRowsSearch"]["edges"][0]["node"]["id"],
+            "039"
+        );
+        capture.take();
+    }
     let mut complete = db.clone();
     complete.set_row_policy(OwnedRowPolicy {
         complete: true,
@@ -387,17 +398,21 @@ async fn protected_list_and_fallback_search_enforce_actual_candidate_budgets()
     );
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     capture.take();
-    let complete = complete.with_authorized_scan_config(AuthorizedScanConfig::new([11; 32], 4, 64));
-    let response = request(&complete, SEARCH).await;
-    assert!(response.errors.is_empty(), "{:?}", response.errors);
-    assert_eq!(
-        response.data.into_json()?["boundedRowsSearch"]["pageInfo"]["totalCount"],
-        10
-    );
-    assert_eq!(calls.load(Ordering::Relaxed), 0);
-    let reads = capture.take();
-    assert_eq!(reads.iter().map(|(_, count)| *count).sum::<usize>(), 10);
-    assert!(reads.iter().all(|(_, count)| *count <= 4));
+    #[cfg(not(feature = "mssql"))]
+    {
+        let complete =
+            complete.with_authorized_scan_config(AuthorizedScanConfig::new([11; 32], 4, 64));
+        let response = request(&complete, SEARCH).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json()?["boundedRowsSearch"]["pageInfo"]["totalCount"],
+            10
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        let reads = capture.take();
+        assert_eq!(reads.iter().map(|(_, count)| *count).sum::<usize>(), 10);
+        assert!(reads.iter().all(|(_, count)| *count <= 4));
+    }
     owner.cleanup()?;
     Ok(())
 }

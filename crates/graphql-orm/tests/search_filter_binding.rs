@@ -1,7 +1,7 @@
 //! Generated root search filters over physical names shared by the native
 //! search join, and query and search ordering over escaped primary keys.
-//! SQL Server uses the same filters and ordering with fallback ranking.
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+//! Full-text search is supported on SQLite and PostgreSQL.
+#![cfg(any(feature = "sqlite", feature = "postgres"))]
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
     all(feature = "sqlite", feature = "mssql"),

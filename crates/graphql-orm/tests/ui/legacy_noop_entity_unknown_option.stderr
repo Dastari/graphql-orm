@@ -1,0 +1,5 @@
+error: unsupported graphql_entity option
+ --> tests/ui/legacy_noop_entity_unknown_option.rs:4:57
+  |
+4 | #[graphql_entity(table = "records", backend = "sqlite", unknown_option)]
+  |                                                         ^^^^^^^^^^^^^^

@@ -14,6 +14,27 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.297.0 (breaking release)
+
+- **Action needed — Breaking (#542).** `graphql-orm-macros` now rejects full-text
+  search declarations on `backend = "mssql"` at compile time with spanned
+  diagnostics instead of silently generating no index maintenance or falling
+  back to unindexed scans. Rejected declarations include entity-level
+  `#[graphql_orm(search(...))]`, `query_shapes` containing `"search"`,
+  `operation_authorization` targeting category `"search"`, and field-level
+  `searchable(...)`, `search_json(...)`, `search_relation(...)`, and
+  `allow_search_document`. Also rejects remaining legacy/no-op attribute forms
+  at compile time with spanned diagnostics: unknown options in
+  `#[graphql_entity(...)]`, `#[repository_entity(...)]`, entity/field
+  `#[graphql_orm(...)]`, and `spatial(...)`; standalone `#[index]` /
+  `#[unique_index]` attributes; empty `#[graphql_orm()]`, `#[backup()]`,
+  `#[transform()]`, and `#[filterable()]`; malformed `#[db_column]` and
+  `#[filterable = "..."]` forms; and unexpected arguments on bare field marker
+  attributes (`#[primary_key]`, `#[sortable]`, `#[unique]`, `#[skip_db]`,
+  `#[date_field]`, `#[boolean_field]`, `#[json_field]`, `#[input_only]`).
+  SQLite and PostgreSQL search behavior is unchanged.
+  [Migration](MIGRATION.md#reject-sql-server-search-declarations-and-legacy-no-op-attribute-forms-542)
+
 ## Unreleased - ORM/macros 0.293.0 (breaking release)
 
 - **Action needed — Breaking (#1028).** Gated `geo`, `geo-types`, `geojson`,

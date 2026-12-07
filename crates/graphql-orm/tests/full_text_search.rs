@@ -143,7 +143,7 @@ struct SearchArticle {
     #[graphql_orm(searchable(weight = "B"))]
     pub body: Option<String>,
 
-    #[graphql_orm(boolean_field)]
+    #[boolean_field]
     #[filterable(type = "boolean")]
     pub published: bool,
 }
