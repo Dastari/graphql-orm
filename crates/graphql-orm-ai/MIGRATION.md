@@ -12,6 +12,43 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Opt-in `tool-media-image` feature for protected tool-result image decoding (#1035)
+
+**Action needed** in AI 0.205.0 for hosts that use protected tool-result image
+decoding (`AiResolvedToolImage::new`, `AiResolvedToolImage::decode_bounded`, or
+registered tools declaring `AiToolResultMediaPolicy`). No database or AI
+schema-module migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.204.0` is reserved for `main`).
+
+Previously, `graphql-orm-ai` unconditionally depended on `image = "=0.25.10"`
+with its JPEG and PNG codecs even for hosts that never decoded tool-result
+images. In 0.205.0, `image` is optional and gated behind the explicit opt-in
+`tool-media-image` feature (not in `default`):
+
+- Default (`sqlite`), `postgres`, and `mssql` builds without `tool-media-image`
+  do not compile or link `image`, `zune-jpeg`, `png`, or `fdeflate`.
+- When `tool-media-image` is disabled, `AiResolvedToolImage::new`,
+  `AiResolvedToolImage::decode_bounded`, media-declaring tool preflight, and
+  retained image reopening fail closed with `AiError::Forbidden` without
+  accepting unvalidated image bytes.
+
+Before:
+
+```toml
+graphql-orm-ai = { version = "0.203.0", default-features = false, features = ["sqlite", "provider-codex-app-server"] }
+```
+
+After (only for hosts that decode protected tool-result images):
+
+```toml
+graphql-orm-ai = { version = "0.205.0", default-features = false, features = ["sqlite", "provider-codex-app-server", "tool-media-image"] }
+```
+
+Hosts that do not use tool-result image decoding need no feature changes beyond
+updating to 0.205.0.
+
+[Workspace migration guide](../../MIGRATION.md#opt-in-tool-media-image-feature-for-protected-tool-result-image-decoding-1035)
+
 ### Sync main AI 0.200.0 into the breaking release
 
 **Action needed** for ORM deployments: apply AI schema module `0.91.0`.

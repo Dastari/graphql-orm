@@ -1,10 +1,15 @@
 use crate::{AiError, AiToolImageReference, AiToolResultMediaLimits};
+#[cfg(feature = "tool-media-image")]
 use image::{ImageDecoder, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "tool-media-image")]
 use sha2::{Digest, Sha256};
-use std::{fmt, io::Cursor, sync::Arc};
+#[cfg(feature = "tool-media-image")]
+use std::io::Cursor;
+use std::{fmt, sync::Arc};
 use uuid::Uuid;
 
+#[cfg(feature = "tool-media-image")]
 static POOL: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
 
 #[cfg(test)]
@@ -61,70 +66,102 @@ impl AiResolvedToolImage {
     /// are discarded and their permit stays held until that finite bounded decode ends.
     /// This avoids unbounded blocking queues and never admits a late positive result.
     ///
+    /// Requires the opt-in `tool-media-image` Cargo feature. When `tool-media-image` is
+    /// disabled, this fails closed with [`AiError::Forbidden`] without accepting unvalidated
+    /// bytes.
+    ///
     /// # Errors
-    /// Returns a safe error for a busy/cancelled decode, wrong metadata/content, or exceeded
-    /// static time/size/pixel bounds. Use this for bytes reopened from an owning remote boundary.
+    /// Returns a safe error when the `tool-media-image` feature is disabled, for a
+    /// busy/cancelled decode, wrong metadata/content, or exceeded static time/size/pixel
+    /// bounds. Use this for bytes reopened from an owning remote boundary.
     pub async fn decode_bounded(
         reference: AiToolImageReference,
         resource: AiToolMediaResourceId,
         bytes: impl Into<Arc<[u8]>>,
         limits: AiToolResultMediaLimits,
     ) -> Result<Self, AiError> {
-        let deadline = std::time::Instant::now()
-            + std::time::Duration::from_millis(limits.maximum_resolution_ms());
-        let permit = POOL
-            .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(2)))
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| AiError::ToolExecutionFailed)?;
-        let bytes = bytes.into();
-        if resource.reference != reference.reference() {
-            return Err(AiError::Forbidden);
+        #[cfg(not(feature = "tool-media-image"))]
+        {
+            let _ = (reference, resource, bytes.into(), limits);
+            Err(AiError::Forbidden)
         }
-        let work = tokio::task::spawn_blocking(move || -> Result<Self, AiError> {
-            let _permit = permit;
+        #[cfg(feature = "tool-media-image")]
+        {
+            let deadline = std::time::Instant::now()
+                + std::time::Duration::from_millis(limits.maximum_resolution_ms());
+            let permit = POOL
+                .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(2)))
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| AiError::ToolExecutionFailed)?;
+            let bytes = bytes.into();
+            if resource.reference != reference.reference() {
+                return Err(AiError::Forbidden);
+            }
+            let work = tokio::task::spawn_blocking(move || -> Result<Self, AiError> {
+                let _permit = permit;
+                decode_exact(&reference, &bytes, limits)?;
+                Ok(Self {
+                    reference,
+                    resource,
+                    bytes,
+                })
+            });
+            let resolved = tokio::time::timeout(
+                std::time::Duration::from_millis(limits.maximum_resolution_ms()),
+                work,
+            )
+            .await
+            .map_err(|_| AiError::ToolExecutionFailed)?
+            .map_err(|_| AiError::ToolExecutionFailed)??;
+            if std::time::Instant::now() >= deadline {
+                return Err(AiError::ToolExecutionFailed);
+            }
+            Ok(resolved)
+        }
+    }
+    /// Verifies exact JPEG/PNG bytes against descriptive metadata with hard dimension/allocation
+    /// ceilings. Never construct from a model-selected URL/path or cache between disclosures.
+    ///
+    /// Requires the opt-in `tool-media-image` Cargo feature. When `tool-media-image` is
+    /// disabled, this fails closed with [`AiError::Forbidden`] without accepting unvalidated
+    /// bytes.
+    ///
+    /// # Errors
+    /// Returns a safe error when the `tool-media-image` feature is disabled, for wrong
+    /// resource, digest/MIME/dimensions, malformed encoding, unsupported color depth, or
+    /// excessive bytes/decoded allocation.
+    pub fn new(
+        reference: AiToolImageReference,
+        resource: AiToolMediaResourceId,
+        bytes: impl Into<Arc<[u8]>>,
+    ) -> Result<Self, AiError> {
+        #[cfg(not(feature = "tool-media-image"))]
+        {
+            let _ = (reference, resource, bytes.into());
+            Err(AiError::Forbidden)
+        }
+        #[cfg(feature = "tool-media-image")]
+        {
+            let bytes = bytes.into();
+            if resource.reference != reference.reference() {
+                return Err(AiError::Forbidden);
+            }
+            let limits = AiToolResultMediaLimits::new(
+                4,
+                16 * 1024 * 1024,
+                8192,
+                16_000_000,
+                86_400_000,
+                5000,
+            )?;
             decode_exact(&reference, &bytes, limits)?;
             Ok(Self {
                 reference,
                 resource,
                 bytes,
             })
-        });
-        let resolved = tokio::time::timeout(
-            std::time::Duration::from_millis(limits.maximum_resolution_ms()),
-            work,
-        )
-        .await
-        .map_err(|_| AiError::ToolExecutionFailed)?
-        .map_err(|_| AiError::ToolExecutionFailed)??;
-        if std::time::Instant::now() >= deadline {
-            return Err(AiError::ToolExecutionFailed);
         }
-        Ok(resolved)
-    }
-    /// Verifies exact JPEG/PNG bytes against descriptive metadata with hard dimension/allocation
-    /// ceilings. Never construct from a model-selected URL/path or cache between disclosures.
-    ///
-    /// # Errors
-    /// Returns a safe error for wrong resource, digest/MIME/dimensions, malformed encoding,
-    /// unsupported color depth, or excessive bytes/decoded allocation.
-    pub fn new(
-        reference: AiToolImageReference,
-        resource: AiToolMediaResourceId,
-        bytes: impl Into<Arc<[u8]>>,
-    ) -> Result<Self, AiError> {
-        let bytes = bytes.into();
-        if resource.reference != reference.reference() {
-            return Err(AiError::Forbidden);
-        }
-        let limits =
-            AiToolResultMediaLimits::new(4, 16 * 1024 * 1024, 8192, 16_000_000, 86_400_000, 5000)?;
-        decode_exact(&reference, &bytes, limits)?;
-        Ok(Self {
-            reference,
-            resource,
-            bytes,
-        })
     }
     /// Original exact reference and checksum verified against these bytes.
     pub fn reference(&self) -> &AiToolImageReference {
@@ -167,6 +204,7 @@ impl fmt::Debug for AiResolvedToolImage {
             .finish()
     }
 }
+#[cfg(feature = "tool-media-image")]
 fn decode_exact(
     reference: &AiToolImageReference,
     bytes: &[u8],

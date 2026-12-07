@@ -12,6 +12,34 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Opt-in `tool-media-image` feature for protected tool-result image decoding (#1035)
+
+**Action needed** in `graphql-orm-ai` 0.205.0 for hosts that use protected
+tool-result image decoding (`AiResolvedToolImage::new`,
+`AiResolvedToolImage::decode_bounded`, or tools declaring
+`AiToolResultMediaPolicy`). No database or AI schema-module migration is needed
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`; `0.204.0` is reserved for `main`).
+
+`graphql-orm-ai` now gates `image` (`=0.25.10`, JPEG/PNG codecs) behind the
+opt-in `tool-media-image` feature instead of enabling it unconditionally. Builds
+without `tool-media-image` exclude `image`, `zune-jpeg`, `png`, and `fdeflate`
+and fail closed with `AiError::Forbidden` if tool-result image decoding,
+media-tool preflight, or retained image reopening is attempted.
+
+Before:
+
+```toml
+graphql-orm-ai = { version = "0.203.0", default-features = false, features = ["sqlite", "provider-codex-app-server"] }
+```
+
+After (only for hosts using protected tool-result image decoding):
+
+```toml
+graphql-orm-ai = { version = "0.205.0", default-features = false, features = ["sqlite", "provider-codex-app-server", "tool-media-image"] }
+```
+
+See the [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#opt-in-tool-media-image-feature-for-protected-tool-result-image-decoding-1035).
+
 ### Opt-in `spatial` feature for spatial columns and queries (#1028)
 
 **Action needed** in `graphql-orm` / `graphql-orm-macros` 0.293.0 for hosts that

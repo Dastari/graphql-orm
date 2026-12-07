@@ -7801,7 +7801,7 @@ fn registration_identity(registration: &AiCodexAppServerRegistration) -> String 
     hex::encode(hasher.finalize())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tool-media-image"))]
 #[path = "codex_tool_media.rs"]
 mod tool_media_tests;
 

@@ -644,6 +644,7 @@ jobs:
           GRAPHQL_ORM_ARGUMENT_CASE: PascalCase
           GRAPHQL_ORM_FIELD_CASE: PascalCase
       - run: cargo clippy -p graphql-orm-ai --all-targets --features provider-openai,provider-anthropic,provider-xai,provider-ollama,provider-openai-compatible,provider-chat-completions,local-harness -- -D warnings
+      - run: cargo clippy -p graphql-orm-ai --all-targets --features provider-codex-app-server,tool-media-image -- -D warnings
       - run: cargo clippy -p graphql-orm-operation-catalog -p graphql-orm-ai-tool-profiles --all-targets -- -D warnings
       - run: cargo nextest run -p graphql-orm-ai-harnesses --locked
       - run: cargo nextest run -p graphql-orm-ai-harnesses --locked --features local-transcript-scan
@@ -657,6 +658,7 @@ jobs:
       - run: cargo clippy -p graphql-orm-ai-harnesses --all-targets --locked -- -D warnings
       - run: cargo clippy -p graphql-orm-ai-harnesses --all-targets --locked --features local-transcript-scan -- -D warnings
       - run: RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-ai -p graphql-orm-ai-harnesses -p graphql-orm-operation-catalog -p graphql-orm-ai-tool-profiles --features graphql-orm-ai/provider-openai,graphql-orm-ai/provider-anthropic,graphql-orm-ai/provider-xai,graphql-orm-ai/provider-ollama,graphql-orm-ai/provider-openai-compatible,graphql-orm-ai/provider-chat-completions,graphql-orm-ai/local-harness,graphql-orm-ai-harnesses/local-transcript-scan --no-deps
+      - run: RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-ai --features tool-media-image --no-deps --locked
 
   ai-provider-tls:
     if: github.event_name != 'schedule'
@@ -788,7 +790,9 @@ jobs:
       - name: Check standalone library graphs without dev-dependency feature unification
         run: |
           cargo check -p graphql-orm-ai --no-default-features --features postgres,provider-openai --locked
+          cargo check -p graphql-orm-ai --no-default-features --features postgres,tool-media-image --locked
           cargo check -p graphql-orm-ai --no-default-features --features mssql --locked
+          cargo check -p graphql-orm-ai --no-default-features --features mssql,tool-media-image --locked
           cargo check -p graphql-orm-storage --no-default-features --features local,s3,smb,azure --locked
       - run: cargo check -p graphql-orm-ai -p graphql-orm --no-default-features --features graphql-orm-ai/sqlite,graphql-orm/mssql
       - run: cargo check -p graphql-orm-backup --no-default-features --features local,orm-postgres --locked

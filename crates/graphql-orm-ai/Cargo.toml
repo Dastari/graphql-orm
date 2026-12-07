@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm-ai"
-version = "0.203.0"
+version = "0.205.0"
 edition = "2024"
 authors = ["Toby Martin <toby@dastari.net>"]
 description = "Project-agnostic AI agent runtime for graphql-orm applications"
@@ -52,6 +52,8 @@ provider-tls-native = ["reqwest?/native-tls"]
 local-harness = []
 provider-codex-app-server = ["dep:base64", "tokio/io-util"]
 provider-grok-acp = []
+# Opt-in JPEG/PNG decoding and validation for protected tool-result images.
+tool-media-image = ["dep:image"]
 
 [dependencies]
 agql-auth = { workspace = true }
@@ -66,7 +68,7 @@ graphql-orm-ai-tool-profiles = { workspace = true }
 graphql-orm-operation-catalog = { workspace = true }
 graphql-orm-storage = { workspace = true }
 hex = "0.4"
-image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"], optional = true }
 hmac = { version = "0.12", optional = true }
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-fat", "tzdb-bundle-always"] }
 jsonschema = { version = "0.47", default-features = false }
