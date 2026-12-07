@@ -1,7 +1,22 @@
 //! Metadata-only proof for atomic expiry of a closed native checkpoint graph.
 
-use super::*;
+use std::collections::{HashMap, HashSet};
+
+use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
+use graphql_orm::graphql::filters::{StringFilter, UuidFilter};
+use uuid::Uuid;
+
+use super::validation::{
+    approval_state_is_terminal, run_state_is_retention_closed, tool_approval_states_match,
+    tool_call_state_is_terminal, validate_approval, validate_tool_step,
+};
 use crate::AiOrmBackend;
+use crate::AiRunState;
+use crate::orm_provider_session::{
+    AiProviderSessionBindingRecord, AiProviderSessionBindingRecordWhereInput,
+};
+use crate::orm_read_bounds::InternalReadBound as _;
+use crate::persistence::*;
 use graphql_orm::graphql::orm::RetentionContext;
 
 pub(super) const SOURCE: &str = "native_approval_provider_turn_persisted";

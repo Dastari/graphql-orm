@@ -4,27 +4,37 @@ kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
 last_reviewed: 2026-12-07
-review_by: 2027-06-06
+review_by: 2027-06-07
 supersedes: []
 ---
 
 # Changelog
 
-## Unreleased - 0.208.0
+## Unreleased - 0.209.0
 
-- **Internal structure (`orm_runs` module decomposition, #506):**
-  - Decomposed the `crates/graphql-orm-ai/src/orm_runs.rs` monolith into a thin
-    Rust 2018+ module root (`src/orm_runs.rs`) with explicit
-    visibility-preserving re-exports (no glob re-exports) and cohesive
-    submodules under `src/orm_runs/` (`types`, `prepared`, `lifecycle`,
-    `checkpoints`, `events`, `tool_calls`, `approvals`, `approval_handoff`,
-    `recovery`, `dependents`, `fencing`, plus existing `native_checkpoints` and
-    `tool_media`) and separated inline unit tests into `checkpoint_parity`,
-    `tests`, `tests_recovery_policy`, and `tests_native_approvals`.
-  - No public Rust API, SemVer, GraphQL SDL, authorization, fencing, or
-    behavioral changes.
-- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0` (versions
-  `0.205.0`–`0.207.0` are reserved on `next/breaking`).
+- **Internal structure (`orm_runs` and `orm_session_retention` module
+  decompositions, #506):** `0.208.0` is folded into this release; versions
+  `0.205.0`–`0.207.0` are reserved on `next/breaking`.
+  - Decomposed the 12,344-line `src/orm_runs.rs` monolith into a 58-line module
+    root with explicit visibility-preserving re-exports (no glob re-exports),
+    11 production submodules under `src/orm_runs/` (`types`, `prepared`,
+    `lifecycle`, `checkpoints`, `events`, `tool_calls`, `approvals`,
+    `approval_handoff`, `recovery`, `dependents`, `fencing`, alongside the
+    existing `native_checkpoints` and `tool_media`), and 4 test submodules
+    (`checkpoint_parity`, `tests`, `tests_recovery_policy`,
+    `tests_native_approvals`).
+  - Decomposed the 10,766-line `src/orm_session_retention.rs` monolith into a
+    36-line module root with explicit visibility-preserving re-exports, 10
+    production submodules under `src/orm_session_retention/` (`support`,
+    `limits`, `service`, `prune`, `tool_cleanup`, `provider_session`,
+    `finalize`, `checkpoints`, `expired_checkpoints`, `validation`, alongside
+    the existing `native_checkpoints` and `stored_responses`), and 6 SQLite test
+    submodules (`tests_support`, `tests_session_pruning`, `tests_attachments`,
+    `tests_native_checkpoints`, `tests_stored_responses`,
+    `tests_tool_and_raw`).
+  - No public Rust API, SemVer, GraphQL SDL, authorization, fencing,
+    retention, persistence, or behavioral changes.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
 
 ## Unreleased - 0.204.0
 

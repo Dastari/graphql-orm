@@ -105,6 +105,13 @@ Packages (changed in bold): **`graphql-orm` 0.306.0**; **`graphql-orm-macros` 0.
   behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02040-to-02080-internal-orm_runs-module-decomposition)
 
+- **No action** — AI 0.209.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+  versions `0.205.0`–`0.207.0` are reserved on `next/breaking` and `0.208.0` is
+  reserved for the concurrent `orm_runs.rs` decomposition) decomposes
+  `src/orm_session_retention.rs` into a thin Rust 2018+ module root and cohesive
+  submodules under `src/orm_session_retention/` with zero public Rust API,
+  GraphQL SDL, persistence, or behavioral changes (#506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02040-to-02090-session-retention-module-decomposition)
 - **No action** — ORM/macros 0.306.0 (skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release) allows exact SQLite
   `INTEGER -> REAL` live rebuild widening for non-primary-key,
   non-rowid-alias, non-generated columns when every widened integer row lies
