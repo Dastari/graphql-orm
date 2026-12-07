@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.300.0**; **`graphql-orm-macros` 0.300.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — ORM/macros 0.307.0 (skipping `0.301.0`–`0.306.0`, reserved on
+  concurrent branches) decomposes the internal
+  `graphql::orm::authorized_pagination` monolith into a thin module root plus
+  12 cohesive submodules under `src/graphql/orm/authorized_pagination/` with
+  explicit visibility-preserving re-exports, keeping all public API, SemVer,
+  pagination, cursor, keyset, authorization, and error behavior unchanged (refs
+  #1030).
+  [Migration](../../MIGRATION.md#03070-decompose-orm-authorized-pagination-module-into-cohesive-submodules)
 - **No action** — ORM/macros 0.300.0 (skipping `0.297.0`, reserved on
   `next/breaking`; `0.298.0` and `0.299.0` are folded into this release)
   improves `schema_roots!` ergonomics for large schemas (#1179): custom query,

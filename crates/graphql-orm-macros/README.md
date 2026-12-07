@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.307.0 aligns with
+[ORM 0.307.0](../../MIGRATION.md#03070-decompose-orm-authorized-pagination-module-into-cohesive-submodules).
+
 Version 0.300.0 chunks custom operation root lists in `schema_roots!` (groups
 of 12, with hierarchical grouping above 12 chunks), adds entity-level
 `queries = false` for write-only entities, adds `generated_subscriptions`

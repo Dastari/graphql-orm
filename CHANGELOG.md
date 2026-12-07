@@ -14,6 +14,21 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.307.0
+
+- **No action** (refs #1030). Decompose the internal ORM authorized-pagination
+  module (`crates/graphql-orm/src/graphql/orm/authorized_pagination.rs`, 7,647
+  lines) into a thin module root plus 12 cohesive submodules under
+  `crates/graphql-orm/src/graphql/orm/authorized_pagination/` (`row_sql.rs`,
+  `policy_sql.rs`, `budget.rs`, `closure.rs`, `predicate.rs`,
+  `relation_filter.rs`, `visibility.rs`, `keyset.rs`, `scan_cursor.rs`,
+  `execution.rs`, `predicate_tests.rs`, and `scan_cursor_tests.rs`) with
+  explicit visibility-preserving re-exports. Public API, SemVer, pagination,
+  cursor sealing/validation, keyset ordering, authorization/security logic,
+  error messages, and unit tests are unchanged (versions `0.301.0`–`0.306.0`
+  skipped to avoid concurrent branch reservations).
+  [Migration](MIGRATION.md#03070-decompose-orm-authorized-pagination-module-into-cohesive-submodules)
+
 ## Unreleased - ORM/macros 0.300.0
 
 - **No action** (refs #1179). Improve `schema_roots!` ergonomics for large

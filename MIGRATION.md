@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.307.0: Decompose ORM authorized-pagination module into cohesive submodules
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.301.0`–`0.306.0`, reserved on concurrent branches). Public API,
+SemVer, pagination, cursor sealing/validation, keyset ordering,
+authorization/security logic, error messages, and unit tests are unchanged.
+
+- **Internal authorized-pagination module decomposition (refs #1030):** split
+  the 7,647-line `graphql::orm::authorized_pagination` monolith into a thin
+  module root (`authorized_pagination.rs`) plus 12 cohesive submodules under
+  `crates/graphql-orm/src/graphql/orm/authorized_pagination/` (`row_sql.rs`,
+  `policy_sql.rs`, `budget.rs`, `closure.rs`, `predicate.rs`,
+  `relation_filter.rs`, `visibility.rs`, `keyset.rs`, `scan_cursor.rs`,
+  `execution.rs`, `predicate_tests.rs`, and `scan_cursor_tests.rs`) with
+  explicit visibility-preserving re-exports.
+
 ## 0.300.0: Large-schema `schema_roots!` ergonomics (chunked custom roots, write-only entities, and subscription exposure)
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together

@@ -10,6 +10,17 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.307.0 decomposes the internal `graphql::orm::authorized_pagination`
+monolith into a thin module root (`authorized_pagination.rs`) plus 12 cohesive
+submodules under `src/graphql/orm/authorized_pagination/` (`row_sql.rs`,
+`policy_sql.rs`, `budget.rs`, `closure.rs`, `predicate.rs`,
+`relation_filter.rs`, `visibility.rs`, `keyset.rs`, `scan_cursor.rs`,
+`execution.rs`, `predicate_tests.rs`, and `scan_cursor_tests.rs`) with explicit
+re-exports and no public API, SemVer, pagination, cursor, keyset,
+authorization, or error changes (refs #1030; skipping `0.301.0`–`0.306.0`,
+reserved on concurrent branches).
+[Migration](../../MIGRATION.md#03070-decompose-orm-authorized-pagination-module-into-cohesive-submodules).
+
 Version 0.300.0 improves `schema_roots!` ergonomics for large schemas (#1179):
 custom query, mutation, and subscription root lists are chunked in groups of 12
 (with hierarchical grouping above 12 chunks so no generated `MergedObject` or
