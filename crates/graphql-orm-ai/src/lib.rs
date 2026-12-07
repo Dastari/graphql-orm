@@ -380,12 +380,13 @@ pub(crate) use orm_provider_session::AiProviderSessionBindingRecord;
 pub use orm_provider_session::{
     AiProviderSessionBindingRecordAggregateField, AiProviderSessionBindingRecordChangedEvent,
     AiProviderSessionBindingRecordConnection, AiProviderSessionBindingRecordEdge,
-    AiProviderSessionBindingRecordMutations, AiProviderSessionBindingRecordOrderByInput,
-    AiProviderSessionBindingRecordOrderField, AiProviderSessionBindingRecordQueries,
-    AiProviderSessionBindingRecordResult, AiProviderSessionBindingRecordSubscriptions,
-    AiProviderSessionBindingRecordWhereInput, CreateAiProviderSessionBindingRecordInput,
-    DeleteGraphqlOrmAiProviderSessionBindingsResult, OrmAiProviderSessionService,
-    UpdateAiProviderSessionBindingRecordInput, UpdateGraphqlOrmAiProviderSessionBindingsResult,
+    AiProviderSessionBindingRecordKey, AiProviderSessionBindingRecordMutations,
+    AiProviderSessionBindingRecordOrderByInput, AiProviderSessionBindingRecordOrderField,
+    AiProviderSessionBindingRecordQueries, AiProviderSessionBindingRecordResult,
+    AiProviderSessionBindingRecordSubscriptions, AiProviderSessionBindingRecordWhereInput,
+    CreateAiProviderSessionBindingRecordInput, DeleteGraphqlOrmAiProviderSessionBindingsResult,
+    OrmAiProviderSessionService, UpdateAiProviderSessionBindingRecordInput,
+    UpdateGraphqlOrmAiProviderSessionBindingsResult,
 };
 pub use orm_restore::{
     AiRestoreAttachmentMetadataAuditLimits, AiRestoreCollectorLimits, AiRestorePolicyAuditLimits,
