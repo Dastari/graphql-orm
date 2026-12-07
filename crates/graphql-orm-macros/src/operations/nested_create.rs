@@ -444,6 +444,8 @@ pub(in crate::operations) struct ChildPipeline<'a> {
     pub(in crate::operations) input_arg_name: &'a str,
     pub(in crate::operations) create_input: &'a Ident,
     pub(in crate::operations) create_client_supplied: &'a TokenStream,
+    pub(in crate::operations) create_hook_input_key_id: &'a TokenStream,
+    pub(in crate::operations) create_hook_row_key_id: &'a TokenStream,
 }
 
 impl Child<'_> {
@@ -456,6 +458,8 @@ impl Child<'_> {
             input_arg_name,
             create_input,
             create_client_supplied,
+            create_hook_input_key_id,
+            create_hook_row_key_id,
         } = pipeline;
         let Child {
             keys,
@@ -593,6 +597,18 @@ impl Child<'_> {
                         binding: &Self::Binding,
                     ) -> bool {
                         #row_matches
+                    }
+
+                    fn __gom_nested_create_input_key_id(
+                        created_pk: &Self::Id,
+                    ) -> (::std::string::String, impl ::std::marker::Send) {
+                        #create_hook_input_key_id
+                    }
+
+                    fn __gom_nested_created_row_key_id(
+                        entity: &Self,
+                    ) -> (::std::string::String, impl ::std::marker::Send) {
+                        #create_hook_row_key_id
                     }
                 }
             };

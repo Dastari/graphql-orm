@@ -1356,3 +1356,185 @@ async fn nested_create_parent_transient_input_delivery_redaction_and_rollback() 
         );
     }
 }
+
+#[cfg(feature = "sqlite")]
+mod nested_create_hook_id {
+    use graphql_orm::futures::future::BoxFuture;
+    use graphql_orm::prelude::*;
+    use sqlx::sqlite::{SqliteTypeInfo, SqliteValueRef};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Key(i32);
+
+    impl Key {
+        #[allow(clippy::inherent_to_string_shadow_display)]
+        fn to_string(self) -> String {
+            format!("hook-{}", self.0)
+        }
+    }
+
+    impl std::fmt::Display for Key {
+        fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            std::fmt::Display::fmt(&self.0, out)
+        }
+    }
+
+    impl sqlx::Type<sqlx::Sqlite> for Key {
+        fn type_info() -> SqliteTypeInfo {
+            <String as sqlx::Type<sqlx::Sqlite>>::type_info()
+        }
+    }
+
+    impl sqlx::Decode<'_, sqlx::Sqlite> for Key {
+        fn decode(value: SqliteValueRef<'_>) -> Result<Self, sqlx::error::BoxDynError> {
+            let value = <String as sqlx::Decode<'_, sqlx::Sqlite>>::decode(value)?;
+            Ok(Self(value.parse()?))
+        }
+    }
+
+    #[async_graphql::Scalar]
+    impl async_graphql::ScalarType for Key {
+        fn parse(value: async_graphql::Value) -> async_graphql::InputValueResult<Self> {
+            match value {
+                async_graphql::Value::String(value) => value
+                    .parse::<i32>()
+                    .map(Self)
+                    .map_err(async_graphql::InputValueError::custom),
+                other => Err(async_graphql::InputValueError::expected_type(other)),
+            }
+        }
+
+        fn to_value(&self) -> async_graphql::Value {
+            async_graphql::Value::String(self.0.to_string())
+        }
+    }
+
+    #[derive(
+        GraphQLEntity,
+        GraphQLOperations,
+        GraphQLRelations,
+        graphql_orm::async_graphql::SimpleObject,
+        Clone,
+        Debug,
+        serde::Serialize,
+        serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "hook_orders",
+        plural = "HookOrders",
+        auth = "required"
+    )]
+    #[graphql(complex)]
+    struct HookOrder {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        id: String,
+        code: String,
+        #[relation(
+            target = "HookLine",
+            from = ["id"],
+            to = ["order_id"],
+            multiple,
+            nested_create,
+            emit_fk = false
+        )]
+        #[graphql(skip)]
+        #[serde(default)]
+        lines: Vec<HookLine>,
+    }
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "hook_lines",
+        plural = "HookLines",
+        auth = "required",
+        nested_create_keys = ["order_id"]
+    )]
+    struct HookLine {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        id: Key,
+        order_id: String,
+        note: String,
+    }
+
+    schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
+        query_custom_ops: [],
+        entities: [HookOrder, HookLine]
+    }
+
+    #[derive(Clone, Default)]
+    struct Seen(Arc<Mutex<Vec<String>>>);
+
+    impl MutationHook for Seen {
+        fn on_mutation<'a>(
+            &'a self,
+            _: Option<&'a async_graphql::Context<'_>>,
+            _: &'a mut MutationContext<'_>,
+            event: &'a MutationEvent,
+        ) -> BoxFuture<'a, async_graphql::Result<()>> {
+            Box::pin(async move {
+                self.0.lock().unwrap().push(format!(
+                    "{}:{:?}:{}",
+                    event.entity_name, event.phase, event.id
+                ));
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn nested_create_child_uses_inherent_key_to_string_in_both_hooks() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE hook_orders (id TEXT NOT NULL PRIMARY KEY, code TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE hook_lines (id TEXT NOT NULL PRIMARY KEY, order_id TEXT NOT NULL, note TEXT NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut db = graphql_orm::db::Database::<graphql_orm::SqliteBackend>::new(pool);
+        let seen = Seen::default();
+        db.set_mutation_hook(seen.clone());
+        let schema = schema_builder(db).finish();
+        let request = async_graphql::Request::new(
+            r#"mutation {
+                createHookOrder(input: {
+                    id: "7",
+                    code: "c",
+                    lines: [{ id: "9", note: "l" }]
+                }) {
+                    success
+                }
+            }"#,
+        )
+        .data(AuthSubject::new("nested-create-hook-id"));
+        let response = schema.execute(request).await;
+        assert!(response.errors.is_empty(), "{response:?}");
+        assert_eq!(
+            *seen.0.lock().unwrap(),
+            [
+                "HookOrder:Before:7",
+                "HookOrder:After:7",
+                "HookLine:Before:hook-9",
+                "HookLine:After:hook-9",
+            ]
+        );
+    }
+}

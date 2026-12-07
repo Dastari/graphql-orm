@@ -1,10 +1,10 @@
 //! Completing a generated nested create keeps its state alive without giving
 //! the resolver access to the admission used to dispatch its hooks, and
-//! nested-create prepare/group wrappers keep parent and child authorities
+//! nested-create prepare/write/group wrappers keep parent and child authorities
 //! private.
 use graphql_orm::__private::write_pipeline::{
     GeneratedNestedCreateChild, GeneratedNestedCreateParent, NestedCreatePrepareContext,
-    PreparedNestedCreateGroup, __run_generated_nested_create,
+    NestedCreateWriteContext, PreparedNestedCreateGroup, __run_generated_nested_create,
 };
 use graphql_orm::graphql::errors::MutationOutcomeTracker;
 use graphql_orm::graphql::orm::WriteBackend;
@@ -25,6 +25,10 @@ where
 
 fn extract_prepare_admission<B: WriteBackend>(prepare: &NestedCreatePrepareContext<'_, '_, B>) {
     let _ = prepare.admission;
+}
+
+fn extract_write_hook_ctx<B: WriteBackend>(write: &mut NestedCreateWriteContext<'_, '_, B>) {
+    let _ = &mut write.hook_ctx;
 }
 
 fn extract_child_authority<C, B>(group: PreparedNestedCreateGroup<C, B>)

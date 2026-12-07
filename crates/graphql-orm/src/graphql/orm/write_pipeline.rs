@@ -1003,6 +1003,10 @@ pub(crate) mod nested_create {
         ) -> bool;
 
         fn __gom_nested_row_matches_binding(row: &Self, binding: &Self::Binding) -> bool;
+
+        fn __gom_nested_create_input_key_id(key: &Self::Id) -> (String, impl Send);
+
+        fn __gom_nested_created_row_key_id(row: &Self) -> (String, impl Send);
     }
 
     struct PreparedNestedCreateChild<C: GeneratedNestedCreateChild<B>, B: WriteBackend> {
@@ -1229,18 +1233,21 @@ pub(crate) mod nested_create {
         let request = Some((child_ctx, &authority));
         let action = ChangeAction::Created;
 
-        tx.__run_generated_write_hook(
-            &entity,
-            request,
-            MutationPhase::Before,
-            action,
-            C::__gom_id_string(&key),
-            changes.clone(),
-            None,
-            None,
-        )
-        .await
-        .map_err(graphql_error_from_callback)?;
+        {
+            let (id, _key_state) = C::__gom_nested_create_input_key_id(&key);
+            tx.__run_generated_write_hook(
+                &entity,
+                request,
+                MutationPhase::Before,
+                action,
+                id,
+                changes.clone(),
+                None,
+                None,
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        }
 
         outcome.write_attempted();
         tx.execute(&sql, &values)
@@ -1268,18 +1275,21 @@ pub(crate) mod nested_create {
             .__gom_capture_state()
             .map_err(graphql_error_from_sqlx)?;
 
-        tx.__run_generated_write_hook(
-            &entity,
-            request,
-            MutationPhase::After,
-            action,
-            C::__gom_id_string(created.__gom_pk_ref()),
-            changes,
-            None,
-            Some(after),
-        )
-        .await
-        .map_err(graphql_error_from_callback)?;
+        {
+            let (id, _key_state) = C::__gom_nested_created_row_key_id(&created);
+            tx.__run_generated_write_hook(
+                &entity,
+                request,
+                MutationPhase::After,
+                action,
+                id,
+                changes,
+                None,
+                Some(after),
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        }
 
         C::__gom_queue_change(tx, action, &created)
             .await
@@ -1310,6 +1320,12 @@ pub(crate) mod nested_create {
         fn __gom_create_client_supplied(
             input: &<Self::Row as GeneratedSingleKeyRepository>::CreateInput,
         ) -> HashSet<&'static str>;
+
+        fn __gom_create_input_key_id(
+            key: &<Self::Row as GeneratedSingleKeyRepository>::Id,
+        ) -> (String, impl Send);
+
+        fn __gom_created_row_key_id(row: &Self::Row) -> (String, impl Send);
 
         fn __gom_prepare_children<'a, 'p, 'ctx>(
             ctx: &'a async_graphql::Context<'ctx>,
@@ -1419,18 +1435,21 @@ pub(crate) mod nested_create {
         let authority = Some((ctx, write.authority()));
         let action = ChangeAction::Created;
 
-        tx.__run_generated_write_hook(
-            entity,
-            authority,
-            MutationPhase::Before,
-            action,
-            T::Row::__gom_id_string(key),
-            changes.to_vec(),
-            None,
-            None,
-        )
-        .await
-        .map_err(graphql_error_from_callback)?;
+        {
+            let (id, _key_state) = T::__gom_create_input_key_id(key);
+            tx.__run_generated_write_hook(
+                entity,
+                authority,
+                MutationPhase::Before,
+                action,
+                id,
+                changes.to_vec(),
+                None,
+                None,
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        }
 
         outcome.write_attempted();
         tx.execute(sql, values)
@@ -1456,18 +1475,21 @@ pub(crate) mod nested_create {
         .map_err(graphql_error_from_callback)?;
         let after = row.__gom_capture_state().map_err(graphql_error_from_sqlx)?;
 
-        tx.__run_generated_write_hook(
-            entity,
-            authority,
-            MutationPhase::After,
-            action,
-            T::Row::__gom_id_string(row.__gom_pk_ref()),
-            changes.to_vec(),
-            None,
-            Some(after),
-        )
-        .await
-        .map_err(graphql_error_from_callback)?;
+        {
+            let (id, _key_state) = T::__gom_created_row_key_id(&row);
+            tx.__run_generated_write_hook(
+                entity,
+                authority,
+                MutationPhase::After,
+                action,
+                id,
+                changes.to_vec(),
+                None,
+                Some(after),
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        }
 
         T::Row::__gom_queue_change(tx, action, &row)
             .await

@@ -137,6 +137,8 @@ pub(in crate::operations) fn create(
             input_arg_name,
             create_input,
             create_client_supplied,
+            create_hook_input_key_id,
+            create_hook_row_key_id,
         })
     });
 
@@ -180,6 +182,18 @@ pub(in crate::operations) fn create(
                 fn __gom_create_client_supplied(input: &#create_input) -> ::std::collections::HashSet<&'static str> {
                     #create_client_supplied
                     __gom_client_supplied
+                }
+
+                fn __gom_create_input_key_id(
+                    created_pk: &#create_key_type,
+                ) -> (::std::string::String, impl ::std::marker::Send) {
+                    #create_hook_input_key_id
+                }
+
+                fn __gom_created_row_key_id(
+                    entity: &Self::Row,
+                ) -> (::std::string::String, impl ::std::marker::Send) {
+                    #create_hook_row_key_id
                 }
 
                 #[allow(unused_variables)]
