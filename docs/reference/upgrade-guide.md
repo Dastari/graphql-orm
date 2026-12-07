@@ -88,6 +88,17 @@ Packages (changed in bold): **`graphql-orm` 0.300.0**; **`graphql-orm-macros` 0.
   generated columns, and unchanged columns fail-closed under exact verification
   (#1140).
   [Migration](../../MIGRATION.md#03030-sqlite-live-rebuild-support-for-exact-integer-to-real-widening)
+- **No action** — ORM/macros 0.305.0 (skipping `0.301.0`–`0.304.0`, reserved on
+  concurrent branches) finishes centralizing all generated GraphQL write
+  families into the runtime write pipeline by moving `dependent_deletes`
+  single-row `update`, root `delete`, and cascade/`SET NULL` prepare-and-apply
+  steps into `graphql_orm::__private::write_pipeline`, removing `Hook::dispatch`
+  and token-stream re-parsing from `graphql-orm-macros`, and sealing
+  `MutationContext::__run_generated_write_hook` as `pub(crate)` while keeping
+  all authorization, `transient_input`, `delete_expected_version`, hook
+  ordering, rollback, journal, and SDL invariants unchanged (closes #724,
+  refs #677, #542).
+  [Migration](../../MIGRATION.md#03050-runtime-write-pipeline-for-dependent-deletes-and-sealed-hook-dispatch)
 - **No action** — ORM/macros 0.300.0 (skipping `0.297.0`, reserved on
   `next/breaking`; `0.298.0` and `0.299.0` are folded into this release)
   improves `schema_roots!` ergonomics for large schemas (#1179): custom query,

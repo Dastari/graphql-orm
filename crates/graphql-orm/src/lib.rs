@@ -299,12 +299,13 @@
 //! See the repository `README.md` and `docs/` directory for full examples,
 //! backend notes, relation batching, schema policies, and migration guidance.
 
-// In-crate tests that share the integration-test support files name the
-// crate as `graphql_orm`.
+// In-crate tests that share the integration-test support files or derive
+// entities name the crate as `graphql_orm`.
 #[cfg(all(
     test,
     any(
         feature = "owned-planning-replay",
+        feature = "sqlite",
         feature = "postgres",
         feature = "mssql"
     )
@@ -432,6 +433,12 @@ pub mod __private {
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
     #[doc(hidden)]
     pub mod write_pipeline {
+        #[cfg(any(feature = "sqlite", feature = "postgres"))]
+        pub use crate::graphql::orm::write_pipeline::dependent_delete::{
+            __prepare_dependent_write, __run_generated_dependent_delete,
+            __run_generated_dependent_delete_with_transient, __select_dependent_rows,
+            GeneratedDependentDeleteOutcome, GeneratedDependentWrite,
+        };
         pub use crate::graphql::orm::write_pipeline::graphql_upsert::{
             __run_generated_upsert, GeneratedUpsert, GeneratedUpsertOutcome, GeneratedUpsertState,
         };

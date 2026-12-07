@@ -1,0 +1,16 @@
+error[E0624]: method `__run_generated_write_hook` is private
+  --> tests/ui/write_pipeline/hook_dispatcher_is_private.rs:18:10
+   |
+18 |           .__run_generated_write_hook(
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^ private method
+   |
+  ::: src/graphql/orm/core.rs
+   |
+   | /     pub(crate) async fn __run_generated_write_hook(
+   | |         &mut self,
+   | |         entity: &super::GeneratedWriteEntity,
+   | |         request: Option<super::__GeneratedWriteRequestAuthority<'_, '_>>,
+...  |
+   | |         after_state: Option<EntityState>,
+   | |     ) -> async_graphql::Result<()> {
+   | |__________________________________- private method defined here

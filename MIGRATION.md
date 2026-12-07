@@ -32,6 +32,31 @@ supersedes: []
     column (`NULL`, `REAL`, `TEXT`, `BLOB`), generated columns, and all
     unchanged columns continue to require exact `(typeof, COLLATE BINARY, CAST AS BLOB)`
     preservation and fail closed on mismatch.
+## 0.305.0: Runtime write pipeline for dependent deletes and sealed hook dispatch
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.301.0`–`0.304.0`, reserved on concurrent branches). Public APIs,
+generated GraphQL SDL, operation catalogues, callback ordering, and
+authorization invariants remain unchanged.
+
+- **Runtime write pipeline for `dependent_deletes` and sealed hook dispatch (closes #724, refs #677, #542):**
+  generated `dependent_deletes` single-row `update` resolvers now reuse
+  `__run_generated_update` / `__run_generated_update_with_transient`, and
+  `dependent_deletes` root deletes, dependent row selection, and cascade /
+  `SET NULL` prepare-and-apply steps delegate to the doc-hidden runtime helpers
+  in `graphql_orm::__private::write_pipeline`
+  (`__run_generated_dependent_delete`,
+  `__run_generated_dependent_delete_with_transient`,
+  `__select_dependent_rows`, and `__prepare_dependent_write`). This removes
+  `Hook::dispatch` and token-stream re-parsing from `graphql-orm-macros`, cuts
+  10,946 expanded Rust lines across 11 `dependent_deletes` entities
+  (`tests/dependent_delete_repro.rs`, -995 lines/entity; 66 -> 0 generated hook
+  dispatch calls; 30 -> 0 generated prepared/committed helper structs), and
+  narrows `MutationContext::__run_generated_write_hook` to `pub(crate)` so host
+  crates cannot attach originating-request authority outside the runtime write
+  pipeline (unsupported callers that previously invoked the doc-hidden
+  macro-internal `__run_generated_write_hook` directly must use
+  `MutationContext::run_mutation_hook`).
 
 ## 0.300.0: Large-schema `schema_roots!` ergonomics (chunked custom roots, write-only entities, and subscription exposure)
 

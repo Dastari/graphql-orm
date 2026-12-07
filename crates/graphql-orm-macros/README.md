@@ -12,6 +12,14 @@ supersedes: []
 
 Version 0.303.0 aligns with
 [ORM 0.303.0](../../MIGRATION.md#03030-sqlite-live-rebuild-support-for-exact-integer-to-real-widening).
+Version 0.305.0 migrates the remaining `dependent_deletes` single-row `update`
+and `delete` expansions (and `StaticDeleteEntity` prepare/apply adapters) into
+`graphql_orm::__private::write_pipeline`, removes `Hook::dispatch` and
+token-stream re-parsing from `dependent_deletes.rs` (removing ~995 expanded
+Rust lines per `dependent_deletes` entity and leaving zero generated calls to
+`__run_generated_write_hook`; closes #724, refs #677, #542; skipping
+`0.301.0`–`0.304.0`, reserved on concurrent branches), and aligns with
+[ORM 0.305.0](../../MIGRATION.md#03050-runtime-write-pipeline-for-dependent-deletes-and-sealed-hook-dispatch).
 
 Version 0.300.0 chunks custom operation root lists in `schema_roots!` (groups
 of 12, with hierarchical grouping above 12 chunks), adds entity-level

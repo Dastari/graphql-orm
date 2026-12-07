@@ -3607,11 +3607,12 @@ where
     /// authority already presented.
     ///
     /// A [`GeneratedWriteAuthority`](super::GeneratedWriteAuthority) has no
-    /// public constructor. Only the pipeline's admission issues one, so a
-    /// caller that did not run it has no request to present.
-    #[doc(hidden)]
+    /// public constructor, and this dispatcher is crate-private (`pub(crate)`):
+    /// only runtime write-pipeline and repository helpers inside `graphql-orm`
+    /// invoke it, so host crates cannot attach originating-request authority
+    /// outside the pipeline.
     #[allow(clippy::too_many_arguments)]
-    pub async fn __run_generated_write_hook(
+    pub(crate) async fn __run_generated_write_hook(
         &mut self,
         entity: &super::GeneratedWriteEntity,
         request: Option<super::__GeneratedWriteRequestAuthority<'_, '_>>,
