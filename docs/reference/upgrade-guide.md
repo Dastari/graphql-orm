@@ -120,6 +120,14 @@ Packages (changed in bold): **`graphql-orm` 0.313.0**; **`graphql-orm-macros` 0.
   persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02090-to-02110-internal-provider_calls-module-decomposition)
 
+- **No action** — AI 0.212.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+  `0.210.0` is reserved by PR #1205 and `0.211.0` is reserved for the
+  concurrent `provider_calls.rs` decomposition) decomposes
+  `src/providers/codex_app_server.rs` into a 62-line Rust 2018+ module root
+  with explicit visibility-preserving re-exports and 11 production + 7 test
+  submodules under `src/providers/codex_app_server/` with zero public Rust API,
+  GraphQL SDL, persistence, protocol, or behavioral changes (#506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02090-to-02120-internal-providerscodex_app_server-module-decomposition)
 - **No action** — ORM/macros 0.313.0 (skipping `0.312.0`, reserved on
   `next/breaking`) hoists remaining per-entity repository write, search
   rebuild, changed-event queueing, and write-pipeline async state machines into
