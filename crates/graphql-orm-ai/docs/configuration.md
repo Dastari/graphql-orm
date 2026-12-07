@@ -28,7 +28,7 @@ authority.
 | `provider-tls-aws-lc`, `provider-tls-ring`, `provider-tls-native` | No | Provider HTTP TLS stack: rustls with aws-lc-rs, rustls with an explicit `ring` provider and the platform verifier, or the platform's native TLS. Exactly one is required by any adapter. |
 | `local-harness` | No | Installed, deployment-sandboxed JSON-lines driver; never a generic subprocess launcher. |
 | `provider-codex-app-server` | No | Experimental local Codex/app-server boundary; deployment owns installation, sandboxing, and credentials. |
-| `tool-media-image` | No | Opt-in JPEG/PNG decoding and validation (`image`) for protected tool-result images; disabled builds fail closed with `AiError::Forbidden`. |
+| `tool-media-image` | No | Opt-in JPEG/PNG decoding and validation (`image`) for protected tool-result images; disabled builds fail fast at startup (`AiError::InvalidConfiguration`) if media tools or resolvers are registered and fail closed with `AiError::Forbidden` at runtime. |
 
 Exactly one persistence backend is required. Provider features do not enable a
 provider or authorize egress.

@@ -2437,6 +2437,9 @@ impl AiRuntimeBuilder {
     /// Registers a trusted owning opener under one immutable logical resolver identity.
     /// Output JSON cannot select a resolver; only the registered fingerprint-bound profile can.
     ///
+    /// Note that [`Self::build`] requires the opt-in `tool-media-image` Cargo feature whenever a
+    /// tool-result media resolver or a tool declaring `result_media` is configured.
+    ///
     /// # Errors
     /// Returns a safe configuration error for duplicate or unsafe logical identities.
     pub fn tool_result_media_resolver(
@@ -2576,8 +2579,11 @@ impl AiRuntimeBuilder {
     /// # Errors
     ///
     /// Returns an error for a missing or invalid security dependency or
-    /// schema-module contract, or a registered GraphQL tool or typed
-    /// capability with a missing or mismatched target schema pin.
+    /// schema-module contract, a registered GraphQL tool or typed
+    /// capability with a missing or mismatched target schema pin, or
+    /// tool-result media configuration (tools declaring `result_media` or
+    /// registered `tool_result_media_resolver` entries) when the
+    /// `tool-media-image` feature is disabled.
     pub fn build(self) -> Result<AiRuntime, AiError> {
         let principal_resolver = self.principal_resolver.ok_or_else(|| {
             AiError::InvalidConfiguration("current-principal resolver is required".to_owned())
@@ -2659,6 +2665,18 @@ impl AiRuntimeBuilder {
                         "unknown or duplicate tool-result egress boundary".into(),
                     ));
                 }
+            }
+            if !cfg!(feature = "tool-media-image")
+                && (self
+                    .tool_catalog
+                    .descriptors()
+                    .any(|descriptor| descriptor.result_media.is_some())
+                    || !self.tool_result_media_resolvers.is_empty())
+            {
+                return Err(AiError::InvalidConfiguration(
+                    "tool-result media requires the graphql-orm-ai `tool-media-image` feature"
+                        .into(),
+                ));
             }
             if self
                 .tool_catalog

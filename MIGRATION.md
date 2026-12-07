@@ -66,17 +66,22 @@ using previously ignored legacy/no-op attribute forms.
 
 ### Opt-in `tool-media-image` feature for protected tool-result image decoding (#1035)
 
-**Action needed** in `graphql-orm-ai` 0.205.0 for hosts that use protected
-tool-result image decoding (`AiResolvedToolImage::new`,
-`AiResolvedToolImage::decode_bounded`, or tools declaring
-`AiToolResultMediaPolicy`). No database or AI schema-module migration is needed
-(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`; `0.204.0` is reserved for `main`).
+**Action needed** in `graphql-orm-ai` 0.205.0 / 0.206.0 for hosts that use
+protected tool-result image decoding (`AiResolvedToolImage::new`,
+`AiResolvedToolImage::decode_bounded`, `AiRuntimeBuilder::tool_result_media_resolver`,
+or tools declaring `AiToolResultMediaPolicy`). No database or AI schema-module
+migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`; `0.204.0` is
+reserved for `main`).
 
 `graphql-orm-ai` now gates `image` (`=0.25.10`, JPEG/PNG codecs) behind the
 opt-in `tool-media-image` feature instead of enabling it unconditionally. Builds
-without `tool-media-image` exclude `image`, `zune-jpeg`, `png`, and `fdeflate`
-and fail closed with `AiError::Forbidden` if tool-result image decoding,
-media-tool preflight, or retained image reopening is attempted.
+without `tool-media-image` exclude `image`, `zune-jpeg`, `png`, and `fdeflate`,
+fail fast at startup in `AiRuntimeBuilder::build` with
+`AiError::InvalidConfiguration` naming `tool-media-image` if any registered
+tool declares `result_media` or any `tool_result_media_resolver` is configured
+(0.206.0), and retain `AiError::Forbidden` defense-in-depth guards if
+tool-result image decoding, media-tool preflight, or retained image reopening
+is attempted.
 
 Before:
 
@@ -87,7 +92,7 @@ graphql-orm-ai = { version = "0.203.0", default-features = false, features = ["s
 After (only for hosts using protected tool-result image decoding):
 
 ```toml
-graphql-orm-ai = { version = "0.205.0", default-features = false, features = ["sqlite", "provider-codex-app-server", "tool-media-image"] }
+graphql-orm-ai = { version = "0.206.0", default-features = false, features = ["sqlite", "provider-codex-app-server", "tool-media-image"] }
 ```
 
 See the [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#opt-in-tool-media-image-feature-for-protected-tool-result-image-decoding-1035).

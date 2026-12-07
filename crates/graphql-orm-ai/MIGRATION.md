@@ -14,22 +14,28 @@ supersedes: []
 
 ### Opt-in `tool-media-image` feature for protected tool-result image decoding (#1035)
 
-**Action needed** in AI 0.205.0 for hosts that use protected tool-result image
-decoding (`AiResolvedToolImage::new`, `AiResolvedToolImage::decode_bounded`, or
-registered tools declaring `AiToolResultMediaPolicy`). No database or AI
+**Action needed** in AI 0.205.0 / 0.206.0 for hosts that use protected
+tool-result image decoding (`AiResolvedToolImage::new`,
+`AiResolvedToolImage::decode_bounded`, `AiRuntimeBuilder::tool_result_media_resolver`,
+or registered tools declaring `AiToolResultMediaPolicy`). No database or AI
 schema-module migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.204.0` is reserved for `main`).
 
 Previously, `graphql-orm-ai` unconditionally depended on `image = "=0.25.10"`
 with its JPEG and PNG codecs even for hosts that never decoded tool-result
-images. In 0.205.0, `image` is optional and gated behind the explicit opt-in
-`tool-media-image` feature (not in `default`):
+images. In 0.205.0 / 0.206.0, `image` is optional and gated behind the explicit
+opt-in `tool-media-image` feature (not in `default`):
 
 - Default (`sqlite`), `postgres`, and `mssql` builds without `tool-media-image`
   do not compile or link `image`, `zune-jpeg`, `png`, or `fdeflate`.
-- When `tool-media-image` is disabled, `AiResolvedToolImage::new`,
+- When `tool-media-image` is disabled, misconfigured hosts fail fast at startup
+  in `AiRuntimeBuilder::build` with `AiError::InvalidConfiguration` naming the
+  `graphql-orm-ai` `tool-media-image` feature if any registered tool declares
+  `result_media` or any `tool_result_media_resolver` is configured (0.206.0).
+  Legitimate non-media runtimes build normally.
+- As defense-in-depth, `AiResolvedToolImage::new`,
   `AiResolvedToolImage::decode_bounded`, media-declaring tool preflight, and
-  retained image reopening fail closed with `AiError::Forbidden` without
+  retained image reopening also fail closed with `AiError::Forbidden` without
   accepting unvalidated image bytes.
 
 Before:
@@ -41,11 +47,11 @@ graphql-orm-ai = { version = "0.203.0", default-features = false, features = ["s
 After (only for hosts that decode protected tool-result images):
 
 ```toml
-graphql-orm-ai = { version = "0.205.0", default-features = false, features = ["sqlite", "provider-codex-app-server", "tool-media-image"] }
+graphql-orm-ai = { version = "0.206.0", default-features = false, features = ["sqlite", "provider-codex-app-server", "tool-media-image"] }
 ```
 
 Hosts that do not use tool-result image decoding need no feature changes beyond
-updating to 0.205.0.
+updating to 0.206.0.
 
 [Workspace migration guide](../../MIGRATION.md#opt-in-tool-media-image-feature-for-protected-tool-result-image-decoding-1035)
 
