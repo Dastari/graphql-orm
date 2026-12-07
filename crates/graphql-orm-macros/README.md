@@ -20,6 +20,8 @@ Rust lines per `dependent_deletes` entity and leaving zero generated calls to
 `__run_generated_write_hook`; closes #724, refs #677, #542; skipping
 `0.301.0`–`0.304.0`, reserved on concurrent branches), and aligns with
 [ORM 0.305.0](../../MIGRATION.md#03050-runtime-write-pipeline-for-dependent-deletes-and-sealed-hook-dispatch).
+Version 0.306.0 aligns with
+[ORM 0.306.0](../../MIGRATION.md#03060-decompose-orm-query-module-into-cohesive-submodules).
 
 Version 0.300.0 chunks custom operation root lists in `schema_roots!` (groups
 of 12, with hierarchical grouping above 12 chunks), adds entity-level

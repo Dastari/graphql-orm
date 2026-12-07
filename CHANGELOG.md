@@ -50,6 +50,19 @@ for historical context.
   (`tests/dependent_delete_repro.rs`, -995 lines/entity; versions
   `0.301.0`–`0.304.0` skipped as reserved on concurrent branches).
   [Migration](MIGRATION.md#03050-runtime-write-pipeline-for-dependent-deletes-and-sealed-hook-dispatch)
+## Unreleased - ORM/macros 0.306.0
+
+- **No action** (refs #1030). Decompose the internal ORM query module
+  (`crates/graphql-orm/src/graphql/orm/query.rs`, 9,181 lines) into a thin
+  module root plus 14 cohesive submodules under
+  `crates/graphql-orm/src/graphql/orm/query/` (`traits.rs`, `repository.rs`,
+  `expressions.rs`, `filter_sql.rs`, `pagination.rs`, `keyset.rs`, `render.rs`,
+  `aggregate.rs`, `projection.rs`, `entity_query.rs`, `entity_query_read.rs`,
+  `entity_query_write.rs`, `find.rs`, and `tests.rs`) with explicit
+  re-exports. Public API, SemVer, SQL rendering, filtering, authorization
+  checks, error messages, and unit tests are unchanged (versions
+  `0.301.0`–`0.305.0` skipped to avoid concurrent branch reservations).
+  [Migration](MIGRATION.md#03060-decompose-orm-query-module-into-cohesive-submodules)
 
 ## Unreleased - ORM/macros 0.300.0
 
