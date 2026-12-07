@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.308.0 (skipping `0.307.0`, reserved on PR #1192) aligns with
+[ORM 0.308.0](../../MIGRATION.md#03080-integration-test-harnesses-slice-4).
+
 Version 0.306.0 migrates the remaining `dependent_deletes` single-row `update`
 and `delete` expansions (and `StaticDeleteEntity` prepare/apply adapters) into
 `graphql_orm::__private::write_pipeline`, removes `Hook::dispatch` and

@@ -10,6 +10,18 @@ supersedes: []
 
 # Migration Guide
 
+## 0.308.0: Integration test harnesses (Slice 4)
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.307.0`, reserved on PR #1192). Public APIs, GraphQL SDL,
+operation catalogues, and authorization invariants remain unchanged. Repository
+contributors can run the grouped harnesses with
+`cargo test -p graphql-orm --test filter_spatial_and_redaction_contracts`,
+`cargo test -p graphql-orm --test read_authority_and_partition_contracts`,
+`cargo test -p graphql-orm --test schema_and_storage_evolution_contracts`, and
+`cargo test -p graphql-orm --test write_pipeline_contracts`.
+[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
 ## 0.306.0: SQLite harnesses, migrations and query module decomposition, exact INTEGER to REAL SQLite rebuilds, and sealed dependent-delete write pipeline
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together

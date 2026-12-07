@@ -10,12 +10,9 @@
 ))]
 
 #[cfg(feature = "mssql")]
-#[allow(dead_code)]
-#[path = "support/owned_mssql.rs"]
-mod owned_mssql;
+use super::owned_mssql;
 #[cfg(feature = "postgres")]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
+use super::owned_postgres;
 
 use std::sync::{Arc, Mutex};
 
