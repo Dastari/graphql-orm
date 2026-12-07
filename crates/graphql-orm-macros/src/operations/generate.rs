@@ -45,8 +45,8 @@ use super::validation::{
 };
 use super::write_fields::{WriteFieldsInput, WriteFieldsPlan, build_write_fields_plan};
 use crate::backend::{
-    BackendKind, backend_marker_tokens, backend_pool_type_tokens, backend_render_identifier_path,
-    resolve_backend,
+    BackendKind, backend_delimit_identifier_path, backend_marker_tokens, backend_pool_type_tokens,
+    backend_render_identifier_path, backend_select_column_sql, resolve_backend,
 };
 use crate::entity::{
     is_byte_vec_type, is_uuid_type, parse_entity_metadata, parse_field_metadata,
@@ -563,25 +563,27 @@ fn generate_graphql_operations_unfiltered(
             expected_version_binding.clone(),
         )
     };
-    let managed_version_column_option = match &managed_version_field {
-        Some((_, _, column)) => quote! { ::std::option::Option::Some(#column) },
+    let managed_version_column = managed_version_field
+        .as_ref()
+        .map(|(_, _, column)| column.as_str());
+    let managed_version_column_option = match managed_version_column {
+        Some(column) => quote! { ::std::option::Option::Some(#column) },
         None => quote! { ::std::option::Option::None },
     };
-    let version_assignment = |target: proc_macro2::TokenStream| {
-        if managed_version_field.is_some() {
+    let version_assignment_tokens = match managed_version_column {
+        Some(column) => {
+            let quoted = backend_delimit_identifier_path(backend, column);
+            let assignment = format!("{quoted} = {quoted} + 1");
             quote! {
-                if let ::std::option::Option::Some(assignment) = #target::__gom_managed_version_assignment() {
-                    set_clauses.push(assignment);
-                }
+                set_clauses.push(::std::string::String::from(#assignment));
             }
-        } else {
-            quote! {}
         }
+        None => quote! {},
     };
-    let repository_version_assignment = version_assignment(quote! { Self });
-    let graphql_version_assignment = version_assignment(quote! { #struct_name });
+    let repository_version_assignment = version_assignment_tokens.clone();
+    let graphql_version_assignment = version_assignment_tokens;
     let managed_version_helper_methods =
-        emit_managed_version_helper_methods(&backend_marker, managed_version_field.as_ref());
+        emit_managed_version_helper_methods(backend, managed_version_field.as_ref());
     if let Some((_, ty, _)) = &version_field
         && !matches!(ty, syn::Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "i64"))
     {
@@ -707,7 +709,7 @@ fn generate_graphql_operations_unfiltered(
             ctx,
             #entity_result_field_name,
             result.entity.take(),
-            &#struct_name::__gom_key_where_clause(),
+            #struct_name::__gom_key_where_clause(),
             #struct_name::__gom_subscription_key_values,
         ).await {
             ::std::result::Result::Ok(__gom_entity) => __gom_entity,
@@ -916,7 +918,6 @@ fn generate_graphql_operations_unfiltered(
     let key_condition_method = emit_key_condition_method(
         backend,
         struct_name,
-        &backend_marker,
         &key_type,
         &primary_key_fields,
         first_primary_key,
@@ -979,11 +980,14 @@ fn generate_graphql_operations_unfiltered(
         update_assignments_shared_with_graphql,
         update_assignments_repo_call,
         update_assignments_graphql_call,
-        has_updated_at_column,
+        upsert_clock_expr,
         upsert_clock,
         repository_updated_at,
         graphql_updated_at,
         insert_sql,
+        upsert_insert_columns,
+        upsert_insert_values_numbered,
+        upsert_update_columns,
         create_mutation_field_literals,
         created_pk_init,
         prepend_pk_bind,
@@ -1011,8 +1015,7 @@ fn generate_graphql_operations_unfiltered(
         supports_nested_create,
         nested_create: &nested_create,
     })?;
-    // Column list for SQL (unused now but kept for reference)
-    let column_names: Vec<String> = fields
+    let select_columns: Vec<String> = fields
         .iter()
         .filter_map(|f| {
             let meta = parse_field_metadata(f).ok()?;
@@ -1020,10 +1023,26 @@ fn generate_graphql_operations_unfiltered(
                 return None;
             }
             let name = f.ident.as_ref()?.to_string();
-            Some(meta.db_column.unwrap_or(name))
+            let db_col = meta.db_column.unwrap_or(name);
+            Some(backend_select_column_sql(
+                backend,
+                &db_col,
+                meta.spatial.is_some(),
+                meta.mssql_money,
+            ))
         })
         .collect();
-    let _columns_str = column_names.join(", ");
+    let select_columns_sql = select_columns.join(", ");
+    let composite_select_columns_sql = if backend == BackendKind::Mssql {
+        select_columns_sql.clone()
+    } else {
+        select_columns
+            .iter()
+            .map(|column| backend_delimit_identifier_path(backend, column))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let cas_output_columns_sql = composite_select_columns_sql.clone();
 
     // Generate additional type names
     let edge_type = quote::format_ident!("{}Edge", struct_name);
@@ -1296,12 +1315,21 @@ fn generate_graphql_operations_unfiltered(
     );
     let (upsert_repository_method, upsert_trait_impl) =
         emit_upsert_repository_and_trait(UpsertRepositoryInput {
+            backend,
             struct_name,
             backend_marker: &backend_marker,
+            table_name,
+            sql_table_name: &sql_table_name,
+            select_columns_sql: &select_columns_sql,
             create_input: &create_input,
             upsert_config: upsert_config.as_ref(),
             composite_repository_mutations,
             upsert_key_column_literals: &upsert_key_column_literals,
+            upsert_insert_columns: &upsert_insert_columns,
+            upsert_insert_values_numbered: &upsert_insert_values_numbered,
+            upsert_update_columns: &upsert_update_columns,
+            upsert_clock_expr,
+            managed_version_column,
             upsert_insert_column_literals: &upsert_insert_column_literals,
             upsert_insert_value_literals: &upsert_insert_value_literals,
             upsert_conflict_column_literals: &upsert_conflict_column_literals,
@@ -1320,8 +1348,12 @@ fn generate_graphql_operations_unfiltered(
             queue_changed_event_is_async,
         });
     let (cas_helper_methods, cas_trait_impl) = emit_cas_surface(
+        backend,
         struct_name,
         &backend_marker,
+        table_name,
+        pk_column,
+        &cas_output_columns_sql,
         &pk_type_ty,
         &where_input,
         &update_input,
@@ -1397,7 +1429,7 @@ fn generate_graphql_operations_unfiltered(
             ctx,
             #entity_result_field_name,
             ::std::option::Option::Some(entity),
-            &#struct_name::__gom_key_where_clause(),
+            #struct_name::__gom_key_where_clause(),
             #struct_name::__gom_subscription_key_values,
         ).await {
             ::std::result::Result::Ok(__gom_entity) => __gom_entity,
@@ -1562,9 +1594,13 @@ fn generate_graphql_operations_unfiltered(
             argument_case,
         });
     let append_only_surface = emit_append_only_surface(AppendOnlySurfaceInput {
+        backend,
         entity_meta: &entity_meta,
         struct_name,
         entity_name_lit: &entity_name_lit,
+        sql_table_name: &sql_table_name,
+        select_columns_sql: &select_columns_sql,
+        primary_key_fields: &primary_key_fields,
         backend_marker: &backend_marker,
         has_composite_primary_key,
         mutations_disabled,
@@ -1613,7 +1649,10 @@ fn generate_graphql_operations_unfiltered(
     });
     let composite_mutation_surface =
         emit_composite_mutation_surface(CompositeMutationSurfaceInput {
+            backend,
             composite_repository_mutations,
+            table_name,
+            composite_select_columns_sql: &composite_select_columns_sql,
             primary_key_fields: &primary_key_fields,
             upsert_config: upsert_config.as_ref(),
             struct_name,
@@ -1634,14 +1673,17 @@ fn generate_graphql_operations_unfiltered(
             changed_replay,
             upsert_helper_methods: &upsert_helper_methods,
             upsert_repository_method: &upsert_repository_method,
+            upsert_insert_columns: &upsert_insert_columns,
+            upsert_insert_values_numbered: &upsert_insert_values_numbered,
             upsert_insert_column_literals: &upsert_insert_column_literals,
             upsert_insert_value_literals: &upsert_insert_value_literals,
             create_mutation_field_literals: &create_mutation_field_literals,
+            managed_version_column,
             managed_version_column_option: &managed_version_column_option,
             insert_binds_repo: &insert_binds_repo,
             update_unsigned_checks: &update_unsigned_checks,
             update_assignments_repo_call: &update_assignments_repo_call,
-            has_updated_at_column,
+            repository_updated_at: &repository_updated_at,
             repository_version_assignment: &repository_version_assignment,
             upsert_trait_impl: &upsert_trait_impl,
         });
@@ -2051,6 +2093,11 @@ fn generate_graphql_operations_unfiltered(
     });
 
     Ok(emit_standard_write_surface(StandardWriteSurfaceInput {
+        backend,
+        sql_table_name: &sql_table_name,
+        pk_column,
+        select_columns_sql: &select_columns_sql,
+        managed_version_column,
         operation_metadata_impl: &operation_metadata_impl,
         key_type_definition: &key_type_definition,
         query_connection: &query_connection,

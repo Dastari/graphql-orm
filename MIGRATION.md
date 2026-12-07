@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.314.0: Static SQL templates and schema-only entity trait deduplication
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. There
+are zero public Rust API, SemVer, GraphQL SDL, SQL semantics, placeholder
+ordering, or authorization/policy/hook/CAS/journal behavior changes compared
+with `0.313.0`.
+
+- **Static `&'static str` SQL templates across SQLite, PostgreSQL, and SQL Server (refs #1030, #677):**
+  `graphql-orm-macros` now pre-renders static `SELECT`, `DELETE`, `INSERT`,
+  `INSERT IF ABSENT`, `UPSERT`, key-predicate, `UPDATE` prefix/where,
+  managed-version, and CAS SQL templates with dialect-native placeholders
+  (`?`, `$1..$N`, `@P1..@PN`) and identifier quoting at macro expansion time.
+  `graphql_orm::__private::{repository_write, write_pipeline}` consume these
+  constants directly instead of performing runtime identifier re-quoting,
+  `.join(", ")`, `format!`, and `normalize_sql` lexing on static statements.
+  Per-field `UPDATE` `SET` clauses and implicit `updated_at` assignments are
+  likewise emitted as static string literals without per-field `format!`
+  expansions, and dead `__gom_rebind_sql` emission is removed.
+- **Deduplicated `schema_only` vs full entity trait emission (refs #1030):**
+  `graphql-orm-macros` now emits `DatabaseEntity`, `DatabaseSchema`,
+  `EntityRelations`, `Entity`, and `GraphqlSemanticResultTypeMetadata` through
+  one shared helper in `entity/codegen_traits.rs` for both `schema_only` and
+  full entity derives.
+
 ## 0.313.0: Hoist remaining repository write and write-pipeline async state machines
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together

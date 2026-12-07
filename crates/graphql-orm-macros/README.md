@@ -10,6 +10,18 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.314.0 emits compile-time `&'static str` SQL templates for static
+point `SELECT`, `DELETE`, `INSERT`, `INSERT IF ABSENT`, `UPSERT`, and `UPDATE`
+statements (including schema-qualified tables, composite primary keys,
+managed `RecordVersion` / CAS clauses, `updated_at`, and dialect-native
+placeholders across SQLite, PostgreSQL, and SQL Server), removes per-field
+`format!` expansions and dead `__gom_rebind_sql`, and deduplicates
+`schema_only` vs full entity trait emission in `entity/codegen_traits.rs`
+(`-418` expanded lines and `-52` `::fmt::format` calls on
+`write_pipeline_contracts`; refs #1030, #677). Public Rust API, SemVer,
+GraphQL SDL, SQL semantics, and runtime behavior are unchanged. It aligns with
+[ORM 0.314.0](../../MIGRATION.md#03140-static-sql-templates-and-schema-only-entity-trait-deduplication).
+
 Version 0.313.0 (skipping `0.312.0`, reserved on `next/breaking`) hoists the
 remaining per-entity repository write, search rebuild, changed-event queueing,
 and write-pipeline async state machines into shared runtime helpers in

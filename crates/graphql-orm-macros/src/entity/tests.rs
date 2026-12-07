@@ -1249,4 +1249,54 @@ mod scalar_object_tests {
             }
         }
     }
+
+    #[test]
+    fn schema_only_and_full_share_identical_metadata_trait_impls() {
+        let make = |extra: &str| {
+            let input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(table = "shared_records", plural = "SharedRecords"{extra})]
+                struct SharedRecord {{
+                    #[primary_key]
+                    #[sortable]
+                    id: String,
+                    title: String,
+                }}
+                "#
+            ))
+            .unwrap();
+            generate_graphql_entity(&input).unwrap().to_string()
+        };
+        let full = make("");
+        let schema_only = make(", schema_only = true");
+
+        for trait_header in [
+            "impl :: graphql_orm :: graphql :: orm :: DatabaseEntity for SharedRecord",
+            "impl :: graphql_orm :: graphql :: orm :: DatabaseSchema for SharedRecord",
+            "impl :: graphql_orm :: graphql :: orm :: EntityRelations for SharedRecord",
+            "impl :: graphql_orm :: graphql :: orm :: Entity for SharedRecord",
+            "impl :: graphql_orm :: graphql :: orm :: GraphqlSemanticResultTypeMetadata for SharedRecord",
+        ] {
+            assert!(
+                full.contains(trait_header),
+                "full output missing `{trait_header}`"
+            );
+            assert!(
+                schema_only.contains(trait_header),
+                "schema_only output missing `{trait_header}`"
+            );
+        }
+
+        // schema_only omits query/filter/row-decode and full-entity-only Entity methods.
+        assert!(!schema_only.contains("SharedRecordWhereInput"));
+        assert!(!schema_only.contains("FromSqlRow"));
+        assert!(!schema_only.contains("fn repository_policy_record"));
+        assert!(full.contains("SharedRecordWhereInput"));
+        assert!(full.contains("FromSqlRow"));
+        assert!(full.contains("fn repository_policy_record"));
+
+        // Dead __gom_rebind_sql helper is no longer emitted on entities.
+        assert!(!full.contains("__gom_rebind_sql"));
+        assert!(!schema_only.contains("__gom_rebind_sql"));
+    }
 }

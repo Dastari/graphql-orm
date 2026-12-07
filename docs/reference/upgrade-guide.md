@@ -78,6 +78,17 @@ Commit `df4eb8a556d1` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): **`graphql-orm` 0.313.0**; **`graphql-orm-macros` 0.313.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.209.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — ORM/macros 0.314.0 emits compile-time `&'static str` SQL
+  templates for static point `SELECT`, `DELETE`, `INSERT`, `INSERT IF ABSENT`,
+  `UPSERT`, and `UPDATE` queries across SQLite, PostgreSQL, and SQL Server,
+  removes per-field `format!` expansions and dead `__gom_rebind_sql`, and
+  deduplicates `schema_only` vs full entity trait emission in
+  `entity/codegen_traits.rs`, cutting expanded Rust by `-418` lines (`-0.35%`)
+  and `::fmt::format` calls by `-52` (`-26.5%`) on `write_pipeline_contracts`
+  with zero public Rust API, SemVer, GraphQL SDL, SQL semantics, or
+  authorization/policy/hook/CAS/journal behavior changes (refs #1030, #677).
+  [Migration](../../MIGRATION.md#03140-static-sql-templates-and-schema-only-entity-trait-deduplication)
+
 - **No action** — ORM/macros 0.313.0 (skipping `0.312.0`, reserved on
   `next/breaking`) hoists remaining per-entity repository write, search
   rebuild, changed-event queueing, and write-pipeline async state machines into

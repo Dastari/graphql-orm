@@ -10,6 +10,17 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.314.0 consumes compile-time `&'static str` SQL templates emitted by
+`graphql-orm-macros` 0.314.0 inside
+`graphql_orm::__private::{repository_write, write_pipeline}` for static point
+`SELECT`, `DELETE`, `INSERT`, `INSERT IF ABSENT`, `UPSERT`, and `UPDATE`
+statements across SQLite, PostgreSQL, and SQL Server, avoiding runtime
+identifier re-quoting, `.join(", ")`, `format!`, and `normalize_sql` lexing on
+static queries (refs #1030, #677). Public Rust API, SemVer, GraphQL SDL, SQL
+semantics, placeholder ordering, and authorization/policy/hook/CAS/journal
+invariants are unchanged.
+[Migration](../../MIGRATION.md#03140-static-sql-templates-and-schema-only-entity-trait-deduplication).
+
 Version 0.313.0 (skipping `0.312.0`, reserved on `next/breaking`) adds shared
 `#[doc(hidden)]` runtime helpers under
 `graphql_orm::__private::{repository_write, write_pipeline}` for upsert

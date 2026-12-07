@@ -14,6 +14,37 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.314.0
+
+- **No action** (refs #1030, #677). Emit compile-time `&'static str` SQL
+  templates for static point `SELECT`, `DELETE`, `INSERT`, `INSERT IF ABSENT`,
+  `UPSERT`, and `UPDATE` queries across SQLite, PostgreSQL, and SQL Server,
+  and deduplicate `schema_only` vs full entity trait emission in
+  `graphql-orm-macros`:
+  - Emit pre-rendered `&'static str` SQL templates with dialect-native
+    placeholders (`?`, `$1..$N`, `@P1..@PN`), schema-qualified table quoting,
+    row-lock clauses (`FOR UPDATE`, `WITH (UPDLOCK, HOLDLOCK)`), spatial and
+    SQL Server `money` projections, and managed `RecordVersion` guards on
+    `GeneratedSingleKeyRepository`, `GeneratedAppendOnlyRepository`,
+    `GeneratedCompositeKeyRepository`, `GeneratedUpsertRepository`, and
+    `GeneratedCompareAndSwapRepository`.
+  - Pre-render `__gom_key_where_clause() -> &'static str`, managed-version
+    assignment/guard fragments, per-field `UPDATE` `SET` clauses, and implicit
+    `updated_at` assignments at macro expansion time, removing dead
+    `__gom_rebind_sql`, runtime `dialect.quote_identifier_path` calls,
+    per-field `::std::format!` expansions, and runtime `normalize_sql` lexing
+    on static statements.
+  - Deduplicate shared `DatabaseEntity`, `DatabaseSchema`, `EntityRelations`,
+    `Entity`, and `GraphqlSemanticResultTypeMetadata` emission between
+    `schema_only` and full entity derives in `entity/codegen_traits.rs`.
+  - Reduces expanded Rust on `write_pipeline_contracts` (12 entities) by
+    `-418` lines (`119,238` -> `118,820`, `-0.35%`), cutting expanded
+    `::fmt::format` calls from `196` to `144` (`-26.5%`), runtime
+    `quote_identifier_path` calls from `27` to `3` (`-88.9%`), and
+    `__gom_rebind_sql` from `12` to `0`, with zero public Rust API, SemVer,
+    GraphQL SDL, SQL semantics, placeholder ordering, or
+    authorization/policy/hook/CAS/journal behavior changes.
+
 ## Unreleased - ORM/macros 0.313.0
 
 - **No action** (refs #1030, #677; skipping `0.312.0`, reserved on
