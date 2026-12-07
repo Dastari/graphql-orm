@@ -5,8 +5,8 @@ pub(crate) mod standard_paths;
 
 use super::*;
 use crate::backend::{
-    BackendKind, backend_dialect_tokens, backend_marker_tokens, backend_pool_type_tokens,
-    backend_render_identifier_path, resolve_backend,
+    BackendKind, backend_marker_tokens, backend_pool_type_tokens, backend_render_identifier_path,
+    resolve_backend,
 };
 use crate::entity::{
     FieldMetadata, decimal_definition_tokens, is_bool_type, is_byte_vec_type, is_option_type,
@@ -1867,13 +1867,10 @@ pub(crate) fn generate_graphql_operations(
     // runtime-filtered catalogue entry is still described by its resolver.
     crate::catalog_arguments::fill(&mut generated, &input.ident)?;
     let metadata = parse_entity_metadata(&input.attrs)?;
-    if metadata.dependent_deletes {
-        generated = syn::parse2(super::dependent_deletes::generate(
-            input,
-            quote! { #generated },
-        )?)?;
-    }
-    if metadata.query_shapes.is_none() && metadata.mutation_shapes.is_none() {
+    if !metadata.dependent_deletes
+        && metadata.query_shapes.is_none()
+        && metadata.mutation_shapes.is_none()
+    {
         return Ok(quote! { #generated });
     }
     // Object's skipped methods retain ordinary Rust signatures. Removing a
@@ -1927,6 +1924,12 @@ pub(crate) fn generate_graphql_operations(
                     return true;
                 }
                 shapes.contains(&name)
+            });
+        }
+        if metadata.dependent_deletes && target == mutations_name {
+            // The old bulk route must not bypass dependent authorization or limits.
+            implementation.items.retain(|item| {
+                !matches!(item, syn::ImplItem::Fn(method) if method.sig.ident == "delete_many")
             });
         }
     }
@@ -2243,7 +2246,6 @@ fn generate_graphql_operations_unfiltered(
     // Generated DML names the table with the backend's rendered identifier;
     // `table_name` itself stays the raw identity used by hooks and descriptors.
     let sql_table_name = backend_render_identifier_path(backend, table_name);
-    let sql_dialect = backend_dialect_tokens(backend);
     let plural_name = entity_meta
         .plural_name
         .as_ref()
@@ -2927,11 +2929,6 @@ fn generate_graphql_operations_unfiltered(
     } else {
         quote! { id.to_string() }
     };
-    let pk_id_for_current = if pk_is_bytes {
-        quote! { ::graphql_orm::graphql::orm::binary_key_id(&current_entity.#pk_field) }
-    } else {
-        quote! { current_entity.#pk_field.to_string() }
-    };
 
     let mut propagated_relations: Vec<PropagatedRelation> = Vec::new();
     for field in fields {
@@ -3042,17 +3039,6 @@ fn generate_graphql_operations_unfiltered(
             &#struct_name::__gom_key_where_clause(),
             #struct_name::__gom_subscription_key_values,
         ).await?;
-    };
-    // The written row must itself satisfy the row write policy. Checked inside the
-    // transaction before the After hook; a refusal rolls the write back.
-    let graphql_post_image_check = quote! {
-        hook_ctx.__ensure_written_row(
-            ::std::option::Option::Some(ctx),
-            #entity_name_lit,
-            <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-            ::graphql_orm::graphql::orm::EntityAccessSurface::GraphqlMutation,
-            &entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-        ).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
     };
 
     let where_arg_name = apply_graphql_case("where", argument_case);
@@ -3660,7 +3646,6 @@ fn generate_graphql_operations_unfiltered(
     let mut insert_binds_repo: Vec<proc_macro2::TokenStream> = Vec::new();
     let mut update_field_checks_graphql: Vec<proc_macro2::TokenStream> = Vec::new();
     let mut update_field_checks_repo: Vec<proc_macro2::TokenStream> = Vec::new();
-    let mut update_policy_checks: Vec<proc_macro2::TokenStream> = Vec::new();
     let mut shared_create_fields = Vec::new();
     let mut shared_update_fields = Vec::new();
     // Field write decisions of the repository insert and update paths. A
@@ -4194,46 +4179,11 @@ fn generate_graphql_operations_unfiltered(
                 });
             }
 
-            // Generate update field check
-            let update_policy_check = {
-                let current = if entity_meta.dependent_deletes {
-                    quote! { &current_entity }
-                } else {
-                    quote! { __gom_current_entity }
-                };
-                quote! {
-                    let __gom_field_write_allowed = if let ::std::option::Option::Some(val) = &input.#field_name {
-                        db.check_field_write(
-                            ctx,
-                            #entity_name_lit,
-                            #graphql_name,
-                            #write_policy_key,
-                            ::std::option::Option::Some(#current as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
-                            ::std::option::Option::Some(val as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
-                        ).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?
-                    } else {
-                        true
-                    };
-                    if !__gom_field_write_allowed {
-                        input.#field_name = ::std::option::Option::None;
-                    }
-                }
-            };
             let keyless = meta.write_policy.is_none();
             let graphql_update_asks = !keyless || graphql_include_in_update;
-            let graphql_update_condition = if keyless {
+            if keyless {
                 update_client_supplied.push(quote! {
                     input.#field_name.is_some().then_some(#graphql_name)
-                });
-                quote! { __gom_client_supplied.contains(#graphql_name) }
-            } else {
-                quote! { true }
-            };
-            if graphql_update_asks && entity_meta.dependent_deletes {
-                update_policy_checks.push(quote! {
-                    if #graphql_update_condition {
-                        #update_policy_check
-                    }
                 });
             }
             let repo_update_check = !repository_entity_hook_asks && !meta.managed_version;
@@ -8387,6 +8337,11 @@ fn generate_graphql_operations_unfiltered(
         },
     );
 
+    super::dependent_deletes::validate(
+        input,
+        mutations_disabled.is_none() && generates_public_update,
+    )?;
+
     if !full_write_surface {
         return Ok(quote! {
             #operation_metadata_impl
@@ -8443,7 +8398,6 @@ fn generate_graphql_operations_unfiltered(
 
     let (update_input_definition, update_method, update_many_method, update_adapter) =
         mutations::update::update(mutations::update::UpdateInput {
-            dependent_deletes: entity_meta.dependent_deletes,
             update_input_str: &update_input_str,
             field_case_rule,
             graphql_update_input: &graphql_update_input,
@@ -8470,17 +8424,11 @@ fn generate_graphql_operations_unfiltered(
             mutations_struct: &mutations_struct,
             update_client_supplied: &update_client_supplied,
             unsigned_checks: &graphql_unsigned_checks(&update_unsigned_checks),
-            sql_dialect: &sql_dialect,
             pk_bind_value: &pk_bind_value,
-            update_policy_checks: &update_policy_checks,
             update_assignments_graphql_call: &update_assignments_graphql_call,
             updated_at_assignment: &graphql_updated_at,
             version_assignment: &graphql_version_assignment,
-            // The `Before` event names the locked row, as `After` does.
-            pk_id_for_current: &pk_id_for_current,
             sql_table_name: &sql_table_name,
-            graphql_post_image_check: &graphql_post_image_check,
-            pk_id_for_entity: &pk_id_for_entity,
             notify_on_updated: &notify_on_updated,
             mutation_output_release: &mutation_output_release,
             update_many_operation_description: &update_many_operation_description,
@@ -8557,9 +8505,7 @@ fn generate_graphql_operations_unfiltered(
             delete_scope_arguments: &delete_scope_arguments,
             backend_marker: &backend_marker,
             struct_name,
-            sql_dialect: &sql_dialect,
             pk_bind_value: &pk_bind_value,
-            pk_id_for_entity: &pk_id_for_entity,
             sql_table_name: &sql_table_name,
             notify_on_deleted: &notify_on_deleted,
             transient_argument: &delete_transient_argument,
@@ -8572,6 +8518,24 @@ fn generate_graphql_operations_unfiltered(
     } else {
         delete_adapter
     };
+    let dependent_deletes_impl = super::dependent_deletes::emit(
+        input,
+        super::dependent_deletes::EmitInput {
+            mutations_struct: &mutations_struct,
+            delete_scope_arguments: &delete_scope_arguments,
+            update_scope_arguments: &update_scope_arguments,
+            principal_key_update_reset: &principal_key_update_reset,
+            update_assignments_graphql_call: &update_assignments_graphql_call,
+            updated_at_assignment: &graphql_updated_at,
+            version_assignment: &graphql_version_assignment,
+            has_notify_handler,
+            notify_on_deleted: &notify_on_deleted,
+            notify_on_updated: &notify_on_updated,
+            update_transient_arg_name: transient_arg_name
+                .as_deref()
+                .filter(|_| update_has_transient),
+        },
+    )?;
     let delete_many_graphql_method = mutations::delete::bulk(mutations::delete::BulkInput {
         delete_many_operation_description: &delete_many_operation_description,
         delete_many_mutation_name: &delete_many_mutation_name,
@@ -9471,6 +9435,8 @@ fn generate_graphql_operations_unfiltered(
                 ::std::boxed::Box::pin(async move { Self::__gom_fetch_by_id_on(hook_ctx, id).await })
             }
         }
+
+        #dependent_deletes_impl
     })
 }
 
@@ -10224,5 +10190,100 @@ mod hoisted_write_modes_tests {
         );
         assert!(composite.contains("GeneratedCompositeKeyRepository for CompositeRow"));
         assert!(composite.contains("GeneratedUpsertRepository for CompositeRow"));
+    }
+
+    #[test]
+    fn dependent_delete_and_update_delegate_to_write_pipeline_with_zero_hook_calls() {
+        let parent = generate_graphql_operations(&syn::parse_quote! {
+            #[graphql_entity(
+                backend = "sqlite",
+                table = "sealed_folders",
+                plural = "SealedFolders",
+                dependent_deletes,
+                delete_expected_version = "required",
+                notify_with = "Self::on_committed",
+                transient_input(
+                    type = "String",
+                    on = "delete,update",
+                    name = "reason",
+                    required = true
+                )
+            )]
+            #[graphql_orm(operation_authorization(
+                categories = ["delete"],
+                all_scope_templates = ["folders.{id}.delete"]
+            ))]
+            struct SealedFolder {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                id: String,
+                name: String,
+                #[graphql_orm(version = "managed", default = "0")]
+                row_version: i64,
+            }
+        })
+        .unwrap()
+        .to_string();
+
+        assert!(
+            body_of(&parent, "async fn delete (")
+                .contains("__run_generated_dependent_delete_with_transient ::")
+        );
+        assert!(
+            body_of(&parent, "async fn update (")
+                .contains("__run_generated_update_with_transient ::")
+        );
+        assert!(parent.contains("GeneratedDelete for SealedFolder"));
+        assert!(parent.contains("GeneratedUpdate for SealedFolder"));
+        assert!(parent.contains("GeneratedDependentWrite <"));
+        assert!(parent.contains("__select_dependent_rows ::"));
+        assert!(parent.contains("__prepare_dependent_write ::"));
+        assert!(!parent.contains("async fn delete_many ("));
+        assert!(!parent.contains("__run_generated_write_hook"));
+        assert!(!parent.contains("__admit_generated_write_request"));
+        assert!(!parent.contains("__gom_dependent_write_boundary"));
+        assert!(!parent.contains("__gom_prepare_graphql_"));
+        assert!(!parent.contains("__GomSealedFolderPrepared"));
+
+        let child = generate_graphql_operations(&syn::parse_quote! {
+            #[graphql_entity(
+                backend = "sqlite",
+                table = "sealed_items",
+                plural = "SealedItems",
+                dependent_deletes
+            )]
+            #[graphql_orm(operation_authorization(
+                categories = ["update"],
+                all_scope_templates = ["items.{id}.update"]
+            ))]
+            struct SealedItem {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                id: String,
+                folder_id: Option<String>,
+                #[graphql_orm(write_policy = "item.folder_id.write")]
+                label: String,
+                #[relation(
+                    target = "SealedFolder",
+                    from = "folder_id",
+                    to = "id",
+                    on_delete = "set_null"
+                )]
+                folder: Option<SealedFolder>,
+            }
+        })
+        .unwrap()
+        .to_string();
+
+        assert!(
+            body_of(&child, "async fn delete (").contains("__run_generated_dependent_delete ::")
+        );
+        assert!(body_of(&child, "async fn update (").contains("__run_generated_update ::"));
+        assert!(child.contains("GeneratedDependentWrite <"));
+        assert!(!child.contains("async fn delete_many ("));
+        assert!(!child.contains("__run_generated_write_hook"));
+        assert!(!child.contains("__admit_generated_write_request"));
+        assert!(!child.contains("__gom_dependent_write_boundary"));
+        assert!(!child.contains("__gom_prepare_graphql_"));
     }
 }

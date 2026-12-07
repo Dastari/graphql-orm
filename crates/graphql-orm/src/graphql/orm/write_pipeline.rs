@@ -29,20 +29,22 @@
 //!    root admits its target unlocked
 //!    ([`GeneratedWriteAdmission::__read_target`]) and its plan admits each
 //!    row again under a lock.
-//! 4. **Hook dispatch** ([`MutationContext::__run_generated_write_hook`]): a
-//!    mutation hook's transaction presents the originating request only when
-//!    the caller holds the issued [`GeneratedWriteAuthority`] of this
-//!    dispatch, and the entity write decision is asked once more before each
-//!    invocation that attaches it.
+//! 4. **Hook dispatch** (`MutationContext::__run_generated_write_hook`,
+//!    crate-private): a mutation hook's transaction presents the originating
+//!    request only when invoked inside `graphql-orm` with the issued
+//!    [`GeneratedWriteAuthority`] of this dispatch, and the entity write
+//!    decision is asked once more before each invocation that attaches it.
 //!
-//! Ordinary single-row creates, nested creates, upserts, updates and deletes
-//! run from request admission through commit in
-//! [`standalone_create::__run_generated_create`],
-//! [`nested_create::__run_generated_nested_create`],
-//! [`graphql_upsert::__run_generated_upsert`], [`__run_generated_update`] and
-//! [`__run_generated_delete`]. Dependent-delete plans coordinate the
-//! transactions shared by their rows. Create and upsert share the generated
-//! field-policy descriptors when both operations are available.
+//! Ordinary single-row creates, nested creates, upserts, updates, deletes,
+//! bulk writes, and dependent-delete roots/steps all run inside this module
+//! (`standalone_create::__run_generated_create`,
+//! `nested_create::__run_generated_nested_create`,
+//! `graphql_upsert::__run_generated_upsert`, [`__run_generated_update`],
+//! [`__run_generated_delete`], [`__run_generated_bulk_update`],
+//! [`__run_generated_bulk_delete`], and `dependent_delete`). Generated code
+//! never calls `MutationContext::__run_generated_write_hook` directly. Create
+//! and upsert share the generated field-policy descriptors when both
+//! operations are available.
 //!
 //! # The authority
 //!
@@ -86,13 +88,13 @@
 //! written by the macros.
 //!
 //! Everything here is macro-internal and hidden from the documentation.
-//! These functions are `pub` because generated code compiles in the host's
-//! crate, so this is not a seal against host Rust code, which is trusted:
-//! host code can still run the whole pipeline itself, in order, for an entity
-//! and operation the macros generated. It cannot choose the authentication
-//! mode, scope declarations, assurance coordinate or backend of that
-//! admission, obtain an authority before the admission is complete, or
-//! present one anywhere else.
+//! Entry points that generated resolvers invoke are `pub` because generated
+//! code compiles in the host's crate, while
+//! `MutationContext::__run_generated_write_hook` is `pub(crate)` so host code
+//! cannot dispatch hooks with originating-request authority outside the
+//! pipeline. Host code cannot choose the authentication mode, scope
+//! declarations, assurance coordinate or backend of an admission, obtain an
+//! authority before admission is complete, or present one anywhere else.
 
 use super::{
     ChangeAction, DatabaseEntity, DatabaseRls, DbAuthContext, DependentDeleteGuard, Entity,
@@ -2484,6 +2486,743 @@ where
     Ok(GeneratedUpdateOutcome::Updated { row, db })
 }
 
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub(crate) mod dependent_delete {
+    use super::*;
+    use crate::graphql::orm::{
+        MutationLimit, StaticCommittedNotification, StaticDeleteBackend, StaticDeleteEntity,
+        StaticDeleteRow, StaticDependentDeletes, StaticPreparedWrite, StaticRejection,
+        StaticWriteCompletion, StaticWriteResult,
+    };
+
+    /// Check dependent-delete (`SET NULL`) GraphQL update fields in declaration
+    /// order. Unlike ordinary single-row updates, a denied field always refuses
+    /// instead of silently clearing the field, even when
+    /// `FieldPolicy::ignore_denied_field_write` is enabled.
+    async fn check_dependent_update_fields<B: OrmBackend, I>(
+        db: &Database<B>,
+        ctx: &async_graphql::Context<'_>,
+        entity: &'static str,
+        current: &(dyn Any + Send + Sync),
+        input: &I,
+        supplied: &HashSet<&'static str>,
+        fields: &[GeneratedUpdateField<I>],
+    ) -> async_graphql::Result<()> {
+        for field in fields {
+            if !field.graphql_check.applies(field.name, supplied) {
+                continue;
+            }
+            let Some(value) = (field.value)(input) else {
+                continue;
+            };
+            let allowed = db
+                .check_field_write(
+                    ctx,
+                    entity,
+                    field.name,
+                    field.policy,
+                    Some(current),
+                    Some(value),
+                )
+                .await
+                .map_err(graphql_error_from_callback)?;
+            if !allowed {
+                return Err(async_graphql::Error::new("Dependent delete refused"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Outcome of a generated GraphQL root delete on a `dependent_deletes`
+    /// entity. Root field errors use the outer GraphQL result.
+    #[doc(hidden)]
+    pub enum GeneratedDependentDeleteOutcome {
+        NotFound,
+        Rejected(StaticRejection),
+        Deleted,
+    }
+
+    /// Entity-specific hooks for an opted-in `dependent_deletes` entity.
+    ///
+    /// Both direct root deletes and planned dependent cascade/set-null steps
+    /// delegate request admission, entity admission, target locking, field
+    /// policy checks, hooks, DML, post-image checks, and event queueing to
+    /// runtime pipeline helpers through this trait.
+    #[doc(hidden)]
+    pub trait GeneratedDependentWrite<B: StaticDeleteBackend>:
+        DatabaseEntity
+        + DatabaseRls
+        + Entity
+        + FromSqlRow<B>
+        + GeneratedDelete<Backend = B>
+        + GeneratedUpdate<Backend = B>
+        + StaticDeleteEntity<B>
+        + serde::Serialize
+        + Clone
+        + Send
+        + Sync
+        + 'static
+    where
+        <Self as GeneratedUpdate>::Input: Clone,
+    {
+        const __GOM_HAS_NOTIFY: bool;
+        const __GOM_UPDATE_TRANSIENT_ARGUMENT: Option<&'static str> = None;
+        const __GOM_DEPENDENT_UPDATE_FIELDS: &'static [GeneratedUpdateField<
+            <Self as GeneratedUpdate>::Input,
+        >];
+
+        fn __gom_dependent_key(&self) -> SqlValue;
+
+        fn __gom_dependent_delete_scope_arguments(&self) -> Vec<(&'static str, String)> {
+            Vec::new()
+        }
+
+        fn __gom_dependent_update_scope_arguments(&self) -> Vec<(&'static str, String)> {
+            Vec::new()
+        }
+
+        fn __gom_dependent_null_input(
+            nulls: Vec<String>,
+        ) -> async_graphql::Result<<Self as GeneratedUpdate>::Input>;
+
+        fn __gom_dependent_reset_principal_keys(_input: &mut <Self as GeneratedUpdate>::Input) {}
+
+        fn __gom_dependent_build_update_assignments(
+            input: &<Self as GeneratedUpdate>::Input,
+        ) -> async_graphql::Result<GeneratedUpdateAssignments>;
+
+        fn __gom_dependent_notify<'a>(
+            self,
+            _ctx: &'a async_graphql::Context<'_>,
+            _db: &'a Database<B>,
+            _action: ChangeAction,
+        ) -> impl Future<Output = async_graphql::Result<()>> + Send + 'a {
+            std::future::ready(Ok(()))
+        }
+    }
+
+    fn rejection_from_code(code: OrmErrorCode, message: &str) -> StaticRejection {
+        StaticRejection::new(message, Some(code.as_str().to_owned()))
+    }
+
+    fn rejection_from_graphql_error(error: async_graphql::Error) -> StaticRejection {
+        let code = error
+            .extensions
+            .as_ref()
+            .and_then(|ext| ext.get("code"))
+            .and_then(|value| match value {
+                async_graphql::Value::String(code) => Some(code.clone()),
+                _ => None,
+            });
+        StaticRejection::new(error.message, code)
+    }
+
+    /// Run a generated GraphQL root delete on a `dependent_deletes` entity.
+    /// Admits the root unlocked first so denials precede graph locks and
+    /// discovery, then runs the bounded dependent-delete plan.
+    #[doc(hidden)]
+    pub async fn __run_generated_dependent_delete<'ctx, T, B>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        bind_key: impl FnOnce() -> SqlValue + Send,
+        expected_version: Option<i64>,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<GeneratedDependentDeleteOutcome>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        run_generated_dependent_delete_inner::<T, B, _>(
+            ctx,
+            scope_arguments,
+            bind_key,
+            expected_version,
+            None::<fn(&mut MutationContext<'_, B>) -> async_graphql::Result<()>>,
+            outcome,
+        )
+        .await
+    }
+
+    /// [`__run_generated_dependent_delete`] with a request-scoped transient
+    /// input attached to the dependent-delete transaction before hooks run.
+    #[doc(hidden)]
+    pub async fn __run_generated_dependent_delete_with_transient<'ctx, T, B>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        bind_key: impl FnOnce() -> SqlValue + Send,
+        expected_version: Option<i64>,
+        attach_transient: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<GeneratedDependentDeleteOutcome>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        run_generated_dependent_delete_inner::<T, B, _>(
+            ctx,
+            scope_arguments,
+            bind_key,
+            expected_version,
+            Some(attach_transient),
+            outcome,
+        )
+        .await
+    }
+
+    async fn run_generated_dependent_delete_inner<'ctx, T, B, F>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        bind_key: impl FnOnce() -> SqlValue + Send,
+        expected_version: Option<i64>,
+        attach_transient: Option<F>,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<GeneratedDependentDeleteOutcome>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+        F: FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+    {
+        let request =
+            __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::Delete, scope_arguments)?;
+        let write = request.__admit_entity(ctx).await?;
+        let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
+        let predicate = format!("{column} = {}", B::placeholder(1));
+        let key = bind_key();
+        let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+        // The root admits its target unlocked first; the plan locks and
+        // re-admits every row it writes.
+        let Some(row) = write.__read_target(ctx, target).await? else {
+            return Ok(GeneratedDependentDeleteOutcome::NotFound);
+        };
+        if expected_version.is_some() && row.__gom_delete_version() != expected_version {
+            return Err(OrmPublicError::new(OrmErrorCode::Conflict).into_graphql_error());
+        }
+        let registry = ctx.data::<StaticDependentDeletes<B>>()?;
+        // The plan's own writes and commit are not tracked here, so an error
+        // once it runs reports `unknown`.
+        outcome.commit_started();
+        let rejection = match attach_transient {
+            Some(attach_transient) => {
+                registry
+                    .delete_with_transient::<T>(ctx, key, expected_version, attach_transient)
+                    .await?
+            }
+            None => registry.delete::<T>(ctx, key, expected_version).await?,
+        };
+        Ok(match rejection {
+            Some(rejection) => GeneratedDependentDeleteOutcome::Rejected(rejection),
+            None => GeneratedDependentDeleteOutcome::Deleted,
+        })
+    }
+
+    /// Select dependent rows matching `column_sql = value` within `limit`,
+    /// returning boxed rows for `StaticDeleteEntity::select`.
+    #[doc(hidden)]
+    pub async fn __select_dependent_rows<T, B>(
+        tx: &mut MutationContext<'_, B>,
+        column_sql: &str,
+        value: SqlValue,
+        limit: usize,
+    ) -> async_graphql::Result<Vec<StaticDeleteRow>>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        let clause = format!("{column_sql} = {}", B::placeholder(1));
+        let limit = MutationLimit::new(limit as u32)
+            .map_err(|_| async_graphql::Error::new("Dependent delete refused"))?;
+        let rows = EntityQuery::<T, B>::new()
+            .where_values(&clause, vec![value])
+            .fetch_bounded_mutation_sentinel_in_transaction(tx, limit)
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+        Ok(rows
+            .into_iter()
+            .map(|entity| StaticDeleteRow {
+                key: entity.__gom_dependent_key(),
+                entity: Arc::new(entity),
+            })
+            .collect())
+    }
+
+    /// Prepare one row in a dependent-delete plan: a cascade/root delete when
+    /// `nulls` is empty, or a `SET NULL` update otherwise.
+    #[doc(hidden)]
+    pub async fn __prepare_dependent_write<T, B>(
+        ctx: &async_graphql::Context<'_>,
+        tx: &mut MutationContext<'_, B>,
+        row: StaticDeleteRow,
+        nulls: Vec<String>,
+        expected: Option<i64>,
+    ) -> async_graphql::Result<StaticWriteResult<Box<dyn StaticPreparedWrite<B>>>>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        let entity = row
+            .entity
+            .downcast_ref::<T>()
+            .ok_or_else(|| async_graphql::Error::new("Dependent delete refused"))?;
+        if nulls.is_empty() {
+            prepare_dependent_delete::<T, B>(ctx, tx, entity, expected).await
+        } else {
+            let input = T::__gom_dependent_null_input(nulls)?;
+            prepare_dependent_update::<T, B>(ctx, tx, entity, expected, input).await
+        }
+    }
+
+    struct CommittedDependentNotification<T, B: StaticDeleteBackend> {
+        entity: T,
+        action: ChangeAction,
+        _marker: PhantomData<fn() -> B>,
+    }
+
+    impl<T, B> StaticCommittedNotification<B> for CommittedDependentNotification<T, B>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        fn notify<'a>(
+            self: Box<Self>,
+            ctx: &'a async_graphql::Context<'_>,
+            db: &'a Database<B>,
+        ) -> futures::future::BoxFuture<'a, async_graphql::Result<()>> {
+            Box::pin(async move {
+                self.entity
+                    .__gom_dependent_notify(ctx, db, self.action)
+                    .await
+            })
+        }
+    }
+
+    struct PreparedDependentDelete<T, B: StaticDeleteBackend> {
+        key: SqlValue,
+        scope_arguments: Vec<(&'static str, String)>,
+        expected_version: Option<i64>,
+        before_state: super::super::EntityState,
+        _marker: PhantomData<fn() -> (T, B)>,
+    }
+
+    async fn prepare_dependent_delete<T, B>(
+        ctx: &async_graphql::Context<'_>,
+        tx: &mut MutationContext<'_, B>,
+        entity: &T,
+        expected_version: Option<i64>,
+    ) -> async_graphql::Result<StaticWriteResult<Box<dyn StaticPreparedWrite<B>>>>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        let scope_arguments = entity.__gom_dependent_delete_scope_arguments();
+        let scope_refs: Vec<(&str, &str)> = scope_arguments
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let request =
+            __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::Delete, &scope_refs)?;
+        let write = request.__admit_entity(ctx).await?;
+        let key = entity.__gom_dependent_key();
+        let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
+        let predicate = format!("{column} = {}", B::placeholder(1));
+        let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+        let Some(locked) = write.__lock_target(ctx, tx, target).await? else {
+            return Ok(StaticWriteResult::Rejected(rejection_from_code(
+                OrmErrorCode::NotFound,
+                "Entity not found",
+            )));
+        };
+        if expected_version.is_some() && locked.__gom_delete_version() != expected_version {
+            return Err(OrmPublicError::new(OrmErrorCode::Conflict).into_graphql_error());
+        }
+        let write_entity = GeneratedWriteEntity::of::<T>();
+        let before_state = entity_state_for_entity(&locked).map_err(graphql_error_from_sqlx)?;
+        tx.__run_generated_write_hook(
+            &write_entity,
+            Some((ctx, write.authority())),
+            MutationPhase::Before,
+            ChangeAction::Deleted,
+            locked.__gom_write_key(),
+            Vec::new(),
+            Some(before_state.clone()),
+            None,
+        )
+        .await
+        .map_err(graphql_error_from_callback)?;
+        Ok(StaticWriteResult::Ready(Box::new(
+            PreparedDependentDelete::<T, B> {
+                key,
+                scope_arguments,
+                expected_version,
+                before_state,
+                _marker: PhantomData,
+            },
+        )))
+    }
+
+    impl<T, B> StaticPreparedWrite<B> for PreparedDependentDelete<T, B>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        fn apply<'a>(
+            self: Box<Self>,
+            ctx: &'a async_graphql::Context<'_>,
+            tx: &'a mut MutationContext<'_, B>,
+        ) -> futures::future::BoxFuture<
+            'a,
+            async_graphql::Result<StaticWriteResult<StaticWriteCompletion<B>>>,
+        > {
+            Box::pin(async move {
+                let Self {
+                    key,
+                    scope_arguments,
+                    expected_version,
+                    before_state,
+                    ..
+                } = *self;
+                // Recheck the direct GraphQL authority immediately before SQL:
+                // earlier dependent hooks may have revoked a later grant.
+                let scope_refs: Vec<(&str, &str)> = scope_arguments
+                    .iter()
+                    .map(|(name, value)| (*name, value.as_str()))
+                    .collect();
+                let request = __admit_generated_write_request::<T>(
+                    ctx,
+                    GeneratedWriteKind::Delete,
+                    &scope_refs,
+                )?;
+                let write = request.__admit_entity(ctx).await?;
+                let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
+                let predicate = format!("{column} = {}", B::placeholder(1));
+                let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+                let Some(locked) = write.__lock_target(ctx, tx, target).await? else {
+                    return Ok(StaticWriteResult::Rejected(rejection_from_code(
+                        OrmErrorCode::NotFound,
+                        "Entity not found",
+                    )));
+                };
+                if expected_version.is_some() && locked.__gom_delete_version() != expected_version {
+                    return Err(OrmPublicError::new(OrmErrorCode::Conflict).into_graphql_error());
+                }
+
+                let table = T::__GOM_DELETE_TABLE;
+                let version = T::__gom_delete_version_predicate(expected_version);
+                let sql = B::DIALECT.normalize_sql(
+                    &format!("DELETE FROM {table} WHERE {column} = ?{version}"),
+                    1,
+                );
+                let values = [key];
+                match tx.execute(&sql, &values).await {
+                    Ok(result) if B::rows_affected(&result) == 1 => {}
+                    Ok(_) => {
+                        return Err(async_graphql::Error::new(
+                            "authorized delete did not affect the exact locked row",
+                        ));
+                    }
+                    Err(error) => {
+                        return Ok(StaticWriteResult::Rejected(rejection_from_graphql_error(
+                            graphql_error_from_sqlx(error),
+                        )));
+                    }
+                }
+
+                let write_entity = GeneratedWriteEntity::of::<T>();
+                tx.__run_generated_write_hook(
+                    &write_entity,
+                    Some((ctx, write.authority())),
+                    MutationPhase::After,
+                    ChangeAction::Deleted,
+                    locked.__gom_write_key(),
+                    Vec::new(),
+                    Some(before_state),
+                    None,
+                )
+                .await
+                .map_err(graphql_error_from_callback)?;
+                locked
+                    .__gom_queue_delete_event(tx)
+                    .await
+                    .map_err(graphql_error_from_sqlx)?;
+                let notification = T::__GOM_HAS_NOTIFY.then(|| {
+                    Box::new(CommittedDependentNotification::<T, B> {
+                        entity: locked,
+                        action: ChangeAction::Deleted,
+                        _marker: PhantomData,
+                    }) as Box<dyn StaticCommittedNotification<B>>
+                });
+                Ok(StaticWriteResult::Ready(notification))
+            })
+        }
+    }
+
+    struct PreparedDependentUpdate<T, B: StaticDeleteBackend>
+    where
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        key: SqlValue,
+        scope_arguments: Vec<(&'static str, String)>,
+        expected_version: Option<i64>,
+        before_state: super::super::EntityState,
+        changes: Vec<super::super::MutationFieldValue>,
+        set_clauses: Vec<String>,
+        values: Vec<SqlValue>,
+        authorized_input: <T as GeneratedUpdate>::Input,
+        _marker: PhantomData<fn() -> B>,
+    }
+
+    async fn prepare_dependent_update<T, B>(
+        ctx: &async_graphql::Context<'_>,
+        tx: &mut MutationContext<'_, B>,
+        entity: &T,
+        expected_version: Option<i64>,
+        mut input: <T as GeneratedUpdate>::Input,
+    ) -> async_graphql::Result<StaticWriteResult<Box<dyn StaticPreparedWrite<B>>>>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        crate::graphql::input_validation::require_generated_input_validation(ctx)?;
+        if let Some(argument) = T::__GOM_UPDATE_TRANSIENT_ARGUMENT {
+            crate::graphql::orm::__refuse_transient_variable_defaults(ctx, argument)?;
+        }
+        let scope_arguments = entity.__gom_dependent_update_scope_arguments();
+        let scope_refs: Vec<(&str, &str)> = scope_arguments
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let request =
+            __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::Update, &scope_refs)?;
+        let write = request.__admit_entity(ctx).await?;
+        let db = write.db();
+        let client_supplied = T::__gom_validate_update(&input)?;
+        let key = entity.__gom_dependent_key();
+        let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
+        let predicate = format!("{column} = {}", B::placeholder(1));
+        let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+        let Some(current) = write.__lock_target(ctx, tx, target).await? else {
+            return Ok(StaticWriteResult::Rejected(rejection_from_code(
+                OrmErrorCode::NotFound,
+                "Entity not found",
+            )));
+        };
+        if expected_version.is_some() && current.__gom_update_version() != expected_version {
+            return Err(OrmPublicError::new(OrmErrorCode::Conflict).into_graphql_error());
+        }
+
+        let write_entity = GeneratedWriteEntity::of::<T>();
+        {
+            let mut write_ctx =
+                WriteInputContext::graphql_in_transaction(ctx, write_entity.entity_name(), tx);
+            db.run_before_update_with_context(&mut write_ctx, Some(&current), &mut input)
+                .await
+                .map_err(graphql_error_from_callback)?;
+        }
+        T::__gom_dependent_reset_principal_keys(&mut input);
+        let authorized_input = input.clone();
+        check_dependent_update_fields(
+            db,
+            ctx,
+            write_entity.entity_name(),
+            &current,
+            &input,
+            &client_supplied,
+            T::__GOM_DEPENDENT_UPDATE_FIELDS,
+        )
+        .await?;
+        let GeneratedUpdateAssignments {
+            set_clauses,
+            changed_fields,
+            values,
+        } = T::__gom_dependent_build_update_assignments(&input)?;
+        if set_clauses.is_empty() {
+            return Ok(StaticWriteResult::Rejected(rejection_from_code(
+                OrmErrorCode::InvalidInput,
+                "No fields to update",
+            )));
+        }
+        current
+            .__gom_require_update_version_headroom()
+            .map_err(graphql_error_from_sqlx)?;
+        current.__gom_select_update_assurance(ctx, &input)?;
+
+        let before_state = entity_state_for_entity(&current).map_err(graphql_error_from_sqlx)?;
+        let changes = mutation_changes(&changed_fields, &values);
+        tx.__run_generated_write_hook(
+            &write_entity,
+            Some((ctx, write.authority())),
+            MutationPhase::Before,
+            ChangeAction::Updated,
+            current.__gom_write_key(),
+            changes.clone(),
+            Some(before_state.clone()),
+            None,
+        )
+        .await
+        .map_err(graphql_error_from_callback)?;
+        Ok(StaticWriteResult::Ready(Box::new(
+            PreparedDependentUpdate::<T, B> {
+                key,
+                scope_arguments,
+                expected_version,
+                before_state,
+                changes,
+                set_clauses,
+                values,
+                authorized_input,
+                _marker: PhantomData,
+            },
+        )))
+    }
+
+    impl<T, B> StaticPreparedWrite<B> for PreparedDependentUpdate<T, B>
+    where
+        B: StaticDeleteBackend,
+        T: GeneratedDependentWrite<B>,
+        <T as GeneratedUpdate>::Input: Clone,
+    {
+        fn apply<'a>(
+            self: Box<Self>,
+            ctx: &'a async_graphql::Context<'_>,
+            tx: &'a mut MutationContext<'_, B>,
+        ) -> futures::future::BoxFuture<
+            'a,
+            async_graphql::Result<StaticWriteResult<StaticWriteCompletion<B>>>,
+        > {
+            Box::pin(async move {
+                let Self {
+                    key,
+                    scope_arguments,
+                    expected_version,
+                    before_state,
+                    changes,
+                    set_clauses,
+                    mut values,
+                    authorized_input,
+                    ..
+                } = *self;
+                // Recheck direct GraphQL authority and field write policies
+                // immediately before SQL; transforms and Before hooks ran once.
+                crate::graphql::input_validation::require_generated_input_validation(ctx)?;
+                if let Some(argument) = T::__GOM_UPDATE_TRANSIENT_ARGUMENT {
+                    crate::graphql::orm::__refuse_transient_variable_defaults(ctx, argument)?;
+                }
+                let scope_refs: Vec<(&str, &str)> = scope_arguments
+                    .iter()
+                    .map(|(name, value)| (*name, value.as_str()))
+                    .collect();
+                let request = __admit_generated_write_request::<T>(
+                    ctx,
+                    GeneratedWriteKind::Update,
+                    &scope_refs,
+                )?;
+                let write = request.__admit_entity(ctx).await?;
+                let db = write.db();
+                let recheck_supplied = T::__gom_validate_update(&authorized_input)?;
+                let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
+                let predicate = format!("{column} = {}", B::placeholder(1));
+                let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+                let Some(current) = write.__lock_target(ctx, tx, target).await? else {
+                    return Ok(StaticWriteResult::Rejected(rejection_from_code(
+                        OrmErrorCode::NotFound,
+                        "Entity not found",
+                    )));
+                };
+                if expected_version.is_some() && current.__gom_update_version() != expected_version
+                {
+                    return Err(OrmPublicError::new(OrmErrorCode::Conflict).into_graphql_error());
+                }
+                let write_entity = GeneratedWriteEntity::of::<T>();
+                check_dependent_update_fields(
+                    db,
+                    ctx,
+                    write_entity.entity_name(),
+                    &current,
+                    &authorized_input,
+                    &recheck_supplied,
+                    T::__GOM_DEPENDENT_UPDATE_FIELDS,
+                )
+                .await?;
+
+                let table = T::__GOM_UPDATE_TABLE;
+                let assignments = set_clauses.join(", ");
+                let version = T::__gom_update_version_predicate(expected_version);
+                let sql = B::DIALECT.normalize_sql(
+                    &format!("UPDATE {table} SET {assignments} WHERE {column} = ?{version}"),
+                    1,
+                );
+                values.push(key.clone());
+                match tx.execute(&sql, &values).await {
+                    Ok(result) if B::rows_affected(&result) == 1 => {}
+                    Ok(_) => {
+                        return Err(async_graphql::Error::new(
+                            "authorized update did not affect the exact locked row",
+                        ));
+                    }
+                    Err(error) => {
+                        return Ok(StaticWriteResult::Rejected(rejection_from_graphql_error(
+                            graphql_error_from_sqlx(error),
+                        )));
+                    }
+                }
+
+                let Some(row) = T::__gom_read_updated_row(tx, key)
+                    .await
+                    .map_err(graphql_error_from_sqlx)?
+                else {
+                    return Ok(StaticWriteResult::Rejected(rejection_from_code(
+                        OrmErrorCode::NotFound,
+                        "Entity not found after update",
+                    )));
+                };
+                tx.__ensure_written_row(
+                    Some(ctx),
+                    write_entity.entity_name(),
+                    write_entity.write_policy(),
+                    EntityAccessSurface::GraphqlMutation,
+                    &row,
+                )
+                .await
+                .map_err(graphql_error_from_callback)?;
+                let after_state =
+                    Some(entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?);
+                tx.__run_generated_write_hook(
+                    &write_entity,
+                    Some((ctx, write.authority())),
+                    MutationPhase::After,
+                    ChangeAction::Updated,
+                    row.__gom_write_key(),
+                    changes,
+                    Some(before_state),
+                    after_state,
+                )
+                .await
+                .map_err(graphql_error_from_callback)?;
+                row.__gom_queue_update_event(tx)
+                    .await
+                    .map_err(graphql_error_from_sqlx)?;
+                let notification = T::__GOM_HAS_NOTIFY.then(|| {
+                    Box::new(CommittedDependentNotification::<T, B> {
+                        entity: row,
+                        action: ChangeAction::Updated,
+                        _marker: PhantomData,
+                    }) as Box<dyn StaticCommittedNotification<B>>
+                });
+                Ok(StaticWriteResult::Ready(notification))
+            })
+        }
+    }
+}
+
 /// The entity a generated write names in its policy decisions and hook events.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
@@ -3390,3 +4129,11 @@ impl<'a, B: OrmBackend> GeneratedWriteAdmission<'a, B> {
         Ok(admitted.then_some(row))
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "sqlite",
+    not(any(feature = "postgres", feature = "mssql"))
+))]
+#[path = "write_pipeline_authority_tests.rs"]
+mod write_pipeline_authority_tests;

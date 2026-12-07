@@ -14,6 +14,28 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.305.0
+
+- **No action** (closes #724, refs #677, #542). Complete the runtime write
+  pipeline centralization by migrating the final `dependent_deletes` single-row
+  `update` and `delete` macro paths (including cascade/set-null prepare and
+  apply steps) into
+  `graphql_orm::__private::write_pipeline`
+  (`__run_generated_dependent_delete`,
+  `__run_generated_dependent_delete_with_transient`,
+  `__select_dependent_rows`, and `__prepare_dependent_write`) and removing
+  `Hook::dispatch` and token-stream re-parsing from `graphql-orm-macros`.
+  Narrow `MutationContext::__run_generated_write_hook` to `pub(crate)` so
+  external crates cannot dispatch hooks with originating-request authority
+  outside the runtime pipeline; public APIs, authorization order,
+  `transient_input`, `delete_expected_version`, inherent `to_string()` /
+  `binary_key_id` hook IDs, post-image checks, rollback atomicity, change
+  journal entries, and generated GraphQL SDL remain unchanged while removing
+  10,946 expanded Rust lines across 11 `dependent_deletes` entities
+  (`tests/dependent_delete_repro.rs`, -995 lines/entity; versions
+  `0.301.0`–`0.304.0` skipped as reserved on concurrent branches).
+  [Migration](MIGRATION.md#03050-runtime-write-pipeline-for-dependent-deletes-and-sealed-hook-dispatch)
+
 ## Unreleased - ORM/macros 0.300.0
 
 - **No action** (refs #1179). Improve `schema_roots!` ergonomics for large

@@ -10,6 +10,17 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.305.0 completes the runtime write pipeline centralization (#724,
+refs #677, #542; skipping `0.301.0`–`0.304.0`, reserved on concurrent
+branches): `dependent_deletes` single-row `update`, root `delete`, dependent
+row selection, and cascade / `SET NULL` prepare-and-apply steps now run inside
+`graphql_orm::__private::write_pipeline`, `MutationContext::__run_generated_write_hook`
+is narrowed to `pub(crate)` so external crates cannot attach originating-request
+authority outside the pipeline, and all authorization, `transient_input`,
+`delete_expected_version`, hook ordering, rollback, journal, and SDL invariants
+remain unchanged.
+[Migration](../../MIGRATION.md#03050-runtime-write-pipeline-for-dependent-deletes-and-sealed-hook-dispatch).
+
 Version 0.300.0 improves `schema_roots!` ergonomics for large schemas (#1179):
 custom query, mutation, and subscription root lists are chunked in groups of 12
 (with hierarchical grouping above 12 chunks so no generated `MergedObject` or

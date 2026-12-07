@@ -50,71 +50,17 @@ struct HostMutation;
 #[graphql_orm_root_fields]
 #[Object]
 impl HostMutation {
-    /// Dispatch the order-delete hook on a transaction of the host's own,
-    /// through the public dispatcher or the generated-write one. A
-    /// `GeneratedWriteAuthority` has no public constructor: only the runtime
-    /// write pipeline's admission issues one. With `admitted`, this resolver
-    /// runs that macro-internal admission itself for a delete of the named
-    /// entity, including its target admission, as trusted host code can, and
-    /// presents the authority it gets. Returns whether the dispatch ran and
-    /// the hook's cleanup was admitted; nothing is committed.
-    async fn host_dispatch(
-        &self,
-        ctx: &Context<'_>,
-        generated: bool,
-        admitted: Option<String>,
-    ) -> graphql_orm::async_graphql::Result<bool> {
-        use graphql_orm::graphql::orm::{
-            __admit_generated_write_request, EntityQuery, GeneratedWriteEntity, GeneratedWriteKind,
-            SqlValue,
-        };
-        type Sqlite = graphql_orm::SqliteBackend;
-        let orders = GeneratedWriteEntity::of::<HookOrder>();
+    /// Dispatch the order-delete hook on a transaction of the host's own
+    /// through the public dispatcher `MutationContext::run_mutation_hook`.
+    /// `MutationContext::__run_generated_write_hook` is crate-private, so host
+    /// code cannot attach originating-request authority outside the generated
+    /// write pipeline. Returns whether the dispatch ran and the hook's cleanup
+    /// was admitted; nothing is committed.
+    async fn host_dispatch(&self, ctx: &Context<'_>) -> graphql_orm::async_graphql::Result<bool> {
         let db = ctx.data::<Database>()?;
         let mut tx = MutationContext::begin(db, TransactionMode::Default)
             .await
             .map_err(graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-        let admission = match admitted.as_deref() {
-            Some("HookOrder") => {
-                let admission = __admit_generated_write_request::<HookOrder>(
-                    ctx,
-                    GeneratedWriteKind::Delete,
-                    &[],
-                )?
-                .__admit_entity(ctx)
-                .await?;
-                let target = admission
-                    .__lock_target(
-                        ctx,
-                        &mut tx,
-                        EntityQuery::<HookOrder, Sqlite>::new()
-                            .where_clause("id = ?", SqlValue::String("o1".into())),
-                    )
-                    .await?;
-                assert!(target.is_some());
-                Some(admission)
-            }
-            Some(_) => {
-                let admission = __admit_generated_write_request::<HookLine>(
-                    ctx,
-                    GeneratedWriteKind::Delete,
-                    &[],
-                )?
-                .__admit_entity(ctx)
-                .await?;
-                let target = admission
-                    .__lock_target(
-                        ctx,
-                        &mut tx,
-                        EntityQuery::<HookLine, Sqlite>::new()
-                            .where_clause("id = ?", SqlValue::String("l1".into())),
-                    )
-                    .await?;
-                assert!(target.is_some());
-                Some(admission)
-            }
-            None => None,
-        };
         let event = MutationEvent {
             phase: MutationPhase::Before,
             action: ChangeAction::Deleted,
@@ -126,23 +72,7 @@ impl HostMutation {
             before_state: None,
             after_state: None,
         };
-        let outcome = if generated {
-            tx.__run_generated_write_hook(
-                &orders,
-                admission
-                    .as_ref()
-                    .map(|admission| (ctx, admission.authority())),
-                event.phase,
-                event.action,
-                event.id.clone(),
-                Vec::new(),
-                None,
-                None,
-            )
-            .await
-        } else {
-            tx.run_mutation_hook(Some(ctx), &event).await
-        };
+        let outcome = tx.run_mutation_hook(Some(ctx), &event).await;
         tx.rollback()
             .await
             .map_err(graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
@@ -1043,24 +973,11 @@ async fn an_abandoned_hook_invocation_leaves_no_authority_behind() {
     }
 }
 
-async fn host_dispatch(db: &Database, subject: AuthSubject, generated: bool) -> bool {
-    host_dispatch_admitted(db, subject, generated, None).await
-}
-
-/// `host_dispatch` after the resolver ran the pipeline admission for `entity`.
-async fn host_dispatch_admitted(
-    db: &Database,
-    subject: AuthSubject,
-    generated: bool,
-    entity: Option<&str>,
-) -> bool {
-    let admitted = entity.map_or_else(String::new, |entity| format!(", admitted: \"{entity}\""));
+async fn host_dispatch(db: &Database, subject: AuthSubject) -> bool {
     let response = schema_builder(db.clone())
         .data(subject)
         .finish()
-        .execute(format!(
-            "mutation {{ hostDispatch(generated: {generated}{admitted}) }}"
-        ))
+        .execute("mutation { hostDispatch }")
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     response.data.into_json().unwrap()["hostDispatch"] == true
@@ -1072,7 +989,7 @@ async fn the_public_dispatcher_issues_no_request_authority() {
     // opted-in database. The caller holds everything the policy asks of a
     // hook's originating request, and the hook's cleanup is still refused.
     let fixture = setup(Policy::Explicit, true, Cleanup::Plain).await;
-    assert!(!host_dispatch(&fixture.db, subject(&["lines.write"]), false).await);
+    assert!(!host_dispatch(&fixture.db, subject(&["lines.write"])).await);
     {
         let asked = fixture.asked.lock().unwrap();
         assert!(
@@ -1090,49 +1007,20 @@ async fn the_public_dispatcher_issues_no_request_authority() {
     assert_untouched(&fixture.db).await;
 
     let fixture = setup(Policy::PerEntity, true, Cleanup::Plain).await;
-    assert!(
-        !host_dispatch(
-            &fixture.db,
-            subject(&["orders.write", "lines.write"]),
-            false
-        )
-        .await
-    );
-}
-
-#[tokio::test]
-async fn an_authority_for_one_entity_is_refused_for_another() {
-    // The caller is admitted to write both entities and the database opted
-    // in. An authority the pipeline issued for a line delete is presented
-    // with an order event: the dispatch is refused before the hook runs
-    // (#921; `write_authority_binding` covers every other mismatch).
-    let both = || subject(&["orders.write", "lines.write"]);
-    let fixture = setup(Policy::PerEntity, true, Cleanup::Plain).await;
-    assert!(!host_dispatch_admitted(&fixture.db, both(), true, Some("HookLine")).await);
-    assert_untouched(&fixture.db).await;
-    // The authority for the event's own entity does attach it. Host Rust
-    // code is trusted: it can run the macro-internal admission itself, in
-    // order, for an operation the macros generated.
-    assert!(host_dispatch_admitted(&fixture.db, both(), true, Some("HookOrder")).await);
-    // Admission is still the pipeline's: a caller the entity policy refuses
-    // gets no authority to present.
-    let response = schema_builder(fixture.db.clone())
-        .data(subject(&["lines.write"]))
-        .finish()
-        .execute(r#"mutation { hostDispatch(generated: true, admitted: "HookOrder") }"#)
-        .await;
-    assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
+    assert!(!host_dispatch(&fixture.db, subject(&["orders.write", "lines.write"]),).await);
 }
 
 #[tokio::test]
 async fn request_authority_is_issued_only_by_the_write_pipeline_admission() {
-    // The generated-write dispatcher attaches a request only together with
-    // an authority the runtime write pipeline issued (#724). Host code cannot
-    // construct one, so a dispatch without an admission presents nothing,
-    // also for a caller who is admitted to delete orders and to write lines.
+    // `MutationContext::__run_generated_write_hook` is crate-private (#724;
+    // verified by the `hook_dispatcher_is_private` compile-fail UI test and
+    // the in-crate `write_pipeline_authority_tests` suite). A custom resolver
+    // can only call `run_mutation_hook`, which never attaches request
+    // authority, while the generated mutation presents it after pipeline
+    // admission.
     let fixture = setup(Policy::PerEntity, true, Cleanup::Plain).await;
-    assert!(!host_dispatch(&fixture.db, subject(&["lines.write"]), true).await);
-    assert!(!host_dispatch(&fixture.db, subject(&["orders.write", "lines.write"]), true).await);
+    assert!(!host_dispatch(&fixture.db, subject(&["lines.write"])).await);
+    assert!(!host_dispatch(&fixture.db, subject(&["orders.write", "lines.write"])).await);
     assert_untouched(&fixture.db).await;
     // The generated mutation of the same caller does present it: its
     // admission ran in the pipeline.
