@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.220.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+decomposes `src/providers/openai.rs` (34-line root, 8 production and 6
+unit-test submodules under `src/providers/openai/`) into a Rust 2018+ module
+root with explicit visibility-preserving re-exports and no glob re-exports,
+with no public Rust API, GraphQL SDL, persistence, or behavioral changes
+(#506).
+See the [migration guide](MIGRATION.md#02160-to-02200-internal-openai-provider-module-decomposition).
+
 AI 0.216.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.215.0` is folded into this release) decomposes
 `src/orm_provider_session.rs` (32-line root, 10 production and 3 SQLite test

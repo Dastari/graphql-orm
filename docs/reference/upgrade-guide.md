@@ -107,6 +107,13 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   lanes (fixes #247).
   [Migration](../../MIGRATION.md#03170-composed-root-set-owned-helper-tightening-and-live-mssqlsqlite-acceptance)
 
+- **No action** — AI 0.220.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+  decomposes the internal `providers/openai.rs` monolith into a Rust 2018+
+  module root with explicit visibility-preserving re-exports and cohesive
+  submodules under `crates/graphql-orm-ai/src/providers/openai/`, with no
+  public Rust API, GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02160-to-02200-internal-openai-provider-module-decomposition)
+
 ### workspace-2026.12.07.6
 
 Commit `ff6fa7500f16` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.07.6)
