@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.215.0
+
+- **Internal structure (`orm_provider_session` module decomposition, #506):**
+  versions `0.211.0`–`0.214.0` are reserved for concurrent Merge Train 17 PRs
+  (`#1210`–`#1213`).
+  - Decomposed the 6,039-line `src/orm_provider_session.rs` monolith into a
+    32-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports), 10 production submodules under
+    `src/orm_provider_session/` (`record`, `service`, `cursor`, `lifecycle`,
+    `turns`, `parked_wait`, `cleanup`, `static_offering`, `validation`, and
+    `audit`), and 3 SQLite test submodules (`tests_support`,
+    `tests_parked_wait`, and `tests_cleanup_and_binding`).
+  - No public Rust API, SemVer, GraphQL SDL, authorization, tenant,
+    session-binding, fingerprint, rebind, deletion, persistence, or behavioral
+    changes.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.210.0
 
 - **Internal facade hygiene (explicit crate-root re-exports, #506):**

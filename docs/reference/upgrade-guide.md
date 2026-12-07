@@ -72,6 +72,16 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.315.0**; **`graphql-orm-macros` 0.315.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.210.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.215.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+  versions `0.211.0`–`0.214.0` are reserved for concurrent Merge Train 17 PRs
+  `#1210`–`#1213`) decomposes `crates/graphql-orm-ai/src/orm_provider_session.rs`
+  into a 32-line Rust 2018+ module root with explicit visibility-preserving
+  re-exports (no glob re-exports), 10 production submodules, and 3 SQLite test
+  submodules under `crates/graphql-orm-ai/src/orm_provider_session/`, with zero
+  public Rust API, SemVer, GraphQL SDL, persistence, or behavioral changes
+  (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02100-to-02150-internal-orm_provider_session-module-decomposition)
+
 - **No action** — ORM/macros 0.315.0 (`0.314.0` folded into this release)
   emits compile-time `&'static str` SQL templates for static point `SELECT`,
   `DELETE`, `INSERT`, `INSERT IF ABSENT`, `UPSERT`, and `UPDATE` queries across
