@@ -72,6 +72,16 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.311.0**; **`graphql-orm-macros` 0.311.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — ORM/macros 0.313.0 (skipping `0.312.0`, reserved on
+  `next/breaking`) hoists remaining per-entity repository write, search
+  rebuild, changed-event queueing, and write-pipeline async state machines into
+  `graphql_orm::__private::{repository_write, write_pipeline}`, cutting
+  expanded Rust by `-3,966` lines (`-3.22%`) and `-393` async state machines
+  (`-23.79%`) across the 12 entities in `write_pipeline_contracts` with zero
+  public Rust API, SemVer, GraphQL SDL, authorization, policy, hook, CAS, or
+  journal behavior changes (refs #1030, #677).
+  [Migration](../../MIGRATION.md#03130-hoist-remaining-repository-write-and-write-pipeline-async-state-machines)
+
 - **No action** — ORM/macros 0.311.0 (`0.307.0`–`0.310.0` folded into this release) decomposes the internal
   `graphql::orm::authorized_pagination` (12 submodules) and `graphql::orm::core`
   (17 submodules) monoliths and the internal `graphql-orm-macros` `entity.rs`

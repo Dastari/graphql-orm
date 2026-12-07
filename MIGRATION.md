@@ -10,6 +10,41 @@ supersedes: []
 
 # Migration Guide
 
+## 0.313.0: Hoist remaining repository write and write-pipeline async state machines
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.312.0`, reserved on `next/breaking`). There are zero public Rust
+API, SemVer, GraphQL SDL, operation catalogue, authorization, policy, hook,
+CAS, or change-journal behavior changes compared with `0.311.0`.
+
+- **Repository write and mutation-context delegation (refs #1030, #677):**
+  removed dead generated helpers
+  (`__gom_authorize_repository_update_field_writes`, `__gom_emit_changed_event`)
+  and redundant per-entity async wrappers (`__gom_fetch_by_*`,
+  `__gom_*_with_mutation_context` across single-key, append-only, composite,
+  CAS, and bounded writes). Generated `MutationContext*`, `RetentionPurge`,
+  `SetDeleteModel`, and `GeneratedUpsertLookup` trait impls now return
+  `Box::pin(...)` of the shared `graphql_orm::__private::repository_write`
+  futures directly without extra `async move` state machines.
+- **Search rebuild, changed-event queueing, and propagation hoisting (refs #1030, #677):**
+  hoisted `rebuild_search_index`, `rebuild_search_document`, search write
+  maintenance, direct changed-event queueing, and propagation visited-set
+  seeding into `graphql_orm::__private::repository_write`. Entities without
+  search maintenance or outgoing subscription propagation now emit a
+  synchronous `__gom_queue_changed_event` and `std::future::ready(Ok(()))`
+  propagation stub.
+- **Write-pipeline trait and resolver trimming (refs #1030, #677):**
+  consolidated create/update/delete row preparation, post-write readback, and
+  change-event queueing inside `graphql_orm::__private::write_pipeline`,
+  removing seven per-entity async trait methods on `GeneratedCreate`,
+  `GeneratedUpdate`, and `GeneratedDelete` and removing nested
+  `async { ... }.await` blocks from generated GraphQL mutation resolvers while
+  keeping every error routed through `MutationOutcomeTracker::finish`.
+- **Measured macro-expansion reduction:** `-302` expanded lines (`-2.23%`) and
+  `-34` async state machines (`-21.38%`) on `ordinary_write_pipeline` (1
+  entity); `-3,966` expanded lines (`-3.22%`) and `-393` async state machines
+  (`-23.79%`) on `write_pipeline_contracts` (12 entities).
+
 ## 0.311.0: Decompose authorized-pagination, core, entity, and operations modules and consolidate SQLite test harnesses (Slice 4)
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
