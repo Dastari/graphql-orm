@@ -70,7 +70,20 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.306.0; `graphql-orm-macros` 0.306.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.311.0**; **`graphql-orm-macros` 0.311.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+- **No action** — ORM/macros 0.311.0 (`0.307.0`–`0.310.0` folded into this release) decomposes the internal
+  `graphql::orm::authorized_pagination` (12 submodules) and `graphql::orm::core`
+  (17 submodules) monoliths and the internal `graphql-orm-macros` `entity.rs`
+  (16 submodules) and `operations.rs` (13 new submodules) monoliths with
+  explicit visibility-preserving re-exports, refactoring
+  `generate_entity_tokens` into internal collect/emit phase helpers and
+  `generate_graphql_operations_unfiltered` into internal validator/emitter
+  helpers (refs #1030). It also groups the remaining 15 unreferenced,
+  parallel-safe SQLite integration tests into four themed harnesses (refs
+  #771). Generated Rust code, GraphQL SDL, diagnostic order, the public Rust
+  API, and SemVer are byte-identical.
+  [Migration](../../MIGRATION.md#03110-decompose-authorized-pagination-core-entity-and-operations-modules-and-consolidate-sqlite-test-harnesses-slice-4)
 
 ### workspace-2026.12.07.3
 
@@ -78,13 +91,6 @@ Commit `607b2bd1284b` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): **`graphql-orm` 0.306.0**; **`graphql-orm-macros` 0.306.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
-- **No action** — ORM/macros 0.308.0 (skipping `0.307.0`, reserved on PR #1192)
-  groups the remaining 15 unreferenced, parallel-safe integration tests into
-  four themed harnesses (`filter_spatial_and_redaction_contracts`,
-  `read_authority_and_partition_contracts`,
-  `schema_and_storage_evolution_contracts`, and `write_pipeline_contracts`)
-  with identical coverage and no public API or runtime changes (refs #771).
-  [Migration](../../MIGRATION.md#03080-integration-test-harnesses-slice-4)
 - **No action** — ORM/macros 0.306.0 (skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release) allows exact SQLite
   `INTEGER -> REAL` live rebuild widening for non-primary-key,
   non-rowid-alias, non-generated columns when every widened integer row lies
@@ -113,14 +119,6 @@ Commit `4103129b06b7` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): **`graphql-orm` 0.300.0**; **`graphql-orm-macros` 0.300.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
-- **No action** — ORM/macros 0.307.0 (skipping `0.301.0`–`0.306.0`, reserved on
-  concurrent branches) decomposes the internal
-  `graphql::orm::authorized_pagination` monolith into a thin module root plus
-  12 cohesive submodules under `src/graphql/orm/authorized_pagination/` with
-  explicit visibility-preserving re-exports, keeping all public API, SemVer,
-  pagination, cursor, keyset, authorization, and error behavior unchanged (refs
-  #1030).
-  [Migration](../../MIGRATION.md#03070-decompose-orm-authorized-pagination-module-into-cohesive-submodules)
 - **No action** — ORM/macros 0.300.0 (skipping `0.297.0`, reserved on
   `next/breaking`; `0.298.0` and `0.299.0` are folded into this release)
   improves `schema_roots!` ergonomics for large schemas (#1179): custom query,

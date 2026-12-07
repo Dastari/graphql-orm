@@ -10,14 +10,18 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.308.0 (skipping `0.307.0`, reserved on PR #1192) groups the remaining
-15 unreferenced, parallel-safe integration tests into four themed harnesses
-(`filter_spatial_and_redaction_contracts`,
-`read_authority_and_partition_contracts`,
-`schema_and_storage_evolution_contracts`, and `write_pipeline_contracts`) with
-identical coverage and no public API or runtime changes (refs #771;
-[Testing guide](../../docs/development/testing.md#orm-integration-test-harnesses)).
-[Migration](../../MIGRATION.md#03080-integration-test-harnesses-slice-4).
+Version 0.311.0 (`0.307.0`–`0.310.0` folded into this release) decomposes the internal
+`graphql::orm::authorized_pagination` monolith into a 68-line root plus 12
+submodules under `src/graphql/orm/authorized_pagination/` and the internal
+`graphql::orm::core` monolith into a 298-line root plus 17 submodules under
+`src/graphql/orm/core/`, both with explicit visibility-preserving re-exports
+(refs #1030). It groups the remaining 15 unreferenced, parallel-safe SQLite
+integration tests into four themed harnesses with identical coverage (refs
+#771; [Testing guide](../../docs/development/testing.md#orm-integration-test-harnesses)),
+and aligns with `graphql-orm-macros` 0.311.0, which splits its internal
+`entity.rs` and `operations.rs` monoliths. Generated Rust code, GraphQL SDL,
+diagnostics, the public Rust API, and SemVer are unchanged.
+[Migration](../../MIGRATION.md#03110-decompose-authorized-pagination-core-entity-and-operations-modules-and-consolidate-sqlite-test-harnesses-slice-4).
 
 Version 0.306.0 (skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release) allows exact SQLite `INTEGER -> REAL` widening
 during live table rebuilds on populated non-primary-key, non-rowid-alias,
