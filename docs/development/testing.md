@@ -290,11 +290,15 @@ the lane.
 | `sqlite_generated_root_contracts` | `recheck386_descriptions`, `review386_error_probes`, `review386_hidden_probes` |
 | `sqlite_input_disclosure` | `custom_input_disclosure_roots`, `generated_input_disclosure` |
 | `sqlite_keyset_authority` | `keyset_cursor_binding`, `keyset_residual_policy` |
+| `sqlite_lifecycle_and_subscription_contracts` | `poisoned_error_buffer`, `retention_purge`, `standalone_create_lifetime`, `subscription_diagnostics`, `subscription_relation_tuples` |
 | `sqlite_migration_rebuilds` | `migration_sqlite_prefix`, `migration_sqlite_rebuild_preservation`, `migration_sqlite_unique_preservation` |
 | `sqlite_missing_database` | `generated_mutation_missing_database`, `generated_query_missing_database` |
+| `sqlite_ordering_and_pagination` | `computed_order_and_complex_relations`, `default_sort_primary_key`, `empty_order_workaround`, `keyset_cursor_field_authority`, `runtime_keyset_order` |
 | `sqlite_query_contracts` | `query_shape_selection`, `root_field_names` |
 | `sqlite_query_inputs` | `composite_keyset_pagination`, `date_filters`, `semantic_filter_contracts`, `static_signed64_capability` |
+| `sqlite_read_visibility_contracts` | `operation_assurance`, `point_read_visibility`, `recheck386_columns`, `scalar_policy_relations`, `search_similar_limits`, `transform_read` |
 | `sqlite_runtime_queries` | `runtime_queries`, `runtime_relations` |
+| `sqlite_schema_and_migration_contracts` | `compound_foreign_keys`, `generated_root_opt_out`, `mutation_shape_selection`, `sqlite_default_idempotency`, `unique_index_duplicates` |
 | `sqlite_schema_contracts` | `generated_input_member_inventory`, `graphql_attribute_composition` |
 | `sqlite_schema_metadata` | `generated_object_fields`, `schema_modules`, `wrapper_object_parity` |
 | `sqlite_storage_contracts` | `portable_constraints`, `public_host_timestamps`, `sqlite_memory_lifetime` |

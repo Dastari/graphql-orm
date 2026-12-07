@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.299.0 (skipping `0.297.0`, reserved on `next/breaking`, and `0.298.0`,
+reserved on a concurrent branch) aligns with
+[ORM 0.299.0](../../MIGRATION.md#02990-sqlite-integration-test-harnesses-slice-2).
+
 Version 0.296.0 extends `transient_input` `on = ...` to accept any non-empty
 comma-separated subset of `create`, `update`, `delete`, and `upsert`, adds
 `delete_expected_version = "required"` (mirroring

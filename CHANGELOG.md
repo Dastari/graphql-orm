@@ -14,6 +14,17 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.299.0
+
+- **No action** (refs #771). Group 21 additional SQLite-only integration tests
+  into four harnesses (`sqlite_lifecycle_and_subscription_contracts`,
+  `sqlite_ordering_and_pagination`, `sqlite_read_visibility_contracts`, and
+  `sqlite_schema_and_migration_contracts`) with identical test coverage and no
+  public API or runtime changes (skipping `0.297.0`, reserved on
+  `next/breaking`, and `0.298.0`, reserved on a concurrent branch).
+  [Migration](MIGRATION.md#02990-sqlite-integration-test-harnesses-slice-2) ·
+  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
 ## Unreleased - ORM/macros 0.296.0
 
 - **No action** (refs #1171). Extend entity-level `transient_input` `on = ...`

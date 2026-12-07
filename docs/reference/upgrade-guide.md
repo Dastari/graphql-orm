@@ -78,6 +78,14 @@ Commit `dae423db0475` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): **`graphql-orm` 0.296.0**; **`graphql-orm-macros` 0.296.0**; `graphql-orm-operation-catalog` 0.21.0; **`graphql-orm-storage` 0.33.0**; `graphql-orm-backup` 0.39.0; **`graphql-orm-ai-tool-profiles` 0.52.0**; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — ORM/macros 0.299.0 (skipping `0.297.0`, reserved on
+  `next/breaking`, and `0.298.0`, reserved on a concurrent branch) groups 21
+  additional SQLite-only integration tests into four harnesses
+  (`sqlite_lifecycle_and_subscription_contracts`,
+  `sqlite_ordering_and_pagination`, `sqlite_read_visibility_contracts`, and
+  `sqlite_schema_and_migration_contracts`) with identical coverage and no public
+  API or runtime changes (refs #771).
+  [Migration](../../MIGRATION.md#02990-sqlite-integration-test-harnesses-slice-2)
 - **No action** — ORM/macros 0.296.0 (skipping `0.293.0`–`0.295.0`, reserved on
   concurrent branches) extends entity-level `transient_input` `on = ...` to
   accept any non-empty subset of `create`, `update`, `delete`, and `upsert`

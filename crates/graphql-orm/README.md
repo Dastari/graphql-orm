@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.299.0 (skipping `0.297.0`, reserved on `next/breaking`, and `0.298.0`,
+reserved on a concurrent branch) groups 21 additional SQLite-only integration
+tests into four harnesses (`sqlite_lifecycle_and_subscription_contracts`,
+`sqlite_ordering_and_pagination`, `sqlite_read_visibility_contracts`, and
+`sqlite_schema_and_migration_contracts`) with no public API or runtime changes
+(refs #771).
+[Testing guide](../../docs/development/testing.md#orm-integration-test-harnesses).
+
 Version 0.296.0 extends entity-level `transient_input` `on = ...` to support any
 non-empty subset of `create`, `update`, `delete`, and `upsert` (delivering the
 bounded, `secret`, `@transientInput` argument to `WriteInputTransform` and
