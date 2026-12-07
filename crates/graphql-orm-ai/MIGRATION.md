@@ -10,6 +10,25 @@ supersedes: []
 
 # Migration Guide
 
+## 0.209.0 to 0.212.0: internal `providers/codex_app_server` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, protocol, transport, fencing,
+approval, dynamic-tool, and security invariants, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.210.0` is reserved by PR #1205 and `0.211.0` is reserved for the concurrent
+`provider_calls.rs` decomposition).
+
+- **Internal decomposition (#506):** `src/providers/codex_app_server.rs` is now
+  a 62-line Rust 2018+ module root with explicit visibility-preserving
+  re-exports, 11 production submodules (`constants`, `registration`,
+  `turn_input`, `provider`, `process`, `run_pool`, `web_search`,
+  `protocol_wire`, `protocol_actor`, `protocol_inbound`, `schema_projection`),
+  and 7 test submodules under `src/providers/codex_app_server/` (alongside the
+  existing `codex_tool_media.rs`). All public types, constants, traits,
+  methods, error contracts, and invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.204.0 to 0.209.0: internal `orm_runs` and `orm_session_retention` module decompositions
 
 **No action.** Public Rust APIs, GraphQL SDL, authorization, fencing and

@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.212.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.210.0` is reserved by PR #1205 and `0.211.0` is reserved for the concurrent
+`provider_calls.rs` decomposition) decomposes
+`src/providers/codex_app_server.rs` (62-line Rust 2018+ root, 11 production and
+7 test submodules under `src/providers/codex_app_server/`) with explicit
+visibility-preserving re-exports and no public Rust API, GraphQL SDL,
+persistence, protocol, or behavioral changes (#506).
+See the [migration guide](MIGRATION.md#02090-to-02120-internal-providerscodex_app_server-module-decomposition).
+
 AI 0.209.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.208.0` is folded into this release and versions `0.205.0`–`0.207.0` are
 reserved on `next/breaking`) decomposes `src/orm_runs.rs` (58-line root, 11

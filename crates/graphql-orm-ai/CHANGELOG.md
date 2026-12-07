@@ -10,6 +10,26 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.212.0
+
+- **Internal structure (`providers/codex_app_server` module decomposition, #506):**
+  `0.210.0` is reserved by PR #1205 and `0.211.0` is reserved for the
+  concurrent `provider_calls.rs` decomposition.
+  - Decomposed the 18,624-line (755-KiB) `src/providers/codex_app_server.rs`
+    monolith into a 62-line Rust 2018+ module root with explicit
+    visibility-preserving re-exports (no glob re-exports), 11 production
+    submodules under `src/providers/codex_app_server/` (`constants`,
+    `registration`, `turn_input`, `provider`, `process`, `run_pool`,
+    `web_search`, `protocol_wire`, `protocol_actor`, `protocol_inbound`,
+    `schema_projection`), and 7 test submodules (`tests`, `tests_support`,
+    `tests_version_readiness`, `tests_registration_and_projection`,
+    `tests_lifecycle_and_pool`, `tests_protocol_web_search_and_timing`,
+    `tests_protocol_actor`, alongside the existing `codex_tool_media.rs`).
+  - Preserved all doc comments, protocol/transport/fencing/approval/dynamic-tool
+    invariants, and documented live-CLI `--exact` test paths verbatim, with no
+    public Rust API, SemVer, GraphQL SDL, persistence, or behavioral changes.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.209.0
 
 - **Internal structure (`orm_runs` and `orm_session_retention` module

@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.313.0**; **`graphql-orm-macros` 0.313.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.209.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.212.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+  `0.210.0` is reserved by PR #1205 and `0.211.0` is reserved for the
+  concurrent `provider_calls.rs` decomposition) decomposes
+  `src/providers/codex_app_server.rs` into a 62-line Rust 2018+ module root
+  with explicit visibility-preserving re-exports and 11 production + 7 test
+  submodules under `src/providers/codex_app_server/` with zero public Rust API,
+  GraphQL SDL, persistence, protocol, or behavioral changes (#506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02090-to-02120-internal-providerscodex_app_server-module-decomposition)
 - **No action** — ORM/macros 0.313.0 (skipping `0.312.0`, reserved on
   `next/breaking`) hoists remaining per-entity repository write, search
   rebuild, changed-event queueing, and write-pipeline async state machines into
