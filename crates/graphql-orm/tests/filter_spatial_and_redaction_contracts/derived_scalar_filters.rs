@@ -10,11 +10,9 @@
 #![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
 
 #[cfg(feature = "mssql")]
-#[path = "support/owned_mssql.rs"]
-mod owned_mssql;
+use super::owned_mssql;
 #[cfg(feature = "postgres")]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
+use super::owned_postgres;
 
 use graphql_orm::async_graphql::{Context, Request};
 use graphql_orm::prelude::*;

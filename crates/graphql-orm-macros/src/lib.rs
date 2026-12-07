@@ -188,7 +188,7 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::punctuated::Punctuated;
 use syn::{
-    Data, DeriveInput, Field, Fields, Ident, Meta, Token, parse::Parse, parse::ParseStream,
+    Data, DeriveInput, Fields, Ident, Meta, Token, parse::Parse, parse::ParseStream,
     parse_macro_input,
 };
 

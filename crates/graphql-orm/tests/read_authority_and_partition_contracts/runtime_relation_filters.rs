@@ -9,6 +9,8 @@
     )
 ))]
 
+#[cfg(feature = "postgres")]
+use super::owned_postgres;
 use futures::future::BoxFuture;
 use graphql_orm::async_graphql::{Request, Variables, dynamic::Schema};
 use graphql_orm::{
@@ -17,9 +19,6 @@ use graphql_orm::{
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-#[cfg(feature = "postgres")]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
 #[cfg(feature = "postgres")]
 type Backend = PostgresBackend;
 #[cfg(feature = "sqlite")]

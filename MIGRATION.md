@@ -10,6 +10,60 @@ supersedes: []
 
 # Migration Guide
 
+## 0.311.0: Decompose authorized-pagination, core, entity, and operations modules and consolidate SQLite test harnesses (Slice 4)
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(`0.307.0`–`0.310.0` folded into this release). Generated Rust code, GraphQL SDL, compile-time diagnostics and their
+order and spans, operation catalogues, authorization invariants, the public
+Rust API, and SemVer are byte-identical to 0.306.0.
+
+- **Internal ORM `authorized_pagination` decomposition (refs #1030):** split
+  the 7,647-line `graphql::orm::authorized_pagination` monolith into a 68-line
+  module root plus 12 submodules under
+  `crates/graphql-orm/src/graphql/orm/authorized_pagination/` (`row_sql.rs`,
+  `policy_sql.rs`, `budget.rs`, `closure.rs`, `predicate.rs`,
+  `relation_filter.rs`, `visibility.rs`, `keyset.rs`, `scan_cursor.rs`,
+  `execution.rs`, `predicate_tests.rs`, and `scan_cursor_tests.rs`) with
+  explicit visibility-preserving re-exports.
+- **Internal ORM `core` decomposition (refs #1030):** split the 8,407-line
+  `graphql::orm::core` monolith into a 298-line module root plus 17 submodules
+  under `crates/graphql-orm/src/graphql/orm/core/` (`sql_value.rs`,
+  `decimal.rs`, `auth_context.rs`, `mutation_types.rs`, `transient_input.rs`,
+  `policy_handle.rs`, `mutation_context.rs`, `mutation_ops.rs`,
+  `mutation_query.rs`, `retention.rs`, `policies.rs`, `helpers.rs`,
+  `metadata.rs`, `schema_model.rs`, `schema_snapshot.rs`, `migration_types.rs`,
+  and `tests.rs`) with explicit visibility-preserving re-exports.
+- **Internal entity proc-macro decomposition (refs #1030):** split the
+  13,275-line `crates/graphql-orm-macros/src/entity.rs` monolith into a 55-line
+  module root plus 16 submodules under `crates/graphql-orm-macros/src/entity/`
+  (`metadata.rs`, `entity_attrs.rs`, `field_attrs.rs`, `helpers.rs`,
+  `policy_rls.rs`, `visibility.rs`, `sql_types.rs`, `projections.rs`,
+  `filters.rs`, `row_decode.rs`, `codegen.rs`, `codegen_relations.rs`,
+  `codegen_fields.rs`, `codegen_emit.rs`, `codegen_traits.rs`, and
+  `tests.rs`), and refactored `generate_entity_tokens` into internal collect
+  and emit phase helpers, with no changes to macro parsing rules, emitted
+  tokens, error messages, or spans.
+- **Internal operations proc-macro decomposition (refs #1030):** split the
+  10,289-line `crates/graphql-orm-macros/src/operations.rs` monolith into a
+  26-line module root plus 13 new submodules under
+  `crates/graphql-orm-macros/src/operations/` (`append_and_composite.rs`,
+  `authorization.rs`, `generate.rs`, `metadata.rs`, `primary_key.rs`,
+  `repository_extensions.rs`, `sql_binds.rs`, `standard_surface.rs`,
+  `subscriptions.rs`, `upsert.rs`, `validation.rs`, `write_fields.rs`, and
+  `tests.rs`, alongside the existing `mutations`, `nested_create`, `queries`,
+  and `standard_paths` submodules), and factored
+  `generate_graphql_operations_unfiltered` into internal validator and emitter
+  helpers while keeping diagnostic order unchanged. A doc-example parenthesis
+  was also corrected.
+- **SQLite integration test harnesses, Slice 4 (refs #771):** grouped the
+  remaining 15 unreferenced, parallel-safe integration tests into four themed
+  harnesses. Repository contributors can run them with
+  `cargo test -p graphql-orm --test filter_spatial_and_redaction_contracts`,
+  `cargo test -p graphql-orm --test read_authority_and_partition_contracts`,
+  `cargo test -p graphql-orm --test schema_and_storage_evolution_contracts`, and
+  `cargo test -p graphql-orm --test write_pipeline_contracts`.
+  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
 ## 0.306.0: SQLite harnesses, migrations and query module decomposition, exact INTEGER to REAL SQLite rebuilds, and sealed dependent-delete write pipeline
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
