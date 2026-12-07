@@ -34,6 +34,13 @@ into four themed harnesses (`backup_and_identifier_contracts`,
 or runtime changes (refs #771).
 [Migration](../../MIGRATION.md#03010-sqlite-integration-test-harnesses-slice-3).
 [Testing guide](../../docs/development/testing.md#orm-integration-test-harnesses).
+Version 0.302.0 decomposes the internal `graphql::orm::migrations` module into
+cohesive backend-oriented submodules (`preflight`, `diff`, `render`, `plan`,
+`catalog_shared`, `sqlite`, `postgres`, `mssql`, and `tests`) with module-level
+feature gating on private backend introspection and catalog-parsing submodules,
+keeping all public API, SemVer, migration semantics, safety guards, and error
+messages unchanged (refs #1030).
+[Migration](../../MIGRATION.md#03020-decompose-orm-migrations-module-into-backend-gated-submodules).
 
 Version 0.296.0 extends entity-level `transient_input` `on = ...` to support any
 non-empty subset of `create`, `update`, `delete`, and `upsert` (delivering the

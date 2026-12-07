@@ -22,6 +22,8 @@ to the runtime write pipeline, refs #724, #677), and aligns with
 Version 0.301.0 (skipping `0.297.0`–`0.300.0`, reserved on `next/breaking` and
 concurrent branches) aligns with
 [ORM 0.301.0](../../MIGRATION.md#03010-sqlite-integration-test-harnesses-slice-3).
+Version 0.302.0 aligns with
+[ORM 0.302.0](../../MIGRATION.md#03020-decompose-orm-migrations-module-into-backend-gated-submodules).
 
 Version 0.296.0 extends `transient_input` `on = ...` to accept any non-empty
 comma-separated subset of `create`, `update`, `delete`, and `upsert`, adds
