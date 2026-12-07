@@ -10,6 +10,40 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.219.0
+
+- **Internal structure (#506):** `0.217.0`–`0.218.0` are folded into this
+  release.
+  - Decomposed the 6,122-line `src/orm_approvals.rs` monolith into a 35-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`), 9 production submodules under
+    `src/orm_approvals/` (`types`, `service`, `request`, `consume`, `views`,
+    `decisions`, `wait_reconciliation`, `wait_linkage`, and `support`), and 5
+    SQLite test submodules (`tests_support`, `tests_access`,
+    `tests_lifecycle`, `tests_restore`, and `tests_wait_reconciliation`).
+  - Decomposed the 5,452-line `src/orm_background.rs` monolith into a 24-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`) and 8 production submodules under
+    `src/orm_background/` (`types`, `submission`, `reconciliation`,
+    `retrieval`, `terminal`, `terminal_replay`, `receipts`, and `graph`),
+    preserving every `#[cfg(...)]` gate.
+  - Decomposed the 5,920-line `src/orm_coordinator.rs` monolith into a 38-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`), 11 production submodules under
+    `src/orm_coordinator/` (`types`, `plan`, `boundaries`, `checkpoints`,
+    `dynamic_tools`, `coordinator`, `adoption`, `execution`, `tool_batch`,
+    `heartbeat`, and `completion`), and 4 SQLite test submodules
+    (`tests_support`, `tests_chat_and_refusals`, `tests_retained_sessions`,
+    and `tests_tools_and_checkpoints`). The coordinator turn loop now calls
+    two extracted private helpers, `prepare_initial_turn` and
+    `execute_tool_batch`, with identical behavior.
+  - No public Rust API, SemVer, GraphQL SDL, authorization, tenant/session
+    scoping, approval-consumption, restore replay guard, wait-reconciliation,
+    lifetime-ceiling, background-submission, fencing, reconciliation,
+    retrieval, webhook receipt, terminal-outcome, checkpoint, recovery,
+    turn-planning, provider-session deferral, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.216.0
 
 - **Internal structure (#506):** `0.215.0` is folded into this release.
