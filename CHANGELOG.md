@@ -14,6 +14,31 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.300.0
+
+- **No action** (refs #1179). Improve `schema_roots!` ergonomics for large
+  schemas (skipping `0.297.0`–`0.299.0`, reserved on concurrent branches):
+  - Chunk custom operation root lists (`query_custom_ops`, `extra_*_types`, and
+    `described_*_types`) in groups of 12 (with hierarchical grouping when more
+    than 12 chunks exist) so large schemas with dozens of custom roots and 150+
+    entities stay within bounded `MergedObject` / `MergedSubscription` depth
+    while keeping GraphQL SDL byte-identical.
+  - Add entity-level `#[graphql_entity(..., queries = false)]` for write-only /
+    delivery entities so they emit zero public GraphQL `Query` roots while
+    retaining generated mutations, `Before`/`After` hooks, repository methods,
+    `EntityMetadata`, backups, and semantic metadata, with compile-time
+    validation for conflicting query options and empty `Query` roots.
+  - Add `generated_subscriptions: "all" | "none" | "allowlist" | "denylist"`
+    with `generated_subscription_allowlist` and
+    `generated_subscription_denylist` to `schema_roots!`, mirroring
+    `generated_mutations` across SDL, operation/semantic catalogues, client
+    metadata, `GeneratedSubscriptionAdmission`, and `EmptySubscription`
+    collapse, and failing closed when an allowlisted entity declares
+    `subscriptions = false`.
+  Existing invocations and entities without these options keep byte-identical
+  generated GraphQL SDL and runtime behavior.
+  [Migration](MIGRATION.md#03000-large-schema-schema_roots-ergonomics-chunked-custom-roots-write-only-entities-and-subscription-exposure)
+
 ## Unreleased - ORM/macros 0.296.0
 
 - **No action** (refs #1171). Extend entity-level `transient_input` `on = ...`

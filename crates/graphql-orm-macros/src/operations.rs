@@ -1832,6 +1832,13 @@ fn generated_resolver_schema_signature(
         signature.push_str("upsert_acknowledge=true\n");
     }
     if entity_meta
+        .queries
+        .as_ref()
+        .is_some_and(|setting| !setting.value)
+    {
+        signature.push_str("queries=false\n");
+    }
+    if entity_meta
         .mutations
         .as_ref()
         .is_some_and(|setting| !setting.value)
@@ -2022,6 +2029,10 @@ fn generate_graphql_operations_unfiltered(
     let struct_name_str = struct_name.to_string();
     let entity_meta = parse_entity_metadata(&input.attrs)?;
     let operation_authorizations = parse_operation_authorizations(&input.attrs)?;
+    let queries_disabled = entity_meta
+        .queries
+        .as_ref()
+        .filter(|setting| !setting.value);
     let mutations_disabled = entity_meta
         .mutations
         .as_ref()
@@ -2030,6 +2041,21 @@ fn generate_graphql_operations_unfiltered(
         .subscriptions
         .as_ref()
         .filter(|setting| !setting.value);
+    if let Some(setting) = queries_disabled
+        && (entity_meta.query_shapes.is_some()
+            || entity_meta.aggregate
+            || entity_meta.aggregate_source
+            || !entity_meta.federation_keys.is_empty()
+            || entity_meta.node_id.is_some()
+            || ["list", "single_read", "keyset_list", "search"]
+                .into_iter()
+                .any(|category| operation_authorizations.contains_key(category)))
+    {
+        return Err(syn::Error::new(
+            setting.span(),
+            "queries = false conflicts with query_shapes, aggregate, federation_key, node_id, or query operation authorization",
+        ));
+    }
     if let Some(setting) = mutations_disabled
         && (entity_meta.mutation_shapes.is_some()
             || entity_meta.dependent_deletes
@@ -5481,6 +5507,9 @@ fn generate_graphql_operations_unfiltered(
     // so it carries one hidden placeholder field. The field is described in the
     // operation catalogue like any root field: its authorization requirement is
     // unsatisfiable and its resolver refuses every request.
+    let omitted_query_root = quote! {
+        pub type #queries_struct = ::graphql_orm::async_graphql::EmptyMutation;
+    };
     let omitted_mutation_root = quote! {
         pub type #mutations_struct = ::graphql_orm::async_graphql::EmptyMutation;
     };
@@ -7778,84 +7807,87 @@ fn generate_graphql_operations_unfiltered(
             }
         };
 
-    let mut operation_descriptors = vec![with_query_shape(
-        descriptor(
-            RootKind::Query,
-            quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::List },
-            &list_query_name,
-            &list_operation_description,
-            quote! { #connection_type },
-            None,
-            &list_operation_authorization,
-        ),
-        quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlQueryShape::List },
-    )];
-    if entity_meta.aggregate {
+    let mut operation_descriptors = Vec::new();
+    if queries_disabled.is_none() {
         operation_descriptors.push(with_query_shape(
             descriptor(
                 RootKind::Query,
-                quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::Aggregate },
-                &aggregate_query_name,
-                &aggregate_operation_description,
-                quote! { ::std::vec::Vec<#aggregate_row_type> },
-                Some(quote! { Vec<#aggregate_row_type> }),
-                &aggregate_operation_authorization,
-            ),
-            quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlQueryShape::Aggregate },
-        ));
-    }
-    if has_search {
-        operation_descriptors.push(with_query_shape(
-            descriptor(
-                RootKind::Query,
-                quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::Search },
-                &search_query_name,
-                &search_operation_description,
-                quote! { #search_connection_type },
-                None,
-                &search_operation_authorization,
-            ),
-            quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlQueryShape::Search },
-        ));
-    }
-    if keyset_parts.is_some() {
-        operation_descriptors.push(with_query_shape(
-            descriptor(
-                RootKind::Query,
-                quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::KeysetList },
-                &keyset_query_name,
-                &keyset_operation_description,
+                quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::List },
+                &list_query_name,
+                &list_operation_description,
                 quote! { #connection_type },
                 None,
-                &keyset_list_operation_authorization,
+                &list_operation_authorization,
             ),
-            quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlQueryShape::Keyset },
+            quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlQueryShape::List },
         ));
+        if entity_meta.aggregate {
+            operation_descriptors.push(with_query_shape(
+                descriptor(
+                    RootKind::Query,
+                    quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::Aggregate },
+                    &aggregate_query_name,
+                    &aggregate_operation_description,
+                    quote! { ::std::vec::Vec<#aggregate_row_type> },
+                    Some(quote! { Vec<#aggregate_row_type> }),
+                    &aggregate_operation_authorization,
+                ),
+                quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlQueryShape::Aggregate },
+            ));
+        }
+        if has_search {
+            operation_descriptors.push(with_query_shape(
+                descriptor(
+                    RootKind::Query,
+                    quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::Search },
+                    &search_query_name,
+                    &search_operation_description,
+                    quote! { #search_connection_type },
+                    None,
+                    &search_operation_authorization,
+                ),
+                quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlQueryShape::Search },
+            ));
+        }
+        if keyset_parts.is_some() {
+            operation_descriptors.push(with_query_shape(
+                descriptor(
+                    RootKind::Query,
+                    quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::KeysetList },
+                    &keyset_query_name,
+                    &keyset_operation_description,
+                    quote! { #connection_type },
+                    None,
+                    &keyset_list_operation_authorization,
+                ),
+                quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlQueryShape::Keyset },
+            ));
+            operation_descriptors.push(with_query_shape(
+                descriptor(
+                    RootKind::Query,
+                    quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::KeysetList },
+                    &scan_query_name,
+                    scan_operation_description,
+                    quote! { #scan_connection_type },
+                    None,
+                    &keyset_list_operation_authorization,
+                ),
+                quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlQueryShape::Scan },
+            ));
+        }
         operation_descriptors.push(with_query_shape(
             descriptor(
                 RootKind::Query,
-                quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::KeysetList },
-                &scan_query_name,
-                scan_operation_description,
-                quote! { #scan_connection_type },
-                None,
-                &keyset_list_operation_authorization,
+                quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::SingleRead },
+                &single_query_name,
+                &single_operation_description,
+                quote! { ::std::option::Option<#struct_name> },
+                Some(quote! { Option<#struct_name> }),
+                &single_read_operation_authorization,
             ),
-            quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlQueryShape::Scan },
+            quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlQueryShape::Single },
         ));
     }
-    operation_descriptors.push(with_query_shape(
-        descriptor(
-            RootKind::Query,
-            quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::SingleRead },
-            &single_query_name,
-            &single_operation_description,
-            quote! { ::std::option::Option<#struct_name> },
-            Some(quote! { Option<#struct_name> }),
-            &single_read_operation_authorization,
-        ),
-        quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlQueryShape::Single },
-    ));
 
     let create_descriptor = || {
         mutation_descriptor(
@@ -8135,6 +8167,7 @@ fn generate_graphql_operations_unfiltered(
     let query_root_fields = exposed_root_fields(RootKind::Query, &disabled_query_fields);
     let mutation_root_fields = exposed_root_fields(RootKind::Mutation, &disabled_mutation_fields);
     let subscription_root_fields = exposed_root_fields(RootKind::Subscription, &[]);
+    let queries_opted_out = queries_disabled.is_some();
     let mutations_opted_out = mutations_disabled.is_some();
     let subscriptions_opted_out = subscriptions_disabled.is_some();
     // Resolver catalogue facts (#544). A root is named only where the
@@ -8160,10 +8193,10 @@ fn generate_graphql_operations_unfiltered(
         }
     };
     let resolver_to_many_root = optional_root(
-        query_shape_enabled("list") && traversal_matches_root("list"),
+        queries_disabled.is_none() && query_shape_enabled("list") && traversal_matches_root("list"),
         &list_query_name,
     );
-    let single_read_root_exposed = query_shape_enabled("single");
+    let single_read_root_exposed = queries_disabled.is_none() && query_shape_enabled("single");
     let resolver_to_one_root = optional_root(
         single_read_root_exposed && traversal_matches_root("single_read"),
         &single_query_name,
@@ -8204,6 +8237,7 @@ fn generate_graphql_operations_unfiltered(
                 &[#(#mutation_root_fields),*];
             pub const __GOM_SUBSCRIPTION_ROOT_FIELDS: &'static [&'static str] =
                 &[#(#subscription_root_fields),*];
+            pub const __GOM_QUERIES_OPTED_OUT: bool = #queries_opted_out;
             pub const __GOM_MUTATIONS_OPTED_OUT: bool = #mutations_opted_out;
             pub const __GOM_SUBSCRIPTIONS_OPTED_OUT: bool = #subscriptions_opted_out;
         }
@@ -8317,31 +8351,35 @@ fn generate_graphql_operations_unfiltered(
         }
     });
     let full_write_surface = generates_standard_write_surface;
-    let query_root = queries::root(
-        &query_context,
-        queries::RootInput {
-            queries_struct: &queries_struct,
-            aggregate_query_method: &aggregate_query_method,
-            list_operation_description: &list_operation_description,
-            list_query_skip: &list_query_skip,
-            list_query_name: &list_query_name,
-            list_requires_scopes: &list_requires_scopes,
-            order_by_input: &order_by_input,
-            list_scope_enforcement: &list_scope_enforcement,
-            search_query_method: &search_query_method,
-            keyset_graphql_method: &keyset_graphql_method,
-            single_operation_description: &single_operation_description,
-            single_query_skip: &single_query_skip,
-            single_query_name: &single_query_name,
-            single_read_requires_scopes: &single_read_requires_scopes,
-            single_query_args: &single_query_args,
-            single_read_scope_enforcement: &single_read_scope_enforcement,
-            single_query_key_init: &single_query_key_init,
-            federation_entity_resolvers: &federation_entity_resolvers,
-            node_id_entity_resolver: &node_id_entity_resolver,
-            full_write_surface,
-        },
-    );
+    let query_root = if queries_disabled.is_some() {
+        omitted_query_root
+    } else {
+        queries::root(
+            &query_context,
+            queries::RootInput {
+                queries_struct: &queries_struct,
+                aggregate_query_method: &aggregate_query_method,
+                list_operation_description: &list_operation_description,
+                list_query_skip: &list_query_skip,
+                list_query_name: &list_query_name,
+                list_requires_scopes: &list_requires_scopes,
+                order_by_input: &order_by_input,
+                list_scope_enforcement: &list_scope_enforcement,
+                search_query_method: &search_query_method,
+                keyset_graphql_method: &keyset_graphql_method,
+                single_operation_description: &single_operation_description,
+                single_query_skip: &single_query_skip,
+                single_query_name: &single_query_name,
+                single_read_requires_scopes: &single_read_requires_scopes,
+                single_query_args: &single_query_args,
+                single_read_scope_enforcement: &single_read_scope_enforcement,
+                single_query_key_init: &single_query_key_init,
+                federation_entity_resolvers: &federation_entity_resolvers,
+                node_id_entity_resolver: &node_id_entity_resolver,
+                full_write_surface,
+            },
+        )
+    };
     let query_connection = queries::connection(
         &query_context,
         queries::ConnectionInput {

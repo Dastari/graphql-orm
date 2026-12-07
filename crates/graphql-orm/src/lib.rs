@@ -89,16 +89,20 @@
 //! only for trusted internal schemas or tests, and prefer smaller limits for
 //! public token surfaces when the application shape allows it.
 //!
-//! # Public Mutation Exposure
+//! # Public Mutation and Subscription Exposure
 //!
-//! `schema_roots!` can hide generated GraphQL mutation fields without disabling
-//! generated repository writes. The default is `generated_mutations: "all"`.
-//! Use `generated_mutations: "none"` when a public schema should expose only
-//! custom roots from `extra_mutation_types`, or use `"allowlist"` with
-//! `generated_mutation_allowlist: [Entity]` / `"denylist"` with
-//! `generated_mutation_denylist: [Entity]` for mixed exposure. Generated write
-//! inputs, repository helpers, mutation hooks, mutation contexts, and
-//! subscriptions remain available to application code.
+//! `schema_roots!` can hide generated GraphQL mutation or subscription fields
+//! without disabling generated repository writes or internal change events.
+//! Both `generated_mutations` and `generated_subscriptions` default to `"all"`.
+//! Use `"none"` when a public schema should expose only custom roots from
+//! `extra_*_types` / `described_*_types`, or use `"allowlist"` with
+//! `generated_mutation_allowlist` / `generated_subscription_allowlist` or
+//! `"denylist"` with `generated_mutation_denylist` /
+//! `generated_subscription_denylist` for mixed exposure. Individual entities
+//! can also omit generated roots with `#[graphql_entity(..., queries = false)]`,
+//! `mutations = false`, or `subscriptions = false`. Generated write inputs,
+//! repository helpers, mutation hooks, mutation contexts, and internal change
+//! events remain available to application code.
 //!
 //! # Generated Resolver Metadata
 //!

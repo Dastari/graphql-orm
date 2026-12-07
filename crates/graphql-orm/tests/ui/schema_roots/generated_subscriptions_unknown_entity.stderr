@@ -1,0 +1,5 @@
+error: `generated_subscription_allowlist` entries must also be listed in `entities`
+  --> tests/ui/schema_roots/generated_subscriptions_unknown_entity.rs:13:40
+   |
+13 |     generated_subscription_allowlist: [MissingRecord],
+   |                                        ^^^^^^^^^^^^^

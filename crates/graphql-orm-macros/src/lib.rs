@@ -22,16 +22,20 @@
 //! implicit operation roots. Empty mutation and subscription aliases do not
 //! create fieldless GraphQL objects.
 //!
-//! # Schema Root Mutation Exposure
+//! # Schema Root Mutation and Subscription Exposure
 //!
 //! `schema_roots!` accepts `generated_mutations: "all" | "none" |
-//! "allowlist" | "denylist"`. The default is `"all"`, preserving existing
-//! generated GraphQL mutations. `"none"` omits generated entity mutations from
-//! the public `MutationRoot` while keeping generated repository writes and
-//! write inputs available. `"allowlist"` uses
-//! `generated_mutation_allowlist: [Entity]`; `"denylist"` uses
-//! `generated_mutation_denylist: [Entity]`. `extra_mutation_types` are still
-//! merged in every mode.
+//! "allowlist" | "denylist"` and `generated_subscriptions: "all" | "none" |
+//! "allowlist" | "denylist"`. Both default to `"all"`, preserving existing
+//! generated GraphQL mutations and subscriptions. `"none"` omits generated
+//! entity roots from the public `MutationRoot` or `SubscriptionRoot` while
+//! keeping generated repository writes, write inputs, and internal change
+//! events available. `"allowlist"` uses `generated_mutation_allowlist:
+//! [Entity]` or `generated_subscription_allowlist: [Entity]`; `"denylist"`
+//! uses `generated_mutation_denylist: [Entity]` or
+//! `generated_subscription_denylist: [Entity]`. Custom root types
+//! (`extra_*_types` and `described_*_types`) are still merged and chunked in
+//! groups of 12 in every mode.
 //!
 //! ```ignore
 //! schema_roots! {

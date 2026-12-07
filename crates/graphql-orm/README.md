@@ -10,6 +10,18 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.300.0 improves `schema_roots!` ergonomics for large schemas (#1179):
+custom query, mutation, and subscription root lists are chunked in groups of 12
+(with hierarchical grouping above 12 chunks so no generated `MergedObject` or
+`MergedSubscription` exceeds 12 fields while preserving exact GraphQL SDL),
+`#[graphql_entity(..., queries = false)]` supports write-only/delivery entities
+that expose generated mutations and hooks with zero public GraphQL `Query`
+roots, and `schema_roots!` adds `generated_subscriptions: "all" | "none" |
+"allowlist" | "denylist"` with `generated_subscription_allowlist` /
+`generated_subscription_denylist` mirroring `generated_mutations` (skipping
+`0.297.0`–`0.299.0`, reserved on concurrent branches).
+[Migration](../../MIGRATION.md#03000-large-schema-schema_roots-ergonomics-chunked-custom-roots-write-only-entities-and-subscription-exposure).
+
 Version 0.296.0 extends entity-level `transient_input` `on = ...` to support any
 non-empty subset of `create`, `update`, `delete`, and `upsert` (delivering the
 bounded, `secret`, `@transientInput` argument to `WriteInputTransform` and

@@ -39,6 +39,7 @@ pub(crate) struct EntityMetadata {
     pub(crate) query_shapes: Option<Vec<String>>,
     /// Selected generated mutation categories; `None` keeps every mutation.
     pub(crate) mutation_shapes: Option<Vec<String>>,
+    pub(crate) queries: Option<syn::LitBool>,
     pub(crate) mutations: Option<syn::LitBool>,
     pub(crate) subscriptions: Option<syn::LitBool>,
     pub(crate) mutation_shapes_span: Option<proc_macro2::Span>,
@@ -791,11 +792,16 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                     }
                     shapes.sort();
                     metadata.query_shapes = Some(shapes);
-                } else if meta.path.is_ident("mutations") || meta.path.is_ident("subscriptions") {
+                } else if meta.path.is_ident("queries")
+                    || meta.path.is_ident("mutations")
+                    || meta.path.is_ident("subscriptions")
+                {
                     if attribute_name == "repository_entity" {
                         return Err(meta.error("generated root options require a GraphQL entity"));
                     }
-                    let setting = if meta.path.is_ident("mutations") {
+                    let setting = if meta.path.is_ident("queries") {
+                        &mut metadata.queries
+                    } else if meta.path.is_ident("mutations") {
                         &mut metadata.mutations
                     } else {
                         &mut metadata.subscriptions

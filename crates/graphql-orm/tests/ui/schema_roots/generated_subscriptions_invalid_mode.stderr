@@ -1,0 +1,5 @@
+error: generated_subscriptions must be one of "all", "none", "allowlist", or "denylist"
+  --> tests/ui/schema_roots/generated_subscriptions_invalid_mode.rs:12:30
+   |
+12 |     generated_subscriptions: "bogus",
+   |                              ^^^^^^^
