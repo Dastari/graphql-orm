@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.209.0 to 0.211.0: internal `provider_calls` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, principal rehydration, egress and
+budget proofs, disclosure classification, fencing, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+version `0.210.0` is reserved by PR #1205).
+
+- **Internal decomposition (#506):** `src/provider_calls.rs` is now a 33-line
+  Rust 2018+ module root with explicit visibility-preserving re-exports (no glob
+  re-exports), 10 new production submodules under `src/provider_calls/`
+  (alongside the existing `static_offering`, `tool_media`,
+  `tool_source_delivery`, and `maintenance`), and a decomposed SQLite unit-test
+  harness under `src/provider_calls/tests.rs` and `src/provider_calls/tests/`.
+  All public types and traits (`AiProviderEgressRequirement`,
+  `AiProviderCallLimits`, `AiProviderAttachmentResolutionLimits`,
+  `AiProviderCallPlan`, `AiProviderToolCall`, `AiProviderCallResult`,
+  `AiProviderBuiltinUsage`, `AiProviderUsageObservation`,
+  `AiProviderUsageAccounting`, `AiProviderDynamicToolOutcome`,
+  `AiProviderDynamicToolExecution`, `AiProviderCallExecutor`, and
+  `AiUnstartedStaticOfferingReplan`), methods, error contracts, and security
+  invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.204.0 to 0.209.0: internal `orm_runs` and `orm_session_retention` module decompositions
 
 **No action.** Public Rust APIs, GraphQL SDL, authorization, fencing and

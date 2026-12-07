@@ -10,6 +10,30 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.211.0
+
+- **Internal structure (`provider_calls` module decomposition, #506):** version
+  `0.210.0` is reserved by PR #1205.
+  - Decomposed the 18,694-line `src/provider_calls.rs` monolith into a 33-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`), 10 new production submodules under
+    `src/provider_calls/` (`limits`, `plan`, `plan_tools`, `usage`, `result`,
+    `dynamic_tools`, `executor`, `retained_turn`, `dispatch`, `egress`,
+    alongside the existing `static_offering`, `tool_media`,
+    `tool_source_delivery`, and `maintenance`), and a 77-line SQLite test
+    harness root (`src/provider_calls/tests.rs`) with 12 new cohesive test
+    submodules under `src/provider_calls/tests/` (`mocks`, `fixtures`,
+    `classified_mutations_tests`, `background_reconciliation_tests`,
+    `background_submission_tests`, `read_capabilities_tests`,
+    `execution_lifecycle_tests`, `broker_tests`, `native_approval_tests`,
+    `dynamic_tool_wire_tests`, `continuation_tests`,
+    `supervised_mutation_tests`, alongside the existing `entity_reference_tests`,
+    `native_coordinator_tests`, `pre_execution_rejection_tests`, and
+    `tool_media_tests`).
+  - No public Rust API, SemVer, GraphQL SDL, authorization, egress, budget,
+    fencing, persistence, or behavioral changes.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.209.0
 
 - **Internal structure (`orm_runs` and `orm_session_retention` module

@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.211.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; version
+`0.210.0` is reserved by PR #1205) decomposes `src/provider_calls.rs` into a
+33-line Rust 2018+ module root with explicit visibility-preserving re-exports,
+10 new production submodules under `src/provider_calls/` (alongside the existing
+`static_offering`, `tool_media`, `tool_source_delivery`, and `maintenance`), and
+12 new SQLite test submodules under `src/provider_calls/tests/`, with zero
+public Rust API, GraphQL SDL, persistence, or behavioral changes (#506).
+See the [migration guide](MIGRATION.md#02090-to-02110-internal-provider_calls-module-decomposition).
+
 AI 0.209.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.208.0` is folded into this release and versions `0.205.0`–`0.207.0` are
 reserved on `next/breaking`) decomposes `src/orm_runs.rs` (58-line root, 11
