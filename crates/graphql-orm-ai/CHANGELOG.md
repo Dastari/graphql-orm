@@ -10,6 +10,25 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.216.0
+
+- **Internal structure (`capability_delivery` module decomposition, #506):**
+  - Decomposed the 7,355-line `src/capability_delivery.rs` monolith into a thin
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`), 10 production submodules under
+    `src/capability_delivery/` (`arguments`, `authority`, `binding`, `broker`,
+    `broker_dispatch`, `contracts`, `limits`, `session`, `surface`, `turn`),
+    and 5 unit-test submodules (`tests_support`, `tests_delivery_surface`,
+    `tests_discovery_authority`, `tests_cache_and_drift`,
+    `tests_broker_v2_and_static`).
+  - Zero public Rust API, SemVer, GraphQL SDL, capability-filtering,
+    authorization, manifest-pinning, disclosure, persistence, or behavioral
+    changes.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0` (versions
+  `0.211.0`–`0.214.0` are reserved for Merge Train 17 PRs `#1210`–`#1213` and
+  `0.215.0` is reserved for the concurrent `orm_provider_session.rs`
+  decomposition).
+
 ## Unreleased - 0.210.0
 
 - **Internal facade hygiene (explicit crate-root re-exports, #506):**

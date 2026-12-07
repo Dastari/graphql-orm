@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.210.0 to 0.216.0: internal capability delivery module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, capability-filtering,
+authorization, manifest-pinning, disclosure, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; versions
+`0.211.0`–`0.214.0` are reserved for Merge Train 17 PRs `#1210`–`#1213` and
+`0.215.0` is reserved for the concurrent `orm_provider_session.rs`
+decomposition).
+
+- **Internal decomposition (#506):** `crates/graphql-orm-ai/src/capability_delivery.rs`
+  is now a thin Rust 2018+ module root explicitly re-exporting all 40 public
+  items and `pub(crate) AiCapabilityOfferingPlanGuard` from 10 cohesive
+  production submodules under `crates/graphql-orm-ai/src/capability_delivery/`,
+  with inline unit tests separated into 5 sibling test submodules.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.209.0 to 0.210.0: explicit crate-root re-export facade (slice 1)
 
 **No action.** Public Rust APIs, GraphQL SDL, authorization invariants, and
