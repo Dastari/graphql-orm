@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.216.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.215.0` is folded into this release) decomposes
+`src/orm_provider_session.rs` (32-line root, 10 production and 3 SQLite test
+submodules) and `src/capability_delivery.rs` (56-line root, 10 production and
+5 test submodules) into Rust 2018+ module roots with explicit
+visibility-preserving re-exports and no glob re-exports, with no public Rust
+API, GraphQL SDL, persistence, or behavioral changes (#506).
+See the [migration guide](MIGRATION.md#02140-to-02160-internal-orm_provider_session-and-capability_delivery-module-decompositions).
+
 AI 0.214.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.211.0`–`0.213.0` are folded into this release) decomposes
 `src/provider_calls.rs` (33-line root, 10 production and 12 test submodules),

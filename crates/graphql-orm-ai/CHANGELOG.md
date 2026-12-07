@@ -10,6 +10,29 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.216.0
+
+- **Internal structure (#506):** `0.215.0` is folded into this release.
+  - Decomposed the 6,039-line `src/orm_provider_session.rs` monolith into a
+    32-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 10 production submodules
+    under `src/orm_provider_session/` (`record`, `service`, `cursor`,
+    `lifecycle`, `turns`, `parked_wait`, `cleanup`, `static_offering`,
+    `validation`, and `audit`), and 3 SQLite test submodules
+    (`tests_support`, `tests_parked_wait`, and `tests_cleanup_and_binding`).
+  - Decomposed the 7,355-line `src/capability_delivery.rs` monolith into a
+    56-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 10 production submodules
+    under `src/capability_delivery/` (`arguments`, `authority`, `binding`,
+    `broker`, `broker_dispatch`, `contracts`, `limits`, `session`, `surface`,
+    and `turn`), and 5 unit-test submodules (`tests_support`,
+    `tests_delivery_surface`, `tests_discovery_authority`,
+    `tests_cache_and_drift`, and `tests_broker_v2_and_static`).
+  - No public Rust API, SemVer, GraphQL SDL, authorization, tenant,
+    session-binding, fingerprint, rebind, deletion, capability-filtering,
+    manifest-pinning, disclosure, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.214.0
 
 - **Internal structure and facade hygiene (#506):** `0.211.0`–`0.213.0` are
