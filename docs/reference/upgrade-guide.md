@@ -70,13 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.311.0; `graphql-orm-macros` 0.311.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
-
-### workspace-2026.12.07.4
-
-Commit `237e18b5a383` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.07.4)
-
-Packages (changed in bold): **`graphql-orm` 0.311.0**; **`graphql-orm-macros` 0.311.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.313.0**; **`graphql-orm-macros` 0.313.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.209.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
 - **No action** — ORM/macros 0.313.0 (skipping `0.312.0`, reserved on
   `next/breaking`) hoists remaining per-entity repository write, search
@@ -85,8 +79,25 @@ Packages (changed in bold): **`graphql-orm` 0.311.0**; **`graphql-orm-macros` 0.
   expanded Rust by `-3,966` lines (`-3.22%`) and `-393` async state machines
   (`-23.79%`) across the 12 entities in `write_pipeline_contracts` with zero
   public Rust API, SemVer, GraphQL SDL, authorization, policy, hook, CAS, or
-  journal behavior changes (refs #1030, #677).
+  journal behavior changes. Generated creates now derive the new primary key
+  after field-write authorization checks rather than before, keeping the
+  inserted row and its readback consistent (refs #1030, #677).
   [Migration](../../MIGRATION.md#03130-hoist-remaining-repository-write-and-write-pipeline-async-state-machines)
+
+- **No action** — AI 0.209.0 (`0.208.0` folded into this release; versions
+  `0.205.0`–`0.207.0` are reserved on `next/breaking`;
+  `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
+  `src/orm_runs.rs` (58-line root, 11 production and 4 test submodules) and
+  `src/orm_session_retention.rs` (36-line root, 10 production and 6 test
+  submodules) monoliths with explicit visibility-preserving re-exports and no
+  public Rust API, GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02040-to-02090-internal-orm_runs-and-orm_session_retention-module-decompositions)
+
+### workspace-2026.12.07.4
+
+Commit `237e18b5a383` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.07.4)
+
+Packages (changed in bold): **`graphql-orm` 0.311.0**; **`graphql-orm-macros` 0.311.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
 - **No action** — ORM/macros 0.311.0 (`0.307.0`–`0.310.0` folded into this release) decomposes the internal
   `graphql::orm::authorized_pagination` (12 submodules) and `graphql::orm::core`
@@ -107,21 +118,6 @@ Commit `607b2bd1284b` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): **`graphql-orm` 0.306.0**; **`graphql-orm-macros` 0.306.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
-- **No action** — AI 0.208.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
-  versions `0.205.0`–`0.207.0` are reserved on `next/breaking`) decomposes the
-  internal `crates/graphql-orm-ai/src/orm_runs.rs` monolith into a thin module
-  root with explicit visibility-preserving re-exports and cohesive submodules
-  under `src/orm_runs/` with no public Rust API, GraphQL SDL, schema, or
-  behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02040-to-02080-internal-orm_runs-module-decomposition)
-
-- **No action** — AI 0.209.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
-  versions `0.205.0`–`0.207.0` are reserved on `next/breaking` and `0.208.0` is
-  reserved for the concurrent `orm_runs.rs` decomposition) decomposes
-  `src/orm_session_retention.rs` into a thin Rust 2018+ module root and cohesive
-  submodules under `src/orm_session_retention/` with zero public Rust API,
-  GraphQL SDL, persistence, or behavioral changes (#506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02040-to-02090-session-retention-module-decomposition)
 - **No action** — ORM/macros 0.306.0 (skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release) allows exact SQLite
   `INTEGER -> REAL` live rebuild widening for non-primary-key,
   non-rowid-alias, non-generated columns when every widened integer row lies

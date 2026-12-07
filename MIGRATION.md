@@ -40,6 +40,9 @@ CAS, or change-journal behavior changes compared with `0.311.0`.
   `GeneratedUpdate`, and `GeneratedDelete` and removing nested
   `async { ... }.await` blocks from generated GraphQL mutation resolvers while
   keeping every error routed through `MutationOutcomeTracker::finish`.
+  Generated creates now derive the new primary key after field-write
+  authorization checks rather than before, keeping the inserted row and its
+  readback consistent.
 - **Measured macro-expansion reduction:** `-302` expanded lines (`-2.23%`) and
   `-34` async state machines (`-21.38%`) on `ordinary_write_pipeline` (1
   entity); `-3,966` expanded lines (`-3.22%`) and `-393` async state machines

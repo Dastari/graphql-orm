@@ -20,7 +20,9 @@ write-pipeline trait methods, and nested `async { ... }.await` blocks in
 generated GraphQL mutation resolvers (`-3,966` expanded lines / `-3.22%` and
 `-393` async state machines / `-23.79%` across the 12 entities in
 `write_pipeline_contracts`; refs #1030, #677). Public Rust API, SemVer,
-GraphQL SDL, and runtime behavior are unchanged. It aligns with
+GraphQL SDL, and runtime behavior are unchanged. Generated creates now derive
+the new primary key after field-write authorization checks rather than before,
+keeping the inserted row and its readback consistent. It aligns with
 [ORM 0.313.0](../../MIGRATION.md#03130-hoist-remaining-repository-write-and-write-pipeline-async-state-machines).
 
 Version 0.311.0 (`0.307.0`–`0.310.0` folded into this release) decomposes the internal `src/entity.rs` monolith

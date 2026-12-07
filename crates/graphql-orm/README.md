@@ -19,7 +19,9 @@ and consolidated create/update/delete write-pipeline orchestration, aligning
 with `graphql-orm-macros` 0.313.0 to eliminate ~330 expanded Rust lines and
 ~33 emitted async state machines per entity (refs #1030, #677). Public Rust
 API, SemVer, GraphQL SDL, authorization, policy, hook, CAS, and journal
-invariants are unchanged.
+invariants are unchanged. Generated creates now derive the new primary key
+after field-write authorization checks rather than before, keeping the
+inserted row and its readback consistent.
 [Migration](../../MIGRATION.md#03130-hoist-remaining-repository-write-and-write-pipeline-async-state-machines).
 
 Version 0.311.0 (`0.307.0`–`0.310.0` folded into this release) decomposes the internal

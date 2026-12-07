@@ -45,6 +45,9 @@ for historical context.
     machines (`-23.79%`, ~32.75/entity) on `write_pipeline_contracts`
     (12 entities). Public Rust API, SemVer, GraphQL SDL, authorization,
     policy, hook, CAS, and journal contracts are unchanged.
+  - Generated creates now derive the new primary key after field-write
+    authorization checks rather than before, keeping the inserted row and its
+    readback consistent.
 
 ## Unreleased - ORM/macros 0.311.0
 
