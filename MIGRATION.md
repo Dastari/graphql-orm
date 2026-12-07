@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.306.0: Decompose ORM query module into cohesive submodules
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.301.0`–`0.305.0`, reserved on concurrent branches). Public API,
+SemVer, SQL rendering, filtering, authorization checks, error messages, and
+unit tests are unchanged.
+
+- **Internal query module decomposition (refs #1030):** split the 9,181-line
+  `graphql::orm::query` monolith into a thin module root (`query.rs`) plus 14
+  cohesive submodules under `crates/graphql-orm/src/graphql/orm/query/`
+  (`traits.rs`, `repository.rs`, `expressions.rs`, `filter_sql.rs`,
+  `pagination.rs`, `keyset.rs`, `render.rs`, `aggregate.rs`, `projection.rs`,
+  `entity_query.rs`, `entity_query_read.rs`, `entity_query_write.rs`,
+  `find.rs`, and `tests.rs`) with explicit visibility-preserving re-exports.
+
 ## 0.300.0: Large-schema `schema_roots!` ergonomics (chunked custom roots, write-only entities, and subscription exposure)
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together

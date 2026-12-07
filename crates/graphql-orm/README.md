@@ -10,6 +10,17 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.306.0 decomposes the internal `graphql::orm::query` monolith into a
+thin module root (`query.rs`) plus 14 cohesive submodules under
+`src/graphql/orm/query/` (`traits.rs`, `repository.rs`, `expressions.rs`,
+`filter_sql.rs`, `pagination.rs`, `keyset.rs`, `render.rs`, `aggregate.rs`,
+`projection.rs`, `entity_query.rs`, `entity_query_read.rs`,
+`entity_query_write.rs`, `find.rs`, and `tests.rs`) with explicit re-exports
+and no public API, SemVer, SQL rendering, filtering, authorization, or error
+changes (refs #1030; skipping `0.301.0`–`0.305.0`, reserved on concurrent
+branches).
+[Migration](../../MIGRATION.md#03060-decompose-orm-query-module-into-cohesive-submodules).
+
 Version 0.300.0 improves `schema_roots!` ergonomics for large schemas (#1179):
 custom query, mutation, and subscription root lists are chunked in groups of 12
 (with hierarchical grouping above 12 chunks so no generated `MergedObject` or
