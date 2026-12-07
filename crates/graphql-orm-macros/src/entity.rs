@@ -37,6 +37,7 @@ pub(crate) struct EntityMetadata {
     pub(crate) keyset: Option<String>,
     pub(crate) keyset_span: Option<proc_macro2::Span>,
     pub(crate) query_shapes: Option<Vec<String>>,
+    pub(crate) query_shapes_span: Option<proc_macro2::Span>,
     /// Selected generated mutation categories; `None` keeps every mutation.
     pub(crate) mutation_shapes: Option<Vec<String>>,
     pub(crate) mutations: Option<syn::LitBool>,
@@ -235,6 +236,7 @@ pub(crate) struct SearchEntityMetadata {
     pub(crate) tokenizer: String,
     pub(crate) min_token_len: usize,
     pub(crate) fallback_enabled: bool,
+    pub(crate) span: proc_macro2::Span,
 }
 
 impl Default for SearchEntityMetadata {
@@ -245,6 +247,7 @@ impl Default for SearchEntityMetadata {
             tokenizer: "unicode61".to_string(),
             min_token_len: 2,
             fallback_enabled: true,
+            span: proc_macro2::Span::call_site(),
         }
     }
 }
@@ -703,6 +706,7 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                         shapes.push(shape.to_owned());
                     }
                     shapes.sort();
+                    metadata.query_shapes_span = Some(lit.span());
                     metadata.query_shapes = Some(shapes);
                 } else if meta.path.is_ident("mutations") || meta.path.is_ident("subscriptions") {
                     if attribute_name == "repository_entity" {
@@ -988,9 +992,23 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                         ));
                     }
                     metadata.indexes.push(index);
+                } else {
+                    return Err(meta.error(format!("unsupported {attribute_name} option")));
                 }
                 Ok(())
             })?;
+        } else if attr.path().is_ident("index") || attr.path().is_ident("unique_index") {
+            let name = attr
+                .path()
+                .get_ident()
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            return Err(syn::Error::new_spanned(
+                attr,
+                format!(
+                    "standalone #[{name}] is not supported; declare {name}(...) inside #[graphql_entity(...)] or #[repository_entity(...)]"
+                ),
+            ));
         } else if attr.path().is_ident("graphql_rls") {
             if metadata.rls.is_some() {
                 return Err(syn::Error::new(
@@ -1000,13 +1018,18 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
             }
             metadata.rls = Some(parse_rls_metadata(attr)?);
         } else if attr.path().is_ident("graphql_orm") {
+            let mut saw_option = false;
             attr.parse_nested_meta(|meta| {
+                saw_option = true;
                 if meta.path.is_ident("compose_complex_object") {
                     metadata.compose_complex_object = true;
                 } else if meta.path.is_ident("object_fields") {
                     metadata.object_fields = Some(meta.path.span());
                 } else if meta.path.is_ident("search") {
-                    let mut search = SearchEntityMetadata::default();
+                    let mut search = SearchEntityMetadata {
+                        span: meta.path.span(),
+                        ..SearchEntityMetadata::default()
+                    };
                     meta.parse_nested_meta(|search_meta| {
                         if search_meta.path.is_ident("index") {
                             let value = search_meta.value()?;
@@ -1227,9 +1250,17 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                         let _: syn::Expr = value.parse()?;
                         Ok(())
                     })?;
+                } else {
+                    return Err(meta.error("unsupported entity graphql_orm option"));
                 }
                 Ok(())
             })?;
+            if !saw_option {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "graphql_orm requires at least one entity option",
+                ));
+            }
         } else if attr.path().is_ident("graphql") {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("rename_fields") {
@@ -2899,6 +2930,7 @@ pub(crate) struct FieldMetadata {
     pub(crate) skip_input: bool,
     pub(crate) is_private: bool,
     pub(crate) allow_search_document: bool,
+    pub(crate) allow_search_document_span: Option<proc_macro2::Span>,
     pub(crate) sensitive: bool,
     pub(crate) is_date_field: bool,
     pub(crate) time_offset_datetime: bool,
@@ -2984,6 +3016,7 @@ pub(crate) struct SearchFieldMetadata {
     pub(crate) weight: String,
     pub(crate) alias: Option<String>,
     pub(crate) policy: Option<String>,
+    pub(crate) span: proc_macro2::Span,
 }
 
 impl Default for SearchFieldMetadata {
@@ -2992,6 +3025,7 @@ impl Default for SearchFieldMetadata {
             weight: "D".to_string(),
             alias: None,
             policy: None,
+            span: proc_macro2::Span::call_site(),
         }
     }
 }
@@ -3001,6 +3035,7 @@ pub(crate) struct SearchJsonPathMetadata {
     pub(crate) path: String,
     pub(crate) weight: String,
     pub(crate) policy: Option<String>,
+    pub(crate) span: proc_macro2::Span,
 }
 
 impl Default for SearchJsonPathMetadata {
@@ -3009,6 +3044,7 @@ impl Default for SearchJsonPathMetadata {
             path: String::new(),
             weight: "D".to_string(),
             policy: None,
+            span: proc_macro2::Span::call_site(),
         }
     }
 }
@@ -3020,6 +3056,7 @@ pub(crate) struct SearchRelationMetadata {
     pub(crate) max_items: usize,
     pub(crate) policy: Option<String>,
     pub(crate) propagate_change: String,
+    pub(crate) span: proc_macro2::Span,
 }
 
 impl Default for SearchRelationMetadata {
@@ -3030,6 +3067,7 @@ impl Default for SearchRelationMetadata {
             max_items: 100,
             policy: None,
             propagate_change: "up".to_string(),
+            span: proc_macro2::Span::call_site(),
         }
     }
 }
@@ -3113,6 +3151,7 @@ impl Default for FieldMetadata {
             skip_input: false,
             is_private: false,
             allow_search_document: false,
+            allow_search_document_span: None,
             sensitive: false,
             is_date_field: false,
             time_offset_datetime: false,
@@ -3554,7 +3593,9 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                     })?;
                 }
                 "graphql_orm" => {
+                    let mut saw_option = false;
                     attr.parse_nested_meta(|nested| {
+                        saw_option = true;
                         if nested.path.is_ident("private") {
                             meta.is_private = true;
                             meta.read = false;
@@ -3564,6 +3605,7 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             meta.skip_input = true;
                         } else if nested.path.is_ident("allow_search_document") {
                             meta.allow_search_document = true;
+                            meta.allow_search_document_span = Some(nested.path.span());
                         } else if nested.path.is_ident("propagate_change_action") {
                             return Err(nested.error("propagate_change_action belongs inside #[relation(...)]"));
                         } else if nested.path.is_ident("sensitive") {
@@ -3807,7 +3849,10 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             let lit: syn::LitBool = value.parse()?;
                             meta.auto_generated = Some(lit.value);
                         } else if nested.path.is_ident("searchable") {
-                            let mut search = SearchFieldMetadata::default();
+                            let mut search = SearchFieldMetadata {
+                                span: nested.path.span(),
+                                ..SearchFieldMetadata::default()
+                            };
                             nested.parse_nested_meta(|search_meta| {
                                 if search_meta.path.is_ident("weight") {
                                     let value = search_meta.value()?;
@@ -3833,7 +3878,10 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             })?;
                             meta.search = Some(search);
                         } else if nested.path.is_ident("search_json") {
-                            let mut search_json = SearchJsonPathMetadata::default();
+                            let mut search_json = SearchJsonPathMetadata {
+                                span: nested.path.span(),
+                                ..SearchJsonPathMetadata::default()
+                            };
                             nested.parse_nested_meta(|search_meta| {
                                 if search_meta.path.is_ident("path") {
                                     let value = search_meta.value()?;
@@ -3867,7 +3915,10 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             }
                             meta.search_json.push(search_json);
                         } else if nested.path.is_ident("search_relation") {
-                            let mut search_relation = SearchRelationMetadata::default();
+                            let mut search_relation = SearchRelationMetadata {
+                                span: nested.path.span(),
+                                ..SearchRelationMetadata::default()
+                            };
                             nested.parse_nested_meta(|search_meta| {
                                 if search_meta.path.is_ident("fields") {
                                     let value = search_meta.value()?;
@@ -3954,18 +4005,33 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                                         ));
                                     }
                                     spatial.index_method = method;
+                                } else {
+                                    return Err(syn::Error::new(
+                                        spatial_meta.path.span(),
+                                        "unsupported spatial option; expected kind, geometry_type, srid, index, or index_method",
+                                    ));
                                 }
                                 Ok(())
                             })?;
                             meta.spatial = Some(spatial);
                             meta.is_json_field = true;
                             meta.order = false;
+                        } else {
+                            return Err(nested.error("unsupported field graphql_orm option"));
                         }
                         Ok(())
                     })?;
+                    if !saw_option {
+                        return Err(syn::Error::new_spanned(
+                            attr,
+                            "graphql_orm requires at least one field option",
+                        ));
+                    }
                 }
                 "backup" => {
+                    let mut saw_option = false;
                     attr.parse_nested_meta(|nested| {
+                        saw_option = true;
                         let policy = ["include", "exclude", "redact"]
                             .into_iter()
                             .find(|policy| nested.path.is_ident(policy))
@@ -3979,6 +4045,12 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                         }
                         Ok(())
                     })?;
+                    if !saw_option {
+                        return Err(syn::Error::new_spanned(
+                            attr,
+                            "backup requires include, exclude, or redact",
+                        ));
+                    }
                 }
                 "serde" => {
                     attr.parse_nested_meta(|nested| {
@@ -4019,24 +4091,46 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                     })?;
                 }
                 "primary_key" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(attr, "expected #[primary_key]"));
+                    }
                     meta.is_primary_key = true;
                 }
-                "filterable" => {
-                    if let Meta::List(_) = &attr.meta {
+                "filterable" => match &attr.meta {
+                    Meta::Path(_) => {
+                        meta.filterable = Some("string".to_string());
+                    }
+                    Meta::List(_) => {
+                        let mut filter_type = None;
                         attr.parse_nested_meta(|nested| {
                             if nested.path.is_ident("type") {
+                                if filter_type.is_some() {
+                                    return Err(
+                                        nested.error("filterable type may only be declared once")
+                                    );
+                                }
                                 let value = nested.value()?;
                                 let lit: syn::LitStr = value.parse()?;
-                                meta.filterable = Some(lit.value());
+                                filter_type = Some(lit.value());
                                 Ok(())
                             } else {
                                 Err(nested.error("unsupported filterable option; expected type"))
                             }
                         })?;
-                    } else {
-                        meta.filterable = Some("string".to_string());
+                        meta.filterable = Some(filter_type.ok_or_else(|| {
+                            syn::Error::new_spanned(
+                                attr,
+                                "expected #[filterable] or #[filterable(type = \"...\")]",
+                            )
+                        })?);
                     }
-                }
+                    Meta::NameValue(_) => {
+                        return Err(syn::Error::new_spanned(
+                            attr,
+                            "expected #[filterable] or #[filterable(type = \"...\")]",
+                        ));
+                    }
+                },
                 "subscription_filterable" => {
                     if !matches!(attr.meta, Meta::Path(_)) {
                         return Err(syn::Error::new_spanned(
@@ -4047,9 +4141,15 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                     meta.subscription_filterable = true;
                 }
                 "sortable" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(attr, "expected #[sortable]"));
+                    }
                     meta.sortable = true;
                 }
                 "unique" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(attr, "expected #[unique]"));
+                    }
                     meta.unique = true;
                 }
                 "db_column" => {
@@ -4061,6 +4161,11 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                     {
                         meta.db_column = Some(lit.value());
                         meta.db_column_span = Some(lit.span());
+                    } else {
+                        return Err(syn::Error::new_spanned(
+                            attr,
+                            "expected #[db_column = \"...\"] or #[graphql_orm(db_column = \"...\")]",
+                        ));
                     }
                 }
                 "relation" => {
@@ -4266,21 +4371,35 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                     })?;
                 }
                 "skip_db" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(attr, "expected #[skip_db]"));
+                    }
                     meta.skip_db = true;
                 }
                 "date_field" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(attr, "expected #[date_field]"));
+                    }
                     meta.is_date_field = true;
                 }
                 "boolean_field" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(attr, "expected #[boolean_field]"));
+                    }
                     meta.is_boolean_field = true;
                 }
                 "json_field" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(attr, "expected #[json_field]"));
+                    }
                     meta.is_json_field = true;
                     meta.filter = false;
                     meta.order = false;
                 }
                 "transform" => {
+                    let mut saw_option = false;
                     attr.parse_nested_meta(|nested| {
+                        saw_option = true;
                         if nested.path.is_ident("write") {
                             let name = field.ident.as_ref().map(ToString::to_string).unwrap_or_default();
                             return Err(syn::Error::new_spanned(
@@ -4297,9 +4416,26 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                         }
                         Ok(())
                     })?;
+                    if !saw_option {
+                        return Err(syn::Error::new_spanned(
+                            attr,
+                            "transform requires read = \"...\"",
+                        ));
+                    }
                 }
                 "input_only" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(attr, "expected #[input_only]"));
+                    }
                     meta.input_only = true;
+                }
+                "index" | "unique_index" => {
+                    return Err(syn::Error::new_spanned(
+                        attr,
+                        format!(
+                            "standalone #[{ident}] is not supported; declare {ident}(...) inside #[graphql_entity(...)] or #[repository_entity(...)]"
+                        ),
+                    ));
                 }
                 _ => {}
             }
@@ -5918,6 +6054,7 @@ fn generate_entity_tokens(
             )?;
         }
     }
+    validate_backend_search_declarations(backend, &entity_meta, &parsed_fields)?;
     let relation_readability_columns = parsed_fields
         .iter()
         .filter(|parsed| !parsed.meta.is_relation && !parsed.meta.skip_db)
@@ -13209,14 +13346,213 @@ mod attribute_composition_tests {
         for tokens in [
             quote::quote! { #[backup(encrypt)] label: String },
             quote::quote! { #[backup(include, redact)] label: String },
+            quote::quote! { #[backup()] label: String },
             quote::quote! { #[transform(write = "lower", encode = "x")] label: String },
+            quote::quote! { #[transform()] label: String },
             quote::quote! { #[filterable(type = "string", strict)] label: String },
+            quote::quote! { #[filterable()] label: String },
+            quote::quote! { #[filterable = "string"] label: String },
+            quote::quote! { #[filterable(type = "string", type = "int")] label: String },
+            quote::quote! { #[db_column] label: String },
+            quote::quote! { #[db_column("label_col")] label: String },
+            quote::quote! { #[db_column = 123] label: String },
+            quote::quote! { #[primary_key = true] label: String },
+            quote::quote! { #[primary_key(auto)] label: String },
+            quote::quote! { #[sortable = true] label: String },
+            quote::quote! { #[unique = true] label: String },
+            quote::quote! { #[skip_db = true] label: String },
+            quote::quote! { #[date_field = true] label: String },
+            quote::quote! { #[boolean_field = true] label: String },
+            quote::quote! { #[json_field = true] label: String },
+            quote::quote! { #[input_only = true] label: String },
+            quote::quote! { #[index(columns = ["label"])] label: String },
+            quote::quote! { #[unique_index(columns = ["label"])] label: String },
+            quote::quote! { #[graphql_orm()] label: String },
+            quote::quote! { #[graphql_orm(unknown_flag)] label: String },
+            quote::quote! { #[graphql_orm(spatial(kind = "geometry", unknown_flag))] label: serde_json::Value },
             quote::quote! { #[graphql(name = "a" skip)] label: String },
             quote::quote! { #[serde(rename = 3)] label: String },
         ] {
             let field: Field = Field::parse_named.parse2(tokens.clone()).unwrap();
             assert!(parse_field_metadata(&field).is_err(), "{tokens}");
         }
+    }
+
+    #[test]
+    fn owned_entity_attributes_reject_unknown_and_legacy_noop_forms() {
+        for input in [
+            parse_quote! {
+                #[graphql_entity(table = "records", unknown_flag)]
+                struct Record { #[primary_key] id: String }
+            },
+            parse_quote! {
+                #[repository_entity(table = "records", unknown_flag)]
+                struct Record { #[primary_key] id: String }
+            },
+            parse_quote! {
+                #[graphql_entity(table = "records")]
+                #[graphql_orm(unknown_flag)]
+                struct Record { #[primary_key] id: String }
+            },
+            parse_quote! {
+                #[graphql_entity(table = "records")]
+                #[graphql_orm()]
+                struct Record { #[primary_key] id: String }
+            },
+            parse_quote! {
+                #[graphql_entity(table = "records")]
+                #[index(columns = ["id"])]
+                struct Record { #[primary_key] id: String }
+            },
+            parse_quote! {
+                #[graphql_entity(table = "records")]
+                #[unique_index(columns = ["id"])]
+                struct Record { #[primary_key] id: String }
+            },
+        ] {
+            let input: DeriveInput = input;
+            assert!(
+                parse_entity_metadata(&input.attrs).is_err(),
+                "{}",
+                quote::quote!(#input)
+            );
+        }
+    }
+
+    #[cfg(feature = "mssql")]
+    #[test]
+    fn mssql_rejects_all_search_declarations() {
+        let cases: Vec<(&str, DeriveInput)> = vec![
+            (
+                "entity search(index = true)",
+                parse_quote! {
+                    #[graphql_entity(backend = "mssql", table = "records")]
+                    #[graphql_orm(search(index = true))]
+                    struct Record {
+                        #[primary_key]
+                        id: String,
+                    }
+                },
+            ),
+            (
+                "entity search(index = false)",
+                parse_quote! {
+                    #[graphql_entity(backend = "mssql", table = "records")]
+                    #[graphql_orm(search(index = false))]
+                    struct Record {
+                        #[primary_key]
+                        id: String,
+                    }
+                },
+            ),
+            (
+                "entity search(language)",
+                parse_quote! {
+                    #[graphql_entity(backend = "mssql", table = "records")]
+                    #[graphql_orm(search(language = "english"))]
+                    struct Record {
+                        #[primary_key]
+                        id: String,
+                    }
+                },
+            ),
+            (
+                "query_shapes containing search",
+                parse_quote! {
+                    #[graphql_entity(backend = "mssql", table = "records", query_shapes = "list,search")]
+                    struct Record {
+                        #[primary_key]
+                        id: String,
+                    }
+                },
+            ),
+            (
+                "field searchable",
+                parse_quote! {
+                    #[graphql_entity(backend = "mssql", table = "records")]
+                    struct Record {
+                        #[primary_key]
+                        id: String,
+                        #[graphql_orm(searchable(weight = "A"))]
+                        title: String,
+                    }
+                },
+            ),
+            (
+                "field search_json",
+                parse_quote! {
+                    #[graphql_entity(backend = "mssql", table = "records")]
+                    struct Record {
+                        #[primary_key]
+                        id: String,
+                        #[graphql_orm(json, search_json(path = "$.summary", weight = "C"))]
+                        payload: serde_json::Value,
+                    }
+                },
+            ),
+            (
+                "field search_relation",
+                parse_quote! {
+                    #[graphql(complex)]
+                    #[graphql_entity(backend = "mssql", table = "records")]
+                    struct Record {
+                        #[primary_key]
+                        id: String,
+                        #[graphql(skip)]
+                        #[graphql_orm(search_relation(fields = ["label"]))]
+                        #[relation(target = "Label", from = "id", to = "record_id", multiple, emit_fk = false)]
+                        labels: Vec<Label>,
+                    }
+                },
+            ),
+            (
+                "field allow_search_document",
+                parse_quote! {
+                    #[graphql_entity(backend = "mssql", table = "records")]
+                    struct Record {
+                        #[primary_key]
+                        id: String,
+                        #[graphql_orm(private, allow_search_document)]
+                        label: String,
+                    }
+                },
+            ),
+        ];
+        for (label, input) in cases {
+            let entity_err = generate_graphql_entity(&input)
+                .expect_err(&format!("expected entity error for {label}"));
+            assert!(
+                entity_err.to_string().contains("mssql"),
+                "unexpected entity error for {label}: {entity_err}"
+            );
+            let schema_err = generate_graphql_schema_entity(&input)
+                .expect_err(&format!("expected schema entity error for {label}"));
+            assert!(
+                schema_err.to_string().contains("mssql"),
+                "unexpected schema entity error for {label}: {schema_err}"
+            );
+            let ops_err = crate::operations::generate_graphql_operations(&input)
+                .expect_err(&format!("expected operations error for {label}"));
+            assert!(
+                ops_err.to_string().contains("mssql"),
+                "unexpected operations error for {label}: {ops_err}"
+            );
+        }
+
+        let op_auth_input: DeriveInput = parse_quote! {
+            #[graphql_entity(backend = "mssql", table = "records")]
+            #[graphql_orm(operation_authorization(categories = ["search"], all_scopes = ["records:read"]))]
+            struct Record {
+                #[primary_key]
+                id: String,
+            }
+        };
+        let ops_err = crate::operations::generate_graphql_operations(&op_auth_input)
+            .expect_err("expected operation_authorization search error on mssql");
+        assert!(
+            ops_err.to_string().contains("mssql"),
+            "unexpected operation_authorization error: {ops_err}"
+        );
     }
 }
 
@@ -14141,6 +14477,64 @@ mod scalar_object_tests {
             );
         }
     }
+}
+
+pub(crate) fn validate_backend_search_declarations(
+    backend: BackendKind,
+    entity_meta: &EntityMetadata,
+    parsed_fields: &[ParsedField],
+) -> syn::Result<()> {
+    if backend != BackendKind::Mssql {
+        return Ok(());
+    }
+    if let Some(search) = &entity_meta.search {
+        return Err(syn::Error::new(
+            search.span,
+            "full-text search (`#[graphql_orm(search(...))]`) is not supported for backend = \"mssql\"; supported backends are \"sqlite\" and \"postgres\"",
+        ));
+    }
+    if entity_meta
+        .query_shapes
+        .as_ref()
+        .is_some_and(|shapes| shapes.iter().any(|shape| shape == "search"))
+    {
+        return Err(syn::Error::new(
+            entity_meta
+                .query_shapes_span
+                .unwrap_or_else(proc_macro2::Span::call_site),
+            "query_shapes = \"...search...\" is not supported for backend = \"mssql\"; full-text search is supported only for \"sqlite\" and \"postgres\"",
+        ));
+    }
+    for parsed in parsed_fields {
+        if let Some(search) = &parsed.meta.search {
+            return Err(syn::Error::new(
+                search.span,
+                "full-text search (`#[graphql_orm(searchable(...))]`) is not supported for backend = \"mssql\"; supported backends are \"sqlite\" and \"postgres\"",
+            ));
+        }
+        if let Some(search_json) = parsed.meta.search_json.first() {
+            return Err(syn::Error::new(
+                search_json.span,
+                "full-text search (`#[graphql_orm(search_json(...))]`) is not supported for backend = \"mssql\"; supported backends are \"sqlite\" and \"postgres\"",
+            ));
+        }
+        if let Some(search_relation) = &parsed.meta.search_relation {
+            return Err(syn::Error::new(
+                search_relation.span,
+                "full-text search (`#[graphql_orm(search_relation(...))]`) is not supported for backend = \"mssql\"; supported backends are \"sqlite\" and \"postgres\"",
+            ));
+        }
+        if parsed.meta.allow_search_document {
+            return Err(syn::Error::new(
+                parsed
+                    .meta
+                    .allow_search_document_span
+                    .unwrap_or_else(|| parsed.field.span()),
+                "full-text search (`#[graphql_orm(allow_search_document)]`) is not supported for backend = \"mssql\"; supported backends are \"sqlite\" and \"postgres\"",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn valid_search_language(language: &str) -> bool {

@@ -106,8 +106,8 @@ struct NativeSearchRow {
     body: String,
 }
 
-/// Fallback (Rust-scored) search over `visible_fallback_rows`, the only
-/// search strategy on SQL Server.
+/// Fallback (Rust-scored) search over `visible_fallback_rows`.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
 #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 #[cfg_attr(
     feature = "sqlite",
@@ -122,16 +122,6 @@ struct NativeSearchRow {
     feature = "postgres",
     repository_entity(
         backend = "postgres",
-        table = "visible_fallback_rows",
-        plural = "VisibleFallbackRows",
-        default_sort = "seq ASC"
-    )
-)]
-#[cfg_attr(
-    feature = "mssql",
-    repository_entity(
-        backend = "mssql",
-        schema_policy = "external_writable",
         table = "visible_fallback_rows",
         plural = "VisibleFallbackRows",
         default_sort = "seq ASC"
@@ -183,14 +173,14 @@ struct FallbackSearchRow {
         default_sort = "id ASC"
     )
 )]
-#[graphql_orm(search(index = false))]
+#[cfg_attr(not(feature = "mssql"), graphql_orm(search(index = false)))]
 struct MissingRow {
     #[primary_key]
     #[graphql_orm(auto_generated = false)]
     #[filterable(type = "string")]
     #[sortable]
     id: String,
-    #[graphql_orm(searchable(weight = "A"))]
+    #[cfg_attr(not(feature = "mssql"), graphql_orm(searchable(weight = "A")))]
     body: String,
 }
 
@@ -225,6 +215,7 @@ fn row_is_visible(row: &(dyn std::any::Any + Send + Sync)) -> bool {
     if let Some(row) = row.downcast_ref::<PageRow>() {
         return row.owner == "shown";
     }
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
     if let Some(row) = row.downcast_ref::<FallbackSearchRow>() {
         return row.owner == "shown";
     }
@@ -380,11 +371,8 @@ async fn fixture() -> Result<(Database, FixtureOwner), Box<dyn std::error::Error
         "CREATE TABLE visible_page_rows (id VARCHAR(40) PRIMARY KEY, rank BIGINT NOT NULL, owner VARCHAR(40) NOT NULL)",
     )
     .await?;
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
     for table in ["visible_fallback_rows", "visible_native_rows"] {
-        #[cfg(feature = "mssql")]
-        if table == "visible_native_rows" {
-            continue;
-        }
         execute(
             &database,
             &format!("CREATE TABLE {table} (id VARCHAR(40) PRIMARY KEY, seq BIGINT NOT NULL, owner VARCHAR(40) NOT NULL, body VARCHAR(40) NOT NULL)"),
@@ -415,18 +403,20 @@ async fn insert_rows(database: &Database, rows: &[(i64, bool)]) -> graphql_orm::
         &format!("INSERT INTO visible_page_rows (id, rank, owner) VALUES {values}"),
     )
     .await?;
-    let values = rows
-        .iter()
-        .map(|(rank, visible)| format!("('r{rank:03}', {rank}, '{}', 'needle')", owner(*visible)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    execute(
-        database,
-        &format!("INSERT INTO visible_fallback_rows (id, seq, owner, body) VALUES {values}"),
-    )
-    .await?;
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     {
+        let values = rows
+            .iter()
+            .map(|(rank, visible)| {
+                format!("('r{rank:03}', {rank}, '{}', 'needle')", owner(*visible))
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        execute(
+            database,
+            &format!("INSERT INTO visible_fallback_rows (id, seq, owner, body) VALUES {values}"),
+        )
+        .await?;
         execute(
             database,
             &format!("INSERT INTO visible_native_rows (id, seq, owner, body) VALUES {values}"),
@@ -797,19 +787,19 @@ async fn unlimited_offset_keeps_rows_after_the_skip(database: &Database) {
         .unwrap();
     assert_eq!(ranks(&rows), vec![104]);
 
-    let hits = FallbackSearchRow::search_db(&database, needle())
-        .filter(FallbackSearchRowWhereInput {
-            seq: Some(from(100)),
-            ..Default::default()
-        })
-        .default_order()
-        .offset(1)
-        .fetch_all()
-        .await
-        .unwrap();
-    assert_eq!(fallback_seqs(&hits), vec![104]);
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     {
+        let hits = FallbackSearchRow::search_db(&database, needle())
+            .filter(FallbackSearchRowWhereInput {
+                seq: Some(from(100)),
+                ..Default::default()
+            })
+            .default_order()
+            .offset(1)
+            .fetch_all()
+            .await
+            .unwrap();
+        assert_eq!(fallback_seqs(&hits), vec![104]);
         let hits = NativeSearchRow::search_db(&database, needle())
             .filter(NativeSearchRowWhereInput {
                 seq: Some(from(100)),
@@ -1066,17 +1056,17 @@ async fn unlimited_reads_share_the_candidate_budget(database: &Database) {
     assert_eq!(error.code, OrmErrorCode::PageLimitExceeded);
 
     // A zero budget on an unlimited search: one look-ahead row, then refused.
-    let before = reads.reads().len();
-    assert_code(
-        FallbackSearchRow::search_db(&database, needle())
-            .with_max_scanned_rows(0)
-            .fetch_all()
-            .await,
-        OrmErrorCode::PageLimitExceeded,
-    );
-    assert!(rows_read(&reads, before) <= 1, "{:?}", reads.reads());
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     {
+        let before = reads.reads().len();
+        assert_code(
+            FallbackSearchRow::search_db(&database, needle())
+                .with_max_scanned_rows(0)
+                .fetch_all()
+                .await,
+            OrmErrorCode::PageLimitExceeded,
+        );
+        assert!(rows_read(&reads, before) <= 1, "{:?}", reads.reads());
         let before = reads.reads().len();
         assert_code(
             NativeSearchRow::search_db(&database, needle())
@@ -1158,29 +1148,29 @@ async fn rescans_count_the_first_window(database: &Database) {
     // Fallback search: the first read loads every candidate, as without a
     // row check. Its thirty candidates count against the rescan, which then
     // reads at most what is left of the budget plus one.
-    let before = reads.reads().len();
-    assert_code(
-        FallbackSearchRow::search_db(&database, needle())
-            .default_order()
-            .with_max_scanned_rows(30)
-            .limit(4)
-            .fetch_all()
-            .await,
-        OrmErrorCode::PageLimitExceeded,
-    );
-    assert!(rows_read(&reads, before) <= 1, "{:?}", reads.reads());
-    let before = reads.reads().len();
-    let hits = FallbackSearchRow::search_db(&database, needle())
-        .default_order()
-        .with_max_scanned_rows(60)
-        .limit(4)
-        .fetch_all()
-        .await
-        .unwrap();
-    assert_eq!(fallback_seqs(&hits), vec![0, 3, 6, 9]);
-    assert!(rows_read(&reads, before) <= 31, "{:?}", reads.reads());
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     {
+        let before = reads.reads().len();
+        assert_code(
+            FallbackSearchRow::search_db(&database, needle())
+                .default_order()
+                .with_max_scanned_rows(30)
+                .limit(4)
+                .fetch_all()
+                .await,
+            OrmErrorCode::PageLimitExceeded,
+        );
+        assert!(rows_read(&reads, before) <= 1, "{:?}", reads.reads());
+        let before = reads.reads().len();
+        let hits = FallbackSearchRow::search_db(&database, needle())
+            .default_order()
+            .with_max_scanned_rows(60)
+            .limit(4)
+            .fetch_all()
+            .await
+            .unwrap();
+        assert_eq!(fallback_seqs(&hits), vec![0, 3, 6, 9]);
+        assert!(rows_read(&reads, before) <= 31, "{:?}", reads.reads());
         let before = reads.reads().len();
         assert_code(
             NativeSearchRow::search_db(&database, needle())
@@ -1208,22 +1198,22 @@ async fn reads_without_a_residual_check_ignore_the_budget(database: &Database) {
             .with_read_query_observer(reads.clone());
         // Thirty fallback candidates, a budget of five: served as on the
         // single-query path.
-        let hits = FallbackSearchRow::search_db(&database, needle())
-            .default_order()
-            .limit(4)
-            .fetch_all()
-            .await
-            .unwrap();
-        assert_eq!(fallback_seqs(&hits), vec![0, 1, 2, 3]);
-        let hits = FallbackSearchRow::search_db(&database, needle())
-            .default_order()
-            .offset(2)
-            .fetch_all()
-            .await
-            .unwrap();
-        assert_eq!(hits.len(), ROWS as usize - 2);
         #[cfg(any(feature = "sqlite", feature = "postgres"))]
         {
+            let hits = FallbackSearchRow::search_db(&database, needle())
+                .default_order()
+                .limit(4)
+                .fetch_all()
+                .await
+                .unwrap();
+            assert_eq!(fallback_seqs(&hits), vec![0, 1, 2, 3]);
+            let hits = FallbackSearchRow::search_db(&database, needle())
+                .default_order()
+                .offset(2)
+                .fetch_all()
+                .await
+                .unwrap();
+            assert_eq!(hits.len(), ROWS as usize - 2);
             let hits = NativeSearchRow::search_db(&database, needle())
                 .limit(8)
                 .fetch_all()
@@ -1318,6 +1308,7 @@ async fn empty_pages_never_reach_the_database(database: &Database) {
             .await
             .unwrap();
         assert!(all.is_empty() && one.is_none());
+        #[cfg(any(feature = "sqlite", feature = "postgres"))]
         assert!(
             MissingRow::search_db(&database, needle())
                 .offset(2)
@@ -1333,6 +1324,7 @@ async fn empty_pages_never_reach_the_database(database: &Database) {
             MissingRow::query(&database).limit(-1).fetch_all().await,
             OrmErrorCode::InvalidInput,
         );
+        #[cfg(any(feature = "sqlite", feature = "postgres"))]
         assert_code(
             MissingRow::search_db(&database, needle())
                 .limit(1_000)
@@ -1382,22 +1374,26 @@ async fn zero_limits_and_budgets(database: &Database) {
             .await,
         OrmErrorCode::PageLimitExceeded,
     );
-    let hits = FallbackSearchRow::search_db(&database, needle())
-        .filter(FallbackSearchRowWhereInput {
-            seq: Some(IntFilter {
-                gte: Some(1_000),
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    {
+        let hits = FallbackSearchRow::search_db(&database, needle())
+            .filter(FallbackSearchRowWhereInput {
+                seq: Some(IntFilter {
+                    gte: Some(1_000),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        })
-        .with_max_scanned_rows(0)
-        .limit(3)
-        .fetch_all()
-        .await
-        .unwrap();
-    assert!(hits.is_empty());
+            })
+            .with_max_scanned_rows(0)
+            .limit(3)
+            .fetch_all()
+            .await
+            .unwrap();
+        assert!(hits.is_empty());
+    }
 }
 
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
 fn needle() -> SearchInput {
     SearchInput {
         query: "needle".to_string(),
@@ -1406,11 +1402,13 @@ fn needle() -> SearchInput {
     }
 }
 
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
 fn fallback_seqs(hits: &[SearchHit<FallbackSearchRow>]) -> Vec<i64> {
     hits.iter().map(|hit| hit.entity.seq).collect()
 }
 
 /// Fallback search reads one bounded candidate set and pages its visible hits.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
 async fn fallback_search_counts_visible_hits(database: &Database) {
     let reads = CountReads::default();
     let (database, _) = with_policy(database, Decision::Residual);
@@ -1514,6 +1512,7 @@ async fn run_all(database: &Database) {
     rescans_count_the_first_window(database).await;
     reads_without_a_residual_check_ignore_the_budget(database).await;
     empty_pages_never_reach_the_database(database).await;
+    #[cfg(feature = "postgres")]
     fallback_search_counts_visible_hits(database).await;
     #[cfg(feature = "postgres")]
     native_search_counts_visible_hits(database).await;

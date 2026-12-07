@@ -235,8 +235,6 @@ run_mssql() {
   run_mssql_chrono_temporal
   run_nested_create mssql
   run_bounded_set_delete mssql
-  cargo test -p graphql-orm --locked --no-default-features --features mssql \
-    --test search_filter_binding -- --test-threads=1
   run_keyset_decimals mssql
   cargo test -p graphql-orm --locked --no-default-features --features mssql \
     --test read_snapshot_transaction -- --include-ignored --test-threads=1
@@ -369,10 +367,10 @@ case "${lane}" in
     done
     ;;
   default-sort)
-    for backend in postgres mssql; do
-      cargo test -p graphql-orm --locked --no-default-features --features "${backend}" \
-        --test query_loader_batch --test search_filter_binding -- --include-ignored --test-threads=1
-    done
+    cargo test -p graphql-orm --locked --no-default-features --features postgres \
+      --test query_loader_batch --test search_filter_binding -- --include-ignored --test-threads=1
+    cargo test -p graphql-orm --locked --no-default-features --features mssql \
+      --test query_loader_batch -- --include-ignored --test-threads=1
     ;;
   query-loader-batch)
     for backend in sqlite postgres mssql; do

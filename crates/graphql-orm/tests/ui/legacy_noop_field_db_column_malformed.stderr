@@ -1,0 +1,5 @@
+error: expected #[db_column = "..."] or #[graphql_orm(db_column = "...")]
+ --> tests/ui/legacy_noop_field_db_column_malformed.rs:8:5
+  |
+8 |     #[db_column("title_col")]
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^

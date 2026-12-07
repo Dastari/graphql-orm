@@ -10,6 +10,17 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.297.0 aligns with
+[ORM 0.297.0](../../MIGRATION.md#reject-sql-server-search-declarations-and-legacy-no-op-attribute-forms-542):
+rejects full-text search declarations (`search(...)`, `searchable(...)`,
+`search_json(...)`, `search_relation(...)`, `allow_search_document`,
+`query_shapes` containing `"search"`, and `operation_authorization` targeting
+`"search"`) on `backend = "mssql"` with spanned compile-time errors, and
+rejects remaining legacy/no-op and malformed attribute forms (unknown entity,
+field, and `spatial` options, standalone `#[index]`/`#[unique_index]`, empty
+attribute lists, malformed `#[db_column]`/`#[filterable]`, and arguments on bare
+field markers) (#542).
+
 Version 0.293.0 aligns with
 [ORM 0.293.0](../../MIGRATION.md#opt-in-spatial-feature-for-spatial-columns-and-queries-1028):
 adds the `spatial` feature (activated by `graphql-orm/spatial`), rejects

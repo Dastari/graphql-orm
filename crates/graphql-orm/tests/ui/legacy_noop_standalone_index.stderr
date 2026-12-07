@@ -1,0 +1,5 @@
+error: standalone #[index] is not supported; declare index(...) inside #[graphql_entity(...)] or #[repository_entity(...)]
+ --> tests/ui/legacy_noop_standalone_index.rs:5:1
+  |
+5 | #[index(columns = ["id"])]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^

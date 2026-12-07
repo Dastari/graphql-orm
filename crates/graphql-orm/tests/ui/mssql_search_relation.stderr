@@ -1,0 +1,5 @@
+error: full-text search (`#[graphql_orm(search_relation(...))]`) is not supported for backend = "mssql"; supported backends are "sqlite" and "postgres"
+  --> tests/ui/mssql_search_relation.rs:28:19
+   |
+28 |     #[graphql_orm(search_relation(fields = ["label"]))]
+   |                   ^^^^^^^^^^^^^^^

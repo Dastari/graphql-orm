@@ -127,8 +127,11 @@ Full-text search is exposed through the same generated API on supported backends
 - SQLite creates an FTS5 virtual table with the `unicode61` tokenizer by default. If native FTS
   execution is unavailable at runtime and fallback is enabled, query helpers can fall back to the
   deterministic Rust scorer over loaded entities.
-- MSSQL has metadata and diagnostics for future support, but managed full-text
-  execution and maintenance are not implemented in this pass.
+- MSSQL rejects full-text search declarations (`search(...)`, `searchable(...)`,
+  `search_json(...)`, `search_relation(...)`, `allow_search_document`,
+  `query_shapes` containing `"search"`, and `operation_authorization` targeting
+  `"search"`) at compile time; managed full-text execution and maintenance are
+  supported on SQLite and PostgreSQL only.
 
 Search documents are denormalized per entity. Local `searchable(...)` fields are maintained by
 generated ORM writes. Writes made outside `graphql-orm` require an explicit rebuild before native
