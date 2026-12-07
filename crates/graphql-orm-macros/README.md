@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.315.0 (skipping `0.314.0`, reserved for the concurrent static SQL
+templates PR) aligns with
+[ORM 0.315.0](../../MIGRATION.md#03150-gate-postgresql-rls-change-journal-and-mssql-identifier-table-internals),
+which gates PostgreSQL RLS / change-journal internals and SQL Server
+identifier tables behind their backend Cargo features with zero macro source,
+SDL, or public API changes (refs #1030).
+
 Version 0.313.0 (skipping `0.312.0`, reserved on `next/breaking`) hoists the
 remaining per-entity repository write, search rebuild, changed-event queueing,
 and write-pipeline async state machines into shared runtime helpers in

@@ -14,6 +14,37 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.315.0
+
+- **No action** (refs #1030; skipping `0.314.0`, reserved for the concurrent
+  static SQL templates PR). Gate backend-specific PostgreSQL RLS /
+  change-journal internals and SQL Server Unicode 3.2 identifier tables behind
+  their backend Cargo features so single-backend builds (such as default
+  `sqlite`) do not compile dead code for unused backends while preserving 100%
+  SemVer compatibility across all feature combinations:
+  - Split `crates/graphql-orm/src/graphql/orm/rls.rs` (3,056 lines) into an
+    unconditional 917-line root retaining every public API item, metadata type,
+    and backend-neutral helper, plus a `#[cfg(feature = "postgres")]` submodule
+    `rls/postgres.rs` (2,190 lines) containing PostgreSQL search-table RLS DDL,
+    change-journal recorder DDL, live probe/validation logic, and PostgreSQL
+    RLS unit tests.
+  - Gate `graphql::orm::journal_key` (303 lines), PostgreSQL change-journal
+    recorder runtime verification/diagnosis in `backup/journal.rs` (~336 lines),
+    PostgreSQL RLS target-validation calls in `schema_manager.rs` (~65 lines),
+    and `dialect::identifier_path_is_bare` (7 lines) behind
+    `#[cfg(feature = "postgres")]` (~2,901 PostgreSQL-only lines gated out of
+    non-Postgres builds).
+  - Gate `graphql::orm::mssql_identifier_tables` (422 lines) and the binary
+    search lookup helper in `dialect.rs` (17 lines) behind
+    `#[cfg(feature = "mssql")]` (439 MSSQL-only lines gated out of non-MSSQL
+    builds). Without `feature = "mssql"`, `DatabaseBackend::Mssql`
+    conservatively bracket-delimits non-ASCII identifiers; with
+    `feature = "mssql"`, full Unicode 3.2 BMP regular-identifier rendering is
+    unchanged.
+  - Public Rust API signatures, `cargo semver-checks` across `sqlite`,
+    `postgres`, and `mssql`, GraphQL SDL, and active-backend runtime behavior
+    are unchanged.
+
 ## Unreleased - ORM/macros 0.313.0
 
 - **No action** (refs #1030, #677; skipping `0.312.0`, reserved on

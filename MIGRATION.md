@@ -10,6 +10,37 @@ supersedes: []
 
 # Migration Guide
 
+## 0.315.0: Gate PostgreSQL RLS, change-journal, and MSSQL identifier-table internals
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.314.0`, reserved for the concurrent static SQL templates PR).
+Every unconditional public Rust type, function, constant, and trait method is
+preserved across all feature combinations (`cargo semver-checks` passes cleanly
+on `sqlite`, `postgres`, and `mssql`), and runtime behavior for every enabled
+backend is unchanged.
+
+- **PostgreSQL RLS and change-journal internal gating (refs #1030):** split
+  `crates/graphql-orm/src/graphql/orm/rls.rs` (3,056 lines) into an
+  unconditional 917-line root plus a `#[cfg(feature = "postgres")]` submodule
+  `rls/postgres.rs` (2,190 lines) for PostgreSQL search-table RLS DDL,
+  change-journal recorder DDL, live probe/validation logic, and PostgreSQL RLS
+  unit tests. Also gated `journal_key.rs` (303 lines), PostgreSQL recorder
+  verification/diagnosis in `backup/journal.rs` (~336 lines), PostgreSQL RLS
+  validation paths in `schema_manager.rs` (~65 lines), and
+  `dialect::identifier_path_is_bare` (7 lines) behind
+  `#[cfg(feature = "postgres")]` (~2,901 lines excluded from non-Postgres
+  builds).
+- **SQL Server identifier-table gating (refs #1030):** gated
+  `crates/graphql-orm/src/graphql/orm/mssql_identifier_tables.rs` (422 lines)
+  and its binary-search lookup helper in `dialect.rs` (17 lines) behind
+  `#[cfg(feature = "mssql")]` (439 lines excluded from non-MSSQL builds). When
+  `feature = "mssql"` is disabled, `DatabaseBackend::Mssql::render_identifier`
+  conservatively bracket-delimits non-ASCII identifiers; with
+  `feature = "mssql"` enabled, Unicode 3.2 BMP regular-identifier rendering is
+  unchanged.
+- **Aligned proc-macro version:** `graphql-orm-macros` advances to `0.315.0`
+  with no macro source changes to maintain version lockstep with `graphql-orm`.
+
 ## 0.313.0: Hoist remaining repository write and write-pipeline async state machines
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together

@@ -758,7 +758,16 @@ fn sql_server_renders_names_outside_the_regular_identifier_rule_bracketed() {
         "\u{ff3f}x",
         "x\u{30fb}y",
     ] {
+        // Without the `mssql` feature, SQL Server's Unicode 3.2 BMP tables are
+        // gated out and non-ASCII names are conservatively bracket-delimited.
+        #[cfg(feature = "mssql")]
         assert_eq!(mssql.render_identifier(name), name, "{name:?}");
+        #[cfg(not(feature = "mssql"))]
+        assert_eq!(
+            mssql.render_identifier(name),
+            format!("[{name}]"),
+            "{name:?}"
+        );
     }
     // PostgreSQL and SQLite read any of these bare.
     for backend in [DatabaseBackend::Sqlite, DatabaseBackend::Postgres] {

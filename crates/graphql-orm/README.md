@@ -10,6 +10,17 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.315.0 (skipping `0.314.0`, reserved for the concurrent static SQL
+templates PR) gates PostgreSQL-only RLS / change-journal internals (~2,901
+lines across `rls/postgres.rs`, `journal_key.rs`, `backup/journal.rs`,
+`schema_manager.rs`, and `dialect.rs`) behind `#[cfg(feature = "postgres")]`
+and SQL Server's Unicode 3.2 identifier tables (439 lines across
+`mssql_identifier_tables.rs` and `dialect.rs`) behind
+`#[cfg(feature = "mssql")]` so single-backend builds (such as default
+`sqlite`) skip ~3,340 lines of dead backend code while preserving 100% SemVer
+compatibility across all feature combinations (refs #1030).
+[Migration](../../MIGRATION.md#03150-gate-postgresql-rls-change-journal-and-mssql-identifier-table-internals).
+
 Version 0.313.0 (skipping `0.312.0`, reserved on `next/breaking`) adds shared
 `#[doc(hidden)]` runtime helpers under
 `graphql_orm::__private::{repository_write, write_pipeline}` for upsert

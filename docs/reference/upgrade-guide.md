@@ -72,6 +72,15 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.313.0**; **`graphql-orm-macros` 0.313.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.209.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — ORM/macros 0.315.0 (skipping `0.314.0`, reserved for the
+  concurrent static SQL templates PR) gates PostgreSQL-only RLS and
+  change-journal internals (~2,901 lines) behind `#[cfg(feature = "postgres")]`
+  and SQL Server Unicode 3.2 identifier tables (439 lines) behind
+  `#[cfg(feature = "mssql")]` so single-backend builds skip ~3,340 lines of
+  dead backend code while preserving 100% SemVer compatibility across all
+  feature combinations. Details in
+  [ORM 0.315.0](../../MIGRATION.md#03150-gate-postgresql-rls-change-journal-and-mssql-identifier-table-internals).
+
 - **No action** — ORM/macros 0.313.0 (skipping `0.312.0`, reserved on
   `next/breaking`) hoists remaining per-entity repository write, search
   rebuild, changed-event queueing, and write-pipeline async state machines into
