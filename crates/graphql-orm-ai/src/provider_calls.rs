@@ -6468,6 +6468,19 @@ mod tests {
         resolutions: Arc<AtomicUsize>,
     }
 
+    fn resolve_test_principal(
+        principal: &AuthPrincipal,
+        reference: &agql_auth::PrincipalReference,
+    ) -> agql_auth::AuthResult<ResolvedPrincipal> {
+        let mut authoritative = principal.clone();
+        if let AuthPrincipal::User(user) = &mut authoritative
+            && user.token_claims.audience.is_none()
+        {
+            user.token_claims.audience = reference.audience.clone();
+        }
+        ResolvedPrincipal::new(reference.clone(), authoritative, OffsetDateTime::now_utc())
+    }
+
     #[async_trait]
     impl CurrentPrincipalResolver for CountingResolver {
         async fn resolve(
@@ -6475,11 +6488,7 @@ mod tests {
             reference: &agql_auth::PrincipalReference,
         ) -> agql_auth::AuthResult<ResolvedPrincipal> {
             self.resolutions.fetch_add(1, Ordering::SeqCst);
-            ResolvedPrincipal::new(
-                reference.clone(),
-                self.principal.clone(),
-                OffsetDateTime::now_utc(),
-            )
+            resolve_test_principal(&self.principal, reference)
         }
     }
 
@@ -6489,7 +6498,7 @@ mod tests {
             &self,
             reference: &agql_auth::PrincipalReference,
         ) -> agql_auth::AuthResult<ResolvedPrincipal> {
-            ResolvedPrincipal::new(reference.clone(), self.0.clone(), OffsetDateTime::now_utc())
+            resolve_test_principal(&self.0, reference)
         }
     }
 

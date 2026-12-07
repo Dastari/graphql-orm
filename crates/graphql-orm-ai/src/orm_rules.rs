@@ -994,7 +994,8 @@ mod tests {
     async fn deployment_rules_are_deterministic_scope_bound_and_authority_neutral() {
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000)
             .expect("fixed rule time should validate");
-        let principal = current_rule_principal(None);
+        let valid_expiry = Some(now + time::Duration::hours(1));
+        let principal = current_rule_principal(valid_expiry);
         let lease = AiRunLease::test_running(principal.reference());
         let principal_resolver = Arc::new(BoundaryPrincipalResolver {
             principal,
@@ -1046,7 +1047,7 @@ mod tests {
             false,
         ));
 
-        let changed_principal = current_rule_principal(None);
+        let changed_principal = current_rule_principal(valid_expiry);
         let changed_lease = AiRunLease::test_running(changed_principal.reference());
         let changed_resolver = deployment_resolver(
             Arc::new(BoundaryPrincipalResolver {
@@ -1070,9 +1071,10 @@ mod tests {
     async fn deployment_rule_resolution_fails_on_revocation_or_reference_change() {
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000)
             .expect("fixed rule time should validate");
+        let valid_expiry = Some(now + time::Duration::hours(1));
         let scope = AiScope::new("workspace", "default");
         for mode in [BoundaryMode::RevokeOnSecond, BoundaryMode::MismatchOnSecond] {
-            let principal = current_rule_principal(None);
+            let principal = current_rule_principal(valid_expiry);
             let lease = AiRunLease::test_running(principal.reference());
             let resolver = deployment_resolver(
                 Arc::new(BoundaryPrincipalResolver {
@@ -1096,9 +1098,10 @@ mod tests {
     async fn shared_current_rule_boundary_rejects_stale_future_and_expired_principals() {
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000)
             .expect("fixed rule time should validate");
+        let valid_expiry = Some(now + time::Duration::hours(1));
         let scope = AiScope::new("workspace", "default");
         for mode in [BoundaryMode::Stale, BoundaryMode::Future] {
-            let principal = current_rule_principal(None);
+            let principal = current_rule_principal(valid_expiry);
             let lease = AiRunLease::test_running(principal.reference());
             let resolver = deployment_resolver(
                 Arc::new(BoundaryPrincipalResolver {
@@ -1140,7 +1143,7 @@ mod tests {
     async fn deployment_rule_resolution_rejects_malformed_target_scope() {
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000)
             .expect("fixed rule time should validate");
-        let principal = current_rule_principal(None);
+        let principal = current_rule_principal(Some(now + time::Duration::hours(1)));
         let lease = AiRunLease::test_running(principal.reference());
         let resolver = deployment_resolver(
             Arc::new(BoundaryPrincipalResolver {

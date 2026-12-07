@@ -96,6 +96,7 @@ struct Fixture {
     owner: AuthPrincipal,
     active: Arc<AtomicBool>,
     clock: Arc<FixedClock>,
+    extended: bool,
 }
 
 async fn fixture_on(database: Database<SqliteBackend>, migrate: bool) -> Fixture {
@@ -222,6 +223,7 @@ async fn fixture_on_with_authorization(
         owner,
         active,
         clock,
+        extended,
     }
 }
 
@@ -279,7 +281,7 @@ async fn failed_run(
         .await
         .expect("claim should succeed")
         .expect("queued run should exist");
-    if fixture.owner.reference().expires_at.is_some() {
+    if fixture.extended {
         assert_eq!(
             claimed.principal_reference().expires_at,
             Some(fixture.clock.now() + Duration::minutes(75))
