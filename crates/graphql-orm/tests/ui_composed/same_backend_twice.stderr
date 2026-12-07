@@ -1,0 +1,5 @@
+error: compose_schema_roots!: root sets `first` and `second` both use backend "sqlite"; a schema can hold one Database per backend type. Put both entity lists in one root set, or split the service.
+  --> tests/ui_composed/same_backend_twice.rs:29:22
+   |
+29 |             backend: "sqlite",
+   |                      ^^^^^^^^

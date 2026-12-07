@@ -29,6 +29,10 @@ pub const GRAPHQL_ORM_CURSOR_FORMAT_VERSION: u32 = 1;
 /// Algorithm label of [`interpretation_fingerprint`].
 pub const GRAPHQL_ORM_INTERPRETATION_ALGORITHM: &str = "graphql-orm-interpretation-sha256-v1";
 
+/// Algorithm label of [`interpretation_fingerprint_for_root_sets`].
+pub const GRAPHQL_ORM_COMPOSED_INTERPRETATION_ALGORITHM: &str =
+    "graphql-orm-composed-interpretation-sha256-v1";
+
 /// Suggested HTTP response header for a served interpretation fingerprint.
 pub const GRAPHQL_ORM_INTERPRETATION_HEADER: &str = "graphql-orm-interpretation";
 
@@ -341,9 +345,64 @@ pub fn interpretation_fingerprint(
     format!("{:x}", Sha256::digest(&encoded))
 }
 
+/// Derives the interpretation fingerprint of a composed multi-root-set schema.
+///
+/// Each item in `root_sets` pairs a canonical backend dialect name
+/// (`"sqlite"`, `"postgres"`, `"mssql"`) with the [`InterpretationEntity`]
+/// records belonging to that root set. Each entity record carries its dialect
+/// and all records are sorted canonically by `(entity_name, dialect)` before
+/// hashing, so neither root-set declaration order nor root-set labels enter
+/// the fingerprint.
+///
+/// This fingerprint uses [`GRAPHQL_ORM_COMPOSED_INTERPRETATION_ALGORITHM`] and
+/// intentionally differs from [`interpretation_fingerprint`] for a single-set
+/// `schema_roots!` schema: moving an entity between a single-set schema and a
+/// composed schema changes the cursor interpretation boundary.
+pub fn interpretation_fingerprint_for_root_sets(
+    root_sets: &[(&'static str, &[InterpretationEntity])],
+    salt: Option<&str>,
+) -> String {
+    use sha2::{Digest, Sha256};
+
+    #[derive(serde::Serialize)]
+    struct ComposedEntity<'a> {
+        dialect: &'static str,
+        #[serde(flatten)]
+        entity: &'a InterpretationEntity,
+    }
+
+    #[derive(serde::Serialize)]
+    struct Input<'a> {
+        algorithm: &'static str,
+        cursor_format: u32,
+        entities: Vec<ComposedEntity<'a>>,
+        salt: Option<String>,
+    }
+
+    let mut entities = root_sets
+        .iter()
+        .flat_map(|&(dialect, set_entities)| {
+            set_entities
+                .iter()
+                .map(move |entity| ComposedEntity { dialect, entity })
+        })
+        .collect::<Vec<_>>();
+    entities.sort_by_key(|entry| (entry.entity.entity, entry.dialect));
+    let input = Input {
+        algorithm: GRAPHQL_ORM_COMPOSED_INTERPRETATION_ALGORITHM,
+        cursor_format: GRAPHQL_ORM_CURSOR_FORMAT_VERSION,
+        entities,
+        salt: salt.map(|salt| format!("{:x}", Sha256::digest(salt.as_bytes()))),
+    };
+    let encoded = serde_json::to_vec(&input).expect("composed interpretation input serializes");
+    format!("{:x}", Sha256::digest(&encoded))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{InterpretationEntity, interpretation_fingerprint};
+    use super::{
+        InterpretationEntity, interpretation_fingerprint, interpretation_fingerprint_for_root_sets,
+    };
 
     fn entity(
         default_sort: &'static str,
@@ -398,5 +457,48 @@ mod tests {
             vec![("tenantId", "Uuid", "UUID"), ("id", "Uuid", "UUID")],
         ));
         assert!(!seen.contains(&ordered), "key order is an input");
+    }
+
+    #[test]
+    fn composed_interpretation_fingerprint_is_order_independent_and_dialect_bound() {
+        let customer = InterpretationEntity {
+            entity: "Customer",
+            generated: "node_id=true;keyset=",
+            default_sort: "id ASC",
+            keys: vec![("id", "String".to_owned(), "NVARCHAR")],
+            changed_replay_cursor_format: None,
+        };
+        let picker = InterpretationEntity {
+            entity: "PickerOption",
+            generated: "node_id=false;keyset=",
+            default_sort: "id ASC",
+            keys: vec![("id", "String".to_owned(), "TEXT")],
+            changed_replay_cursor_format: Some(1),
+        };
+        let mssql_set = [customer];
+        let sqlite_set = [picker];
+
+        let order_a = interpretation_fingerprint_for_root_sets(
+            &[("mssql", &mssql_set), ("sqlite", &sqlite_set)],
+            Some("salt-1"),
+        );
+        let order_b = interpretation_fingerprint_for_root_sets(
+            &[("sqlite", &sqlite_set), ("mssql", &mssql_set)],
+            Some("salt-1"),
+        );
+        assert_eq!(order_a, order_b);
+
+        // Changing a dialect changes the fingerprint.
+        let different_dialect = interpretation_fingerprint_for_root_sets(
+            &[("postgres", &mssql_set), ("sqlite", &sqlite_set)],
+            Some("salt-1"),
+        );
+        assert_ne!(order_a, different_dialect);
+
+        // Differs from single-set interpretation_fingerprint even for one set.
+        let single_composed =
+            interpretation_fingerprint_for_root_sets(&[("sqlite", &sqlite_set)], None);
+        let single_plain = interpretation_fingerprint("sqlite", &sqlite_set, None);
+        assert_ne!(single_composed, single_plain);
     }
 }

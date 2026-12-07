@@ -14,6 +14,41 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.316.0
+
+- **No action** (refs #247). Add `compose_schema_roots!`, a purely additive
+  declarative multi-backend root-set composition API for uniting two or more
+  independently owned backend/policy root sets into one GraphQL schema and
+  merged discovery catalogue without perturbing `schema_roots!`:
+  - `graphql-orm-macros`: extract shared root-planning helpers into
+    `schema_roots/plan.rs` (preserving byte-identical `schema_roots!` output),
+    add `compose_schema_roots!` in `schema_roots/compose.rs`, and emit additive
+    `#[doc(hidden)]` entity constants `__GOM_BACKEND` and
+    `__GOM_RELATION_TARGETS`.
+  - `graphql-orm`: re-export `compose_schema_roots!` at the crate root and in
+    `prelude`, and add `GraphqlRootSet`, `GraphqlRootSetDescriptor`,
+    `GraphqlRootSetEntityExposure`, `RootSetCompositionError`,
+    `admit_root_set_database`, `GRAPHQL_ORM_COMPOSED_INTERPRETATION_ALGORITHM`,
+    and `interpretation_fingerprint_for_root_sets`.
+  - Enforces fail-closed per-set backend/policy/exposure rules at compile time
+    (distinct backends per set, mandatory per-set keys, read-only sets must set
+    `generated_mutations: "none"` and `generated_subscriptions: "none"`,
+    entity backend/policy matching, cross-set relation rejection, union root
+    field collision checks, and omission of `graphql_orm_schema_target` /
+    `graphql_orm_backup_entities` on read-only and MSSQL sets) and at build
+    time (`DuplicateGraphqlTypeName`, `CrossRootSetRelation`,
+    `DatabasePolicyMismatch`, `PageMaximumMismatch`,
+    `UncodedCallbackPolicyMismatch`, `DuplicateBackend`, `KeysetReadPolicy`,
+    and `UndeclaredHandwrittenRootFields` without panicking).
+  - Unifies `graphql_orm_operation_catalog()`, `graphql_orm_semantic_catalog()`,
+    `graphql_orm_resolver_catalog()`, `graphql_orm_client_metadata()`, and
+    `graphql_orm_interpretation_fingerprint(salt)` with fingerprints
+    independent of root-set declaration order and root-set labels.
+  - Adds canonical documentation at
+    [composed-root-sets.md](docs/reference/graphql-orm/composed-root-sets.md)
+    and an external-consumer example crate `composed-service` in
+    `crates/graphql-orm/tests/fixtures/backend-coexistence/`.
+
 ## Unreleased - ORM/macros 0.315.0
 
 - **No action** (refs #1030, #677; `0.314.0` is folded into this release).

@@ -214,6 +214,11 @@ graphql_orm::db::Database::<graphql_orm::SqliteBackend>
 graphql_orm::db::Database::<graphql_orm::PostgresBackend>
 ```
 
+When a single GraphQL service needs to compose entities from two or more distinct backends and
+ownership policies (such as an `external_read_only` SQL Server root set paired with a `managed`
+SQLite projection cache) into one unified GraphQL schema and catalogue, use
+[`compose_schema_roots!`](composed-root-sets.md).
+
 ## Naming configuration
 
 GraphQL naming is independent from backend features. It is selected per build

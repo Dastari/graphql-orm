@@ -1,0 +1,5 @@
+error: compose_schema_roots!: root set `erp` requires `generated_subscriptions: "all" | "none" | "allowlist" | "denylist"`
+  --> tests/ui_composed/missing_generated_subscriptions.rs:21:9
+   |
+21 |         erp: {
+   |         ^^^
