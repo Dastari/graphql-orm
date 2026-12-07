@@ -257,7 +257,9 @@ mod update_assignment_tests {
             0,
             "an infallible list needs no GraphQL-typed copy"
         );
-        // Shared by all repository update paths through GeneratedSingleKeyRepository.
+        // Shared by all repository and GraphQL update paths through
+        // GeneratedSingleKeyRepository (GeneratedUpdate inherits the default
+        // adapter that maps sqlx errors with graphql_error_from_sqlx).
         assert_eq!(
             count(
                 &generated,
@@ -265,13 +267,10 @@ mod update_assignment_tests {
             ),
             1
         );
-        // The GraphQL update adapter sanitizes an error from the shared helper.
         assert_eq!(
-            count(
-                &generated,
-                ":: __gom_push_update_assignments (& input , & mut set_clauses , & mut changed_fields , & mut values ,) . map_err (:: graphql_orm :: graphql :: errors :: graphql_error_from_sqlx) ?"
-            ),
-            1
+            count(&generated, "fn __gom_build_graphql_update_assignments ("),
+            0,
+            "an infallible list inherits GeneratedUpdate's default assignment builder"
         );
     }
 
@@ -342,18 +341,15 @@ mod update_assignment_tests {
                 && generated.contains("\"fixture.title.write\""),
             "generated update field descriptors carry the field write policy"
         );
-        let adapter = body_of("async fn __gom_prepare_update <");
-        let field_check = adapter
-            .find("__apply_generated_update_fields ::")
-            .expect("the GraphQL update adapter checks the field write policies");
-        let assignments = adapter
-            .find(helper_call)
-            .expect("the GraphQL update adapter calls the assignment helper");
         assert!(
-            field_check < assignments,
-            "the field write check precedes the assignments in the GraphQL update adapter"
+            !generated.contains("async fn __gom_prepare_update"),
+            "field write checks and assignments run in the runtime update pipeline"
         );
-        assert_eq!(count(adapter, helper_call), 1);
+        assert!(
+            !generated.contains("async fn __gom_authorize_repository_update_field_writes"),
+            "dead repository field-write helper is no longer emitted"
+        );
+        assert_eq!(count(&generated, helper_call), 1);
 
         let repository = body_of("pub async fn update_by_id (");
         assert!(
@@ -641,21 +637,29 @@ mod hoisted_write_modes_tests {
         assert!(body_of(&upsert_cas, "pub async fn upsert_many <").contains("__upsert_many ::"));
         assert!(!upsert_cas.contains("__gom_upsert_with_mutation_context"));
         assert!(upsert_cas.contains("__upsert_in_mutation_context ::"));
-        assert!(
-            body_of(&upsert_cas, "async fn __gom_fetch_by_upsert_key_on (")
-                .contains("__fetch_by_upsert_key ::")
-        );
+        assert!(upsert_cas.contains("__upsert_lookup ::"));
+        assert!(!upsert_cas.contains("__gom_fetch_by_upsert_key_on"));
+        assert!(!upsert_cas.contains("__gom_fetch_by_upsert_on"));
         assert!(
             body_of(&upsert_cas, "pub async fn compare_and_swap (")
                 .contains("__compare_and_swap ::")
         );
-        assert!(
-            body_of(
-                &upsert_cas,
-                "async fn __gom_compare_and_swap_with_mutation_context <"
-            )
-            .contains("__compare_and_swap_in_context ::")
-        );
+        assert!(!upsert_cas.contains("__gom_compare_and_swap_with_mutation_context"));
+        assert!(upsert_cas.contains("__compare_and_swap_in_context ::"));
+        assert!(!upsert_cas.contains("__gom_insert_with_mutation_context"));
+        assert!(!upsert_cas.contains("__gom_update_by_id_with_mutation_context"));
+        assert!(!upsert_cas.contains("__gom_delete_by_id_with_mutation_context"));
+        assert!(!upsert_cas.contains("__gom_update_where_with_mutation_context"));
+        assert!(!upsert_cas.contains("__gom_delete_where_with_mutation_context"));
+        assert!(!upsert_cas.contains("__gom_update_where_bounded_with_mutation_context"));
+        assert!(!upsert_cas.contains("__gom_delete_where_bounded_with_mutation_context"));
+        assert!(!upsert_cas.contains("__gom_fetch_by_id_on"));
+        assert!(!upsert_cas.contains("__gom_fetch_created_by_id_on"));
+        assert!(!upsert_cas.contains("__gom_fetch_by_id_locking"));
+        assert!(!upsert_cas.contains("__gom_fetch_by_bound_id"));
+        assert!(!upsert_cas.contains("__gom_emit_changed_event"));
+        assert!(upsert_cas.contains("fn __gom_queue_changed_event ("));
+        assert!(!upsert_cas.contains("async fn __gom_queue_changed_event"));
         assert!(upsert_cas.contains("GeneratedUpsertRepository for UpsertCasItem"));
         assert!(upsert_cas.contains("GeneratedCompareAndSwapRepository for UpsertCasItem"));
 
@@ -674,18 +678,14 @@ mod hoisted_write_modes_tests {
             body_of(&append_only, "pub async fn insert (")
                 .contains("__run_mutation_context_insert ::")
         );
-        assert!(
-            body_of(
-                &append_only,
-                "async fn __gom_insert_with_mutation_context <"
-            )
-            .contains("__append_only_insert_in_context ::")
-        );
-        assert!(
-            body_of(&append_only, "async fn __gom_fetch_by_id_locking (")
-                .contains("__append_only_fetch_by_id_locking ::")
-        );
+        assert!(!append_only.contains("__gom_insert_with_mutation_context"));
+        assert!(append_only.contains("__append_only_insert_in_context ::"));
+        assert!(!append_only.contains("__gom_fetch_by_id_locking"));
+        assert!(!append_only.contains("__gom_fetch_created_by_id_on"));
         assert!(!append_only.contains("async fn __gom_fetch_by_id_on ("));
+        assert!(append_only.contains("__append_only_fetch_created_by_key ::"));
+        assert!(append_only.contains("fn __gom_queue_changed_event ("));
+        assert!(!append_only.contains("async fn __gom_queue_changed_event"));
         assert!(append_only.contains("GeneratedAppendOnlyRepository for AppendEvent"));
 
         let composite = generate_graphql_operations(&syn::parse_quote! {
@@ -707,63 +707,58 @@ mod hoisted_write_modes_tests {
         })
         .unwrap()
         .to_string();
-        assert!(
-            body_of(&composite, "async fn __gom_fetch_by_key_locking (")
-                .contains("__composite_fetch_by_key_locking ::")
-        );
+        assert!(!composite.contains("__gom_fetch_by_key_locking"));
+        assert!(!composite.contains("__gom_fetch_by_key_on"));
         assert!(!composite.contains("__gom_fetch_created_by_key_on"));
-        assert!(
-            body_of(&composite, "async fn __gom_insert_with_mutation_context (")
-                .contains("__composite_insert_in_context ::")
-        );
-        assert!(
-            body_of(
-                &composite,
-                "async fn __gom_insert_if_absent_with_mutation_context ("
-            )
-            .contains("__composite_insert_if_absent_in_context ::")
-        );
-        assert!(
-            body_of(
-                &composite,
-                "async fn __gom_update_by_key_with_mutation_context ("
-            )
-            .contains("__composite_update_by_key_in_context ::")
-        );
-        assert!(
-            body_of(
-                &composite,
-                "async fn __gom_delete_by_key_with_mutation_context ("
-            )
-            .contains("__composite_delete_by_key_in_context ::")
-        );
-        assert!(
-            body_of(
-                &composite,
-                "async fn __gom_update_where_bounded_with_mutation_context ("
-            )
-            .contains("__composite_update_where_bounded_in_context ::")
-        );
-        assert!(
-            body_of(
-                &composite,
-                "async fn __gom_delete_where_bounded_with_mutation_context ("
-            )
-            .contains("__composite_delete_where_bounded_in_context ::")
-        );
-        assert!(
-            body_of(
-                &composite,
-                "async fn __gom_update_if_with_mutation_context ("
-            )
-            .contains("__composite_update_if_in_context ::")
-        );
+        assert!(!composite.contains("__gom_insert_with_mutation_context"));
+        assert!(composite.contains("__composite_insert_in_context ::"));
+        assert!(!composite.contains("__gom_insert_if_absent_with_mutation_context"));
+        assert!(composite.contains("__composite_insert_if_absent_in_context ::"));
+        assert!(!composite.contains("__gom_update_by_key_with_mutation_context"));
+        assert!(composite.contains("__composite_update_by_key_in_context ::"));
+        assert!(!composite.contains("__gom_delete_by_key_with_mutation_context"));
+        assert!(composite.contains("__composite_delete_by_key_in_context ::"));
+        assert!(!composite.contains("__gom_update_where_bounded_with_mutation_context"));
+        assert!(composite.contains("__composite_update_where_bounded_in_context ::"));
+        assert!(!composite.contains("__gom_delete_where_bounded_with_mutation_context"));
+        assert!(composite.contains("__composite_delete_where_bounded_in_context ::"));
+        assert!(!composite.contains("__gom_update_if_with_mutation_context"));
+        assert!(composite.contains("__composite_update_if_in_context ::"));
+        assert!(composite.contains("__fetch_by_upsert ::"));
         assert!(
             body_of(&composite, "pub async fn update_by_key (")
                 .contains("__run_mutation_context_update_by_key ::")
         );
+        assert!(composite.contains("fn __gom_queue_changed_event ("));
+        assert!(!composite.contains("async fn __gom_queue_changed_event"));
         assert!(composite.contains("GeneratedCompositeKeyRepository for CompositeRow"));
         assert!(composite.contains("GeneratedUpsertRepository for CompositeRow"));
+
+        let searchable = generate_graphql_operations(&syn::parse_quote! {
+            #[graphql_entity(backend = "sqlite", table = "searchable_rows")]
+            #[graphql_orm(search(index = true))]
+            struct SearchableRow {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                id: String,
+                #[graphql_orm(searchable(weight = "A"))]
+                title: String,
+            }
+        })
+        .unwrap()
+        .to_string();
+        assert!(
+            body_of(&searchable, "pub async fn rebuild_search_index (")
+                .contains("__rebuild_search_index ::")
+        );
+        assert!(
+            body_of(&searchable, "pub async fn rebuild_search_document (")
+                .contains("__rebuild_search_document ::")
+        );
+        assert!(
+            body_of(&searchable, "async fn __gom_queue_changed_event (")
+                .contains("__maintain_search_document_on ::")
+        );
     }
 
     #[test]

@@ -10,16 +10,17 @@ use super::{
     __apply_repository_create_fields, __apply_repository_update_fields,
     __apply_repository_upsert_fields, BoundedMutationOutcome, ChangeAction,
     ConditionalUpdateOutcome, DatabaseBackend, DatabaseEntity, DatabaseFilter, DatabaseOrderBy,
-    DatabaseRls, DatabaseSchema, DbAuthContext, Entity, EntityAccessKind, EntityAccessSurface,
-    EntityQuery, EntityState, FindQuery, FromSqlRow, FuzzyMatcher, GeneratedCreateField,
-    GeneratedUpdateField, GeneratedWriteConfig, GeneratedWriteEntity, InsertIfAbsentOutcome,
-    MutationContext, MutationContextBoundedDeleteWhere, MutationContextBoundedUpdateWhere,
-    MutationContextDeleteByKey, MutationContextInsert, MutationContextInsertIfAbsent,
-    MutationContextPredicateUpdate, MutationContextUpdateByKey, MutationEvent, MutationFieldValue,
-    MutationLimit, MutationPhase, OrmBackend, PoolProvider, PredicateUpdateOutcome, SqlDialect,
-    SqlValue, TransactionMode, UpsertOutcome, WriteBackend, WriteInputContext,
-    build_insert_if_absent_sql, build_insert_sql, bulk_write_targets, composite_key_id,
-    mutation_changes_for_entity, render_upsert_sql_with_clock, similar_search_candidate_limit,
+    DatabaseRls, DatabaseSchema, DatabaseSearchSchema, DbAuthContext, Entity, EntityAccessKind,
+    EntityAccessSurface, EntityQuery, EntityState, FindQuery, FromSqlRow, FuzzyMatcher,
+    GeneratedCreateField, GeneratedUpdateField, GeneratedWriteConfig, GeneratedWriteEntity,
+    InsertIfAbsentOutcome, MutationContext, MutationContextBoundedDeleteWhere,
+    MutationContextBoundedUpdateWhere, MutationContextDeleteByKey, MutationContextInsert,
+    MutationContextInsertIfAbsent, MutationContextPredicateUpdate, MutationContextUpdateByKey,
+    MutationEvent, MutationFieldValue, MutationLimit, MutationPhase, OrmBackend, PoolProvider,
+    PredicateUpdateOutcome, SearchableEntity, SqlDialect, SqlValue, TransactionMode, UpsertOutcome,
+    WriteBackend, WriteInputContext, build_insert_if_absent_sql, build_insert_sql,
+    bulk_write_targets, composite_key_id, delete_search_document_on, mutation_changes_for_entity,
+    render_upsert_sql_with_clock, similar_search_candidate_limit, upsert_search_document_on,
     with_repository_read_visibility,
 };
 use crate::db::Database;
@@ -27,6 +28,7 @@ use crate::graphql::errors::{
     MutationOutcomeTracker, OrmErrorCode, OrmPublicError, sqlx_error_from_graphql,
     sqlx_error_from_public,
 };
+use crate::graphql::subscriptions::SubscriptionEvent;
 use std::any::Any;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -1893,6 +1895,41 @@ where
     fetch_by_upsert_key::<T, B>(hook_ctx, bind_values).await
 }
 
+/// Fetch a single row by upsert conflict-key input inside a mutation transaction.
+#[doc(hidden)]
+pub async fn __fetch_by_upsert<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    input: &T::CreateInput,
+) -> crate::Result<Option<T>>
+where
+    B: WriteBackend,
+    T: GeneratedUpsertRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    fetch_by_upsert::<T, B>(hook_ctx, input).await
+}
+
+/// Fetch a single row and its named conflict-key binds for `GeneratedUpsertLookup`.
+#[doc(hidden)]
+pub async fn __upsert_lookup<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    input: &T::CreateInput,
+) -> crate::Result<(Option<T>, Vec<(&'static str, SqlValue)>)>
+where
+    B: WriteBackend,
+    T: GeneratedUpsertRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    let bind_values = T::__gom_upsert_key_values(input)?;
+    let row = fetch_by_upsert_key::<T, B>(hook_ctx, &bind_values).await?;
+    let key = T::__GOM_UPSERT_KEY_COLUMNS
+        .iter()
+        .copied()
+        .zip(bind_values)
+        .collect();
+    Ok((row, key))
+}
+
 async fn fetch_by_upsert_key<T, B>(
     hook_ctx: &mut MutationContext<'_, B>,
     bind_values: &[SqlValue],
@@ -2596,6 +2633,21 @@ where
     T: GeneratedAppendOnlyRepository<RepoBackend = B> + FromSqlRow<B>,
 {
     append_only_fetch_by_id_locking::<T, B>(hook_ctx, bound_key, lock_mode).await
+}
+
+/// Fetch one just-created append-only row by owned bound primary-key values.
+#[doc(hidden)]
+pub async fn __append_only_fetch_created_by_key<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    bound_key: Vec<SqlValue>,
+) -> crate::Result<Option<T>>
+where
+    B: WriteBackend,
+    T: GeneratedAppendOnlyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    append_only_fetch_by_id_locking::<T, B>(hook_ctx, &bound_key, RowLockMode::CreatedRowReadback)
+        .await
 }
 
 async fn append_only_fetch_by_id_locking<T, B>(
@@ -3817,6 +3869,220 @@ where
     let outcome = context.update_if::<T>(key, expected, input).await?;
     context.commit_and_emit().await?;
     Ok(outcome)
+}
+
+/// Rebuild the full-text search index for every row of `T`.
+#[doc(hidden)]
+pub async fn __rebuild_search_index<T, B>(
+    _token: GeneratedCallToken,
+    db: &Database<B>,
+) -> crate::Result<()>
+where
+    B: WriteBackend,
+    T: Entity
+        + DatabaseEntity
+        + DatabaseRls
+        + DatabaseSearchSchema
+        + SearchableEntity
+        + FromSqlRow<B>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
+    let Some(index) = <T as DatabaseSearchSchema>::search_index() else {
+        return Ok(());
+    };
+    if !index.enabled {
+        return Ok(());
+    }
+    let mut hook_ctx = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
+    if B::DIALECT == DatabaseBackend::Postgres {
+        hook_ctx
+            .execute("SET LOCAL row_security = off", &[])
+            .await?;
+    }
+    let rows = EntityQuery::<T, B>::new()
+        .fetch_all_in_transaction(&mut hook_ctx)
+        .await?;
+    for entity in &rows {
+        let document = <T as SearchableEntity>::search_document(entity);
+        upsert_search_document_on::<B>(&mut hook_ctx, index, &document).await?;
+    }
+    hook_ctx.commit_and_emit().await?;
+    Ok(())
+}
+
+/// Rebuild the full-text search document for one authorized row of `T`.
+#[doc(hidden)]
+pub async fn __rebuild_search_document<T, B>(
+    _token: GeneratedCallToken,
+    db: &Database<B>,
+    key_values: Vec<SqlValue>,
+) -> crate::Result<()>
+where
+    B: WriteBackend,
+    T: Entity
+        + DatabaseEntity
+        + DatabaseRls
+        + DatabaseSearchSchema
+        + SearchableEntity
+        + FromSqlRow<B>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
+    let Some(index) = <T as DatabaseSearchSchema>::search_index() else {
+        return Ok(());
+    };
+    if !index.enabled {
+        return Ok(());
+    }
+    let where_clause =
+        build_primary_key_where_clause(B::DIALECT, <T as DatabaseEntity>::PRIMARY_KEYS)?;
+    let entity_name = T::entity_name();
+    db.ensure_entity_access(
+        None,
+        entity_name,
+        T::metadata().read_policy,
+        EntityAccessKind::Read,
+        EntityAccessSurface::Repository,
+    )
+    .await
+    .map_err(sqlx_error_from_graphql)?;
+    let query = with_repository_read_visibility(
+        db,
+        EntityQuery::<T, B>::new().where_values(&where_clause, key_values),
+    )
+    .await?;
+    // The short guarded read finishes before host callbacks, which may
+    // query through a one-connection pool. They authorize the exact
+    // fetched row used for the document; the later index write is separate.
+    let entity = if B::DIALECT == DatabaseBackend::Postgres {
+        let mut read_tx = B::begin_write_transaction(db.pool(), TransactionMode::Default).await?;
+        B::execute_in_transaction(&mut read_tx, "SET LOCAL row_security = off", &[]).await?;
+        let entity = query.fetch_one_in_write_transaction(&mut read_tx).await?;
+        B::commit_write_transaction(read_tx).await?;
+        entity
+    } else {
+        query.fetch_one(db).await?
+    };
+    let Some(entity) = entity else {
+        return Ok(());
+    };
+    if !db
+        .can_read_row(
+            None,
+            entity_name,
+            T::metadata().read_policy,
+            EntityAccessSurface::Repository,
+            &entity as &(dyn Any + Send + Sync),
+        )
+        .await
+        .map_err(sqlx_error_from_graphql)?
+    {
+        return Ok(());
+    }
+    for field in T::repository_field_policies() {
+        db.ensure_repository_readable_field(
+            None,
+            entity_name,
+            field.api_name,
+            field.read_policy,
+            Some(&entity as &(dyn Any + Send + Sync)),
+        )
+        .await
+        .map_err(sqlx_error_from_public)?;
+    }
+    let document = <T as SearchableEntity>::search_document(&entity);
+    let mut hook_ctx = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
+    if B::DIALECT == DatabaseBackend::Postgres {
+        hook_ctx
+            .execute("SET LOCAL row_security = off", &[])
+            .await?;
+    }
+    upsert_search_document_on::<B>(&mut hook_ctx, index, &document).await?;
+    hook_ctx.commit_and_emit().await?;
+    Ok(())
+}
+
+/// Maintain the entity's search document inside an active write transaction.
+#[doc(hidden)]
+pub async fn __maintain_search_document_on<T, B>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    action: ChangeAction,
+    entity: &T,
+) -> crate::Result<()>
+where
+    B: WriteBackend,
+    T: DatabaseSearchSchema + SearchableEntity,
+{
+    if let Some(index) = <T as DatabaseSearchSchema>::search_index()
+        && index.enabled
+    {
+        match action {
+            ChangeAction::Deleted => {
+                let key = <T as SearchableEntity>::search_key(entity);
+                delete_search_document_on::<B>(hook_ctx, index, &key).await?;
+            }
+            ChangeAction::Created | ChangeAction::Updated => {
+                let document = <T as SearchableEntity>::search_document(entity);
+                upsert_search_document_on::<B>(hook_ctx, index, &document).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Queue a direct changed event and optional subscription witness synchronously.
+type PublishChangedReplayFn<B, E> = fn(&Database<B>, SubscriptionEvent<E, B>);
+
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn __queue_direct_changed_event<B, E>(
+    _token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    action: ChangeAction,
+    mut event: E,
+    key_values: Vec<SqlValue>,
+    clear_entity: fn(&mut E),
+    publish_replay: Option<PublishChangedReplayFn<B, E>>,
+) where
+    B: WriteBackend,
+    E: Clone + Send + Sync + 'static,
+{
+    hook_ctx.queue_event(event.clone());
+    if action != ChangeAction::Deleted {
+        clear_entity(&mut event);
+    }
+    if let Some(witness) = SubscriptionEvent::<E, B>::new(
+        event,
+        key_values,
+        action == ChangeAction::Deleted,
+        Vec::new(),
+    ) {
+        match publish_replay {
+            Some(publish) => hook_ctx.queue_changed_replay(witness, publish),
+            None => hook_ctx.queue_event(witness),
+        }
+    }
+}
+
+/// Seed the visited dedupe set before propagating a direct changed event.
+#[doc(hidden)]
+pub fn __origin_propagation_visited(
+    _token: GeneratedCallToken,
+    entity_name: &str,
+    key_values: &[SqlValue],
+    source_id: &str,
+) -> crate::Result<HashSet<String>> {
+    let origin_target_id = composite_key_id(key_values);
+    let origin_dedupe_key =
+        serde_json::to_string(&(entity_name, origin_target_id, entity_name, source_id))
+            .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+    Ok(HashSet::from([origin_dedupe_key]))
 }
 
 #[cfg(test)]

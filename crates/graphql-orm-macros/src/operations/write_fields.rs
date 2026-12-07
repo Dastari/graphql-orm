@@ -23,8 +23,6 @@ pub(super) struct WriteFieldsInput<'a> {
     pub(super) fields: &'a syn::punctuated::Punctuated<Field, syn::token::Comma>,
     pub(super) backend: BackendKind,
     pub(super) struct_name: &'a syn::Ident,
-    pub(super) entity_name_lit: &'a str,
-    pub(super) backend_marker: &'a proc_macro2::TokenStream,
     pub(super) update_input: &'a syn::Ident,
     pub(super) sql_table_name: &'a str,
     pub(super) graphql_rename_fields: Option<&'a str>,
@@ -60,6 +58,7 @@ pub(super) struct WriteFieldsPlan {
     pub(super) nested_input_conversion: Vec<proc_macro2::TokenStream>,
     pub(super) nested_context_bindings: Vec<proc_macro2::TokenStream>,
     pub(super) update_assignment_helpers: proc_macro2::TokenStream,
+    pub(super) update_assignments_shared_with_graphql: bool,
     pub(super) update_assignments_repo_call: proc_macro2::TokenStream,
     pub(super) update_assignments_graphql_call: proc_macro2::TokenStream,
     pub(super) has_updated_at_column: bool,
@@ -84,8 +83,6 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         fields,
         backend,
         struct_name,
-        entity_name_lit,
-        backend_marker,
         update_input,
         sql_table_name,
         graphql_rename_fields,
@@ -1120,25 +1117,6 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
             const __GOM_UPDATE_FIELDS: &'static [
                 ::graphql_orm::graphql::orm::GeneratedUpdateField<#update_input>
             ] = &[#(#shared_update_fields),*];
-
-            /// Asks the repository field write decision for every field a
-            /// repository update supplies. Emitted once per entity and called
-            /// by every repository update path, before the assignments.
-            #[doc(hidden)]
-            #[allow(dead_code, unused_variables)]
-            async fn __gom_authorize_repository_update_field_writes(
-                db: &::graphql_orm::db::Database<#backend_marker>,
-                __gom_existing: ::std::option::Option<&(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)>,
-                input: &#update_input,
-            ) -> ::graphql_orm::Result<()> {
-                ::graphql_orm::graphql::orm::__apply_repository_update_fields::<#backend_marker, #update_input>(
-                    db,
-                    #entity_name_lit,
-                    __gom_existing,
-                    input,
-                    Self::__GOM_UPDATE_FIELDS,
-                ).await
-            }
         }
     };
     let update_assignments_repo_call = quote! {
@@ -1386,6 +1364,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         nested_input_conversion,
         nested_context_bindings,
         update_assignment_helpers,
+        update_assignments_shared_with_graphql,
         update_assignments_repo_call,
         update_assignments_graphql_call,
         has_updated_at_column,

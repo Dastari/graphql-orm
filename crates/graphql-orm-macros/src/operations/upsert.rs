@@ -342,7 +342,6 @@ pub(super) fn resolve_upsert_bound_keys(
 
 pub(super) struct UpsertHelpersEmission {
     pub(super) upsert_result_definition: proc_macro2::TokenStream,
-    pub(super) upsert_key_columns: Vec<String>,
     pub(super) upsert_key_column_literals: Vec<syn::LitStr>,
     pub(super) upsert_helper_methods: proc_macro2::TokenStream,
     pub(super) principal_key_assertions: proc_macro2::TokenStream,
@@ -354,7 +353,6 @@ pub(super) struct UpsertHelpersEmission {
 pub(super) fn emit_upsert_helpers(
     backend: BackendKind,
     struct_name: &syn::Ident,
-    backend_marker: &proc_macro2::TokenStream,
     create_input: &syn::Ident,
     upsert_result_type: &syn::Ident,
     upsert_result_type_str: &str,
@@ -443,28 +441,6 @@ pub(super) fn emit_upsert_helpers(
                 #(#upsert_fetch_bind_tokens)*
                 ::std::result::Result::Ok(bind_values)
             }
-
-            #[doc(hidden)]
-            pub(crate) async fn __gom_fetch_by_upsert_on(
-                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                input: &#create_input,
-            ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                let bind_values = Self::__gom_upsert_key_values(input)?;
-                Self::__gom_fetch_by_upsert_key_on(hook_ctx, &bind_values).await
-            }
-
-            #[doc(hidden)]
-            async fn __gom_fetch_by_upsert_key_on(
-                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                bind_values: &[::graphql_orm::graphql::orm::SqlValue],
-            ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                ::graphql_orm::__private::repository_write::__fetch_by_upsert_key::<Self, #backend_marker>(
-                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
-                    hook_ctx,
-                    bind_values,
-                )
-                .await
-            }
         }
     } else {
         quote! {}
@@ -505,7 +481,6 @@ pub(super) fn emit_upsert_helpers(
         .collect::<proc_macro2::TokenStream>();
     UpsertHelpersEmission {
         upsert_result_definition,
-        upsert_key_columns,
         upsert_key_column_literals,
         upsert_helper_methods,
         principal_key_assertions,
@@ -536,6 +511,7 @@ pub(super) struct UpsertRepositoryInput<'a> {
     pub(super) insert_binds_repo: &'a [proc_macro2::TokenStream],
     pub(super) upsert_change_binds_repo: &'a [proc_macro2::TokenStream],
     pub(super) pk_id_for_entity: &'a proc_macro2::TokenStream,
+    pub(super) queue_changed_event_is_async: bool,
 }
 
 pub(super) fn emit_upsert_repository_and_trait(
@@ -563,7 +539,14 @@ pub(super) fn emit_upsert_repository_and_trait(
         insert_binds_repo,
         upsert_change_binds_repo,
         pk_id_for_entity,
+        queue_changed_event_is_async,
     } = input;
+    let queue_change_future = super::repository_extensions::queue_changed_event_future_expr(
+        queue_changed_event_is_async,
+        quote! { hook_ctx },
+        quote! { action },
+        quote! { entity },
+    );
     let upsert_repository_method = if upsert_config.is_some() {
         quote! {
             pub async fn upsert(
@@ -678,7 +661,7 @@ pub(super) fn emit_upsert_repository_and_trait(
                     action: ::graphql_orm::graphql::orm::ChangeAction,
                     entity: &'a Self,
                 ) -> impl ::std::future::Future<Output = ::graphql_orm::Result<()>> + ::std::marker::Send + 'a {
-                    Self::__gom_queue_changed_event(hook_ctx, action, ::std::option::Option::Some(entity))
+                    #queue_change_future
                 }
             }
 
@@ -689,14 +672,13 @@ pub(super) fn emit_upsert_repository_and_trait(
                     hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     input: Self::UpsertInput,
                 ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<::graphql_orm::graphql::orm::UpsertOutcome<Self>>> {
-                    ::std::boxed::Box::pin(async move {
+                    ::std::boxed::Box::pin(
                         ::graphql_orm::__private::repository_write::__upsert_in_mutation_context::<Self, #backend_marker>(
                             ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                             hook_ctx,
                             input,
-                        )
-                        .await
-                    })
+                        ),
+                    )
                 }
             }
         }

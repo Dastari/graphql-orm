@@ -10,6 +10,18 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.313.0 (skipping `0.312.0`, reserved on `next/breaking`) adds shared
+`#[doc(hidden)]` runtime helpers under
+`graphql_orm::__private::{repository_write, write_pipeline}` for upsert
+lookups, append-only readback, search index/document rebuilds and write
+maintenance, direct changed-event queueing, propagation visited-set seeding,
+and consolidated create/update/delete write-pipeline orchestration, aligning
+with `graphql-orm-macros` 0.313.0 to eliminate ~330 expanded Rust lines and
+~33 emitted async state machines per entity (refs #1030, #677). Public Rust
+API, SemVer, GraphQL SDL, authorization, policy, hook, CAS, and journal
+invariants are unchanged.
+[Migration](../../MIGRATION.md#03130-hoist-remaining-repository-write-and-write-pipeline-async-state-machines).
+
 Version 0.311.0 (`0.307.0`–`0.310.0` folded into this release) decomposes the internal
 `graphql::orm::authorized_pagination` monolith into a 68-line root plus 12
 submodules under `src/graphql/orm/authorized_pagination/` and the internal

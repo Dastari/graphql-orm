@@ -688,15 +688,12 @@ pub(super) struct TransientInputs {
     pub(super) upsert_transient_argument: proc_macro2::TokenStream,
     pub(super) upsert_transient_store: proc_macro2::TokenStream,
     pub(super) create_transient_argument: proc_macro2::TokenStream,
-    pub(super) create_transient_default_check: proc_macro2::TokenStream,
     pub(super) create_transient_store: proc_macro2::TokenStream,
     pub(super) create_has_transient: bool,
     pub(super) update_transient_argument: proc_macro2::TokenStream,
-    pub(super) update_transient_default_check: proc_macro2::TokenStream,
     pub(super) update_transient_store: proc_macro2::TokenStream,
     pub(super) update_has_transient: bool,
     pub(super) delete_transient_argument: proc_macro2::TokenStream,
-    pub(super) delete_transient_default_check: proc_macro2::TokenStream,
     pub(super) delete_transient_store: proc_macro2::TokenStream,
     pub(super) delete_has_transient: bool,
 }
@@ -706,7 +703,6 @@ pub(super) fn build_transient_inputs(
     argument_case: GraphqlNameCase,
 ) -> TransientInputs {
     let mut transient_arg_name: Option<String> = None;
-    let mut transient_default_check = quote! {};
     let (transient_argument, transient_store, upsert_store) = match &entity_meta.transient_input {
         Some(transient) => {
             let ty = &transient.ty;
@@ -726,9 +722,6 @@ pub(super) fn build_transient_inputs(
                     secret,
                     directive = ::graphql_orm::graphql::orm::transient_input_argument::apply()
                 )]
-            };
-            transient_default_check = quote! {
-                ::graphql_orm::graphql::orm::__refuse_transient_variable_defaults(ctx, #name)?;
             };
             transient_arg_name = Some(name);
             // The catalogue records the declared type, not the wrapper.
@@ -764,14 +757,9 @@ pub(super) fn build_transient_inputs(
     };
     let transient_for = |enabled: bool| {
         if enabled {
-            (
-                transient_argument.clone(),
-                transient_default_check.clone(),
-                transient_store.clone(),
-                true,
-            )
+            (transient_argument.clone(), transient_store.clone(), true)
         } else {
-            (quote! {}, quote! {}, quote! {}, false)
+            (quote! {}, quote! {}, false)
         }
     };
     // Upsert checks request-variable defaults through the adapter's
@@ -785,34 +773,19 @@ pub(super) fn build_transient_inputs(
     } else {
         (quote! {}, quote! {})
     };
-    let (
-        create_transient_argument,
-        create_transient_default_check,
-        create_transient_store,
-        create_has_transient,
-    ) = transient_for(
+    let (create_transient_argument, create_transient_store, create_has_transient) = transient_for(
         entity_meta
             .transient_input
             .as_ref()
             .is_some_and(|t| t.on.create),
     );
-    let (
-        update_transient_argument,
-        update_transient_default_check,
-        update_transient_store,
-        update_has_transient,
-    ) = transient_for(
+    let (update_transient_argument, update_transient_store, update_has_transient) = transient_for(
         entity_meta
             .transient_input
             .as_ref()
             .is_some_and(|t| t.on.update),
     );
-    let (
-        delete_transient_argument,
-        delete_transient_default_check,
-        delete_transient_store,
-        delete_has_transient,
-    ) = transient_for(
+    let (delete_transient_argument, delete_transient_store, delete_has_transient) = transient_for(
         entity_meta
             .transient_input
             .as_ref()
@@ -824,15 +797,12 @@ pub(super) fn build_transient_inputs(
         upsert_transient_argument,
         upsert_transient_store,
         create_transient_argument,
-        create_transient_default_check,
         create_transient_store,
         create_has_transient,
         update_transient_argument,
-        update_transient_default_check,
         update_transient_store,
         update_has_transient,
         delete_transient_argument,
-        delete_transient_default_check,
         delete_transient_store,
         delete_has_transient,
     }
