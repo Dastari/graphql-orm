@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.217.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+decomposes `src/orm_approvals.rs` into a 35-line module root with explicit
+visibility-preserving re-exports (no glob re-exports), 9 production submodules,
+and 5 SQLite test submodules under `src/orm_approvals/`, with zero public Rust
+API, GraphQL SDL, authorization, persistence, or behavioral changes (#506).
+See the [migration guide](MIGRATION.md#02100-to-02170-internal-orm_approvals-module-decomposition).
+
 AI 0.210.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
 replaces 45 crate-root `pub use <module>::*;` glob re-exports in `src/lib.rs`
 with explicit visibility-preserving `pub use <module>::{...};` lists (80 → 35

@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.217.0
+
+- **Internal structure (`orm_approvals` module decomposition, #506):**
+  - Decomposed the 6,122-line `src/orm_approvals.rs` monolith into a 35-line
+    module root with explicit visibility-preserving re-exports (no glob
+    re-exports), 9 production submodules under `src/orm_approvals/` (`types`,
+    `service`, `request`, `consume`, `views`, `decisions`,
+    `wait_reconciliation`, `wait_linkage`, `support`), and 5 SQLite test
+    submodules (`tests_support`, `tests_access`, `tests_lifecycle`,
+    `tests_restore`, `tests_wait_reconciliation`).
+  - Zero public Rust API, SemVer, GraphQL SDL, authorization, tenant/session
+    scoping, approval-consumption, restore replay guard, wait-reconciliation,
+    lifetime-ceiling, or persistence changes (`AI_SCHEMA_MODULE_VERSION`
+    remains `0.90.0`).
+
 ## Unreleased - 0.210.0
 
 - **Internal facade hygiene (explicit crate-root re-exports, #506):**

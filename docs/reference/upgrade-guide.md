@@ -92,6 +92,14 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   SemVer, and GraphQL SDL are unchanged.
   [Migration](../../MIGRATION.md#03150-static-sql-templates-schema-only-trait-deduplication-and-backend-gated-internals)
 
+- **No action** — AI 0.217.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+  decomposes `src/orm_approvals.rs` into a 35-line module root with explicit
+  visibility-preserving re-exports (no glob re-exports), 9 production
+  submodules, and 5 SQLite test submodules under `src/orm_approvals/`, with
+  zero public Rust API, GraphQL SDL, persistence, or behavioral changes
+  (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02100-to-02170-internal-orm_approvals-module-decomposition)
+
 - **No action** — AI 0.210.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
   replaces 45 crate-root `pub use <module>::*;` glob re-exports in
   `crates/graphql-orm-ai/src/lib.rs` with explicit visibility-preserving

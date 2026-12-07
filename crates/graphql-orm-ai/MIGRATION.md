@@ -10,6 +10,28 @@ supersedes: []
 
 # Migration Guide
 
+## 0.210.0 to 0.217.0: internal `orm_approvals` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization, tenant/session
+scoping, approval-consumption, restore replay guard, wait-reconciliation, and
+lifetime-ceiling invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):** `src/orm_approvals.rs` is now a 35-line
+  module root with 9 production submodules (`types`, `service`, `request`,
+  `consume`, `views`, `decisions`, `wait_reconciliation`, `wait_linkage`,
+  `support`) and 5 SQLite test submodules under `src/orm_approvals/`. The root
+  re-exports explicitly with no glob re-exports; all public items
+  (`AI_DEFAULT_MAXIMUM_APPROVAL_LIFETIME`, `AI_APPROVAL_LIFETIME_CEILING`,
+  `AiApprovalServiceLimits`, `AiApprovalWaitPolicyDecision`,
+  `AiApprovalWaitPolicyContext`, `AiApprovalWaitReconciliationPolicy`,
+  `AiApprovalWaitReconciliationLimits`, `AiApprovalWaitReconciliationReport`,
+  `AiRequestedApproval`, `AiConsumedApproval`, `OrmAiApprovalService`, and
+  `OrmAiApprovalWaitReconciliationService`), methods, error contracts, and
+  security invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.209.0 to 0.210.0: explicit crate-root re-export facade (slice 1)
 
 **No action.** Public Rust APIs, GraphQL SDL, authorization invariants, and
