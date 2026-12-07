@@ -3,12 +3,26 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-06
-review_by: 2027-06-06
+last_reviewed: 2026-12-07
+review_by: 2027-06-07
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.204.0 to 0.209.0: session retention module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization and retention
+invariants, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.90.0`; versions `0.205.0`–`0.207.0` are reserved on `next/breaking`,
+and `0.208.0` is reserved for the concurrent `orm_runs.rs` decomposition).
+
+- **Internal decomposition (#506):** `crates/graphql-orm-ai/src/orm_session_retention.rs`
+  is now a thin Rust 2018+ module root re-exporting `AiSessionRetentionLimits`
+  and `OrmAiSessionRetentionService` explicitly from cohesive submodules under
+  `crates/graphql-orm-ai/src/orm_session_retention/`.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
 
 ## 0.202.0 to 0.204.0: set-based retention deletes, approval session guard, and test consolidation
 

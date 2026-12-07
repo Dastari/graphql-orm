@@ -3,12 +3,28 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-06
-review_by: 2027-06-06
+last_reviewed: 2026-12-07
+review_by: 2027-06-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.209.0
+
+- **Internal refactor (#506):**
+  - Decomposed `crates/graphql-orm-ai/src/orm_session_retention.rs` into a thin
+    Rust 2018+ module root with explicit visibility-preserving re-exports and
+    cohesive submodules under `crates/graphql-orm-ai/src/orm_session_retention/`
+    (`support`, `limits`, `service`, `prune`, `tool_cleanup`,
+    `provider_session`, `finalize`, `checkpoints`, `expired_checkpoints`,
+    `validation`, plus existing `native_checkpoints` and `stored_responses`, and
+    separated SQLite unit-test submodules `tests_*`).
+  - Zero public Rust API, SemVer, GraphQL SDL, persistence, security, or
+    behavioral changes.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0` (versions
+  `0.205.0`–`0.207.0` are reserved on `next/breaking` and `0.208.0` is reserved
+  for the concurrent `orm_runs.rs` decomposition).
 
 ## Unreleased - 0.204.0
 
