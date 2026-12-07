@@ -14,6 +14,41 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.313.0
+
+- **No action** (refs #1030, #677; skipping `0.312.0`, reserved on
+  `next/breaking`). Hoist remaining per-entity repository write and
+  write-pipeline async state machines out of `graphql-orm-macros` into shared
+  `#[doc(hidden)]` runtime helpers under
+  `graphql_orm::__private::{repository_write, write_pipeline}`:
+  - Remove dead generated helpers (`__gom_authorize_repository_update_field_writes`,
+    `__gom_emit_changed_event`) and redundant per-entity async wrappers
+    (`__gom_fetch_by_*`, single-key/append-only/composite/CAS/bounded
+    `__gom_*_with_mutation_context`), routing `MutationContext*`,
+    `RetentionPurge`, `SetDeleteModel`, and `GeneratedUpsertLookup` trait impls
+    directly to `Box::pin(repository_write::__*_in_context(...))` without
+    wrapper `async move` state machines.
+  - Hoist inline `rebuild_search_index`, `rebuild_search_document`, search
+    write maintenance, direct changed-event queueing, and propagation
+    visited-set seeding into `graphql_orm::__private::repository_write`,
+    making `__gom_queue_changed_event` synchronous when an entity has neither
+    search maintenance nor outgoing subscription propagation, and replacing
+    no-op `async move` propagation bodies with `std::future::ready(Ok(()))`.
+  - Eliminate seven per-entity async trait methods on `GeneratedCreate`,
+    `GeneratedUpdate`, and `GeneratedDelete` plus nested `async { ... }.await`
+    blocks inside generated GraphQL mutation resolvers (`create`, `update`,
+    `update_many`, `delete`, `delete_many`, `upsert`) while preserving
+    `MutationOutcomeTracker::finish` error reporting on every path.
+  - Reduces expanded Rust by `-302` lines (`-2.23%`) and `-34` async state
+    machines (`-21.38%`) on `ordinary_write_pipeline` (1 entity) and by
+    `-3,966` lines (`-3.22%`, ~330.5 lines/entity) and `-393` async state
+    machines (`-23.79%`, ~32.75/entity) on `write_pipeline_contracts`
+    (12 entities). Public Rust API, SemVer, GraphQL SDL, authorization,
+    policy, hook, CAS, and journal contracts are unchanged.
+  - Generated creates now derive the new primary key after field-write
+    authorization checks rather than before, keeping the inserted row and its
+    readback consistent.
+
 ## Unreleased - ORM/macros 0.311.0
 
 - **No action** (refs #1030, #771). Split four internal monoliths into

@@ -230,6 +230,24 @@ where
         self.apply_in_memory_filtering(rows, pagination, false)
     }
 
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    pub(crate) async fn fetch_one_in_write_transaction(
+        &self,
+        transaction: &mut B::Transaction<'_>,
+    ) -> crate::Result<Option<T>>
+    where
+        B: WriteBackend,
+    {
+        let pagination = PaginationConfig::unbounded();
+        let rendered = self.render_select_with_config(pagination, false)?;
+        let rows =
+            B::fetch_rows_in_transaction(transaction, &rendered.sql, &rendered.values).await?;
+        Ok(self
+            .apply_in_memory_filtering(rows, pagination, false)?
+            .into_iter()
+            .next())
+    }
+
     /// Fetch rows used to authorize a subsequent mutation while acquiring the
     /// backend's portable write-decision lock on the same pinned transaction.
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]

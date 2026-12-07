@@ -694,137 +694,34 @@ impl RecordMutations {
         input: GraphQLCreateRecordInput,
     ) -> ::graphql_orm::async_graphql::Result<RecordResult> {
         let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
-        let __gom_result: ::graphql_orm::async_graphql::Result<RecordResult> = async {
-            let (__gom_write, entity, db) = {
-                enum __GomRecordCreateAdapter {}
-                #[allow(unused_imports)]
-                use ::std::convert::{identity as __gom_tx, identity as __gom_key};
-                impl
-                    ::graphql_orm::__private::write_pipeline::GeneratedCreate<
-                        ::graphql_orm::SqliteBackend,
-                    > for __GomRecordCreateAdapter
-                {
-                    type Row = Record;
-                    type Input = CreateRecordInput;
-                    type Key = RecordKey;
-                    const __GOM_INSERT_SQL: &'static str =
-                        "INSERT INTO records (id, title) VALUES (?, ?)";
-                    const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &["id", "title"];
-                    #[allow(unused_variables)]
-                    fn __gom_create_client_supplied(
-                        input: &Self::Input,
-                    ) -> ::std::collections::HashSet<&'static str> {
-                        let __gom_client_supplied: ::std::collections::HashSet<&'static str> = {
-                            let input = &input;
-                            let fields: &[::std::option::Option<&'static str>] = &[];
-                            fields.iter().flatten().copied().collect()
-                        };
-                        __gom_client_supplied
-                    }
-                    #[allow(unused_mut, unused_variables, unused_imports)]
-                    async fn __gom_prepare_create<'a>(
-                        ctx: &'a ::graphql_orm::async_graphql::Context<'_>,
-                        db: &'a ::graphql_orm::db::Database<::graphql_orm::SqliteBackend>,
-                        mut input: &'a mut Self::Input,
-                        __gom_client_supplied: &'a ::std::collections::HashSet<&'static str>,
-                    ) -> ::graphql_orm::async_graphql::Result<
-                        ::graphql_orm::__private::write_pipeline::GeneratedCreateInsert<Self::Key>,
-                    > {
-                        use ::graphql_orm::graphql::orm::SqlValue;
-                        let created_pk = input.id.clone();
-                        let mut bind_values: ::std::vec::Vec<
-                            ::graphql_orm::graphql::orm::SqlValue,
-                        > = ::std::vec::Vec::new();
-                        ::graphql_orm::graphql::orm::__apply_generated_create_fields::<
-                            _,
-                            CreateRecordInput,
-                        >(
-                            db,
-                            ctx,
-                            "Record",
-                            &mut input,
-                            __gom_client_supplied,
-                            Record::__GOM_CREATE_FIELDS,
-                            ::graphql_orm::graphql::orm::GeneratedCreateFieldMode::Create {
-                                nested: false,
-                            },
-                        )
-                        .await?;
-                        bind_values.push(::graphql_orm::graphql::orm::SqlValue::String(
-                            (&input.id).to_string(),
-                        ));
-                        bind_values.push(::graphql_orm::graphql::orm::SqlValue::String(
-                            (&input.title).to_string(),
-                        ));
-                        ::std::result::Result::Ok(
-                            ::graphql_orm::__private::write_pipeline::GeneratedCreateInsert {
-                                key: created_pk,
-                                values: bind_values,
-                            },
-                        )
-                    }
-                    fn __gom_create_input_key_id(
-                        created_pk: &Self::Key,
-                    ) -> (::std::string::String, impl ::std::marker::Send) {
-                        ((*created_pk).to_string(), ())
-                    }
-                    fn __gom_created_row_key_id(
-                        entity: &Self::Row,
-                    ) -> (::std::string::String, impl ::std::marker::Send) {
-                        (entity.id.to_string(), ())
-                    }
-                    async fn __gom_read_created_row<'a>(
-                        __gom_tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<
-                            '_,
-                            ::graphql_orm::SqliteBackend,
-                        >,
-                        __gom_key: &'a Self::Key,
-                    ) -> ::graphql_orm::Result<::std::option::Option<Self::Row>>
-                    {
-                        Record::__gom_fetch_created_by_id_on(__gom_tx, __gom_key).await
-                    }
-                    async fn __gom_queue_create_event<'a>(
-                        entity: &'a Self::Row,
-                        __gom_tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<
-                            '_,
-                            ::graphql_orm::SqliteBackend,
-                        >,
-                    ) -> ::graphql_orm::Result<()> {
-                        Record::__gom_queue_changed_event(
-                            __gom_tx,
-                            ::graphql_orm::graphql::orm::ChangeAction::Created,
-                            ::std::option::Option::Some(&entity),
-                        )
-                        .await
-                    }
-                }
-                ::graphql_orm::__private::write_pipeline::__run_generated_create::<
-                    __GomRecordCreateAdapter,
-                    ::graphql_orm::SqliteBackend,
-                >(ctx, &[], || input.into(), &__gom_outcome)
-                .await?
-            };
-            let pool = db.pool();
-            let result = {
-                let entity = db
-                    .__release_graphql_mutation_output(
+        let (__gom_write , entity , db) = match { enum __GomRecordCreateAdapter { } # [allow (unused_imports)] use :: std :: convert :: { identity as __gom_tx , identity as __gom_key } ; impl :: graphql_orm :: __private :: write_pipeline :: GeneratedCreate < :: graphql_orm :: SqliteBackend > for __GomRecordCreateAdapter { type Row = Record ; type Input = CreateRecordInput ; type Key = RecordKey ; const __GOM_INSERT_SQL : & 'static str = "INSERT INTO records (id, title) VALUES (?, ?)" ; const __GOM_CREATE_MUTATION_FIELDS : & 'static [& 'static str] = & ["id" , "title"] ; const __GOM_CREATE_FIELDS : & 'static [:: graphql_orm :: graphql :: orm :: GeneratedCreateField < Self :: Input >] = Record :: __GOM_CREATE_FIELDS ; # [allow (unused_variables)] fn __gom_create_client_supplied (input : & Self :: Input) -> :: std :: collections :: HashSet < & 'static str > { let __gom_client_supplied : :: std :: collections :: HashSet < & 'static str > = { let input = & input ; let fields : & [:: std :: option :: Option < & 'static str >] = & [] ; fields . iter () . flatten () . copied () . collect () } ; __gom_client_supplied } # [allow (unused_mut , unused_variables , unused_imports)] fn __gom_build_create_insert (input : & Self :: Input ,) -> :: graphql_orm :: async_graphql :: Result < :: graphql_orm :: __private :: write_pipeline :: GeneratedCreateInsert < Self :: Key > , > { use :: graphql_orm :: graphql :: orm :: SqlValue ; let created_pk = input . id . clone () ; let mut bind_values : :: std :: vec :: Vec < :: graphql_orm :: graphql :: orm :: SqlValue > = :: std :: vec :: Vec :: new () ; bind_values . push (:: graphql_orm :: graphql :: orm :: SqlValue :: String ((& input . id) . to_string ())) ; bind_values . push (:: graphql_orm :: graphql :: orm :: SqlValue :: String ((& input . title) . to_string ())) ; :: std :: result :: Result :: Ok (:: graphql_orm :: __private :: write_pipeline :: GeneratedCreateInsert { key : created_pk , values : bind_values , }) } fn __gom_create_input_key_id (created_pk : & Self :: Key) -> (:: std :: string :: String , impl :: std :: marker :: Send) { ((* created_pk) . to_string () , ()) } fn __gom_created_row_key_id (entity : & Self :: Row) -> (:: std :: string :: String , impl :: std :: marker :: Send) { (entity . id . to_string () , ()) } fn __gom_read_created_row < 'a > (__gom_tx : & 'a mut :: graphql_orm :: graphql :: orm :: MutationContext < '_ , :: graphql_orm :: SqliteBackend > , __gom_key : & 'a Self :: Key ,) -> impl :: std :: future :: Future < Output = :: graphql_orm :: Result < :: std :: option :: Option < Self :: Row > > > + :: std :: marker :: Send + 'a { :: graphql_orm :: __private :: repository_write :: __fetch_by_bound_id :: < Record , :: graphql_orm :: SqliteBackend , > (:: graphql_orm :: __private :: GeneratedCallToken :: __generated_code_only () , __gom_tx , < Record as :: graphql_orm :: __private :: repository_write :: GeneratedSingleKeyRepository > :: __gom_bind_id (__gom_key) , :: graphql_orm :: __private :: repository_write :: RowLockMode :: CreatedRowReadback ,) } fn __gom_queue_create_event < 'a > (entity : & 'a Self :: Row , __gom_tx : & 'a mut :: graphql_orm :: graphql :: orm :: MutationContext < '_ , :: graphql_orm :: SqliteBackend > ,) -> impl :: std :: future :: Future < Output = :: graphql_orm :: Result < () > > + :: std :: marker :: Send + 'a { < Record as :: graphql_orm :: __private :: repository_write :: GeneratedSingleKeyRepository > :: __gom_queue_change (__gom_tx , :: graphql_orm :: graphql :: orm :: ChangeAction :: Created , entity ,) } } :: graphql_orm :: __private :: write_pipeline :: __run_generated_create :: < __GomRecordCreateAdapter , :: graphql_orm :: SqliteBackend > (ctx , & [] , | | input . into () , & __gom_outcome ,) } . await { :: std :: result :: Result :: Ok (__gom_ok) => __gom_ok , :: std :: result :: Result :: Err (__gom_err) => { return __gom_outcome . finish :: < _ , :: graphql_orm :: SqliteBackend > (ctx , :: std :: result :: Result :: Err (__gom_err)) ; } } ;
+        let pool = db.pool();
+        let result = {
+            let entity = match db
+                .__release_graphql_mutation_output(
+                    ctx,
+                    "record",
+                    ::std::option::Option::Some(entity),
+                    &Record::__gom_key_where_clause(),
+                    Record::__gom_subscription_key_values,
+                )
+                .await
+            {
+                ::std::result::Result::Ok(__gom_entity) => __gom_entity,
+                ::std::result::Result::Err(__gom_err) => {
+                    return __gom_outcome.finish::<_, ::graphql_orm::SqliteBackend>(
                         ctx,
-                        "record",
-                        ::std::option::Option::Some(entity),
-                        &Record::__gom_key_where_clause(),
-                        Record::__gom_subscription_key_values,
-                    )
-                    .await?;
-                RecordResult {
-                    success: true,
-                    error: ::std::option::Option::None,
-                    entity,
+                        ::std::result::Result::Err(__gom_err),
+                    );
                 }
             };
-            ::std::result::Result::Ok(result)
-        }
-        .await;
-        __gom_outcome.finish::<_, ::graphql_orm::SqliteBackend>(ctx, __gom_result)
+            RecordResult {
+                success: true,
+                error: ::std::option::Option::None,
+                entity,
+            }
+        };
+        ::std::result::Result::Ok(result)
     }
     #[doc = "Create or update one Record record"]
     async fn upsert(
@@ -833,71 +730,85 @@ impl RecordMutations {
         input: GraphQLCreateRecordInput,
     ) -> ::graphql_orm::async_graphql::Result<UpsertRecordResult> {
         let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
-        let __gom_result: ::graphql_orm::async_graphql::Result<UpsertRecordResult> = async {
-            let (__gom_write, __gom_upsert) = {
-                enum __GomRecordUpsertAdapter {}
-                #[allow(unused_imports)]
-                use ::std::convert::identity as __gom_tx;
-                impl
-                    ::graphql_orm::__private::write_pipeline::GeneratedUpsert<
-                        ::graphql_orm::SqliteBackend,
-                    > for __GomRecordUpsertAdapter
-                {
-                    type Row = Record;
-                    type BoundKeys = ();
-                    #[allow(unused_variables)]
-                    fn __gom_upsert_client_supplied(
-                        input: &CreateRecordInput,
-                    ) -> ::std::collections::HashSet<&'static str> {
-                        let __gom_client_supplied: ::std::collections::HashSet<&'static str> = {
-                            let input = &input;
-                            let fields: &[::std::option::Option<&'static str>] = &[];
-                            fields.iter().flatten().copied().collect()
-                        };
-                        __gom_client_supplied
-                    }
-                    fn __gom_resolve_principal_keys(
-                        _: &::graphql_orm::async_graphql::Context<'_>,
-                    ) -> ::graphql_orm::async_graphql::Result<()> {
-                        ::std::result::Result::Ok(())
-                    }
-                }
-                ::graphql_orm::__private::write_pipeline::__run_generated_upsert::<
-                    __GomRecordUpsertAdapter,
+        let (__gom_write, __gom_upsert) = match {
+            enum __GomRecordUpsertAdapter {}
+            #[allow(unused_imports)]
+            use ::std::convert::identity as __gom_tx;
+            impl
+                ::graphql_orm::__private::write_pipeline::GeneratedUpsert<
                     ::graphql_orm::SqliteBackend,
-                >(
-                    ctx,
-                    &[],
-                    || input.into(),
-                    |_| ::std::result::Result::Ok(()),
-                    &__gom_outcome,
-                )
-                .await?
-            };
-            let (mut result, db) = match __gom_upsert {
-                ::graphql_orm::__private::write_pipeline::GeneratedUpsertOutcome::Unchanged {
-                    row: existing,
-                    db,
-                } => (UpsertRecordResult::unchanged(existing), db),
-                ::graphql_orm::__private::write_pipeline::GeneratedUpsertOutcome::Written {
-                    action,
-                    row: entity,
-                    db,
-                } => (UpsertRecordResult::ok(action, entity), db),
-            };
-            result.entity = db
-                .__release_graphql_mutation_output(
-                    ctx,
-                    "record",
-                    result.entity.take(),
-                    &Record::__gom_key_where_clause(),
-                    Record::__gom_subscription_key_values,
-                )
-                .await?;
-            ::std::result::Result::Ok(result)
+                > for __GomRecordUpsertAdapter
+            {
+                type Row = Record;
+                type BoundKeys = ();
+                #[allow(unused_variables)]
+                fn __gom_upsert_client_supplied(
+                    input: &CreateRecordInput,
+                ) -> ::std::collections::HashSet<&'static str> {
+                    let __gom_client_supplied: ::std::collections::HashSet<&'static str> = {
+                        let input = &input;
+                        let fields: &[::std::option::Option<&'static str>] = &[];
+                        fields.iter().flatten().copied().collect()
+                    };
+                    __gom_client_supplied
+                }
+                fn __gom_resolve_principal_keys(
+                    _: &::graphql_orm::async_graphql::Context<'_>,
+                ) -> ::graphql_orm::async_graphql::Result<()> {
+                    ::std::result::Result::Ok(())
+                }
+            }
+            ::graphql_orm::__private::write_pipeline::__run_generated_upsert::<
+                __GomRecordUpsertAdapter,
+                ::graphql_orm::SqliteBackend,
+            >(
+                ctx,
+                &[],
+                || input.into(),
+                |_| ::std::result::Result::Ok(()),
+                &__gom_outcome,
+            )
         }
-        .await;
-        __gom_outcome.finish::<_, ::graphql_orm::SqliteBackend>(ctx, __gom_result)
+        .await
+        {
+            ::std::result::Result::Ok(__gom_ok) => __gom_ok,
+            ::std::result::Result::Err(__gom_err) => {
+                return __gom_outcome.finish::<_, ::graphql_orm::SqliteBackend>(
+                    ctx,
+                    ::std::result::Result::Err(__gom_err),
+                );
+            }
+        };
+        let (mut result, db) = match __gom_upsert {
+            ::graphql_orm::__private::write_pipeline::GeneratedUpsertOutcome::Unchanged {
+                row: existing,
+                db,
+            } => (UpsertRecordResult::unchanged(existing), db),
+            ::graphql_orm::__private::write_pipeline::GeneratedUpsertOutcome::Written {
+                action,
+                row: entity,
+                db,
+            } => (UpsertRecordResult::ok(action, entity), db),
+        };
+        result.entity = match db
+            .__release_graphql_mutation_output(
+                ctx,
+                "record",
+                result.entity.take(),
+                &Record::__gom_key_where_clause(),
+                Record::__gom_subscription_key_values,
+            )
+            .await
+        {
+            ::std::result::Result::Ok(__gom_entity) => __gom_entity,
+            ::std::result::Result::Err(__gom_err) => {
+                return __gom_outcome.finish::<_, ::graphql_orm::SqliteBackend>(
+                    ctx,
+                    ::std::result::Result::Err(__gom_err),
+                );
+            }
+        };
+        ::std::result::Result::Ok(result)
     }
     #[doc = "Update one Record record"]
     async fn update(
@@ -907,63 +818,72 @@ impl RecordMutations {
         input: GraphQLUpdateRecordInput,
     ) -> ::graphql_orm::async_graphql::Result<RecordResult> {
         let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
-        let __gom_result: ::graphql_orm::async_graphql::Result<RecordResult> = async {
-            let __gom_expected_version: ::std::option::Option<i64> = ::std::option::Option::None;
-            match ::graphql_orm::graphql::orm::__run_generated_update::<
-                Record,
-                ::graphql_orm::SqliteBackend,
-            >(
-                ctx,
-                &[],
-                || Record::__gom_key_values(&id).remove(0),
-                || ::std::convert::Into::into(input),
-                __gom_expected_version,
-                &__gom_outcome,
-            )
-            .await?
-            {
-                ::graphql_orm::graphql::orm::GeneratedUpdateOutcome::NotFound => {
-                    ::std::result::Result::Ok(RecordResult::__gom_refusal(
-                        ::graphql_orm::graphql::errors::OrmErrorCode::NotFound,
-                        "Entity not found",
-                    ))
-                }
-                ::graphql_orm::graphql::orm::GeneratedUpdateOutcome::NoFields => {
-                    ::std::result::Result::Ok(RecordResult::__gom_refusal(
-                        ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput,
-                        "No fields to update",
-                    ))
-                }
-                ::graphql_orm::graphql::orm::GeneratedUpdateOutcome::ReadbackMissing => {
-                    ::std::result::Result::Ok(RecordResult::__gom_refusal(
-                        ::graphql_orm::graphql::errors::OrmErrorCode::NotFound,
-                        "Entity not found after update",
-                    ))
-                }
-                ::graphql_orm::graphql::orm::GeneratedUpdateOutcome::WriteFailed(error) => {
-                    ::std::result::Result::Ok(RecordResult::__gom_from_graphql_error(error))
-                }
-                ::graphql_orm::graphql::orm::GeneratedUpdateOutcome::Updated {
-                    row: entity,
-                    db,
-                } => {
-                    let pool = db.pool();
-                    let mut result = RecordResult::ok(entity);
-                    result.entity = db
-                        .__release_graphql_mutation_output(
+        let __gom_expected_version: ::std::option::Option<i64> = ::std::option::Option::None;
+        match ::graphql_orm::graphql::orm::__run_generated_update::<
+            Record,
+            ::graphql_orm::SqliteBackend,
+        >(
+            ctx,
+            &[],
+            || Record::__gom_key_values(&id).remove(0),
+            || ::std::convert::Into::into(input),
+            __gom_expected_version,
+            &__gom_outcome,
+        )
+        .await
+        {
+            ::std::result::Result::Err(__gom_err) => __gom_outcome
+                .finish::<_, ::graphql_orm::SqliteBackend>(
+                    ctx,
+                    ::std::result::Result::Err(__gom_err),
+                ),
+            ::std::result::Result::Ok(
+                ::graphql_orm::graphql::orm::GeneratedUpdateOutcome::NotFound,
+            ) => ::std::result::Result::Ok(RecordResult::__gom_refusal(
+                ::graphql_orm::graphql::errors::OrmErrorCode::NotFound,
+                "Entity not found",
+            )),
+            ::std::result::Result::Ok(
+                ::graphql_orm::graphql::orm::GeneratedUpdateOutcome::NoFields,
+            ) => ::std::result::Result::Ok(RecordResult::__gom_refusal(
+                ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput,
+                "No fields to update",
+            )),
+            ::std::result::Result::Ok(
+                ::graphql_orm::graphql::orm::GeneratedUpdateOutcome::ReadbackMissing,
+            ) => ::std::result::Result::Ok(RecordResult::__gom_refusal(
+                ::graphql_orm::graphql::errors::OrmErrorCode::NotFound,
+                "Entity not found after update",
+            )),
+            ::std::result::Result::Ok(
+                ::graphql_orm::graphql::orm::GeneratedUpdateOutcome::WriteFailed(error),
+            ) => ::std::result::Result::Ok(RecordResult::__gom_from_graphql_error(error)),
+            ::std::result::Result::Ok(
+                ::graphql_orm::graphql::orm::GeneratedUpdateOutcome::Updated { row: entity, db },
+            ) => {
+                let pool = db.pool();
+                let mut result = RecordResult::ok(entity);
+                result.entity = match db
+                    .__release_graphql_mutation_output(
+                        ctx,
+                        "record",
+                        result.entity.take(),
+                        &Record::__gom_key_where_clause(),
+                        Record::__gom_subscription_key_values,
+                    )
+                    .await
+                {
+                    ::std::result::Result::Ok(__gom_entity) => __gom_entity,
+                    ::std::result::Result::Err(__gom_err) => {
+                        return __gom_outcome.finish::<_, ::graphql_orm::SqliteBackend>(
                             ctx,
-                            "record",
-                            result.entity.take(),
-                            &Record::__gom_key_where_clause(),
-                            Record::__gom_subscription_key_values,
-                        )
-                        .await?;
-                    ::std::result::Result::Ok(result)
-                }
+                            ::std::result::Result::Err(__gom_err),
+                        );
+                    }
+                };
+                ::std::result::Result::Ok(result)
             }
         }
-        .await;
-        __gom_outcome.finish::<_, ::graphql_orm::SqliteBackend>(ctx, __gom_result)
     }
     #[doc = "Delete one Record record"]
     async fn delete(
@@ -972,40 +892,40 @@ impl RecordMutations {
         id: ::std::string::String,
     ) -> ::graphql_orm::async_graphql::Result<RecordResult> {
         let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
-        let __gom_result: ::graphql_orm::async_graphql::Result<RecordResult> = async {
-            let __gom_expected_version: ::std::option::Option<i64> = ::std::option::Option::None;
-            match ::graphql_orm::graphql::orm::__run_generated_delete::<
-                Record,
-                ::graphql_orm::SqliteBackend,
-            >(
-                ctx,
-                &[],
-                || Record::__gom_key_values(&id).remove(0),
-                __gom_expected_version,
-                &__gom_outcome,
-            )
-            .await?
-            {
-                ::graphql_orm::graphql::orm::GeneratedDeleteOutcome::NotFound => {
-                    ::std::result::Result::Ok(RecordResult::__gom_refusal(
-                        ::graphql_orm::graphql::errors::OrmErrorCode::NotFound,
-                        "Entity not found",
-                    ))
-                }
-                ::graphql_orm::graphql::orm::GeneratedDeleteOutcome::WriteFailed(error) => {
-                    ::std::result::Result::Ok(RecordResult::__gom_from_graphql_error(error))
-                }
-                ::graphql_orm::graphql::orm::GeneratedDeleteOutcome::Deleted {
-                    row: entity,
-                    db,
-                } => {
-                    let pool = db.pool();
-                    ::std::result::Result::Ok(RecordResult::__gom_deleted())
-                }
+        let __gom_expected_version: ::std::option::Option<i64> = ::std::option::Option::None;
+        match ::graphql_orm::graphql::orm::__run_generated_delete::<
+            Record,
+            ::graphql_orm::SqliteBackend,
+        >(
+            ctx,
+            &[],
+            || Record::__gom_key_values(&id).remove(0),
+            __gom_expected_version,
+            &__gom_outcome,
+        )
+        .await
+        {
+            ::std::result::Result::Err(__gom_err) => __gom_outcome
+                .finish::<_, ::graphql_orm::SqliteBackend>(
+                    ctx,
+                    ::std::result::Result::Err(__gom_err),
+                ),
+            ::std::result::Result::Ok(
+                ::graphql_orm::graphql::orm::GeneratedDeleteOutcome::NotFound,
+            ) => ::std::result::Result::Ok(RecordResult::__gom_refusal(
+                ::graphql_orm::graphql::errors::OrmErrorCode::NotFound,
+                "Entity not found",
+            )),
+            ::std::result::Result::Ok(
+                ::graphql_orm::graphql::orm::GeneratedDeleteOutcome::WriteFailed(error),
+            ) => ::std::result::Result::Ok(RecordResult::__gom_from_graphql_error(error)),
+            ::std::result::Result::Ok(
+                ::graphql_orm::graphql::orm::GeneratedDeleteOutcome::Deleted { row: entity, db },
+            ) => {
+                let pool = db.pool();
+                ::std::result::Result::Ok(RecordResult::__gom_deleted())
             }
         }
-        .await;
-        __gom_outcome.finish::<_, ::graphql_orm::SqliteBackend>(ctx, __gom_result)
     }
     #[doc = "Update matching Record records"]
     async fn update_many(
@@ -1015,36 +935,39 @@ impl RecordMutations {
         input: GraphQLUpdateRecordInput,
     ) -> ::graphql_orm::async_graphql::Result<UpdateRecordsResult> {
         let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
-        let __gom_result: ::graphql_orm::async_graphql::Result<UpdateRecordsResult> = async {
-            match ::graphql_orm::graphql::orm::__run_generated_bulk_update::<
-                Record,
-                ::graphql_orm::SqliteBackend,
-            >(ctx, &[], where_input, input.into(), &__gom_outcome)
-            .await?
-            {
-                ::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::EmptyFilter(message) => {
-                    ::std::result::Result::Ok(UpdateRecordsResult::__gom_refusal(
-                        ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput,
-                        message,
-                    ))
-                }
-                ::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::Refused(error) => {
-                    ::std::result::Result::Ok(UpdateRecordsResult::from_graphql_error(error))
-                }
+        match ::graphql_orm::graphql::orm::__run_generated_bulk_update::<
+            Record,
+            ::graphql_orm::SqliteBackend,
+        >(ctx, &[], where_input, input.into(), &__gom_outcome)
+        .await
+        {
+            ::std::result::Result::Err(__gom_err) => __gom_outcome
+                .finish::<_, ::graphql_orm::SqliteBackend>(
+                    ctx,
+                    ::std::result::Result::Err(__gom_err),
+                ),
+            ::std::result::Result::Ok(
+                ::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::EmptyFilter(message),
+            ) => ::std::result::Result::Ok(UpdateRecordsResult::__gom_refusal(
+                ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput,
+                message,
+            )),
+            ::std::result::Result::Ok(
+                ::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::Refused(error),
+            ) => ::std::result::Result::Ok(UpdateRecordsResult::from_graphql_error(error)),
+            ::std::result::Result::Ok(
                 ::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::Committed {
                     count: affected_count,
                     rows: notification_rows,
                     db,
-                } => {
-                    let _ = (&notification_rows, db);
-                    #[allow(unused_mut)]
-                    let mut result = UpdateRecordsResult::ok(affected_count);
-                    ::std::result::Result::Ok(result)
-                }
+                },
+            ) => {
+                let _ = (&notification_rows, db);
+                #[allow(unused_mut)]
+                let mut result = UpdateRecordsResult::ok(affected_count);
+                ::std::result::Result::Ok(result)
             }
         }
-        .await;
-        __gom_outcome.finish::<_, ::graphql_orm::SqliteBackend>(ctx, __gom_result)
     }
     #[doc = "Delete matching Record records"]
     async fn delete_many(
@@ -1053,36 +976,39 @@ impl RecordMutations {
         where_input: ::std::option::Option<RecordWhereInput>,
     ) -> ::graphql_orm::async_graphql::Result<DeleteRecordsResult> {
         let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
-        let __gom_result: ::graphql_orm::async_graphql::Result<DeleteRecordsResult> = async {
-            match ::graphql_orm::graphql::orm::__run_generated_bulk_delete::<
-                Record,
-                ::graphql_orm::SqliteBackend,
-            >(ctx, &[], where_input, true, &__gom_outcome)
-            .await?
-            {
-                ::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::EmptyFilter(message) => {
-                    ::std::result::Result::Ok(DeleteRecordsResult::__gom_refusal(
-                        ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput,
-                        message,
-                    ))
-                }
-                ::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::Refused(error) => {
-                    ::std::result::Result::Ok(DeleteRecordsResult::from_graphql_error(error))
-                }
+        match ::graphql_orm::graphql::orm::__run_generated_bulk_delete::<
+            Record,
+            ::graphql_orm::SqliteBackend,
+        >(ctx, &[], where_input, true, &__gom_outcome)
+        .await
+        {
+            ::std::result::Result::Err(__gom_err) => __gom_outcome
+                .finish::<_, ::graphql_orm::SqliteBackend>(
+                    ctx,
+                    ::std::result::Result::Err(__gom_err),
+                ),
+            ::std::result::Result::Ok(
+                ::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::EmptyFilter(message),
+            ) => ::std::result::Result::Ok(DeleteRecordsResult::__gom_refusal(
+                ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput,
+                message,
+            )),
+            ::std::result::Result::Ok(
+                ::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::Refused(error),
+            ) => ::std::result::Result::Ok(DeleteRecordsResult::from_graphql_error(error)),
+            ::std::result::Result::Ok(
                 ::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::Committed {
                     count: deleted_count,
                     rows: notification_rows,
                     db,
-                } => {
-                    let _ = (&notification_rows, db);
-                    #[allow(unused_mut)]
-                    let mut result = DeleteRecordsResult::ok(deleted_count);
-                    ::std::result::Result::Ok(result)
-                }
+                },
+            ) => {
+                let _ = (&notification_rows, db);
+                #[allow(unused_mut)]
+                let mut result = DeleteRecordsResult::ok(deleted_count);
+                ::std::result::Result::Ok(result)
             }
         }
-        .await;
-        __gom_outcome.finish::<_, ::graphql_orm::SqliteBackend>(ctx, __gom_result)
     }
 }
 #[doc = r" Generated subscriptions for this entity"]

@@ -3,12 +3,31 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-06
-review_by: 2027-06-06
+last_reviewed: 2026-12-07
+review_by: 2027-06-07
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.204.0 to 0.209.0: internal `orm_runs` and `orm_session_retention` module decompositions
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization, fencing and
+retention invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; `0.208.0` is folded into this
+release and versions `0.205.0`–`0.207.0` are reserved on `next/breaking`).
+
+- **Internal decompositions (#506):** `src/orm_runs.rs` is now a 58-line module
+  root with 11 production and 4 test submodules under `src/orm_runs/`, and
+  `src/orm_session_retention.rs` is now a 36-line module root with 10
+  production and 6 test submodules under `src/orm_session_retention/`. Both
+  roots re-export explicitly; all public types (`AiRunServiceLimits`,
+  `AiRunLease`, `AiRunCompletion`, `AiRunRecoveryReport`,
+  `AiApprovedRunClaim`, `OrmAiRunService`, `AiSessionRetentionLimits`, and
+  `OrmAiSessionRetentionService`), methods, error contracts, and security
+  invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
 
 ## 0.202.0 to 0.204.0: set-based retention deletes, approval session guard, and test consolidation
 
