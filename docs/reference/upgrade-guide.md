@@ -77,8 +77,8 @@ changelog to decide.
   `#[graphql_orm()]`/`#[backup()]`/`#[transform()]`/`#[filterable()]`,
   malformed `#[db_column]`/`#[filterable = "..."]`, and arguments on bare field
   marker attributes) at compile time with spanned diagnostics. Remove search
-  declarations from MSSQL entities (or gate them with
-  `#[cfg_attr(not(feature = "mssql"), ...)]`) and fix any flagged attribute.
+  declarations from MSSQL entities (or gate them behind your crate's own
+  SQLite/PostgreSQL backend feature) and fix any flagged attribute.
   [Migration](../../MIGRATION.md#reject-sql-server-search-declarations-and-legacy-no-op-attribute-forms-542)
 - **Action needed** (ORM/macros 0.293.0, #1028). Moves `geo`, `geo-types`,
   `geojson`, `graphql_orm::graphql::orm::spatial`, and

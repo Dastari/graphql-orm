@@ -34,9 +34,11 @@ using previously ignored legacy/no-op attribute forms.
    - `#[graphql_orm(allow_search_document)]`
 
    **How to update:** Remove full-text search declarations from SQL Server
-   entities, or gate them behind `#[cfg_attr(not(feature = "mssql"), ...)]` on
-   multi-backend structs that also target `sqlite` or `postgres`. Full-text
-   search on SQLite and PostgreSQL is unchanged.
+   entities, or gate them behind your crate's own SQLite/PostgreSQL backend
+   feature (for example `#[cfg_attr(any(feature = "my-sqlite", feature = "my-postgres"), ...)]`,
+   rather than `not(feature = "mssql")`, which checks your crate's own features
+   and breaks combined PostgreSQL + SQL Server builds). Full-text search on
+   SQLite and PostgreSQL is unchanged.
 
 2. **Legacy/no-op and malformed attribute forms are now compile errors.**
    Previously, several macro attribute parsers silently ignored unknown bare

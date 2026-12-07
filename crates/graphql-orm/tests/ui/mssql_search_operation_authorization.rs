@@ -4,7 +4,7 @@ use graphql_orm::prelude::*;
 #[graphql_entity(table = "articles", backend = "mssql")]
 #[graphql_orm(operation_authorization(
     categories = ["search"],
-    all_scopes = ["articles:read"]
+    all_scopes = ["articles.read"]
 ))]
 struct MssqlSearchOpAuth {
     #[primary_key]
