@@ -28,9 +28,9 @@ There are two intentionally separate layers:
   structs and fields were generated for the selected backend/entity profile.
 - `graphql_orm_operation_catalog()` is emitted by `schema_roots!`. It resolves
   whether each generated mutation or subscription was actually merged after
-  root/backend read-only policy and `generated_mutations` allow/deny policy.
-  Queries remain exposed whenever their generated operation type is part of
-  that schema.
+  root/backend read-only policy and `generated_mutations` /
+  `generated_subscriptions` allow/deny policy. Queries remain exposed whenever
+  the entity generates them (omitted when `queries = false`).
 
 This separation is required because an entity derive cannot know how a later
 schema root will compose it.

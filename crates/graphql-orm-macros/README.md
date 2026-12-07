@@ -10,17 +10,15 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-Version 0.299.0 (skipping `0.297.0`, reserved on `next/breaking`, and `0.298.0`,
-reserved on a concurrent branch) aligns with
-[ORM 0.299.0](../../MIGRATION.md#02990-sqlite-integration-test-harnesses-slice-2).
-
-Version 0.298.0 delegates generated GraphQL nested-create parent resolvers and
-`nested_create_keys` child implementations to
-`graphql_orm::__private::write_pipeline::__run_generated_nested_create` and
-`__run_generated_nested_create_with_transient` (removing 359 expanded Rust lines
-across a nested-create parent+child pair in `tests/nested_create.rs`; refs #724,
-#677; skipping `0.297.0`, reserved on `next/breaking`), and aligns with
-[ORM 0.298.0](../../MIGRATION.md#02980-runtime-write-pipeline-for-generated-graphql-nested-creates).
+Version 0.300.0 chunks custom operation root lists in `schema_roots!` (groups
+of 12, with hierarchical grouping above 12 chunks), adds entity-level
+`queries = false` for write-only entities, adds `generated_subscriptions`
+(`"all" | "none" | "allowlist" | "denylist"`) with
+`generated_subscription_allowlist` / `generated_subscription_denylist` to
+`schema_roots!` (#1179; skipping `0.297.0`, reserved on `next/breaking`, with `0.298.0` and
+`0.299.0` folded in; `0.298.0` also delegates generated GraphQL nested creates
+to the runtime write pipeline, refs #724, #677), and aligns with
+[ORM 0.300.0](../../MIGRATION.md#03000-large-schema-schema_roots-ergonomics-chunked-custom-roots-write-only-entities-and-subscription-exposure).
 
 Version 0.296.0 extends `transient_input` `on = ...` to accept any non-empty
 comma-separated subset of `create`, `update`, `delete`, and `upsert`, adds

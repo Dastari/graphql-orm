@@ -70,26 +70,26 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.296.0; `graphql-orm-macros` 0.296.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.300.0**; **`graphql-orm-macros` 0.300.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
-- **No action** — ORM/macros 0.299.0 (skipping `0.297.0`, reserved on
-  `next/breaking`, and `0.298.0`, reserved on a concurrent branch) groups 21
-  additional SQLite-only integration tests into four harnesses
-  (`sqlite_lifecycle_and_subscription_contracts`,
-  `sqlite_ordering_and_pagination`, `sqlite_read_visibility_contracts`, and
-  `sqlite_schema_and_migration_contracts`) with identical coverage and no public
-  API or runtime changes (refs #771).
-  [Migration](../../MIGRATION.md#02990-sqlite-integration-test-harnesses-slice-2)
-- **No action** — ORM/macros 0.298.0 (skipping `0.297.0`, reserved on
-  `next/breaking`) centralizes generated GraphQL nested create execution (parent
-  orchestration and `nested_create_keys` child preparation/writes) in the
-  doc-hidden runtime write pipeline
+- **No action** — ORM/macros 0.300.0 (skipping `0.297.0`, reserved on
+  `next/breaking`; `0.298.0` and `0.299.0` are folded into this release)
+  improves `schema_roots!` ergonomics for large schemas (#1179): custom query,
+  mutation, and subscription root lists are chunked in groups of 12 (with
+  hierarchical grouping above 12 chunks) while keeping GraphQL SDL
+  byte-identical, entity-level `queries = false` supports write-only/delivery
+  entities with zero public GraphQL `Query` roots, and
+  `generated_subscriptions: "all" | "none" | "allowlist" | "denylist"` with
+  `generated_subscription_allowlist` / `generated_subscription_denylist`
+  mirrors `generated_mutations`. It also centralizes generated GraphQL nested
+  create execution in the doc-hidden runtime write pipeline
   (`graphql_orm::__private::write_pipeline::__run_generated_nested_create` and
   `__run_generated_nested_create_with_transient`), keeping all authorization,
   parent `transient_input`, hook ordering, bound-key, rollback, journal, and SDL
-  invariants unchanged while removing 359 expanded Rust lines across a
-  nested-create parent+child pair (refs #724, #677).
-  [Migration](../../MIGRATION.md#02980-runtime-write-pipeline-for-generated-graphql-nested-creates)
+  invariants unchanged (refs #724, #677), and groups 21 additional SQLite-only
+  integration tests into four harnesses with identical coverage and no public
+  API or runtime changes (refs #771).
+  [Migration](../../MIGRATION.md#03000-large-schema-schema_roots-ergonomics-chunked-custom-roots-write-only-entities-and-subscription-exposure)
 
 ### workspace-2026.12.07.1
 

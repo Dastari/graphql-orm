@@ -14,32 +14,49 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - ORM/macros 0.299.0
+## Unreleased - ORM/macros 0.300.0
 
-- **No action** (refs #771). Group 21 additional SQLite-only integration tests
-  into four harnesses (`sqlite_lifecycle_and_subscription_contracts`,
-  `sqlite_ordering_and_pagination`, `sqlite_read_visibility_contracts`, and
-  `sqlite_schema_and_migration_contracts`) with identical test coverage and no
-  public API or runtime changes (skipping `0.297.0`, reserved on
-  `next/breaking`, and `0.298.0`, reserved on a concurrent branch).
-  [Migration](MIGRATION.md#02990-sqlite-integration-test-harnesses-slice-2) ·
-  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
-
-## Unreleased - ORM/macros 0.298.0
-
-- **No action** (refs #724, #677). Centralize generated GraphQL nested create
-  execution (both parent orchestration and child preparation/writes) in the
-  doc-hidden runtime write pipeline
-  (`graphql_orm::__private::write_pipeline::__run_generated_nested_create` and
-  `__run_generated_nested_create_with_transient`), reusing
-  `GeneratedSingleKeyRepository` and keeping request/entity/field/post-image
-  admission, parent `transient_input` delivery and redaction, parent-child key
-  binding checks, `Before`/`After` hook ordering, atomic rollback, held
-  `Changed` events, change journal entries, output release, and generated
-  GraphQL SDL identical while removing 359 expanded Rust lines across a
-  nested-create parent+child pair (`tests/nested_create.rs`, -180 lines/entity;
-  version `0.297.0` skipped as reserved on `next/breaking`).
-  [Migration](MIGRATION.md#02980-runtime-write-pipeline-for-generated-graphql-nested-creates)
+- **No action** (refs #1179). Improve `schema_roots!` ergonomics for large
+  schemas (skipping `0.297.0`, reserved on `next/breaking`; `0.298.0` and `0.299.0` are folded into this release):
+  - Chunk custom operation root lists (`query_custom_ops`, `extra_*_types`, and
+    `described_*_types`) in groups of 12 (with hierarchical grouping when more
+    than 12 chunks exist) so large schemas with dozens of custom roots and 150+
+    entities stay within bounded `MergedObject` / `MergedSubscription` depth
+    while keeping GraphQL SDL byte-identical.
+  - Add entity-level `#[graphql_entity(..., queries = false)]` for write-only /
+    delivery entities so they emit zero public GraphQL `Query` roots while
+    retaining generated mutations, `Before`/`After` hooks, repository methods,
+    `EntityMetadata`, backups, and semantic metadata, with compile-time
+    validation for conflicting query options and empty `Query` roots.
+  - Add `generated_subscriptions: "all" | "none" | "allowlist" | "denylist"`
+    with `generated_subscription_allowlist` and
+    `generated_subscription_denylist` to `schema_roots!`, mirroring
+    `generated_mutations` across SDL, operation/semantic catalogues, client
+    metadata, `GeneratedSubscriptionAdmission`, and `EmptySubscription`
+    collapse, and failing closed when an allowlisted entity declares
+    `subscriptions = false`.
+  Existing invocations and entities without these options keep byte-identical
+  generated GraphQL SDL and runtime behavior.
+  Also folded into this release:
+  - (refs #724, #677) Centralize generated GraphQL nested create execution
+    (both parent orchestration and child preparation/writes) in the doc-hidden
+    runtime write pipeline
+    (`graphql_orm::__private::write_pipeline::__run_generated_nested_create` and
+    `__run_generated_nested_create_with_transient`), reusing
+    `GeneratedSingleKeyRepository` and keeping request/entity/field/post-image
+    admission, parent `transient_input` delivery and redaction, parent-child key
+    binding checks, `Before`/`After` hook ordering, atomic rollback, held
+    `Changed` events, change journal entries, output release, and generated
+    GraphQL SDL identical while removing 359 expanded Rust lines across a
+    nested-create parent+child pair (`tests/nested_create.rs`, -180
+    lines/entity).
+  - (refs #771) Group 21 additional SQLite-only integration tests into four
+    harnesses (`sqlite_lifecycle_and_subscription_contracts`,
+    `sqlite_ordering_and_pagination`, `sqlite_read_visibility_contracts`, and
+    `sqlite_schema_and_migration_contracts`) with identical test coverage and no
+    public API or runtime changes.
+    [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+  [Migration](MIGRATION.md#03000-large-schema-schema_roots-ergonomics-chunked-custom-roots-write-only-entities-and-subscription-exposure)
 
 ## Unreleased - ORM/macros 0.296.0
 

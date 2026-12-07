@@ -10,26 +10,45 @@ supersedes: []
 
 # Migration Guide
 
-## 0.299.0: SQLite integration test harnesses (slice 2)
-
-**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together (skipping
-`0.297.0`, reserved on `next/breaking`, and `0.298.0`, reserved on a concurrent
-branch). Public APIs, GraphQL SDL, operation catalogues, and authorization
-invariants remain unchanged. Repository contributors can run the new grouped
-harnesses with
-`cargo test -p graphql-orm --test sqlite_lifecycle_and_subscription_contracts`,
-`cargo test -p graphql-orm --test sqlite_ordering_and_pagination`,
-`cargo test -p graphql-orm --test sqlite_read_visibility_contracts`, and
-`cargo test -p graphql-orm --test sqlite_schema_and_migration_contracts`.
-[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
-
-## 0.298.0: Runtime write pipeline for generated GraphQL nested creates
+## 0.300.0: Large-schema `schema_roots!` ergonomics (chunked custom roots, write-only entities, and subscription exposure)
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
-(skipping `0.297.0`, reserved on `next/breaking`). Public APIs, generated
-GraphQL SDL, operation catalogues, callback ordering, and authorization
-invariants remain unchanged.
+(skipping `0.297.0`, reserved on `next/breaking`; `0.298.0` and `0.299.0` are folded into this release). Existing
+`schema_roots!` invocations and entities that do not opt into the new controls
+keep byte-identical generated GraphQL SDL, operation catalogues, and runtime
+behavior.
 
+- **Chunked custom operation root lists (#1179):** `schema_roots!` now chunks
+  custom query, mutation, and subscription root lists (`query_custom_ops`,
+  `extra_*_types`, and `described_*_types`) in groups of 12 (`*RootCustomOpsChunk0`,
+  `*RootCustomOpsChunk1`, ... when more than 12 custom roots are supplied; up
+  to 12 custom roots keep `*RootCustomOpsChunk`) and groups chunks
+  hierarchically when total chunks exceed 12, preventing deep flat
+  `MergedObject` / `MergedSubscription` expansions on large schemas while
+  preserving exact GraphQL SDL field order.
+- **Write-only / delivery entities (`queries = false`) (#1179):**
+  `#[graphql_entity(..., queries = false)]` omits all generated GraphQL `Query`
+  roots (`single`, `list`, `keyset`, `scan`, `search`, `aggregate`) for the
+  entity while keeping generated mutations (for example `mutation_shapes = "create"`
+  or `append_only = true`), transactional `Before`/`After` hooks, repository
+  helpers, `EntityMetadata` (migrations and backups), and semantic metadata
+  intact. Conflicting query declarations (`query_shapes`, `aggregate`,
+  `aggregate_source`, `federation_key`, `node_id`, and query
+  `operation_authorization` categories) and schemas where every entity sets
+  `queries = false` with no custom query root are rejected at compile time.
+  Under `require_policies: true`, a write-only entity with `write_policy`
+  satisfies the policy gate without weakening mutation output readback checks.
+- **Optional subscription allowlist / denylist / none (#1179):** `schema_roots!`
+  now accepts `generated_subscriptions: "all" | "none" | "allowlist" | "denylist"`
+  with `generated_subscription_allowlist: [...]` /
+  `generated_subscription_denylist: [...]`, mirroring `generated_mutations`.
+  Unknown entities, duplicates, mismatched mode/list pairs, empty lists, and
+  entities declaring `subscriptions = false` inside
+  `generated_subscription_allowlist` fail at compile time. SDL,
+  `graphql_orm_operation_catalog()`, `graphql_orm_semantic_catalog()`,
+  `graphql_orm_client_metadata()`, and `GeneratedSubscriptionAdmission` expose
+  only permitted subscriptions, collapsing cleanly to `EmptySubscription` when
+  no subscription root remains.
 - **Runtime write pipeline for generated GraphQL nested creates (refs #724, #677):**
   generated GraphQL nested-create parent resolvers and `nested_create_keys`
   child implementations now delegate request admission, entity admission,
@@ -45,6 +64,14 @@ invariants remain unchanged.
   release, and child entities no longer emit inline async prepare/write methods
   or authority-bearing prepared structs, cutting 359 expanded Rust lines across
   a nested-create parent+child pair (`tests/nested_create.rs`, -180 lines/entity).
+- **SQLite integration test harnesses, slice 2 (refs #771):** repository
+  contributors can run the new grouped harnesses with
+  `cargo test -p graphql-orm --test sqlite_lifecycle_and_subscription_contracts`,
+  `cargo test -p graphql-orm --test sqlite_ordering_and_pagination`,
+  `cargo test -p graphql-orm --test sqlite_read_visibility_contracts`, and
+  `cargo test -p graphql-orm --test sqlite_schema_and_migration_contracts`.
+  Public APIs and test coverage are unchanged.
+  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
 
 ## 0.296.0: Transient input on create, update, delete and required delete expected version
 
