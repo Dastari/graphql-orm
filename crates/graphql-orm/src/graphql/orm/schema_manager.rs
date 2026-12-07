@@ -14,9 +14,11 @@ use super::migrations::{
     try_build_migration_plan_with_settings, validate_migration_step_capabilities,
 };
 use super::owned_schema::{SchemaRef, StepRef};
+use super::rls::build_schema_target_rls_plan;
+#[cfg(feature = "postgres")]
 use super::rls::{
-    LiveRlsTarget, build_schema_target_rls_plan, rls_table_probes, validate_change_journal,
-    validate_protected_rls_tables, validate_rls_enforcement_state, validate_rls_models,
+    LiveRlsTarget, rls_table_probes, validate_change_journal, validate_protected_rls_tables,
+    validate_rls_enforcement_state, validate_rls_models,
 };
 use super::{IntrospectionBackend, MigrationBackend, OrmBackend, RlsIntrospectionBackend};
 use crate::db::Database;
@@ -132,55 +134,61 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
         )
         .await?;
         let schema = self.validate(&current, &target.schema)?;
-        let live = if target.rls.entities.is_empty() && !cfg!(feature = "change-journal") {
-            None
-        } else {
-            B::introspect_rls_enforcement(self.database.pool()).await?
-        };
-        let probed = if target.rls.entities.is_empty() {
-            LiveRlsTarget::default()
-        } else {
-            let mut probes = rls_table_probes(target);
-            // External policies validate enforcement only.
-            if matches!(
+        #[cfg(feature = "postgres")]
+        let rls_diagnostics = {
+            let live = if target.rls.entities.is_empty() && !cfg!(feature = "change-journal") {
+                None
+            } else {
+                B::introspect_rls_enforcement(self.database.pool()).await?
+            };
+            let probed = if target.rls.entities.is_empty() {
+                LiveRlsTarget::default()
+            } else {
+                let mut probes = rls_table_probes(target);
+                // External policies validate enforcement only.
+                if matches!(
+                    self.policy(),
+                    SchemaPolicy::ExternalReadOnly | SchemaPolicy::ExternalWritable
+                ) {
+                    probes.iter_mut().for_each(|probe| probe.render = false);
+                }
+                B::introspect_rls_target(self.database.pool(), &probes).await?
+            };
+            let mut rls_diagnostics = if matches!(
                 self.policy(),
                 SchemaPolicy::ExternalReadOnly | SchemaPolicy::ExternalWritable
             ) {
-                probes.iter_mut().for_each(|probe| probe.render = false);
+                Vec::new()
+            } else {
+                let mut diagnostics =
+                    validate_rls_models(B::DIALECT, self.policy(), &probed, &target.rls);
+                diagnostics.extend(validate_protected_rls_tables(
+                    B::DIALECT,
+                    self.policy(),
+                    &probed,
+                    live.as_ref(),
+                    target,
+                ));
+                diagnostics.extend(validate_change_journal(
+                    B::DIALECT,
+                    self.policy(),
+                    live.as_ref(),
+                    target,
+                ));
+                diagnostics
+            };
+            if let Some(live) = &live {
+                rls_diagnostics.extend(validate_rls_enforcement_state(
+                    B::DIALECT,
+                    live,
+                    &probed,
+                    target,
+                ));
             }
-            B::introspect_rls_target(self.database.pool(), &probes).await?
+            rls_diagnostics
         };
-        let mut rls_diagnostics = if matches!(
-            self.policy(),
-            SchemaPolicy::ExternalReadOnly | SchemaPolicy::ExternalWritable
-        ) {
-            Vec::new()
-        } else {
-            let mut diagnostics =
-                validate_rls_models(B::DIALECT, self.policy(), &probed, &target.rls);
-            diagnostics.extend(validate_protected_rls_tables(
-                B::DIALECT,
-                self.policy(),
-                &probed,
-                live.as_ref(),
-                target,
-            ));
-            diagnostics.extend(validate_change_journal(
-                B::DIALECT,
-                self.policy(),
-                live.as_ref(),
-                target,
-            ));
-            diagnostics
-        };
-        if let Some(live) = &live {
-            rls_diagnostics.extend(validate_rls_enforcement_state(
-                B::DIALECT,
-                live,
-                &probed,
-                target,
-            ));
-        }
+        #[cfg(not(feature = "postgres"))]
+        let rls_diagnostics = Vec::new();
         Ok(SchemaTargetValidationReport {
             backend: B::DIALECT.name(),
             policy: self.policy(),
@@ -206,23 +214,31 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
     where
         B: RlsIntrospectionBackend,
     {
-        if target.rls.entities.is_empty() {
-            return Ok(Vec::new());
+        #[cfg(feature = "postgres")]
+        {
+            if target.rls.entities.is_empty() {
+                return Ok(Vec::new());
+            }
+            let Some(live) = B::introspect_rls_enforcement(self.database.pool()).await? else {
+                return Ok(Vec::new());
+            };
+            // Only table resolution and enforcement are read; no expression is
+            // rendered.
+            let mut probes = rls_table_probes(target);
+            probes.iter_mut().for_each(|probe| probe.render = false);
+            let probed = B::introspect_rls_target(self.database.pool(), &probes).await?;
+            Ok(validate_rls_enforcement_state(
+                B::DIALECT,
+                &live,
+                &probed,
+                target,
+            ))
         }
-        let Some(live) = B::introspect_rls_enforcement(self.database.pool()).await? else {
-            return Ok(Vec::new());
-        };
-        // Only table resolution and enforcement are read; no expression is
-        // rendered.
-        let mut probes = rls_table_probes(target);
-        probes.iter_mut().for_each(|probe| probe.render = false);
-        let probed = B::introspect_rls_target(self.database.pool(), &probes).await?;
-        Ok(validate_rls_enforcement_state(
-            B::DIALECT,
-            &live,
-            &probed,
-            target,
-        ))
+        #[cfg(not(feature = "postgres"))]
+        {
+            let _ = target;
+            Ok(Vec::new())
+        }
     }
 
     /// Build a structured migration plan from one schema model to another.
@@ -413,6 +429,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
         target.schema.validate_physical_contract()?;
         // The plan would install the change journal recorder. Refuse a target
         // in which the database changes rows the journal cannot record.
+        #[cfg(feature = "postgres")]
         if cfg!(feature = "change-journal")
             && B::DIALECT == super::DatabaseBackend::Postgres
             && matches!(
