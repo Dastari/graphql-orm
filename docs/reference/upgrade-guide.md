@@ -70,7 +70,29 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.300.0; `graphql-orm-macros` 0.300.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.306.0**; **`graphql-orm-macros` 0.306.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+- **No action** — ORM/macros 0.306.0 (skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release) allows exact SQLite
+  `INTEGER -> REAL` live rebuild widening for non-primary-key,
+  non-rowid-alias, non-generated columns when every widened integer row lies
+  within `[-2^53, 2^53]` and round-trips exactly, while keeping plan-time
+  classification `MigrationRisk::Destructive` and keeping lossy integers,
+  primary keys, `REAL -> INTEGER`, non-integer stored values, generated
+  columns, and unchanged columns fail-closed (fixes #1140). It finishes
+  centralizing generated GraphQL writes in the runtime write pipeline by moving
+  `dependent_deletes` single-row `update`, root `delete`, and
+  cascade/`SET NULL` prepare-and-apply steps into
+  `graphql_orm::__private::write_pipeline`, removing `Hook::dispatch` and
+  token-stream re-parsing from `graphql-orm-macros`, and sealing
+  `MutationContext::__run_generated_write_hook` as `pub(crate)` with all
+  authorization, `transient_input`, `delete_expected_version`, hook ordering,
+  rollback, journal, and SDL invariants unchanged (fixes #724, refs #677,
+  #542). It also decomposes the internal `graphql::orm::migrations` module into
+  backend-gated submodules and the internal `graphql::orm::query` monolith into
+  a thin root plus 14 cohesive submodules with no public API, SemVer, SQL, or
+  error changes (refs #1030), and groups 20 more SQLite integration tests into
+  four harnesses with identical coverage (refs #771).
+  [Migration](../../MIGRATION.md#03060-sqlite-harnesses-migrations-and-query-module-decomposition-exact-integer-to-real-sqlite-rebuilds-and-sealed-dependent-delete-write-pipeline)
 
 ### workspace-2026.12.07.2
 
@@ -78,36 +100,6 @@ Commit `4103129b06b7` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): **`graphql-orm` 0.300.0**; **`graphql-orm-macros` 0.300.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
-- **No action** — ORM/macros 0.303.0 (skipping `0.301.0`–`0.302.0`, reserved on
-  concurrent branches) allows SQLite live table rebuilds on populated tables to
-  widen non-primary-key, non-rowid-alias, non-generated integer-affinity columns
-  to real affinity when every widened integer row lies within `[-2^53, 2^53]`
-  and round-trips exactly (`CAST(new AS INTEGER) = old AND new = old`), while
-  keeping plan-time classification `MigrationRisk::Destructive` and keeping
-  lossy integers, primary keys, `REAL -> INTEGER`, non-integer stored values,
-  generated columns, and unchanged columns fail-closed under exact verification
-  (#1140).
-  [Migration](../../MIGRATION.md#03030-sqlite-live-rebuild-support-for-exact-integer-to-real-widening)
-- **No action** — ORM/macros 0.305.0 (skipping `0.301.0`–`0.304.0`, reserved on
-  concurrent branches) finishes centralizing all generated GraphQL write
-  families into the runtime write pipeline by moving `dependent_deletes`
-  single-row `update`, root `delete`, and cascade/`SET NULL` prepare-and-apply
-  steps into `graphql_orm::__private::write_pipeline`, removing `Hook::dispatch`
-  and token-stream re-parsing from `graphql-orm-macros`, and sealing
-  `MutationContext::__run_generated_write_hook` as `pub(crate)` while keeping
-  all authorization, `transient_input`, `delete_expected_version`, hook
-  ordering, rollback, journal, and SDL invariants unchanged (closes #724,
-  refs #677, #542).
-  [Migration](../../MIGRATION.md#03050-runtime-write-pipeline-for-dependent-deletes-and-sealed-hook-dispatch)
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.300.0**; **`graphql-orm-macros` 0.300.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
-
-- **No action** — ORM/macros 0.306.0 (skipping `0.301.0`–`0.305.0`, reserved on
-  concurrent branches) decomposes the internal `graphql::orm::query` monolith
-  into a thin module root plus 14 cohesive submodules under
-  `src/graphql/orm/query/` with explicit visibility-preserving re-exports,
-  keeping all public API, SemVer, SQL rendering, filtering, authorization
-  checks, and error messages unchanged (refs #1030).
-  [Migration](../../MIGRATION.md#03060-decompose-orm-query-module-into-cohesive-submodules)
 - **No action** — ORM/macros 0.300.0 (skipping `0.297.0`, reserved on
   `next/breaking`; `0.298.0` and `0.299.0` are folded into this release)
   improves `schema_roots!` ergonomics for large schemas (#1179): custom query,
@@ -133,22 +125,6 @@ Commit `dae423db0475` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): **`graphql-orm` 0.296.0**; **`graphql-orm-macros` 0.296.0**; `graphql-orm-operation-catalog` 0.21.0; **`graphql-orm-storage` 0.33.0**; `graphql-orm-backup` 0.39.0; **`graphql-orm-ai-tool-profiles` 0.52.0**; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
-- **No action** — ORM/macros 0.301.0 (skipping `0.297.0`–`0.300.0`, reserved on
-  `next/breaking` and concurrent branches) groups 20 unreferenced,
-  parallel-safe integration tests into four themed harnesses
-  (`backup_and_identifier_contracts`, `sqlite_catalogue_and_sync_contracts`,
-  `sqlite_sql_and_metadata_contracts`, and `sqlite_write_authority_contracts`)
-  with identical coverage and no public API or runtime changes (refs #771).
-  [Migration](../../MIGRATION.md#03010-sqlite-integration-test-harnesses-slice-3)
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.292.0; `graphql-orm-macros` 0.292.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.32.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.51.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
-
-- **No action** — ORM/macros 0.302.0 (skipping `0.297.0`–`0.301.0`, reserved on
-  concurrent branches) decomposes the internal `graphql::orm::migrations`
-  monolith into cohesive backend-oriented submodules with module-level feature
-  gating on private SQLite, PostgreSQL, MSSQL, and shared SQLite/PostgreSQL
-  catalog-parsing submodules, keeping all public API, SemVer, migration
-  semantics, safety guards, and error messages unchanged (refs #1030).
-  [Migration](../../MIGRATION.md#03020-decompose-orm-migrations-module-into-backend-gated-submodules)
 - **No action** — ORM/macros 0.296.0 (skipping `0.293.0`–`0.295.0`, reserved on
   concurrent branches) extends entity-level `transient_input` `on = ...` to
   accept any non-empty subset of `create`, `update`, `delete`, and `upsert`

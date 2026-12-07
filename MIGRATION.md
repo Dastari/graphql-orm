@@ -10,10 +10,11 @@ supersedes: []
 
 # Migration Guide
 
-## 0.303.0: SQLite live rebuild support for exact INTEGER to REAL widening
+## 0.306.0: SQLite harnesses, migrations and query module decomposition, exact INTEGER to REAL SQLite rebuilds, and sealed dependent-delete write pipeline
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
-(skipping `0.301.0`–`0.302.0`, reserved on concurrent branches).
+(skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release). Public APIs, generated GraphQL SDL, operation catalogues, callback
+ordering, and authorization invariants remain unchanged.
 
 - **Exact `INTEGER -> REAL` live rebuild verification on SQLite (#1140):**
   - Plan-time classification for SQLite `INTEGER -> REAL` column alterations
@@ -32,13 +33,6 @@ supersedes: []
     column (`NULL`, `REAL`, `TEXT`, `BLOB`), generated columns, and all
     unchanged columns continue to require exact `(typeof, COLLATE BINARY, CAST AS BLOB)`
     preservation and fail closed on mismatch.
-## 0.305.0: Runtime write pipeline for dependent deletes and sealed hook dispatch
-
-**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
-(skipping `0.301.0`–`0.304.0`, reserved on concurrent branches). Public APIs,
-generated GraphQL SDL, operation catalogues, callback ordering, and
-authorization invariants remain unchanged.
-
 - **Runtime write pipeline for `dependent_deletes` and sealed hook dispatch (closes #724, refs #677, #542):**
   generated `dependent_deletes` single-row `update` resolvers now reuse
   `__run_generated_update` / `__run_generated_update_with_transient`, and
@@ -57,13 +51,14 @@ authorization invariants remain unchanged.
   pipeline (unsupported callers that previously invoked the doc-hidden
   macro-internal `__run_generated_write_hook` directly must use
   `MutationContext::run_mutation_hook`).
-## 0.306.0: Decompose ORM query module into cohesive submodules
-
-**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
-(skipping `0.301.0`–`0.305.0`, reserved on concurrent branches). Public API,
-SemVer, SQL rendering, filtering, authorization checks, error messages, and
-unit tests are unchanged.
-
+- **Internal migrations module decomposition (refs #1030):** split the
+  8,457-line `graphql::orm::migrations` monolith into focused submodules
+  (`mod.rs`, `preflight.rs`, `diff.rs`, `render.rs`, `plan.rs`,
+  `catalog_shared.rs`, `sqlite.rs`, `postgres.rs`, `mssql.rs`, and `tests.rs`)
+  with module-level `#[cfg(feature = "...")]` gating on private SQLite,
+  PostgreSQL, MSSQL, and shared SQLite/PostgreSQL catalog-parsing submodules.
+  Migration planning, DDL rendering, introspection behavior, safety guards, and
+  error messages are unchanged.
 - **Internal query module decomposition (refs #1030):** split the 9,181-line
   `graphql::orm::query` monolith into a thin module root (`query.rs`) plus 14
   cohesive submodules under `crates/graphql-orm/src/graphql/orm/query/`
@@ -71,6 +66,15 @@ unit tests are unchanged.
   `pagination.rs`, `keyset.rs`, `render.rs`, `aggregate.rs`, `projection.rs`,
   `entity_query.rs`, `entity_query_read.rs`, `entity_query_write.rs`,
   `find.rs`, and `tests.rs`) with explicit visibility-preserving re-exports.
+  SQL rendering, filtering, authorization checks, and error messages are
+  unchanged.
+- **SQLite integration test harnesses, slice 3 (refs #771):** repository
+  contributors can run the grouped harnesses with
+  `cargo test -p graphql-orm --test backup_and_identifier_contracts`,
+  `cargo test -p graphql-orm --test sqlite_catalogue_and_sync_contracts`,
+  `cargo test -p graphql-orm --test sqlite_sql_and_metadata_contracts`, and
+  `cargo test -p graphql-orm --test sqlite_write_authority_contracts`.
+  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
 
 ## 0.300.0: Large-schema `schema_roots!` ergonomics (chunked custom roots, write-only entities, and subscription exposure)
 
@@ -134,30 +138,6 @@ behavior.
   `cargo test -p graphql-orm --test sqlite_schema_and_migration_contracts`.
   Public APIs and test coverage are unchanged.
   [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
-## 0.301.0: SQLite integration test harnesses (Slice 3)
-
-**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
-(skipping `0.297.0`–`0.300.0`, reserved on `next/breaking` and concurrent
-branches). Public APIs, GraphQL SDL, operation catalogues, and authorization
-invariants remain unchanged. Repository contributors can run the grouped
-harnesses with `cargo test -p graphql-orm --test backup_and_identifier_contracts`,
-`cargo test -p graphql-orm --test sqlite_catalogue_and_sync_contracts`,
-`cargo test -p graphql-orm --test sqlite_sql_and_metadata_contracts`, and
-`cargo test -p graphql-orm --test sqlite_write_authority_contracts`.
-[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
-## 0.302.0: Decompose ORM migrations module into backend-gated submodules
-
-**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
-(skipping `0.297.0`–`0.301.0`, reserved on concurrent branches). Public API,
-SemVer, migration planning, DDL rendering, introspection behavior, safety
-guards, and error messages are unchanged.
-
-- **Internal migrations module decomposition (refs #1030):** split the
-  8,457-line `graphql::orm::migrations` monolith into focused submodules
-  (`mod.rs`, `preflight.rs`, `diff.rs`, `render.rs`, `plan.rs`,
-  `catalog_shared.rs`, `sqlite.rs`, `postgres.rs`, `mssql.rs`, and `tests.rs`)
-  with module-level `#[cfg(feature = "...")]` gating on private SQLite,
-  PostgreSQL, MSSQL, and shared SQLite/PostgreSQL catalog-parsing submodules.
 
 ## 0.296.0: Transient input on create, update, delete and required delete expected version
 

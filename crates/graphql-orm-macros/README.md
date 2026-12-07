@@ -10,18 +10,13 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-Version 0.303.0 aligns with
-[ORM 0.303.0](../../MIGRATION.md#03030-sqlite-live-rebuild-support-for-exact-integer-to-real-widening).
-Version 0.305.0 migrates the remaining `dependent_deletes` single-row `update`
+Version 0.306.0 migrates the remaining `dependent_deletes` single-row `update`
 and `delete` expansions (and `StaticDeleteEntity` prepare/apply adapters) into
 `graphql_orm::__private::write_pipeline`, removes `Hook::dispatch` and
 token-stream re-parsing from `dependent_deletes.rs` (removing ~995 expanded
 Rust lines per `dependent_deletes` entity and leaving zero generated calls to
-`__run_generated_write_hook`; closes #724, refs #677, #542; skipping
-`0.301.0`–`0.304.0`, reserved on concurrent branches), and aligns with
-[ORM 0.305.0](../../MIGRATION.md#03050-runtime-write-pipeline-for-dependent-deletes-and-sealed-hook-dispatch).
-Version 0.306.0 aligns with
-[ORM 0.306.0](../../MIGRATION.md#03060-decompose-orm-query-module-into-cohesive-submodules).
+`__run_generated_write_hook`; closes #724, refs #677, #542; skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release), and aligns
+with [ORM 0.306.0](../../MIGRATION.md#03060-sqlite-harnesses-migrations-and-query-module-decomposition-exact-integer-to-real-sqlite-rebuilds-and-sealed-dependent-delete-write-pipeline).
 
 Version 0.300.0 chunks custom operation root lists in `schema_roots!` (groups
 of 12, with hierarchical grouping above 12 chunks), adds entity-level
@@ -32,11 +27,6 @@ of 12, with hierarchical grouping above 12 chunks), adds entity-level
 `0.299.0` folded in; `0.298.0` also delegates generated GraphQL nested creates
 to the runtime write pipeline, refs #724, #677), and aligns with
 [ORM 0.300.0](../../MIGRATION.md#03000-large-schema-schema_roots-ergonomics-chunked-custom-roots-write-only-entities-and-subscription-exposure).
-Version 0.301.0 (skipping `0.297.0`–`0.300.0`, reserved on `next/breaking` and
-concurrent branches) aligns with
-[ORM 0.301.0](../../MIGRATION.md#03010-sqlite-integration-test-harnesses-slice-3).
-Version 0.302.0 aligns with
-[ORM 0.302.0](../../MIGRATION.md#03020-decompose-orm-migrations-module-into-backend-gated-submodules).
 
 Version 0.296.0 extends `transient_input` `on = ...` to accept any non-empty
 comma-separated subset of `create`, `update`, `delete`, and `upsert`, adds

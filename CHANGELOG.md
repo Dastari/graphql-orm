@@ -14,55 +14,66 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - ORM/macros 0.303.0
-
-- **No action** (refs #1140). Permit lossless `INTEGER -> REAL` column widening
-  during SQLite live table rebuilds on populated tables strictly for
-  non-primary-key, non-rowid-alias, non-generated columns whose `pragma_table_xinfo`
-  declared type transitions from integer affinity to real affinity: integer rows
-  widened to `REAL` pass iff `old BETWEEN -9007199254740992 AND 9007199254740992`,
-  `CAST(new AS INTEGER) = old`, and `new = old`, while plan-time classification
-  remains `MigrationRisk::Destructive`, and lossy integers (`|v| > 2^53`,
-  including `i64::MAX` / `i64::MIN`), primary-key / rowid-alias columns,
-  `REAL -> INTEGER`, non-integer stored values (`NULL`, `REAL`, `TEXT`, `BLOB`),
-  generated columns, and all unchanged columns remain under exact storage-class
-  and binary verification (versions `0.301.0`–`0.302.0` skipped to avoid
-  concurrent branch reservations).
-  [Migration](MIGRATION.md#03030-sqlite-live-rebuild-support-for-exact-integer-to-real-widening)
-## Unreleased - ORM/macros 0.305.0
-
-- **No action** (closes #724, refs #677, #542). Complete the runtime write
-  pipeline centralization by migrating the final `dependent_deletes` single-row
-  `update` and `delete` macro paths (including cascade/set-null prepare and
-  apply steps) into
-  `graphql_orm::__private::write_pipeline`
-  (`__run_generated_dependent_delete`,
-  `__run_generated_dependent_delete_with_transient`,
-  `__select_dependent_rows`, and `__prepare_dependent_write`) and removing
-  `Hook::dispatch` and token-stream re-parsing from `graphql-orm-macros`.
-  Narrow `MutationContext::__run_generated_write_hook` to `pub(crate)` so
-  external crates cannot dispatch hooks with originating-request authority
-  outside the runtime pipeline; public APIs, authorization order,
-  `transient_input`, `delete_expected_version`, inherent `to_string()` /
-  `binary_key_id` hook IDs, post-image checks, rollback atomicity, change
-  journal entries, and generated GraphQL SDL remain unchanged while removing
-  10,946 expanded Rust lines across 11 `dependent_deletes` entities
-  (`tests/dependent_delete_repro.rs`, -995 lines/entity; versions
-  `0.301.0`–`0.304.0` skipped as reserved on concurrent branches).
-  [Migration](MIGRATION.md#03050-runtime-write-pipeline-for-dependent-deletes-and-sealed-hook-dispatch)
 ## Unreleased - ORM/macros 0.306.0
 
-- **No action** (refs #1030). Decompose the internal ORM query module
-  (`crates/graphql-orm/src/graphql/orm/query.rs`, 9,181 lines) into a thin
-  module root plus 14 cohesive submodules under
-  `crates/graphql-orm/src/graphql/orm/query/` (`traits.rs`, `repository.rs`,
-  `expressions.rs`, `filter_sql.rs`, `pagination.rs`, `keyset.rs`, `render.rs`,
-  `aggregate.rs`, `projection.rs`, `entity_query.rs`, `entity_query_read.rs`,
-  `entity_query_write.rs`, `find.rs`, and `tests.rs`) with explicit
-  re-exports. Public API, SemVer, SQL rendering, filtering, authorization
-  checks, error messages, and unit tests are unchanged (versions
-  `0.301.0`–`0.305.0` skipped to avoid concurrent branch reservations).
-  [Migration](MIGRATION.md#03060-decompose-orm-query-module-into-cohesive-submodules)
+- **No action** (fixes #1140, #724; refs #771, #1030, #677, #542). Allow exact
+  SQLite `INTEGER -> REAL` live rebuilds, finish the runtime write pipeline for
+  `dependent_deletes`, and split the internal migrations and query monoliths
+  (skipping `0.304.0`, reserved on `next/breaking` for #1119; `0.301.0`, `0.302.0`, `0.303.0`, and `0.305.0` are folded into this release):
+  - (fixes #1140) Permit lossless `INTEGER -> REAL` column widening during
+    SQLite live table rebuilds on populated tables strictly for
+    non-primary-key, non-rowid-alias, non-generated columns whose
+    `pragma_table_xinfo` declared type transitions from integer affinity to
+    real affinity: integer rows widened to `REAL` pass iff
+    `old BETWEEN -9007199254740992 AND 9007199254740992`,
+    `CAST(new AS INTEGER) = old`, and `new = old`, while plan-time
+    classification remains `MigrationRisk::Destructive`, and lossy integers
+    (`|v| > 2^53`, including `i64::MAX` / `i64::MIN`), primary-key /
+    rowid-alias columns, `REAL -> INTEGER`, non-integer stored values (`NULL`,
+    `REAL`, `TEXT`, `BLOB`), generated columns, and all unchanged columns
+    remain under exact storage-class and binary verification.
+  - (fixes #724, refs #677, #542) Complete the runtime write pipeline
+    centralization by migrating the final `dependent_deletes` single-row
+    `update` and `delete` macro paths (including cascade/set-null prepare and
+    apply steps) into `graphql_orm::__private::write_pipeline`
+    (`__run_generated_dependent_delete`,
+    `__run_generated_dependent_delete_with_transient`,
+    `__select_dependent_rows`, and `__prepare_dependent_write`) and removing
+    `Hook::dispatch` and token-stream re-parsing from `graphql-orm-macros`.
+    Narrow `MutationContext::__run_generated_write_hook` to `pub(crate)` so
+    external crates cannot dispatch hooks with originating-request authority
+    outside the runtime pipeline; public APIs, authorization order,
+    `transient_input`, `delete_expected_version`, inherent `to_string()` /
+    `binary_key_id` hook IDs, post-image checks, rollback atomicity, change
+    journal entries, and generated GraphQL SDL remain unchanged while removing
+    10,946 expanded Rust lines across 11 `dependent_deletes` entities
+    (`tests/dependent_delete_repro.rs`, -995 lines/entity).
+  - (refs #1030) Decompose the internal ORM migrations module
+    (`crates/graphql-orm/src/graphql/orm/migrations.rs`, 8,457 lines) into
+    cohesive backend-oriented submodules (`mod.rs`, `preflight.rs`, `diff.rs`,
+    `render.rs`, `plan.rs`, `catalog_shared.rs`, `sqlite.rs`, `postgres.rs`,
+    `mssql.rs`, and `tests.rs`), gating private SQLite, PostgreSQL, MSSQL, and
+    shared SQLite/PostgreSQL catalog-parsing submodules cleanly at the module
+    boundary so single-backend builds skip parsing and compiling inactive
+    backend migration introspection code. Public API, SemVer, migration
+    semantics, safety guards, and error messages are unchanged.
+  - (refs #1030) Decompose the internal ORM query module
+    (`crates/graphql-orm/src/graphql/orm/query.rs`, 9,181 lines) into a thin
+    module root plus 14 cohesive submodules under
+    `crates/graphql-orm/src/graphql/orm/query/` (`traits.rs`, `repository.rs`,
+    `expressions.rs`, `filter_sql.rs`, `pagination.rs`, `keyset.rs`,
+    `render.rs`, `aggregate.rs`, `projection.rs`, `entity_query.rs`,
+    `entity_query_read.rs`, `entity_query_write.rs`, `find.rs`, and
+    `tests.rs`) with explicit re-exports. Public API, SemVer, SQL rendering,
+    filtering, authorization checks, error messages, and unit tests are
+    unchanged.
+  - (refs #771) Group 20 unreferenced, parallel-safe integration tests into
+    four themed harnesses (`backup_and_identifier_contracts`,
+    `sqlite_catalogue_and_sync_contracts`, `sqlite_sql_and_metadata_contracts`,
+    and `sqlite_write_authority_contracts`) with identical test coverage and no
+    public API or runtime changes.
+    [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+  [Migration](MIGRATION.md#03060-sqlite-harnesses-migrations-and-query-module-decomposition-exact-integer-to-real-sqlite-rebuilds-and-sealed-dependent-delete-write-pipeline)
 
 ## Unreleased - ORM/macros 0.300.0
 
@@ -107,29 +118,6 @@ for historical context.
     public API or runtime changes.
     [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
   [Migration](MIGRATION.md#03000-large-schema-schema_roots-ergonomics-chunked-custom-roots-write-only-entities-and-subscription-exposure)
-## Unreleased - ORM/macros 0.301.0
-
-- **No action** (refs #771). Group 20 unreferenced, parallel-safe integration
-  tests into four themed harnesses (`backup_and_identifier_contracts`,
-  `sqlite_catalogue_and_sync_contracts`, `sqlite_sql_and_metadata_contracts`,
-  and `sqlite_write_authority_contracts`) with identical test coverage and no
-  public API or runtime changes (skipping `0.297.0`–`0.300.0`, reserved on
-  `next/breaking` and concurrent branches).
-  [Migration](MIGRATION.md#03010-sqlite-integration-test-harnesses-slice-3) ·
-  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
-## Unreleased - ORM/macros 0.302.0
-
-- **No action** (refs #1030). Decompose the internal ORM migrations module
-  (`crates/graphql-orm/src/graphql/orm/migrations.rs`) into cohesive
-  backend-oriented submodules (`mod.rs`, `preflight.rs`, `diff.rs`,
-  `render.rs`, `plan.rs`, `catalog_shared.rs`, `sqlite.rs`, `postgres.rs`,
-  `mssql.rs`, and `tests.rs`), gating private SQLite, PostgreSQL, MSSQL, and
-  shared SQLite/PostgreSQL catalog-parsing submodules cleanly at the module
-  boundary so single-backend builds skip parsing and compiling inactive backend
-  migration introspection code. Public API, SemVer, migration semantics, safety
-  guards, and error messages are unchanged (versions `0.297.0`–`0.301.0` skipped
-  to avoid concurrent branch reservations).
-  [Migration](MIGRATION.md#03020-decompose-orm-migrations-module-into-backend-gated-submodules)
 
 ## Unreleased - ORM/macros 0.296.0
 
