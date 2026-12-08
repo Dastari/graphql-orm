@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.258.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/orm_runs/approval_handoff.rs` monolith into a 9-line Rust 2018+
+module root and 7 cohesive production submodules (`claim`, `claim_validation`,
+`claim_commit`, `reconcile`, `cancellation`, `cancellation_validation`, and
+`support`) under `src/orm_runs/approval_handoff/`, with no glob re-exports and
+no `mod.rs`. Public Rust API, GraphQL SDL, persistence, and behavior are
+unchanged (#506).
+See the [migration guide](MIGRATION.md#02490-to-02580-internal-orm_runsapproval_handoff-module-decomposition).
+
 AI 0.249.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.244.0`–`0.248.0` are folded into this release) splits the
 `src/orm_session_title_work.rs`, `src/rules.rs`, `src/orm_skills.rs`,

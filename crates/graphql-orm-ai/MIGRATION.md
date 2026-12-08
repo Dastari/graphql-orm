@@ -10,6 +10,27 @@ supersedes: []
 
 # Migration Guide
 
+## 0.249.0 to 0.258.0: internal `orm_runs/approval_handoff` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, approved-run handoff claiming,
+parked-session checkpoint/binding/native-cohort validation, elapsed and
+unclaimable approval expiry, approval-wait cancellation and recovery-required
+reconciliation, session/audit/terminal event publishing, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_runs/approval_handoff.rs` is now a 9-line Rust 2018+ module root
+    with 7 production submodules (`claim`, `claim_validation`, `claim_commit`,
+    `reconcile`, `cancellation`, `cancellation_validation`, and `support`)
+    under `src/orm_runs/approval_handoff/`.
+  - `OrmAiRunService::claim_next_approved` (`pub`) and
+    `OrmAiRunService::reconcile_approval_wait` (`pub(crate)`) keep identical
+    signatures, visibility, doc comments, error contracts, fencing, and
+    transactional semantics without glob re-exports or `mod.rs`.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.243.0 to 0.249.0: internal `orm_session_title_work`, `rules`, `orm_skills`, `orm_usage_rollup`, `usage_rollup`, and `providers/openai_compatible` module decompositions
 
 **No action.** `0.244.0`–`0.248.0` are folded into this release. Public Rust

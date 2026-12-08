@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.258.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,146-line `src/orm_runs/approval_handoff.rs` monolith into
+    a 9-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 7
+    cohesive production submodules under `src/orm_runs/approval_handoff/`
+    (`claim`, `claim_validation`, `claim_commit`, `reconcile`, `cancellation`,
+    `cancellation_validation`, and `support`).
+  - No public Rust API, SemVer, GraphQL SDL, approved-run handoff claiming,
+    parked-session checkpoint/binding/cohort validation, elapsed/unclaimable
+    approval expiry, approval-wait cancellation or recovery-required
+    reconciliation, session/audit/terminal event publishing, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
+
 ## Unreleased - 0.249.0
 
 - **Internal structure (#506):** `0.244.0`–`0.248.0` are folded into this
