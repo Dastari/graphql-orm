@@ -3,12 +3,23 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-07
-review_by: 2027-06-07
+last_reviewed: 2026-12-08
+review_by: 2027-06-08
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.225.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.223.0`–`0.224.0` are folded into this release) splits the
+`src/provider.rs`, `src/orm_restore.rs`, and `src/orm_configuration.rs`
+monoliths into thin Rust 2018+ module roots and cohesive submodules:
+`provider` (51-line root, 9 production and 2 unit-test submodules),
+`orm_restore` (23-line root, 6 production and 4 SQLite test submodules), and
+`orm_configuration` (26-line root, 9 production submodules and 1 SQLite test
+submodule). Each root re-exports its items explicitly, without globs. Public
+Rust API, GraphQL SDL, persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02220-to-02250-internal-provider-orm_restore-and-orm_configuration-module-decompositions).
 
 AI 0.222.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.220.0`–`0.221.0` are folded into this release) splits three large internal
