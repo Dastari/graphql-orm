@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.320.0 aligns with `graphql-orm` 0.320.0 (deduplicated,
+affected-table-scoped SQLite table-rebuild `PRAGMA main.foreign_key_check`,
+fixes #1248); macro codegen and generated Rust output are unchanged. See
+[ORM 0.320.0](../../MIGRATION.md#03200-deduplicated-affected-table-scoped-sqlite-rebuild-foreign_key_check).
+
 Version 0.319.0 sanitizes schema-qualified table names (such as `dbo.devices`
 to `idx_dbo_devices_ip_address__sort`) when emitting sort-key shadow `IndexDef`
 names so live SQL Server and PostgreSQL introspection round-trip with zero
