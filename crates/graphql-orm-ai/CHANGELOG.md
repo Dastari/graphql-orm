@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.233.0
+
+- **Internal structure (#506):** `0.229.0`–`0.232.0` are folded into this
+  release.
+  - Decomposed the 2,523-line `src/runtime.rs` monolith into a 35-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`), 11 production submodules under `src/runtime/`
+    (`approval_binding`, `builder`, `compaction`, `core`, `egress`,
+    `mutations`, `provider_dispatch`, `provider_lifecycle`, `readiness`,
+    `tools`, and `types`), and 2 unit-test submodules (extracted
+    `mutation_binding_tests` and existing SQLite-gated
+    `dependent_effect_guard_tests`).
+  - No public Rust API, SemVer, GraphQL SDL, readiness/start-gate, egress,
+    approval-binding, dependent-effect guard, provider dispatch/lifecycle,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.228.0
 
 - **Internal structure (#506):** `0.226.0`–`0.227.0` are folded into this

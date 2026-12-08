@@ -10,6 +10,33 @@ supersedes: []
 
 # Migration Guide
 
+## 0.228.0 to 0.233.0: internal `runtime` module decomposition
+
+**No action.** `0.229.0`–`0.232.0` are folded into this release. Public Rust
+APIs, GraphQL SDL, readiness/start-gate proofs, egress authorization,
+tool-result media preflight, static tool and generated query/mutation
+execution, approval-binding matching, dependent-effect delete guards,
+compaction admission, provider dispatch and lifecycle management,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):** `src/runtime.rs` is now a 35-line Rust
+  2018+ module root with 11 production submodules (`approval_binding`,
+  `builder`, `compaction`, `core`, `egress`, `mutations`, `provider_dispatch`,
+  `provider_lifecycle`, `readiness`, `tools`, and `types`) and 2 unit-test
+  submodules (extracted `mutation_binding_tests` and existing SQLite-gated
+  `dependent_effect_guard_tests`) under `src/runtime/`. The module root
+  explicitly re-exports all 8 public items (`AiPreparedGraphqlMutation`,
+  `AiRuntime`, `AiRuntimeBuilder`, `AiRuntimeReadinessProof`,
+  `AiRuntimeReadinessReport`, `AiRuntimeStartGate`, `AiToolExecutionResult`,
+  and `AiToolPreauthorization`) and all 3 crate-private items
+  (`CompactionDispatchAdmission`, `ai_schema_module_fingerprint`, and
+  `is_automatic_application_mutation`) with no glob re-exports and no
+  `mod.rs`.
+- All public types, methods, error contracts, feature gates, and security
+  invariants remain unchanged. No public Rust API, GraphQL SDL, schema, or
+  data migration is needed.
+
 ## 0.225.0 to 0.228.0: internal `orm_runtime_recovery`, `orm_sessions`, and `orm_budget` module decompositions
 
 **No action.** `0.226.0`–`0.227.0` are folded into this release. Public Rust
