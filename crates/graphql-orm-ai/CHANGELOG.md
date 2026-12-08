@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.224.0
+
+- **Internal structure (#506):**
+  - Decomposed the 3,588-line `src/orm_restore.rs` monolith into a 23-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`), 6 cohesive production submodules under
+    `src/orm_restore/` (`limits`, `collector`, `facts`, `attachment_audit`,
+    `policy_audit`, and `support`), and 4 SQLite test submodules
+    (`tests_support`, `tests_attachments`, `tests_policies`, and
+    `tests_collector`).
+  - No public Rust API, SemVer, GraphQL SDL, restore-fact collection,
+    attachment-metadata audit, policy-audit, authorization, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
+
 ## Unreleased - 0.219.0
 
 - **Internal structure (#506):** `0.217.0`–`0.218.0` are folded into this

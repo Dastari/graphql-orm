@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## 0.219.0 to 0.224.0: internal `orm_restore` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, restore-fact collection,
+attachment-metadata audit, budget/pricing policy audit, authorization, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):** `src/orm_restore.rs` is now a 23-line
+  Rust 2018+ module root with 6 production submodules (`limits`, `collector`,
+  `facts`, `attachment_audit`, `policy_audit`, and `support`) and 4 SQLite test
+  submodules (`tests_support`, `tests_attachments`, `tests_policies`, and
+  `tests_collector`) under `src/orm_restore/`. The module root explicitly
+  re-exports all 4 public items (`AiRestoreCollectorLimits`,
+  `AiRestorePolicyAuditLimits`, `AiRestoreAttachmentMetadataAuditLimits`, and
+  `OrmAiRestoreFactCollector`) and the crate-private `classify_restored_run`
+  helper with no glob re-exports.
+- All public types, methods, error contracts, feature gates, and security
+  invariants remain unchanged. No public Rust API, GraphQL SDL, schema, or data
+  migration is needed.
+
 ## 0.216.0 to 0.219.0: internal `orm_approvals`, `orm_background`, and `orm_coordinator` module decompositions
 
 **No action.** Public Rust APIs, GraphQL SDL, authorization, tenant/session
