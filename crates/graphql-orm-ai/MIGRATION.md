@@ -10,6 +10,28 @@ supersedes: []
 
 # Migration Guide
 
+## 0.249.0 to 0.259.0: internal `providers/codex_app_server/protocol_inbound` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, Codex app-server inbound
+JSON-RPC frame admission, correlated response and thread-absence-scan checks,
+dynamic-tool request and lifecycle validation, sleep/reasoning/web-search item
+lifecycle bounds, nested item-timing binding, control/warning/read-state
+notification admission, active-turn binding and turn completion cleanup,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/providers/codex_app_server/protocol_inbound.rs` is now an 8-line Rust
+    2018+ module root with 6 production submodules (`dispatch`, `responses`,
+    `dynamic_tools`, `item_lifecycle`, `control_notifications`, and `binding`)
+    under `src/providers/codex_app_server/protocol_inbound/`.
+  - `AiCodexAppServerProtocolActor::accept` retains its exact public signature
+    and documentation, while internal helper methods stay scoped to
+    `protocol_inbound` (`pub(super)` or private). The module root uses no glob
+    re-exports and no `mod.rs`.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.243.0 to 0.249.0: internal `orm_session_title_work`, `rules`, `orm_skills`, `orm_usage_rollup`, `usage_rollup`, and `providers/openai_compatible` module decompositions
 
 **No action.** `0.244.0`–`0.248.0` are folded into this release. Public Rust

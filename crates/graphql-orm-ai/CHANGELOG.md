@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.259.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,260-line
+    `src/providers/codex_app_server/protocol_inbound.rs` monolith into an
+    8-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 6
+    cohesive production submodules under
+    `src/providers/codex_app_server/protocol_inbound/` (`dispatch`,
+    `responses`, `dynamic_tools`, `item_lifecycle`, `control_notifications`,
+    and `binding`).
+  - No public Rust API, SemVer, GraphQL SDL, protocol-admission,
+    dynamic-tool, web-search, sleep, reasoning, read-state, runtime-warning,
+    deprecation-notice, thread-absence-scan, authorization, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
+
 ## Unreleased - 0.249.0
 
 - **Internal structure (#506):** `0.244.0`–`0.248.0` are folded into this

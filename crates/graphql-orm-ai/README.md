@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.259.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/providers/codex_app_server/protocol_inbound.rs` monolith into a thin
+8-line Rust 2018+ module root and 6 cohesive production submodules under
+`src/providers/codex_app_server/protocol_inbound/` (`dispatch`, `responses`,
+`dynamic_tools`, `item_lifecycle`, `control_notifications`, `binding`) without
+globs or `mod.rs`. Public Rust API, GraphQL SDL, persistence, and behavior are
+unchanged (#506).
+See the [migration guide](MIGRATION.md#02490-to-02590-internal-providerscodex_app_serverprotocol_inbound-module-decomposition).
+
 AI 0.249.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.244.0`–`0.248.0` are folded into this release) splits the
 `src/orm_session_title_work.rs`, `src/rules.rs`, `src/orm_skills.rs`,
