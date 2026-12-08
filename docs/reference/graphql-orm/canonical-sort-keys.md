@@ -13,7 +13,8 @@ supersedes: []
 `SortNormalizer` lets an entity sort a `String` or `Option<String>` column by a
 deterministic binary sort key stored in a hidden shadow column, giving identical
 B-tree-indexed ordering and keyset pagination across SQLite, PostgreSQL, and
-Microsoft SQL Server without changing the GraphQL schema or the stored source
+Microsoft SQL Server (for keys obeying the padding-parity contract) without
+changing the GraphQL schema or the stored source
 value.
 
 See [ADR-0017](../../decisions/ADR-0017-stored-canonical-sort-keys.md) for the
@@ -156,12 +157,12 @@ The `GraphQLEntity` derive rejects invalid declarations at compile time:
 3. `#[graphql_orm(private)]` on the field.
 4. `#[primary_key]` field (explicit or implicit `id`).
 5. Rust type other than `String` or `Option<String>`.
-6. Relation field (`#[relation(...)]` / `#[has_one]` / `#[has_many]` /
-   `#[belongs_to]`).
+6. Relation field (`#[relation(...)]`).
 7. `#[skip_db]` field.
-8. Spatial (`#[spatial(...)]`), JSON (`#[json_field]` / `#[graphql_orm(json)]`),
-   boolean (`#[boolean_field]`), decimal (`#[decimal(...)]`), `mssql_money`,
-   version (`#[version]` / managed version), or timestamp / date
+8. Spatial (`#[graphql_orm(spatial(...))]`), JSON (`#[json_field]` /
+   `#[graphql_orm(json)]`), boolean (`#[boolean_field]`), decimal
+   (`#[graphql_orm(decimal(...))]`), `mssql_money`, version
+   (`#[graphql_orm(version)]` / managed version), or timestamp / date
    (`#[date_field]`, `time_offset_datetime`, `timestamp = "host"`, `created_at`
    / `updated_at`) field.
 9. `#[graphql_orm(auto_generated = true)]` field.

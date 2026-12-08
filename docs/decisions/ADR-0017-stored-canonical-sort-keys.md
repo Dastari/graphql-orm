@@ -47,7 +47,10 @@ boundaries.
    `VARBINARY(16 | 32 | 64 | 128 | 256)` on SQL Server—`VARBINARY(64)` for
    `IpAddrSortNormalizer`) with a default name of `<db_column>__sort` and an
    ordinary B-tree index. Bytewise lexicographical comparison on binary columns
-   is identical across SQLite, PostgreSQL, and SQL Server.
+   is identical across SQLite, PostgreSQL, and SQL Server for keys that satisfy
+   the `SortNormalizer` padding-parity contract (fixed-width within a comparable
+   kind, or no trailing `0x00`), since SQL Server compares `VARBINARY` values by
+   right-padding the shorter value with `0x00`.
 2. **Pure Rust `SortNormalizer` contract:** Normalization is defined by a
    synchronous, deterministic, total Rust trait (`SortNormalizer<T: ?Sized = str>`)
    with a stable versioned `ID: &'static str` and a bounded `MAX_LEN: usize`

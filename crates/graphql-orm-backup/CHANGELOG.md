@@ -20,9 +20,11 @@ supersedes: []
     `ColumnBackupPolicy::Exclude` to its companion hidden sort-key shadow column
     (`__sort` or explicit `sort_column`) so normalized key bytes are never
     leaked into backup exports.
-  - Attempting to weaken the companion shadow column back to `Include` or
-    `Redact` fails closed with `BackupError::InvalidColumnBackupPolicyOverride`;
-    pairing `Exclude` explicitly on the shadow column remains accepted.
+  - Regardless of override order, the companion shadow column always ends up
+    `ColumnBackupPolicy::Exclude`; an explicit weaker shadow override
+    (`Include` or `Redact`) applied after the source override is rejected with
+    `BackupError::InvalidColumnBackupPolicyOverride`, while pairing `Exclude`
+    explicitly on the shadow column remains accepted.
   - [Migration](MIGRATION.md#0390-to-0400-propagate-column-backup-policy-overrides-to-sort-key-shadow-columns).
 
 ## Unreleased - 0.39.0
