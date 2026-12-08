@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.243.0 to 0.253.0: internal `agent_loop` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, multi-turn loop fencing, hard
+turn and tool-call bounds, checkpoint snapshot validation and entity-reference
+redaction, stateless conversation evidence verification, prepared task-context
+classification and binding, egress manifest propagation, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/agent_loop.rs` is now a 14-line Rust 2018+ module root with 5
+    production submodules (`checkpoint`, `continuation`, `guard`, `stateless`,
+    and `task_context`) and 1 unit-test submodule (`tests`) under
+    `src/agent_loop/`.
+  - The module root explicitly re-exports all 6 public items
+    (`AiAgentContinuation`, `AiAgentContinuationTaskContextState`,
+    `AiAgentLoopGuard`, `AiAgentLoopLimits`, `AiAgentLoopTurn`, and
+    `AiPreparedTaskContinuationContext`) without glob re-exports.
+  - All public types, methods, trait implementations, error contracts, feature
+    gates, and security invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.237.0 to 0.243.0: internal `provider_session`, `tools`, `entity_references`, `providers/ollama`, `providers/grok_acp_provider`, and `orm_proposals` module decompositions
 
 **No action.** `0.238.0`–`0.242.0` are folded into this release. Public Rust

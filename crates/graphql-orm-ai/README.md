@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.253.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/agent_loop.rs` monolith into a 14-line Rust 2018+ module root, 5
+production submodules (`checkpoint`, `continuation`, `guard`, `stateless`, and
+`task_context`), and 1 unit-test submodule (`tests`) under `src/agent_loop/`,
+with explicit re-exports and no globs. Public Rust API, GraphQL SDL,
+persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02430-to-02530-internal-agent_loop-module-decomposition).
+
 AI 0.243.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.238.0`–`0.242.0` are folded into this release) splits the
 `src/provider_session.rs`, `src/tools.rs`, `src/entity_references.rs`,
