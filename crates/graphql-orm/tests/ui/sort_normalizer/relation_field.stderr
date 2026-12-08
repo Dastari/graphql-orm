@@ -1,0 +1,5 @@
+error: sort_normalizer cannot be used on a relation field
+  --> tests/ui/sort_normalizer/relation_field.rs:20:19
+   |
+20 |     #[graphql_orm(sort_normalizer = IpAddrSortNormalizer)]
+   |                   ^^^^^^^^^^^^^^^

@@ -1,0 +1,5 @@
+error: sort key shadow column `__gom_ip_sort` cannot start with `__gom_`; specify a different name with #[graphql_orm(sort_column = "...")]
+  --> tests/ui/sort_normalizer/shadow_reserved_prefix.rs:12:23
+   |
+12 |         sort_column = "__gom_ip_sort"
+   |                       ^^^^^^^^^^^^^^^

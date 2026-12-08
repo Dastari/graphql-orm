@@ -1,0 +1,5 @@
+error: sort_normalizer cannot be combined with order = false
+  --> tests/ui/sort_normalizer/order_false.rs:10:34
+   |
+10 |     #[graphql_orm(order = false, sort_normalizer = IpAddrSortNormalizer)]
+   |                                  ^^^^^^^^^^^^^^^

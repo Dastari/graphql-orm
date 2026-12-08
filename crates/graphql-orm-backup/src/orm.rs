@@ -132,9 +132,12 @@ impl OrmBackupAdapter {
     /// Overrides may only keep or strengthen the metadata policy:
     /// `Include -> Redact -> Exclude`. Attempts to weaken a policy or target
     /// an unknown table/column fail when the adapter next resolves its
-    /// descriptors. Sensitive opaque object references that must remain in a
-    /// backup should therefore be declared `Include` in host-reviewed entity
-    /// metadata rather than silently overriding `Redact` or `Exclude`.
+    /// descriptors. When a sort-keyed source column is overridden to `Redact`
+    /// or `Exclude`, its companion hidden sort-key shadow column is
+    /// automatically overridden to `Exclude` so normalized key bytes are never
+    /// leaked into backups. Sensitive opaque object references that must remain
+    /// in a backup should therefore be declared `Include` in host-reviewed
+    /// entity metadata rather than silently overriding `Redact` or `Exclude`.
     #[must_use]
     pub fn with_column_backup_policy(
         mut self,
@@ -219,6 +222,25 @@ impl OrmBackupAdapter {
                 ));
             }
             column.backup_policy = policy_override.policy;
+            if matches!(
+                policy_override.policy,
+                ColumnBackupPolicy::Exclude | ColumnBackupPolicy::Redact
+            ) && let Some(entity_meta) = self
+                .entities
+                .iter()
+                .copied()
+                .find(|entity| entity.table_name == policy_override.table_name)
+                && let Some(shadow_col) = graphql_orm::graphql::orm::__sort_key_shadow_column_for(
+                    entity_meta,
+                    &policy_override.column_name,
+                )
+                && let Some(shadow_descriptor) = descriptor
+                    .columns
+                    .iter_mut()
+                    .find(|col| col.column_name == shadow_col)
+            {
+                shadow_descriptor.backup_policy = ColumnBackupPolicy::Exclude;
+            }
         }
         Ok(())
     }

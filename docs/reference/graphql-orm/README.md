@@ -38,6 +38,7 @@ guidance for the core ORM package.
 - [Repository-only entities](repository-only-entities.md)
 - [Read projections](read-projections.md)
 - [Binary keys and indexes](binary-keys-and-indexes.md)
+- [Canonical cross-backend sort keys](canonical-sort-keys.md) — `SortNormalizer`, `IpAddrSortNormalizer`, hidden binary shadow columns, and `rebuild_sort_keys` / `verify_sort_keys`
 - [Resolver operation metadata](resolver-operation-metadata.md)
 - [Client-facing schema metadata](client-metadata.md) — client metadata export, started signal, aggregate source entity and interpretation fingerprint
 - [Pagination migration](pagination-migration.md)

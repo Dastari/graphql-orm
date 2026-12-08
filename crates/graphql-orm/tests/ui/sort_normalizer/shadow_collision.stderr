@@ -1,0 +1,5 @@
+error: sort key shadow column `ip_address__sort` collides with an existing column; specify a distinct name with #[graphql_orm(sort_column = "...")]
+  --> tests/ui/sort_normalizer/shadow_collision.rs:10:19
+   |
+10 |     #[graphql_orm(sort_normalizer = IpAddrSortNormalizer)]
+   |                   ^^^^^^^^^^^^^^^

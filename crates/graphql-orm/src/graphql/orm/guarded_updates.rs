@@ -32,6 +32,11 @@ fn guarded_delete_tables() -> &'static Mutex<BTreeSet<String>> {
     TABLES.get_or_init(|| Mutex::new(BTreeSet::new()))
 }
 
+fn sort_keyed_tables() -> &'static Mutex<BTreeSet<String>> {
+    static TABLES: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
+    TABLES.get_or_init(|| Mutex::new(BTreeSet::new()))
+}
+
 /// Normalizes a table path to its bare table component: the last
 /// dot-separated part, with identifier delimiters removed and ASCII letters
 /// lowercased. Any schema, default or not, is dropped.
@@ -78,6 +83,26 @@ pub fn __register_guarded_delete_table(table_name: &str) {
 /// component as `table_name`, in any schema, as delete-version-guarded.
 pub(crate) fn is_guarded_delete_table(table_name: &str) -> bool {
     guarded_delete_tables()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&normalized(table_name))
+}
+
+/// Records a table whose static entity declares one or more `sort_normalizer`
+/// shadow columns (#1237). Public only for derive output.
+#[doc(hidden)]
+pub fn __register_sort_keyed_table(table_name: &str) {
+    sort_keyed_tables()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(normalized(table_name));
+}
+
+/// Whether a typed constructor recorded a table with the same bare table
+/// component as `table_name`, in any schema, as carrying managed sort-key
+/// shadow columns.
+pub(crate) fn is_sort_keyed_table(table_name: &str) -> bool {
+    sort_keyed_tables()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .contains(&normalized(table_name))

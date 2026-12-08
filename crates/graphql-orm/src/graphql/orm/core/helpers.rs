@@ -49,6 +49,32 @@ pub(super) fn is_sensitive_change_field(
         })
 }
 
+pub(super) fn is_sort_key_shadow_change_field(metadata: &EntityMetadata, field: &str) -> bool {
+    metadata.fields.iter().any(|column| {
+        column.name == field && super::super::__is_sort_key_shadow_field(metadata, column)
+    })
+}
+
+pub(super) fn has_sort_key_shadow_changes(
+    metadata: &EntityMetadata,
+    changes: &[MutationFieldValue],
+) -> bool {
+    changes
+        .iter()
+        .any(|change| is_sort_key_shadow_change_field(metadata, &change.field))
+}
+
+pub(super) fn filter_sort_key_shadow_changes(
+    metadata: &EntityMetadata,
+    mut changes: Vec<MutationFieldValue>,
+) -> Vec<MutationFieldValue> {
+    if !has_sort_key_shadow_changes(metadata, &changes) {
+        return changes;
+    }
+    changes.retain(|change| !is_sort_key_shadow_change_field(metadata, &change.field));
+    changes
+}
+
 pub(super) fn redact_mutation_changes(
     metadata: &EntityMetadata,
     policies: &[super::super::RepositoryFieldPolicyDef],
@@ -76,18 +102,17 @@ pub fn mutation_changes(fields: &[&str], values: &[SqlValue]) -> Vec<MutationFie
         .collect()
 }
 
-/// Build mutation-hook change entries for `T`, redacting every sensitive field
-/// value (key or non-key) with `"[redacted]"`.
+/// Build mutation-hook change entries for `T`, stripping internal sort-key
+/// shadow columns and redacting every sensitive field value (key or non-key)
+/// with `"[redacted]"`.
 #[doc(hidden)]
 pub fn mutation_changes_for_entity<T: Entity>(
     fields: &[&str],
     values: &[SqlValue],
 ) -> Vec<MutationFieldValue> {
-    redact_mutation_changes(
-        T::metadata(),
-        T::repository_field_policies(),
-        mutation_changes(fields, values),
-    )
+    let metadata = T::metadata();
+    let changes = filter_sort_key_shadow_changes(metadata, mutation_changes(fields, values));
+    redact_mutation_changes(metadata, T::repository_field_policies(), changes)
 }
 
 fn collect_entity_sensitive_fields<T: Entity>() -> Vec<&'static str> {

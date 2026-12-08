@@ -16,7 +16,9 @@ use super::helpers::{
 use super::metadata::{EntityMetadata, OrdinaryIndexDirection};
 use super::policy_rls::{rls_impl_tokens, validate_rls_columns};
 use super::projections::build_derived_column_infos;
-use super::sql_types::{is_string_type, mssql_indexed_fields, option_inner_type};
+use super::sql_types::{
+    is_option_type, is_plain_string_type, is_string_type, mssql_indexed_fields, option_inner_type,
+};
 use super::visibility::{
     RelationCertifiedColumns, has_graphql_complex, has_graphql_object_skip,
     has_policy_object_marker, relation_certified_columns, relation_column_identity,
@@ -157,6 +159,10 @@ pub(super) struct EntityCodegenAccum {
     pub(super) derived_order_clock_checks: Vec<TokenStream>,
     pub(super) derived_order_sort_arms: Vec<TokenStream>,
     pub(super) relation_target_checks: Vec<TokenStream>,
+    pub(super) sort_key_columns: Vec<TokenStream>,
+    pub(super) sort_key_binds: Vec<TokenStream>,
+    pub(super) sort_key_const_asserts: Vec<TokenStream>,
+    pub(super) sort_key_pk_binds: Vec<TokenStream>,
 }
 
 impl EntityCodegenAccum {
@@ -779,6 +785,14 @@ fn generate_entity_tokens(
         serde_rename_all,
     )?;
     let parsed_fields = collect_parsed_fields(fields.iter())?;
+    let has_sort_keys = validate_sort_normalizer_fields(backend, &entity_meta, &parsed_fields)?;
+    if has_sort_keys {
+        guarded_update_schema_method.extend(quote::quote! {
+            fn __gom_has_sort_keys() -> bool {
+                true
+            }
+        });
+    }
     let derived_column_infos = build_derived_column_infos(
         &parsed_fields,
         backend,
@@ -819,16 +833,18 @@ fn generate_entity_tokens(
     let relation_readability_columns = parsed_fields
         .iter()
         .filter(|parsed| !parsed.meta.is_relation && !parsed.meta.skip_db)
-        .map(|parsed| {
+        .flat_map(|parsed| {
             // These fields were collected from syn::Fields::Named.
             let rust_name = parsed.field.ident.as_ref().unwrap().to_string();
-            let column = relation_column_identity(
-                backend,
-                parsed.meta.db_column.as_deref().unwrap_or(&rust_name),
-                false,
-            );
+            let db_col = parsed.meta.db_column.as_deref().unwrap_or(&rust_name);
+            let column = relation_column_identity(backend, db_col, false);
             let readable = parsed.meta.graphql_readable();
-            quote! { (#column, #readable) }
+            let mut entries = vec![quote! { (#column, #readable) }];
+            if let Some(shadow_col) = parsed.meta.resolved_sort_column(db_col) {
+                let shadow_identity = relation_column_identity(backend, &shadow_col, false);
+                entries.push(quote! { (#shadow_identity, false) });
+            }
+            entries
         });
     let relation_certified_columns = relation_certified_columns(
         backend,
@@ -909,4 +925,262 @@ fn generate_entity_tokens(
     collect_derived_scalars(&ctx, &derived_column_infos, &mut accum)?;
     collect_order_expressions(&ctx, &mut accum)?;
     emit_entity_tokens(&ctx, &parsed_fields, accum, identity_names)
+}
+
+fn validate_sort_normalizer_fields(
+    backend: BackendKind,
+    entity_meta: &EntityMetadata,
+    parsed_fields: &[super::metadata::ParsedField],
+) -> syn::Result<bool> {
+    let has_explicit_pk = parsed_fields.iter().any(|parsed| {
+        !parsed.meta.is_relation && !parsed.meta.skip_db && parsed.meta.is_primary_key
+    });
+    let is_external = matches!(
+        entity_meta.schema_policy.as_deref(),
+        Some("external_read_only" | "external_writable")
+    );
+
+    let normalize_col_key = |col: &str| {
+        let identity = relation_column_identity(backend, col, false);
+        if backend == BackendKind::Postgres {
+            identity
+        } else {
+            identity.to_ascii_lowercase()
+        }
+    };
+
+    let mut persisted_cols: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut set_null_fk_fields: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for parsed in parsed_fields {
+        let rust_name = parsed
+            .field
+            .ident
+            .as_ref()
+            .expect("named field")
+            .to_string();
+        if parsed.meta.is_relation {
+            if parsed.meta.relation_on_delete.as_deref() == Some("set_null") {
+                let source_fields = parsed.meta.relation_from_fields.clone().unwrap_or_else(|| {
+                    vec![parsed.meta.relation_from.clone().unwrap_or_else(|| {
+                        super::helpers::default_relation_source_field(parsed_fields)
+                    })]
+                });
+                for source_field in source_fields {
+                    set_null_fk_fields
+                        .entry(source_field)
+                        .or_insert_with(|| rust_name.clone());
+                }
+            }
+            continue;
+        }
+        if parsed.meta.skip_db {
+            continue;
+        }
+        let db_col = parsed.meta.db_column.as_deref().unwrap_or(&rust_name);
+        persisted_cols
+            .entry(normalize_col_key(db_col))
+            .or_default()
+            .push(rust_name);
+    }
+
+    let mut seen_shadow_cols = std::collections::HashSet::new();
+    let mut has_sort_keys = false;
+
+    for parsed in parsed_fields {
+        let meta = &parsed.meta;
+        if meta.sort_normalizer.is_none() {
+            continue;
+        }
+        has_sort_keys = true;
+        let field = &parsed.field;
+        let span = meta.sort_normalizer_span.unwrap_or_else(|| field.span());
+        let rust_name = field.ident.as_ref().expect("named field").to_string();
+        let is_pk = meta.is_primary_key || (!has_explicit_pk && rust_name == "id");
+
+        if meta.is_relation {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer cannot be used on a relation field",
+            ));
+        }
+        if meta.skip_db {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer cannot be used on a skip_db field",
+            ));
+        }
+        if is_pk {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer cannot be used on a primary key field",
+            ));
+        }
+        if meta.is_private {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer cannot be used on a private field",
+            ));
+        }
+        if meta.spatial.is_some() {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer cannot be used on a spatial field",
+            ));
+        }
+        if meta.is_json_field {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer cannot be used on a json field",
+            ));
+        }
+        if !meta.sortable {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer requires #[sortable] on this field (add #[sortable] to enable canonical ordering)",
+            ));
+        }
+        if !meta.order {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer cannot be combined with order = false",
+            ));
+        }
+        let unwrapped = option_inner_type(&field.ty).unwrap_or(&field.ty);
+        if is_option_type(unwrapped) || !is_plain_string_type(&field.ty) {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer currently supports only String and Option<String> fields",
+            ));
+        }
+        if meta.is_boolean_field {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer cannot be used on a boolean field",
+            ));
+        }
+        if meta.decimal.is_some() {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer cannot be used on a decimal field",
+            ));
+        }
+        if meta.mssql_money {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer cannot be used on an mssql_money field",
+            ));
+        }
+        if meta.is_version || meta.managed_version {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer cannot be used on a version field",
+            ));
+        }
+        let ts = meta.timestamp_behavior(&rust_name);
+        if meta.is_date_field
+            || meta.time_offset_datetime
+            || meta.host_managed_timestamp
+            || ts.exclude_input
+            || ts.update_updated_at
+        {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer cannot be used on a timestamp or date field",
+            ));
+        }
+        if meta.auto_generated == Some(true) {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer cannot be used on an auto_generated field",
+            ));
+        }
+        if meta.default.is_some() {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer cannot be used on a field with a database default",
+            ));
+        }
+        if meta.transform_read.is_some() {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer cannot be combined with transform(read = ...)",
+            ));
+        }
+        if let Some(relation_name) = set_null_fk_fields.get(&rust_name) {
+            return Err(syn::Error::new(
+                span,
+                format!(
+                    "sort_normalizer cannot be used on field `{rust_name}` referenced by relation `{relation_name}` with on_delete = \"set_null\": database-level ON DELETE SET NULL clears the source column without clearing the sort-key shadow column"
+                ),
+            ));
+        }
+        if is_external && meta.sort_column.is_none() {
+            return Err(syn::Error::new(
+                span,
+                "sort_normalizer on an external_read_only or external_writable entity requires an explicit sort_column = \"...\" naming the externally provisioned binary column",
+            ));
+        }
+
+        let db_col = meta.db_column.as_deref().unwrap_or(&rust_name);
+        let source_col_key = normalize_col_key(db_col);
+        if let Some(other_field) = persisted_cols
+            .get(&source_col_key)
+            .and_then(|names| names.iter().find(|other| other.as_str() != rust_name))
+        {
+            return Err(syn::Error::new(
+                span,
+                format!(
+                    "sort_normalizer cannot be used on field `{rust_name}` because it shares physical column `{db_col}` with field `{other_field}`: writes through the aliased field would bypass the sort-key shadow column"
+                ),
+            ));
+        }
+        let shadow_col = meta
+            .resolved_sort_column(db_col)
+            .expect("sort_normalizer is present");
+        let col_span = meta.sort_column_span.unwrap_or(span);
+        if shadow_col.trim().is_empty() {
+            return Err(syn::Error::new(col_span, "sort_column must not be empty"));
+        }
+        if shadow_col.contains('.') {
+            return Err(syn::Error::new(
+                col_span,
+                "sort_column must be a bare column name, not a qualified path",
+            ));
+        }
+        if shadow_col.len() > 63 {
+            return Err(syn::Error::new(
+                col_span,
+                format!(
+                    "sort key shadow column `{shadow_col}` exceeds 63 bytes; specify a shorter name with #[graphql_orm(sort_column = \"...\")]"
+                ),
+            ));
+        }
+        if shadow_col.to_ascii_lowercase().starts_with("__gom_") {
+            return Err(syn::Error::new(
+                col_span,
+                format!(
+                    "sort key shadow column `{shadow_col}` cannot start with `__gom_`; specify a different name with #[graphql_orm(sort_column = \"...\")]"
+                ),
+            ));
+        }
+        crate::backend::validate_declared_identifier_path(
+            backend,
+            &shadow_col,
+            col_span,
+            "sort_column",
+        )?;
+        let shadow_key = normalize_col_key(&shadow_col);
+        if persisted_cols.contains_key(&shadow_key) || !seen_shadow_cols.insert(shadow_key) {
+            return Err(syn::Error::new(
+                col_span,
+                format!(
+                    "sort key shadow column `{shadow_col}` collides with an existing column; specify a distinct name with #[graphql_orm(sort_column = \"...\")]"
+                ),
+            ));
+        }
+    }
+
+    Ok(has_sort_keys)
 }

@@ -13,8 +13,12 @@ pub use generated_filter::*;
 #[doc(hidden)]
 pub use generated_read::*;
 #[doc(hidden)]
-pub use guarded_updates::{__register_guarded_delete_table, __register_guarded_update_table};
-pub(crate) use guarded_updates::{is_guarded_delete_table, is_guarded_update_table};
+pub use guarded_updates::{
+    __register_guarded_delete_table, __register_guarded_update_table, __register_sort_keyed_table,
+};
+pub(crate) use guarded_updates::{
+    is_guarded_delete_table, is_guarded_update_table, is_sort_keyed_table,
+};
 mod authorized_page;
 pub use authorized_page::*;
 mod authorized_pagination;
@@ -88,6 +92,7 @@ mod schema_module;
 mod search;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
 mod set_delete;
+mod sort_keys;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
 pub use set_delete::{SetDeleteEntity, SetDeleteModel};
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
@@ -164,6 +169,7 @@ pub use scalar_policy::*;
 pub use schema_manager::*;
 pub use schema_module::*;
 pub use search::*;
+pub use sort_keys::*;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
 #[doc(hidden)]
 pub use write_pipeline::*;

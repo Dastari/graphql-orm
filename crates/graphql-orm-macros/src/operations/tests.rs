@@ -1138,4 +1138,151 @@ mod static_sql_template_tests {
             }
         }
     }
+
+    #[test]
+    fn sort_normalizer_write_sql_keeps_source_and_shadow_in_lockstep_across_backends() {
+        let lanes: &[(&str, &str)] = &[
+            #[cfg(feature = "sqlite")]
+            ("sqlite", ""),
+            #[cfg(feature = "postgres")]
+            ("postgres", ""),
+            #[cfg(feature = "mssql")]
+            ("mssql", r#", schema_policy = "external_writable""#),
+        ];
+        assert!(!lanes.is_empty());
+
+        for &(backend, policy_attr) in lanes {
+            let single_input: syn::DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(
+                    table = "devices",
+                    plural = "Devices",
+                    backend = "{backend}",
+                    upsert = "hostname",
+                    keyset = "ip_address asc, id asc"
+                    {policy_attr}
+                )]
+                struct Device {{
+                    #[primary_key]
+                    #[sortable]
+                    id: String,
+                    #[unique]
+                    hostname: String,
+                    #[sortable]
+                    #[graphql_orm(
+                        sort_normalizer = graphql_orm::graphql::orm::IpAddrSortNormalizer,
+                        sort_column = "ip_address__sort"
+                    )]
+                    ip_address: Option<String>,
+                }}
+                "#
+            ))
+            .unwrap();
+            let generated = generate_graphql_operations(&single_input)
+                .expect("single-key sort-keyed operations generate")
+                .to_string();
+
+            let insert_sql = extract_const_str(&generated, "__GOM_INSERT_SQL");
+            assert_eq!(
+                insert_sql.contains("ip_address"),
+                insert_sql.contains("ip_address__sort"),
+                "INSERT SQL parity failed for {backend}: {insert_sql}"
+            );
+            assert!(
+                insert_sql.contains("ip_address__sort"),
+                "INSERT SQL missing shadow for {backend}: {insert_sql}"
+            );
+
+            let upsert_sql = extract_const_str(&generated, "__GOM_UPSERT_SQL");
+            assert_eq!(
+                upsert_sql.contains("ip_address"),
+                upsert_sql.contains("ip_address__sort"),
+                "UPSERT SQL parity failed for {backend}: {upsert_sql}"
+            );
+            match backend {
+                "sqlite" | "postgres" => {
+                    assert!(
+                        upsert_sql.contains("\"ip_address\" = EXCLUDED.\"ip_address\", \"ip_address__sort\" = EXCLUDED.\"ip_address__sort\""),
+                        "UPSERT DO UPDATE SET missing shadow for {backend}: {upsert_sql}"
+                    );
+                }
+                "mssql" => {
+                    assert!(
+                        upsert_sql.contains("target.[ip_address] = source.[ip_address], target.[ip_address__sort] = source.[ip_address__sort]"),
+                        "MSSQL temp-table UPSERT missing shadow for {backend}: {upsert_sql}"
+                    );
+                }
+                _ => unreachable!(),
+            }
+
+            // UPDATE assignments emit both source and shadow set clauses.
+            let update_start = generated
+                .find("fn __gom_push_update_assignments")
+                .expect("update helper emitted");
+            let update_end = generated[update_start..]
+                .find("const __GOM_UPDATE_FIELDS")
+                .unwrap()
+                + update_start;
+            let update_body = &generated[update_start..update_end];
+            assert!(
+                update_body.contains("changed_fields . push (\"ip_address\")"),
+                "UPDATE missing source for {backend}: {update_body}"
+            );
+            assert!(
+                update_body.contains("changed_fields . push (\"ip_address__sort\")"),
+                "UPDATE missing shadow for {backend}: {update_body}"
+            );
+
+            // Keyset fingerprint and order route to shadow column.
+            assert!(
+                generated.contains("v1:ip_address__sort:asc:nulls_last,id:asc:nulls_last"),
+                "configured keyset fingerprint must name shadow column for {backend}"
+            );
+
+            // Composite-key entity: insert, insert_if_absent, upsert, update.
+            let composite_input: syn::DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(
+                    table = "tenant_devices",
+                    plural = "TenantDevices",
+                    backend = "{backend}",
+                    repository_mutations = true,
+                    upsert = "tenant_id, code"
+                    {policy_attr}
+                )]
+                struct TenantDevice {{
+                    #[primary_key]
+                    #[sortable]
+                    #[graphql_orm(auto_generated = false)]
+                    tenant_id: String,
+                    #[primary_key]
+                    #[sortable]
+                    #[graphql_orm(auto_generated = false)]
+                    code: String,
+                    #[sortable]
+                    #[graphql_orm(
+                        sort_normalizer = graphql_orm::graphql::orm::IpAddrSortNormalizer,
+                        sort_column = "ip_address__sort"
+                    )]
+                    ip_address: String,
+                }}
+                "#
+            ))
+            .unwrap();
+            let comp_generated = generate_graphql_operations(&composite_input)
+                .expect("composite-key sort-keyed operations generate")
+                .to_string();
+            for const_name in [
+                "__GOM_COMPOSITE_INSERT_SQL",
+                "__GOM_INSERT_IF_ABSENT_SQL",
+                "__GOM_UPSERT_SQL",
+            ] {
+                let sql = extract_const_str(&comp_generated, const_name);
+                assert!(
+                    sql.contains("ip_address") && sql.contains("ip_address__sort"),
+                    "{const_name} parity failed for {backend}: {sql}"
+                );
+            }
+        }
+    }
 }

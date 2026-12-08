@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: SortNormalizer::MAX_LEN must be between 1 and 256 bytes
+  --> tests/ui/sort_normalizer/max_len_zero.rs:14:10
+   |
+14 | #[derive(GraphQLEntity)]
+   |          ^^^^^^^^^^^^^ evaluation of `_` failed here

@@ -72,6 +72,21 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.317.0; `graphql-orm-macros` 0.317.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.228.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — Backup 0.40.0 propagates adapter-level
+  `OrmBackupAdapter::with_column_backup_policy` `Exclude` and `Redact`
+  overrides on sort-keyed source columns to `ColumnBackupPolicy::Exclude` on
+  their companion hidden sort-key shadow columns so normalized key bytes are
+  never leaked into backups (refs #1237).
+  [Migration](../../crates/graphql-orm-backup/MIGRATION.md#0390-to-0400-propagate-column-backup-policy-overrides-to-sort-key-shadow-columns)
+
+- **No action** — ORM / macros 0.318.0 adds opt-in canonical cross-backend sort
+  keys (`SortNormalizer`, `IpAddrSortNormalizer`,
+  `#[graphql_orm(sort_normalizer = ..., sort_column = "...")]`, hidden binary
+  shadow column and B-tree index, write/order/keyset routing, and
+  `Database::rebuild_sort_keys` / `verify_sort_keys`) with zero impact on
+  entities that do not opt in (refs #1237).
+  [Migration](../../MIGRATION.md#03180-canonical-cross-backend-sort-keys-with-sortnormalizer-and-ipaddrsortnormalizer)
+
 - **No action** — AI 0.228.0 (`0.226.0`–`0.227.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
   `orm_runtime_recovery.rs`, `orm_sessions.rs`, and `orm_budget.rs` monoliths

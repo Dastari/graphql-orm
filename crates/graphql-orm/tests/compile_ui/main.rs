@@ -51,6 +51,7 @@ mod semantic_catalogue_ui;
 mod server_only_keys_ui;
 mod simple_object_hidden_ui;
 mod skip_false_compat_ui;
+mod sort_normalizer_ui;
 mod spatial_field_ui;
 mod stable_type_id_ui;
 mod transform_write_ui;

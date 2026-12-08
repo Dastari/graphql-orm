@@ -10,6 +10,17 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.318.0 adds field attribute support for
+`#[graphql_orm(sort_normalizer = Path, sort_column = "...")]` paired with
+`#[sortable]` on `String` / `Option<String>` columns, emitting a hidden binary
+shadow column (`BLOB` / `BYTEA` / bucketed
+`VARBINARY(16 | 32 | 64 | 128 | 256)`, `VARBINARY(64)` for
+`IpAddrSortNormalizer`), a B-tree index,
+`SortKeyedEntity`, and write/order/keyset routing across SQLite, PostgreSQL,
+and SQL Server with compile-time misuse diagnostics and zero expansion overhead
+for entities without `sort_normalizer` (refs #1237). It aligns with
+[ORM 0.318.0](../../MIGRATION.md#03180-canonical-cross-backend-sort-keys-with-sortnormalizer-and-ipaddrsortnormalizer).
+
 Version 0.317.0 tightens `compose_schema_roots!` so per-set
 `graphql_orm_schema_target()` and `graphql_orm_backup_entities()` are emitted
 only for owned non-MSSQL root sets (`managed`, `plan_only`, and `validate_only`)

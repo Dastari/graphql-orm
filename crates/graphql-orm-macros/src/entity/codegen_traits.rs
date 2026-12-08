@@ -45,6 +45,7 @@ fn emit_shared_entity_traits(
     let search_relation_field_checks = &accum.search_relation_field_checks;
     let subscription_field_policy_arms = &accum.subscription_field_policy_arms;
     let relation_target_checks = &accum.relation_target_checks;
+    let sort_key_const_asserts = &accum.sort_key_const_asserts;
 
     let default_sort = &parts.default_sort;
     let primary_key = &parts.primary_key;
@@ -108,6 +109,7 @@ fn emit_shared_entity_traits(
         #policy_object_witness
         #search_schema_impl
         #searchable_entity_impl
+        #(#sort_key_const_asserts)*
     };
 
     let database_entity_impl = quote! {
@@ -331,6 +333,9 @@ pub(super) fn emit_full_entity_traits(
         derived_order_present_checks,
         derived_order_clock_checks,
         derived_order_sort_arms,
+        sort_key_columns,
+        sort_key_binds,
+        sort_key_pk_binds,
         ..
     } = accum;
 
@@ -348,6 +353,34 @@ pub(super) fn emit_full_entity_traits(
         object_impl,
         ..
     } = parts;
+
+    let sort_keyed_entity_impl = if sort_key_columns.is_empty() {
+        quote! {}
+    } else {
+        quote! {
+            impl ::graphql_orm::graphql::orm::SortKeyedEntity for #struct_name {
+                const SORT_KEYS: &'static [::graphql_orm::graphql::orm::SortKeyColumn] = &[
+                    #(#sort_key_columns),*
+                ];
+
+                fn __gom_sort_key_binds(
+                    &self,
+                ) -> ::std::vec::Vec<(&'static str, ::graphql_orm::graphql::orm::SqlValue)> {
+                    ::std::vec![#(#sort_key_binds),*]
+                }
+
+                #[allow(unused_mut)]
+                fn __gom_sort_key_primary_key_values(
+                    &self,
+                ) -> ::graphql_orm::Result<::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>> {
+                    let mut bind_values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> =
+                        ::std::vec::Vec::new();
+                    #(#sort_key_pk_binds)*
+                    ::core::result::Result::Ok(bind_values)
+                }
+            }
+        }
+    };
 
     let keyset_filter_identity_impl = if has_repository_entity_attribute(&input.attrs) {
         quote! {}
@@ -1389,6 +1422,8 @@ pub(super) fn emit_full_entity_traits(
         }
 
         #schema_and_entity_impls
+
+        #sort_keyed_entity_impl
 
         impl ::graphql_orm::graphql::orm::FromSqlRow<#backend_marker> for #struct_name {
             fn from_row(row: &#row_type) -> ::graphql_orm::Result<Self> {

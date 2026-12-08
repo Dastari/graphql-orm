@@ -14,6 +14,46 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.318.0
+
+- **No action** (refs #1237). Add opt-in canonical cross-backend sort keys via
+  `SortNormalizer` and built-in `IpAddrSortNormalizer`:
+  - `graphql-orm`: add `SortNormalizer`, `IpAddrSortNormalizer`
+    (`ID = "graphql_orm.ip_addr.v1"`, `MAX_LEN = 64`: `0x04 || 4B` IPv4 <
+    `0x06 || 16B` IPv6 < `0xFF || raw_utf8[..63]` unparseable),
+    `SortKeyColumn`, `SortKeyedEntity`, `SortKeyRebuildOptions`,
+    `SortKeyRebuildReport`, and explicit host-run
+    `Database::rebuild_sort_keys` / `Database::verify_sort_keys` with batched
+    primary-key keyset locking reads; register sort-keyed tables and fail closed
+    with `RuntimeSchemaDiagnosticCode::UnsupportedCapability` in Runtime Schema
+    IR.
+  - `graphql-orm-macros`: support
+    `#[graphql_orm(sort_normalizer = Path, sort_column = "...")]` paired with
+    `#[sortable]` on `String` / `Option<String>` fields, emitting a hidden
+    nullable binary shadow column (`BLOB` / `BYTEA` / bucketed
+    `VARBINARY(16 | 32 | 64 | 128 | 256)`, `VARBINARY(64)` for
+    `IpAddrSortNormalizer`), a B-tree index, and `SortKeyedEntity` only on
+    opted-in entities (zero expansion overhead for entities without
+    `sort_normalizer`); reject `sort_normalizer` at compile time on
+    `on_delete = "set_null"` foreign-key fields and aliased physical columns;
+    route `OrderBy`, relation `orderBy`, keyset pagination
+    (`KeysetValue::Bytes`), and every GraphQL/repository/composite/append-only/
+    CAS write path (after `WriteInputTransform`) to the shadow column while
+    preserving `read_policy`, stripping shadow columns from `MutationHook`
+    `changes` (preserving `sensitive` redaction on source fields), preserving
+    `#[backup(...)]` semantics, and maintaining zero GraphQL SDL / catalogue /
+    client-metadata exposure.
+  - `graphql-orm-backup` `0.40.0`: propagate adapter-level
+    `OrmBackupAdapter::with_column_backup_policy` `Exclude` / `Redact` overrides
+    on a sort-keyed source column to `ColumnBackupPolicy::Exclude` on its
+    companion sort-key shadow column so normalized key bytes are never leaked
+    into backups.
+  - Add
+    [ADR-0017](docs/decisions/ADR-0017-stored-canonical-sort-keys.md),
+    [canonical-sort-keys.md](docs/reference/graphql-orm/canonical-sort-keys.md),
+    and
+    [add-canonical-sort-key.md](docs/how-to/add-canonical-sort-key.md).
+
 ## Unreleased - ORM/macros 0.317.0
 
 - **No action** (fixes #247). Tighten `compose_schema_roots!` per-set

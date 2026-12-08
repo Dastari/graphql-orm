@@ -150,6 +150,20 @@ pub trait OrmBackend: Copy + Clone + Send + Sync + 'static {
     ///
     /// Returns a driver error if the column is missing or cannot be decoded.
     fn try_get_optional_string(row: &Self::Row, column: &str) -> crate::Result<Option<String>>;
+    /// Decode a named binary column and return `None` for SQL `NULL`.
+    ///
+    /// Out-of-tree backends default to an unsupported error to preserve source
+    /// compatibility.
+    ///
+    /// # Errors
+    ///
+    /// Returns a driver error if the column is missing, unsupported, or cannot
+    /// be decoded as bytes.
+    fn try_get_optional_bytes(_row: &Self::Row, _column: &str) -> crate::Result<Option<Vec<u8>>> {
+        Err(sqlx::Error::Protocol(
+            "try_get_optional_bytes unsupported by backend".into(),
+        ))
+    }
 
     /// Render the dialect's placeholder for a one-based bind index.
     fn placeholder(index: usize) -> String {
@@ -639,6 +653,11 @@ impl OrmBackend for SqliteBackend {
         use sqlx::Row;
         row.try_get(column)
     }
+
+    fn try_get_optional_bytes(row: &Self::Row, column: &str) -> crate::Result<Option<Vec<u8>>> {
+        use sqlx::Row;
+        row.try_get(column)
+    }
 }
 
 #[cfg(feature = "sqlite")]
@@ -1019,6 +1038,11 @@ impl OrmBackend for PostgresBackend {
         use sqlx::Row;
         row.try_get(column)
     }
+
+    fn try_get_optional_bytes(row: &Self::Row, column: &str) -> crate::Result<Option<Vec<u8>>> {
+        use sqlx::Row;
+        row.try_get(column)
+    }
 }
 
 #[cfg(feature = "postgres")]
@@ -1267,6 +1291,10 @@ impl OrmBackend for MssqlBackend {
 
     fn try_get_optional_string(row: &Self::Row, column: &str) -> crate::Result<Option<String>> {
         <String as crate::db::mssql::MssqlScalar>::try_get_optional(row, column)
+    }
+
+    fn try_get_optional_bytes(row: &Self::Row, column: &str) -> crate::Result<Option<Vec<u8>>> {
+        <Vec<u8> as crate::db::mssql::MssqlScalar>::try_get_optional(row, column)
     }
 }
 
