@@ -10,6 +10,31 @@ supersedes: []
 
 # Migration Guide
 
+## 0.219.0 to 0.221.0: internal `orm_tools` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization, tenant/session
+scoping, consequential-tool-call, approval-preview, egress-route, idempotency,
+and content-protection invariants, runtime behavior, and persistence schemas
+are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):** `src/orm_tools.rs` is now a 34-line Rust
+  2018+ module root with 13 production submodules (`types`, `support`,
+  `application`, `unexecuted_failure`, `broker_support`, `broker`, `execution`,
+  `consequential`, `consequential_native`, `consequential_execution`, `media`,
+  `native_preflight`, and `task_context`) and 1 unit-test submodule
+  (`broker_correction_tests`) under `src/orm_tools/`. The module root
+  explicitly re-exports all 12 public items
+  (`AiApplicationToolCallContext`, `AiApplicationToolCallLimits`,
+  `AiApplicationToolCallState`, `AiApplicationToolDisposition`,
+  `AiCanonicalActionPreviewBuilder`, `AiConsequentialToolCallOutcome`,
+  `AiDurableApplicationToolOutcome`, `AiPersistedApplicationToolCall`,
+  `AiRequestedConsequentialToolCall`, `AiToolResultEgressRoute`,
+  `OrmAiApplicationToolCallService`, and `OrmAiConsequentialToolCallService`)
+  plus crate-private items with no glob re-exports.
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.216.0 to 0.219.0: internal `orm_approvals`, `orm_background`, and `orm_coordinator` module decompositions
 
 **No action.** Public Rust APIs, GraphQL SDL, authorization, tenant/session

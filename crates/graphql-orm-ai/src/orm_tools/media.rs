@@ -1,11 +1,25 @@
 //! Current protected source loading. These paths never execute application effects.
 
-use super::*;
+use uuid::Uuid;
+
+use crate::persistence::{
+    AiMessageBlockRecord, AiMessageBlockRecordWhereInput, AiMessageRecord, AiRunRecord,
+    AiRunStepRecord, AiSessionRecord, AiToolCallRecord, AiToolResultSourceRecord,
+    AiToolResultSourceRecordWhereInput,
+};
 use crate::tool_media::RetainedToolResultSource;
 use crate::{
-    AiResolvedToolImage, AiToolExecutionProvenance, AiToolImageReference,
-    AiToolResultDisclosureContext, AiToolResultDisclosurePurpose,
+    AiEgressCapability, AiEgressManifest, AiError, AiResolvedToolImage, AiRunLease, AiScope,
+    AiSourceTrust, AiToolCallId, AiToolDescriptor, AiToolExecutionProvenance, AiToolId,
+    AiToolImageReference, AiToolResultDisclosureContext, AiToolResultDisclosurePurpose,
+    DataClassification,
 };
+
+use super::application::OrmAiApplicationToolCallService;
+use super::support::{
+    canonical_json_hash, classification_value, protection_context, validate_session_binding,
+};
+use super::types::AiApplicationToolCallContext;
 
 pub(super) struct RetainedDisclosure {
     pub(super) protected_result: serde_json::Value,
