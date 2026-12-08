@@ -3,7 +3,7 @@ use super::super::{DefaultWriteBackend, OrmBackend, WriteBackend};
 use super::auth_context::DbAuthContext;
 use super::helpers::{
     REDACTED_EVENT_VALUE, entity_has_sensitive_fields, entity_has_sensitive_primary_key,
-    redact_mutation_changes,
+    filter_sort_key_shadow_changes, has_sort_key_shadow_changes, redact_mutation_changes,
 };
 use super::mutation_query::ReadScope;
 use super::mutation_types::{MutationEvent, MutationLimit, TransactionMode};
@@ -1190,17 +1190,24 @@ where
         super::super::ensure_write_allowed()
             .map_err(crate::graphql::errors::OrmPublicError::into_graphql_error)?;
         if let Some(hook) = self.db.mutation_hook() {
-            let redacted_event = policies
-                .filter(|policies| entity_has_sensitive_fields(policies))
-                .map(|policies| {
-                    let mut copy = event.clone();
+            let needs_redaction = policies.is_some_and(entity_has_sensitive_fields);
+            let has_shadow_changes = has_sort_key_shadow_changes(event.metadata, &event.changes);
+            let sanitized_event = (needs_redaction || has_shadow_changes).then(|| {
+                let mut copy = event.clone();
+                if has_shadow_changes {
+                    copy.changes = filter_sort_key_shadow_changes(event.metadata, copy.changes);
+                }
+                if let Some(policies) =
+                    policies.filter(|policies| entity_has_sensitive_fields(policies))
+                {
                     if entity_has_sensitive_primary_key(event.metadata, policies) {
                         copy.id = REDACTED_EVENT_VALUE.to_string();
                     }
                     copy.changes = redact_mutation_changes(event.metadata, policies, copy.changes);
-                    copy
-                });
-            let hook_event = redacted_event.as_ref().unwrap_or(event);
+                }
+                copy
+            });
+            let hook_event = sanitized_event.as_ref().unwrap_or(event);
             // Restore the origin even on refusal or cancellation, including nested hooks.
             struct HookDepth(std::sync::Arc<std::sync::atomic::AtomicUsize>);
             impl Drop for HookDepth {

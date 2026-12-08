@@ -1,0 +1,5 @@
+error: sort_normalizer cannot be used on field `ip_address` because it shares physical column `ip_address` with field `ip_alias`: writes through the aliased field would bypass the sort-key shadow column
+  --> tests/ui/sort_normalizer/aliased_column.rs:10:45
+   |
+10 |     #[graphql_orm(db_column = "ip_address", sort_normalizer = IpAddrSortNormalizer)]
+   |                                             ^^^^^^^^^^^^^^^

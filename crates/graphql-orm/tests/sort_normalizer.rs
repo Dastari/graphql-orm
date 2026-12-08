@@ -1474,7 +1474,7 @@ mod security_ir_and_backup {
         .await
         .unwrap();
 
-        // Sensitive propagation: mutation hook must see BOTH source and shadow redacted.
+        // Sensitive propagation + m2: mutation hook sees redacted source and NEVER sees shadow.
         {
             let guard = captured.lock().unwrap();
             let ip_changes: Vec<&SqlValue> = guard
@@ -1488,18 +1488,15 @@ mod security_ir_and_backup {
                 .map(|(_, v)| v)
                 .collect();
             assert!(!ip_changes.is_empty());
-            assert!(!shadow_changes.is_empty());
+            assert!(
+                shadow_changes.is_empty(),
+                "internal shadow column leaked into sensitive MutationHook changes: {shadow_changes:?}"
+            );
             assert!(
                 ip_changes
                     .iter()
                     .all(|v| **v == SqlValue::String("[redacted]".to_string())),
                 "source not redacted: {ip_changes:?}"
-            );
-            assert!(
-                shadow_changes
-                    .iter()
-                    .all(|v| **v == SqlValue::String("[redacted]".to_string())),
-                "shadow not redacted: {shadow_changes:?}"
             );
         }
 
@@ -1915,5 +1912,199 @@ mod security_ir_and_backup {
             .await
             .unwrap();
         assert_eq!(red_verify_after.mismatched, 0);
+    }
+
+    // m2 + n1: MutationHook changes exclude internal shadow columns across insert/update/upsert/GraphQL
+    // while keeping trailing fields aligned, and source ColumnDef precedes shadow ColumnDef.
+    #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[graphql_entity(
+        table = "hook_clean_devices",
+        plural = "HookCleanDevices",
+        backend = "sqlite",
+        upsert = "code",
+        policy = "open"
+    )]
+    pub struct HookCleanDevice {
+        #[primary_key]
+        #[sortable]
+        pub id: String,
+        #[unique]
+        #[sortable]
+        pub code: String,
+        #[sortable]
+        #[graphql_orm(sort_normalizer = IpAddrSortNormalizer)]
+        pub ip_address: Option<String>,
+        #[sortable]
+        pub trailing_label: String,
+    }
+
+    mod hook_clean_schema {
+        use super::*;
+        schema_roots! {
+            entities: [HookCleanDevice],
+        }
+    }
+
+    #[tokio::test]
+    async fn mutation_hook_changes_exclude_shadow_columns_and_preserve_field_alignment() {
+        // n1: source ColumnDef MUST precede its shadow ColumnDef so rust_name lookups find source first.
+        let cols = HookCleanDevice::columns();
+        let src_pos = cols
+            .iter()
+            .position(|c| c.name == "ip_address")
+            .expect("source ColumnDef");
+        let shadow_pos = cols
+            .iter()
+            .position(|c| c.name == "ip_address__sort")
+            .expect("shadow ColumnDef");
+        assert!(
+            src_pos < shadow_pos,
+            "source ColumnDef ({src_pos}) must precede shadow ColumnDef ({shadow_pos})"
+        );
+        let first_by_rust_name = HookCleanDevice::metadata()
+            .fields
+            .iter()
+            .find(|f| f.rust_name == "ip_address")
+            .expect("ip_address field");
+        assert_eq!(first_by_rust_name.name, "ip_address");
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut db = Database::builder(pool)
+            .schema_policy(SchemaPolicy::Managed)
+            .build();
+        db.set_mutation_hook(CapturingHook {
+            events: captured.clone(),
+        });
+        apply_entities(
+            &db,
+            "v1_hook_clean",
+            &[HookCleanDevice::metadata()],
+            ApplyOptions::default(),
+        )
+        .await;
+
+        // 1. Repository insert
+        let created = HookCleanDevice::insert(
+            &db,
+            CreateHookCleanDeviceInput {
+                code: "dev-1".to_string(),
+                ip_address: Some("192.0.2.10".to_string()),
+                trailing_label: "after-insert".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+
+        // 2. Repository update
+        HookCleanDevice::update_by_id(
+            &db,
+            &created.id,
+            UpdateHookCleanDeviceInput {
+                code: None,
+                ip_address: Some(Some("192.0.2.20".to_string())),
+                trailing_label: Some("after-update".to_string()),
+            },
+        )
+        .await
+        .unwrap();
+
+        // 3. Repository upsert (update branch)
+        HookCleanDevice::upsert(
+            &db,
+            CreateHookCleanDeviceInput {
+                code: "dev-1".to_string(),
+                ip_address: Some("192.0.2.30".to_string()),
+                trailing_label: "after-upsert".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+
+        // 4. GraphQL create & update
+        let schema = hook_clean_schema::schema_builder(db.clone()).finish();
+        let gql_create = schema
+            .execute(
+                Request::new(
+                    r#"mutation {
+                    createHookCleanDevice(input: {
+                        code: "dev-2",
+                        ipAddress: "10.0.0.5",
+                        trailingLabel: "gql-create"
+                    }) { hookCleanDevice { id } }
+                }"#,
+                )
+                .data(AuthSubject::new("u1")),
+            )
+            .await;
+        assert!(gql_create.errors.is_empty(), "{:?}", gql_create.errors);
+        let gql_id =
+            gql_create.data.into_json().unwrap()["createHookCleanDevice"]["hookCleanDevice"]["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+
+        let gql_update = schema
+            .execute(
+                Request::new(format!(
+                    r#"mutation {{
+                    updateHookCleanDevice(id: "{gql_id}", input: {{
+                        ipAddress: "10.0.0.9",
+                        trailingLabel: "gql-update"
+                    }}) {{ hookCleanDevice {{ id }} }}
+                }}"#
+                ))
+                .data(AuthSubject::new("u1")),
+            )
+            .await;
+        assert!(gql_update.errors.is_empty(), "{:?}", gql_update.errors);
+
+        // Verify shadow columns WERE written in SQL for all rows!
+        let verify = db.verify_sort_keys::<HookCleanDevice>().await.unwrap();
+        assert_eq!(verify.scanned, 2);
+        assert_eq!(verify.mismatched, 0);
+
+        // Inspect all captured MutationHook changes across all 5 writes:
+        // - ip_address__sort must NEVER appear;
+        // - ip_address and trailing_label must have their exact unshifted values!
+        let guard = captured.lock().unwrap();
+        assert!(
+            guard.iter().all(|(field, _)| field != "ip_address__sort"),
+            "internal shadow column leaked into MutationHook changes: {guard:?}"
+        );
+        let ips: Vec<&SqlValue> = guard
+            .iter()
+            .filter(|(f, _)| f == "ip_address")
+            .map(|(_, v)| v)
+            .collect();
+        assert_eq!(
+            ips,
+            vec![
+                &SqlValue::String("192.0.2.10".to_string()),
+                &SqlValue::String("192.0.2.20".to_string()),
+                &SqlValue::String("192.0.2.30".to_string()),
+                &SqlValue::String("10.0.0.5".to_string()),
+                &SqlValue::String("10.0.0.9".to_string()),
+            ]
+        );
+        let labels: Vec<&SqlValue> = guard
+            .iter()
+            .filter(|(f, _)| f == "trailing_label")
+            .map(|(_, v)| v)
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                &SqlValue::String("after-insert".to_string()),
+                &SqlValue::String("after-update".to_string()),
+                &SqlValue::String("after-upsert".to_string()),
+                &SqlValue::String("gql-create".to_string()),
+                &SqlValue::String("gql-update".to_string()),
+            ]
+        );
     }
 }

@@ -949,19 +949,40 @@ fn validate_sort_normalizer_fields(
         }
     };
 
-    let mut persisted_cols = std::collections::HashSet::new();
+    let mut persisted_cols: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut set_null_fk_fields: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     for parsed in parsed_fields {
-        if parsed.meta.is_relation || parsed.meta.skip_db {
-            continue;
-        }
         let rust_name = parsed
             .field
             .ident
             .as_ref()
             .expect("named field")
             .to_string();
+        if parsed.meta.is_relation {
+            if parsed.meta.relation_on_delete.as_deref() == Some("set_null") {
+                let source_fields = parsed.meta.relation_from_fields.clone().unwrap_or_else(|| {
+                    vec![parsed.meta.relation_from.clone().unwrap_or_else(|| {
+                        super::helpers::default_relation_source_field(parsed_fields)
+                    })]
+                });
+                for source_field in source_fields {
+                    set_null_fk_fields
+                        .entry(source_field)
+                        .or_insert_with(|| rust_name.clone());
+                }
+            }
+            continue;
+        }
+        if parsed.meta.skip_db {
+            continue;
+        }
         let db_col = parsed.meta.db_column.as_deref().unwrap_or(&rust_name);
-        persisted_cols.insert(normalize_col_key(db_col));
+        persisted_cols
+            .entry(normalize_col_key(db_col))
+            .or_default()
+            .push(rust_name);
     }
 
     let mut seen_shadow_cols = std::collections::HashSet::new();
@@ -1087,6 +1108,14 @@ fn validate_sort_normalizer_fields(
                 "sort_normalizer cannot be combined with transform(read = ...)",
             ));
         }
+        if let Some(relation_name) = set_null_fk_fields.get(&rust_name) {
+            return Err(syn::Error::new(
+                span,
+                format!(
+                    "sort_normalizer cannot be used on field `{rust_name}` referenced by relation `{relation_name}` with on_delete = \"set_null\": database-level ON DELETE SET NULL clears the source column without clearing the sort-key shadow column"
+                ),
+            ));
+        }
         if is_external && meta.sort_column.is_none() {
             return Err(syn::Error::new(
                 span,
@@ -1095,6 +1124,18 @@ fn validate_sort_normalizer_fields(
         }
 
         let db_col = meta.db_column.as_deref().unwrap_or(&rust_name);
+        let source_col_key = normalize_col_key(db_col);
+        if let Some(other_field) = persisted_cols
+            .get(&source_col_key)
+            .and_then(|names| names.iter().find(|other| other.as_str() != rust_name))
+        {
+            return Err(syn::Error::new(
+                span,
+                format!(
+                    "sort_normalizer cannot be used on field `{rust_name}` because it shares physical column `{db_col}` with field `{other_field}`: writes through the aliased field would bypass the sort-key shadow column"
+                ),
+            ));
+        }
         let shadow_col = meta
             .resolved_sort_column(db_col)
             .expect("sort_normalizer is present");
@@ -1131,7 +1172,7 @@ fn validate_sort_normalizer_fields(
             "sort_column",
         )?;
         let shadow_key = normalize_col_key(&shadow_col);
-        if persisted_cols.contains(&shadow_key) || !seen_shadow_cols.insert(shadow_key) {
+        if persisted_cols.contains_key(&shadow_key) || !seen_shadow_cols.insert(shadow_key) {
             return Err(syn::Error::new(
                 col_span,
                 format!(

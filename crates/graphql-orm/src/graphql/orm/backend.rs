@@ -159,8 +159,10 @@ pub trait OrmBackend: Copy + Clone + Send + Sync + 'static {
     ///
     /// Returns a driver error if the column is missing, unsupported, or cannot
     /// be decoded as bytes.
-    fn try_get_optional_bytes(_row: &Self::Row, column: &str) -> crate::Result<Option<Vec<u8>>> {
-        Err(sqlx::Error::ColumnNotFound(column.to_string()))
+    fn try_get_optional_bytes(_row: &Self::Row, _column: &str) -> crate::Result<Option<Vec<u8>>> {
+        Err(sqlx::Error::Protocol(
+            "try_get_optional_bytes unsupported by backend".into(),
+        ))
     }
 
     /// Render the dialect's placeholder for a one-based bind index.

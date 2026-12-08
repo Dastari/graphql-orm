@@ -3,12 +3,27 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-08
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.40.0
+
+- **Propagate adapter column policy overrides to sort-key shadow columns (No
+  action for entities without `sort_normalizer`; refs #1237):**
+  - When `OrmBackupAdapter::with_column_backup_policy` overrides a sort-keyed
+    source column to `ColumnBackupPolicy::Exclude` or
+    `ColumnBackupPolicy::Redact`, the adapter now automatically applies
+    `ColumnBackupPolicy::Exclude` to its companion hidden sort-key shadow column
+    (`__sort` or explicit `sort_column`) so normalized key bytes are never
+    leaked into backup exports.
+  - Attempting to weaken the companion shadow column back to `Include` or
+    `Redact` fails closed with `BackupError::InvalidColumnBackupPolicyOverride`;
+    pairing `Exclude` explicitly on the shadow column remains accepted.
+  - [Migration](MIGRATION.md#0390-to-0400-propagate-column-backup-policy-overrides-to-sort-key-shadow-columns).
 
 ## Unreleased - 0.39.0
 

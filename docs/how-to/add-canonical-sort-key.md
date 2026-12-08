@@ -24,9 +24,9 @@ Ensure the field is `String` or `Option<String>`, has `#[sortable]`, and add
 `sort_normalizer`:
 
 ```rust
-use graphql_orm::IpAddrSortNormalizer;
+use graphql_orm::prelude::*;
 
-#[derive(GraphQLEntity, SimpleObject)]
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[graphql_entity(table = "devices", schema_policy = "managed")]
 pub struct Device {
     #[primary_key]
@@ -55,7 +55,9 @@ pub ip_address: Option<String>,
 For owned schemas (`managed` / `plan_only`), run your normal schema migration
 plan and apply step. The plan emits only:
 
-1. One nullable binary column (`BLOB` / `BYTEA` / `VARBINARY(MAX_LEN)`).
+1. One nullable binary column (`BLOB` / `BYTEA` / bucketed
+   `VARBINARY(16 | 32 | 64 | 128 | 256)`, e.g. `VARBINARY(64)` for
+   `IpAddrSortNormalizer`).
 2. One non-unique B-tree index on that shadow column.
 
 Existing rows initially have `NULL` in the shadow column; every new write
@@ -67,7 +69,7 @@ Run `Database::rebuild_sort_keys` from a host migration task or administrative
 command:
 
 ```rust
-use graphql_orm::SortKeyRebuildOptions;
+use graphql_orm::graphql::orm::SortKeyRebuildOptions;
 
 let report = db
     .rebuild_sort_keys::<Device>(SortKeyRebuildOptions {
@@ -95,9 +97,7 @@ tracing::info!(
 Confirm that zero rows remain `NULL` or drifted:
 
 ```rust
-let verification = db
-    .verify_sort_keys::<Device>(SortKeyRebuildOptions::default())
-    .await?;
+let verification = db.verify_sort_keys::<Device>().await?;
 
 assert_eq!(verification.mismatched, 0);
 assert_eq!(verification.updated, 0);

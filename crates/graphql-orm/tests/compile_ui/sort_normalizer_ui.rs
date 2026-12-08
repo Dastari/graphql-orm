@@ -19,4 +19,6 @@ fn sort_normalizer_misuse_is_rejected_at_compile_time() {
     cases.compile_fail("tests/ui/sort_normalizer/external_missing_sort_column.rs");
     cases.compile_fail("tests/ui/sort_normalizer/max_len_zero.rs");
     cases.compile_fail("tests/ui/sort_normalizer/max_len_overflow.rs");
+    cases.compile_fail("tests/ui/sort_normalizer/set_null_fk.rs");
+    cases.compile_fail("tests/ui/sort_normalizer/aliased_column.rs");
 }

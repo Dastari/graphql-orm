@@ -43,46 +43,56 @@ boundaries.
 1. **Managed binary shadow column:** A field annotated with `#[sortable]` and
    `#[graphql_orm(sort_normalizer = Path)]` (plus optional
    `sort_column = "..."`) declares a single hidden, nullable binary shadow
-   column (`BLOB` on SQLite, `BYTEA` on PostgreSQL, `VARBINARY(MAX_LEN)` on
-   SQL Server) with a default name of `<db_column>__sort` and an ordinary B-tree
-   index. Bytewise lexicographical comparison on binary columns is identical
-   across SQLite, PostgreSQL, and SQL Server.
+   column (`BLOB` on SQLite, `BYTEA` on PostgreSQL, and bucketed
+   `VARBINARY(16 | 32 | 64 | 128 | 256)` on SQL Server—`VARBINARY(64)` for
+   `IpAddrSortNormalizer`) with a default name of `<db_column>__sort` and an
+   ordinary B-tree index. Bytewise lexicographical comparison on binary columns
+   is identical across SQLite, PostgreSQL, and SQL Server.
 2. **Pure Rust `SortNormalizer` contract:** Normalization is defined by a
    synchronous, deterministic, total Rust trait (`SortNormalizer<T: ?Sized = str>`)
    with a stable versioned `ID: &'static str` and a bounded `MAX_LEN: usize`
-   (`1..=1024`, enforced at compile time). `graphql-orm` ships one built-in
-   normalizer, `IpAddrSortNormalizer` (`ID = "graphql_orm.ip_addr.v1"`,
-   `MAX_LEN = 64`), encoding valid IPv4 as `0x04 || 4B`, valid IPv6 as
-   `0x06 || 16B`, and unparseable strings as `0xFF || raw_utf8[..63]` so
-   IPv4 < IPv6 < unparseable across every backend without failing writes.
+   (`1..=256`, enforced at compile time; custom normalizers with `MAX_LEN > 64`
+   on SQL Server tables with very wide composite clustered keys should verify
+   staying within SQL Server's 1,700-byte nonclustered index key limit).
+   `graphql-orm` ships one built-in normalizer, `IpAddrSortNormalizer`
+   (`ID = "graphql_orm.ip_addr.v1"`, `MAX_LEN = 64`), encoding valid IPv4 as
+   `0x04 || 4B`, valid IPv6 as `0x06 || 16B`, and unparseable strings as
+   `0xFF || raw_utf8[..63]` so IPv4 < IPv6 < unparseable across every backend
+   without failing writes.
 3. **Write-time maintenance in Rust (Invariant I1):** Every ORM write path
-   (GraphQL create/update/upsert/bulk/nested/dependent-delete `SET NULL`,
-   repository insert/insert-if-absent/upsert/update/patch/bulk/CAS, append-only
-   insert, and composite-key writes) computes and binds the shadow column in
-   Rust after `WriteInputTransform` runs and before SQL execution. Source fields
-   with SQL `default` expressions or `#[transform(read = ...)]` are rejected at
-   compile time so SQL defaults cannot bypass Rust normalization.
+   (GraphQL create/update/upsert/bulk/nested create, repository
+   insert/insert-if-absent/upsert/update/patch/bulk/CAS, append-only insert, and
+   composite-key writes) computes and binds the shadow column in Rust after
+   `WriteInputTransform` runs and before SQL execution. Source fields with SQL
+   `default` expressions, `#[transform(read = ...)]`, aliased physical
+   `db_column`s, or foreign-key references from a relation declaring
+   `on_delete = "set_null"` are rejected at compile time so database-side
+   defaults, aliased writes, or `ON DELETE SET NULL` actions cannot bypass Rust
+   normalization.
 4. **Explicit host-run backfill and verification:** Schema migrations remain
    purely additive DDL (nullable column + index) with no breaking changes to
    `EntityMetadata` or `MigrationStep`. Hosts backfill existing rows and audit
    drift through `Database::rebuild_sort_keys::<E>(options)` (batched primary-key
    keyset scan with per-batch locking reads via `SelectLock::WriteDecision` /
    SQLite `TransactionMode::StateMachine`, updating only mismatched rows) and
-   `Database::verify_sort_keys::<E>(options)` (read-only dry-run audit allowed
-   under `ExternalReadOnly`).
+   `Database::verify_sort_keys::<E>()` (read-only dry-run audit allowed under
+   `ExternalReadOnly`).
 5. **Ordering and cursor routing only:** Generated `OrderBy`, relation
    `orderBy`, and keyset pagination route exclusively to the shadow column and
    encode normalized `KeysetValue::Bytes` values inside opaque cursors while
    retaining the source field's GraphQL `api_name`, `read_policy`, and
-   `sensitive` redaction. Raw SQL `WHERE` / `filter`, `#[unique]`, `DISTINCT`,
-   `GROUP BY`, `SearchDocument`, and `#[derived_scalar]` continue to target the
-   source column unchanged.
+   `sensitive` redaction (internal shadow columns are stripped from
+   `MutationHook` `changes` payloads). Raw SQL `WHERE` / `filter`, `#[unique]`,
+   `DISTINCT`, `GROUP BY`, `SearchDocument`, and `#[derived_scalar]` continue to
+   target the source column unchanged.
 6. **Zero exposure and fail-closed boundaries:** The shadow column is hidden
-   from GraphQL SDL, inputs, `SELECT` projections, subscriptions, operation /
-   semantic / resolver / client catalogues, and `RelationReadability`. Backup
-   policy mirrors the source field (`#[backup(include)]` includes the shadow
-   column; `exclude` and `redact` omit it so post-restore hosts run
-   `rebuild_sort_keys`). Externally owned schemas require an explicit
+   from GraphQL SDL, inputs, `SELECT` projections, subscriptions, `MutationHook`
+   `changes`, operation / semantic / resolver / client catalogues, and
+   `RelationReadability`. Backup policy mirrors the source field
+   (`#[backup(include)]` includes the shadow column; `#[backup(exclude)]`,
+   `#[backup(redact)]`, and adapter-level `with_column_backup_policy`
+   `Exclude` / `Redact` overrides exclude the shadow column so post-restore hosts
+   run `rebuild_sort_keys`). Externally owned schemas require an explicit
    `sort_column = "..."` declaration. Runtime Schema IR (`runtime_schema`)
    refuses sort-keyed entities with `UnsupportedCapability` until dynamic
    normalizer registration is designed separately.
@@ -98,9 +108,10 @@ boundaries.
   catalogue impact on entities that do not declare `sort_normalizer`.
 - Custom host normalizers use the exact same trait, write maintenance, and
   `rebuild_sort_keys` / `verify_sort_keys` machinery as `IpAddrSortNormalizer`.
-- Security and privacy guarantees (`read_policy`, `sensitive` redaction in hook
-  change payloads, `#[backup(exclude | redact)]`) stay intact with zero
-  shadow-column leakage.
+- Security and privacy guarantees (`read_policy`, `sensitive` redaction with
+  internal shadow columns omitted from hook change payloads, and
+  `#[backup(exclude | redact)]` / adapter-level column-policy overrides) stay
+  intact with zero shadow-column leakage.
 
 ### Negative
 

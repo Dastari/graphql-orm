@@ -1114,6 +1114,11 @@ fn collect_persisted_field(
             }
             _ => quote! { ::graphql_orm::graphql::orm::ColumnBackupPolicy::Include },
         };
+        // Ordering invariant: the source `ColumnDef` above MUST precede this
+        // shadow `ColumnDef` in `columns()`. Both entries share `rust_name` so
+        // `sensitive` redaction and backup override propagation can pair them,
+        // while `find(|c| c.rust_name == ...)` consumers expect the source column
+        // first.
         column_defs.push(quote! {
             ::graphql_orm::graphql::orm::ColumnDef {
                 name: #shadow_col,

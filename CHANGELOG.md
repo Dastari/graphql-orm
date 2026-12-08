@@ -30,14 +30,24 @@ for historical context.
   - `graphql-orm-macros`: support
     `#[graphql_orm(sort_normalizer = Path, sort_column = "...")]` paired with
     `#[sortable]` on `String` / `Option<String>` fields, emitting a hidden
-    nullable binary shadow column (`BLOB` / `BYTEA` / `VARBINARY(MAX_LEN)`), a
-    B-tree index, and `SortKeyedEntity` only on opted-in entities (zero
-    expansion overhead for entities without `sort_normalizer`); route `OrderBy`,
-    relation `orderBy`, keyset pagination (`KeysetValue::Bytes`), and every
-    GraphQL/repository/composite/append-only/CAS/dependent-delete write path
-    (after `WriteInputTransform`) to the shadow column while preserving
-    `read_policy`, `sensitive` redaction, `#[backup(...)]` semantics, and zero
-    GraphQL SDL / catalogue / client-metadata exposure.
+    nullable binary shadow column (`BLOB` / `BYTEA` / bucketed
+    `VARBINARY(16 | 32 | 64 | 128 | 256)`, `VARBINARY(64)` for
+    `IpAddrSortNormalizer`), a B-tree index, and `SortKeyedEntity` only on
+    opted-in entities (zero expansion overhead for entities without
+    `sort_normalizer`); reject `sort_normalizer` at compile time on
+    `on_delete = "set_null"` foreign-key fields and aliased physical columns;
+    route `OrderBy`, relation `orderBy`, keyset pagination
+    (`KeysetValue::Bytes`), and every GraphQL/repository/composite/append-only/
+    CAS write path (after `WriteInputTransform`) to the shadow column while
+    preserving `read_policy`, stripping shadow columns from `MutationHook`
+    `changes` (preserving `sensitive` redaction on source fields), preserving
+    `#[backup(...)]` semantics, and maintaining zero GraphQL SDL / catalogue /
+    client-metadata exposure.
+  - `graphql-orm-backup` `0.40.0`: propagate adapter-level
+    `OrmBackupAdapter::with_column_backup_policy` `Exclude` / `Redact` overrides
+    on a sort-keyed source column to `ColumnBackupPolicy::Exclude` on its
+    companion sort-key shadow column so normalized key bytes are never leaked
+    into backups.
   - Add
     [ADR-0017](docs/decisions/ADR-0017-stored-canonical-sort-keys.md),
     [canonical-sort-keys.md](docs/reference/graphql-orm/canonical-sort-keys.md),

@@ -9,7 +9,7 @@
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
 use super::WriteBackend;
-use super::core::{SqlValue, TransactionMode};
+use super::core::{BackupValueKind, EntityMetadata, FieldMetadata, SqlValue, TransactionMode};
 use super::dialect::{DatabaseBackend, SqlDialect};
 use super::query::{
     DatabaseEntity, FilterExpression, FromSqlRow, PaginationRequest, SelectLock, SortExpression,
@@ -32,10 +32,13 @@ use std::net::IpAddr;
 /// - **Versioned and stable**: changing the byte output for any input requires
 ///   a host-run [`crate::db::Database::rebuild_sort_keys`] pass (and bumping
 ///   [`Self::ID`] for diagnostics).
-/// - **Bounded length**: [`Self::MAX_LEN`] must be in `1..=256`, which selects
-///   the bounded `VARBINARY(n)` bucket on SQL Server. Keys longer than
-///   `Self::MAX_LEN` are truncated by the ORM; truncation may introduce ties,
-///   which keyset pagination resolves safely via the primary-key tiebreaker.
+/// - **Bounded, non-empty length**: [`Self::MAX_LEN`] must be in `1..=256`,
+///   which selects the bounded `VARBINARY(n)` bucket on SQL Server. Every
+///   returned key must be non-empty (`1..=MAX_LEN` bytes) so non-null keys
+///   remain distinguishable from SQL Server zero-padded comparisons. Keys
+///   longer than `Self::MAX_LEN` are truncated by the ORM; truncation may
+///   introduce ties, which keyset pagination resolves safely via the
+///   primary-key tiebreaker.
 /// - **SQL Server binary-padding parity**: SQL Server compares `VARBINARY`
 ///   values of different lengths by right-padding the shorter value with `0x00`
 ///   bytes (so `0x01 == 0x0100`). To preserve exact cross-backend ordering
@@ -139,11 +142,50 @@ pub const fn __sort_key_sql_type(backend: DatabaseBackend, max_len: usize) -> &'
 #[doc(hidden)]
 pub fn __compute_sort_key<N: SortNormalizer<str>>(value: &str) -> Vec<u8> {
     let mut key = N::sort_key(value);
+    debug_assert!(
+        !key.is_empty(),
+        "SortNormalizer `{}` returned an empty sort key; keys must be 1..=MAX_LEN bytes",
+        N::ID,
+    );
     let max_len = N::MAX_LEN.min(256);
     if key.len() > max_len {
         key.truncate(max_len);
     }
     key
+}
+
+/// Returns `true` when `field` is the hidden binary sort-key shadow column
+/// paired with a persisted source column on `metadata`.
+#[doc(hidden)]
+pub fn __is_sort_key_shadow_field(metadata: &EntityMetadata, field: &FieldMetadata) -> bool {
+    field.api_name.is_empty()
+        && !field.is_readable
+        && field.logical_type == BackupValueKind::Bytes
+        && metadata
+            .fields
+            .iter()
+            .any(|source| source.rust_name == field.rust_name && source.name != field.name)
+}
+
+/// Returns the physical column name of the sort-key shadow column paired with
+/// `source_column` on `metadata`, if any.
+#[doc(hidden)]
+pub fn __sort_key_shadow_column_for<'a>(
+    metadata: &'a EntityMetadata,
+    source_column: &str,
+) -> Option<&'a str> {
+    let source = metadata.fields.iter().find(|field| {
+        field.name == source_column && !__is_sort_key_shadow_field(metadata, field)
+    })?;
+    metadata
+        .fields
+        .iter()
+        .find(|field| {
+            field.rust_name == source.rust_name
+                && field.name != source.name
+                && __is_sort_key_shadow_field(metadata, field)
+        })
+        .map(|shadow| shadow.name)
 }
 
 /// Compute a nullable binary [`SqlValue`] bind for an `Option<String>` source.
@@ -213,6 +255,7 @@ impl Default for SortKeyRebuildOptions {
 
 /// Summary returned by [`crate::db::Database::rebuild_sort_keys`] and
 /// [`crate::db::Database::verify_sort_keys`].
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SortKeyRebuildReport {
     /// Total number of rows scanned across all batches.
@@ -373,6 +416,11 @@ impl<B: WriteBackend> crate::db::Database<B> {
                 for row in &rows {
                     let entity = T::from_row(row)?;
                     let pk_values = entity.__gom_sort_key_primary_key_values()?;
+                    if pk_values.len() != T::PRIMARY_KEYS.len() {
+                        return Err(sqlx::Error::Protocol(
+                            "SortKeyedEntity primary key value count mismatch".to_string(),
+                        ));
+                    }
                     let expected_binds = entity.__gom_sort_key_binds();
                     let mut row_mismatched = false;
                     for ((key_col, alias), (bind_col, expected_val)) in T::SORT_KEYS
@@ -682,5 +730,20 @@ mod tests {
             __sort_key_sql_value::<ShortNormalizer>(Some("abcdef")),
             SqlValue::Bytes(b"abcd".to_vec())
         );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "returned an empty sort key")]
+    fn compute_sort_key_debug_asserts_non_empty() {
+        struct EmptyNormalizer;
+        impl SortNormalizer<str> for EmptyNormalizer {
+            const ID: &'static str = "test.empty.v1";
+            const MAX_LEN: usize = 16;
+            fn sort_key(_value: &str) -> Vec<u8> {
+                Vec::new()
+            }
+        }
+        let _ = __compute_sort_key::<EmptyNormalizer>("anything");
     }
 }

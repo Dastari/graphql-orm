@@ -13,7 +13,9 @@ supersedes: []
 Version 0.318.0 adds field attribute support for
 `#[graphql_orm(sort_normalizer = Path, sort_column = "...")]` paired with
 `#[sortable]` on `String` / `Option<String>` columns, emitting a hidden binary
-shadow column (`BLOB` / `BYTEA` / `VARBINARY(MAX_LEN)`), a B-tree index,
+shadow column (`BLOB` / `BYTEA` / bucketed
+`VARBINARY(16 | 32 | 64 | 128 | 256)`, `VARBINARY(64)` for
+`IpAddrSortNormalizer`), a B-tree index,
 `SortKeyedEntity`, and write/order/keyset routing across SQLite, PostgreSQL,
 and SQL Server with compile-time misuse diagnostics and zero expansion overhead
 for entities without `sort_normalizer` (refs #1237). It aligns with

@@ -15,7 +15,9 @@ Version 0.318.0 adds opt-in canonical cross-backend sort keys via
 (`ID = "graphql_orm.ip_addr.v1"`, `MAX_LEN = 64`), `SortKeyColumn`,
 `SortKeyedEntity`, `SortKeyRebuildOptions`, `SortKeyRebuildReport`, and
 `Database::rebuild_sort_keys` / `Database::verify_sort_keys`, maintaining a
-hidden indexed binary shadow column (`BLOB` / `BYTEA` / `VARBINARY(MAX_LEN)`)
+hidden indexed binary shadow column (`BLOB` / `BYTEA` / bucketed
+`VARBINARY(16 | 32 | 64 | 128 | 256)`, `VARBINARY(64)` for
+`IpAddrSortNormalizer`)
 across all ORM write paths, `OrderBy`, relation `orderBy`, and keyset
 pagination with zero overhead on entities that do not opt in (refs #1237). See
 [Canonical cross-backend sort keys](../../docs/reference/graphql-orm/canonical-sort-keys.md),
