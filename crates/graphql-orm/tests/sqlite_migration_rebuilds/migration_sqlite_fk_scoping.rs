@@ -509,6 +509,49 @@ async fn preexisting_and_rebuild_induced_fk_violations_on_affected_tables_roll_b
         assert_eq!(idx_exists, 1, "DROP INDEX uq_parent_code must roll back");
     }
 
+    // Case F: CREATE UNIQUE INDEX activating a previously unenforceable foreign
+    // key under PRAGMA foreign_keys = OFF must bring the parent table (and its
+    // referencing child tables) into the check scope and roll back on orphaned
+    // child rows.
+    {
+        let db = setup(&[
+            "CREATE TABLE parent (id TEXT PRIMARY KEY NOT NULL, code TEXT NOT NULL)",
+            "CREATE TABLE child (id TEXT PRIMARY KEY NOT NULL, parent_code TEXT NOT NULL REFERENCES parent(code))",
+            "INSERT INTO parent (id, code) VALUES ('p1', 'c1')",
+        ])
+        .await?;
+        insert_orphan_row(
+            db.pool(),
+            "INSERT INTO child (id, parent_code) VALUES ('ch_orphan', 'missing_code')",
+        )
+        .await?;
+        let err = db
+            .apply_migrations(&[Migration {
+                version: "create-fk-backing-unique-index",
+                description: "create unique index making incoming FK live under FK off",
+                statements: &[
+                    "PRAGMA foreign_keys = OFF",
+                    "CREATE UNIQUE INDEX uq_parent_code ON parent(code)",
+                    "PRAGMA foreign_keys = ON",
+                ],
+            }])
+            .await
+            .expect_err("creating a unique index that exposes orphaned child FK rows must fail");
+        assert!(
+            err.to_string().contains("foreign_key_check failed"),
+            "expected foreign_key_check failure, got: {err}"
+        );
+        let idx_exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'uq_parent_code'",
+        )
+        .fetch_one(db.pool())
+        .await?;
+        assert_eq!(
+            idx_exists, 0,
+            "CREATE UNIQUE INDEX uq_parent_code must roll back"
+        );
+    }
+
     Ok(())
 }
 

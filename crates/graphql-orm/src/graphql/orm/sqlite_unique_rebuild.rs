@@ -1059,15 +1059,6 @@ async fn incoming_keys_preserved(
 // row integrity is verified once inside the migration transaction via
 // `verify_foreign_keys` (scoped to affected tables, with fail-closed unscoped
 // fallback for unrecognized SQL) rather than per rebuilt table in `prepare_all`.
-async fn validate_incoming_keys(
-    conn: &mut sqlx::SqliteConnection,
-    table: &str,
-    before: &Keys,
-    after: &Keys,
-    scheduled: &[ScheduledForeignKeys],
-) -> Result<(), sqlx::Error> {
-    incoming_keys_preserved(conn, table, before, after, scheduled).await
-}
 
 #[cfg(test)]
 tokio::task_local! {
@@ -1213,12 +1204,12 @@ fn classify_non_directive_statement(sql: &str) -> NonDirectiveStatementKind {
     }
 
     // CREATE [UNIQUE] INDEX [IF NOT EXISTS] [main.]<idx> ON <table> (...)
+    // Adding a UNIQUE index can activate a previously unenforceable foreign
+    // key targeting `<table>`, so treat `CREATE UNIQUE INDEX` as mutating
+    // `<table>` (bringing `<table>` and its incoming-FK children into scope).
     if body[0].keyword("create") {
-        let mut pos = if body.get(1).is_some_and(|t| t.keyword("unique")) {
-            2
-        } else {
-            1
-        };
+        let is_unique = body.get(1).is_some_and(|t| t.keyword("unique"));
+        let mut pos = if is_unique { 2 } else { 1 };
         if body.get(pos).is_some_and(|t| t.keyword("index")) {
             pos += 1;
             if body.get(pos).is_some_and(|t| t.keyword("if")) {
@@ -1231,12 +1222,16 @@ fn classify_non_directive_statement(sql: &str) -> NonDirectiveStatementKind {
             }
             if let Some((_, next)) = parse_main_qualified_ident(trimmed, body, pos)
                 && body.get(next).is_some_and(|t| t.keyword("on"))
-                && body.get(next + 1).and_then(|t| t.ident.as_ref()).is_some()
+                && let Some(table) = body.get(next + 1).and_then(|t| t.ident.as_ref())
                 && body
                     .get(next + 2)
                     .is_some_and(|t| punctuation(trimmed, t, "("))
             {
-                return NonDirectiveStatementKind::NoForeignKeyImpact;
+                return if is_unique {
+                    NonDirectiveStatementKind::MutatesTable(table.clone())
+                } else {
+                    NonDirectiveStatementKind::NoForeignKeyImpact
+                };
             }
             return NonDirectiveStatementKind::Unknown;
         }
@@ -1811,7 +1806,7 @@ async fn prepare_scheduled(
             }
         }
     }
-    validate_incoming_keys(conn, &table, &before, &after, scheduled).await?;
+    incoming_keys_preserved(conn, &table, &before, &after, scheduled).await?;
     sqlx::query(&format!("EXPLAIN {create}"))
         .fetch_all(&mut *conn)
         .await
@@ -2767,6 +2762,12 @@ mod recovery_tests {
         assert_eq!(
             classify_non_directive_statement(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_a ON items (a, b)"
+            ),
+            NonDirectiveStatementKind::MutatesTable("items".into())
+        );
+        assert_eq!(
+            classify_non_directive_statement(
+                "CREATE INDEX IF NOT EXISTS idx_plain ON items (a, b)"
             ),
             NonDirectiveStatementKind::NoForeignKeyImpact
         );

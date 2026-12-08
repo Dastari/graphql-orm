@@ -17,21 +17,30 @@ is reserved by a concurrent PR). Public Rust APIs, GraphQL SDL, catalogues, and
 migration-plan formats are unchanged.
 
 - **Eliminated redundant full-database SQLite FK scans during table rebuilds
-  (fixes #1248):** `sqlite_unique_rebuild::validate_incoming_keys()` no longer
-  runs an unscoped `PRAGMA main.foreign_key_check` per rebuilt table inside
-  `prepare_all()` / `preflight()`. Instead, `apply_sqlite_migration_statements_transactionally()`
+  (fixes #1248):** `sqlite_unique_rebuild` no longer runs an unscoped
+  `PRAGMA main.foreign_key_check` per rebuilt table inside `prepare_all()` /
+  `preflight()`. Instead, `apply_sqlite_migration_statements_transactionally()`
   performs one authoritative transactional verification pass before `COMMIT`,
   running `PRAGMA main.foreign_key_check(<quoted_table>)` strictly on affected
-  tables (`mutated_tables ∪ incoming_fk_child_tables`, unioned across pre- and
-  post-DDL catalogs, deduplicated case-insensitively, and properly double-quote
-  escaped). Any unrecognized or multi-statement raw SQL executed while
+  tables (`mutated_tables ∪ incoming_fk_child_tables`, including tables touched
+  by `CREATE UNIQUE INDEX` / `DROP INDEX`, unioned across pre- and post-DDL
+  catalogs, deduplicated case-insensitively, and properly double-quote escaped).
+  Any unrecognized or multi-statement raw SQL executed while
   `PRAGMA foreign_keys = OFF` is active fails closed to an unscoped
   `PRAGMA main.foreign_key_check`.
-- **Behavioral note for unrelated tables:** controlled SQLite rebuild migrations
-  no longer scan unrelated tables that have no foreign-key relationship to any
-  mutated table; pre-existing and rebuild-induced outgoing or incoming FK
-  violations on affected tables continue to abort and roll back schema, data,
-  and migration history atomically.
+- **Behavioral notes:**
+  - Migrations that previously failed preflight due to pre-existing FK
+    violations on **unrelated** tables (tables with no foreign-key relationship
+    to any mutated table), or repair migrations that themselves remove a broken
+    FK constraint (e.g., rebuilding to drop a broken FK or `DROP TABLE` on a
+    broken child), now succeed as long as all affected tables pass post-DDL
+    verification.
+  - Pre-existing and rebuild-induced outgoing or incoming FK violations on
+    affected tables are now reported inside `apply()` (`SQLite foreign_key_check
+    failed after controlled rebuild during migration ...`) rather than during
+    `preflight()` (`UnsupportedCapability`), rolling back schema, data, and
+    migration history atomically (leaving at most an empty
+    `__graphql_orm_migrations` table if the very first migration aborts).
 
 ## 0.318.0: Canonical cross-backend sort keys with SortNormalizer and IpAddrSortNormalizer
 
