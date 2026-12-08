@@ -72,6 +72,11 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.320.0; `graphql-orm-macros` 0.320.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.255.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.268.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+  decomposes the internal `provider_calls/plan_tools.rs` monolith into a thin
+  10-line Rust 2018+ module root and 5 cohesive production submodules, with no
+  public Rust API, GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02550-to-02680-internal-provider_callsplan_tools-module-decomposition)
 - **No action** — AI 0.255.0 (`0.250.0`–`0.254.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
   `persistence.rs`, `local_harness.rs`, `configuration.rs`, `agent_loop.rs`,

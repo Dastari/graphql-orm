@@ -10,6 +10,27 @@ supersedes: []
 
 # Migration Guide
 
+## 0.255.0 to 0.268.0: internal `provider_calls/plan_tools` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, tool-plan construction,
+disclosure/authorization bounds, argument validation, continuation binding,
+crate-owned capability-surface enforcement, hierarchical rule-usage projection,
+fencing, feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/provider_calls/plan_tools.rs` is now a 10-line Rust 2018+ module root
+    with 5 cohesive production submodules (`read_plans`, `classified_plans`,
+    `supervised_plans`, `capability_surface`, and `rule_usage`) under
+    `src/provider_calls/plan_tools/`. Each submodule holds `impl
+    AiProviderCallPlan` methods for its area, preserving all public and
+    crate-private signatures and internal helper visibility.
+  - The module root uses no glob re-exports and no `mod.rs`. All public types,
+    methods, error contracts, feature gates, and security invariants remain
+    unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.249.0 to 0.255.0: internal `persistence`, `local_harness`, `configuration`, `agent_loop`, `orm_rules`, and `execution` module decompositions
 
 **No action.** `0.250.0`–`0.254.0` are folded into this release. Public Rust

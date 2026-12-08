@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.268.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,145-line `src/provider_calls/plan_tools.rs` monolith into
+    a 10-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive production submodules under `src/provider_calls/plan_tools/`
+    (`read_plans`, `classified_plans`, `supervised_plans`,
+    `capability_surface`, and `rule_usage`).
+  - No public Rust API, SemVer, GraphQL SDL, tool planning,
+    disclosure/authorization bounds, argument validation, continuation binding,
+    capability-surface freezing, rule-usage projection, fencing, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
+
 ## Unreleased - 0.255.0
 
 - **Internal structure (#506):** `0.250.0`–`0.254.0` are folded into this
