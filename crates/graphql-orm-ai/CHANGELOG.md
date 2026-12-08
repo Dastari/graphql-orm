@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.226.0
+
+- **Internal structure (#506):**
+  - Decomposed the 3,166-line `src/orm_runtime_recovery.rs` monolith into a
+    41-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 8 production submodules under
+    `src/orm_runtime_recovery/` (`types`, `anchor`, `fencing`, `ledger`,
+    `readiness`, `closure`, `restore`, and `acknowledgement`), 1 crate-internal
+    test helper submodule (`test_epochs`), and 4 SQLite unit-test submodules
+    (`tests_support`, `tests_upgrades`, `tests_restore_and_ledger`, and
+    `tests_anchor`).
+  - No public Rust API, SemVer, GraphQL SDL, runtime-epoch anchor,
+    restore-application, closure-count, authorization, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
+
 ## Unreleased - 0.222.0
 
 - **Internal structure (#506):** `0.220.0`–`0.221.0` are folded into this

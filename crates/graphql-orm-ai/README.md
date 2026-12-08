@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.226.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the 3,166-line `src/orm_runtime_recovery.rs` file into a 41-line Rust 2018+
+module root with explicit visibility-preserving re-exports (no glob re-exports,
+no `mod.rs`), 8 production submodules, 1 crate-internal test helper submodule,
+and 4 SQLite unit-test submodules under `src/orm_runtime_recovery/`. Public
+Rust API, GraphQL SDL, persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02220-to-02260-internal-orm_runtime_recovery-module-decomposition).
+
 AI 0.222.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.220.0`–`0.221.0` are folded into this release) splits three large internal
 files into Rust 2018+ module roots with explicit visibility-preserving

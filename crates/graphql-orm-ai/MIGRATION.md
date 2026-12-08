@@ -10,6 +10,28 @@ supersedes: []
 
 # Migration Guide
 
+## 0.222.0 to 0.226.0: internal `orm_runtime_recovery` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, runtime-epoch anchor rotation,
+restore reconciliation and acknowledgement, closure-count, lease fencing,
+authorization, feature-gate, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_runtime_recovery.rs` is now a 41-line Rust 2018+ module root with
+    8 production submodules (`types`, `anchor`, `fencing`, `ledger`,
+    `readiness`, `closure`, `restore`, and `acknowledgement`), 1 crate-internal
+    test helper submodule (`test_epochs`), and 4 SQLite unit-test submodules
+    (`tests_support`, `tests_upgrades`, `tests_restore_and_ledger`, and
+    `tests_anchor`) under `src/orm_runtime_recovery/`.
+  - The module root explicitly re-exports all 5 public items
+    (`AiAppliedRestore`, `AiRuntimeClosureCounts`, `AiRuntimeEpochAnchor`,
+    `AiRuntimeEpochAnchorStore`, and `OrmAiRuntimeRecoveryService`) plus
+    crate-private items, with no glob re-exports and no `mod.rs`.
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.219.0 to 0.222.0: internal `providers/openai`, `orm_tools`, and `orm_supervised_coordinator` module decompositions
 
 **No action.** Public Rust APIs, GraphQL SDL, egress, TLS, header, auth,
