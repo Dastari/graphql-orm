@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.254.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/orm_rules.rs` monolith into a 14-line Rust 2018+ module root with
+explicit visibility-preserving re-exports (no globs, no `mod.rs`), 4 production
+submodules (`current_resolver`, `service`, `storage`, and `support`), and 1
+unit-test submodule (`tests`). Public Rust API, GraphQL SDL, persistence, and
+behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02430-to-02540-internal-orm_rules-module-decomposition).
+
 AI 0.243.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.238.0`–`0.242.0` are folded into this release) splits the
 `src/provider_session.rs`, `src/tools.rs`, `src/entity_references.rs`,

@@ -10,6 +10,24 @@ supersedes: []
 
 # Migration Guide
 
+## 0.243.0 to 0.254.0: internal `orm_rules` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, current-principal rule
+rehydration, immutable deployment-only rule ceiling enforcement, hierarchical
+rule policy storage and checksum verification, tenant/scope lineage validation,
+recent-MFA management guards, feature-gate invariants, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.90.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_rules.rs` is now a 14-line Rust 2018+ module root with 4
+    production submodules (`current_resolver`, `service`, `storage`, and
+    `support`) and 1 unit-test submodule (`tests`) under `src/orm_rules/`. The
+    root explicitly re-exports all 4 public items
+    (`AiCurrentRuleResolverLimits`, `DeploymentAiCurrentRuleResolver`,
+    `OrmAiCurrentRuleResolver`, and `OrmAiRulePolicyService`) without globs or
+    `mod.rs`.
+
 ## 0.237.0 to 0.243.0: internal `provider_session`, `tools`, `entity_references`, `providers/ollama`, `providers/grok_acp_provider`, and `orm_proposals` module decompositions
 
 **No action.** `0.238.0`–`0.242.0` are folded into this release. Public Rust

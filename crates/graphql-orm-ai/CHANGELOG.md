@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.254.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,164-line `src/orm_rules.rs` monolith into a 14-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`), 4 production submodules under
+    `src/orm_rules/` (`current_resolver`, `service`, `storage`, and
+    `support`), and 1 unit-test submodule (`tests`).
+  - No public Rust API, SemVer, GraphQL SDL, current-principal rule
+    rehydration, deployment-only rule ceiling enforcement, hierarchical rule
+    policy management, integrity checksum validation, tenant/scope lineage
+    validation, authorization, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.243.0
 
 - **Internal structure (#506):** `0.238.0`–`0.242.0` are folded into this
