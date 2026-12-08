@@ -14,6 +14,27 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.320.0
+
+- **No action** (fixes #1248). Deduplicate and scope SQLite table-rebuild
+  `PRAGMA main.foreign_key_check` verification:
+  - `graphql-orm`: remove the per-table unscoped `PRAGMA main.foreign_key_check`
+    data scan from `sqlite_unique_rebuild::validate_incoming_keys()` (keeping
+    `prepare_all()` / `preflight()` pure catalog/schema key-preservation checks)
+    and replace the post-rebuild unscoped scan in `execution.rs` with a single
+    authoritative transactional pass scoped via
+    `PRAGMA main.foreign_key_check(<quoted_table>)` to affected tables
+    (`mutated_tables ∪ incoming_fk_child_tables`, unioned across pre- and
+    post-DDL catalogs, deduplicated case-insensitively, and double-quote escaped
+    via `delimit_raw_identifier`). Unrecognized or multi-statement raw SQL
+    executed while `PRAGMA foreign_keys = OFF` is active continues to fail
+    closed by falling back to unscoped `PRAGMA main.foreign_key_check`. Reduces
+    an `N`-table SQLite rebuild migration from `2N + 1` full-database scans to a
+    single scoped pass over affected tables while preserving full transactional
+    rollback on outgoing and incoming FK violations.
+  - `graphql-orm-macros`: version alignment to `0.320.0` (no macro codegen
+    changes).
+
 ## Unreleased - ORM/macros 0.318.0
 
 - **No action** (refs #1237). Add opt-in canonical cross-backend sort keys via

@@ -10,6 +10,15 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.320.0 deduplicates and scopes SQLite table-rebuild
+`PRAGMA main.foreign_key_check` verification, eliminating `2N + 1` full-database
+scans across `preflight()` and `apply()` in favor of a single transactional
+pass over affected tables (`mutated_tables ∪ incoming_fk_child_tables`,
+case-insensitively deduplicated and properly double-quote escaped) with
+fail-closed fallback to unscoped `PRAGMA main.foreign_key_check` whenever
+unrecognized raw SQL runs under `PRAGMA foreign_keys = OFF` (fixes #1248). See
+[Migration](../../MIGRATION.md#03200-deduplicated-affected-table-scoped-sqlite-rebuild-foreign_key_check).
+
 Version 0.318.0 adds opt-in canonical cross-backend sort keys via
 `SortNormalizer`, built-in `IpAddrSortNormalizer`
 (`ID = "graphql_orm.ip_addr.v1"`, `MAX_LEN = 64`), `SortKeyColumn`,

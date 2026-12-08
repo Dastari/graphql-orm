@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.320.0: Deduplicated, affected-table-scoped SQLite rebuild foreign_key_check
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together (`0.319.0`
+is reserved by a concurrent PR). Public Rust APIs, GraphQL SDL, catalogues, and
+migration-plan formats are unchanged.
+
+- **Eliminated redundant full-database SQLite FK scans during table rebuilds
+  (fixes #1248):** `sqlite_unique_rebuild::validate_incoming_keys()` no longer
+  runs an unscoped `PRAGMA main.foreign_key_check` per rebuilt table inside
+  `prepare_all()` / `preflight()`. Instead, `apply_sqlite_migration_statements_transactionally()`
+  performs one authoritative transactional verification pass before `COMMIT`,
+  running `PRAGMA main.foreign_key_check(<quoted_table>)` strictly on affected
+  tables (`mutated_tables ∪ incoming_fk_child_tables`, unioned across pre- and
+  post-DDL catalogs, deduplicated case-insensitively, and properly double-quote
+  escaped). Any unrecognized or multi-statement raw SQL executed while
+  `PRAGMA foreign_keys = OFF` is active fails closed to an unscoped
+  `PRAGMA main.foreign_key_check`.
+- **Behavioral note for unrelated tables:** controlled SQLite rebuild migrations
+  no longer scan unrelated tables that have no foreign-key relationship to any
+  mutated table; pre-existing and rebuild-induced outgoing or incoming FK
+  violations on affected tables continue to abort and roll back schema, data,
+  and migration history atomically.
+
 ## 0.318.0: Canonical cross-backend sort keys with SortNormalizer and IpAddrSortNormalizer
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Entities

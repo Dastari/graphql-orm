@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.317.0; `graphql-orm-macros` 0.317.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.228.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — ORM / macros 0.320.0 deduplicates and scopes SQLite
+  table-rebuild `PRAGMA main.foreign_key_check` verification from `2N + 1`
+  full-database scans to a single transactional pass over affected tables
+  (`mutated_tables ∪ incoming_fk_child_tables`) with fail-closed unscoped
+  fallback for unrecognized raw SQL under `PRAGMA foreign_keys = OFF`
+  (fixes #1248).
+  [Migration](../../MIGRATION.md#03200-deduplicated-affected-table-scoped-sqlite-rebuild-foreign_key_check)
+
 - **No action** — Backup 0.40.0 propagates adapter-level
   `OrmBackupAdapter::with_column_backup_policy` `Exclude` and `Redact`
   overrides on sort-keyed source columns to `ColumnBackupPolicy::Exclude` on
