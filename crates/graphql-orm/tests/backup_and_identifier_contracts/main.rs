@@ -6,7 +6,7 @@ mod runtime_decimals;
 mod runtime_link_backup;
 mod static_composite_backup;
 
-#[cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))))]
+#[cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))))]
 #[allow(dead_code)]
 #[path = "../support/owned_postgres.rs"]
 mod owned_postgres;

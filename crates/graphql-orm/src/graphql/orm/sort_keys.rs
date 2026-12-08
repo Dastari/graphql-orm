@@ -7,7 +7,7 @@
 //! `sort_column = "..."`) whose bytes order lexicographically across SQLite
 //! (`BLOB`), PostgreSQL (`BYTEA`), and SQL Server (`VARBINARY(n)`).
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::WriteBackend;
 use super::core::{BackupValueKind, EntityMetadata, FieldMetadata, SqlValue, TransactionMode};
 use super::dialect::{DatabaseBackend, SqlDialect};
@@ -266,7 +266,7 @@ pub struct SortKeyRebuildReport {
     pub updated: u64,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 fn build_pk_keyset_after_filter(
     dialect: DatabaseBackend,
     primary_keys: &[&str],
@@ -298,7 +298,7 @@ fn build_pk_keyset_after_filter(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 fn expected_bytes_for_sql_value(value: &SqlValue) -> crate::Result<Option<&[u8]>> {
     match value {
         SqlValue::Bytes(bytes) => Ok(Some(bytes.as_slice())),
@@ -309,7 +309,7 @@ fn expected_bytes_for_sql_value(value: &SqlValue) -> crate::Result<Option<&[u8]>
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<B: WriteBackend> crate::db::Database<B> {
     /// Recompute and backfill all managed sort-key shadow columns for `T`.
     ///

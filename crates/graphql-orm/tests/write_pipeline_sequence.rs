@@ -9,7 +9,7 @@
 //! Regenerate with `GOM_UPDATE_WRITE_PIPELINE_GOLDEN=1` only for a deliberate
 //! change to that order, and review the diff line by line.
 
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 
 use graphql_orm::async_graphql::ErrorExtensions;
 use graphql_orm::futures::future::BoxFuture;

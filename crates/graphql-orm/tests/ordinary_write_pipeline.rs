@@ -1,12 +1,12 @@
 //! Ordinary generated single-row writes must roll back when their After
 //! hook refuses or GraphQL execution is cancelled before commit begins.
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres")))
 ))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -41,7 +41,7 @@ impl Drop for InputLease {
 
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_entity(
         table = "ordinary_write_records",
         plural = "OrdinaryWriteRecords",
@@ -53,7 +53,7 @@ impl Drop for InputLease {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         schema_policy = "external_writable",
         table = "ordinary_write_records",
@@ -80,9 +80,9 @@ struct OrdinaryWriteRecord {
     version: i64,
 }
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 schema_roots! { query_custom_ops: [], entities: [OrdinaryWriteRecord] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! {
     backend: "mssql",
     schema_policy: "external_writable",
@@ -510,7 +510,7 @@ async fn rows(db: &Database) -> Vec<(String, i64)> {
     .collect()
 }
 
-#[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+#[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
 async fn journal(db: &Database) -> Vec<graphql_orm::graphql::orm::BackupChange> {
     db.export_changes(graphql_orm::graphql::orm::ChangeWindow {
         after_sequence: None,
@@ -534,7 +534,7 @@ fn assert_error(response: async_graphql::Response, code: &str) {
 
 struct Fixture {
     db: Database,
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     _server: owned_mssql::OwnedSqlServer,
     #[cfg(feature = "sqlite")]
     _file: SqliteFile,
@@ -549,7 +549,7 @@ struct Fixture {
 /// the test task yields. A reply therefore never arrives within the poll that
 /// sent its statement, so every round trip, COMMIT included, leaves the
 /// caller pending at a point the test can drop it.
-#[cfg(any(feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "postgres", feature = "_mssql"))]
 async fn same_thread_relay(target: (String, u16)) -> u16 {
     async fn pump(from: tokio::net::tcp::OwnedReadHalf, to: tokio::net::tcp::OwnedWriteHalf) {
         let mut buffer = vec![0; 16 * 1024];
@@ -665,9 +665,9 @@ async fn database_with(connections: u32, relay: bool) -> Fixture {
     } else {
         (pool, None)
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let owned = owned_mssql::OwnedSqlServer::start().await.unwrap();
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let connection_string = if relay {
         const SERVER: &str = "server=tcp:127.0.0.1,";
         let start = owned.connection_string.find(SERVER).unwrap() + SERVER.len();
@@ -682,7 +682,7 @@ async fn database_with(connections: u32, relay: bool) -> Fixture {
     } else {
         owned.connection_string.clone()
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable_with(
         &connection_string,
         graphql_orm::db::mssql::MssqlPoolOptions::new()
@@ -708,27 +708,27 @@ async fn database_with(connections: u32, relay: bool) -> Fixture {
             .await
             .unwrap();
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     let db = Database::new(pool);
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let db = Database::builder(pool)
         .schema_policy(SchemaPolicy::ExternalWritable)
         .build();
-    #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+    #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
     let db = db.with_change_journal();
     let mut db = db.with_request_authority_propagated_to_hooks(true);
     db.set_entity_policy(Policy);
     db.set_field_policy(Policy);
     db.set_write_input_transform(Policy);
     db.set_mutation_hook(Policy);
-    #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+    #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
     db.ensure_change_journal_recorder(&graphql_orm_entity_metadata())
         .await
         .unwrap();
 
     Fixture {
         db,
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         _server: owned,
         #[cfg(feature = "sqlite")]
         _file: file,
@@ -739,7 +739,7 @@ async fn database_with(connections: u32, relay: bool) -> Fixture {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires a test-owned backend container"
 )]
 async fn ordinary_delete_refusal_and_cancellation_roll_back() {
@@ -840,7 +840,7 @@ async fn ordinary_delete_refusal_and_cancellation_roll_back() {
         .unwrap();
         assert!(events.try_recv().is_err());
         assert_eq!(probe.take_calls(), calls);
-        #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+        #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
         assert!(journal(&db).await.is_empty());
     }
 
@@ -866,7 +866,7 @@ async fn ordinary_delete_refusal_and_cancellation_roll_back() {
             "notify"
         ]
     );
-    #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+    #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
     {
         let entries = journal(&db).await;
         assert_eq!(entries.len(), 1);
@@ -880,7 +880,7 @@ async fn ordinary_delete_refusal_and_cancellation_roll_back() {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires a test-owned backend container"
 )]
 async fn ordinary_update_refusal_and_cancellation_roll_back() {
@@ -968,7 +968,7 @@ async fn ordinary_update_refusal_and_cancellation_roll_back() {
         .unwrap();
         assert!(events.try_recv().is_err());
         assert_eq!(probe.take_calls(), calls);
-        #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+        #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
         assert!(journal(&db).await.is_empty());
     }
 
@@ -993,7 +993,7 @@ async fn ordinary_update_refusal_and_cancellation_roll_back() {
             "notify"
         ]
     );
-    #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+    #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
     {
         let entries = journal(&db).await;
         assert_eq!(entries.len(), 1);
@@ -1007,7 +1007,7 @@ async fn ordinary_update_refusal_and_cancellation_roll_back() {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires a test-owned backend container"
 )]
 async fn ordinary_create_refusal_and_cancellation_roll_back() {
@@ -1137,7 +1137,7 @@ async fn ordinary_create_refusal_and_cancellation_roll_back() {
         assert!(!probe.input_lease_held.load(Ordering::SeqCst));
         assert!(events.try_recv().is_err());
         assert_eq!(probe.take_calls(), calls);
-        #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+        #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
         assert!(journal(&db).await.is_empty());
     }
 
@@ -1158,7 +1158,7 @@ async fn ordinary_create_refusal_and_cancellation_roll_back() {
         ]
         .concat()
     );
-    #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+    #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
     {
         let entries = journal(&db).await;
         assert_eq!(entries.len(), 1);
@@ -1367,7 +1367,7 @@ async fn failed_commit_after_cancellation_dispatches_nothing_and_is_logged() {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires a test-owned backend container"
 )]
 async fn cancelling_after_commit_keeps_in_flight_deferred_work() {
@@ -1402,7 +1402,7 @@ async fn cancelling_after_commit_keeps_in_flight_deferred_work() {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires a test-owned backend container"
 )]
 async fn post_image_policy_can_read_its_uncommitted_insert() {
@@ -1436,7 +1436,7 @@ async fn post_image_policy_can_read_its_uncommitted_insert() {
 /// point.
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires a test-owned backend container"
 )]
 async fn dropping_a_generated_create_at_any_wake_dispatches_only_with_commit() {
@@ -1518,7 +1518,7 @@ async fn dropping_a_generated_create_at_any_wake_dispatches_only_with_commit() {
 /// A generated GraphQL create dropped while its COMMIT is in flight still
 /// commits and dispatches. The server's reply comes through a relay on this
 /// task's runtime, so it cannot arrive within the poll that sent COMMIT.
-#[cfg(any(feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "postgres", feature = "_mssql"))]
 #[tokio::test]
 #[ignore = "requires a test-owned backend container"]
 async fn dropping_a_generated_create_during_commit_keeps_dispatch() {
@@ -1655,7 +1655,7 @@ async fn cancelling_create_during_postgres_commit_keeps_dispatch() {
     );
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test]
 #[ignore = "requires a test-owned SQL Server container"]
 async fn dropping_sql_server_commit_waiter_keeps_dispatch() {

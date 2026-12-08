@@ -1,4 +1,4 @@
-#![cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))))]
+#![cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))))]
 
 #[path = "support/owned_postgres.rs"]
 mod owned_postgres;

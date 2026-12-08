@@ -1,4 +1,4 @@
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 //! The relation policy SQL that one statement's generated relation filters
 //! add is budgeted together, not per filter: a where input that repeats a
 //! relation filter cannot multiply a large policy into an oversized statement.

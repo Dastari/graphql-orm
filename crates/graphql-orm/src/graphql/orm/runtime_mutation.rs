@@ -517,7 +517,7 @@ impl RuntimeMutationBackend for SqliteBackend {
 impl RuntimeMutationBackend for PostgresBackend {
     const RUNTIME_MUTATIONS_SUPPORTED: bool = true;
 }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl RuntimeMutationBackend for MssqlBackend {
     const RUNTIME_MUTATIONS_SUPPORTED: bool = false;
     const RUNTIME_LOCKED_POINT_READ_SUPPORTED: bool = true;

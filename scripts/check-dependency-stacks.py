@@ -37,7 +37,7 @@ def check():
     locked = root_lock_versions("jsonwebtoken")
     if len(locked) != 1 or not locked[0].startswith(JWT_MAJOR):
         errors.append(f"root Cargo.lock resolves jsonwebtoken {locked}; expected one {JWT_MAJOR}x entry")
-    for backend in ("sqlite", "postgres", "mssql"):
+    for backend in ("sqlite", "postgres", "mssql", "mssql-rustls"):
         graph = packages(
             "-p", "graphql-orm", "--no-default-features", "--features",
             f"{backend},auth-agql", "-e", "normal,build,dev",
@@ -45,6 +45,34 @@ def check():
         versions = graph.get("jsonwebtoken", set())
         if len(versions) != 1 or not all(version.startswith(JWT_MAJOR) for version in versions):
             errors.append(f"ORM {backend} + auth-agql resolved jsonwebtoken {sorted(versions)}; expected only {JWT_MAJOR}x")
+
+    graph = packages(
+        "-p", "graphql-orm", "--no-default-features",
+        "--features", "mssql-rustls", "--target", "all",
+    )
+    forbidden = {"async-native-tls", "native-tls", "openssl-sys", "aws-lc-rs", "aws-lc-sys"} & graph.keys()
+    if "tiberius" not in graph or "rustls" not in graph or "ring" not in graph or forbidden:
+        errors.append(
+            "ORM mssql-rustls must resolve Tiberius with rustls+ring and without native TLS or aws-lc "
+            f"(found forbidden dependencies: {', '.join(sorted(forbidden)) or 'none'})"
+        )
+
+    graph = packages(
+        "-p", "graphql-orm", "--no-default-features",
+        "--features", "postgres,mssql-rustls", "--target", "all",
+    )
+    forbidden = {"async-native-tls", "native-tls", "openssl-sys", "aws-lc-rs", "aws-lc-sys"} & graph.keys()
+    if (
+        "sqlx-postgres" not in graph
+        or "tiberius" not in graph
+        or len(graph.get("rustls", set())) != 1
+        or "ring" not in graph
+        or forbidden
+    ):
+        errors.append(
+            "ORM postgres+mssql-rustls must resolve one rustls+ring stack without native TLS or aws-lc "
+            f"(found forbidden dependencies: {', '.join(sorted(forbidden)) or 'none'})"
+        )
 
     fixture = "crates/graphql-orm-macros/fixtures/full-stack/Cargo.toml"
     graph = packages("--manifest-path", fixture, "--no-default-features", "--features", "sqlite")

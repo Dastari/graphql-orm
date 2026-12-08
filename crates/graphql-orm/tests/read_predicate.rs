@@ -1,11 +1,11 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -36,7 +36,7 @@ use graphql_orm::prelude::*;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -70,7 +70,7 @@ struct PredicateRecord {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -90,7 +90,7 @@ struct PredicateChild {
 schema_roots! { query_custom_ops: [], entities: [PredicateRecord, PredicateChild] }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [PredicateRecord, PredicateChild] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [PredicateRecord, PredicateChild] }
 
 fn column(name: &str, value: i64) -> async_graphql::Result<ReadPredicate> {
@@ -122,12 +122,12 @@ impl FixtureOwner {
 }
 #[cfg(feature = "postgres")]
 type FixtureOwner = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type FixtureOwner = owned_mssql::OwnedSqlServer;
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 struct AllowEntityPolicy;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl EntityPolicy for AllowEntityPolicy {
     fn can_access_entity<'a>(
         &'a self,
@@ -159,7 +159,7 @@ async fn fixture() -> Result<(Database, FixtureOwner), Box<dyn std::error::Error
             .await?;
         Ok((Database::new(pool), owner))
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         let owner = FixtureOwner::start().await?;
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
@@ -215,7 +215,7 @@ impl RowPolicy for PredicatePolicy {
 }
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owned database lane"
 )]
 async fn negation_preserves_null_and_relation_truth_tables() {
@@ -567,7 +567,7 @@ async fn negation_fixture() -> (Database, FixtureOwner) {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owned database lane"
 )]
 async fn negation_truth_tables_with_nulls() {
@@ -753,7 +753,7 @@ async fn negation_truth_tables_with_nulls() {
 /// policy returns fewer rows than `not_related` did before.
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owned database lane"
 )]
 async fn an_unknown_inner_relation_denies_through_not_related_and_negated_closures() {
@@ -806,7 +806,7 @@ async fn an_unknown_inner_relation_denies_through_not_related_and_negated_closur
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owned database lane"
 )]
 async fn keyset_and_connection_pages_follow_negated_policies() {
@@ -880,7 +880,7 @@ async fn keyset_and_connection_pages_follow_negated_policies() {
 /// `and`/`or`, never admits a row on either UNKNOWN.
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owned database lane"
 )]
 async fn related_negation_fails_closed_on_null_keys_and_unknown_targets() {

@@ -1,8 +1,8 @@
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 #![allow(dead_code)]
 
@@ -31,7 +31,7 @@
 //!    §3.3 & `r2-m1`), confirming live engine behavior, valid IPv4/IPv6 immunity, and
 //!    skip-free / duplicate-free keyset pagination even with trailing-NUL fallback rows.
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 #[cfg(feature = "postgres")]
@@ -70,7 +70,7 @@ struct OwnedFixture {
     db: Database<PostgresBackend>,
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 struct OwnedFixture {
     owner: owned_mssql::OwnedSqlServer,
     pool: graphql_orm::db::mssql::MssqlPool,
@@ -105,7 +105,7 @@ impl OwnedFixture {
             Ok(Self { owner, pool, db })
         }
 
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             let _ = label;
             let owner = owned_mssql::OwnedSqlServer::start().await?;
@@ -133,7 +133,7 @@ impl OwnedFixture {
                 .schema_policy(policy)
                 .build()
         }
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             Database::builder(self.pool.clone())
                 .schema_policy(policy)
@@ -167,7 +167,7 @@ impl OwnedFixture {
             Ok(plan)
         }
 
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             let _ = additive_only;
             let planner_db = self.db_with_policy(SchemaPolicy::PlanOnly);
@@ -208,7 +208,7 @@ impl OwnedFixture {
             Ok(())
         }
 
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             let sql = format!("UPDATE {table} SET ip_address__sort = 0xDEADBEEF WHERE id = @P1");
             <MssqlBackend as WriteBackend>::execute_with_binds(
@@ -230,7 +230,7 @@ impl OwnedFixture {
         {
             self.owner.cleanup()
         }
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             self.owner.cleanup()
         }
@@ -274,7 +274,7 @@ impl OwnedFixture {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         table = "dbo.parity_sites",
         plural = "ParitySites",
@@ -329,7 +329,7 @@ pub struct ParitySite {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         table = "dbo.parity_devices",
         plural = "ParityDevices",
@@ -348,7 +348,7 @@ pub struct ParityDevice {
     #[filterable]
     pub id: String,
     #[filterable]
-    #[cfg_attr(feature = "mssql", graphql_orm(mssql_type = "NVARCHAR(450)"))]
+    #[cfg_attr(feature = "_mssql", graphql_orm(mssql_type = "NVARCHAR(450)"))]
     pub site_id: String,
     #[unique]
     #[filterable]
@@ -389,7 +389,7 @@ pub struct ParityDevice {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         table = "dbo.tenant_parity_devices",
         plural = "TenantParityDevices",
@@ -431,7 +431,7 @@ schema_roots! {
     auth: "none",
     entities: [ParitySite, ParityDevice],
 }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! {
     backend: "mssql",
     schema_policy: "external_writable",
@@ -468,7 +468,7 @@ mod mig_before {
         )
     )]
     #[cfg_attr(
-        feature = "mssql",
+        feature = "_mssql",
         graphql_entity(
             table = "dbo.mig_parity_devices",
             plural = "MigParityDevices",
@@ -512,7 +512,7 @@ mod mig_after {
         )
     )]
     #[cfg_attr(
-        feature = "mssql",
+        feature = "_mssql",
         graphql_entity(
             table = "dbo.mig_parity_devices",
             plural = "MigParityDevices",
@@ -528,11 +528,11 @@ mod mig_after {
         pub id: String,
         #[sortable]
         #[cfg_attr(
-            not(feature = "mssql"),
+            not(feature = "_mssql"),
             graphql_orm(sort_normalizer = IpAddrSortNormalizer)
         )]
         #[cfg_attr(
-            feature = "mssql",
+            feature = "_mssql",
             graphql_orm(
                 sort_normalizer = IpAddrSortNormalizer,
                 sort_column = "ip_address__sort"
@@ -570,7 +570,7 @@ mod mig_after {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         table = "dbo.padding_parity_devices",
         plural = "PaddingParityDevices",
@@ -1495,7 +1495,7 @@ async fn run_migration_validation_and_rebuild(fixture: &OwnedFixture) -> TestRes
         {
             "BYTEA"
         }
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             "VARBINARY(64)"
         }
@@ -1676,7 +1676,7 @@ async fn run_varbinary_padding_parity_check(fixture: &OwnedFixture) -> TestResul
         .await?;
         assert_eq!(eq_flag, 0, "PostgreSQL BYTEA must treat 0x01 != 0x0100");
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         let rows = <MssqlBackend as OrmBackend>::fetch_rows(
             fixture.db.pool(),
@@ -1774,7 +1774,7 @@ async fn run_varbinary_padding_parity_check(fixture: &OwnedFixture) -> TestResul
             // `"a"` < `"aa"` < `"b"`.
             ["pad-fb-b", "pad-fb-a", "pad-fb-c"]
         }
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             // SQL Server VARBINARY 0x00 right-padding makes `"a"`, `"a\0"`, `"a\0\0"`
             // compare equal; the PK tie-breaker orders them strictly by PK ASC!
@@ -1790,13 +1790,13 @@ async fn run_varbinary_padding_parity_check(fixture: &OwnedFixture) -> TestResul
 
     // Expected runtime keyset DESC order (NULLS LAST, PK ASC tie-breaker).
     let expected_desc: Vec<String> = {
-        #[cfg(not(feature = "mssql"))]
+        #[cfg(not(feature = "_mssql"))]
         let fallback_desc = {
             let mut v = expected_fallback_ids.to_vec();
             v.reverse();
             v
         };
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         let fallback_desc = expected_fallback_ids.to_vec();
         // On MSSQL the three trailing-NUL fallbacks tie on shadow key, so PK ASC
         // keeps them in ["pad-fb-a", "pad-fb-b", "pad-fb-c"] even under DESC!

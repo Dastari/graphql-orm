@@ -9,9 +9,9 @@
 //!   `DELETE ... WHERE pk = ? AND version = ?`, `CONFLICT` vs `NOT_FOUND`,
 //!   runtime IR refusal, and dependent-delete support).
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres")))
 ))]
 #![cfg_attr(not(feature = "sqlite"), allow(dead_code, unused_imports))]
 
@@ -93,7 +93,7 @@ struct MutationAuditInput {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -152,7 +152,7 @@ struct AuditedSecretRecord {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -209,7 +209,7 @@ struct HardDeleteAuditEntry {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -262,7 +262,7 @@ struct CombinedTransientItem {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -410,7 +410,7 @@ schema_roots! {
         GuardedFolderItem,
     ],
 }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! {
     backend: "mssql",
     schema_policy: "external_writable",

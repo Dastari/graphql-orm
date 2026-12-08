@@ -1,7 +1,7 @@
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use graphql_orm::prelude::*;
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[derive(GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug)]
 #[graphql_entity(
     backend = "mssql",
@@ -31,7 +31,7 @@ pub struct LegacyJob {
     pub started_at: Option<String>,
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! {
     backend: "mssql",
     schema_policy: "external_read_only",
@@ -39,7 +39,7 @@ schema_roots! {
     entities: [LegacyJob],
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub fn build_schema(pool: graphql_orm::db::mssql::MssqlPool) -> AppSchema {
     let database = graphql_orm::db::Database::<MssqlBackend>::new(pool);
     schema_builder(database)

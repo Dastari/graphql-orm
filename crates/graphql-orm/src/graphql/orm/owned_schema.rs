@@ -21,7 +21,7 @@ pub struct IndexPredicateModel {
     pub values: Vec<String>,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl IndexPredicateModel {
     pub(super) fn opaque(expression: Option<String>) -> Self {
         Self {
@@ -38,7 +38,7 @@ impl IndexPredicateModel {
         }
     }
 
-    #[cfg(any(feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "postgres", feature = "_mssql"))]
     pub(super) fn covering(columns: Vec<String>, has_filter: bool, filter: Option<String>) -> Self {
         Self {
             column: String::new(),

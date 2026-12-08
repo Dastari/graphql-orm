@@ -6,12 +6,12 @@
 //! input lifetime retention through output release, and compile/behavior parity
 //! across SQLite, PostgreSQL, and SQL Server.
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres")))
 ))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use super::owned_mssql;
 #[cfg(feature = "postgres")]
 use super::owned_postgres;
@@ -63,7 +63,7 @@ struct NestedOrderAuditInput {
     serde::Deserialize,
 )]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_entity(
         table = "ncp_orders",
         plural = "NcpOrders",
@@ -73,7 +73,7 @@ struct NestedOrderAuditInput {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         schema_policy = "external_writable",
         table = "ncp_orders",
@@ -133,7 +133,7 @@ struct NcpOrder {
     serde::Deserialize,
 )]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_entity(
         table = "ncp_audited_orders",
         plural = "NcpAuditedOrders",
@@ -150,7 +150,7 @@ struct NcpOrder {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         schema_policy = "external_writable",
         table = "ncp_audited_orders",
@@ -193,7 +193,7 @@ struct NcpAuditedOrder {
 
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_entity(
         table = "ncp_lines",
         plural = "NcpLines",
@@ -205,7 +205,7 @@ struct NcpAuditedOrder {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         schema_policy = "external_writable",
         table = "ncp_lines",
@@ -234,7 +234,7 @@ struct NcpLine {
 
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_entity(
         table = "ncp_tags",
         plural = "NcpTags",
@@ -244,7 +244,7 @@ struct NcpLine {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         schema_policy = "external_writable",
         table = "ncp_tags",
@@ -265,9 +265,9 @@ struct NcpTag {
     name: String,
 }
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 schema_roots! { query_custom_ops: [], entities: [NcpOrder, NcpAuditedOrder, NcpLine, NcpTag] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! {
     backend: "mssql",
     schema_policy: "external_writable",
@@ -669,7 +669,7 @@ impl MutationHook for Policy {
 
 struct Fixture {
     db: Database,
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     _server: owned_mssql::OwnedSqlServer,
     #[cfg(feature = "sqlite")]
     _file: SqliteFile,
@@ -718,9 +718,9 @@ async fn setup_fixture() -> Fixture {
     let pool = owned_postgres::OwnedPostgres::pool("nested-create-pipeline", 2)
         .await
         .unwrap();
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let owned = owned_mssql::OwnedSqlServer::start().await.unwrap();
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable_with(
         &owned.connection_string,
         graphql_orm::db::mssql::MssqlPoolOptions::new()
@@ -769,27 +769,27 @@ async fn setup_fixture() -> Fixture {
             .unwrap();
     }
 
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     let db = Database::new(pool);
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let db = Database::builder(pool)
         .schema_policy(SchemaPolicy::ExternalWritable)
         .build();
-    #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+    #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
     let db = db.with_change_journal();
     let mut db = db.with_request_authority_propagated_to_hooks(true);
     db.set_entity_policy(Policy);
     db.set_field_policy(Policy);
     db.set_write_input_transform(Policy);
     db.set_mutation_hook(Policy);
-    #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+    #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
     db.ensure_change_journal_recorder(&graphql_orm_entity_metadata())
         .await
         .unwrap();
 
     Fixture {
         db,
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         _server: owned,
         #[cfg(feature = "sqlite")]
         _file: file,
@@ -803,7 +803,7 @@ async fn count_rows(db: &Database, table: &str) -> usize {
         .len()
 }
 
-#[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+#[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
 async fn journal_len(db: &Database) -> usize {
     db.export_changes(graphql_orm::graphql::orm::ChangeWindow {
         after_sequence: None,
@@ -857,7 +857,7 @@ fn build_assurance() -> Arc<OperationAssuranceRegistry> {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires a test-owned backend container"
 )]
 async fn nested_create_authorization_ordering_rollback_and_multi_relation_commit() {
@@ -1000,7 +1000,7 @@ async fn nested_create_authorization_ordering_rollback_and_multi_relation_commit
         assert_eq!(count_rows(&db, "ncp_orders").await, 0, "mode={mode:?}");
         assert_eq!(count_rows(&db, "ncp_lines").await, 0, "mode={mode:?}");
         assert_eq!(count_rows(&db, "ncp_tags").await, 0, "mode={mode:?}");
-        #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+        #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
         assert_eq!(journal_len(&db).await, 0, "mode={mode:?}");
         assert!(order_events.try_recv().is_err(), "mode={mode:?}");
         assert!(line_events.try_recv().is_err(), "mode={mode:?}");
@@ -1030,7 +1030,7 @@ async fn nested_create_authorization_ordering_rollback_and_multi_relation_commit
     assert_eq!(count_rows(&db, "ncp_orders").await, 0);
     assert_eq!(count_rows(&db, "ncp_lines").await, 0);
     assert_eq!(count_rows(&db, "ncp_tags").await, 0);
-    #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+    #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
     assert_eq!(journal_len(&db).await, 0);
     assert!(order_events.try_recv().is_err());
     assert!(line_events.try_recv().is_err());
@@ -1091,7 +1091,7 @@ async fn nested_create_authorization_ordering_rollback_and_multi_relation_commit
     assert_eq!(count_rows(&db, "ncp_orders").await, 2);
     assert_eq!(count_rows(&db, "ncp_lines").await, 2);
     assert_eq!(count_rows(&db, "ncp_tags").await, 1);
-    #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+    #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
     assert_eq!(journal_len(&db).await, 5); // o-solo + o1 + l1 + l2 + t1
 
     let calls = probe.take_calls();
@@ -1173,7 +1173,7 @@ async fn nested_create_authorization_ordering_rollback_and_multi_relation_commit
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires a test-owned backend container"
 )]
 async fn nested_create_parent_transient_input_delivery_redaction_and_rollback() {
@@ -1266,7 +1266,7 @@ async fn nested_create_parent_transient_input_delivery_redaction_and_rollback() 
             "mode={mode:?}"
         );
         assert_eq!(count_rows(&db, "ncp_lines").await, 0, "mode={mode:?}");
-        #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+        #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
         assert_eq!(journal_len(&db).await, 0, "mode={mode:?}");
         assert!(order_events.try_recv().is_err(), "mode={mode:?}");
         assert!(line_events.try_recv().is_err(), "mode={mode:?}");
@@ -1336,7 +1336,7 @@ async fn nested_create_parent_transient_input_delivery_redaction_and_rollback() 
     assert_eq!(line_events.try_recv().unwrap().id, "l1");
     assert_eq!(line_events.try_recv().unwrap().id, "l2");
 
-    #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+    #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
     {
         let changes = db
             .export_changes(graphql_orm::graphql::orm::ChangeWindow {

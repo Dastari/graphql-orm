@@ -1,4 +1,4 @@
-#![cfg(all(feature = "sqlite", feature = "mssql"))]
+#![cfg(all(feature = "sqlite", feature = "_mssql"))]
 //! Live container-backed acceptance suite for `compose_schema_roots!` (#247).
 //!
 //! Exercises a composed GraphQL schema uniting:

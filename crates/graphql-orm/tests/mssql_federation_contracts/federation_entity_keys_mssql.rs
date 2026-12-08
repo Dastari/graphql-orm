@@ -1,4 +1,4 @@
-#![cfg(feature = "mssql")]
+#![cfg(feature = "_mssql")]
 //! Federation keys on an externally owned SQL Server entity.
 //!
 //! The key predicate is rendered by the shared dialect-neutral filter path, so

@@ -1,4 +1,4 @@
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use super::super::MssqlBackend;
 #[cfg(feature = "postgres")]
 use super::super::PostgresBackend;
@@ -342,7 +342,7 @@ pub trait Entity: DatabaseEntity + DatabaseSchema + EntityRelations + DatabaseSe
     }
 
     /// Authorize fields supplied by a generated repository create input.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     fn authorize_repository_create_fields<'a, B: OrmBackend>(
         _db: &'a crate::db::Database<B>,
         _input: &'a (dyn Any + Send + Sync),
@@ -351,7 +351,7 @@ pub trait Entity: DatabaseEntity + DatabaseSchema + EntityRelations + DatabaseSe
     }
 
     /// Authorize fields supplied by a generated repository update input.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     fn authorize_repository_update_fields<'a, B: OrmBackend>(
         _db: &'a crate::db::Database<B>,
         _existing: Option<&'a (dyn Any + Send + Sync)>,
@@ -816,14 +816,14 @@ impl PoolProvider<PostgresBackend> for sqlx::PgPool {
 #[cfg(feature = "postgres")]
 impl DatabaseExecutor<PostgresBackend> for sqlx::PgPool {}
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl PoolProvider<MssqlBackend> for crate::db::mssql::MssqlPool {
     fn pool(&self) -> &<MssqlBackend as OrmBackend>::Pool {
         self
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl DatabaseExecutor<MssqlBackend> for crate::db::mssql::MssqlPool {}
 
 impl<B: OrmBackend> PoolProvider<B> for crate::db::Database<B> {

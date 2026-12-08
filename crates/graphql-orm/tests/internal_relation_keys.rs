@@ -1,10 +1,10 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 //! Generated relations with explicit asymmetric server-side key pairs (#1018).
 //!
 //! Covers:
@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 mod graphql_case;
 use graphql_case::{argument_name as a, field_name as f, resolver_name as r};
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 #[cfg(feature = "postgres")]
@@ -66,7 +66,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -116,7 +116,7 @@ pub struct AsymmetricPublicTarget {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -173,7 +173,7 @@ pub struct AsymmetricFilteredTarget {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -252,7 +252,7 @@ pub struct AsymmetricObservation {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -311,7 +311,7 @@ pub struct AsymmetricRepoTarget {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -377,7 +377,7 @@ graphql_orm::schema_roots!(
         AsymmetricReadableSource
     ]
 );
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 graphql_orm::schema_roots!(
     backend: "mssql",
     schema_policy: "external_writable",
@@ -395,7 +395,7 @@ graphql_orm::schema_roots!(
 type Backend = SqliteBackend;
 #[cfg(feature = "postgres")]
 type Backend = PostgresBackend;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Backend = MssqlBackend;
 
 const PART_A: &str = "partition-alpha";
@@ -605,7 +605,7 @@ struct Fixture {
     db: Database<Backend>,
     #[cfg(feature = "postgres")]
     owner: owned_postgres::OwnedPostgres,
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     owner: owned_mssql::OwnedSqlServer,
 }
 
@@ -617,7 +617,7 @@ impl Fixture {
             drop(db);
             owner.cleanup()?;
         }
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             let Self { db, mut owner } = self;
             drop(db);
@@ -645,7 +645,7 @@ async fn fixture() -> TestResult<Fixture> {
             .await?;
         (Database::<PostgresBackend>::new(pool), owner)
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, owner) = {
         let owner = owned_mssql::OwnedSqlServer::start().await?;
         owned_mssql::execute_batch(
@@ -692,18 +692,18 @@ async fn fixture() -> TestResult<Fixture> {
         (db, owner)
     };
 
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     create_tables(&db).await?;
     seed_data(&db).await?;
 
     Ok(Fixture {
         db,
-        #[cfg(any(feature = "postgres", feature = "mssql"))]
+        #[cfg(any(feature = "postgres", feature = "_mssql"))]
         owner,
     })
 }
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 async fn create_tables(db: &Database<Backend>) -> TestResult {
     let plan = db
         .schema()

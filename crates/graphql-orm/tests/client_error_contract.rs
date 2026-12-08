@@ -3,10 +3,10 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -40,7 +40,7 @@ use std::any::Any;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "outcome_records",
@@ -81,7 +81,7 @@ struct OutcomeRecord {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "coded_records",
@@ -105,7 +105,7 @@ struct CodedRecord {
 schema_roots! { backend: "sqlite", query_custom_ops: [], entities: [OutcomeRecord, CodedRecord] }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [OutcomeRecord, CodedRecord] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [OutcomeRecord, CodedRecord] }
 
 #[cfg(feature = "sqlite")]
@@ -119,7 +119,7 @@ impl FixtureOwner {
 }
 #[cfg(feature = "postgres")]
 type FixtureOwner = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type FixtureOwner = owned_mssql::OwnedSqlServer;
 
 async fn fixture() -> Result<(Database, FixtureOwner), Box<dyn std::error::Error>> {
@@ -149,7 +149,7 @@ async fn fixture() -> Result<(Database, FixtureOwner), Box<dyn std::error::Error
             .await?;
         Ok((Database::new(pool), owner))
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         let owner = FixtureOwner::start().await?;
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
@@ -191,15 +191,15 @@ async fn reset(db: &Database) {
         "TEXT REFERENCES outcome_parents(id) DEFERRABLE INITIALLY DEFERRED",
     );
     // SQL Server has no deferrable constraints; the commit-failure case is skipped.
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (key, text, parent) = (
         "UNIQUEIDENTIFIER PRIMARY KEY",
         "NVARCHAR(100)",
         "NVARCHAR(100)",
     );
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     execute(db, "CREATE TABLE outcome_parents (id TEXT PRIMARY KEY)").await;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     execute(
         db,
         "CREATE TABLE outcome_parents (id NVARCHAR(100) PRIMARY KEY)",
@@ -343,7 +343,7 @@ const CREATE: &str =
     r#"createOutcomeRecord(input: {recordKey: "new", label: "created"}) { success }"#;
 const CREATE_DUPLICATE: &str =
     r#"createOutcomeRecord(input: {recordKey: "existing", label: "created"}) { success }"#;
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const CREATE_ORPHAN: &str = r#"createOutcomeRecord(input: {recordKey: "new", label: "created", parentId: "missing"}) { success }"#;
 fn update() -> String {
     format!(r#"updateOutcomeRecord(id: "{EXISTING}", input: {{label: "after"}}) {{ success }}"#)
@@ -351,7 +351,7 @@ fn update() -> String {
 fn delete() -> String {
     format!(r#"deleteOutcomeRecord(id: "{EXISTING}") {{ success }}"#)
 }
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const UPDATE_MANY_ORPHAN: &str = r#"updateOutcomeRecords(where: {recordKey: {eq: "existing"}}, input: {parentId: "missing"}) { success error errorCode affectedCount }"#;
 
 /// `(response errors, extensions.outcome of the only error)`.
@@ -369,7 +369,7 @@ async fn run(schema: &AppSchema, root: &str) -> (async_graphql::Response, Option
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires test-owned disposable database"
 )]
 async fn mutation_error_outcome_is_opt_in_and_reports_what_the_write_did() {
@@ -378,7 +378,7 @@ async fn mutation_error_outcome_is_opt_in_and_reports_what_the_write_did() {
         ("existing".to_owned(), "before".to_owned(), None),
         ("second".to_owned(), "before".to_owned(), None),
     ];
-    #[cfg_attr(feature = "mssql", allow(unused_mut))]
+    #[cfg_attr(feature = "_mssql", allow(unused_mut))]
     let mut cases: Vec<(Fault, String, Option<&str>, bool)> = vec![
         // Refused before the write: auth, an entity or row policy, a before hook.
         (Fault::Entity, CREATE.to_owned(), Some("refused"), false),
@@ -412,7 +412,7 @@ async fn mutation_error_outcome_is_opt_in_and_reports_what_the_write_did() {
         ),
     ];
     // A deferred foreign key fails the COMMIT itself: the server cannot vouch.
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     cases.push((
         Fault::None,
         CREATE_ORPHAN.to_owned(),
@@ -453,7 +453,7 @@ async fn mutation_error_outcome_is_opt_in_and_reports_what_the_write_did() {
 
     // A bulk write whose COMMIT fails: under the opt-in a top-level `unknown`
     // error, never `success: false`, which would read as "nothing written".
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     for opt_in in [false, true] {
         reset(&db).await;
         let (response, outcome) = run(&schema(&db, Fault::None, opt_in), UPDATE_MANY_ORPHAN).await;
@@ -472,7 +472,7 @@ async fn mutation_error_outcome_is_opt_in_and_reports_what_the_write_did() {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires test-owned disposable database"
 )]
 async fn mutation_result_error_code_is_opt_in_per_entity() {
@@ -574,7 +574,7 @@ async fn mutation_result_error_code_is_opt_in_per_entity() {
 /// which need not be an ORM code, with or without `mutation_error_codes`.
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires test-owned disposable database"
 )]
 async fn a_host_refusal_code_reaches_the_bulk_error_code() {

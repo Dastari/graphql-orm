@@ -114,7 +114,7 @@ pub use render::{
 };
 
 pub use projection::ProjectionQuery;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use projection::TransactionProjectionQuery;
 
 pub use entity_query::EntityQuery;

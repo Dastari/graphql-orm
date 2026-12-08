@@ -11,7 +11,7 @@ use graphql_orm::prelude::*;
     repository_entity(backend = "postgres", table = "host_i16", plural = "HostI16s")
 )]
 #[cfg_attr(
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
     repository_entity(
         backend = "mssql",
         table = "dbo.HostI16",
@@ -36,7 +36,7 @@ pub struct HostI16 {
     repository_entity(backend = "postgres", table = "host_i32", plural = "HostI32s")
 )]
 #[cfg_attr(
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
     repository_entity(
         backend = "mssql",
         table = "dbo.HostI32",
@@ -61,7 +61,7 @@ pub struct HostI32 {
     repository_entity(backend = "postgres", table = "host_i64", plural = "HostI64s")
 )]
 #[cfg_attr(
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
     repository_entity(
         backend = "mssql",
         table = "dbo.HostI64",
@@ -86,7 +86,7 @@ pub struct HostI64 {
     repository_entity(backend = "postgres", table = "host_string", plural = "HostStrings")
 )]
 #[cfg_attr(
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
     repository_entity(
         backend = "mssql",
         table = "dbo.HostString",
@@ -111,7 +111,7 @@ pub struct HostString {
     repository_entity(backend = "postgres", table = "host_uuid", plural = "HostUuids")
 )]
 #[cfg_attr(
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
     repository_entity(
         backend = "mssql",
         table = "dbo.HostUuid",
@@ -136,7 +136,7 @@ pub struct HostUuid {
     repository_entity(backend = "postgres", table = "host_bytes", plural = "HostBytess")
 )]
 #[cfg_attr(
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
     repository_entity(
         backend = "mssql",
         table = "dbo.HostBytes",
@@ -171,7 +171,7 @@ pub struct HostBytes {
     )
 )]
 #[cfg_attr(
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
     repository_entity(
         backend = "mssql",
         table = "dbo.HostComposite",
@@ -190,7 +190,7 @@ pub struct HostComposite {
     pub label: String,
 }
 
-#[cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+#[cfg(all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))))]
 #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[repository_entity(
     backend = "mssql",
@@ -205,7 +205,7 @@ pub struct HostI8 {
     pub label: String,
 }
 
-#[cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+#[cfg(all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))))]
 #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[repository_entity(
     backend = "mssql",
@@ -220,7 +220,7 @@ pub struct HostIsize {
     pub label: String,
 }
 
-#[cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+#[cfg(all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))))]
 #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[repository_entity(
     backend = "mssql",
@@ -235,7 +235,7 @@ pub struct HostU8 {
     pub label: String,
 }
 
-#[cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+#[cfg(all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))))]
 #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[repository_entity(
     backend = "mssql",
@@ -250,7 +250,7 @@ pub struct HostU16 {
     pub label: String,
 }
 
-#[cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+#[cfg(all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))))]
 #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[repository_entity(
     backend = "mssql",
@@ -265,7 +265,7 @@ pub struct HostU32 {
     pub label: String,
 }
 
-#[cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+#[cfg(all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))))]
 #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[repository_entity(
     backend = "mssql",
@@ -280,7 +280,7 @@ pub struct HostU64 {
     pub label: String,
 }
 
-#[cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+#[cfg(all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))))]
 #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[repository_entity(
     backend = "mssql",

@@ -1,7 +1,7 @@
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 mod catalog_shared;
 mod diff;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 mod mssql;
 mod plan;
 #[cfg(feature = "postgres")]
@@ -88,10 +88,10 @@ pub(super) use postgres::{
     introspect_owned_postgres_connection_with_internal, introspect_owned_postgres_schema,
 };
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub use mssql::introspect_mssql_schema;
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 fn is_internal_graphql_orm_table(table_name: &str) -> bool {
     table_name.starts_with("__graphql_orm_") || table_name == "spatial_ref_sys"
 }
@@ -104,7 +104,7 @@ where
     B::introspect_schema(provider.pool()).await
 }
 
-#[cfg(any(feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "postgres", feature = "_mssql"))]
 fn classify_postgres_unique_constraints(
     mut members: Vec<(String, String, i64)>,
 ) -> (std::collections::HashSet<String>, Vec<Vec<String>>) {

@@ -1,7 +1,7 @@
 #![cfg(all(
     any(feature = "sqlite", feature = "postgres"),
     not(all(feature = "sqlite", feature = "postgres")),
-    not(feature = "mssql")
+    not(feature = "_mssql")
 ))]
 //! Executable runtime string contract on databases owned exclusively by this test.
 

@@ -1,12 +1,12 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
 //! Scope declarations must follow the generated subscription surface, not mutations.
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use graphql_orm::async_graphql::{Request, Schema};
 use graphql_orm::futures::StreamExt;
 #[cfg(feature = "sqlite")]
@@ -35,7 +35,7 @@ use graphql_case::{field_name, resolver_name};
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "scope_scopedcomposite",
@@ -73,7 +73,7 @@ struct ScopedComposite {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "scope_scopedprojection",
@@ -109,7 +109,7 @@ struct ScopedProjection {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "scope_descriptionrow",

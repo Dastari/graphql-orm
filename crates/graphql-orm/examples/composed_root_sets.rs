@@ -7,7 +7,7 @@
 //! cargo run -p graphql-orm --no-default-features --features sqlite,mssql --example composed_root_sets
 //! ```
 
-#[cfg(all(feature = "sqlite", feature = "mssql"))]
+#[cfg(all(feature = "sqlite", feature = "_mssql"))]
 mod example {
     use graphql_orm::async_graphql::{Schema, SimpleObject};
     use graphql_orm::prelude::*;
@@ -222,10 +222,10 @@ mod example {
     }
 }
 
-#[cfg(all(feature = "sqlite", feature = "mssql"))]
+#[cfg(all(feature = "sqlite", feature = "_mssql"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     example::run()
 }
 
-#[cfg(not(all(feature = "sqlite", feature = "mssql")))]
+#[cfg(not(all(feature = "sqlite", feature = "_mssql")))]
 fn main() {}

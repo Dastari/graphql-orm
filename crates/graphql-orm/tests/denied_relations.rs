@@ -1,8 +1,8 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
 //! Denial/absence equivalence at generated relationship boundaries.
@@ -17,7 +17,7 @@ use std::{
     any::Any,
     sync::{Arc, Mutex},
 };
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 #[cfg(feature = "postgres")]
@@ -45,7 +45,7 @@ mod owned_postgres;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "denial_targets",
@@ -92,7 +92,7 @@ struct Target {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "denial_parents",
@@ -123,7 +123,7 @@ impl BatchLoadEntity for Target {
         "id"
     }
     fn batch_key_from_row(row: &graphql_orm::DbRow) -> Result<String, graphql_orm::sqlx::Error> {
-        #[cfg(not(feature = "mssql"))]
+        #[cfg(not(feature = "_mssql"))]
         use graphql_orm::sqlx::Row;
         row.try_get("id")
     }
@@ -321,7 +321,7 @@ impl ReadQueryObserver for Reads {
 }
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned disposable database"
 )]
 async fn denial_matrix() -> Result<(), Box<dyn std::error::Error>> {
@@ -329,9 +329,9 @@ async fn denial_matrix() -> Result<(), Box<dyn std::error::Error>> {
     let mut db = Database::connect_sqlite("sqlite::memory:").await?;
     #[cfg(feature = "postgres")]
     let mut db = Database::new(owned_postgres::OwnedPostgres::pool("denied-relations", 1).await?);
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let mut server = owned_mssql::OwnedSqlServer::start().await?;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let mut db = Database::<MssqlBackend>::builder(
         graphql_orm::db::mssql::MssqlPool::with_max_connections_external_writable(
             graphql_orm::tiberius::Config::from_ado_string(&server.connection_string)?,
@@ -341,11 +341,11 @@ async fn denial_matrix() -> Result<(), Box<dyn std::error::Error>> {
     .schema_policy(SchemaPolicy::ExternalWritable)
     .build();
     async fn sql(db: &Database, statement: &str) -> Result<(), Box<dyn std::error::Error>> {
-        #[cfg(not(feature = "mssql"))]
+        #[cfg(not(feature = "_mssql"))]
         graphql_orm::sqlx::query(statement)
             .execute(db.pool())
             .await?;
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         db.pool().fetch_rows(statement, &[]).await?;
         Ok(())
     }
@@ -522,7 +522,7 @@ async fn denial_matrix() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     server.cleanup()?;
     Ok(())
 }

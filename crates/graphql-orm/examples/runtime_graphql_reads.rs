@@ -3,8 +3,8 @@
 #[cfg(all(
     feature = "runtime-graphql",
     any(
-        all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-        all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+        all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+        all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
     )
 ))]
 mod example {
@@ -299,15 +299,15 @@ mod example {
 #[cfg(all(
     feature = "runtime-graphql",
     feature = "postgres",
-    not(any(feature = "sqlite", feature = "mssql"))
+    not(any(feature = "sqlite", feature = "_mssql"))
 ))]
 #[path = "../tests/support/owned_postgres.rs"]
 mod owned_postgres;
 #[cfg(all(
     feature = "runtime-graphql",
     any(
-        all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-        all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+        all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+        all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
     )
 ))]
 #[tokio::main]
@@ -328,8 +328,8 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(not(all(
     feature = "runtime-graphql",
     any(
-        all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-        all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+        all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+        all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
     )
 )))]
 pub fn main() {

@@ -7,7 +7,7 @@
 //! If a host callback panicked while holding the lock, the check must report
 //! `INTERNAL_ERROR` and leave the buffer usable, or the response itself
 //! panics.
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 
 use graphql_orm::prelude::*;
 use std::sync::Arc;

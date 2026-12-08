@@ -1,4 +1,4 @@
-#![cfg(all(feature = "sqlite", feature = "mssql"))]
+#![cfg(all(feature = "sqlite", feature = "_mssql"))]
 
 #[allow(dead_code)]
 #[path = "support/ui.rs"]

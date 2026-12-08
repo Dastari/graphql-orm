@@ -1,11 +1,11 @@
 // This fixture selects one backend per build.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 #[cfg(feature = "postgres")]
@@ -45,7 +45,7 @@ use tokio::time::{Duration, timeout};
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "keyset_amounts",
@@ -75,7 +75,7 @@ struct KeysetAmount {
 schema_roots! { backend: "sqlite", query_custom_ops: [], entities: [KeysetAmount] }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [KeysetAmount] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [KeysetAmount] }
 
 fn assert_schema_and_catalog(db: &Database) {
@@ -345,7 +345,7 @@ async fn decimal_keyset_order_and_filter_compare_exact_stored_values() {
             .unwrap();
         (Database::new(pool), owner)
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, mut owner) = {
         let owner = owned_mssql::OwnedSqlServer::start().await.unwrap();
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(

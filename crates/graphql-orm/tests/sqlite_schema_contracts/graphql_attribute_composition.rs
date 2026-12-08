@@ -1,6 +1,6 @@
 //! Combined `#[graphql(...)]` options compose in any order, and generated
 //! argument descriptions merge into existing argument attributes (#192).
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 
 use graphql_orm::async_graphql::{Schema, SimpleObject};
 use graphql_orm::prelude::*;

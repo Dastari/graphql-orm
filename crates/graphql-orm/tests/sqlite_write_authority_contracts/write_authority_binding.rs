@@ -6,7 +6,7 @@
 //! `__run_generated_write_hook` directly live in the in-crate
 //! `graphql::orm::write_pipeline::write_pipeline_authority_tests` unit suite.
 
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 
 use graphql_orm::async_graphql::{Context, ErrorExtensions, Object, Value};
 use graphql_orm::futures::future::BoxFuture;

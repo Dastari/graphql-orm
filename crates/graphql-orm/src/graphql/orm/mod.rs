@@ -2,9 +2,9 @@ mod delete_effect_guard;
 pub use delete_effect_guard::{DependentDeleteEffect, DependentDeleteGuard};
 mod generated_filter;
 mod generated_read;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod generated_transaction_keyset;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[doc(hidden)]
 pub use generated_transaction_keyset::{__gom_transaction_keyset, GeneratedTransactionKeyset};
 mod guarded_updates;
@@ -29,14 +29,14 @@ mod backup;
 mod client_metadata;
 pub use client_metadata::*;
 mod core;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod default_equivalence;
 mod dialect;
 mod execution;
 mod lease;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod migrations;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 mod mssql_identifier_tables;
 mod operation_metadata;
 mod owned_foreign_keys;
@@ -44,13 +44,13 @@ mod owned_schema;
 mod point_read;
 mod policy_clock;
 mod query;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod read_snapshot;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use read_snapshot::ReadSnapshotContext;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use read_snapshot::ensure_sql_write_allowed;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(crate) use read_snapshot::{SNAPSHOT_WRITE_REFUSED, ensure_write_allowed};
 mod read_authorization;
 mod resolver_catalog;
@@ -65,58 +65,58 @@ mod runtime_backup;
 mod runtime_decimal;
 mod runtime_description;
 mod runtime_format;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod runtime_key_read;
 mod runtime_literal;
 mod runtime_migration;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod runtime_mutation;
 mod runtime_query;
 mod runtime_record;
 mod runtime_relation;
 mod runtime_schema;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod runtime_search;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[doc(hidden)]
 pub use runtime_search::runtime_search_storage_ready;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use runtime_search::{
     RuntimeSearchApplyOptions, RuntimeSearchBackfillOptions, RuntimeSearchBackfillProgress,
 };
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod runtime_transaction;
 mod scalar_policy;
 mod schema_manager;
 mod schema_module;
 mod search;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod set_delete;
 mod sort_keys;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use set_delete::{SetDeleteEntity, SetDeleteModel};
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(crate) mod repository_write;
 #[cfg(feature = "sqlite")]
 /// SQLite spatial predicate evaluation and GeoJSON helpers.
 pub mod spatial;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(crate) mod write_pipeline;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod write_targets;
 
 pub use backend::*;
 #[cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
 ))]
 pub(crate) use backup::begin_change_journal_transaction;
 /// Multi-backend and MSSQL builds do not journal.
 #[cfg(all(
-    any(feature = "sqlite", feature = "postgres", feature = "mssql"),
+    any(feature = "sqlite", feature = "postgres", feature = "_mssql"),
     not(any(
-        all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-        all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+        all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+        all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
     ))
 ))]
 pub(crate) async fn begin_change_journal_transaction<B: WriteBackend>(
@@ -132,7 +132,7 @@ pub use core::*;
 pub use dialect::*;
 pub use execution::*;
 pub use lease::*;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use migrations::*;
 pub use operation_metadata::*;
 pub use owned_schema::{IndexModel, IndexPredicateModel, OwnedSchemaModel, OwnedTableModel};
@@ -155,11 +155,11 @@ pub use runtime_decimal::{
     canonical_runtime_decimal, parse_runtime_decimal, runtime_decimal_from_integer,
 };
 pub use runtime_format::*;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use runtime_key_read::*;
 pub use runtime_literal::*;
 pub use runtime_migration::*;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use runtime_mutation::*;
 pub use runtime_query::*;
 pub use runtime_record::*;
@@ -170,10 +170,10 @@ pub use schema_manager::*;
 pub use schema_module::*;
 pub use search::*;
 pub use sort_keys::*;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[doc(hidden)]
 pub use write_pipeline::*;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[doc(hidden)]
 pub use write_targets::*;
 

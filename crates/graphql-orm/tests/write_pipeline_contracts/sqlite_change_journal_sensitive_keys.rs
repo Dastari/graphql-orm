@@ -6,7 +6,7 @@
 #![cfg(all(
     feature = "sqlite",
     feature = "change-journal",
-    not(any(feature = "postgres", feature = "mssql"))
+    not(any(feature = "postgres", feature = "_mssql"))
 ))]
 
 use std::sync::{Arc, Mutex};

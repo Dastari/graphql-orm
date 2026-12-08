@@ -1,5 +1,5 @@
 //! Leases on a generated create key and on the readback row expose drop timing.
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 
 use graphql_orm::futures::future::BoxFuture;
 use graphql_orm::prelude::*;

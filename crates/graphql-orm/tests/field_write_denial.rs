@@ -1,11 +1,11 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -37,7 +37,7 @@ use std::any::Any;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "write_records",
@@ -64,7 +64,7 @@ struct WriteRecord {
 schema_roots! { backend: "sqlite", query_custom_ops: [], entities: [WriteRecord] }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [WriteRecord] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [WriteRecord] }
 struct Deny {
     legacy: bool,
@@ -121,12 +121,12 @@ impl FixtureOwner {
 }
 #[cfg(feature = "postgres")]
 type FixtureOwner = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type FixtureOwner = owned_mssql::OwnedSqlServer;
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 struct AllowEntityPolicy;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl EntityPolicy for AllowEntityPolicy {
     fn can_access_entity<'a>(
         &'a self,
@@ -158,7 +158,7 @@ async fn fixture() -> Result<(Database, FixtureOwner), Box<dyn std::error::Error
             .await?;
         Ok((Database::new(pool), owner))
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         let owner = FixtureOwner::start().await?;
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
@@ -183,7 +183,7 @@ async fn run(operation: &str, field: &str, legacy: bool, fail: bool) {
     let ddl = "CREATE TABLE write_records (id TEXT PRIMARY KEY, record_key TEXT UNIQUE NOT NULL, required TEXT NOT NULL, optional TEXT, other TEXT NOT NULL, note TEXT)";
     #[cfg(feature = "postgres")]
     let ddl = "CREATE TABLE write_records (id UUID PRIMARY KEY, record_key TEXT UNIQUE NOT NULL, required TEXT NOT NULL, optional TEXT, other TEXT NOT NULL, note TEXT)";
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let ddl = "CREATE TABLE write_records (id UNIQUEIDENTIFIER PRIMARY KEY, record_key NVARCHAR(100) UNIQUE NOT NULL, required NVARCHAR(100) NOT NULL, optional NVARCHAR(100), other NVARCHAR(100) NOT NULL, note NVARCHAR(100))";
     execute(&db, ddl).await.unwrap();
     let id = graphql_orm::uuid::Uuid::new_v4();
@@ -387,7 +387,7 @@ macro_rules! case {
     ($name:ident, $op:literal, $field:literal) => {
         #[tokio::test]
         #[cfg_attr(
-            any(feature = "postgres", feature = "mssql"),
+            any(feature = "postgres", feature = "_mssql"),
             ignore = "requires test-owned disposable database"
         )]
         async fn $name() {
@@ -408,7 +408,7 @@ case!(bulk_required, "bulk", "required");
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires test-owned disposable database"
 )]
 async fn explicit_opt_out_preserves_legacy_omission() {
@@ -425,7 +425,7 @@ async fn explicit_opt_out_preserves_legacy_omission() {
 /// left out.
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires test-owned disposable database"
 )]
 async fn ignored_denial_keeps_the_stored_value_on_an_existing_row_upsert() {
@@ -435,7 +435,7 @@ async fn ignored_denial_keeps_the_stored_value_on_an_existing_row_upsert() {
 }
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires test-owned disposable database"
 )]
 async fn explicit_opt_out_never_swallows_policy_errors() {
