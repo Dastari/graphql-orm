@@ -3,12 +3,40 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-07
-review_by: 2027-06-07
+last_reviewed: 2026-12-08
+review_by: 2027-06-08
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.219.0 to 0.225.0: internal `orm_configuration` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization, recent-MFA,
+provider-profile endpoint validation, secret-cleanup, content-protection,
+retention-policy, budget-policy, budget-reclamation, feature-gate, and
+persistence contracts are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_configuration.rs` is now a 26-line Rust 2018+ module root with 9
+    production submodules under `src/orm_configuration/` (`types`, `audit`,
+    `service`, `secret_cleanup`, `provider_profile_policy`,
+    `provider_profiles`, `policies`, `budget_policies`, and
+    `budget_reclamation`), an extracted SQLite test submodule
+    (`src/orm_configuration/tests.rs`), and explicit imports in
+    `src/orm_configuration_provider_profile_tests.rs`.
+  - The module root explicitly re-exports all 6 public items
+    (`AiBudgetPolicyManagementLimits`, `AiBudgetReclamationLimits`,
+    `AiPendingSecretCleanup`, `AiPendingSecretCleanupPage`,
+    `AiProviderProfileEndpointIssue`, and `OrmAiConfigurationService`) and all
+    6 crate-private items (`AuditFact`, `insert_audit`, `scope_key`,
+    `validate_scope`, `budget_policy_view`, and
+    `normalize_and_validate_budget_policy_input`) with no glob re-exports.
+  - All public types, traits, methods, error contracts, feature gates, and
+    security invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
 
 ## 0.216.0 to 0.219.0: internal `orm_approvals`, `orm_background`, and `orm_coordinator` module decompositions
 

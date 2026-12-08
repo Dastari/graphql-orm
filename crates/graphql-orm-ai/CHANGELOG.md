@@ -3,12 +3,30 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-07
-review_by: 2027-06-07
+last_reviewed: 2026-12-08
+review_by: 2027-06-08
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.225.0
+
+- **Internal structure (#506):**
+  - Decomposed the 3,311-line `src/orm_configuration.rs` monolith into a
+    26-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 9 production submodules
+    under `src/orm_configuration/` (`types`, `audit`, `service`,
+    `secret_cleanup`, `provider_profile_policy`, `provider_profiles`,
+    `policies`, `budget_policies`, and `budget_reclamation`), and an extracted
+    SQLite unit-test submodule (`src/orm_configuration/tests.rs`) alongside
+    `src/orm_configuration_provider_profile_tests.rs` (updated to explicit
+    imports).
+  - No public Rust API, SemVer, GraphQL SDL, authorization, recent-MFA,
+    provider-profile endpoint validation, secret-cleanup, content-protection,
+    retention-policy, budget-policy, budget-reclamation, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
 
 ## Unreleased - 0.219.0
 
