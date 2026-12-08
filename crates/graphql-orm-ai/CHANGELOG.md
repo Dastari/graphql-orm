@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.222.0
+
+- **Internal structure (#506):**
+  - Decomposed the 5,010-line `src/orm_supervised_coordinator.rs` monolith into
+    a 33-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 11 production submodules
+    under `src/orm_supervised_coordinator/` (`types`, `plan`, `boundaries`,
+    `coordinator`, `lifecycle`, `execution`, `mutations`, `replan`,
+    `heartbeat`, `completion`, alongside the existing `native` updated to
+    explicit imports), and 4 unit-test submodules (`tests_support`,
+    `tests_lifecycle`, `tests_guards_and_refusals`, and
+    `tests_heartbeats_and_planning`).
+  - No public Rust API, SemVer, GraphQL SDL, authorization, supervised
+    approval, automatic-mutation, resume, checkpoint, lease, native-control,
+    unstarted-replan, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.219.0
 
 - **Internal structure (#506):** `0.217.0`–`0.218.0` are folded into this

@@ -1,7 +1,16 @@
 //! Explicit mixed native callback execution, separate from read-only coordination.
-use super::*;
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use tokio::sync::Mutex;
+
 use crate::{
-    AiApplicationToolDisposition, AiProviderDynamicToolExecution, AiProviderDynamicToolOutcome,
+    AiAgentRuleResolver, AiAgentRunControl, AiApplicationToolCallContext,
+    AiApplicationToolDisposition, AiError, AiProviderCallPlan, AiProviderDynamicToolExecution,
+    AiProviderDynamicToolOutcome, AiRuleRunUsage, AiRunLease, AiScope, AiToolResultEgressRoute,
+    OrmAiApplicationToolCallService, OrmAiConsequentialToolCallService,
+    OrmAiCoordinatorCheckpointService,
 };
 
 pub(super) struct NativeServices {

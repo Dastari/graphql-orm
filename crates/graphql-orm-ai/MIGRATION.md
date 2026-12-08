@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.219.0 to 0.222.0: internal `orm_supervised_coordinator` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization, supervised
+approval, automatic-mutation, resume, checkpoint, lease, native-control, and
+unstarted-replan invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):** `src/orm_supervised_coordinator.rs` is now
+  a 33-line Rust 2018+ module root with 11 production submodules (`types`,
+  `plan`, `boundaries`, `coordinator`, `lifecycle`, `execution`, `mutations`,
+  `replan`, `heartbeat`, `completion`, and `native`) and 4 unit-test submodules
+  (`tests_support`, `tests_lifecycle`, `tests_guards_and_refusals`, and
+  `tests_heartbeats_and_planning`) under `src/orm_supervised_coordinator/`. The
+  module root explicitly re-exports all 11 public items
+  (`AiAdoptedClassifiedMutationBatch`, `AiAgentAutomaticMutationExecutor`,
+  `AiAgentSupervisedApprovalStager`, `AiAgentSupervisedCheckpointControl`,
+  `AiAgentSupervisedResumeExecutor`, `AiSupervisedAgentCoordinator`,
+  `AiSupervisedAgentCoordinatorLimits`, `AiSupervisedAgentRunOutcome`,
+  `AiSupervisedAgentTurnPlan`, `AiSupervisedAgentTurnPlanner`, and
+  `AiSupervisedApprovalWait`) with no glob re-exports.
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.216.0 to 0.219.0: internal `orm_approvals`, `orm_background`, and `orm_coordinator` module decompositions
 
 **No action.** Public Rust APIs, GraphQL SDL, authorization, tenant/session

@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.222.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+decomposes `src/orm_supervised_coordinator.rs` (33-line root, 11 production and
+4 unit-test submodules) into a Rust 2018+ module root with explicit
+visibility-preserving re-exports and no glob re-exports, with no public Rust
+API, GraphQL SDL, persistence, or behavioral changes (#506).
+See the [migration guide](MIGRATION.md#02190-to-02220-internal-orm_supervised_coordinator-module-decomposition).
+
 AI 0.219.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.217.0`–`0.218.0` are folded into this release) decomposes
 `src/orm_approvals.rs` (35-line root, 9 production and 5 SQLite test
