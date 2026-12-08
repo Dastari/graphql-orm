@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.256.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/orm_checkpoints/native.rs` monolith into a 16-line Rust 2018+ module
+root, 9 production submodules (`types`, `completed_turn`, `source_persist`,
+`source_validation`, `adopt_turn`, `outcome_persist`, `outcome_validation`,
+`adopt_outcome`, and `support`), and 1 unit-test submodule (`tests`) under
+`src/orm_checkpoints/native/`, with explicit re-exports and no globs. Public
+Rust API, GraphQL SDL, persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02490-to-02560-internal-orm_checkpointsnative-module-decomposition).
+
 AI 0.249.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.244.0`–`0.248.0` are folded into this release) splits the
 `src/orm_session_title_work.rs`, `src/rules.rs`, `src/orm_skills.rs`,

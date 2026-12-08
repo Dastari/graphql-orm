@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.249.0 to 0.256.0: internal `orm_checkpoints/native` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, native approval checkpoint
+persistence and adoption, callback ordering proofs, egress manifest
+verification, approval binding, hierarchical rule reauthorization,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_checkpoints/native.rs` is now a 16-line Rust 2018+ module root
+    with 9 production submodules (`types`, `completed_turn`, `source_persist`,
+    `source_validation`, `adopt_turn`, `outcome_persist`, `outcome_validation`,
+    `adopt_outcome`, and `support`) and 1 unit-test submodule (`tests`) under
+    `src/orm_checkpoints/native/`.
+  - The module root explicitly re-exports its parent-visible constants and
+    proof type (`SOURCE_KIND`, `OUTCOME_KIND`, and `NativeApprovalSource`)
+    without glob re-exports, and preserves the public
+    `OrmAiCoordinatorCheckpointService::persist_native_approval_provider_turn`
+    method and all crate- and module-scoped checkpoint helpers verbatim.
+  - All public types, methods, error contracts, feature gates, and security
+    invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.243.0 to 0.249.0: internal `orm_session_title_work`, `rules`, `orm_skills`, `orm_usage_rollup`, `usage_rollup`, and `providers/openai_compatible` module decompositions
 
 **No action.** `0.244.0`–`0.248.0` are folded into this release. Public Rust

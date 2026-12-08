@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.256.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,707-line `src/orm_checkpoints/native.rs` monolith into a
+    16-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 9 production submodules under
+    `src/orm_checkpoints/native/` (`types`, `completed_turn`, `source_persist`,
+    `source_validation`, `adopt_turn`, `outcome_persist`, `outcome_validation`,
+    `adopt_outcome`, and `support`), and 1 unit-test submodule (`tests`).
+  - No public Rust API, SemVer, GraphQL SDL, native approval checkpoint proof,
+    callback ordering, egress verification, approval binding, rule
+    reauthorization, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.249.0
 
 - **Internal structure (#506):** `0.244.0`–`0.248.0` are folded into this
