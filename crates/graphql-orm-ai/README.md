@@ -10,6 +10,22 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.237.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.232.0`–`0.236.0` are folded into this release) splits the
+`src/providers/anthropic.rs`, `src/runtime.rs`, `src/remote_execution.rs`,
+`src/orm_session_triage.rs`, `src/providers/chat_completions.rs`, and
+`src/orm_context_compaction.rs` monoliths into thin Rust 2018+ module roots and
+cohesive submodules: `providers/anthropic` (20-line root, 6 production and 4
+unit-test submodules), `runtime` (35-line root, 11 production and 2 unit-test
+submodules), `remote_execution` (25-line root, 6 production and 4 unit-test
+submodules), `orm_session_triage` (22-line root, 9 production submodules),
+`providers/chat_completions` (25-line root, 5 production and 4 unit-test
+submodules), and `orm_context_compaction` (24-line root, 8 production and 2
+unit-test submodules). Each root re-exports its items explicitly, without
+globs. Public Rust API, GraphQL SDL, persistence, and behavior are unchanged
+(#506).
+See the [migration guide](MIGRATION.md#02310-to-02370-internal-providersanthropic-runtime-remote_execution-orm_session_triage-providerschat_completions-and-orm_context_compaction-module-decompositions).
+
 AI 0.231.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.229.0`–`0.230.0` are folded into this release) splits the
 `src/providers/grok_acp_wire.rs`, `src/orm_checkpoints.rs`, and
