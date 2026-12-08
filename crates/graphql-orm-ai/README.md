@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.271.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/providers/codex_app_server/protocol_actor.rs` monolith into a 10-line
+Rust 2018+ module root and 6 production submodules (`absence_scan`,
+`dynamic_tools`, `initialization`, `state`, `thread_lifecycle`, and
+`turn_dispatch`) under `src/providers/codex_app_server/protocol_actor/`, with
+explicit re-exports, no globs, and no visibility widened. Public Rust API,
+GraphQL SDL, persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02560-to-02710-internal-providerscodex_app_serverprotocol_actor-module-decomposition).
+
 AI 0.256.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) hardens
 `crates/graphql-orm-ai/scripts/check-release-policy.sh` to enforce
 `AI_SCHEMA_MODULE_VERSION` bumps across `src/persistence.rs` and

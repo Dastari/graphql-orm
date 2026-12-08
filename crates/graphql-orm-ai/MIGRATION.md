@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.256.0 to 0.271.0: internal `providers/codex_app_server/protocol_actor` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, Codex app-server JSON-RPC framing
+and frame-size ceilings, closed notification opt-out initialization profiles,
+read-state ignored-notification opt-in bounds, ephemeral and persistent thread
+lifecycle guards, retained cursor resume and deletion correlation, bounded
+content-discarding thread absence scans, dynamic-tool registration/response and
+readiness-probe guards, turn start/interruption and resolved entity-reference
+dispatch deadlines/cancellation, feature-gate invariants (including
+`provider-codex-app-server`), runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/providers/codex_app_server/protocol_actor.rs` is now a 10-line Rust
+    2018+ module root with 6 production submodules (`absence_scan`,
+    `dynamic_tools`, `initialization`, `state`, `thread_lifecycle`, and
+    `turn_dispatch`) under `src/providers/codex_app_server/protocol_actor/`.
+  - The module root explicitly re-exports `AiCodexAppServerProtocolActor`
+    without glob re-exports or `mod.rs`, with no visibility widened.
+  - All public types, methods, error contracts, feature gates, and security
+    invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.255.0 to 0.256.0: persistence submodule release-policy gate hardening
 
 **No action.** Public Rust APIs, GraphQL SDL, persistence tables, and runtime

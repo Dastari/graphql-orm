@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.271.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,010-line `src/providers/codex_app_server/protocol_actor.rs`
+    monolith into a 10-line Rust 2018+ module root with explicit re-export (no
+    glob re-exports, no `mod.rs`, no visibility widened) and 6 cohesive
+    production submodules under `src/providers/codex_app_server/protocol_actor/`
+    (`absence_scan`, `dynamic_tools`, `initialization`, `state`,
+    `thread_lifecycle`, and `turn_dispatch`).
+  - No public Rust API, SemVer, GraphQL SDL, Codex app-server protocol framing,
+    initialization capability profile, thread lifecycle/resume/deletion guard,
+    state-index absence scan, dynamic-tool response/readiness guard, turn
+    dispatch/interruption, resolved entity-reference deadline/cancellation,
+    feature-gate, persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION`
+    remains `0.90.0`.
+
 ## Unreleased - 0.256.0
 
 - **Release policy (#506):**
