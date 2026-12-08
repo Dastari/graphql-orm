@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## 0.228.0 to 0.236.0: internal `providers/chat_completions` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, endpoint authorization, egress
+binding, secret validation, SSE chunk normalization, stateless tool replay,
+feature gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/providers/chat_completions.rs` is now a 25-line Rust 2018+ module root
+    with 5 production submodules (`constants`, `config`, `request`,
+    `normalizer`, and `provider`) and 4 unit-test submodules (`tests_support`,
+    `tests_normalizer`, `tests_streaming`, and `tests_security`) under
+    `src/providers/chat_completions/`.
+  - The module root explicitly re-exports all 3 public items
+    (`ChatCompletionsCapabilities`, `ChatCompletionsProvider`, and
+    `ChatCompletionsProviderConfig`), with no glob re-exports and no `mod.rs`.
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.225.0 to 0.228.0: internal `orm_runtime_recovery`, `orm_sessions`, and `orm_budget` module decompositions
 
 **No action.** `0.226.0`–`0.227.0` are folded into this release. Public Rust

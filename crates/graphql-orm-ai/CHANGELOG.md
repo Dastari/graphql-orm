@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.236.0
+
+- **Internal structure (#506):**
+  - Decomposed the 2,140-line `src/providers/chat_completions.rs` monolith into
+    a 25-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 5 production submodules under
+    `src/providers/chat_completions/` (`constants`, `config`, `request`,
+    `normalizer`, and `provider`), and 4 unit-test submodules (`tests_support`,
+    `tests_normalizer`, `tests_streaming`, and `tests_security`).
+  - No public Rust API, SemVer, GraphQL SDL, endpoint-authorization, egress,
+    secret-validation, streaming, tool-replay, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.228.0
 
 - **Internal structure (#506):** `0.226.0`–`0.227.0` are folded into this
