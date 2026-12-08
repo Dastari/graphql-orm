@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.242.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+reorganizes the 1,674-line `src/providers/grok_acp_provider.rs` monolith into a
+17-line Rust 2018+ module root with 6 production submodules (`registration`,
+`prompt_input`, `process`, `provider`, `dispatch`, and `deletion`) and 1
+unit-test submodule (`tests`) under `src/providers/grok_acp_provider/`. The
+module root explicitly re-exports all 7 public items with no glob re-exports;
+public Rust API, GraphQL SDL, persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02310-to-02420-internal-providersgrok_acp_provider-module-decomposition).
+
 AI 0.231.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.229.0`–`0.230.0` are folded into this release) splits the
 `src/providers/grok_acp_wire.rs`, `src/orm_checkpoints.rs`, and

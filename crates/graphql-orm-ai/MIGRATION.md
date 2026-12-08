@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.231.0 to 0.242.0: internal `providers/grok_acp_provider` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, registration and
+capability-binding fencing, single-use resolved entity-reference prompt input,
+process launch/slot capacity, dynamic tool rejection tracking, turn/session
+lifecycle, detached deletion/absence proofs, error sanitization, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/providers/grok_acp_provider.rs` is now a 17-line Rust 2018+ module
+    root with 6 production submodules (`registration`, `prompt_input`,
+    `process`, `provider`, `dispatch`, and `deletion`) and 1 unit-test
+    submodule (`tests`) under `src/providers/grok_acp_provider/`.
+  - The module root explicitly re-exports all 7 public items
+    (`AiGrokAcpDeletionService`, `AiGrokAcpLaunchedProcess`,
+    `AiGrokAcpProcessFactory`, `AiGrokAcpPromptInput`, `AiGrokAcpProvider`,
+    `AiGrokAcpRegistration`, and `AiGrokAcpRunProcess`) without glob
+    re-exports, and preserves `grok_acp_provider::tests::registration` under
+    `#[cfg(test)]`.
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.228.0 to 0.231.0: internal `providers/grok_acp_wire`, `orm_checkpoints`, and `orm_attachments` module decompositions
 
 **No action.** `0.229.0`–`0.230.0` are folded into this release. Public Rust
