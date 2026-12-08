@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.243.0 to 0.251.0: internal `local_harness` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, local-harness registration and
+registry validation, process-launcher and kill-on-drop contracts, JSON-lines v2
+request/event framing, resolved entity-reference freshness enforcement,
+feature-gate (`local-harness`) invariants, runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/local_harness.rs` is now a 20-line Rust 2018+ module root with 8
+    production submodules (`limits`, `registration`, `registry`, `process`,
+    `protocol`, `driver`, `provider`, and `validation`) under
+    `src/local_harness/`. The root explicitly re-exports all 10 public items
+    (`AiJsonLinesLocalHarnessDriver`, `AiLocalHarnessDriver`,
+    `AiLocalHarnessLimits`, `AiLocalHarnessProcess`,
+    `AiLocalHarnessProcessError`, `AiLocalHarnessProcessLauncher`,
+    `AiLocalHarnessProcessOutput`, `AiLocalHarnessProvider`,
+    `AiLocalHarnessRegistration`, and `AiLocalHarnessRegistry`), without glob
+    re-exports or `mod.rs`.
+- All public types, methods, error contracts, feature gates, and security
+  invariants remain unchanged. No public Rust API, GraphQL SDL, schema, or data
+  migration is needed.
+
 ## 0.237.0 to 0.243.0: internal `provider_session`, `tools`, `entity_references`, `providers/ollama`, `providers/grok_acp_provider`, and `orm_proposals` module decompositions
 
 **No action.** `0.238.0`–`0.242.0` are folded into this release. Public Rust

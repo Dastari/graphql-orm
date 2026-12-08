@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.251.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/local_harness.rs` monolith into a thin 20-line Rust 2018+ module root
+and 8 cohesive production submodules under `src/local_harness/` (`limits`,
+`registration`, `registry`, `process`, `protocol`, `driver`, `provider`, and
+`validation`), with explicit visibility-preserving re-exports and no glob
+re-exports. Public Rust API, GraphQL SDL, persistence, and behavior are
+unchanged (#506).
+See the [migration guide](MIGRATION.md#02430-to-02510-internal-local_harness-module-decomposition).
+
 AI 0.243.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.238.0`–`0.242.0` are folded into this release) splits the
 `src/provider_session.rs`, `src/tools.rs`, `src/entity_references.rs`,
