@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.248.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/usage_rollup.rs` monolith into a 54-line Rust 2018+ module root with
+explicit visibility-preserving re-exports (no glob re-exports, no `mod.rs`),
+9 production submodules (`constants`, `types`, `query`, `detail_filter`,
+`views`, `external_ingestion`, `service`, `graphql`, and `time_bucket`), and
+1 unit-test submodule (`tests`) under `src/usage_rollup/`. Public Rust API,
+GraphQL SDL, persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02370-to-02480-internal-usage_rollup-module-decomposition).
+
 AI 0.237.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.232.0`–`0.236.0` are folded into this release) splits the
 `src/providers/anthropic.rs`, `src/runtime.rs`, `src/remote_execution.rs`,

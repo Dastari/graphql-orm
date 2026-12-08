@@ -10,6 +10,35 @@ supersedes: []
 
 # Migration Guide
 
+## 0.237.0 to 0.248.0: internal `usage_rollup` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, bounded IANA-timezone rollup
+queries, 5-channel disjoint token detail reporting, consent-gated external
+usage ingestion contracts, authorization, feature-gate invariants, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/usage_rollup.rs` is now a 54-line Rust 2018+ module root with 9
+    production submodules (`constants`, `types`, `query`, `detail_filter`,
+    `views`, `external_ingestion`, `service`, `graphql`, and `time_bucket`) and
+    1 unit-test submodule (`tests`) under `src/usage_rollup/`. The root
+    explicitly re-exports all 28 public items (`AiExternalUsageIngestionOutcome`,
+    `AiExternalUsageIngestionRequest`, `AiExternalUsageIngestionService`,
+    `AiExternalUsageRecordInput`, `AiUsageDetailConnection`,
+    `AiUsageDetailEdge`, `AiUsageDetailFilter`, `AiUsageDetailFilterInput`,
+    `AiUsageDetailView`, `AiUsageRecordSource`, `AiUsageRollupBucketView`,
+    `AiUsageRollupDimension`, `AiUsageRollupQuery`, `AiUsageRollupQueryInput`,
+    `AiUsageRollupQueryRoot`, `AiUsageRollupService`, `AiUsageRollupTotalsView`,
+    `AiUsageRollupView`, `AiUsageSourceFilter`, `AiUsageTimeBucket`,
+    `DEFAULT_AI_USAGE_ROLLUP_BUCKETS`, `MAX_AI_EXTERNAL_SESSION_ID_BYTES`,
+    `MAX_AI_EXTERNAL_USAGE_INGEST_BATCH`, `MAX_AI_USAGE_DEDUPE_KEY_BYTES`,
+    `MAX_AI_USAGE_ROLLUP_BUCKETS`, `MAX_AI_USAGE_TIMESTAMP_SECONDS`,
+    `MAX_AI_USAGE_TIMEZONE_BYTES`, and
+    `MAXIMUM_AI_USAGE_ROLLUP_INTERVAL_SECONDS`) plus both crate-private
+    time-bucket items (`ComputedTimeBucket` and `compute_time_bucket`) with no
+    glob re-exports and no `mod.rs`.
+
 ## 0.231.0 to 0.237.0: internal `providers/anthropic`, `runtime`, `remote_execution`, `orm_session_triage`, `providers/chat_completions`, and `orm_context_compaction` module decompositions
 
 **No action.** `0.232.0`–`0.236.0` are folded into this release. Public Rust
