@@ -70,7 +70,15 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.317.0; `graphql-orm-macros` 0.317.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.228.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.320.0**; **`graphql-orm-macros` 0.320.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; **`graphql-orm-backup` 0.40.0**; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.231.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+- **No action** — AI 0.231.0 (`0.229.0`–`0.230.0` folded into this release;
+  `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
+  `providers/grok_acp_wire.rs`, `orm_checkpoints.rs`, and `orm_attachments.rs`
+  monoliths into thin Rust 2018+ module roots with explicit
+  visibility-preserving re-exports and cohesive submodules, with no public
+  Rust API, GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02280-to-02310-internal-providersgrok_acp_wire-orm_checkpoints-and-orm_attachments-module-decompositions)
 
 - **No action** — ORM / macros 0.320.0 deduplicates and scopes SQLite
   table-rebuild `PRAGMA main.foreign_key_check` verification from `2N + 1`
