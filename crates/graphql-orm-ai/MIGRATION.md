@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## 0.237.0 to 0.247.0: internal `orm_usage_rollup` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, 5-channel usage detail reporting,
+bounded IANA-timezone rollup aggregation, server-verified consent-gated
+external usage ingestion, authorization, feature-gate invariants, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_usage_rollup.rs` is now a 16-line Rust 2018+ module root with 9
+    production submodules (`aggregation`, `details`, `external_record`,
+    `ingestion`, `limits`, `normalization`, `rollup`, `service`, and
+    `validation`) under `src/orm_usage_rollup/`. The root explicitly re-exports
+    all 3 public items (`AiUsageRollupLimits`,
+    `OrmAiExternalUsageIngestionService`, and `OrmAiUsageRollupService`),
+    without glob re-exports or `mod.rs`.
+- All public types, methods, error contracts, feature gates, and security
+  invariants remain unchanged. No public Rust API, GraphQL SDL, schema, or data
+  migration is needed.
+
 ## 0.231.0 to 0.237.0: internal `providers/anthropic`, `runtime`, `remote_execution`, `orm_session_triage`, `providers/chat_completions`, and `orm_context_compaction` module decompositions
 
 **No action.** `0.232.0`–`0.236.0` are folded into this release. Public Rust

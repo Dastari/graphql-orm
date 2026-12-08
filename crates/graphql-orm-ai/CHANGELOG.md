@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.247.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,387-line `src/orm_usage_rollup.rs` monolith into a
+    16-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 9 production submodules
+    under `src/orm_usage_rollup/` (`aggregation`, `details`, `external_record`,
+    `ingestion`, `limits`, `normalization`, `rollup`, `service`, and
+    `validation`).
+  - No public Rust API, SemVer, GraphQL SDL, 5-channel usage detail reporting,
+    IANA-timezone rollup aggregation, external usage consent verification or
+    ingestion, authorization, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.237.0
 
 - **Internal structure (#506):** `0.232.0`–`0.236.0` are folded into this
