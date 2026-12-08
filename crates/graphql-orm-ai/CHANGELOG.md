@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.223.0
+
+- **Internal structure (#506):** `0.220.0`–`0.222.0` are folded into this release.
+  - Decomposed the 4,300-line `src/provider.rs` monolith into a 51-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`), 9 production submodules under `src/provider/`
+    (`adapter`, `background`, `capabilities`, `context`, `dynamic_tools`,
+    `errors`, `events`, `request`, and `tools`), and 2 unit-test submodules
+    (`safe_failure_tests` and SQLite-gated `tool_offer_tests`).
+  - No public Rust API, SemVer, GraphQL SDL, error-sanitization, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
+
 ## Unreleased - 0.219.0
 
 - **Internal structure (#506):** `0.217.0`–`0.218.0` are folded into this

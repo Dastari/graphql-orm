@@ -10,6 +10,27 @@ supersedes: []
 
 # Migration Guide
 
+## 0.219.0 to 0.223.0: internal `provider` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, error-sanitization, egress,
+budget, dynamic-tool, background, capability, and feature-gate invariants,
+runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; `0.220.0`–`0.222.0` are folded
+into this release).
+
+- **Internal decomposition (#506):** `src/provider.rs` is now a 51-line Rust
+  2018+ module root with 9 production submodules (`adapter`, `background`,
+  `capabilities`, `context`, `dynamic_tools`, `errors`, `events`, `request`,
+  and `tools`) and 2 unit-test submodules (`safe_failure_tests` and
+  SQLite-gated `tool_offer_tests`) under `src/provider/`. The module root
+  explicitly re-exports all 42 public items (including `ProviderEventStream`)
+  and all 4 crate-private items (`CONTEXT_COMPACTION_PURPOSE`,
+  `ModelToolOffer`, `native_approved_outcome_hash`, and `valid_web_domain`)
+  with no glob re-exports.
+- All public types, traits, constants, functions, methods, error contracts,
+  feature gates, and security invariants remain unchanged. No public Rust API,
+  GraphQL SDL, schema, or data migration is needed.
+
 ## 0.216.0 to 0.219.0: internal `orm_approvals`, `orm_background`, and `orm_coordinator` module decompositions
 
 **No action.** Public Rust APIs, GraphQL SDL, authorization, tenant/session
