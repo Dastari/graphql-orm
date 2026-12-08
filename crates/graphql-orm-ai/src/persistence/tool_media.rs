@@ -1,6 +1,6 @@
 //! Small source addresses for bounded provider-history admission. These rows are correlation
 //! hints only; the protected owning call/result must be reopened before every positive decision.
-use super::*;
+use graphql_orm::prelude::*;
 
 #[backend_selected_graphql_entity(
     table = "graphql_orm_ai_tool_result_sources",
