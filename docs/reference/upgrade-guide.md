@@ -70,7 +70,13 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.317.0; `graphql-orm-macros` 0.317.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.225.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.317.0; `graphql-orm-macros` 0.317.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.225.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+### workspace-2026.12.08.1
+
+Commit `749a0ea02302` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.08.1)
+
+Packages (changed in bold): `graphql-orm` 0.317.0; `graphql-orm-macros` 0.317.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.225.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
 - **No action** — AI 0.225.0 (`0.223.0`–`0.224.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
