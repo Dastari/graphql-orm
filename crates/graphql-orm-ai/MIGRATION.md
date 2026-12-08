@@ -10,6 +10,31 @@ supersedes: []
 
 # Migration Guide
 
+## 0.228.0 to 0.239.0: internal `tools` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, tool catalog registration,
+capability projection and compilation, execution and model-definition
+validation, generated-target policy, scope tool policy, current-principal
+authorization, feature gates, and persistence contracts are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/tools.rs` is now a 21-line Rust 2018+ module root with 7 production
+    submodules (`authorization`, `catalog`, `policy`, `projection`,
+    `registration`, `target_policy`, and `validation`) and 1 unit-test
+    submodule (`tests`) under `src/tools/`.
+  - The module root explicitly re-exports all 9 public items
+    (`AiGeneratedGraphqlAuthorizationPolicy`,
+    `AiGeneratedGraphqlTargetPolicyBinding`,
+    `AiGeneratedGraphqlTargetPolicySet`, `AiToolAuthorizationDecision`,
+    `AiToolAuthorizationPolicy`, `AiToolCatalog`, `AiToolPolicyBinding`,
+    `AiToolPolicySet`, and `DenyAllAiToolAuthorizationPolicy`) plus the
+    crate-private `canonical_json_digest` helper, with no glob re-exports and
+    no `mod.rs`.
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.225.0 to 0.228.0: internal `orm_runtime_recovery`, `orm_sessions`, and `orm_budget` module decompositions
 
 **No action.** `0.226.0`–`0.227.0` are folded into this release. Public Rust

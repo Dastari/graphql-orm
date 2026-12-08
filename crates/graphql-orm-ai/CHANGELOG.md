@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.239.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,823-line `src/tools.rs` monolith into a 21-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`), 7 production submodules under `src/tools/`
+    (`authorization`, `catalog`, `policy`, `projection`, `registration`,
+    `target_policy`, and `validation`), and 1 unit-test submodule (`tests`).
+  - No public Rust API, SemVer, GraphQL SDL, tool registration, projection,
+    validation, target policy, authorization, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.228.0
 
 - **Internal structure (#506):** `0.226.0`–`0.227.0` are folded into this
