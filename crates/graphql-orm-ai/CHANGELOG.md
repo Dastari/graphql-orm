@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.265.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,166-line `src/provider_calls/dispatch.rs` submodule
+    monolith into a 15-line Rust 2018+ module root with explicit
+    visibility-preserving re-exports (no glob re-exports, no `mod.rs`) and 7
+    production submodules under `src/provider_calls/dispatch/` (`live`,
+    `preflight`, `retention`, `settlement`, `stream`, `transport`, and
+    `turn`).
+  - No public Rust API, SemVer, GraphQL SDL, egress proof, budget
+    reservation/reconciliation, principal rehydration, attachment reopening,
+    context-compaction admission, stream-normalization, dynamic tool dispatch
+    or fencing, live persistence, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.249.0
 
 - **Internal structure (#506):** `0.244.0`–`0.248.0` are folded into this

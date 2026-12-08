@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.265.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/provider_calls/dispatch.rs` submodule monolith into a thin 15-line
+Rust 2018+ module root and 7 cohesive production submodules under
+`src/provider_calls/dispatch/` (`live`, `preflight`, `retention`, `settlement`,
+`stream`, `transport`, `turn`). The root re-exports its items explicitly,
+without globs or `mod.rs`. Public Rust API, GraphQL SDL, persistence, and
+behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02490-to-02650-internal-provider_callsdispatch-module-decomposition).
+
 AI 0.249.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.244.0`–`0.248.0` are folded into this release) splits the
 `src/orm_session_title_work.rs`, `src/rules.rs`, `src/orm_skills.rs`,

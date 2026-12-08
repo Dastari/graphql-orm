@@ -10,6 +10,32 @@ supersedes: []
 
 # Migration Guide
 
+## 0.249.0 to 0.265.0: internal `provider_calls/dispatch` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, pre-transport validation,
+principal rehydration, atomic budget reservation and commit/release/uncertain
+reconciliation, egress and tool-source authorization proofs, attachment
+reopening, single-dispatch entity-reference resolution, context-compaction
+admission, bounded stream normalization and adjacent-delta retention, dynamic
+application tool dispatch and fencing, live delta/activity persistence,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/provider_calls/dispatch.rs` is now a 15-line Rust 2018+ module root
+    with 7 production submodules (`live`, `preflight`, `retention`,
+    `settlement`, `stream`, `transport`, and `turn`) under
+    `src/provider_calls/dispatch/`. The root explicitly re-exports the 4
+    `pub(super)` helpers (`LiveProviderPoll`, `lease_after_delay`,
+    `next_live_provider_event`, and `retain_provider_event`), and
+    `AiProviderCallExecutor::execute_inner` retains its exact
+    `pub(in crate::provider_calls)` visibility.
+  - The module root uses no glob re-exports and no `mod.rs`. All public types,
+    traits, methods, error contracts, feature gates, and security invariants
+    remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.243.0 to 0.249.0: internal `orm_session_title_work`, `rules`, `orm_skills`, `orm_usage_rollup`, `usage_rollup`, and `providers/openai_compatible` module decompositions
 
 **No action.** `0.244.0`–`0.248.0` are folded into this release. Public Rust
