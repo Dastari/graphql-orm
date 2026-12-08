@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.228.0 to 0.235.0: internal `orm_session_triage` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, per-principal session triage,
+visit/unread tracking, snooze-wakeup reconciliation, content-free inbox-event
+metadata, run/session transition hooks, authorization, feature-gate, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_session_triage.rs` is now a 22-line Rust 2018+ module root with 9
+    production submodules (`limits`, `service`, `reads`, `mutations`, `visits`,
+    `snooze_wakeup`, `hooks`, `events`, and `views`) under
+    `src/orm_session_triage/`.
+  - The module root explicitly re-exports both public items
+    (`AiSessionTriageLimits` and `OrmAiSessionTriageService`) plus all 9
+    crate-private items (`SESSION_SNOOZE_WOKE_EVENT`,
+    `SESSION_TRIAGE_CHANGED_EVENT`, `open_triage_inbox_event_metadata`,
+    `on_pending_approval`, `on_run_terminal`, `on_session_archived`,
+    `on_user_input_queued`, `triage_record_id`, and `visit_record_id`), with no
+    glob re-exports and no `mod.rs`.
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.225.0 to 0.228.0: internal `orm_runtime_recovery`, `orm_sessions`, and `orm_budget` module decompositions
 
 **No action.** `0.226.0`–`0.227.0` are folded into this release. Public Rust

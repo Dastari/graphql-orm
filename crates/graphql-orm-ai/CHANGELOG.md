@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.235.0
+
+- **Internal structure (#506):**
+  - Decomposed the 2,251-line `src/orm_session_triage.rs` monolith into a
+    22-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 9 production submodules
+    under `src/orm_session_triage/` (`limits`, `service`, `reads`, `mutations`,
+    `visits`, `snooze_wakeup`, `hooks`, `events`, and `views`).
+  - No public Rust API, SemVer, GraphQL SDL, session triage, visit/unread
+    tracking, snooze-wakeup, inbox-event metadata, authorization, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
+
 ## Unreleased - 0.228.0
 
 - **Internal structure (#506):** `0.226.0`–`0.227.0` are folded into this

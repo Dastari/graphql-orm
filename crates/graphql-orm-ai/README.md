@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.235.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the internal `src/orm_session_triage.rs` monolith into a 22-line Rust 2018+
+module root with explicit visibility-preserving re-exports (no glob re-exports,
+no `mod.rs`) and 9 cohesive production submodules under
+`src/orm_session_triage/`. Public Rust API, GraphQL SDL, persistence, and
+behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02280-to-02350-internal-orm_session_triage-module-decomposition).
+
 AI 0.228.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.226.0`–`0.227.0` are folded into this release) splits the
 `src/orm_runtime_recovery.rs`, `src/orm_sessions.rs`, and `src/orm_budget.rs`
