@@ -10,6 +10,33 @@ supersedes: []
 
 # Migration Guide
 
+## 0.249.0 to 0.263.0: internal `orm_runs/events` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, fenced live-delta and
+provider-activity event persistence, checkpoint-bound UI-intent emission and
+idempotent replay, budget-reservation usage verification, proposal creation,
+content-free terminal and provider-session metadata envelopes, canonical
+terminal event and attempt-outcome emission, feature-gate invariants, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_runs/events.rs` is now a 16-line Rust 2018+ module root with 5
+    cohesive production submodules (`stream_events`, `ui_intent`, `proposal`,
+    `metadata`, and `terminal`) under `src/orm_runs/events/`. The root
+    explicitly re-exports its crate-internal and parent-module items
+    (`PROVIDER_SESSION_REBOUND_EVENT`, `PROVIDER_SESSION_RESET_EVENT`,
+    `TERMINAL_EVENT_METADATA_FORMAT_V2`, `append_attempt_outcome`,
+    `append_terminal_run_event`, `open_metadata_only_event`,
+    `open_terminal_event_metadata`, `provider_session_event_metadata`, and
+    `terminal_event_session`), with `OrmAiRunService` methods preserved at
+    `pub(crate)` visibility.
+  - The module root uses no glob re-exports and no `mod.rs`. All public types,
+    traits, methods, error contracts, feature gates, and security invariants
+    remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.243.0 to 0.249.0: internal `orm_session_title_work`, `rules`, `orm_skills`, `orm_usage_rollup`, `usage_rollup`, and `providers/openai_compatible` module decompositions
 
 **No action.** `0.244.0`–`0.248.0` are folded into this release. Public Rust

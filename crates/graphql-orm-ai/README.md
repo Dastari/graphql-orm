@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.263.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/orm_runs/events.rs` monolith into a thin 16-line Rust 2018+ module
+root and 5 cohesive production submodules under `src/orm_runs/events/`
+(`stream_events`, `ui_intent`, `proposal`, `metadata`, and `terminal`). The
+root re-exports its items explicitly, without globs or `mod.rs`. Public Rust
+API, GraphQL SDL, persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02490-to-02630-internal-orm_runsevents-module-decomposition).
+
 AI 0.249.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.244.0`–`0.248.0` are folded into this release) splits the
 `src/orm_session_title_work.rs`, `src/rules.rs`, `src/orm_skills.rs`,
