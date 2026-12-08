@@ -10,6 +10,56 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.237.0
+
+- **Internal structure (#506):** `0.232.0`–`0.236.0` are folded into this
+  release.
+  - Decomposed the 2,630-line `src/providers/anthropic.rs` monolith into a
+    20-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 6 production submodules under
+    `src/providers/anthropic/` (`config`, `constants`, `normalizer`,
+    `provider`, `request`, and `transport`), and 4 unit-test submodules
+    (`tests_support`, `tests_request_and_config`, `tests_normalizer`, and
+    `tests_transport`).
+  - Decomposed the 2,523-line `src/runtime.rs` monolith into a 35-line Rust
+    2018+ module root with explicit visibility-preserving re-exports, 11
+    production submodules under `src/runtime/` (`approval_binding`, `builder`,
+    `compaction`, `core`, `egress`, `mutations`, `provider_dispatch`,
+    `provider_lifecycle`, `readiness`, `tools`, and `types`), and 2 unit-test
+    submodules (extracted `mutation_binding_tests` and existing SQLite-gated
+    `dependent_effect_guard_tests`).
+  - Decomposed the 2,436-line `src/remote_execution.rs` monolith into a
+    25-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 6 production submodules under `src/remote_execution/`
+    (`policy`, `capability`, `delegation`, `authority`, `adapter`, and
+    `validation`), and 4 unit-test submodules (`tests_support`,
+    `tests_delegation`, `tests_mutations`, and `tests_authority`).
+  - Decomposed the 2,251-line `src/orm_session_triage.rs` monolith into a
+    22-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports and 9 production submodules under `src/orm_session_triage/`
+    (`limits`, `service`, `reads`, `mutations`, `visits`, `snooze_wakeup`,
+    `hooks`, `events`, and `views`).
+  - Decomposed the 2,140-line `src/providers/chat_completions.rs` monolith into
+    a 25-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 5 production submodules under
+    `src/providers/chat_completions/` (`constants`, `config`, `request`,
+    `normalizer`, and `provider`), and 4 unit-test submodules (`tests_support`,
+    `tests_normalizer`, `tests_streaming`, and `tests_security`).
+  - Decomposed the 2,063-line `src/orm_context_compaction.rs` monolith into a
+    24-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 8 production submodules under `src/orm_context_compaction/`
+    (`types`, `payloads`, `service`, `prepare`, `persist`, `load`, `store`, and
+    `validation`), and 2 unit-test submodules (`tests_support` and `tests`).
+  - No public Rust API, SemVer, GraphQL SDL, egress, TLS, header, auth,
+    streaming/SSE, tool-call/tool-replay, readiness/start-gate,
+    approval-binding, dependent-effect guard, provider dispatch/lifecycle,
+    delegated-authority issuance, capability-binding, mutation-policy,
+    endpoint-authorization, secret-validation, session triage, visit/unread
+    tracking, snooze-wakeup, inbox-event metadata, context-compaction,
+    checkpoint-chain loading, entity-reference handle redaction,
+    authorization, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.231.0
 
 - **Internal structure (#506):** `0.229.0`–`0.230.0` are folded into this

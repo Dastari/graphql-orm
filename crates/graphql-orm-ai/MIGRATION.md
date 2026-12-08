@@ -10,6 +10,84 @@ supersedes: []
 
 # Migration Guide
 
+## 0.231.0 to 0.237.0: internal `providers/anthropic`, `runtime`, `remote_execution`, `orm_session_triage`, `providers/chat_completions`, and `orm_context_compaction` module decompositions
+
+**No action.** `0.232.0`–`0.236.0` are folded into this release. Public Rust
+APIs, GraphQL SDL, egress, TLS, header, auth, streaming/SSE, tool-call and
+stateless tool-replay handling, readiness/start-gate proofs, egress
+authorization, tool-result media preflight, static tool and generated
+query/mutation execution, approval-binding matching, dependent-effect delete
+guards, compaction admission, provider dispatch and lifecycle management,
+delegated-authority issuance, capability binding, operation policy, one-shot
+mutation consumption, principal freshness, remote transport, endpoint
+authorization, secret validation, SSE chunk normalization, per-principal
+session triage, visit/unread tracking, snooze-wakeup reconciliation,
+content-free inbox-event metadata, run/session transition hooks,
+context-compaction preparation and persistence, checkpoint-chain loading,
+entity-reference handle redaction, authorization, feature-gate invariants,
+runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/providers/anthropic.rs` is now a 20-line Rust 2018+ module root with 6
+    production submodules (`config`, `constants`, `normalizer`, `provider`,
+    `request`, and `transport`) and 4 unit-test submodules (`tests_support`,
+    `tests_request_and_config`, `tests_normalizer`, and `tests_transport`)
+    under `src/providers/anthropic/`. The root explicitly re-exports both
+    public items (`AnthropicProvider` and `AnthropicProviderConfig`).
+  - `src/runtime.rs` is now a 35-line Rust 2018+ module root with 11
+    production submodules (`approval_binding`, `builder`, `compaction`, `core`,
+    `egress`, `mutations`, `provider_dispatch`, `provider_lifecycle`,
+    `readiness`, `tools`, and `types`) and 2 unit-test submodules (extracted
+    `mutation_binding_tests` and existing SQLite-gated
+    `dependent_effect_guard_tests`) under `src/runtime/`. The root explicitly
+    re-exports all 8 public items (`AiPreparedGraphqlMutation`, `AiRuntime`,
+    `AiRuntimeBuilder`, `AiRuntimeReadinessProof`, `AiRuntimeReadinessReport`,
+    `AiRuntimeStartGate`, `AiToolExecutionResult`, and
+    `AiToolPreauthorization`) and all 3 crate-private items
+    (`CompactionDispatchAdmission`, `ai_schema_module_fingerprint`, and
+    `is_automatic_application_mutation`).
+  - `src/remote_execution.rs` is now a 25-line Rust 2018+ module root with 6
+    production submodules (`policy`, `capability`, `delegation`, `authority`,
+    `adapter`, and `validation`) and 4 unit-test submodules (`tests_support`,
+    `tests_delegation`, `tests_mutations`, and `tests_authority`) under
+    `src/remote_execution/`. The root explicitly re-exports all 9 public items
+    (`AiRemoteAuthenticatedGraphqlAdapter`, `AiRemoteGraphqlAuthority`,
+    `AiRemoteGraphqlAuthorityIssuer`, `AiRemoteGraphqlCapabilityBinding`,
+    `AiRemoteGraphqlCapabilityKind`, `AiRemoteGraphqlDelegationRequest`,
+    `AiRemoteGraphqlExecutionLimits`, `AiRemoteGraphqlOperationPolicy`, and
+    `AiRemoteGraphqlTransport`).
+  - `src/orm_session_triage.rs` is now a 22-line Rust 2018+ module root with 9
+    production submodules (`limits`, `service`, `reads`, `mutations`, `visits`,
+    `snooze_wakeup`, `hooks`, `events`, and `views`) under
+    `src/orm_session_triage/`. The root explicitly re-exports both public items
+    (`AiSessionTriageLimits` and `OrmAiSessionTriageService`) plus all 9
+    crate-private items (`SESSION_SNOOZE_WOKE_EVENT`,
+    `SESSION_TRIAGE_CHANGED_EVENT`, `open_triage_inbox_event_metadata`,
+    `on_pending_approval`, `on_run_terminal`, `on_session_archived`,
+    `on_user_input_queued`, `triage_record_id`, and `visit_record_id`).
+  - `src/providers/chat_completions.rs` is now a 25-line Rust 2018+ module root
+    with 5 production submodules (`constants`, `config`, `request`,
+    `normalizer`, and `provider`) and 4 unit-test submodules (`tests_support`,
+    `tests_normalizer`, `tests_streaming`, and `tests_security`) under
+    `src/providers/chat_completions/`. The root explicitly re-exports all 3
+    public items (`ChatCompletionsCapabilities`, `ChatCompletionsProvider`, and
+    `ChatCompletionsProviderConfig`).
+  - `src/orm_context_compaction.rs` is now a 24-line Rust 2018+ module root
+    with 8 production submodules (`types`, `payloads`, `service`, `prepare`,
+    `persist`, `load`, `store`, and `validation`) and 2 unit-test submodules
+    (`tests_support` and `tests`) under `src/orm_context_compaction/`. The root
+    explicitly re-exports all 6 public items (`AiContextCompactionLimits`,
+    `AiContextSourceMessage`, `AiLoadedContextCheckpoint`,
+    `AiPersistedContextCheckpoint`, `AiPreparedContextCompaction`, and
+    `OrmAiContextCompactionService`) plus the crate-private helpers
+    `map_protection` and `validate_compaction_route`.
+  - No module root uses glob re-exports or `mod.rs`. All public types, traits,
+    methods, error contracts, feature gates, and security invariants remain
+    unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.228.0 to 0.231.0: internal `providers/grok_acp_wire`, `orm_checkpoints`, and `orm_attachments` module decompositions
 
 **No action.** `0.229.0`–`0.230.0` are folded into this release. Public Rust
