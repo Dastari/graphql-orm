@@ -10,6 +10,28 @@ supersedes: []
 
 # Migration Guide
 
+## 0.255.0 to 0.266.0: internal `orm_runs/checkpoints` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, lease-fencing and CAS invariants,
+stored-response ledger recording, assistant provider-output persistence, exact
+context-compaction checkpoint validation, native and supervised coordinator
+checkpoint validation, adoption checkpoint consumption, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_runs/checkpoints.rs` is now an 8-line Rust 2018+ module root with
+    6 production submodules (`adoption`, `context`, `coordinator`,
+    `coordinator_validation`, `provider_output`, and `retained_response`) under
+    `src/orm_runs/checkpoints/`.
+  - The module root uses no glob re-exports and no `mod.rs`, preserves
+    crate-private visibility on all five `OrmAiRunService` checkpoint methods,
+    and scopes coordinator validation helpers to `pub(super)`. All public
+    types, traits, methods, error contracts, feature gates, and security
+    invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.249.0 to 0.255.0: internal `persistence`, `local_harness`, `configuration`, `agent_loop`, `orm_rules`, and `execution` module decompositions
 
 **No action.** `0.250.0`–`0.254.0` are folded into this release. Public Rust

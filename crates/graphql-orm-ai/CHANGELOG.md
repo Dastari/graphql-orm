@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.266.0
+
+- **Internal structure (#506):**
+  - Decomposed the 973-line `src/orm_runs/checkpoints.rs` monolith into an
+    8-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 6
+    cohesive production submodules under `src/orm_runs/checkpoints/`
+    (`adoption`, `context`, `coordinator`, `coordinator_validation`,
+    `provider_output`, and `retained_response`).
+  - No public Rust API, SemVer, GraphQL SDL, lease-fencing, CAS, retained
+    provider-response ledger, assistant provider-output persistence, context
+    compaction checkpointing, native/supervised coordinator checkpoint
+    validation, adoption checkpoint consumption, authorization, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.255.0
 
 - **Internal structure (#506):** `0.250.0`–`0.254.0` are folded into this
