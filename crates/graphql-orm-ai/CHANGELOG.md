@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.260.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,356-line `src/providers/codex_app_server/run_pool.rs`
+    monolith into a 15-line Rust 2018+ module root with explicit
+    visibility-preserving re-exports (no glob re-exports, no `mod.rs`) and 7
+    production submodules under `src/providers/codex_app_server/run_pool/`
+    (`pool`, `dynamic_tool_counter`, `stream_guard`, `lifecycle`, `threads`,
+    `bound_turns`, and `turns`).
+  - No public Rust API, SemVer, GraphQL SDL, run-pool admission, per-owner
+    or per-run concurrency, version-readiness, registration-identity freezing,
+    empty-thread activation, detached-thread deletion confirmation,
+    dynamic-tool settlement accounting, turn-deadline/poisoning/drop-kill,
+    interrupt/close lifecycle, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.249.0
 
 - **Internal structure (#506):** `0.244.0`–`0.248.0` are folded into this

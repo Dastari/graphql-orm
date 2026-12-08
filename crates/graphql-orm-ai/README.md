@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.260.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/providers/codex_app_server/run_pool.rs` monolith into a thin 15-line
+Rust 2018+ module root and 7 cohesive production submodules under
+`src/providers/codex_app_server/run_pool/` (`pool`, `dynamic_tool_counter`,
+`stream_guard`, `lifecycle`, `threads`, `bound_turns`, `turns`). The root
+re-exports its items explicitly, without globs or `mod.rs`. Public Rust API,
+GraphQL SDL, persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02490-to-02600-internal-providerscodex_app_serverrun_pool-module-decomposition).
+
 AI 0.249.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.244.0`–`0.248.0` are folded into this release) splits the
 `src/orm_session_title_work.rs`, `src/rules.rs`, `src/orm_skills.rs`,
