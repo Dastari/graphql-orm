@@ -10,6 +10,17 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.319.0 completes canonical cross-backend sort keys (fixes #1237) with
+the live SQLite, disposable PostgreSQL, and disposable SQL Server parity
+acceptance suite (`tests/sort_normalizer_parity.rs`) wired into
+`scripts/run-owned-database-lanes.sh` and CI's owned database lanes, live
+empirical confirmation of SQL Server `VARBINARY` `0x00` right-padding parity,
+and SQL Server primary-key identifier normalization in
+`validate_schema_models`. See
+[Canonical cross-backend sort keys](../../docs/reference/graphql-orm/canonical-sort-keys.md)
+and
+[Migration](../../MIGRATION.md#03190-live-cross-backend-canonical-sort-key-parity-acceptance-and-mssql-schema-validation-fixes).
+
 Version 0.318.0 adds opt-in canonical cross-backend sort keys via
 `SortNormalizer`, built-in `IpAddrSortNormalizer`
 (`ID = "graphql_orm.ip_addr.v1"`, `MAX_LEN = 64`), `SortKeyColumn`,

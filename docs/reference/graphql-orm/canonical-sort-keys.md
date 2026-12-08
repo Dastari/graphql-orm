@@ -106,7 +106,23 @@ B-tree `IndexDef`:
   apply the additive column migration without a full-table rewrite before
   running `rebuild_sort_keys`.
 - **Index**: non-unique B-tree index on the shadow column, named via the ORM's
-  bounded generated identifier convention (`idx_<table>_<shadow_col>`).
+  bounded generated identifier convention (`idx_<sanitized_table>_<shadow_col>`,
+  sanitizing schema separators such as `dbo.devices` to `idx_dbo_devices_<shadow_col>`
+  so SQL Server and PostgreSQL introspection round-trip with zero drift).
+- **SQL Server `VARBINARY` `0x00` right-padding parity (verified live on SQL Server 2022)**:
+  SQL Server compares `VARBINARY` values of different lengths by right-padding
+  the shorter value with `0x00` bytes (`CAST(0x01 AS VARBINARY(64)) = CAST(0x0100 AS VARBINARY(64))`
+  evaluates to true), whereas SQLite `BLOB` and PostgreSQL `BYTEA` compare
+  bytewise then by length (`0x01 < 0x0100`). Valid IPv4 (`0x04 || 4B`) and
+  IPv6 (`0x06 || 16B`) keys from `IpAddrSortNormalizer` are fixed-width per
+  family with distinct leading family tags, so valid addresses (including those
+  ending in `0x00` octets such as `0.0.0.0`, `192.0.2.0`, `::`, and
+  `2001:db8::`) are completely immune and order identically across all three
+  backends. Unparseable fallback strings differing only in trailing `NUL`
+  bytes (`"a"` vs `"a\0"`) compare equal on SQL Server and break ties
+  deterministically on the primary key so keyset pagination remains skip-free
+  and duplicate-free while `verify_sort_keys` preserves exact byte-length
+  verification in Rust.
 - **Zero public exposure**: the shadow column has `api_name = ""`,
   `is_readable = false`, `is_filterable = false`, `is_sortable = false`, and is
   excluded from `column_names()`, GraphQL SDL, inputs, subscriptions,

@@ -275,3 +275,42 @@ async fn managed_schema_abi_applies_forward_path() -> Result<(), Box<dyn std::er
     assert_eq!(sqlx::Row::try_get::<i64, _>(&row, "count")?, 1);
     Ok(())
 }
+
+#[test]
+fn mssql_validation_normalizes_bracket_quoted_primary_keys() {
+    let mut current_table = users_v1("[dbo].[policy_users]");
+    current_table.primary_key = "id".to_string();
+    current_table.primary_keys = vec!["id".to_string()];
+
+    let mut target_table = users_v1("[dbo].[policy_users]");
+    target_table.primary_key = "[id]".to_string();
+    target_table.primary_keys = vec!["[id]".to_string()];
+
+    let current = SchemaModel {
+        extensions: Vec::new(),
+        tables: vec![current_table],
+    };
+    let target = SchemaModel {
+        extensions: Vec::new(),
+        tables: vec![target_table.clone()],
+    };
+    let ok_report = validate_schema_models("mssql", SchemaPolicy::PlanOnly, &current, &target);
+    assert!(
+        !ok_report.has_errors(),
+        "MSSQL bracket-quoted target PK must match declared-form current PK: {ok_report:#?}"
+    );
+
+    let mut mismatched_target_table = target_table;
+    mismatched_target_table.primary_key = "[name]".to_string();
+    mismatched_target_table.primary_keys = vec!["[name]".to_string()];
+    let bad_target = SchemaModel {
+        extensions: Vec::new(),
+        tables: vec![mismatched_target_table],
+    };
+    let bad_report = validate_schema_models("mssql", SchemaPolicy::PlanOnly, &current, &bad_target);
+    assert!(bad_report.has_errors());
+    assert!(bad_report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.kind == SchemaDiagnosticKind::PrimaryKeyMismatch
+            && diagnostic.table.as_deref() == Some("[dbo].[policy_users]")
+    }));
+}
