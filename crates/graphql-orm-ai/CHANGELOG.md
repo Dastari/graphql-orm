@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.227.0
+
+- **Internal structure (#506):**
+  - Decomposed the 2,904-line `src/orm_sessions.rs` monolith into a 20-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`), 9 production submodules under
+    `src/orm_sessions/` (`types`, `service`, `bootstrap`, `reads`, `lifecycle`,
+    `mutations`, `messages`, `entity_references`, and `support`), and 2
+    unit-test submodules (`bootstrap_snapshot_tests` and
+    `bootstrap_window_tests`).
+  - No public Rust API, SemVer, GraphQL SDL, session lifecycle, tenant/principal
+    authorization, pagination/limits, content-protection, entity-reference,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
+
 ## Unreleased - 0.222.0
 
 - **Internal structure (#506):** `0.220.0`–`0.221.0` are folded into this

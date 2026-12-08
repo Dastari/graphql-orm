@@ -10,6 +10,27 @@ supersedes: []
 
 # Migration Guide
 
+## 0.222.0 to 0.227.0: internal `orm_sessions` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, session lifecycle,
+tenant/principal authorization, pagination and limit bounds,
+content-protection, entity-reference, runtime behavior, and persistence schemas
+are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_sessions.rs` is now a 20-line Rust 2018+ module root with 9
+    production submodules (`types`, `service`, `bootstrap`, `reads`,
+    `lifecycle`, `mutations`, `messages`, `entity_references`, and `support`)
+    and 2 unit-test submodules (`bootstrap_snapshot_tests` and
+    `bootstrap_window_tests`) under `src/orm_sessions/`.
+  - The module root explicitly re-exports all public items
+    (`AiSessionServiceLimits` and `OrmAiSessionService`) plus crate-private
+    helpers (`map_protection`, `normalize_title`, `session_title_hash`, and
+    `session_view`), with no glob re-exports and no `mod.rs`.
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.219.0 to 0.222.0: internal `providers/openai`, `orm_tools`, and `orm_supervised_coordinator` module decompositions
 
 **No action.** Public Rust APIs, GraphQL SDL, egress, TLS, header, auth,
