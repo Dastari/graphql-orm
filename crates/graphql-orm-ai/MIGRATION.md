@@ -10,6 +10,27 @@ supersedes: []
 
 # Migration Guide
 
+## 0.231.0 to 0.243.0: internal `orm_proposals` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, fenced proposal staging,
+content protection, provenance and expiry validation, human review
+transitions, applied outcome recording, tenant and principal authorization,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_proposals.rs` is now a 14-line Rust 2018+ module root with 6
+    production submodules (`types`, `service`, `persist`, `review`, `outcome`,
+    and `support`) and 1 SQLite unit-test submodule (`tests`) under
+    `src/orm_proposals/`.
+  - The module root explicitly re-exports all 3 public items
+    (`AiPersistedProposal`, `AiProposalServiceLimits`, and
+    `OrmAiProposalService`) without glob re-exports.
+  - All public types, methods, trait implementations, error contracts, feature
+    gates, and security invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.228.0 to 0.231.0: internal `providers/grok_acp_wire`, `orm_checkpoints`, and `orm_attachments` module decompositions
 
 **No action.** `0.229.0`–`0.230.0` are folded into this release. Public Rust

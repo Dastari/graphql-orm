@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.243.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,510-line `src/orm_proposals.rs` monolith into a 14-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`), 6 production submodules under
+    `src/orm_proposals/` (`types`, `service`, `persist`, `review`, `outcome`,
+    and `support`), and 1 SQLite unit-test submodule (`tests`).
+  - No public Rust API, SemVer, GraphQL SDL, proposal staging/fencing,
+    content protection, provenance/expiry validation, human review, applied
+    outcome recording, tenant/principal authorization, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
+
 ## Unreleased - 0.231.0
 
 - **Internal structure (#506):** `0.229.0`–`0.230.0` are folded into this
