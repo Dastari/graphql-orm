@@ -10,6 +10,41 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.231.0
+
+- **Internal structure (#506):** `0.229.0`–`0.230.0` are folded into this
+  release.
+  - Decomposed the 2,807-line `src/providers/grok_acp_wire.rs` monolith into a
+    27-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 5 production submodules under
+    `src/providers/grok_acp_wire/` (`transport`, `process`, `notifications`,
+    `prompt`, and `session`), and 5 unit-test submodules (`tests_support`,
+    `tests_resolved_writes`, `tests_protocol`,
+    `tests_notifications_and_retries`, and Unix-gated `tests_live`). The
+    `#[cfg(test)]` `grok_acp_wire::tests` module keeps re-exporting
+    `ExecutorWireFactory` and `ReferenceWireFactory` under
+    `#[cfg(feature = "sqlite")]`.
+  - Decomposed the 2,670-line `src/orm_checkpoints.rs` monolith into a 21-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 8
+    new production submodules under `src/orm_checkpoints/` (`types`,
+    `payloads`, `service`, `support`, `supervised_turn`, `supervised_batch`,
+    `persist`, and `adopt`) alongside the 2 existing production submodules
+    (`native` and `tool_media`, now using explicit imports instead of
+    `use super::*;`), and 1 unit-test submodule (`canonical_argument_tests`).
+  - Decomposed the 2,598-line `src/orm_attachments.rs` monolith into a 16-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports and 8
+    production submodules under `src/orm_attachments/` (`limits`, `service`,
+    `lifecycle`, `upload`, `cleanup`, `artifact_cleanup`,
+    `provider_resolution`, and `support`). The crate-private `map_protection`
+    helper is re-exported from the root only under `#[cfg(test)]`.
+  - No public Rust API, SemVer, GraphQL SDL, wire framing, process lifecycle,
+    resolved-write fence, timeout/EOF, notification/retry, checkpoint
+    adoption/protection, native checkpointing, tool-media handling, attachment
+    upload/validation/scan, quarantine promotion, cleanup, provider-file
+    deletion, provider attachment resolution, storage authorization,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.228.0
 
 - **Internal structure (#506):** `0.226.0`–`0.227.0` are folded into this

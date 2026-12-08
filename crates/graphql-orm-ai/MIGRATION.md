@@ -10,6 +10,50 @@ supersedes: []
 
 # Migration Guide
 
+## 0.228.0 to 0.231.0: internal `providers/grok_acp_wire`, `orm_checkpoints`, and `orm_attachments` module decompositions
+
+**No action.** `0.229.0`–`0.230.0` are folded into this release. Public Rust
+APIs, GraphQL SDL, wire framing, JSON-RPC session lifecycle, resolved
+entity-reference write fencing, timeout/EOF handling, notification and
+retry-status validation, checkpoint adoption and protection, native
+checkpointing, tool-media handling, attachment upload ticket issuance,
+streaming byte bounds, scan attestation, acceptance-policy enforcement,
+quarantine promotion, cleanup leasing and retry, provider-file deletion,
+provider attachment resolution, storage authorization, error sanitization,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/providers/grok_acp_wire.rs` is now a 27-line Rust 2018+ module root
+    with 5 production submodules (`transport`, `process`, `notifications`,
+    `prompt`, and `session`) and 5 unit-test submodules (`tests_support`,
+    `tests_resolved_writes`, `tests_protocol`,
+    `tests_notifications_and_retries`, and Unix-gated `tests_live`) under
+    `src/providers/grok_acp_wire/`. The root explicitly re-exports both public
+    items (`AiGrokAcpWireProcess` and `AiGrokAcpWireTransport`); its
+    `#[cfg(test)]` `tests` module re-exports `ExecutorWireFactory` and
+    `ReferenceWireFactory` under `#[cfg(feature = "sqlite")]`.
+  - `src/orm_checkpoints.rs` is now a 21-line Rust 2018+ module root with 8
+    new production submodules (`adopt`, `payloads`, `persist`, `service`,
+    `supervised_batch`, `supervised_turn`, `support`, and `types`), the 2
+    existing production submodules (`native` and `tool_media`, now using
+    explicit imports), and 1 unit-test submodule (`canonical_argument_tests`)
+    under `src/orm_checkpoints/`. The root explicitly re-exports all 5 public
+    items (`AiAdoptedSupervisedProviderTurn`, `AiAdoptedSupervisedToolBatch`,
+    `AiCoordinatorCheckpointLimits`, `AiProtectedSupervisedToolBatch`, and
+    `OrmAiCoordinatorCheckpointService`).
+  - `src/orm_attachments.rs` is now a 16-line Rust 2018+ module root with 8
+    production submodules (`limits`, `service`, `lifecycle`, `upload`,
+    `cleanup`, `artifact_cleanup`, `provider_resolution`, and `support`) under
+    `src/orm_attachments/`. The root explicitly re-exports all 3 public items
+    (`AiAttachmentCleanupLimits`, `AiAttachmentServiceLimits`, and
+    `OrmAiAttachmentService`), and re-exports the crate-private
+    `map_protection` helper only under `#[cfg(test)]`.
+  - No module root uses glob re-exports. All public types, traits, methods,
+    error contracts, feature gates, and security invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.225.0 to 0.228.0: internal `orm_runtime_recovery`, `orm_sessions`, and `orm_budget` module decompositions
 
 **No action.** `0.226.0`–`0.227.0` are folded into this release. Public Rust

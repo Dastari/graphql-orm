@@ -10,6 +10,18 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.231.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.229.0`–`0.230.0` are folded into this release) splits the
+`src/providers/grok_acp_wire.rs`, `src/orm_checkpoints.rs`, and
+`src/orm_attachments.rs` monoliths into thin Rust 2018+ module roots and
+cohesive submodules: `providers/grok_acp_wire` (27-line root, 5 production and
+5 unit-test submodules), `orm_checkpoints` (21-line root, 8 new plus 2 existing
+production submodules and 1 unit-test submodule), and `orm_attachments`
+(16-line root, 8 production submodules). Each root re-exports its items
+explicitly, without globs. Public Rust API, GraphQL SDL, persistence, and
+behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02280-to-02310-internal-providersgrok_acp_wire-orm_checkpoints-and-orm_attachments-module-decompositions).
+
 AI 0.228.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.226.0`–`0.227.0` are folded into this release) splits the
 `src/orm_runtime_recovery.rs`, `src/orm_sessions.rs`, and `src/orm_budget.rs`
