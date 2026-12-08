@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.264.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,102-line `src/orm_provider_session/parked_wait.rs`
+    monolith into a 9-line Rust 2018+ module root with an explicit
+    visibility-preserving re-export (`reconcile_parked_confirmation`, no glob
+    re-exports, no `mod.rs`) and 5 production submodules under
+    `src/orm_provider_session/parked_wait/` (`park`, `confirm`, `cleanup`,
+    `reclaim`, and `validation`).
+  - No public Rust API, SemVer, GraphQL SDL, transactional/CAS wait-parking,
+    wait-confirmation, wait-reconciliation, handoff-quarantine, reclaim,
+    native-approval source validation, principal reauthorization, audit/reset
+    disclosure, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.249.0
 
 - **Internal structure (#506):** `0.244.0`–`0.248.0` are folded into this

@@ -10,6 +10,28 @@ supersedes: []
 
 # Migration Guide
 
+## 0.249.0 to 0.264.0: internal `orm_provider_session/parked_wait` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, transactional/CAS provider-session
+wait parking, wait-graph confirmation, recovery reconciliation, failed and
+ambiguous handoff quarantine, confirmed-wait reclaim, native-approval source
+validation, current-principal and scope authorization, audit and reset
+disclosure events, feature-gate invariants, runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_provider_session/parked_wait.rs` is now a 9-line Rust 2018+ module
+    root with 5 production submodules (`park`, `confirm`, `cleanup`, `reclaim`,
+    and `validation`) under `src/orm_provider_session/parked_wait/`. The root
+    explicitly re-exports `reconcile_parked_confirmation` at `pub(super)`
+    visibility, and each `OrmAiProviderSessionService` internal method retains
+    its `orm_provider_session`-scoped visibility.
+  - The module root uses no glob re-exports and no `mod.rs`. All public types,
+    traits, methods, error contracts, feature gates, and security invariants
+    remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.243.0 to 0.249.0: internal `orm_session_title_work`, `rules`, `orm_skills`, `orm_usage_rollup`, `usage_rollup`, and `providers/openai_compatible` module decompositions
 
 **No action.** `0.244.0`–`0.248.0` are folded into this release. Public Rust
