@@ -10,27 +10,51 @@ supersedes: []
 
 # Migration Guide
 
-## 0.219.0 to 0.221.0: internal `orm_tools` module decomposition
+## 0.219.0 to 0.222.0: internal `providers/openai`, `orm_tools`, and `orm_supervised_coordinator` module decompositions
 
-**No action.** Public Rust APIs, GraphQL SDL, authorization, tenant/session
-scoping, consequential-tool-call, approval-preview, egress-route, idempotency,
-and content-protection invariants, runtime behavior, and persistence schemas
-are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+**No action.** Public Rust APIs, GraphQL SDL, egress, TLS, header, auth,
+authorization, tenant/session scoping, tool-call, streaming,
+background-response, file/stored-response deletion, consequential-tool-call,
+approval-preview, egress-route, idempotency, content-protection, supervised
+approval, automatic-mutation, resume, checkpoint, lease, native-control, and
+unstarted-replan invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; `0.220.0`–`0.221.0`
+are folded into this release).
 
-- **Internal decomposition (#506):** `src/orm_tools.rs` is now a 34-line Rust
-  2018+ module root with 13 production submodules (`types`, `support`,
-  `application`, `unexecuted_failure`, `broker_support`, `broker`, `execution`,
-  `consequential`, `consequential_native`, `consequential_execution`, `media`,
-  `native_preflight`, and `task_context`) and 1 unit-test submodule
-  (`broker_correction_tests`) under `src/orm_tools/`. The module root
-  explicitly re-exports all 12 public items
-  (`AiApplicationToolCallContext`, `AiApplicationToolCallLimits`,
-  `AiApplicationToolCallState`, `AiApplicationToolDisposition`,
-  `AiCanonicalActionPreviewBuilder`, `AiConsequentialToolCallOutcome`,
-  `AiDurableApplicationToolOutcome`, `AiPersistedApplicationToolCall`,
-  `AiRequestedConsequentialToolCall`, `AiToolResultEgressRoute`,
-  `OrmAiApplicationToolCallService`, and `OrmAiConsequentialToolCallService`)
-  plus crate-private items with no glob re-exports.
+- **Internal decompositions (#506):**
+  - `src/providers/openai.rs` is now a 34-line Rust 2018+ module root with 8
+    production submodules (`constants`, `config`, `transport`, `deletion`,
+    `request`, `background`, `normalizer`, and `provider`) and 6 unit-test
+    submodules under `src/providers/openai/`.
+  - `src/orm_tools.rs` is now a 34-line Rust 2018+ module root with 10 new
+    production submodules (`types`, `support`, `application`,
+    `unexecuted_failure`, `broker_support`, `broker`, `execution`,
+    `consequential`, `consequential_native`, and `consequential_execution`)
+    plus the 3 existing production submodules (`media`, `native_preflight`,
+    and `task_context`), and 1 unit-test submodule (`broker_correction_tests`)
+    under `src/orm_tools/`. The module root explicitly re-exports all 12
+    public items (`AiApplicationToolCallContext`,
+    `AiApplicationToolCallLimits`, `AiApplicationToolCallState`,
+    `AiApplicationToolDisposition`, `AiCanonicalActionPreviewBuilder`,
+    `AiConsequentialToolCallOutcome`, `AiDurableApplicationToolOutcome`,
+    `AiPersistedApplicationToolCall`, `AiRequestedConsequentialToolCall`,
+    `AiToolResultEgressRoute`, `OrmAiApplicationToolCallService`, and
+    `OrmAiConsequentialToolCallService`) plus crate-private items.
+  - `src/orm_supervised_coordinator.rs` is now a 33-line Rust 2018+ module
+    root with 10 new production submodules (`types`, `plan`, `boundaries`,
+    `coordinator`, `lifecycle`, `execution`, `mutations`, `replan`,
+    `heartbeat`, and `completion`) plus the 1 existing production submodule
+    (`native`, updated to explicit imports), and 4 unit-test submodules
+    (`tests_support`, `tests_lifecycle`, `tests_guards_and_refusals`, and
+    `tests_heartbeats_and_planning`) under `src/orm_supervised_coordinator/`.
+    The module root explicitly re-exports all 11 public items
+    (`AiAdoptedClassifiedMutationBatch`, `AiAgentAutomaticMutationExecutor`,
+    `AiAgentSupervisedApprovalStager`, `AiAgentSupervisedCheckpointControl`,
+    `AiAgentSupervisedResumeExecutor`, `AiSupervisedAgentCoordinator`,
+    `AiSupervisedAgentCoordinatorLimits`, `AiSupervisedAgentRunOutcome`,
+    `AiSupervisedAgentTurnPlan`, `AiSupervisedAgentTurnPlanner`, and
+    `AiSupervisedApprovalWait`).
+  - None of the three module roots uses glob re-exports or `mod.rs`.
 - All public types, traits, methods, error contracts, feature gates, and
   security invariants remain unchanged. No public Rust API, GraphQL SDL,
   schema, or data migration is needed.
