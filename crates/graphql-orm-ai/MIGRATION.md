@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.231.0 to 0.244.0: internal `orm_session_title_work` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, durable first-message
+session-title work leasing, delegated-reference fail-closed claim handling,
+double-checked current-principal and scope authorization, protected
+first-message opening, conditional title commit and idempotent replay,
+heartbeat/retry/terminal-failure fencing, feature-gate invariants, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_session_title_work.rs` is now a 15-line Rust 2018+ module root
+    with 7 production submodules (`limits`, `service`, `claim`, `open_message`,
+    `complete`, `lease`, and `records`) and 1 SQLite unit-test submodule
+    (`delegated_reference_tests`) under `src/orm_session_title_work/`.
+  - The module root explicitly re-exports both public items
+    (`AiSessionTitleWorkLimits` and `OrmAiSessionTitleWorkService`), with no
+    glob re-exports and no widening of internal helpers or fields beyond
+    `pub(super)`.
+  - All public types, traits, methods, error contracts, feature gates, and
+    security invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.228.0 to 0.231.0: internal `providers/grok_acp_wire`, `orm_checkpoints`, and `orm_attachments` module decompositions
 
 **No action.** `0.229.0`–`0.230.0` are folded into this release. Public Rust

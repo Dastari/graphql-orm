@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.244.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/orm_session_title_work.rs` monolith into a thin Rust 2018+ module root
+(15 lines, explicit visibility-preserving re-exports without globs), 7
+production submodules (`limits`, `service`, `claim`, `open_message`,
+`complete`, `lease`, and `records`), and 1 SQLite unit-test submodule
+(`delegated_reference_tests`) under `src/orm_session_title_work/`. Public Rust
+API, GraphQL SDL, persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02310-to-02440-internal-orm_session_title_work-module-decomposition).
+
 AI 0.231.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.229.0`–`0.230.0` are folded into this release) splits the
 `src/providers/grok_acp_wire.rs`, `src/orm_checkpoints.rs`, and
