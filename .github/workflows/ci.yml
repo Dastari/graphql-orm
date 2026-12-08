@@ -102,6 +102,7 @@ jobs:
           python3 scripts/test-release-workflow-contract.py
           python3 scripts/test-release-approval.py
           python3 scripts/test-reviewed-cargo-tool.py
+          python3 scripts/test-ai-release-policy.py
       # Read the current body, so a job rerun after a body edit sees the edit.
       - name: Check PR documentation impact
         if: github.event_name == 'pull_request'

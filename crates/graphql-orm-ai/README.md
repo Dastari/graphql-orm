@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.256.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) hardens
+`crates/graphql-orm-ai/scripts/check-release-policy.sh` to enforce
+`AI_SCHEMA_MODULE_VERSION` bumps across `src/persistence.rs` and
+`src/persistence/*.rs` with fail-closed constant parsing and CI regression
+tests (#506). Public Rust API, GraphQL SDL, persistence, and behavior are
+unchanged. See the
+[migration guide](MIGRATION.md#02550-to-02560-persistence-submodule-release-policy-gate-hardening).
+
 AI 0.255.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.250.0`–`0.254.0` are folded into this release) splits the
 `src/persistence.rs`, `src/local_harness.rs`, `src/configuration.rs`,
