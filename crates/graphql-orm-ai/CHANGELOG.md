@@ -10,6 +10,56 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.243.0
+
+- **Internal structure (#506):** `0.238.0`–`0.242.0` are folded into this
+  release.
+  - Decomposed the 1,957-line `src/provider_session.rs` monolith into a
+    52-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 8 production submodules under
+    `src/provider_session/` (`identity`, `limits`, `binding`, `rebind`,
+    `claim`, `wait`, `cleanup`, and `service`), and 1 unit-test submodule
+    (`tests`).
+  - Decomposed the 1,823-line `src/tools.rs` monolith into a 21-line Rust
+    2018+ module root with explicit visibility-preserving re-exports, 7
+    production submodules under `src/tools/` (`authorization`, `catalog`,
+    `policy`, `projection`, `registration`, `target_policy`, and
+    `validation`), and 1 unit-test submodule (`tests`).
+  - Decomposed the 1,779-line `src/entity_references.rs` monolith into a
+    67-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 6 production submodules under `src/entity_references/`
+    (`types`, `registry`, `handles`, `envelopes`, `dispatch`, and `delivery`),
+    and 1 unit-test submodule (`tests`).
+  - Decomposed the 1,771-line `src/providers/ollama.rs` monolith into a 19-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 5
+    production submodules under `src/providers/ollama/` (`constants`,
+    `config`, `provider`, `request`, and `normalizer`), and 4 unit-test
+    submodules (`tests_support`, `tests_request_mapping`, `tests_normalizer`,
+    and `tests_streaming_and_transport`).
+  - Decomposed the 1,674-line `src/providers/grok_acp_provider.rs` monolith
+    into a 17-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 6 production submodules under
+    `src/providers/grok_acp_provider/` (`registration`, `prompt_input`,
+    `process`, `provider`, `dispatch`, and `deletion`), and 1 unit-test
+    submodule (`tests`), preserving `grok_acp_provider::tests::registration`
+    and all unit tests verbatim.
+  - Decomposed the 1,510-line `src/orm_proposals.rs` monolith into a 14-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 6
+    production submodules under `src/orm_proposals/` (`types`, `service`,
+    `persist`, `review`, `outcome`, and `support`), and 1 SQLite unit-test
+    submodule (`tests`).
+  - No public Rust API, SemVer, GraphQL SDL, provider-session binding,
+    wait-parking, static-offering reset, cleanup, tool registration,
+    projection, validation, target policy, entity-reference resolution,
+    redaction, egress-reservation, freshness-deadline delivery, endpoint
+    authorization, request mapping, NDJSON stream normalization, output-limit
+    handling, DNS pinning, registration/capability-binding fencing, single-use
+    prompt-input handling, process-slot capacity, cancellation/deletion
+    lifecycle, proposal staging/fencing, content protection, provenance/expiry
+    validation, human review, applied outcome recording, tenant/principal
+    authorization, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.237.0
 
 - **Internal structure (#506):** `0.232.0`–`0.236.0` are folded into this

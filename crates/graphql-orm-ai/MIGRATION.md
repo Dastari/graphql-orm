@@ -10,6 +10,89 @@ supersedes: []
 
 # Migration Guide
 
+## 0.237.0 to 0.243.0: internal `provider_session`, `tools`, `entity_references`, `providers/ollama`, `providers/grok_acp_provider`, and `orm_proposals` module decompositions
+
+**No action.** `0.238.0`–`0.242.0` are folded into this release. Public Rust
+APIs, GraphQL SDL, provider-session cursor, descriptor, limits, binding,
+rebind, claim, wait-parking, cleanup, and service-trait contracts, tool
+catalog registration, capability projection and compilation, execution and
+model-definition validation, generated-target policy, scope tool policy,
+current-principal authorization, entity-reference resolution, handle
+persistence, redaction, egress-byte reservation, freshness-bounded delivery,
+endpoint authorization, request mapping, NDJSON stream normalization,
+output-limit handling, DNS pinning, error sanitization, registration and
+capability-binding fencing, single-use resolved entity-reference prompt input,
+process launch/slot capacity, dynamic tool rejection tracking, turn/session
+lifecycle, detached deletion/absence proofs, fenced proposal staging, content
+protection, provenance and expiry validation, human review transitions,
+applied outcome recording, tenant and principal authorization, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/provider_session.rs` is now a 52-line Rust 2018+ module root with 8
+    production submodules (`identity`, `limits`, `binding`, `rebind`, `claim`,
+    `wait`, `cleanup`, and `service`) and 1 unit-test submodule (`tests`) under
+    `src/provider_session/`. The root explicitly re-exports all 22 public
+    items and all 7 crate-private items
+    (`MAXIMUM_PROVIDER_SESSION_REBIND_AUTHORIZATION_TTL`,
+    `AiVerifiedNativeContinuation`, `AiStaticOfferingResetReceipt`,
+    feature-gated `AiProviderSessionActivation`,
+    `interrupted_turn_transcript_fingerprint`, `provider_kind_value`, and
+    `parse_provider_kind`).
+  - `src/tools.rs` is now a 21-line Rust 2018+ module root with 7 production
+    submodules (`authorization`, `catalog`, `policy`, `projection`,
+    `registration`, `target_policy`, and `validation`) and 1 unit-test
+    submodule (`tests`) under `src/tools/`. The root explicitly re-exports all
+    9 public items (`AiGeneratedGraphqlAuthorizationPolicy`,
+    `AiGeneratedGraphqlTargetPolicyBinding`,
+    `AiGeneratedGraphqlTargetPolicySet`, `AiToolAuthorizationDecision`,
+    `AiToolAuthorizationPolicy`, `AiToolCatalog`, `AiToolPolicyBinding`,
+    `AiToolPolicySet`, and `DenyAllAiToolAuthorizationPolicy`) plus the
+    crate-private `canonical_json_digest` helper.
+  - `src/entity_references.rs` is now a 67-line Rust 2018+ module root with 6
+    production submodules (`types`, `registry`, `handles`, `envelopes`,
+    `dispatch`, and `delivery`) and 1 unit-test submodule (`tests`) under
+    `src/entity_references/`. The root explicitly re-exports all 18 public
+    items (`AI_ENTITY_REFERENCE_BLOCK_KIND`,
+    `AI_ENTITY_REFERENCE_ENVELOPE_RESERVED_BYTES`,
+    `AI_ENTITY_REFERENCE_MODEL_BLOCK_TYPE`, `AI_ENTITY_REFERENCE_PROVENANCE`,
+    `AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`, `AiEntityReferenceInput`,
+    `AiEntityReferenceLimits`, `AiEntityReferenceNotice`,
+    `AiEntityReferenceNoticeCode`, `AiEntityReferenceRegistry`,
+    `AiEntityReferenceResolver`, `AiEntityReferenceUse`,
+    `AiMessageEntityReferenceInput`, `AiResolvedEntityReference`,
+    `ModelDispatchReferences`, `ModelDispatchRequest`,
+    `is_entity_reference_block_kind`, and
+    `withhold_request_entity_references`) plus crate-private items.
+  - `src/providers/ollama.rs` is now a 19-line Rust 2018+ module root with 5
+    production submodules (`constants`, `config`, `provider`, `request`, and
+    `normalizer`) and 4 unit-test submodules (`tests_support`,
+    `tests_request_mapping`, `tests_normalizer`, and
+    `tests_streaming_and_transport`) under `src/providers/ollama/`. The root
+    explicitly re-exports both public items (`OllamaProvider` and
+    `OllamaProviderConfig`).
+  - `src/providers/grok_acp_provider.rs` is now a 17-line Rust 2018+ module
+    root with 6 production submodules (`registration`, `prompt_input`,
+    `process`, `provider`, `dispatch`, and `deletion`) and 1 unit-test
+    submodule (`tests`) under `src/providers/grok_acp_provider/`. The root
+    explicitly re-exports all 7 public items (`AiGrokAcpDeletionService`,
+    `AiGrokAcpLaunchedProcess`, `AiGrokAcpProcessFactory`,
+    `AiGrokAcpPromptInput`, `AiGrokAcpProvider`, `AiGrokAcpRegistration`, and
+    `AiGrokAcpRunProcess`) and preserves
+    `grok_acp_provider::tests::registration` under `#[cfg(test)]`.
+  - `src/orm_proposals.rs` is now a 14-line Rust 2018+ module root with 6
+    production submodules (`types`, `service`, `persist`, `review`, `outcome`,
+    and `support`) and 1 SQLite unit-test submodule (`tests`) under
+    `src/orm_proposals/`. The root explicitly re-exports all 3 public items
+    (`AiPersistedProposal`, `AiProposalServiceLimits`, and
+    `OrmAiProposalService`).
+  - No module root uses glob re-exports or `mod.rs`. All public types, traits,
+    methods, error contracts, feature gates, and security invariants remain
+    unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.231.0 to 0.237.0: internal `providers/anthropic`, `runtime`, `remote_execution`, `orm_session_triage`, `providers/chat_completions`, and `orm_context_compaction` module decompositions
 
 **No action.** `0.232.0`–`0.236.0` are folded into this release. Public Rust
