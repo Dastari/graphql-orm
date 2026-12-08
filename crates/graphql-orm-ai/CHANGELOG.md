@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.230.0
+
+- **Internal structure (#506):**
+  - Decomposed the 2,670-line `src/orm_checkpoints.rs` monolith into a
+    21-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 8 new production submodules
+    under `src/orm_checkpoints/` (`types`, `payloads`, `service`, `support`,
+    `supervised_turn`, `supervised_batch`, `persist`, and `adopt`) alongside
+    the 2 existing production submodules (`native` and `tool_media`, updated
+    from `use super::*;` to explicit imports), and 1 unit-test submodule
+    (`canonical_argument_tests`).
+  - No public Rust API, SemVer, GraphQL SDL, checkpoint adoption/protection,
+    native checkpointing, tool-media handling, authorization, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
+
 ## Unreleased - 0.225.0
 
 - **Internal structure (#506):** `0.223.0`–`0.224.0` are folded into this

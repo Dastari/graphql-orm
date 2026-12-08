@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.225.0 to 0.230.0: internal `orm_checkpoints` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, checkpoint adoption and
+protection, native checkpointing, tool-media handling, authorization,
+feature-gate, and persistence contracts are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_checkpoints.rs` is now a 21-line Rust 2018+ module root with 8
+    new production submodules (`adopt`, `payloads`, `persist`, `service`,
+    `supervised_batch`, `supervised_turn`, `support`, and `types`) plus the 2
+    existing production submodules (`native` and `tool_media`, updated from
+    `use super::*;` to explicit imports) and 1 unit-test submodule
+    (`canonical_argument_tests`) under `src/orm_checkpoints/`.
+  - The module root explicitly re-exports all 5 public items
+    (`AiAdoptedSupervisedProviderTurn`, `AiAdoptedSupervisedToolBatch`,
+    `AiCoordinatorCheckpointLimits`, `AiProtectedSupervisedToolBatch`, and
+    `OrmAiCoordinatorCheckpointService`) with no glob re-exports.
+  - All public types, traits, methods, error contracts, feature gates, and
+    security invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.222.0 to 0.225.0: internal `provider`, `orm_restore`, and `orm_configuration` module decompositions
 
 **No action.** Public Rust APIs, GraphQL SDL, error-sanitization, egress,
