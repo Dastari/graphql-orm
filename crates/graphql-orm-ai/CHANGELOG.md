@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.229.0
+
+- **Internal structure (#506):**
+  - Decomposed the 2,807-line `src/providers/grok_acp_wire.rs` monolith into a
+    27-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 5 production submodules under
+    `src/providers/grok_acp_wire/` (`transport`, `process`, `notifications`,
+    `prompt`, and `session`), and 5 unit-test submodules (`tests_support`,
+    `tests_resolved_writes`, `tests_protocol`,
+    `tests_notifications_and_retries`, and Unix-gated `tests_live`), preserving
+    `grok_acp_wire::tests::{ExecutorWireFactory, ReferenceWireFactory}` under
+    `#[cfg(all(test, feature = "sqlite"))]`.
+  - No public Rust API, SemVer, GraphQL SDL, wire framing, process lifecycle,
+    resolved-write fence, timeout/EOF, notification/retry, error-handling,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.225.0
 
 - **Internal structure (#506):** `0.223.0`–`0.224.0` are folded into this

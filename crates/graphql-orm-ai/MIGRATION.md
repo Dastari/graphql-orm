@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.225.0 to 0.229.0: internal `providers/grok_acp_wire` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, wire framing, JSON-RPC session
+lifecycle, resolved entity-reference write fencing, timeout/EOF handling,
+notification and retry-status validation, error sanitization, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/providers/grok_acp_wire.rs` is now a 27-line Rust 2018+ module root
+    with 5 production submodules (`transport`, `process`, `notifications`,
+    `prompt`, and `session`) and 5 unit-test submodules (`tests_support`,
+    `tests_resolved_writes`, `tests_protocol`,
+    `tests_notifications_and_retries`, and Unix-gated `tests_live`) under
+    `src/providers/grok_acp_wire/`.
+  - The module root explicitly re-exports both public items
+    (`AiGrokAcpWireProcess` and `AiGrokAcpWireTransport`) without glob
+    re-exports, and preserves
+    `grok_acp_wire::tests::{ExecutorWireFactory, ReferenceWireFactory}` under
+    `#[cfg(all(test, feature = "sqlite"))]`.
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.222.0 to 0.225.0: internal `provider`, `orm_restore`, and `orm_configuration` module decompositions
 
 **No action.** Public Rust APIs, GraphQL SDL, error-sanitization, egress,
