@@ -10,6 +10,102 @@ supersedes: []
 
 # Migration Guide
 
+## 0.249.0 to 0.255.0: internal `persistence`, `local_harness`, `configuration`, `agent_loop`, `orm_rules`, and `execution` module decompositions
+
+**No action.** `0.250.0`–`0.254.0` are folded into this release. Public Rust
+APIs, GraphQL SDL, table/column/index/relation definitions, default values,
+backup policies, restore hooks, local-harness registration and registry
+validation, process-launcher and kill-on-drop contracts, JSON-lines v2
+request/event framing, resolved entity-reference freshness enforcement,
+administrative configuration access actions and policy traits, provider
+endpoint and DNS-resolver contracts, redacted views and inputs, credential
+secret redaction, `AiConfigurationService` defaults, composable configuration
+query/mutation roots, multi-turn loop fencing, hard turn and tool-call bounds,
+checkpoint snapshot validation and entity-reference redaction, stateless
+conversation evidence verification, prepared task-context classification and
+binding, egress manifest propagation, current-principal rule rehydration,
+immutable deployment-only rule ceiling enforcement, hierarchical rule policy
+storage and checksum verification, tenant/scope lineage validation, recent-MFA
+management guards, logical GraphQL execution target registration and contract
+validation, invocation and request/response envelopes, request-context factory
+and authenticated executor traits, durable tool execution provenance,
+registered tool execution bindings, trusted pre-execution rejection
+attestations, principal rehydration, host tool-policy authorization,
+transaction-bound dependent-delete effect guard verification, feature-gate
+invariants (including `local-harness`), runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/persistence.rs` is now a Rust 2018+ module root with 12 cohesive
+    submodules under `src/persistence/` (11 new: `audit_and_recovery`,
+    `budget_and_usage`, `messages`, `policies`, `proposals_and_skills`,
+    `provider_lifecycle`, `runs`, `schema_module`, `sessions`,
+    `subscription_waiters`, and `tools_and_approvals`; plus existing
+    `tool_media` updated to explicit imports). The root explicitly re-exports
+    all 4 public schema-module items (`AI_SCHEMA_MODULE_ID`,
+    `AI_SCHEMA_MODULE_VERSION`, `AI_TABLE_NAMESPACE`, and `AiSchemaModule`),
+    all 52 crate-internal entity record structs plus
+    `AiRunCheckpointRetentionProjection`, and every macro-generated companion
+    type. `scripts/generate-release-manifest.py` now reads
+    `AI_SCHEMA_MODULE_VERSION` from
+    `crates/graphql-orm-ai/src/persistence/schema_module.rs`.
+  - `src/local_harness.rs` is now a 20-line Rust 2018+ module root with 8
+    production submodules (`limits`, `registration`, `registry`, `process`,
+    `protocol`, `driver`, `provider`, and `validation`) under
+    `src/local_harness/`. The root explicitly re-exports all 10 public items
+    (`AiJsonLinesLocalHarnessDriver`, `AiLocalHarnessDriver`,
+    `AiLocalHarnessLimits`, `AiLocalHarnessProcess`,
+    `AiLocalHarnessProcessError`, `AiLocalHarnessProcessLauncher`,
+    `AiLocalHarnessProcessOutput`, `AiLocalHarnessProvider`,
+    `AiLocalHarnessRegistration`, and `AiLocalHarnessRegistry`).
+  - `src/configuration.rs` is now a 37-line Rust 2018+ module root with 6
+    production submodules (`access`, `endpoints`, `inputs`, `roots`, `service`,
+    and `views`) under `src/configuration/`. The root explicitly re-exports all
+    26 public items (`AiBudgetIntervalInput`, `AiBudgetPolicyCapacityView`,
+    `AiBudgetPolicyView`, `AiBudgetReservationCapacityView`,
+    `AiBudgetScopeCapacityView`, `AiConfigurationAccessPolicy`,
+    `AiConfigurationAction`, `AiConfigurationMutationRoot`,
+    `AiConfigurationQueryRoot`, `AiConfigurationService`,
+    `AiContentProtectionModeInput`, `AiContentProtectionPolicyView`,
+    `AiOpenAiCompatibleProfileInput`, `AiOpenAiCompatibleProfileView`,
+    `AiProviderDnsResolver`, `AiProviderEndpointPolicy`, `AiProviderKindInput`,
+    `AiProviderProfileView`, `AiRetentionPolicyView`,
+    `ReclaimAiBudgetReservationInput`, `RemoveAiProviderCredentialInput`,
+    `SetAiContentProtectionPolicyInput`, `SetAiProviderCredentialInput`,
+    `SetAiRetentionPolicyInput`, `UpsertAiBudgetPolicyInput`, and
+    `UpsertAiProviderProfileInput`) plus all 5 crate-private endpoint helpers
+    (`ProviderEndpointError`, `ProviderEndpointPathContract`,
+    `parse_provider_endpoint`, `provider_endpoint_is_loopback`, and
+    `provider_endpoint_permitted`).
+  - `src/agent_loop.rs` is now a 14-line Rust 2018+ module root with 5
+    production submodules (`checkpoint`, `continuation`, `guard`, `stateless`,
+    and `task_context`) and 1 unit-test submodule (`tests`) under
+    `src/agent_loop/`. The root explicitly re-exports all 6 public items
+    (`AiAgentContinuation`, `AiAgentContinuationTaskContextState`,
+    `AiAgentLoopGuard`, `AiAgentLoopLimits`, `AiAgentLoopTurn`, and
+    `AiPreparedTaskContinuationContext`).
+  - `src/orm_rules.rs` is now a 14-line Rust 2018+ module root with 4
+    production submodules (`current_resolver`, `service`, `storage`, and
+    `support`) and 1 unit-test submodule (`tests`) under `src/orm_rules/`. The
+    root explicitly re-exports all 4 public items
+    (`AiCurrentRuleResolverLimits`, `DeploymentAiCurrentRuleResolver`,
+    `OrmAiCurrentRuleResolver`, and `OrmAiRulePolicyService`).
+  - `src/execution.rs` is now a 19-line Rust 2018+ module root with 6
+    production submodules (`binding`, `bridge`, `executor`, `provenance`,
+    `request`, and `targets`) under `src/execution/`. The root explicitly
+    re-exports all 13 public items (`AiRegisteredToolExecutionBinding`,
+    `AiRegisteredToolExecutionKind`, `AiToolExecutionProvenance`,
+    `AuthenticatedGraphqlExecutor`, `AuthenticatedToolBridge`,
+    `GraphqlExecutionTarget`, `GraphqlExecutionTargetClass`,
+    `GraphqlExecutionTargetRegistry`, `GraphqlInvocationContext`,
+    `GraphqlRequestContext`, `GraphqlRequestContextFactory`,
+    `ToolGraphqlRequest`, and `ToolGraphqlResponse`).
+  - No module root uses glob re-exports or `mod.rs`. All public types, traits,
+    methods, constants, entity metadata, backup/restore contracts, error
+    contracts, feature gates, and security invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.243.0 to 0.249.0: internal `orm_session_title_work`, `rules`, `orm_skills`, `orm_usage_rollup`, `usage_rollup`, and `providers/openai_compatible` module decompositions
 
 **No action.** `0.244.0`–`0.248.0` are folded into this release. Public Rust

@@ -70,7 +70,23 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.320.0; `graphql-orm-macros` 0.320.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.243.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.320.0; `graphql-orm-macros` 0.320.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.255.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+- **No action** — AI 0.255.0 (`0.250.0`–`0.254.0` folded into this release;
+  `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
+  `persistence.rs`, `local_harness.rs`, `configuration.rs`, `agent_loop.rs`,
+  `orm_rules.rs`, and `execution.rs` monoliths into Rust 2018+ module roots
+  with explicit visibility-preserving re-exports and cohesive submodules, with
+  no public Rust API, GraphQL SDL, persistence, or behavioral changes; the
+  release manifest now reads `AI_SCHEMA_MODULE_VERSION` from
+  `src/persistence/schema_module.rs` (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02490-to-02550-internal-persistence-local_harness-configuration-agent_loop-orm_rules-and-execution-module-decompositions)
+
+### workspace-2026.12.08.3
+
+Commit `9dc57209030c` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.08.3)
+
+Packages (changed in bold): `graphql-orm` 0.320.0; `graphql-orm-macros` 0.320.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.249.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
 - **No action** — AI 0.249.0 (`0.244.0`–`0.248.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
@@ -81,6 +97,7 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   no public Rust API, GraphQL SDL, persistence, or behavioral changes
   (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02430-to-02490-internal-orm_session_title_work-rules-orm_skills-orm_usage_rollup-usage_rollup-and-providersopenai_compatible-module-decompositions)
+
 - **No action** — AI 0.243.0 (`0.238.0`–`0.242.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
   `provider_session.rs`, `tools.rs`, `entity_references.rs`,
@@ -89,6 +106,7 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   visibility-preserving re-exports and cohesive submodules, with no public
   Rust API, GraphQL SDL, persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02370-to-02430-internal-provider_session-tools-entity_references-providersollama-providersgrok_acp_provider-and-orm_proposals-module-decompositions)
+
 - **No action** — AI 0.237.0 (`0.232.0`–`0.236.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
   `providers/anthropic.rs`, `runtime.rs`, `remote_execution.rs`,
