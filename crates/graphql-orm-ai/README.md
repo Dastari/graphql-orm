@@ -10,6 +10,16 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.249.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/providers/openai_compatible.rs` monolith into a thin 14-line Rust
+2018+ module root and cohesive submodules under
+`src/providers/openai_compatible/` (2 production submodules: `config`,
+`provider`; and 3 unit-test submodules: `tests_support`,
+`tests_profile_and_continuation`, `tests_dns`). The root re-exports its items
+explicitly, without globs or `mod.rs`. Public Rust API, GraphQL SDL,
+persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02370-to-02490-internal-providersopenai_compatible-module-decomposition).
+
 AI 0.237.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.232.0`–`0.236.0` are folded into this release) splits the
 `src/providers/anthropic.rs`, `src/runtime.rs`, `src/remote_execution.rs`,

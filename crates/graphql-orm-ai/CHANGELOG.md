@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.249.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,303-line `src/providers/openai_compatible.rs` monolith into
+    a 14-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 2 production submodules under
+    `src/providers/openai_compatible/` (`config` and `provider`), and 3
+    unit-test submodules (`tests_support`, `tests_profile_and_continuation`,
+    and `tests_dns`).
+  - No public Rust API, SemVer, GraphQL SDL, egress, TLS, header, auth,
+    streaming/SSE, tool-call/stateless-replay, endpoint-authorization, DNS
+    pinning, proxy-ordering, secret-validation, authorization, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
+
 ## Unreleased - 0.237.0
 
 - **Internal structure (#506):** `0.232.0`–`0.236.0` are folded into this
