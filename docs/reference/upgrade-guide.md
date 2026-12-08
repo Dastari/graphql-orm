@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.318.0**; **`graphql-orm-macros` 0.318.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; **`graphql-orm-backup` 0.40.0**; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.231.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.320.0**; **`graphql-orm-macros` 0.320.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; **`graphql-orm-backup` 0.40.0**; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.231.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
 - **No action** — AI 0.231.0 (`0.229.0`–`0.230.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
@@ -79,6 +79,21 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   visibility-preserving re-exports and cohesive submodules, with no public
   Rust API, GraphQL SDL, persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02280-to-02310-internal-providersgrok_acp_wire-orm_checkpoints-and-orm_attachments-module-decompositions)
+
+- **No action** — ORM / macros 0.320.0 deduplicates and scopes SQLite
+  table-rebuild `PRAGMA main.foreign_key_check` verification from `2N + 1`
+  full-database scans to a single transactional pass over affected tables
+  (`mutated_tables ∪ incoming_fk_child_tables`) with fail-closed unscoped
+  fallback for unrecognized raw SQL under `PRAGMA foreign_keys = OFF`
+  (fixes #1248).
+  [Migration](../../MIGRATION.md#03200-deduplicated-affected-table-scoped-sqlite-rebuild-foreign_key_check)
+
+- **No action** — ORM / macros 0.319.0 adds the live SQLite, disposable
+  PostgreSQL, and disposable SQL Server canonical sort-key parity acceptance
+  suite wired into owned-database CI lanes, sanitizes schema-qualified table
+  names in generated sort-key shadow index names, and normalizes SQL Server
+  bracket-quoted primary keys during schema validation (fixes #1237).
+  [Migration](../../MIGRATION.md#03190-live-cross-backend-canonical-sort-key-parity-acceptance-and-mssql-schema-validation-fixes)
 
 - **No action** — Backup 0.40.0 propagates adapter-level
   `OrmBackupAdapter::with_column_backup_policy` `Exclude` and `Redact`

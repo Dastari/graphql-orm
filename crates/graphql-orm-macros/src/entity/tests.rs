@@ -1412,4 +1412,49 @@ mod scalar_object_tests {
             );
         }
     }
+
+    #[test]
+    fn sort_normalizer_sanitizes_schema_qualified_table_in_shadow_index_name() {
+        let lanes: &[(&str, &str, &str)] = &[
+            #[cfg(feature = "sqlite")]
+            ("sqlite", "devices", "idx_devices_ip_address__sort"),
+            #[cfg(feature = "postgres")]
+            (
+                "postgres",
+                "app.devices",
+                "idx_app_devices_ip_address__sort",
+            ),
+            #[cfg(feature = "mssql")]
+            ("mssql", "dbo.devices", "idx_dbo_devices_ip_address__sort"),
+        ];
+        assert!(!lanes.is_empty());
+
+        for &(backend, table, expected_index) in lanes {
+            let input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(table = "{table}", plural = "Devices", backend = "{backend}")]
+                struct Device {{
+                    #[primary_key]
+                    #[sortable]
+                    id: String,
+                    #[sortable]
+                    #[graphql_orm(sort_normalizer = graphql_orm::graphql::orm::IpAddrSortNormalizer)]
+                    ip_address: Option<String>,
+                }}
+                "#
+            ))
+            .unwrap();
+            let generated = generate_graphql_entity(&input).unwrap().to_string();
+            let expected_literal = format!("\"{expected_index}\"");
+            assert!(
+                generated.contains(&expected_literal),
+                "expected sanitized shadow index {expected_literal} for {backend} ({table}): {generated}"
+            );
+            assert!(
+                !generated.contains(&format!("\"idx_{table}_ip_address__sort\""))
+                    || !table.contains('.'),
+                "shadow index must not retain literal dots for {backend} ({table})"
+            );
+        }
+    }
 }

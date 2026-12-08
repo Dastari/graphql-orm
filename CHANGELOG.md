@@ -14,6 +14,49 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.320.0
+
+- **No action** (fixes #1248). Deduplicate and scope SQLite table-rebuild
+  `PRAGMA main.foreign_key_check` verification:
+  - `graphql-orm`: remove the per-table unscoped `PRAGMA main.foreign_key_check`
+    data scan from `sqlite_unique_rebuild::prepare_all()` (keeping
+    `prepare_all()` / `preflight()` pure catalog/schema key-preservation checks)
+    and replace the post-rebuild unscoped scan in `execution.rs` with a single
+    authoritative transactional pass scoped via
+    `PRAGMA main.foreign_key_check(<quoted_table>)` to affected tables
+    (`mutated_tables ∪ incoming_fk_child_tables`, unioned across pre- and
+    post-DDL catalogs, deduplicated case-insensitively, and double-quote escaped
+    via `delimit_raw_identifier`). Unrecognized or multi-statement raw SQL
+    executed while `PRAGMA foreign_keys = OFF` is active continues to fail
+    closed by falling back to unscoped `PRAGMA main.foreign_key_check`. Reduces
+    an `N`-table SQLite rebuild migration from `2N + 1` full-database scans to a
+    single scoped pass over affected tables while preserving full transactional
+    rollback on outgoing and incoming FK violations.
+  - `graphql-orm-macros`: version alignment to `0.320.0` (no macro codegen
+    changes).
+
+## Unreleased - ORM/macros 0.319.0
+
+- **No action** (fixes #1237). Complete canonical sort-key cross-backend parity
+  acceptance and fix live SQL Server schema-validation/diff drift discovered
+  against disposable SQL Server 2022:
+  - `graphql-orm`: add live cross-backend parity acceptance suite
+    (`tests/sort_normalizer_parity.rs`) wired into
+    `scripts/run-owned-database-lanes.sh` (`sort-normalizer-parity`, `sqlite`,
+    `postgres`, `mssql`) and CI's owned PostgreSQL and owned SQL Server lanes,
+    verifying byte-identical `orderBy`, relation `orderBy`, `order_by_fields`,
+    configured keyset, and runtime keyset forward/backward pagination across
+    SQLite, PostgreSQL, and SQL Server, all live write paths (including SQL
+    Server temp-table `UPSERT` with `VARBINARY(64)`), additive migration +
+    locking `rebuild_sort_keys` / `verify_sort_keys` + `ExternalReadOnly`
+    refusal, and live SQL Server `VARBINARY` `0x00` right-padding parity;
+    normalize SQL Server bracket-quoted `PRIMARY_KEYS` against declared-form
+    introspected primary keys in `validate_schema_models`.
+  - `graphql-orm-macros`: sanitize schema-qualified table names (for example
+    `dbo.devices` -> `idx_dbo_devices_ip_address__sort`) when emitting
+    sort-key shadow `IndexDef` names so SQL Server and PostgreSQL
+    introspection round-trip with zero index drift.
+
 ## Unreleased - ORM/macros 0.318.0
 
 - **No action** (refs #1237). Add opt-in canonical cross-backend sort keys via

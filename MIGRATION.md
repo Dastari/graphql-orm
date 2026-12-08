@@ -10,6 +10,60 @@ supersedes: []
 
 # Migration Guide
 
+## 0.320.0: Deduplicated, affected-table-scoped SQLite rebuild foreign_key_check
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Public Rust APIs, GraphQL SDL, catalogues, and
+migration-plan formats are unchanged.
+
+- **Eliminated redundant full-database SQLite FK scans during table rebuilds
+  (fixes #1248):** `sqlite_unique_rebuild` no longer runs an unscoped
+  `PRAGMA main.foreign_key_check` per rebuilt table inside `prepare_all()` /
+  `preflight()`. Instead, `apply_sqlite_migration_statements_transactionally()`
+  performs one authoritative transactional verification pass before `COMMIT`,
+  running `PRAGMA main.foreign_key_check(<quoted_table>)` strictly on affected
+  tables (`mutated_tables ∪ incoming_fk_child_tables`, including tables touched
+  by `CREATE UNIQUE INDEX` / `DROP INDEX`, unioned across pre- and post-DDL
+  catalogs, deduplicated case-insensitively, and properly double-quote escaped).
+  Any unrecognized or multi-statement raw SQL executed while
+  `PRAGMA foreign_keys = OFF` is active fails closed to an unscoped
+  `PRAGMA main.foreign_key_check`.
+- **Behavioral notes:**
+  - Migrations that previously failed preflight due to pre-existing FK
+    violations on **unrelated** tables (tables with no foreign-key relationship
+    to any mutated table), or repair migrations that themselves remove a broken
+    FK constraint (e.g., rebuilding to drop a broken FK or `DROP TABLE` on a
+    broken child), now succeed as long as all affected tables pass post-DDL
+    verification.
+  - Pre-existing and rebuild-induced outgoing or incoming FK violations on
+    affected tables are now reported inside `apply()` (`SQLite foreign_key_check
+    failed after controlled rebuild during migration ...`) rather than during
+    `preflight()` (`UnsupportedCapability`), rolling back schema, data, and
+    migration history atomically (leaving at most an empty
+    `__graphql_orm_migrations` table if the very first migration aborts).
+
+## 0.319.0: Live cross-backend canonical sort-key parity acceptance and MSSQL schema-validation fixes
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Existing
+entities without `sort_normalizer` and unqualified sort-keyed tables have zero
+generated code, SQL, index-name, GraphQL SDL, catalogue, or fingerprint changes.
+
+- **Live cross-backend canonical sort-key parity acceptance (fixes #1237):**
+  added `tests/sort_normalizer_parity.rs` and wired it into
+  `scripts/run-owned-database-lanes.sh` (`sort-normalizer-parity`, `sqlite`,
+  `postgres`, `mssql`) and CI's owned PostgreSQL and SQL Server lanes, verifying
+  ordering, keyset pagination, every write path (including SQL Server temp-table
+  `UPSERT` with `VARBINARY(64)`), additive migration, locking
+  `rebuild_sort_keys` / `verify_sort_keys`, `ExternalReadOnly` refusal, and
+  live SQL Server `VARBINARY` `0x00` right-padding parity. See
+  [docs/reference/graphql-orm/canonical-sort-keys.md](docs/reference/graphql-orm/canonical-sort-keys.md).
+- **Schema-qualified sort-key shadow index naming and SQL Server primary-key
+  validation:** `graphql-orm-macros` now sanitizes schema separators and quote
+  delimiters in generated sort-key shadow index names (for example
+  `dbo.devices` emits `idx_dbo_devices_ip_address__sort` instead of containing
+  a literal `.`), and `graphql-orm`'s `validate_schema_models` normalizes SQL
+  Server bracket-quoted `PRIMARY_KEYS` against declared-form introspected
+  primary keys so post-apply validation and diff report zero drift.
+
 ## 0.318.0: Canonical cross-backend sort keys with SortNormalizer and IpAddrSortNormalizer
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Entities

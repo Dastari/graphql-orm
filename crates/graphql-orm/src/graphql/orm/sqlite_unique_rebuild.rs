@@ -1055,20 +1055,406 @@ async fn incoming_keys_preserved(
     Ok(())
 }
 
-async fn validate_incoming_keys(
+// Incoming-key preservation is a pure catalog/schema invariant. Foreign-key
+// row integrity is verified once inside the migration transaction via
+// `verify_foreign_keys` (scoped to affected tables, with fail-closed unscoped
+// fallback for unrecognized SQL) rather than per rebuilt table in `prepare_all`.
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static RECORDED_FK_CHECKS: std::cell::RefCell<Vec<String>>;
+}
+
+/// Post-DDL foreign-key verification scope for a SQLite migration executed
+/// while `PRAGMA foreign_keys = OFF` is active.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ForeignKeyCheckScope {
+    /// Every statement executed under `PRAGMA foreign_keys = OFF` has
+    /// statically known table impact. Each entry is a lowercased table name.
+    Scoped(BTreeSet<String>),
+    /// At least one unrecognized or arbitrary SQL statement executed under
+    /// `PRAGMA foreign_keys = OFF`; fail closed with an unscoped
+    /// `PRAGMA main.foreign_key_check`.
+    Unscoped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NonDirectiveStatementKind {
+    NoForeignKeyImpact,
+    MutatesTable(String),
+    DropsIndex(String),
+    Unknown,
+}
+
+fn strip_single_statement_tail<'a>(sql: &str, ts: &'a [Token]) -> Option<&'a [Token]> {
+    let body = if ts.last().is_some_and(|t| punctuation(sql, t, ";")) {
+        &ts[..ts.len() - 1]
+    } else {
+        ts
+    };
+    if body.iter().any(|t| punctuation(sql, t, ";")) {
+        return None;
+    }
+    Some(body)
+}
+
+fn parse_main_qualified_ident(sql: &str, ts: &[Token], pos: usize) -> Option<(String, usize)> {
+    if ts.get(pos).is_some_and(|t| t.keyword("main"))
+        && ts.get(pos + 1).is_some_and(|t| punctuation(sql, t, "."))
+    {
+        let name = ts.get(pos + 2)?.ident.clone()?;
+        return Some((name, pos + 3));
+    }
+    if ts.get(pos + 1).is_some_and(|t| punctuation(sql, t, ".")) {
+        // Any schema qualifier other than `main` (e.g. `temp.` or attached DB)
+        // fails closed to unscoped foreign_key_check.
+        return None;
+    }
+    let name = ts.get(pos)?.ident.clone()?;
+    Some((name, pos + 1))
+}
+
+fn is_single_create_trigger(sql: &str, ts: &[Token]) -> bool {
+    if ts.len() < 6 || !ts[0].keyword("create") || !ts[1].keyword("trigger") {
+        return false;
+    }
+    let mut pos = 2;
+    if ts.get(pos).is_some_and(|t| t.keyword("if")) {
+        if !ts.get(pos + 1).is_some_and(|t| t.keyword("not"))
+            || !ts.get(pos + 2).is_some_and(|t| t.keyword("exists"))
+        {
+            return false;
+        }
+        pos += 3;
+    }
+    let Some((_, next)) = parse_main_qualified_ident(sql, ts, pos) else {
+        return false;
+    };
+    let mut begin_index = None;
+    for (idx, token) in ts.iter().enumerate().skip(next) {
+        if punctuation(sql, token, ";") {
+            return false;
+        }
+        if token.keyword("begin") {
+            begin_index = Some(idx);
+            break;
+        }
+    }
+    let Some(begin_index) = begin_index else {
+        return false;
+    };
+    let mut case_depth = 0usize;
+    let mut end_index = None;
+    for (idx, token) in ts.iter().enumerate().skip(begin_index + 1) {
+        if token.keyword("case") {
+            case_depth += 1;
+        } else if token.keyword("end") {
+            if case_depth > 0 {
+                case_depth -= 1;
+            } else {
+                end_index = Some(idx);
+                break;
+            }
+        }
+    }
+    let Some(end_index) = end_index else {
+        return false;
+    };
+    let rest = &ts[end_index + 1..];
+    rest.is_empty() || (rest.len() == 1 && punctuation(sql, &rest[0], ";"))
+}
+
+fn classify_non_directive_statement(sql: &str) -> NonDirectiveStatementKind {
+    let trimmed = sql.trim();
+    if trimmed.is_empty()
+        || trimmed == "PRAGMA foreign_keys = OFF"
+        || trimmed == "PRAGMA foreign_keys = ON"
+    {
+        return NonDirectiveStatementKind::NoForeignKeyImpact;
+    }
+    let Ok(ts) = tokens(trimmed) else {
+        return NonDirectiveStatementKind::Unknown;
+    };
+    if ts.is_empty() {
+        return NonDirectiveStatementKind::NoForeignKeyImpact;
+    }
+    if ts[0].keyword("create") && ts.get(1).is_some_and(|t| t.keyword("trigger")) {
+        return if is_single_create_trigger(trimmed, &ts) {
+            NonDirectiveStatementKind::NoForeignKeyImpact
+        } else {
+            NonDirectiveStatementKind::Unknown
+        };
+    }
+    let Some(body) = strip_single_statement_tail(trimmed, &ts) else {
+        return NonDirectiveStatementKind::Unknown;
+    };
+    if body.is_empty() {
+        return NonDirectiveStatementKind::NoForeignKeyImpact;
+    }
+
+    // ALTER TABLE [main.]<table> ADD [COLUMN] ...
+    if body[0].keyword("alter") && body.get(1).is_some_and(|t| t.keyword("table")) {
+        if let Some((table, next)) = parse_main_qualified_ident(trimmed, body, 2)
+            && body.get(next).is_some_and(|t| t.keyword("add"))
+            && body.len() > next + 1
+        {
+            return NonDirectiveStatementKind::MutatesTable(table);
+        }
+        return NonDirectiveStatementKind::Unknown;
+    }
+
+    // CREATE [UNIQUE] INDEX [IF NOT EXISTS] [main.]<idx> ON <table> (...)
+    // Adding a UNIQUE index can activate a previously unenforceable foreign
+    // key targeting `<table>`, so treat `CREATE UNIQUE INDEX` as mutating
+    // `<table>` (bringing `<table>` and its incoming-FK children into scope).
+    if body[0].keyword("create") {
+        let is_unique = body.get(1).is_some_and(|t| t.keyword("unique"));
+        let mut pos = if is_unique { 2 } else { 1 };
+        if body.get(pos).is_some_and(|t| t.keyword("index")) {
+            pos += 1;
+            if body.get(pos).is_some_and(|t| t.keyword("if")) {
+                if !body.get(pos + 1).is_some_and(|t| t.keyword("not"))
+                    || !body.get(pos + 2).is_some_and(|t| t.keyword("exists"))
+                {
+                    return NonDirectiveStatementKind::Unknown;
+                }
+                pos += 3;
+            }
+            if let Some((_, next)) = parse_main_qualified_ident(trimmed, body, pos)
+                && body.get(next).is_some_and(|t| t.keyword("on"))
+                && let Some(table) = body.get(next + 1).and_then(|t| t.ident.as_ref())
+                && body
+                    .get(next + 2)
+                    .is_some_and(|t| punctuation(trimmed, t, "("))
+            {
+                return if is_unique {
+                    NonDirectiveStatementKind::MutatesTable(table.clone())
+                } else {
+                    NonDirectiveStatementKind::NoForeignKeyImpact
+                };
+            }
+            return NonDirectiveStatementKind::Unknown;
+        }
+        // CREATE TABLE [IF NOT EXISTS] [main.]<table> (...)
+        // Explicitly rejects CREATE TEMP TABLE, CREATE VIRTUAL TABLE, and CREATE TABLE ... AS SELECT.
+        if body.get(1).is_some_and(|t| t.keyword("table")) {
+            let mut pos = 2;
+            if body.get(pos).is_some_and(|t| t.keyword("if")) {
+                if !body.get(pos + 1).is_some_and(|t| t.keyword("not"))
+                    || !body.get(pos + 2).is_some_and(|t| t.keyword("exists"))
+                {
+                    return NonDirectiveStatementKind::Unknown;
+                }
+                pos += 3;
+            }
+            if let Some((table, next)) = parse_main_qualified_ident(trimmed, body, pos)
+                && body.get(next).is_some_and(|t| punctuation(trimmed, t, "("))
+            {
+                return NonDirectiveStatementKind::MutatesTable(table);
+            }
+            return NonDirectiveStatementKind::Unknown;
+        }
+        return NonDirectiveStatementKind::Unknown;
+    }
+
+    // DROP INDEX / DROP TABLE / DROP TRIGGER
+    if body[0].keyword("drop") {
+        let Some(kind) = body.get(1) else {
+            return NonDirectiveStatementKind::Unknown;
+        };
+        let mut pos = 2;
+        if body.get(pos).is_some_and(|t| t.keyword("if")) {
+            if !body.get(pos + 1).is_some_and(|t| t.keyword("exists")) {
+                return NonDirectiveStatementKind::Unknown;
+            }
+            pos += 2;
+        }
+        let Some((name, end)) = parse_main_qualified_ident(trimmed, body, pos) else {
+            return NonDirectiveStatementKind::Unknown;
+        };
+        if end != body.len() {
+            return NonDirectiveStatementKind::Unknown;
+        }
+        if kind.keyword("index") {
+            return NonDirectiveStatementKind::DropsIndex(name);
+        }
+        if kind.keyword("table") {
+            return NonDirectiveStatementKind::MutatesTable(name);
+        }
+        if kind.keyword("trigger") {
+            return NonDirectiveStatementKind::NoForeignKeyImpact;
+        }
+    }
+
+    NonDirectiveStatementKind::Unknown
+}
+
+fn is_sqlite_internal_table(name: &str) -> bool {
+    name.as_bytes()
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"sqlite_"))
+}
+
+async fn main_user_tables(
     conn: &mut sqlx::SqliteConnection,
-    table: &str,
-    before: &Keys,
-    after: &Keys,
-    scheduled: &[ScheduledForeignKeys],
-) -> Result<(), sqlx::Error> {
-    incoming_keys_preserved(conn, table, before, after, scheduled).await?;
-    if sqlx::query("PRAGMA main.foreign_key_check")
+) -> Result<std::collections::BTreeMap<String, String>, sqlx::Error> {
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table'",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut map = std::collections::BTreeMap::new();
+    for name in names {
+        if !is_sqlite_internal_table(&name) {
+            map.insert(name.to_ascii_lowercase(), name);
+        }
+    }
+    Ok(map)
+}
+
+async fn incoming_fk_child_tables(
+    conn: &mut sqlx::SqliteConnection,
+    target_tables_lower: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, sqlx::Error> {
+    if target_tables_lower.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT DISTINCT t.name, f."table"
+           FROM pragma_table_list t
+           JOIN pragma_foreign_key_list(t.name, 'main') f
+           WHERE t.schema = 'main' AND t.type = 'table'"#,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut children = BTreeSet::new();
+    for (child, parent) in rows {
+        if !is_sqlite_internal_table(&child)
+            && target_tables_lower.contains(&parent.to_ascii_lowercase())
+        {
+            children.insert(child.to_ascii_lowercase());
+        }
+    }
+    Ok(children)
+}
+
+/// Classify a migration's statements before executing DDL under
+/// `PRAGMA foreign_keys = OFF`, returning both the verification scope and the
+/// pre-DDL set of `main` child tables declaring incoming FKs to any mutated
+/// table.
+pub(crate) async fn plan_foreign_key_check_scope<S: AsRef<str>>(
+    conn: &mut sqlx::SqliteConnection,
+    statements: &[S],
+    unique_rebuilds: &std::collections::BTreeMap<usize, Prepared>,
+    column_drop_table: Option<&str>,
+) -> Result<(ForeignKeyCheckScope, BTreeSet<String>), sqlx::Error> {
+    let mut mutated_tables_lower = BTreeSet::new();
+    for (index, statement) in statements.iter().enumerate() {
+        if let Some(table) = column_drop_table {
+            mutated_tables_lower.insert(table.to_ascii_lowercase());
+            continue;
+        }
+        if let Some(rebuild) = unique_rebuilds.get(&index) {
+            mutated_tables_lower.insert(rebuild.table.to_ascii_lowercase());
+            continue;
+        }
+        match classify_non_directive_statement(statement.as_ref()) {
+            NonDirectiveStatementKind::NoForeignKeyImpact => {}
+            NonDirectiveStatementKind::MutatesTable(table) => {
+                mutated_tables_lower.insert(table.to_ascii_lowercase());
+            }
+            NonDirectiveStatementKind::DropsIndex(index_name) => {
+                let owner: Option<String> = sqlx::query_scalar(
+                    "SELECT tbl_name FROM main.sqlite_master WHERE type = 'index' AND name = ? COLLATE NOCASE",
+                )
+                .bind(&index_name)
+                .fetch_optional(&mut *conn)
+                .await?;
+                if let Some(table) = owner {
+                    mutated_tables_lower.insert(table.to_ascii_lowercase());
+                }
+            }
+            NonDirectiveStatementKind::Unknown => {
+                return Ok((ForeignKeyCheckScope::Unscoped, BTreeSet::new()));
+            }
+        }
+    }
+    let pre_incoming = incoming_fk_child_tables(conn, &mutated_tables_lower).await?;
+    Ok((
+        ForeignKeyCheckScope::Scoped(mutated_tables_lower),
+        pre_incoming,
+    ))
+}
+
+async fn execute_foreign_key_check(
+    conn: &mut sqlx::SqliteConnection,
+    table: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    let sql = match table {
+        Some(name) => format!(
+            "PRAGMA main.foreign_key_check({})",
+            DatabaseBackend::Sqlite.delimit_raw_identifier(name)
+        ),
+        None => "PRAGMA main.foreign_key_check".to_string(),
+    };
+    #[cfg(test)]
+    {
+        let _ = RECORDED_FK_CHECKS.try_with(|checks| checks.borrow_mut().push(sql.clone()));
+    }
+    Ok(sqlx::query(&sql)
+        .persistent(false)
         .fetch_optional(&mut *conn)
         .await?
-        .is_some()
-    {
-        return Err(unsupported());
+        .is_some())
+}
+
+/// Verify foreign-key integrity post-DDL inside the migration transaction.
+///
+/// For `Scoped(mutated_tables)`, checks `PRAGMA main.foreign_key_check(<quoted>)`
+/// once for every live `main` table in
+/// `mutated_tables ∪ pre_incoming_children ∪ post_incoming_children`
+/// (deduplicated case-insensitively and properly double-quote escaped).
+/// For `Unscoped`, fails closed with unscoped `PRAGMA main.foreign_key_check`.
+pub(crate) async fn verify_foreign_keys(
+    conn: &mut sqlx::SqliteConnection,
+    scope: &ForeignKeyCheckScope,
+    pre_incoming_children_lower: &BTreeSet<String>,
+    version: &str,
+) -> Result<(), sqlx::Error> {
+    let failed = || {
+        sqlx::Error::Protocol(format!(
+            "SQLite foreign_key_check failed after controlled rebuild during migration {version}"
+        ))
+    };
+    match scope {
+        ForeignKeyCheckScope::Unscoped => {
+            if execute_foreign_key_check(conn, None).await? {
+                return Err(failed());
+            }
+        }
+        ForeignKeyCheckScope::Scoped(mutated_tables_lower) => {
+            if mutated_tables_lower.is_empty() && pre_incoming_children_lower.is_empty() {
+                return Ok(());
+            }
+            let live_tables = main_user_tables(conn).await?;
+            let post_incoming = incoming_fk_child_tables(conn, mutated_tables_lower).await?;
+            let mut to_check = BTreeSet::new();
+            for key in mutated_tables_lower
+                .iter()
+                .chain(pre_incoming_children_lower.iter())
+                .chain(post_incoming.iter())
+            {
+                if live_tables.contains_key(key) {
+                    to_check.insert(key.clone());
+                }
+            }
+            for key in to_check {
+                let exact_name = &live_tables[&key];
+                if execute_foreign_key_check(conn, Some(exact_name)).await? {
+                    return Err(failed());
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -1420,7 +1806,7 @@ async fn prepare_scheduled(
             }
         }
     }
-    validate_incoming_keys(conn, &table, &before, &after, scheduled).await?;
+    incoming_keys_preserved(conn, &table, &before, &after, scheduled).await?;
     sqlx::query(&format!("EXPLAIN {create}"))
         .fetch_all(&mut *conn)
         .await
@@ -2332,6 +2718,227 @@ mod recovery_tests {
                 .fetch_one(&pool)
                 .await?;
         assert_eq!(migrated, (99, "real".into(), 42.0_f64));
+        Ok(())
+    }
+
+    #[test]
+    fn statement_fk_scope_classifier_handles_ddl_and_fails_closed_on_raw_or_smuggled_sql() {
+        assert_eq!(
+            classify_non_directive_statement(""),
+            NonDirectiveStatementKind::NoForeignKeyImpact
+        );
+        assert_eq!(
+            classify_non_directive_statement("-- pure comment"),
+            NonDirectiveStatementKind::NoForeignKeyImpact
+        );
+        assert_eq!(
+            classify_non_directive_statement("PRAGMA foreign_keys = OFF"),
+            NonDirectiveStatementKind::NoForeignKeyImpact
+        );
+        assert_eq!(
+            classify_non_directive_statement("PRAGMA foreign_keys = ON"),
+            NonDirectiveStatementKind::NoForeignKeyImpact
+        );
+        assert_eq!(
+            classify_non_directive_statement("ALTER TABLE items ADD COLUMN note TEXT"),
+            NonDirectiveStatementKind::MutatesTable("items".into())
+        );
+        assert_eq!(
+            classify_non_directive_statement(
+                r#"ALTER TABLE main."Parent ""A""" ADD COLUMN ref_id TEXT REFERENCES other(id);"#
+            ),
+            NonDirectiveStatementKind::MutatesTable(r#"Parent "A""#.into())
+        );
+        assert_eq!(
+            classify_non_directive_statement(
+                "CREATE TABLE IF NOT EXISTS main.fresh (id TEXT PRIMARY KEY)"
+            ),
+            NonDirectiveStatementKind::MutatesTable("fresh".into())
+        );
+        assert_eq!(
+            classify_non_directive_statement("DROP TABLE IF EXISTS main.legacy"),
+            NonDirectiveStatementKind::MutatesTable("legacy".into())
+        );
+        assert_eq!(
+            classify_non_directive_statement(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_a ON items (a, b)"
+            ),
+            NonDirectiveStatementKind::MutatesTable("items".into())
+        );
+        assert_eq!(
+            classify_non_directive_statement(
+                "CREATE INDEX IF NOT EXISTS idx_plain ON items (a, b)"
+            ),
+            NonDirectiveStatementKind::NoForeignKeyImpact
+        );
+        assert_eq!(
+            classify_non_directive_statement("DROP INDEX IF EXISTS main.idx_a"),
+            NonDirectiveStatementKind::DropsIndex("idx_a".into())
+        );
+        assert_eq!(
+            classify_non_directive_statement(
+                "CREATE TRIGGER tr_ao BEFORE UPDATE ON items BEGIN SELECT CASE WHEN 1 THEN RAISE(ABORT, 'x') END; END;"
+            ),
+            NonDirectiveStatementKind::NoForeignKeyImpact
+        );
+        assert_eq!(
+            classify_non_directive_statement("DROP TRIGGER IF EXISTS tr_ao"),
+            NonDirectiveStatementKind::NoForeignKeyImpact
+        );
+
+        // Fail-closed cases: raw DML, multi-statement smuggling, temp/attached
+        // schemas, CREATE TABLE AS SELECT, ALTER TABLE RENAME/DROP, arbitrary PRAGMA.
+        for unknown in [
+            "DELETE FROM items WHERE id = '1'",
+            "UPDATE items SET a = 'x'",
+            "INSERT INTO items VALUES ('1')",
+            "PRAGMA writable_schema = ON",
+            "pragma foreign_keys = off",
+            "ALTER TABLE items RENAME TO items_old",
+            "ALTER TABLE items DROP COLUMN a",
+            "ALTER TABLE temp.items ADD COLUMN x TEXT",
+            "CREATE TEMP TABLE scratch (id TEXT)",
+            "CREATE VIRTUAL TABLE fts USING fts5(body)",
+            "CREATE TABLE copy AS SELECT * FROM items",
+            "ALTER TABLE items ADD COLUMN x TEXT; DELETE FROM other",
+            "CREATE TRIGGER tr BEFORE UPDATE ON items BEGIN SELECT 1; END; DELETE FROM other",
+            "DROP TABLE temp.scratch",
+        ] {
+            assert_eq!(
+                classify_non_directive_statement(unknown),
+                NonDirectiveStatementKind::Unknown,
+                "expected Unknown for: {unknown}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn n_table_rebuild_executes_single_scoped_fk_pass_not_2n_unscoped_scans()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            db::Database,
+            graphql::orm::{
+                ApplyOptions, Migration, MigrationRunner, PlanOptions, SqliteBackend,
+                introspect_sqlite_schema,
+            },
+        };
+
+        let db = Database::<SqliteBackend>::connect_sqlite_with_options(
+            "sqlite::memory:",
+            crate::db::ConnectionOptions::default().max_connections(1),
+        )
+        .await?;
+        for sql in [
+            "CREATE TABLE t1 (id TEXT PRIMARY KEY NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL)",
+            "CREATE TABLE t2 (id TEXT PRIMARY KEY NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL)",
+            "CREATE TABLE t3 (id TEXT PRIMARY KEY NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL)",
+            "CREATE TABLE t4 (id TEXT PRIMARY KEY NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL)",
+            "CREATE TABLE t5 (id TEXT PRIMARY KEY NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL)",
+            "CREATE TABLE child_of_t1 (id TEXT PRIMARY KEY NOT NULL, t1_id TEXT NOT NULL REFERENCES t1(id))",
+            r#"CREATE TABLE "Child ""T3""" (id TEXT PRIMARY KEY NOT NULL, t3_id TEXT NOT NULL REFERENCES T3(id))"#,
+            "CREATE TABLE unrelated_a (id TEXT PRIMARY KEY NOT NULL)",
+            "CREATE TABLE unrelated_b (id TEXT PRIMARY KEY NOT NULL, a_id TEXT NOT NULL REFERENCES unrelated_a(id))",
+            "CREATE TABLE unrelated_c (id TEXT PRIMARY KEY NOT NULL)",
+            "INSERT INTO t1 VALUES ('1','a','b')",
+            "INSERT INTO t2 VALUES ('2','a','b')",
+            "INSERT INTO t3 VALUES ('3','a','b')",
+            "INSERT INTO t4 VALUES ('4','a','b')",
+            "INSERT INTO t5 VALUES ('5','a','b')",
+            "INSERT INTO child_of_t1 VALUES ('c1','1')",
+            r#"INSERT INTO "Child ""T3""" VALUES ('c3','3')"#,
+            "INSERT INTO unrelated_a VALUES ('ua1')",
+            "INSERT INTO unrelated_b VALUES ('ub1','ua1')",
+        ] {
+            sqlx::query(sql).execute(db.pool()).await?;
+        }
+
+        let current = introspect_sqlite_schema(db.pool()).await?;
+        let mut target = current.clone();
+        target
+            .tables
+            .retain(|t| matches!(t.table_name.as_str(), "t1" | "t2" | "t3" | "t4" | "t5"));
+        for table in &mut target.tables {
+            table
+                .composite_unique_indexes
+                .push(vec!["a".into(), "b".into()]);
+        }
+        let plan = db.schema().plan_migration_with_options(
+            "five-table-rebuild",
+            "rebuild five tables",
+            &current,
+            &target,
+            PlanOptions::managed_tables_only(),
+        )?;
+        assert_eq!(
+            plan.statements
+                .iter()
+                .filter(|sql| directive(sql).is_some())
+                .count(),
+            5
+        );
+
+        // 1. Standalone preflight must run ZERO PRAGMA foreign_key_check scans.
+        let preflight_checks = RECORDED_FK_CHECKS
+            .scope(std::cell::RefCell::new(Vec::new()), async {
+                preflight(db.pool(), &plan.statements).await?;
+                Ok::<_, sqlx::Error>(RECORDED_FK_CHECKS.with(|c| c.borrow().clone()))
+            })
+            .await?;
+        assert!(
+            preflight_checks.is_empty(),
+            "preflight must not execute FK data scans, got: {preflight_checks:?}"
+        );
+
+        // 2. Full apply_migration (preflight + prepare_all + apply + post-DDL)
+        //    must run ZERO unscoped scans and check each affected table AT MOST ONCE
+        //    (5 rebuilt tables + 2 incoming child tables = 7 scoped checks; 0 unrelated).
+        let apply_checks = RECORDED_FK_CHECKS
+            .scope(std::cell::RefCell::new(Vec::new()), async {
+                db.schema()
+                    .apply_migration(
+                        &plan,
+                        ApplyOptions {
+                            allow_destructive: true,
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                Ok::<_, sqlx::Error>(RECORDED_FK_CHECKS.with(|c| c.borrow().clone()))
+            })
+            .await?;
+        assert_eq!(
+            apply_checks,
+            vec![
+                r#"PRAGMA main.foreign_key_check("Child ""T3""")"#,
+                r#"PRAGMA main.foreign_key_check("child_of_t1")"#,
+                r#"PRAGMA main.foreign_key_check("t1")"#,
+                r#"PRAGMA main.foreign_key_check("t2")"#,
+                r#"PRAGMA main.foreign_key_check("t3")"#,
+                r#"PRAGMA main.foreign_key_check("t4")"#,
+                r#"PRAGMA main.foreign_key_check("t5")"#,
+            ],
+            "expected exactly one scoped check per affected table and zero unrelated/unscoped checks"
+        );
+
+        // 3. Raw SQL under PRAGMA foreign_keys = OFF must fail closed with
+        //    exactly ONE unscoped `PRAGMA main.foreign_key_check`.
+        let raw_checks = RECORDED_FK_CHECKS
+            .scope(std::cell::RefCell::new(Vec::new()), async {
+                db.apply_migrations(&[Migration {
+                    version: "raw-sql-fallback",
+                    description: "raw DML under FK off",
+                    statements: &[
+                        "PRAGMA foreign_keys = OFF",
+                        "UPDATE unrelated_c SET id = id",
+                        "PRAGMA foreign_keys = ON",
+                    ],
+                }])
+                .await?;
+                Ok::<_, sqlx::Error>(RECORDED_FK_CHECKS.with(|c| c.borrow().clone()))
+            })
+            .await?;
+        assert_eq!(raw_checks, vec!["PRAGMA main.foreign_key_check"]);
+
         Ok(())
     }
 }
