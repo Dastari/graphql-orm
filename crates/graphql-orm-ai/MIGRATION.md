@@ -10,6 +10,50 @@ supersedes: []
 
 # Migration Guide
 
+## 0.225.0 to 0.228.0: internal `orm_runtime_recovery`, `orm_sessions`, and `orm_budget` module decompositions
+
+**No action.** `0.226.0`–`0.227.0` are folded into this release. Public Rust
+APIs, GraphQL SDL, runtime-epoch anchor rotation, restore reconciliation and
+acknowledgement, closure-count, lease fencing, session lifecycle,
+tenant/principal authorization, pagination and limit bounds,
+content-protection, entity-reference, budget reservation, reconciliation,
+settlement, reclamation, enforcement, feature-gate, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_runtime_recovery.rs` is now a 41-line Rust 2018+ module root with
+    8 production submodules (`types`, `anchor`, `fencing`, `ledger`,
+    `readiness`, `closure`, `restore`, and `acknowledgement`), 1 crate-internal
+    test helper submodule (`test_epochs`), and 4 SQLite unit-test submodules
+    (`tests_support`, `tests_upgrades`, `tests_restore_and_ledger`, and
+    `tests_anchor`) under `src/orm_runtime_recovery/`. The root explicitly
+    re-exports all 5 public items (`AiAppliedRestore`,
+    `AiRuntimeClosureCounts`, `AiRuntimeEpochAnchor`,
+    `AiRuntimeEpochAnchorStore`, and `OrmAiRuntimeRecoveryService`) plus
+    crate-private items.
+  - `src/orm_sessions.rs` is now a 20-line Rust 2018+ module root with 9
+    production submodules (`types`, `service`, `bootstrap`, `reads`,
+    `lifecycle`, `mutations`, `messages`, `entity_references`, and `support`)
+    and 2 unit-test submodules (`bootstrap_snapshot_tests` and
+    `bootstrap_window_tests`) under `src/orm_sessions/`. The root explicitly
+    re-exports both public items (`AiSessionServiceLimits` and
+    `OrmAiSessionService`) plus crate-private helpers (`map_protection`,
+    `normalize_title`, `session_title_hash`, and `session_view`).
+  - `src/orm_budget.rs` is now a 26-line Rust 2018+ module root with 9
+    production submodules (`types`, `service`, `reserve`, `reconcile`,
+    `settlement`, `validation`, `usage`, `periods`, and `records`) and 3
+    SQLite unit-test submodules (`tests_support`, `tests_reservation`, and
+    `tests_reconciliation`) under `src/orm_budget/`. The root explicitly
+    re-exports both public items (`AiBudgetServiceLimits` and
+    `OrmAiBudgetService`) plus crate-private items (`BudgetPeriod`,
+    `budget_period`, `commit_stranded_reservation`, and feature-gated
+    `commit_uncertain_background_budget`).
+  - None of the three roots uses glob re-exports or `mod.rs`.
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.222.0 to 0.225.0: internal `provider`, `orm_restore`, and `orm_configuration` module decompositions
 
 **No action.** Public Rust APIs, GraphQL SDL, error-sanitization, egress,

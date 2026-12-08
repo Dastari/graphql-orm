@@ -10,6 +10,18 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.228.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.226.0`–`0.227.0` are folded into this release) splits the
+`src/orm_runtime_recovery.rs`, `src/orm_sessions.rs`, and `src/orm_budget.rs`
+monoliths into thin Rust 2018+ module roots and cohesive submodules:
+`orm_runtime_recovery` (41-line root, 8 production submodules, 1 test helper
+and 4 SQLite unit-test submodules), `orm_sessions` (20-line root, 9 production
+and 2 unit-test submodules), and `orm_budget` (26-line root, 9 production and
+3 SQLite unit-test submodules). Each root re-exports its items explicitly,
+without globs. Public Rust API, GraphQL SDL, persistence, and behavior are
+unchanged (#506).
+See the [migration guide](MIGRATION.md#02250-to-02280-internal-orm_runtime_recovery-orm_sessions-and-orm_budget-module-decompositions).
+
 AI 0.225.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.223.0`–`0.224.0` are folded into this release) splits the
 `src/provider.rs`, `src/orm_restore.rs`, and `src/orm_configuration.rs`

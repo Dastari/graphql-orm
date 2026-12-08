@@ -70,7 +70,15 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.317.0; `graphql-orm-macros` 0.317.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.225.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.317.0; `graphql-orm-macros` 0.317.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.228.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+- **No action** — AI 0.228.0 (`0.226.0`–`0.227.0` folded into this release;
+  `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
+  `orm_runtime_recovery.rs`, `orm_sessions.rs`, and `orm_budget.rs` monoliths
+  into thin Rust 2018+ module roots with explicit visibility-preserving
+  re-exports and cohesive submodules, with no public Rust API, GraphQL SDL,
+  persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02250-to-02280-internal-orm_runtime_recovery-orm_sessions-and-orm_budget-module-decompositions)
 
 ### workspace-2026.12.08.1
 
@@ -85,13 +93,6 @@ Packages (changed in bold): `graphql-orm` 0.317.0; `graphql-orm-macros` 0.317.0;
   and cohesive submodules, with no public Rust API, GraphQL SDL, persistence,
   or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02220-to-02250-internal-provider-orm_restore-and-orm_configuration-module-decompositions)
-
-- **No action** — AI 0.226.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
-  splits the internal `orm_runtime_recovery.rs` monolith into a Rust 2018+
-  module root with explicit visibility-preserving re-exports and cohesive
-  submodules under `crates/graphql-orm-ai/src/orm_runtime_recovery/`, with no
-  public Rust API, GraphQL SDL, persistence, or behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02220-to-02260-internal-orm_runtime_recovery-module-decomposition)
 
 - **No action** — AI 0.222.0 (`0.220.0`–`0.221.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal

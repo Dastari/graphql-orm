@@ -10,6 +10,35 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.228.0
+
+- **Internal structure (#506):** `0.226.0`–`0.227.0` are folded into this
+  release.
+  - Decomposed the 3,166-line `src/orm_runtime_recovery.rs` monolith into a
+    41-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 8 production submodules under
+    `src/orm_runtime_recovery/` (`types`, `anchor`, `fencing`, `ledger`,
+    `readiness`, `closure`, `restore`, and `acknowledgement`), 1 crate-internal
+    test helper submodule (`test_epochs`), and 4 SQLite unit-test submodules
+    (`tests_support`, `tests_upgrades`, `tests_restore_and_ledger`, and
+    `tests_anchor`).
+  - Decomposed the 2,904-line `src/orm_sessions.rs` monolith into a 20-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 9
+    production submodules under `src/orm_sessions/` (`types`, `service`,
+    `bootstrap`, `reads`, `lifecycle`, `mutations`, `messages`,
+    `entity_references`, and `support`), and 2 unit-test submodules
+    (`bootstrap_snapshot_tests` and `bootstrap_window_tests`).
+  - Decomposed the 2,909-line `src/orm_budget.rs` monolith into a 26-line Rust
+    2018+ module root with explicit visibility-preserving re-exports, 9
+    production submodules under `src/orm_budget/` (`types`, `service`,
+    `reserve`, `reconcile`, `settlement`, `validation`, `usage`, `periods`, and
+    `records`), and 3 SQLite unit-test submodules (`tests_support`,
+    `tests_reservation`, and `tests_reconciliation`).
+  - No public Rust API, SemVer, GraphQL SDL, runtime-epoch anchor,
+    restore-application, closure-count, session lifecycle, budget reservation,
+    settlement, reclamation, authorization, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.225.0
 
 - **Internal structure (#506):** `0.223.0`–`0.224.0` are folded into this
