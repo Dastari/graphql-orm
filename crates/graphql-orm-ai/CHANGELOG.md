@@ -10,6 +10,53 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.249.0
+
+- **Internal structure (#506):** `0.244.0`–`0.248.0` are folded into this
+  release.
+  - Decomposed the 1,420-line `src/orm_session_title_work.rs` monolith into a
+    15-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 7 production submodules under
+    `src/orm_session_title_work/` (`limits`, `service`, `claim`,
+    `open_message`, `complete`, `lease`, and `records`), and 1 SQLite unit-test
+    submodule (`delegated_reference_tests`).
+  - Decomposed the 1,558-line `src/rules.rs` monolith into a 24-line Rust 2018+
+    module root with explicit visibility-preserving re-exports, 5 production
+    submodules under `src/rules/` (`policy`, `constraints`, `resolution`,
+    `usage`, and `graphql`), and 1 unit-test submodule (`tests`).
+  - Decomposed the 1,511-line `src/orm_skills.rs` monolith into an 18-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 8
+    production submodules under `src/orm_skills/` (`types`, `service`,
+    `mutations`, `resolution`, `legacy_schemas`, `views`, `validation`, and
+    `support`), and 2 unit-test submodules (`schema_bound_tests` and
+    `protection_diagnostic_tests`).
+  - Decomposed the 1,387-line `src/orm_usage_rollup.rs` monolith into a
+    16-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports and 9 production submodules under `src/orm_usage_rollup/`
+    (`aggregation`, `details`, `external_record`, `ingestion`, `limits`,
+    `normalization`, `rollup`, `service`, and `validation`).
+  - Decomposed the 1,491-line `src/usage_rollup.rs` monolith into a 54-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 9
+    production submodules under `src/usage_rollup/` (`constants`, `types`,
+    `query`, `detail_filter`, `views`, `external_ingestion`, `service`,
+    `graphql`, and `time_bucket`), and 1 unit-test submodule (`tests`).
+  - Decomposed the 1,303-line `src/providers/openai_compatible.rs` monolith
+    into a 14-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 2 production submodules under
+    `src/providers/openai_compatible/` (`config` and `provider`), and 3
+    unit-test submodules (`tests_support`, `tests_profile_and_continuation`,
+    and `tests_dns`).
+  - No public Rust API, SemVer, GraphQL SDL, title-work leasing, first-message
+    opening, principal reauthorization, hierarchical rule narrowing, lineage
+    validation, rule fingerprinting, cumulative run-usage enforcement, skill
+    publication/versioning, schema bound validation, legacy schema scan,
+    content protection, 5-channel usage detail reporting, IANA-timezone rollup
+    aggregation, external usage consent verification or ingestion, egress,
+    TLS, header, auth, streaming/SSE, tool-call/stateless-replay,
+    endpoint-authorization, DNS pinning, proxy-ordering, secret-validation,
+    authorization, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.243.0
 
 - **Internal structure (#506):** `0.238.0`–`0.242.0` are folded into this

@@ -10,6 +10,88 @@ supersedes: []
 
 # Migration Guide
 
+## 0.243.0 to 0.249.0: internal `orm_session_title_work`, `rules`, `orm_skills`, `orm_usage_rollup`, `usage_rollup`, and `providers/openai_compatible` module decompositions
+
+**No action.** `0.244.0`–`0.248.0` are folded into this release. Public Rust
+APIs, GraphQL SDL, durable first-message session-title work leasing,
+delegated-reference fail-closed claim handling, double-checked
+current-principal and scope authorization, protected first-message opening,
+conditional title commit and idempotent replay, heartbeat/retry/terminal-failure
+fencing, hierarchical rule narrowing, access and hierarchy-resolution
+contracts, deployment limits, lineage validation, canonical rule
+fingerprinting, cumulative run-usage budget enforcement, protected skill
+publication and versioning, recent-MFA and CAS enforcement, schema publication
+bounds, legacy schema history scanning, content-protection envelopes and
+diagnostics, 5-channel disjoint token detail reporting, bounded IANA-timezone
+rollup aggregation and queries, server-verified consent-gated external usage
+ingestion, egress profile/destination/retention binding, endpoint
+authorization, DNS pinning, redirect blocking, proxy/resolver builder
+ordering, stateless tool-replay continuation, capability validation,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_session_title_work.rs` is now a 15-line Rust 2018+ module root
+    with 7 production submodules (`limits`, `service`, `claim`, `open_message`,
+    `complete`, `lease`, and `records`) and 1 SQLite unit-test submodule
+    (`delegated_reference_tests`) under `src/orm_session_title_work/`. The root
+    explicitly re-exports both public items (`AiSessionTitleWorkLimits` and
+    `OrmAiSessionTitleWorkService`), with no widening of internal helpers or
+    fields beyond `pub(super)`.
+  - `src/rules.rs` is now a 24-line Rust 2018+ module root with 5 production
+    submodules (`policy`, `constraints`, `resolution`, `usage`, and `graphql`)
+    and 1 unit-test submodule (`tests`) under `src/rules/`. The root
+    explicitly re-exports all 20 public items (`AiRuleAction`,
+    `AiRuleAccessPolicy`, `AiRuleHierarchyResolver`,
+    `AiRuleApprovalRequirement`, `AiRuleProviderCapability`,
+    `AiRuleBudgetCeilings`, `AiRuleConstraints`, `AiRuleDeploymentLimits`,
+    `AiAppliedRuleLayer`, `AiResolvedRuleSet`, `AiAgentRuleResolution`,
+    `AiRuleRunUsage`, `AiRuleClassificationInput`, `AiRuleToolMaturityInput`,
+    `AiRuleBudgetInput`, `SetAiRulePolicyInput`, `AiRulePolicyView`,
+    `AiRulePolicyService`, `AiRuleQueryRoot`, and `AiRuleMutationRoot`) and
+    the crate-private `validate_rule_scope` helper.
+  - `src/orm_skills.rs` is now an 18-line Rust 2018+ module root with 8
+    production submodules (`types`, `service`, `mutations`, `resolution`,
+    `legacy_schemas`, `views`, `validation`, and `support`) and 2 unit-test
+    submodules (`schema_bound_tests` and `protection_diagnostic_tests`) under
+    `src/orm_skills/`. The root explicitly re-exports both public items
+    (`AiLegacySkillSchema` and `OrmAiSkillCatalogService`).
+  - `src/orm_usage_rollup.rs` is now a 16-line Rust 2018+ module root with 9
+    production submodules (`aggregation`, `details`, `external_record`,
+    `ingestion`, `limits`, `normalization`, `rollup`, `service`, and
+    `validation`) under `src/orm_usage_rollup/`. The root explicitly
+    re-exports all 3 public items (`AiUsageRollupLimits`,
+    `OrmAiExternalUsageIngestionService`, and `OrmAiUsageRollupService`).
+  - `src/usage_rollup.rs` is now a 54-line Rust 2018+ module root with 9
+    production submodules (`constants`, `types`, `query`, `detail_filter`,
+    `views`, `external_ingestion`, `service`, `graphql`, and `time_bucket`) and
+    1 unit-test submodule (`tests`) under `src/usage_rollup/`. The root
+    explicitly re-exports all 28 public items (`AiExternalUsageIngestionOutcome`,
+    `AiExternalUsageIngestionRequest`, `AiExternalUsageIngestionService`,
+    `AiExternalUsageRecordInput`, `AiUsageDetailConnection`,
+    `AiUsageDetailEdge`, `AiUsageDetailFilter`, `AiUsageDetailFilterInput`,
+    `AiUsageDetailView`, `AiUsageRecordSource`, `AiUsageRollupBucketView`,
+    `AiUsageRollupDimension`, `AiUsageRollupQuery`, `AiUsageRollupQueryInput`,
+    `AiUsageRollupQueryRoot`, `AiUsageRollupService`, `AiUsageRollupTotalsView`,
+    `AiUsageRollupView`, `AiUsageSourceFilter`, `AiUsageTimeBucket`,
+    `DEFAULT_AI_USAGE_ROLLUP_BUCKETS`, `MAX_AI_EXTERNAL_SESSION_ID_BYTES`,
+    `MAX_AI_EXTERNAL_USAGE_INGEST_BATCH`, `MAX_AI_USAGE_DEDUPE_KEY_BYTES`,
+    `MAX_AI_USAGE_ROLLUP_BUCKETS`, `MAX_AI_USAGE_TIMESTAMP_SECONDS`,
+    `MAX_AI_USAGE_TIMEZONE_BYTES`, and
+    `MAXIMUM_AI_USAGE_ROLLUP_INTERVAL_SECONDS`) plus both crate-private
+    time-bucket items (`ComputedTimeBucket` and `compute_time_bucket`).
+  - `src/providers/openai_compatible.rs` is now a 14-line Rust 2018+ module
+    root with 2 production submodules (`config` and `provider`) and 3
+    unit-test submodules (`tests_support`, `tests_profile_and_continuation`,
+    and `tests_dns`) under `src/providers/openai_compatible/`. The root
+    explicitly re-exports all 3 public items (`OpenAiCompatibleCapabilities`,
+    `OpenAiCompatibleProvider`, and `OpenAiCompatibleProviderConfig`).
+  - No module root uses glob re-exports or `mod.rs`. All public types, traits,
+    methods, error contracts, feature gates, and security invariants remain
+    unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.237.0 to 0.243.0: internal `provider_session`, `tools`, `entity_references`, `providers/ollama`, `providers/grok_acp_provider`, and `orm_proposals` module decompositions
 
 **No action.** `0.238.0`–`0.242.0` are folded into this release. Public Rust

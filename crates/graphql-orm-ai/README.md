@@ -10,6 +10,22 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.249.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.244.0`–`0.248.0` are folded into this release) splits the
+`src/orm_session_title_work.rs`, `src/rules.rs`, `src/orm_skills.rs`,
+`src/orm_usage_rollup.rs`, `src/usage_rollup.rs`, and
+`src/providers/openai_compatible.rs` monoliths into thin Rust 2018+ module
+roots and cohesive submodules: `orm_session_title_work` (15-line root, 7
+production and 1 SQLite unit-test submodules), `rules` (24-line root, 5
+production and 1 unit-test submodules), `orm_skills` (18-line root, 8
+production and 2 unit-test submodules), `orm_usage_rollup` (16-line root, 9
+production submodules), `usage_rollup` (54-line root, 9 production and 1
+unit-test submodules), and `providers/openai_compatible` (14-line root, 2
+production and 3 unit-test submodules). Each root re-exports its items
+explicitly, without globs. Public Rust API, GraphQL SDL, persistence, and
+behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02430-to-02490-internal-orm_session_title_work-rules-orm_skills-orm_usage_rollup-usage_rollup-and-providersopenai_compatible-module-decompositions).
+
 AI 0.243.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.238.0`–`0.242.0` are folded into this release) splits the
 `src/provider_session.rs`, `src/tools.rs`, `src/entity_references.rs`,
