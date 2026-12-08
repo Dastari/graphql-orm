@@ -109,6 +109,13 @@ Packages (changed in bold): **`graphql-orm` 0.320.0**; **`graphql-orm-macros` 0.
   persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02310-to-02450-internal-rules-module-decomposition)
 
+- **No action** — AI 0.246.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+  decomposes the internal `orm_skills.rs` monolith into a thin Rust 2018+
+  module root, 8 production submodules, and 2 unit-test submodules with
+  explicit visibility-preserving re-exports, with no public Rust API, GraphQL
+  SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02310-to-02460-internal-orm_skills-module-decomposition)
+
 - **No action** — AI 0.231.0 (`0.229.0`–`0.230.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
   `providers/grok_acp_wire.rs`, `orm_checkpoints.rs`, and `orm_attachments.rs`
