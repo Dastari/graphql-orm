@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.240.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,779-line `src/entity_references.rs` monolith into a
+    67-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 6 production submodules under
+    `src/entity_references/` (`types`, `registry`, `handles`, `envelopes`,
+    `dispatch`, and `delivery`), and 1 unit-test submodule (`tests`).
+  - No public Rust API, SemVer, GraphQL SDL, entity-reference resolution,
+    redaction, egress-reservation, freshness-deadline delivery, authorization,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.228.0
 
 - **Internal structure (#506):** `0.226.0`–`0.227.0` are folded into this
