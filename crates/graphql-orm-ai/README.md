@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.241.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+reorganizes the 1,771-line `src/providers/ollama.rs` monolith into a 19-line
+Rust 2018+ module root with 5 production submodules (`constants`, `config`,
+`provider`, `request`, and `normalizer`) and 4 unit-test submodules under
+`src/providers/ollama/`. The module root explicitly re-exports `OllamaProvider`
+and `OllamaProviderConfig` with no glob re-exports; public Rust API, GraphQL
+SDL, persistence, and adapter behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02310-to-02410-internal-providersollama-module-decomposition).
+
 AI 0.231.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.229.0`–`0.230.0` are folded into this release) splits the
 `src/providers/grok_acp_wire.rs`, `src/orm_checkpoints.rs`, and

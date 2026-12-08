@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.241.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,771-line `src/providers/ollama.rs` monolith into a 19-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`), 5 production submodules under
+    `src/providers/ollama/` (`constants`, `config`, `provider`, `request`, and
+    `normalizer`), and 4 unit-test submodules (`tests_support`,
+    `tests_request_mapping`, `tests_normalizer`, and
+    `tests_streaming_and_transport`).
+  - No public Rust API, SemVer, GraphQL SDL, endpoint authorization, request
+    mapping, NDJSON stream normalization, output-limit handling, DNS pinning,
+    entity-reference deadline, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.231.0
 
 - **Internal structure (#506):** `0.229.0`–`0.230.0` are folded into this

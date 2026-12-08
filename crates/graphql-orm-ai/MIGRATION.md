@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## 0.231.0 to 0.241.0: internal `providers/ollama` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, endpoint authorization, request
+mapping, NDJSON stream normalization, output-limit handling, DNS pinning,
+entity-reference freshness deadlines, error sanitization, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/providers/ollama.rs` is now a 19-line Rust 2018+ module root with 5
+    production submodules (`constants`, `config`, `provider`, `request`, and
+    `normalizer`) and 4 unit-test submodules (`tests_support`,
+    `tests_request_mapping`, `tests_normalizer`, and
+    `tests_streaming_and_transport`) under `src/providers/ollama/`.
+  - The module root explicitly re-exports both public items (`OllamaProvider`
+    and `OllamaProviderConfig`) without glob re-exports.
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.228.0 to 0.231.0: internal `providers/grok_acp_wire`, `orm_checkpoints`, and `orm_attachments` module decompositions
 
 **No action.** `0.229.0`–`0.230.0` are folded into this release. Public Rust
