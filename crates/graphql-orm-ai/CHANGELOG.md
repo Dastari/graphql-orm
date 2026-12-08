@@ -3,12 +3,44 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-07
-review_by: 2027-06-07
+last_reviewed: 2026-12-08
+review_by: 2027-06-08
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.225.0
+
+- **Internal structure (#506):** `0.223.0`–`0.224.0` are folded into this
+  release.
+  - Decomposed the 4,300-line `src/provider.rs` monolith into a 51-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`), 9 production submodules under `src/provider/`
+    (`adapter`, `background`, `capabilities`, `context`, `dynamic_tools`,
+    `errors`, `events`, `request`, and `tools`), and 2 unit-test submodules
+    (`safe_failure_tests` and SQLite-gated `tool_offer_tests`).
+  - Decomposed the 3,588-line `src/orm_restore.rs` monolith into a 23-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 6
+    production submodules under `src/orm_restore/` (`limits`, `collector`,
+    `facts`, `attachment_audit`, `policy_audit`, and `support`), and 4 SQLite
+    test submodules (`tests_support`, `tests_attachments`, `tests_policies`,
+    and `tests_collector`).
+  - Decomposed the 3,311-line `src/orm_configuration.rs` monolith into a
+    26-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 9 production submodules under `src/orm_configuration/`
+    (`types`, `audit`, `service`, `secret_cleanup`, `provider_profile_policy`,
+    `provider_profiles`, `policies`, `budget_policies`, and
+    `budget_reclamation`), and an extracted SQLite unit-test submodule
+    (`src/orm_configuration/tests.rs`) alongside
+    `src/orm_configuration_provider_profile_tests.rs` (updated to explicit
+    imports).
+  - No public Rust API, SemVer, GraphQL SDL, error-sanitization,
+    restore-fact collection, attachment-metadata audit, policy-audit,
+    authorization, recent-MFA, provider-profile endpoint validation,
+    secret-cleanup, budget-policy, budget-reclamation, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
 
 ## Unreleased - 0.222.0
 
