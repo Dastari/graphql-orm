@@ -10,6 +10,28 @@ supersedes: []
 
 # Migration Guide
 
+## 0.228.0 to 0.237.0: internal `orm_context_compaction` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, context-compaction preparation,
+persistence, checkpoint-chain loading, entity-reference handle redaction,
+authorization, feature-gate, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_context_compaction.rs` is now a 24-line Rust 2018+ module root
+    with 8 production submodules (`types`, `payloads`, `service`, `prepare`,
+    `persist`, `load`, `store`, and `validation`) and 2 unit-test submodules
+    (`tests_support` and `tests`) under `src/orm_context_compaction/`. The root
+    explicitly re-exports all 6 public items (`AiContextCompactionLimits`,
+    `AiContextSourceMessage`, `AiLoadedContextCheckpoint`,
+    `AiPersistedContextCheckpoint`, `AiPreparedContextCompaction`, and
+    `OrmAiContextCompactionService`) plus crate-private helpers
+    (`map_protection` and `validate_compaction_route`), without glob re-exports
+    or `mod.rs`.
+- All public types, methods, error contracts, feature gates, and security
+  invariants remain unchanged. No public Rust API, GraphQL SDL, schema, or data
+  migration is needed.
+
 ## 0.225.0 to 0.228.0: internal `orm_runtime_recovery`, `orm_sessions`, and `orm_budget` module decompositions
 
 **No action.** `0.226.0`–`0.227.0` are folded into this release. Public Rust

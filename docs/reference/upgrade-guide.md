@@ -72,6 +72,13 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.317.0; `graphql-orm-macros` 0.317.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.228.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.237.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+  decomposes the internal `src/orm_context_compaction.rs` monolith into a Rust
+  2018+ module root with explicit visibility-preserving re-exports and cohesive
+  submodules under `crates/graphql-orm-ai/src/orm_context_compaction/`, with no
+  public Rust API, GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02280-to-02370-internal-orm_context_compaction-module-decomposition)
+
 - **No action** — ORM / macros 0.319.0 adds the live SQLite, disposable
   PostgreSQL, and disposable SQL Server canonical sort-key parity acceptance
   suite wired into owned-database CI lanes, sanitizes schema-qualified table
