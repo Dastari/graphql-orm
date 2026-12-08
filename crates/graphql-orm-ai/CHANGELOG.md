@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.246.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,511-line `src/orm_skills.rs` monolith into an 18-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`), 8 production submodules under
+    `src/orm_skills/` (`types`, `service`, `mutations`, `resolution`,
+    `legacy_schemas`, `views`, `validation`, and `support`), and 2 unit-test
+    submodules (`schema_bound_tests` and `protection_diagnostic_tests`).
+  - No public Rust API, SemVer, GraphQL SDL, skill publication/versioning,
+    schema bound validation, legacy schema scan, content protection,
+    authorization, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.231.0
 
 - **Internal structure (#506):** `0.229.0`–`0.230.0` are folded into this

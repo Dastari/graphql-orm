@@ -10,6 +10,17 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.246.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the 1,511-line `src/orm_skills.rs` file into an 18-line Rust 2018+ module root,
+8 production submodules under `src/orm_skills/` (`types`, `service`,
+`mutations`, `resolution`, `legacy_schemas`, `views`, `validation`, and
+`support`), and 2 unit-test submodules (`schema_bound_tests` and
+`protection_diagnostic_tests`). The module root explicitly re-exports both
+public items without glob re-exports. Public Rust API, GraphQL SDL, skill
+publication/resolution, legacy schema scanning, content protection,
+persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02310-to-02460-internal-orm_skills-module-decomposition).
+
 AI 0.231.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.229.0`–`0.230.0` are folded into this release) splits the
 `src/providers/grok_acp_wire.rs`, `src/orm_checkpoints.rs`, and
