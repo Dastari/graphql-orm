@@ -72,6 +72,13 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.317.0; `graphql-orm-macros` 0.317.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.228.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — ORM / macros 0.319.0 adds the live SQLite, disposable
+  PostgreSQL, and disposable SQL Server canonical sort-key parity acceptance
+  suite wired into owned-database CI lanes, sanitizes schema-qualified table
+  names in generated sort-key shadow index names, and normalizes SQL Server
+  bracket-quoted primary keys during schema validation (fixes #1237).
+  [Migration](../../MIGRATION.md#03190-live-cross-backend-canonical-sort-key-parity-acceptance-and-mssql-schema-validation-fixes)
+
 - **No action** — Backup 0.40.0 propagates adapter-level
   `OrmBackupAdapter::with_column_backup_policy` `Exclude` and `Redact`
   overrides on sort-keyed source columns to `ColumnBackupPolicy::Exclude` on

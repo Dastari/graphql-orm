@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.319.0 sanitizes schema-qualified table names (such as `dbo.devices`
+to `idx_dbo_devices_ip_address__sort`) when emitting sort-key shadow `IndexDef`
+names so live SQL Server and PostgreSQL introspection round-trip with zero
+index drift, alongside the live cross-backend parity acceptance suite in
+`graphql-orm` 0.319.0 (fixes #1237). It aligns with
+[ORM 0.319.0](../../MIGRATION.md#03190-live-cross-backend-canonical-sort-key-parity-acceptance-and-mssql-schema-validation-fixes).
+
 Version 0.318.0 adds field attribute support for
 `#[graphql_orm(sort_normalizer = Path, sort_column = "...")]` paired with
 `#[sortable]` on `String` / `Option<String>` columns, emitting a hidden binary
