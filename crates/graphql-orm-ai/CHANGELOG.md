@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.256.0
+
+- **Release policy (#506):**
+  - Hardened `scripts/check-release-policy.sh` so the `AI_SCHEMA_MODULE_VERSION`
+    gate matches `src/persistence.rs` and all `src/persistence/*.rs`
+    submodules, reads `AI_SCHEMA_MODULE_VERSION` from
+    `src/persistence/schema_module.rs` with fallback to `src/persistence.rs`
+    for pre-split baselines, requires an exact single un-commented
+    `pub const AI_SCHEMA_MODULE_VERSION: &str = "...";` match, and fails closed
+    when either version is unreadable.
+  - Added `scripts/test-ai-release-policy.py` regression coverage wired into CI
+    `workspace-integrity`.
+  - No public Rust API, GraphQL SDL, persistence, or behavioral changes;
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.255.0
 
 - **Internal structure (#506):** `0.250.0`–`0.254.0` are folded into this

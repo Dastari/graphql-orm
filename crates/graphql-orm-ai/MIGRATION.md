@@ -10,6 +10,16 @@ supersedes: []
 
 # Migration Guide
 
+## 0.255.0 to 0.256.0: persistence submodule release-policy gate hardening
+
+**No action.** Public Rust APIs, GraphQL SDL, persistence tables, and runtime
+behavior are unchanged; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`. The
+crate-local `scripts/check-release-policy.sh` check now enforces
+`AI_SCHEMA_MODULE_VERSION` bumps across `src/persistence.rs` and
+`src/persistence/*.rs`, reads `src/persistence/schema_module.rs` with fallback
+to `src/persistence.rs` for pre-split bases, and fails closed when the version
+constant cannot be read cleanly.
+
 ## 0.249.0 to 0.255.0: internal `persistence`, `local_harness`, `configuration`, `agent_loop`, `orm_rules`, and `execution` module decompositions
 
 **No action.** `0.250.0`–`0.254.0` are folded into this release. Public Rust
