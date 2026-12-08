@@ -10,6 +10,39 @@ supersedes: []
 
 # Migration Guide
 
+## 0.237.0 to 0.252.0: internal `configuration` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, administrative configuration
+access actions and policy traits, provider endpoint and DNS-resolver contracts,
+redacted views and inputs, credential secret redaction, `AiConfigurationService`
+defaults, composable configuration query/mutation roots, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/configuration.rs` is now a 37-line Rust 2018+ module root with 6
+    production submodules (`access`, `endpoints`, `inputs`, `roots`, `service`,
+    and `views`) under `src/configuration/`. The root explicitly re-exports all
+    26 public items (`AiBudgetIntervalInput`, `AiBudgetPolicyCapacityView`,
+    `AiBudgetPolicyView`, `AiBudgetReservationCapacityView`,
+    `AiBudgetScopeCapacityView`, `AiConfigurationAccessPolicy`,
+    `AiConfigurationAction`, `AiConfigurationMutationRoot`,
+    `AiConfigurationQueryRoot`, `AiConfigurationService`,
+    `AiContentProtectionModeInput`, `AiContentProtectionPolicyView`,
+    `AiOpenAiCompatibleProfileInput`, `AiOpenAiCompatibleProfileView`,
+    `AiProviderDnsResolver`, `AiProviderEndpointPolicy`, `AiProviderKindInput`,
+    `AiProviderProfileView`, `AiRetentionPolicyView`,
+    `ReclaimAiBudgetReservationInput`, `RemoveAiProviderCredentialInput`,
+    `SetAiContentProtectionPolicyInput`, `SetAiProviderCredentialInput`,
+    `SetAiRetentionPolicyInput`, `UpsertAiBudgetPolicyInput`, and
+    `UpsertAiProviderProfileInput`) plus all 5 crate-private endpoint helpers
+    (`ProviderEndpointError`, `ProviderEndpointPathContract`,
+    `parse_provider_endpoint`, `provider_endpoint_is_loopback`, and
+    `provider_endpoint_permitted`), without glob re-exports or `mod.rs`.
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL, schema,
+  or data migration is needed.
+
 ## 0.231.0 to 0.237.0: internal `providers/anthropic`, `runtime`, `remote_execution`, `orm_session_triage`, `providers/chat_completions`, and `orm_context_compaction` module decompositions
 
 **No action.** `0.232.0`–`0.236.0` are folded into this release. Public Rust

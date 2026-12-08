@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.252.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,216-line `src/configuration.rs` monolith into a 37-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`) and 6 production submodules under
+    `src/configuration/` (`access`, `endpoints`, `inputs`, `roots`, `service`,
+    and `views`).
+  - No public Rust API, SemVer, GraphQL SDL, endpoint-validation, DNS-resolver,
+    authorization, secret-redaction, budget-policy, pricing-catalog,
+    feature-gate, persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION`
+    remains `0.90.0`.
+
 ## Unreleased - 0.237.0
 
 - **Internal structure (#506):** `0.232.0`–`0.236.0` are folded into this

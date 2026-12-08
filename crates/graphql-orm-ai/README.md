@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.252.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/configuration.rs` monolith into a thin 37-line Rust 2018+ module root
+and cohesive submodules under `src/configuration/` (6 production submodules:
+`access`, `endpoints`, `inputs`, `roots`, `service`, and `views`), with explicit
+visibility-preserving re-exports and no glob re-exports. Public Rust API,
+GraphQL SDL, persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02370-to-02520-internal-configuration-module-decomposition).
+
 AI 0.237.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.232.0`–`0.236.0` are folded into this release) splits the
 `src/providers/anthropic.rs`, `src/runtime.rs`, `src/remote_execution.rs`,
