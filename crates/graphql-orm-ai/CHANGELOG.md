@@ -10,6 +10,55 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.255.0
+
+- **Internal structure (#506):** `0.250.0`–`0.254.0` are folded into this
+  release.
+  - Decomposed the 2,887-line `src/persistence.rs` monolith into a Rust 2018+
+    module root (`src/persistence.rs`, 481 lines of module declarations and
+    explicit visibility-preserving re-exports with zero glob re-exports and no
+    `mod.rs`) and 12 cohesive submodules under `src/persistence/` (11 new:
+    `audit_and_recovery`, `budget_and_usage`, `messages`, `policies`,
+    `proposals_and_skills`, `provider_lifecycle`, `runs`, `schema_module`,
+    `sessions`, `subscription_waiters`, and `tools_and_approvals`; plus the
+    existing `tool_media` submodule updated to explicit imports).
+    `scripts/generate-release-manifest.py` now reads
+    `AI_SCHEMA_MODULE_VERSION` from `src/persistence/schema_module.rs`.
+  - Decomposed the 1,253-line `src/local_harness.rs` monolith into a 20-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports and 8
+    production submodules under `src/local_harness/` (`limits`,
+    `registration`, `registry`, `process`, `protocol`, `driver`, `provider`,
+    and `validation`).
+  - Decomposed the 1,216-line `src/configuration.rs` monolith into a 37-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports and 6
+    production submodules under `src/configuration/` (`access`, `endpoints`,
+    `inputs`, `roots`, `service`, and `views`).
+  - Decomposed the 1,153-line `src/agent_loop.rs` monolith into a 14-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 5
+    production submodules under `src/agent_loop/` (`checkpoint`,
+    `continuation`, `guard`, `stateless`, and `task_context`), and 1 unit-test
+    submodule (`tests`).
+  - Decomposed the 1,164-line `src/orm_rules.rs` monolith into a 14-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 4
+    production submodules under `src/orm_rules/` (`current_resolver`,
+    `service`, `storage`, and `support`), and 1 unit-test submodule (`tests`).
+  - Decomposed the 1,139-line `src/execution.rs` monolith into a 19-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports and 6
+    production submodules under `src/execution/` (`binding`, `bridge`,
+    `executor`, `provenance`, `request`, and `targets`).
+  - No public Rust API, SemVer, GraphQL SDL, table, column, index, relation,
+    default value, backup-policy, local-harness registration, launcher/process
+    contract, JSON-lines v2 framing, endpoint-validation, DNS-resolver,
+    secret-redaction, budget-policy, pricing-catalog, loop fencing, turn/tool
+    limit, checkpoint serialization/validation, stateless conversation
+    evidence, prepared task-context binding, egress manifest propagation,
+    current-principal rule rehydration, deployment-only rule ceiling
+    enforcement, rule integrity checksum, tenant/scope lineage validation,
+    target registration/validation, execution provenance, registered tool
+    binding, pre-execution rejection attestation, host policy authorization,
+    effect-guard verification, authorization, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.249.0
 
 - **Internal structure (#506):** `0.244.0`–`0.248.0` are folded into this
