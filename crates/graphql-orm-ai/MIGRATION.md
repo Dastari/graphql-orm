@@ -10,6 +10,31 @@ supersedes: []
 
 # Migration Guide
 
+## 0.243.0 to 0.250.0: internal `persistence` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, table/column/index/relation
+definitions, default values, backup policies, restore hooks, authorization,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/persistence.rs` is now a Rust 2018+ module root with 12 cohesive
+    submodules under `src/persistence/` (11 new: `audit_and_recovery`,
+    `budget_and_usage`, `messages`, `policies`, `proposals_and_skills`,
+    `provider_lifecycle`, `runs`, `schema_module`, `sessions`,
+    `subscription_waiters`, and `tools_and_approvals`; plus existing
+    `tool_media` updated to explicit imports). The root explicitly re-exports
+    all 4 public schema-module items (`AI_SCHEMA_MODULE_ID`,
+    `AI_SCHEMA_MODULE_VERSION`, `AI_TABLE_NAMESPACE`, and `AiSchemaModule`),
+    all 52 crate-internal entity record structs plus
+    `AiRunCheckpointRetentionProjection`, and every macro-generated companion
+    type, without glob re-exports or `mod.rs`.
+  - `scripts/generate-release-manifest.py` now reads `AI_SCHEMA_MODULE_VERSION`
+    from `crates/graphql-orm-ai/src/persistence/schema_module.rs`.
+- All public types, constants, entity metadata, backup/restore contracts, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.237.0 to 0.243.0: internal `provider_session`, `tools`, `entity_references`, `providers/ollama`, `providers/grok_acp_provider`, and `orm_proposals` module decompositions
 
 **No action.** `0.238.0`–`0.242.0` are folded into this release. Public Rust

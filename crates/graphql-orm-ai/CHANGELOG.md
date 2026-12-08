@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.250.0
+
+- **Internal structure (#506):**
+  - Decomposed the 2,887-line `src/persistence.rs` monolith into a Rust 2018+
+    module root (`src/persistence.rs`, 481 lines of module declarations and
+    explicit visibility-preserving re-exports with zero glob re-exports and no
+    `mod.rs`) and 12 cohesive submodules under `src/persistence/` (11 new:
+    `audit_and_recovery`, `budget_and_usage`, `messages`, `policies`,
+    `proposals_and_skills`, `provider_lifecycle`, `runs`, `schema_module`,
+    `sessions`, `subscription_waiters`, and `tools_and_approvals`; plus the
+    existing `tool_media` submodule updated to explicit imports).
+  - Updated `scripts/generate-release-manifest.py` to read
+    `AI_SCHEMA_MODULE_VERSION` from `src/persistence/schema_module.rs`.
+  - No public Rust API, SemVer, GraphQL SDL, table, column, index, relation,
+    default value, backup-policy, authorization, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.243.0
 
 - **Internal structure (#506):** `0.238.0`–`0.242.0` are folded into this

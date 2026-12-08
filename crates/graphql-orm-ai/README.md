@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.250.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the 2,887-line `src/persistence.rs` monolith into a Rust 2018+ module root and
+12 cohesive submodules under `src/persistence/` (11 new plus existing
+`tool_media`), with explicit visibility-preserving re-exports and no glob
+re-exports. Public Rust API, GraphQL SDL, persistence schema, and behavior are
+unchanged (#506).
+See the [migration guide](MIGRATION.md#02430-to-02500-internal-persistence-module-decomposition).
+
 AI 0.243.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.238.0`–`0.242.0` are folded into this release) splits the
 `src/provider_session.rs`, `src/tools.rs`, `src/entity_references.rs`,
