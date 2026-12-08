@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.245.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the 1,558-line `src/rules.rs` file into a 24-line Rust 2018+ module root, 5
+production submodules under `src/rules/` (`policy`, `constraints`,
+`resolution`, `usage`, and `graphql`), and 1 unit-test submodule (`tests`). The
+module root explicitly re-exports its 20 public items and 1 crate-private
+helper without glob re-exports. Public Rust API, GraphQL SDL, hierarchical rule
+narrowing, persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02310-to-02450-internal-rules-module-decomposition).
+
 AI 0.231.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.229.0`–`0.230.0` are folded into this release) splits the
 `src/providers/grok_acp_wire.rs`, `src/orm_checkpoints.rs`, and
