@@ -10,6 +10,28 @@ supersedes: []
 
 # Migration Guide
 
+## 0.225.0 to 0.231.0: internal `orm_attachments` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, attachment upload ticket
+issuance, streaming byte bounds, scan attestation, acceptance-policy
+enforcement, quarantine promotion, cleanup leasing and retry, provider-file
+deletion, provider attachment resolution, storage authorization, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_attachments.rs` is now a 16-line Rust 2018+ module root with 8
+    production submodules (`limits`, `service`, `lifecycle`, `upload`,
+    `cleanup`, `artifact_cleanup`, `provider_resolution`, and `support`) under
+    `src/orm_attachments/`.
+  - The module root explicitly re-exports all 3 public items
+    (`AiAttachmentCleanupLimits`, `AiAttachmentServiceLimits`, and
+    `OrmAiAttachmentService`) and the crate-private `map_protection` helper
+    with no glob re-exports.
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.222.0 to 0.225.0: internal `provider`, `orm_restore`, and `orm_configuration` module decompositions
 
 **No action.** Public Rust APIs, GraphQL SDL, error-sanitization, egress,

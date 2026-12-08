@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.231.0
+
+- **Internal structure (#506):**
+  - Decomposed the 2,598-line `src/orm_attachments.rs` monolith into a 16-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`) and 8 production submodules under
+    `src/orm_attachments/` (`limits`, `service`, `lifecycle`, `upload`,
+    `cleanup`, `artifact_cleanup`, `provider_resolution`, and `support`).
+  - No public Rust API, SemVer, GraphQL SDL, attachment upload/validation/scan,
+    quarantine promotion, cleanup, provider-file deletion, provider attachment
+    resolution, storage authorization, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.225.0
 
 - **Internal structure (#506):** `0.223.0`–`0.224.0` are folded into this

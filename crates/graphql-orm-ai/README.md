@@ -10,6 +10,16 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.231.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the 2,598-line `src/orm_attachments.rs` file into a 16-line Rust 2018+ module
+root and 8 production submodules under `src/orm_attachments/` (`limits`,
+`service`, `lifecycle`, `upload`, `cleanup`, `artifact_cleanup`,
+`provider_resolution`, and `support`). The module root explicitly re-exports
+its 3 public items and 1 crate-private helper without glob re-exports. Public
+Rust API, GraphQL SDL, attachment upload/validation/cleanup, storage
+authorization, persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02250-to-02310-internal-orm_attachments-module-decomposition).
+
 AI 0.225.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.223.0`–`0.224.0` are folded into this release) splits the
 `src/provider.rs`, `src/orm_restore.rs`, and `src/orm_configuration.rs`
