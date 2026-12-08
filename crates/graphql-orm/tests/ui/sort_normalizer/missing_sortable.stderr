@@ -1,0 +1,5 @@
+error: sort_normalizer requires #[sortable] on this field (add #[sortable] to enable canonical ordering)
+ --> tests/ui/sort_normalizer/missing_sortable.rs:9:19
+  |
+9 |     #[graphql_orm(sort_normalizer = IpAddrSortNormalizer)]
+  |                   ^^^^^^^^^^^^^^^

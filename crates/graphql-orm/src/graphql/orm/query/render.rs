@@ -8,7 +8,7 @@ use super::pagination::PaginationRequest;
 
 /// How a rendered `SELECT` locks the rows of its table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SelectLock {
+pub(crate) enum SelectLock {
     /// The read takes the transaction's ordinary locks.
     None,
     /// The backend's write-decision lock: `FOR UPDATE` on PostgreSQL,
@@ -56,7 +56,7 @@ pub(super) fn render_select_query_locked(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_select_query_parts<S: AsRef<str>>(
+pub(crate) fn render_select_query_parts<S: AsRef<str>>(
     dialect: DatabaseBackend,
     table: &str,
     columns: &[S],

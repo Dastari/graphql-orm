@@ -1,0 +1,5 @@
+error: sort_normalizer cannot be used on a private field
+  --> tests/ui/sort_normalizer/private_field.rs:10:28
+   |
+10 |     #[graphql_orm(private, sort_normalizer = IpAddrSortNormalizer)]
+   |                            ^^^^^^^^^^^^^^^

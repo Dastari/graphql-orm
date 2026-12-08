@@ -18,7 +18,13 @@ pub(crate) fn runtime_keyset_value(
         .map(|inner| (inner, true))
         .unwrap_or((ty, false));
     let type_name = quote! { #inner }.to_string().replace(' ', "");
-    let value = if meta.decimal.is_some() && !meta.mssql_money {
+    let value = if let Some(normalizer) = &meta.sort_normalizer {
+        quote! {
+            ::graphql_orm::graphql::pagination::KeysetValue::Bytes(
+                ::graphql_orm::graphql::orm::__compute_sort_key::<#normalizer>(value.as_str())
+            )
+        }
+    } else if meta.decimal.is_some() && !meta.mssql_money {
         let definition = decimal_definition_tokens(meta);
         quote! {
             ::graphql_orm::graphql::pagination::KeysetValue::String(
@@ -231,12 +237,15 @@ pub(super) fn parse_keyset_parts(
                         "keyset fields must be persisted scalar fields",
                     ));
                 }
+                let db_col = meta
+                    .db_column
+                    .clone()
+                    .unwrap_or_else(|| tokens[0].to_string());
+                let keyset_col = meta.resolved_sort_column(&db_col).unwrap_or(db_col);
                 parts.push((
                     ident.clone(),
                     field.ty.clone(),
-                    meta.db_column
-                        .clone()
-                        .unwrap_or_else(|| tokens[0].to_string()),
+                    keyset_col,
                     tokens[1].eq_ignore_ascii_case("asc"),
                     nulls_first,
                 ));

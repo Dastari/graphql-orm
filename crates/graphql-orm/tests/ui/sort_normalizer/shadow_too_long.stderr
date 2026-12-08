@@ -1,0 +1,5 @@
+error: sort key shadow column `this_shadow_column_name_is_deliberately_longer_than_sixty_three_bytes` exceeds 63 bytes; specify a shorter name with #[graphql_orm(sort_column = "...")]
+  --> tests/ui/sort_normalizer/shadow_too_long.rs:12:23
+   |
+12 |         sort_column = "this_shadow_column_name_is_deliberately_longer_than_sixty_three_bytes"
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

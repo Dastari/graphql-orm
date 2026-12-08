@@ -1,0 +1,5 @@
+error: sort_normalizer cannot be combined with transform(read = ...)
+  --> tests/ui/sort_normalizer/transform_read.rs:15:19
+   |
+15 |     #[graphql_orm(sort_normalizer = IpAddrSortNormalizer)]
+   |                   ^^^^^^^^^^^^^^^

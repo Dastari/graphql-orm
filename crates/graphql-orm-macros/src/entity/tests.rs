@@ -1299,4 +1299,117 @@ mod scalar_object_tests {
         assert!(!full.contains("__gom_rebind_sql"));
         assert!(!schema_only.contains("__gom_rebind_sql"));
     }
+
+    #[test]
+    fn plain_entity_has_zero_sort_key_overhead() {
+        let input: DeriveInput = syn::parse_str(
+            r#"
+            #[graphql_entity(table = "plain_devices", plural = "PlainDevices", backend = "sqlite")]
+            struct PlainDevice {
+                #[primary_key]
+                #[sortable]
+                id: String,
+                #[sortable]
+                ip_address: Option<String>,
+            }
+            "#,
+        )
+        .unwrap();
+        let generated = generate_graphql_entity(&input).unwrap().to_string();
+        assert!(
+            !generated.contains("SortKeyedEntity"),
+            "plain entity must not emit SortKeyedEntity: {generated}"
+        );
+        assert!(
+            !generated.contains("__sort"),
+            "plain entity must not emit shadow __sort column: {generated}"
+        );
+        assert!(
+            !generated.contains("__gom_has_sort_keys"),
+            "plain entity must not emit __gom_has_sort_keys: {generated}"
+        );
+    }
+
+    #[test]
+    fn sort_normalizer_emits_shadow_metadata_and_routes_ordering_across_backends() {
+        let lanes: &[(&str, &str, &str)] = &[
+            #[cfg(feature = "sqlite")]
+            ("sqlite", "DatabaseBackend :: Sqlite", "ip_address__sort"),
+            #[cfg(feature = "postgres")]
+            (
+                "postgres",
+                "DatabaseBackend :: Postgres",
+                "ip_address__sort",
+            ),
+            #[cfg(feature = "mssql")]
+            ("mssql", "DatabaseBackend :: Mssql", "[ip_address__sort]"),
+        ];
+        assert!(!lanes.is_empty());
+
+        for &(backend, expected_backend_token, expected_order_col) in lanes {
+            let input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(table = "devices", plural = "Devices", backend = "{backend}")]
+                struct Device {{
+                    #[primary_key]
+                    #[sortable]
+                    id: String,
+                    #[sortable]
+                    #[backup(redact)]
+                    #[graphql_orm(sort_normalizer = graphql_orm::graphql::orm::IpAddrSortNormalizer)]
+                    ip_address: Option<String>,
+                }}
+                "#
+            ))
+            .unwrap();
+            let generated = generate_graphql_entity(&input).unwrap().to_string();
+            assert!(
+                generated.contains(
+                    "impl :: graphql_orm :: graphql :: orm :: SortKeyedEntity for Device"
+                ),
+                "missing SortKeyedEntity for {backend}"
+            );
+            assert!(
+                generated.contains("fn __gom_has_sort_keys () -> bool { true }"),
+                "missing __gom_has_sort_keys for {backend}"
+            );
+            assert!(
+                generated.contains(expected_backend_token),
+                "missing {expected_backend_token} in __sort_key_sql_type for {backend}"
+            );
+            // Shadow column is absent from SELECT column_names().
+            let col_names_start = generated
+                .find("fn column_names")
+                .expect("column_names emitted");
+            let col_names_end = generated[col_names_start..].find('}').unwrap() + col_names_start;
+            let col_names_fn = &generated[col_names_start..col_names_end];
+            assert!(
+                !col_names_fn.contains("ip_address__sort"),
+                "shadow column leaked into column_names for {backend}: {col_names_fn}"
+            );
+            // GeneratedRelationReadability::COLUMNS lists shadow as unreadable.
+            assert!(
+                generated.contains("(\"ip_address__sort\" , false)"),
+                "missing unreadable shadow entry in GeneratedRelationReadability for {backend}"
+            );
+            // Backup policy for redact source becomes Exclude on shadow.
+            assert!(
+                generated.contains("ColumnBackupPolicy :: Exclude"),
+                "shadow column must exclude redacted source from backups for {backend}"
+            );
+            // OrderBy routes to shadow column.
+            let order_start = generated
+                .find("fn to_sql_order")
+                .expect("to_sql_order emitted");
+            let order_end = generated[order_start..]
+                .find("fn referenced_fields")
+                .unwrap()
+                + order_start;
+            let order_fn = &generated[order_start..order_end];
+            assert!(
+                order_fn.contains(expected_order_col),
+                "to_sql_order must route to {expected_order_col} for {backend}: {order_fn}"
+            );
+        }
+    }
 }

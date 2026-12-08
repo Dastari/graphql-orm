@@ -20,6 +20,78 @@ use quote::quote;
 use syn::spanned::Spanned;
 use syn::{DeriveInput, Field};
 
+/// Single write-path helper for fields declaring `sort_normalizer = Path`.
+///
+/// Every generated INSERT, UPSERT (insert and update branches), and UPDATE
+/// assignment emits the shadow column immediately after the source column from
+/// the same post-`WriteInputTransform` input value.
+struct SortKeyWriteSpec<'a> {
+    shadow_col: String,
+    shadow_col_sql: String,
+    normalizer: &'a syn::Path,
+    is_option: bool,
+}
+
+impl<'a> SortKeyWriteSpec<'a> {
+    fn from_field(
+        backend: BackendKind,
+        db_col: &str,
+        field_type: &syn::Type,
+        meta: &'a crate::entity::FieldMetadata,
+    ) -> Option<Self> {
+        let normalizer = meta.sort_normalizer.as_ref()?;
+        let shadow_col = meta.resolved_sort_column(db_col)?;
+        let shadow_col_sql = backend_render_identifier_path(backend, &shadow_col);
+        Some(Self {
+            shadow_col,
+            shadow_col_sql,
+            normalizer,
+            is_option: is_option_type(field_type),
+        })
+    }
+
+    fn push_insert_bind(&self, field_name: &syn::Ident) -> proc_macro2::TokenStream {
+        let normalizer = self.normalizer;
+        if self.is_option {
+            quote! {
+                bind_values.push(::graphql_orm::graphql::orm::__sort_key_sql_value::<#normalizer>(
+                    input.#field_name.as_deref(),
+                ));
+            }
+        } else {
+            quote! {
+                bind_values.push(
+                    ::graphql_orm::graphql::orm::__sort_key_sql_value_non_null::<#normalizer>(
+                        input.#field_name.as_str(),
+                    ),
+                );
+            }
+        }
+    }
+
+    fn push_update_assignment(&self) -> proc_macro2::TokenStream {
+        let shadow_col = &self.shadow_col;
+        let shadow_set_clause_lit = format!("{} = ?", self.shadow_col_sql);
+        let normalizer = self.normalizer;
+        let bind_expr = if self.is_option {
+            quote! {
+                ::graphql_orm::graphql::orm::__sort_key_sql_value::<#normalizer>(val.as_deref())
+            }
+        } else {
+            quote! {
+                ::graphql_orm::graphql::orm::__sort_key_sql_value_non_null::<#normalizer>(
+                    val.as_str(),
+                )
+            }
+        };
+        quote! {
+            changed_fields.push(#shadow_col);
+            set_clauses.push(::std::string::String::from(#shadow_set_clause_lit));
+            values.push(#bind_expr);
+        }
+    }
+}
+
 pub(super) struct WriteFieldsInput<'a> {
     pub(super) input: &'a DeriveInput,
     pub(super) fields: &'a syn::punctuated::Punctuated<Field, syn::token::Comma>,
@@ -187,6 +259,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
 
         let db_col = meta.db_column.clone().unwrap_or_else(|| rust_name.clone());
         let db_col_sql = backend_render_identifier_path(backend, &db_col);
+        let sort_key_spec = SortKeyWriteSpec::from_field(backend, &db_col, field_type, &meta);
         let is_json_like_field = meta.is_json_field || meta.spatial.is_some();
         // One rule on every generated write path: the field write decision is
         // asked for each field written, with its declared key or `None`.
@@ -383,6 +456,11 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                         &meta,
                         quote! { ::graphql_orm::sqlx::Error },
                     ));
+                    if let Some(ref sort_key) = sort_key_spec {
+                        upsert_update_columns.push(sort_key.shadow_col.clone());
+                        upsert_change_fields.push(sort_key.shadow_col.clone());
+                        upsert_change_binds_repo.push(sort_key.push_insert_bind(field_name));
+                    }
                 }
             }
 
@@ -575,6 +653,13 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 };
                 insert_binds_graphql.push(bind_tokens.clone());
                 insert_binds_repo.push(bind_tokens);
+            }
+            if let Some(ref sort_key) = sort_key_spec {
+                insert_columns.push(sort_key.shadow_col.clone());
+                insert_value_exprs.push("?".to_string());
+                let key_bind = sort_key.push_insert_bind(field_name);
+                insert_binds_graphql.push(key_bind.clone());
+                insert_binds_repo.push(key_bind);
             }
         } else if include_generated_default_in_create {
             insert_default_columns.push(db_col.clone());
@@ -965,6 +1050,10 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 // Field type is already Option<T>, update type is Option<Option<T>>
                 let value_expr = scalar_text_bind_tokens(field_type, &meta, quote! { v });
                 let null_expr = scalar_null_bind_tokens(&meta);
+                let sort_key_update = sort_key_spec
+                    .as_ref()
+                    .map(SortKeyWriteSpec::push_update_assignment)
+                    .unwrap_or_default();
 
                 let update_tokens = quote! {
                     if let ::std::option::Option::Some(ref val) = input.#field_name {
@@ -974,6 +1063,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                             ::std::option::Option::Some(v) => values.push(#value_expr),
                             ::std::option::Option::None => values.push(#null_expr),
                         }
+                        #sort_key_update
                     }
                 };
                 update_field_checks_graphql.push(update_tokens.clone());
@@ -1019,12 +1109,17 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
             } else {
                 // Field type is T, update type is Option<T>
                 let value_expr = scalar_text_bind_tokens(field_type, &meta, quote! { val });
+                let sort_key_update = sort_key_spec
+                    .as_ref()
+                    .map(SortKeyWriteSpec::push_update_assignment)
+                    .unwrap_or_default();
 
                 let update_tokens = quote! {
                     if let ::std::option::Option::Some(ref val) = input.#field_name {
                         changed_fields.push(#db_col);
                         set_clauses.push(::std::string::String::from(#set_clause_lit));
                         values.push(#value_expr);
+                        #sort_key_update
                     }
                 };
                 update_field_checks_graphql.push(update_tokens.clone());

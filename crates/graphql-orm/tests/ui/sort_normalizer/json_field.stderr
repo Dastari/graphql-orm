@@ -1,0 +1,5 @@
+error: sort_normalizer cannot be used on a json field
+  --> tests/ui/sort_normalizer/json_field.rs:10:25
+   |
+10 |     #[graphql_orm(json, sort_normalizer = IpAddrSortNormalizer)]
+   |                         ^^^^^^^^^^^^^^^

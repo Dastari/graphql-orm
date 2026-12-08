@@ -63,6 +63,14 @@ pub trait DatabaseSchema {
     fn __gom_guarded_delete() -> bool {
         false
     }
+    /// Whether the entity declares one or more `sort_normalizer` shadow
+    /// columns (#1237). Derive output overrides it; metadata built through a
+    /// typed constructor then records the table so static-to-runtime IR
+    /// conversion fails closed.
+    #[doc(hidden)]
+    fn __gom_has_sort_keys() -> bool {
+        false
+    }
 }
 
 pub trait EntityRelations {

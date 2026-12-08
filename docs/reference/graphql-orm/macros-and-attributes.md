@@ -126,6 +126,7 @@ still subject to entity policy and backend/schema-policy restrictions.
 | `#[primary_key]` | marks a key field; generated single-record operations require a complete key |
 | `#[filterable]` / `#[filterable(type = "…")]` | enables a filter; bare form selects `"string"` metadata; only `type` is accepted |
 | `#[sortable]`, `#[unique]` | enables ordering / declares a unique field |
+| `#[graphql_orm(sort_normalizer = Path, sort_column = "…")]` | pairs with `#[sortable]` on `String` / `Option<String>` to store a canonical binary sort key in a hidden indexed shadow column (`<db_column>__sort` by default; `sort_column` required on external policies). See [canonical sort keys](canonical-sort-keys.md) |
 | `#[db_column = "…"]` or `#[graphql_orm(db_column = "…")]` | chooses the physical column name |
 | `#[graphql(name = "…")]` | chooses GraphQL field name; `#[serde(rename = "…")]` records the serialization name |
 | `#[graphql(skip)]`, `#[graphql_orm(skip_input)]` | omits the field from generated GraphQL inputs (Rust repository inputs keep it); `graphql(skip)` also supports relation implementation fields. See [read-only and zero-input entities](#read-only-and-zero-input-entities) |

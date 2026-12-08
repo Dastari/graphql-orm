@@ -10,6 +10,33 @@ supersedes: []
 
 # Migration Guide
 
+## 0.318.0: Canonical cross-backend sort keys with SortNormalizer and IpAddrSortNormalizer
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Entities
+that do not declare `#[graphql_orm(sort_normalizer = ...)]` have zero generated
+code, SQL, GraphQL SDL, catalogue, or fingerprint changes.
+
+- **Optional adoption of `SortNormalizer` / `IpAddrSortNormalizer` (refs #1237):**
+  add `#[sortable]` and `#[graphql_orm(sort_normalizer = IpAddrSortNormalizer)]`
+  (or a custom `SortNormalizer<str>`) to a `String` or `Option<String>` field
+  to sort and paginate canonically across SQLite, PostgreSQL, and SQL Server via
+  a hidden binary shadow column (`BLOB` / `BYTEA` / `VARBINARY(MAX_LEN)`). For
+  existing populated tables, apply the additive schema migration and then run
+  `Database::rebuild_sort_keys::<Entity>(SortKeyRebuildOptions::default())`
+  followed by `Database::verify_sort_keys::<Entity>(...)`. See
+  [docs/reference/graphql-orm/canonical-sort-keys.md](docs/reference/graphql-orm/canonical-sort-keys.md)
+  and
+  [docs/how-to/add-canonical-sort-key.md](docs/how-to/add-canonical-sort-key.md).
+- **Cursor invalidation when opting an existing field in:** enabling
+  `sort_normalizer` on an existing sortable field switches keyset cursor values
+  for that field from raw strings to normalized binary bytes; previously issued
+  cursors for that sort field are rejected with `CURSOR_INVALID`.
+- **Backup restore for excluded/redacted fields:** when a normalized field uses
+  `#[backup(exclude)]` or `#[backup(redact)]`, its shadow column is excluded
+  from backups so normalized bytes are never leaked into backup artifacts; run
+  `Database::rebuild_sort_keys` after restoring a backup to repopulate the
+  shadow column.
+
 ## 0.317.0: Composed root-set owned-helper tightening and live MSSQL+SQLite acceptance
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Existing
