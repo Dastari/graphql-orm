@@ -10,6 +10,25 @@ supersedes: []
 
 # Migration Guide
 
+## 0.228.0 to 0.232.0: internal `providers/anthropic` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, egress, TLS, header, auth,
+streaming/SSE, tool-call, feature-gate, runtime behavior, and persistence
+contracts are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/providers/anthropic.rs` is now a 20-line Rust 2018+ module root with 6
+    production submodules (`config`, `constants`, `normalizer`, `provider`,
+    `request`, and `transport`) and 4 unit-test submodules (`tests_support`,
+    `tests_request_and_config`, `tests_normalizer`, and `tests_transport`)
+    under `src/providers/anthropic/`.
+  - The module root explicitly re-exports both public items
+    (`AnthropicProvider` and `AnthropicProviderConfig`), with no glob
+    re-exports and no `mod.rs`.
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.225.0 to 0.228.0: internal `orm_runtime_recovery`, `orm_sessions`, and `orm_budget` module decompositions
 
 **No action.** `0.226.0`–`0.227.0` are folded into this release. Public Rust

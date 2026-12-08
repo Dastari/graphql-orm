@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.232.0
+
+- **Internal structure (#506):**
+  - Decomposed the 2,630-line `src/providers/anthropic.rs` monolith into a
+    20-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 6 production submodules under
+    `src/providers/anthropic/` (`config`, `constants`, `normalizer`,
+    `provider`, `request`, and `transport`), and 4 unit-test submodules
+    (`tests_support`, `tests_request_and_config`, `tests_normalizer`, and
+    `tests_transport`).
+  - No public Rust API, SemVer, GraphQL SDL, egress, TLS, header, auth,
+    streaming/SSE, tool-call, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.228.0
 
 - **Internal structure (#506):** `0.226.0`–`0.227.0` are folded into this
