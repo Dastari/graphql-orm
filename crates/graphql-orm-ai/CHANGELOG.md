@@ -10,6 +10,42 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.222.0
+
+- **Internal structure (#506):** `0.220.0`–`0.221.0` are folded into this
+  release.
+  - Decomposed the 5,682-line `src/providers/openai.rs` monolith into a 34-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`), 8 production submodules under
+    `src/providers/openai/` (`constants`, `config`, `transport`, `deletion`,
+    `request`, `background`, `normalizer`, and `provider`), and 6 unit-test
+    submodules (`tests_support`, `tests_background`, `tests_deletion`,
+    `tests_normalizer`, `tests_request_mapping`, and
+    `tests_streaming_and_transport`).
+  - Decomposed the 5,163-line `src/orm_tools.rs` monolith into a 34-line Rust
+    2018+ module root with explicit visibility-preserving re-exports, 10 new
+    production submodules under `src/orm_tools/` (`types`, `support`,
+    `application`, `unexecuted_failure`, `broker_support`, `broker`,
+    `execution`, `consequential`, `consequential_native`, and
+    `consequential_execution`) alongside the 3 existing production submodules
+    (`media`, `native_preflight`, and `task_context`), and 1 unit-test
+    submodule (`broker_correction_tests`).
+  - Decomposed the 5,010-line `src/orm_supervised_coordinator.rs` monolith into
+    a 33-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 10 new production submodules under
+    `src/orm_supervised_coordinator/` (`types`, `plan`, `boundaries`,
+    `coordinator`, `lifecycle`, `execution`, `mutations`, `replan`,
+    `heartbeat`, and `completion`) alongside the 1 existing production
+    submodule (`native`, updated to explicit imports), and 4 unit-test
+    submodules (`tests_support`, `tests_lifecycle`,
+    `tests_guards_and_refusals`, and `tests_heartbeats_and_planning`).
+  - No public Rust API, SemVer, GraphQL SDL, egress, TLS, header, auth,
+    authorization, tenant/session scoping, tool-call, streaming,
+    background-response, deletion, consequential-tool-call, approval-preview,
+    idempotency, supervised approval, automatic-mutation, resume, checkpoint,
+    lease, native-control, unstarted-replan, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.219.0
 
 - **Internal structure (#506):** `0.217.0`–`0.218.0` are folded into this
