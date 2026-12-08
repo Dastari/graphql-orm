@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.267.0
+
+- **Internal structure (#506):**
+  - Decomposed the 984-line `src/orm_background/reconciliation.rs` monolith
+    into a 10-line Rust 2018+ module root with an explicit visibility-preserving
+    re-export (no glob re-exports, no `mod.rs`) and 6 production submodules
+    under `src/orm_background/reconciliation/` (`service`, `claim`, `heartbeat`,
+    `expiry`, `release`, and `retrieval_failure`).
+  - No public Rust API, SemVer, GraphQL SDL, transactional/CAS background
+    reconciliation, fencing generation, lease heartbeat, deadline-expiry
+    recovery closure, pre-retrieval/nonterminal release, retrieval-failure
+    handling, receipt-matching, audit-event, entity-policy fallback,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.249.0
 
 - **Internal structure (#506):** `0.244.0`–`0.248.0` are folded into this
