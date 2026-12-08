@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-08
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -70,7 +70,13 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.317.0**; **`graphql-orm-macros` 0.317.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.219.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.317.0; `graphql-orm-macros` 0.317.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; `graphql-orm-ai` 0.219.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+### workspace-2026.12.07.7
+
+Commit `98e347bf9439` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.07.7)
+
+Packages (changed in bold): **`graphql-orm` 0.317.0**; **`graphql-orm-macros` 0.317.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.219.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
 - **No action** — AI 0.214.0 (`0.211.0`–`0.213.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
@@ -103,8 +109,8 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   `graphql_orm_schema_target()` / `graphql_orm_backup_entities()` emission to
   owned non-MSSQL policies (`managed`, `plan_only`, `validate_only`), adds the
   live disposable SQL Server + SQLite acceptance suite and runnable example
-  `examples/composed_root_sets.rs`, and wires them into CI and owned SQL Server
-  lanes (fixes #247).
+  `crates/graphql-orm/examples/composed_root_sets.rs`, and wires them into CI
+  and owned SQL Server lanes (fixes #247).
   [Migration](../../MIGRATION.md#03170-composed-root-set-owned-helper-tightening-and-live-mssqlsqlite-acceptance)
 
 - **No action** — AI 0.219.0 (`0.217.0`–`0.218.0` folded into this release;
