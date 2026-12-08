@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.221.0
+
+- **Internal structure (#506):**
+  - Decomposed the 5,163-line `src/orm_tools.rs` monolith into a 34-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`), 13 cohesive production submodules under
+    `src/orm_tools/` (`types`, `support`, `application`, `unexecuted_failure`,
+    `broker_support`, `broker`, `execution`, `consequential`,
+    `consequential_native`, `consequential_execution`, `media`,
+    `native_preflight`, and `task_context`), and 1 unit-test submodule
+    (`broker_correction_tests`).
+  - No public Rust API, SemVer, GraphQL SDL, authorization, tenant/session
+    scoping, consequential-tool-call, approval-preview, egress-route,
+    idempotency, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.219.0
 
 - **Internal structure (#506):** `0.217.0`–`0.218.0` are folded into this

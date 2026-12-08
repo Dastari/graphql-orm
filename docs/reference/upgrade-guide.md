@@ -120,6 +120,13 @@ Packages (changed in bold): **`graphql-orm` 0.317.0**; **`graphql-orm-macros` 0.
   API, GraphQL SDL, persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02160-to-02190-internal-orm_approvals-orm_background-and-orm_coordinator-module-decompositions)
 
+- **No action** — AI 0.221.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+  decomposes the internal `orm_tools.rs` monolith into a Rust 2018+ module
+  root with explicit visibility-preserving re-exports and cohesive submodules
+  under `crates/graphql-orm-ai/src/orm_tools/`, with no public Rust API,
+  GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02190-to-02210-internal-orm_tools-module-decomposition)
+
 ### workspace-2026.12.07.6
 
 Commit `ff6fa7500f16` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.07.6)
