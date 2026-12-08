@@ -1,9 +1,38 @@
 //! Closed native approval checkpoint proofs. Prior callback effects are never replay work.
 
-use super::*;
+use std::collections::BTreeSet;
+
+use graphql_orm::graphql::errors::OrmPublicError;
+use serde_json::json;
+use uuid::Uuid;
+
+use super::payloads::{ProviderResultSnapshot, ProviderToolSnapshot, ToolResultSnapshot};
+use super::service::OrmAiCoordinatorCheckpointService;
+use super::support::{
+    canonical_json_hash, checkpoint_budget_matches, classification_value, enforce_size,
+    principal_reference_kind, valid_reference, validate_session_binding,
+};
+use super::types::{
+    AiAdoptedSupervisedProviderTurn, AiAdoptedSupervisedToolBatch, AiProtectedSupervisedToolBatch,
+};
 use crate::orm_native_approvals::{StoredNativeControlReceipt, native_receipt_hash};
+use crate::orm_runs::{
+    PreparedCoordinatorCheckpoint, PreparedCoordinatorCheckpointTool, coordinator_checkpoint_hash,
+};
+use crate::orm_support::map_orm;
 use crate::orm_tools::NativeApprovalPreparation;
-use crate::{AiNativeToolControlKind, AiPreparedNativeApproval};
+use crate::persisted_state::ToolCallState;
+use crate::persistence::{
+    AiApprovalRecord, AiBudgetReservationRecord, AiEgressEventRecord,
+    AiNativeApprovalCandidateRecord, AiRunCheckpointRecord, AiRunStepRecord, AiSessionRecord,
+    AiToolCallRecord,
+};
+use crate::{
+    AiAgentContinuation, AiApprovalRule, AiContentProtectionPolicy, AiEgressManifest, AiError,
+    AiNativeToolControlKind, AiPersistedApplicationToolCall, AiPreparedNativeApproval,
+    AiProviderCallResult, AiResolvedRuleSet, AiRuleRunUsage, AiRunLease, AiScope,
+    AiToolResultEgressRoute, ContentProtectionContext, ModelInputBlock, ToolMaturity,
+};
 
 pub(super) const SOURCE_KIND: &str = "native_approval_provider_turn_persisted";
 pub(super) const OUTCOME_KIND: &str = "native_approved_outcome_persisted";
@@ -1609,7 +1638,12 @@ fn validate_native_order<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    use super::{NativeOutcomeKind, validate_native_order};
+    use crate::AiNativeToolControlKind;
+    use crate::orm_checkpoints::payloads::ProviderToolSnapshot;
 
     #[test]
     fn native_order_requires_complete_unique_ordered_callbacks_and_exact_pending_identity() {
