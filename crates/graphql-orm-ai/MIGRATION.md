@@ -3,12 +3,34 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-07
-review_by: 2027-06-07
+last_reviewed: 2026-12-08
+review_by: 2027-06-08
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.222.0 to 0.228.0: internal `orm_budget` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, budget reservation,
+reconciliation, settlement, reclamation, enforcement, authorization,
+feature-gate, and persistence contracts are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_budget.rs` is now a 26-line Rust 2018+ module root with 9
+    production submodules (`types`, `service`, `reserve`, `reconcile`,
+    `settlement`, `validation`, `usage`, `periods`, and `records`) and 3
+    SQLite unit-test submodules (`tests_support`, `tests_reservation`, and
+    `tests_reconciliation`) under `src/orm_budget/`.
+  - The module root explicitly re-exports both public items
+    (`AiBudgetServiceLimits` and `OrmAiBudgetService`) plus crate-private
+    items (`BudgetPeriod`, `budget_period`, `commit_stranded_reservation`, and
+    feature-gated `commit_uncertain_background_budget`), with no glob
+    re-exports and no `mod.rs`.
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
 
 ## 0.219.0 to 0.222.0: internal `providers/openai`, `orm_tools`, and `orm_supervised_coordinator` module decompositions
 

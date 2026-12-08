@@ -3,12 +3,25 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-07
-review_by: 2027-06-07
+last_reviewed: 2026-12-08
+review_by: 2027-06-08
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.228.0
+
+- **Internal structure (#506):**
+  - Decomposed the 2,909-line `src/orm_budget.rs` monolith into a 26-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`), 9 production submodules under `src/orm_budget/`
+    (`types`, `service`, `reserve`, `reconcile`, `settlement`, `validation`,
+    `usage`, `periods`, and `records`), and 3 SQLite unit-test submodules
+    (`tests_support`, `tests_reservation`, and `tests_reconciliation`).
+  - No public Rust API, SemVer, GraphQL SDL, budget reservation, settlement,
+    reclamation, enforcement, authorization, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
 
 ## Unreleased - 0.222.0
 

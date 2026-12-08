@@ -3,12 +3,20 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-07
-review_by: 2027-06-07
+last_reviewed: 2026-12-08
+review_by: 2027-06-08
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.228.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the internal `src/orm_budget.rs` file into a 26-line Rust 2018+ module root
+with explicit visibility-preserving re-exports (no glob re-exports, no
+`mod.rs`), 9 production submodules, and 3 SQLite unit-test submodules under
+`src/orm_budget/`. Public Rust API, GraphQL SDL, persistence, and behavior are
+unchanged (#506).
+See the [migration guide](MIGRATION.md#02220-to-02280-internal-orm_budget-module-decomposition).
 
 AI 0.222.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.220.0`–`0.221.0` are folded into this release) splits three large internal
