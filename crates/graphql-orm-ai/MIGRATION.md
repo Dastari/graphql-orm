@@ -10,6 +10,31 @@ supersedes: []
 
 # Migration Guide
 
+## 0.255.0 to 0.270.0: internal `orm_runs/tool_calls` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, fenced tool-call start and
+completion transactions, native approval candidate preparation and lookup,
+blocked native tool-call persistence, native approval control-receipt
+persistence, compare-and-swap fencing, lease validation, session matching,
+budget reservation checks, inbox and session event emission, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_runs/tool_calls.rs` is now a 7-line Rust 2018+ module root with 3
+    production submodules (`start`, `native_approvals`, and `finish`) under
+    `src/orm_runs/tool_calls/`.
+  - The module root explicitly re-exports `load_native_candidate` to
+    `orm_runs` (`pub(super) use native_approvals::load_native_candidate;`)
+    without glob re-exports or `mod.rs`, with no visibility widened outside
+    `orm_runs::tool_calls` (`NativeBlockedCall` and `begin_tool_call_inner`
+    use narrow `pub(super)` scoping within `orm_runs::tool_calls`, and
+    `load_native_candidate` uses `pub(in super::super)`).
+  - All `pub(crate)` `OrmAiRunService` tool-call methods, public types, error
+    contracts, feature gates, and security invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.249.0 to 0.255.0: internal `persistence`, `local_harness`, `configuration`, `agent_loop`, `orm_rules`, and `execution` module decompositions
 
 **No action.** `0.250.0`–`0.254.0` are folded into this release. Public Rust

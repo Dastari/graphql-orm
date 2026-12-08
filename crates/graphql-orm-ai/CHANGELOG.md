@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.270.0
+
+- **Internal structure (#506):**
+  - Decomposed the 868-line `src/orm_runs/tool_calls.rs` monolith into a 7-line
+    Rust 2018+ module root with an explicit re-export (`load_native_candidate`,
+    no glob re-exports, no `mod.rs`, no visibility widened) and 3 cohesive
+    production submodules under `src/orm_runs/tool_calls/` (`start`,
+    `native_approvals`, and `finish`).
+  - No public Rust API, SemVer, GraphQL SDL, fenced tool-call lifecycle,
+    native approval preparation/blocking, control-receipt persistence,
+    compare-and-swap/transaction, authorization, audit, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
+
 ## Unreleased - 0.255.0
 
 - **Internal structure (#506):** `0.250.0`–`0.254.0` are folded into this

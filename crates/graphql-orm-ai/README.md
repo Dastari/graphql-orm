@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.270.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/orm_runs/tool_calls.rs` monolith into a 7-line Rust 2018+ module root
+and 3 production submodules (`start`, `native_approvals`, and `finish`) under
+`src/orm_runs/tool_calls/`, with an explicit re-export (`load_native_candidate`),
+no globs, and no visibility widened. Public Rust API, GraphQL SDL, persistence,
+and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02550-to-02700-internal-orm_runstool_calls-module-decomposition).
+
 AI 0.255.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.250.0`–`0.254.0` are folded into this release) splits the
 `src/persistence.rs`, `src/local_harness.rs`, `src/configuration.rs`,
