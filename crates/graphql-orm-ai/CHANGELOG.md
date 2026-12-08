@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.238.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,957-line `src/provider_session.rs` monolith into a
+    52-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 8 production submodules under
+    `src/provider_session/` (`identity`, `limits`, `binding`, `rebind`,
+    `claim`, `wait`, `cleanup`, and `service`), and 1 unit-test submodule
+    (`tests`).
+  - No public Rust API, SemVer, GraphQL SDL, provider-session binding,
+    wait-parking, static-offering reset, cleanup, authorization, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
+
 ## Unreleased - 0.228.0
 
 - **Internal structure (#506):** `0.226.0`–`0.227.0` are folded into this

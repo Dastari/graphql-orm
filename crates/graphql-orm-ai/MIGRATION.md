@@ -10,6 +10,28 @@ supersedes: []
 
 # Migration Guide
 
+## 0.228.0 to 0.238.0: internal `provider_session` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, provider-session cursor,
+descriptor, limits, binding, rebind, claim, wait-parking, cleanup, service
+trait, authorization, feature-gate, and persistence contracts are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/provider_session.rs` is now a 52-line Rust 2018+ module root with 8
+    production submodules (`identity`, `limits`, `binding`, `rebind`, `claim`,
+    `wait`, `cleanup`, and `service`) and 1 unit-test submodule (`tests`) under
+    `src/provider_session/`.
+  - The module root explicitly re-exports all 22 public items and all 7
+    crate-private items (`MAXIMUM_PROVIDER_SESSION_REBIND_AUTHORIZATION_TTL`,
+    `AiVerifiedNativeContinuation`, `AiStaticOfferingResetReceipt`,
+    feature-gated `AiProviderSessionActivation`,
+    `interrupted_turn_transcript_fingerprint`, `provider_kind_value`, and
+    `parse_provider_kind`), with no glob re-exports and no `mod.rs`.
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.225.0 to 0.228.0: internal `orm_runtime_recovery`, `orm_sessions`, and `orm_budget` module decompositions
 
 **No action.** `0.226.0`–`0.227.0` are folded into this release. Public Rust
