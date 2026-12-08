@@ -10,6 +10,22 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.243.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.238.0`–`0.242.0` are folded into this release) splits the
+`src/provider_session.rs`, `src/tools.rs`, `src/entity_references.rs`,
+`src/providers/ollama.rs`, `src/providers/grok_acp_provider.rs`, and
+`src/orm_proposals.rs` monoliths into thin Rust 2018+ module roots and
+cohesive submodules: `provider_session` (52-line root, 8 production and 1
+unit-test submodules), `tools` (21-line root, 7 production and 1 unit-test
+submodules), `entity_references` (67-line root, 6 production and 1 unit-test
+submodules), `providers/ollama` (19-line root, 5 production and 4 unit-test
+submodules), `providers/grok_acp_provider` (17-line root, 6 production and 1
+unit-test submodules), and `orm_proposals` (14-line root, 6 production and 1
+SQLite unit-test submodules). Each root re-exports its items explicitly,
+without globs. Public Rust API, GraphQL SDL, persistence, and behavior are
+unchanged (#506).
+See the [migration guide](MIGRATION.md#02370-to-02430-internal-provider_session-tools-entity_references-providersollama-providersgrok_acp_provider-and-orm_proposals-module-decompositions).
+
 AI 0.237.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.232.0`–`0.236.0` are folded into this release) splits the
 `src/providers/anthropic.rs`, `src/runtime.rs`, `src/remote_execution.rs`,
