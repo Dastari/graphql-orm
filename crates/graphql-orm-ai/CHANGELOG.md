@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.261.0
+
+- **Internal structure (#506):**
+  - Decomposed the 962-line `src/orm_provider_session/lifecycle.rs` monolith
+    into a 6-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and
+    4 cohesive production submodules under
+    `src/orm_provider_session/lifecycle/` (`disposition`, `bind`, `rebind`, and
+    `claim`), preserving exact `pub(in crate::orm_provider_session)` method
+    visibility.
+  - No public Rust API, SemVer, GraphQL SDL, transactional/CAS binding,
+    absence-authorized or static-offering-reset rebind, active-claim fencing,
+    principal-rotation audit, cursor-protection, lease-heartbeat,
+    authorization, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.249.0
 
 - **Internal structure (#506):** `0.244.0`–`0.248.0` are folded into this

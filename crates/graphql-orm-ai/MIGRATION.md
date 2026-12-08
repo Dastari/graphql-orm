@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## 0.249.0 to 0.261.0: internal `orm_provider_session/lifecycle` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, provider-session run inspection
+and disposition fencing, initial empty binding creation, absence-authorized and
+static-offering-reset rebinding, active-binding claiming and principal-rotation
+auditing, protected cursor opening, claim-lease heartbeat fencing,
+transactional/CAS invariants, authorization, runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_provider_session/lifecycle.rs` is now a 6-line Rust 2018+ module
+    root with 4 production submodules (`disposition`, `bind`, `rebind`, and
+    `claim`) under `src/orm_provider_session/lifecycle/`.
+  - All 7 inherent lifecycle methods on `OrmAiProviderSessionService` preserve
+    their exact `pub(in crate::orm_provider_session)` visibility with no glob
+    re-exports and no `mod.rs`. All public types, traits, methods, error
+    contracts, and security invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.243.0 to 0.249.0: internal `orm_session_title_work`, `rules`, `orm_skills`, `orm_usage_rollup`, `usage_rollup`, and `providers/openai_compatible` module decompositions
 
 **No action.** `0.244.0`–`0.248.0` are folded into this release. Public Rust
