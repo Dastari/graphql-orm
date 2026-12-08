@@ -1131,6 +1131,23 @@ pub(super) const RECORD_VERSION_FIELD: &str = "RecordVersion";
 /// hash of the complete name, matching the runtime's generated index,
 /// foreign-key and check-constraint names. The result is deterministic, so
 /// metadata, DDL and introspection agree on every backend.
+pub(super) fn sanitize_generated_identifier_part(raw: &str, fallback: &str) -> String {
+    let mut sanitized = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            sanitized.push(ch);
+        } else if !sanitized.ends_with('_') {
+            sanitized.push('_');
+        }
+    }
+    let trimmed = sanitized.trim_matches('_');
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 pub(super) fn bounded_generated_identifier(full: String) -> String {
     if full.len() <= MAX_GENERATED_IDENTIFIER_BYTES {
         return full;

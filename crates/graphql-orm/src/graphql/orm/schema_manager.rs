@@ -955,7 +955,20 @@ pub(super) fn validate_schema_views(
             continue;
         };
 
-        if current_table.primary_keys() != target_table.primary_keys() {
+        let primary_keys_match = if backend == "mssql" {
+            let dialect = super::dialect::DatabaseBackend::Mssql;
+            current_table.primary_keys().len() == target_table.primary_keys().len()
+                && current_table
+                    .primary_keys()
+                    .iter()
+                    .zip(target_table.primary_keys())
+                    .all(|(current_pk, target_pk)| {
+                        dialect.table_name_part(current_pk) == dialect.table_name_part(target_pk)
+                    })
+        } else {
+            current_table.primary_keys() == target_table.primary_keys()
+        };
+        if !primary_keys_match {
             diagnostics.push(diagnostic(
                 SchemaDiagnosticSeverity::Error,
                 SchemaDiagnosticKind::PrimaryKeyMismatch,

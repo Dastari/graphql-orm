@@ -2,6 +2,7 @@ use super::codegen::{EntityCodegenAccum, EntityCodegenContext};
 use super::codegen_relations::collect_relation_or_skipped_field;
 use super::entity_attrs::{
     RECORD_VERSION_FIELD, bounded_generated_identifier, has_repository_entity_attribute,
+    sanitize_generated_identifier_part,
 };
 use super::filters::generate_filter_field;
 use super::helpers::{
@@ -1145,8 +1146,11 @@ fn collect_persisted_field(
                 references: ::core::option::Option::None,
             }
         });
-        let shadow_idx_name =
-            bounded_generated_identifier(format!("idx_{}_{}", ctx.raw_table_name, shadow_col));
+        let shadow_idx_name = bounded_generated_identifier(format!(
+            "idx_{}_{}",
+            sanitize_generated_identifier_part(&ctx.raw_table_name, "table"),
+            sanitize_generated_identifier_part(&shadow_col, "column"),
+        ));
         index_defs.push(quote! {
             ::graphql_orm::graphql::orm::IndexDef::new(#shadow_idx_name, &[#shadow_col])
         });
