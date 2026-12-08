@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.255.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,139-line `src/execution.rs` monolith into a 19-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`) and 6 cohesive production submodules under
+    `src/execution/` (`binding`, `bridge`, `executor`, `provenance`, `request`,
+    and `targets`).
+  - No public Rust API, SemVer, GraphQL SDL, target registration/validation,
+    execution provenance, registered tool binding, pre-execution rejection
+    attestation, principal rehydration, host policy authorization, effect-guard
+    verification, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.243.0
 
 - **Internal structure (#506):** `0.238.0`–`0.242.0` are folded into this

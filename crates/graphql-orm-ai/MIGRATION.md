@@ -10,6 +10,34 @@ supersedes: []
 
 # Migration Guide
 
+## 0.243.0 to 0.255.0: internal `execution` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, logical GraphQL execution target
+registration and contract validation, invocation and request/response
+envelopes, request-context factory and authenticated executor traits, durable
+tool execution provenance, registered tool execution bindings, trusted
+pre-execution rejection attestations, principal rehydration, host tool-policy
+authorization, transaction-bound dependent-delete effect guard verification,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/execution.rs` is now a 19-line Rust 2018+ module root with 6
+    production submodules (`binding`, `bridge`, `executor`, `provenance`,
+    `request`, and `targets`) under `src/execution/`.
+  - The module root explicitly re-exports all 13 public items
+    (`AiRegisteredToolExecutionBinding`, `AiRegisteredToolExecutionKind`,
+    `AiToolExecutionProvenance`, `AuthenticatedGraphqlExecutor`,
+    `AuthenticatedToolBridge`, `GraphqlExecutionTarget`,
+    `GraphqlExecutionTargetClass`, `GraphqlExecutionTargetRegistry`,
+    `GraphqlInvocationContext`, `GraphqlRequestContext`,
+    `GraphqlRequestContextFactory`, `ToolGraphqlRequest`, and
+    `ToolGraphqlResponse`) without glob re-exports or `mod.rs`.
+  - All public types, traits, methods, error contracts, feature gates, and
+    security invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.237.0 to 0.243.0: internal `provider_session`, `tools`, `entity_references`, `providers/ollama`, `providers/grok_acp_provider`, and `orm_proposals` module decompositions
 
 **No action.** `0.238.0`–`0.242.0` are folded into this release. Public Rust
