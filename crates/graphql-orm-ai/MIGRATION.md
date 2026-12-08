@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.256.0 to 0.269.0: internal `orm_runs/recovery` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, expired-lease reconciliation,
+checkpoint classification and adoption eligibility, quarantine and CAS fencing,
+row-security filtering exclusion, scan-rotation progress stamping, stranded
+budget-reservation settlement, audit logging, feature-gate invariants, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.90.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_runs/recovery.rs` is now a 14-line Rust 2018+ module root with 5
+    cohesive submodules (`budget_settlement`, `classification`, `filtering`,
+    `lease_recovery`, and `progress`) under `src/orm_runs/recovery/`, using
+    explicit re-exports (no globs, no `mod.rs`) with no visibility widened.
+
 ## 0.255.0 to 0.256.0: persistence submodule release-policy gate hardening
 
 **No action.** Public Rust APIs, GraphQL SDL, persistence tables, and runtime

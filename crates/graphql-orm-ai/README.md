@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.269.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/orm_runs/recovery.rs` monolith into a 14-line Rust 2018+ module root
+with explicit re-exports (no globs, no `mod.rs`, no visibility widened) and 5
+cohesive submodules (`budget_settlement`, `classification`, `filtering`,
+`lease_recovery`, and `progress`). Public Rust API, GraphQL SDL, persistence,
+and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02560-to-02690-internal-orm_runsrecovery-module-decomposition).
+
 AI 0.256.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) hardens
 `crates/graphql-orm-ai/scripts/check-release-policy.sh` to enforce
 `AI_SCHEMA_MODULE_VERSION` bumps across `src/persistence.rs` and
