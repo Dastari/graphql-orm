@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.257.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/orm_session_retention/prune.rs` submodule monolith into a 10-line Rust
+2018+ module root and 8 cohesive production submodules (`attachments`,
+`context`, `events`, `messages`, `proposals`, `run_checkpoints`, `session`, and
+`tool_payloads`) under `src/orm_session_retention/prune/`, without glob
+re-exports or `mod.rs`. Public Rust API, GraphQL SDL, persistence, and behavior
+are unchanged (#506).
+See the [migration guide](MIGRATION.md#02490-to-02570-internal-orm_session_retentionprune-module-decomposition).
+
 AI 0.249.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.244.0`–`0.248.0` are folded into this release) splits the
 `src/orm_session_title_work.rs`, `src/rules.rs`, `src/orm_skills.rs`,

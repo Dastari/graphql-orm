@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.249.0 to 0.257.0: internal `orm_session_retention/prune` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, session retention policy
+validation, bounded retention scans, CAS-fenced event/inbox/context-checkpoint
+pruning, proposal and proposal-item payload tombstoning, tool/approval/native
+candidate payload scrubbing, terminal subscription-wait cleanup, attachment and
+artifact cleanup scheduling, message block scrubbing, provider-session
+retirement, run-checkpoint reference clearing, retention audit recording,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_session_retention/prune.rs` is now a 10-line Rust 2018+ module
+    root with 8 cohesive production submodules (`attachments`, `context`,
+    `events`, `messages`, `proposals`, `run_checkpoints`, `session`, and
+    `tool_payloads`) under `src/orm_session_retention/prune/`.
+  - `OrmAiSessionRetentionService::prune_session` retains its exact
+    module-private visibility (`pub(in crate::orm_session_retention)`) with no
+    glob re-exports and no `mod.rs`.
+  - All public types, methods, trait implementations, error contracts, feature
+    gates, and security invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.243.0 to 0.249.0: internal `orm_session_title_work`, `rules`, `orm_skills`, `orm_usage_rollup`, `usage_rollup`, and `providers/openai_compatible` module decompositions
 
 **No action.** `0.244.0`–`0.248.0` are folded into this release. Public Rust

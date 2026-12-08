@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.257.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,644-line `src/orm_session_retention/prune.rs` submodule
+    monolith into a 10-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) and 8 cohesive production submodules under
+    `src/orm_session_retention/prune/` (`attachments`, `context`, `events`,
+    `messages`, `proposals`, `run_checkpoints`, `session`, and
+    `tool_payloads`).
+  - No public Rust API, SemVer, GraphQL SDL, session retention ordering,
+    bounded-scan, CAS-fencing, proposal/tool/approval/attachment/message
+    scrubbing, provider-session retirement, run-checkpoint reference clearing,
+    audit-recording, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.249.0
 
 - **Internal structure (#506):** `0.244.0`–`0.248.0` are folded into this
