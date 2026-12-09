@@ -3,7 +3,7 @@ title: Dependency security disposition
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 review_by: 2027-02-15
 supersedes: []
 ---
@@ -93,7 +93,7 @@ API; no compatible fixed release exists in the current owning dependency ranges.
 Patched crypto-bigint releases exist on the incompatible 0.7 line; this
 disposition does not describe those releases as unavailable.
 
-As of 2026-12-07, `agql-auth 0.28.0`, `graphql-orm-router`'s direct JWT
+As of 2026-12-09, `agql-auth 0.28.1`, `graphql-orm-router`'s direct JWT
 validation, and `graphql-orm` tests use `jsonwebtoken 12.0.0` (`p256`/`p384
 0.14` → `elliptic-curve 0.14.3` → `crypto-bigint 0.7.11`). The retained root
 `crypto-bigint 0.5.5` path is `hive-router 0.2.19 → jsonwebtoken 11.0.0 →
@@ -278,8 +278,8 @@ Other mechanisms, credentials and downstream feature unification need a new
 trace. SQLx MySQL is absent from the selected profiles and outside the advertised
 ORM backend set; lockfile presence is a separate observation.
 
-Primary sources: [agql-auth v0.28.0
-source](https://github.com/Dastari/agql-auth/tree/9069f57107e24d671e163173268d8a18adc35e07),
+Primary sources: [agql-auth v0.28.1
+source](https://github.com/Dastari/agql-auth/tree/1ea36861b9d0e553524dbfde36fb170d181d4045),
 [selected JWT 12 RSA
 implementation](https://docs.rs/crate/jsonwebtoken/12.0.0/source/src/crypto/rust_crypto/rsa.rs),
 [SMB
@@ -342,10 +342,10 @@ locks receive the same compatible rustix patch where present.
 
 | Retained identity | Owning path and disposition |
 | --- | --- |
-| crypto-bigint 0.5.5 / RUSTSEC-2026-0387 | `hive-router 0.2.19` → `jsonwebtoken 11` → `p256`/`p384` `0.13` → `elliptic-curve 0.13.8`, plus optional SMB SSPI/picky (`agql-auth 0.28.0`, router direct JWT validation, and ORM tests now use `jsonwebtoken 12` → `crypto-bigint 0.7.11`). Existing conditional acceptance above. |
+| crypto-bigint 0.5.5 / RUSTSEC-2026-0387 | `hive-router 0.2.19` → `jsonwebtoken 11` → `p256`/`p384` `0.13` → `elliptic-curve 0.13.8`, plus optional SMB SSPI/picky (`agql-auth 0.28.1`, router direct JWT validation, and ORM tests now use `jsonwebtoken 12` → `crypto-bigint 0.7.11`). Existing conditional acceptance above. |
 | libsqlite3-sys 0.30.1 / RUSTSEC-2026-0459 | Exploitation requires opening an attacker-written database file together with its -wal; backup restore is logical, not file-level, so the risk is theoretical. |
 | quick-xml 0.39.4 / RUSTSEC-2026-0194, RUSTSEC-2026-0195 | hive-router → object_store 0.13. Fixed object_store owner crosses Hive's range. Router XML initialization conditions above apply. |
-| rsa 0.9.10 / RUSTSEC-2023-0071 | `hive-router 0.2.19` → `jsonwebtoken 11`, plus optional SMB SSPI/picky and lock-only SQLx MySQL 0.8.6 (`agql-auth 0.28.0`, router direct JWT validation, and ORM tests now use `jsonwebtoken 12` → `rsa 0.10.0`); no compatible fixed release on the retained paths. RSA operations and credentials conditions above apply. |
+| rsa 0.9.10 / RUSTSEC-2023-0071 | `hive-router 0.2.19` → `jsonwebtoken 11`, plus optional SMB SSPI/picky and lock-only SQLx MySQL 0.8.6 (`agql-auth 0.28.1`, router direct JWT validation, and ORM tests now use `jsonwebtoken 12` → `rsa 0.10.0`); no compatible fixed release on the retained paths. RSA operations and credentials conditions above apply. |
 | lru 0.16.3 and fixture 0.16.4 / RUSTSEC-2026-0253 | async-graphql DataLoader and Hive/libdd owners; neither range accepts fixed 0.18.2. NoCache/exporter/key conditions above apply; generic host caches remain exposed. |
 | heapless 0.6.1, 0.7.17, 0.8.0 / RUSTSEC-2026-0574 to RUSTSEC-2026-0582 | geo 0.33.1 → rstar 0.12.2 → heapless 0.8.0 is the only built path; geo-types 0.7.19 weak `rstar_0_8?/serde`-style features lock rstar 0.8.4–0.11.0 (heapless 0.6.1/0.7.17) without building them. rstar calls only `BinaryHeap` new/push/pop/len/capacity/into_vec in its nearest-neighbour heap, whose spilled `vec::IntoIter` holds elements without drop glue; the ORM calls only geo `Relate`. Update when geo/geo-types accept rstar 0.14 (heapless 0.9). |
 | atomic-polyfill 1.0.3 / RUSTSEC-2023-0089 | heapless/rstar spatial compatibility resolution. Unmaintained; optional graph presence does not establish runtime use. Seek an owning cleanup. |
@@ -354,8 +354,8 @@ locks receive the same compatible rustix patch where present.
 
 ### Duplicate crypto and HTTP stacks (#498)
 
-As of 2026-12-07, `graphql-orm-router`'s direct JWT validation, pinned
-`agql-auth v0.28.0`, and `graphql-orm` tests resolve `jsonwebtoken 12.0.0`
+As of 2026-12-09, `graphql-orm-router`'s direct JWT validation, pinned
+`agql-auth v0.28.1`, and `graphql-orm` tests resolve `jsonwebtoken 12.0.0`
 (`rsa 0.10.0`, `crypto-bigint 0.7.11`, `curve25519-dalek 5.1.0`), while
 `hive-router 0.2.19` retains a separate transitive `jsonwebtoken 11.0.0` edge.
 The full-stack fixture follows the ORM backend feature

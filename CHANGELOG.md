@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,6 +13,20 @@ supersedes: []
 This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
+
+## Unreleased - ORM/macros 0.313.0 (breaking release)
+
+- **Action needed for direct `agql-auth` consumers (#1119).** Updated the
+  workspace's `agql-auth` pin from `v0.28.0` to published `v0.28.1` (locked to
+  commit `1ea36861b9d0e553524dbfde36fb170d181d4045`). `v0.28.1` is an additive
+  patch release with zero breaking API changes relative to `v0.28.0`, adding
+  ACR- and `context`-backed MFA assurance and `step_up_session` support without
+  `amr` (still failing closed on empty evidence), Phase 0 post-quantum
+  crypto-agility (RFC 9964 mixed-JWKS `kty: "AKP"` tolerance, `HS384`/`HS512`,
+  RFC 6238 SHA-256/SHA-512 TOTP), and dependency hygiene (`serde_json 1.0.157`,
+  `serde 1.0.230`, direct `base64 0.23.1` unifying with `jsonwebtoken 12`,
+  `uuid 1.29.3`). No database or data migration is needed.
+  [Migration](MIGRATION.md#adopt-agql-auth-v0281-1119)
 
 ## Unreleased - ORM/macros 0.312.0 (breaking release)
 

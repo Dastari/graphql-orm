@@ -3,12 +3,18 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 review_by: 2027-06-06
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.209.0 uses published `agql-auth` `v0.28.1` (commit
+`1ea36861b9d0e553524dbfde36fb170d181d4045`) and ORM 0.313.0 (no schema or data
+migration; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) (#1119). Hosts that
+pass Auth types must adopt the same `agql-auth` Git tag.
+[Migration guide](MIGRATION.md#02090-adopt-agql-auth-v0281-1119)
 
 AI 0.208.0 combines the breaking release (`0.205.0`–`0.207.0`: opt-in
 `tool-media-image` + startup validation, `agql-auth` `v0.28.0`) with main's

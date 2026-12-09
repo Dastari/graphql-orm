@@ -3,12 +3,19 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.313.0 updates the optional `auth-agql` bridge and tests to published
+`agql-auth` `v0.28.1` (commit `1ea36861b9d0e553524dbfde36fb170d181d4045`, an
+additive patch release on top of `v0.28.0` adding ACR/`context`-backed MFA
+assurance without `amr`, Phase 0 post-quantum crypto-agility, and `base64 0.23.1`
+unification) (#1119). Hosts that pass Auth types must adopt the same `agql-auth`
+Git tag. [Migration](../../MIGRATION.md#adopt-agql-auth-v0281-1119).
 
 Version 0.312.0 syncs `main` through `workspace-2026.12.07.4` (`0.289.0`–
 `0.311.0`: `#1171` `transient_input` subset and `delete_expected_version`,

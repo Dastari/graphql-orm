@@ -3,7 +3,7 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -11,6 +11,39 @@ supersedes: []
 # Migration Guide
 
 ## Breaking release (unreleased)
+
+### Adopt `agql-auth` `v0.28.1` (#1119)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.313.0,
+`graphql-orm-ai` 0.209.0, `graphql-orm-ai-harnesses` 0.7.0, and
+`graphql-orm-router` 0.34.0 for hosts with direct `agql-auth` dependencies.
+`agql-auth` `v0.28.1` is an additive patch release on top of `v0.28.0` with
+zero breaking API changes vs `v0.28.0`. No database or AI schema-module
+migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+1. **Align direct `agql-auth` dependencies and lockfiles:**
+
+   ```toml
+   agql-auth = { git = "https://github.com/Dastari/agql-auth.git", tag = "v0.28.1", version = "0.28.1" }
+   ```
+
+   Tag `v0.28.1` peels to full commit
+   `1ea36861b9d0e553524dbfde36fb170d181d4045`. Refresh your root and any nested
+   `Cargo.lock` files so the host, ORM, AI, AI harnesses, and router resolve one
+   `agql-auth` type universe.
+
+2. **Notable additive changes in `agql-auth` `v0.28.1`:**
+   - `RecentMfaPolicy` accepts host-accepted MFA assurance when `methods`
+     (`amr`) is empty as long as a validated `acr` or `context` is recorded
+     (while continuing to fail closed when `methods` is empty and both `acr`
+     and `context` are `None`), and `AuthService::step_up_session` validates
+     `SessionAssurance` before checking non-empty evidence.
+   - Phase 0 post-quantum crypto-agility: RFC 9964 mixed-JWKS tolerance
+     (`kty: "AKP"`), `HS384`/`HS512` (`StaticHs384Key`, `StaticHs512Key`,
+     `AccessTokenValidatorBuilder::{hs384_secret, hs512_secret, accept_hmac}`),
+     and RFC 6238 SHA-256/SHA-512 TOTP (`TotpAlgorithm`).
+   - Dependency hygiene: `serde_json 1.0.157`, `serde 1.0.230`, direct
+     `base64 0.23.1` (unifying with `jsonwebtoken 12`), and `uuid 1.29.3`.
 
 ### Sync main (`workspace-2026.12.07.4`) into the breaking release
 

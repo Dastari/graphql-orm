@@ -3,12 +3,20 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.34.0 (breaking release)
+
+- **Action needed for direct `agql-auth` consumers (#1119).** Updated the
+  optional `auth-agql` dependency from `agql-auth` `v0.28.0` to published
+  `v0.28.1` (commit `1ea36861b9d0e553524dbfde36fb170d181d4045`). Zero breaking
+  API changes relative to `v0.28.0`.
+  [Migration](MIGRATION.md#0340-adopt-agql-auth-v0281-1119)
 
 ## Unreleased - 0.33.0 (breaking release)
 

@@ -3,12 +3,17 @@ title: "graphql-orm-ai-harnesses"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 review_by: 2027-06-06
 supersedes: []
 ---
 
 # `graphql-orm-ai-harnesses`
+
+Version 0.7.0 uses published `agql-auth` `v0.28.1` (commit
+`1ea36861b9d0e553524dbfde36fb170d181d4045`) alongside `graphql-orm-ai` 0.209.0
+(#1119). Hosts that pass Auth types must adopt the same `agql-auth` Git tag.
+[Migration guide](MIGRATION.md#070-adopt-agql-auth-v0281-1119).
 
 Version 0.6.0 combines 0.5.0's `agql-auth` `v0.28.0` adoption and 0.3.0's
 explicit environment allowlist with main's 0.4.0 selective harness discovery
@@ -29,7 +34,7 @@ Keeping concrete CLI drivers in this companion crate (`graphql-orm-ai-harnesses
 isolated from local executable probing, fixed-argv updater execution, and
 optional local-log scanning.
 
-## Scope and honest capability matrix (`0.6.0`)
+## Scope and honest capability matrix (`0.7.0`)
 
 Every built-in driver executes **only** subcommands verified via `--help`
 against a specific CLI version (recorded in `ReviewedCliCommands`), runs child
