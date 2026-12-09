@@ -96,6 +96,13 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   internal feature such as `_mssql` can use the macro directly (fixes #1307).
   [ORM migration](../../MIGRATION.md#03230-custom-sql-server-feature-selection-in-backend_selected_graphql_entity)
 
+- **No action** — AI 0.290.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes the internal `orm_runs/lifecycle.rs` monolith into a thin Rust
+  2018+ module root and 7 production submodules with no glob re-exports, no
+  `mod.rs`, and no visibility widened, with no public Rust API, GraphQL SDL,
+  persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02830-to-02900-internal-orm_runslifecycle-module-decomposition)
+
 - **Action needed** — AI 0.283.0 (`0.277.0`–`0.282.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` `0.90.0` -> `0.91.0`): stop or drain active AI
   workers before upgrading and do not run mixed versions against one store
