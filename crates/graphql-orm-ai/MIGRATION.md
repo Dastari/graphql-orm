@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.276.0 to 0.284.0: internal `orm_session_retention/expired_checkpoints` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, retention policies, checkpoint
+expiry, pruning, native and standard checkpoint fencing, transaction
+boundaries, error handling, feature-gate invariants, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.90.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_session_retention/expired_checkpoints.rs` is now an 8-line Rust
+    2018+ module root with 6 production submodules (`context`, `final_output`,
+    `purge`, `selection`, `tool_graph`, and `validation`) under
+    `src/orm_session_retention/expired_checkpoints/`, without globs or
+    `mod.rs`. No effective visibility widened
+    (`OrmAiSessionRetentionService::purge_expired_run_checkpoints` retains
+    exact `pub(in crate::orm_session_retention)` visibility).
+
 ## 0.256.0 to 0.276.0: internal module decompositions
 
 **No action.** `0.257.0`–`0.275.0` are folded into this release. Public Rust

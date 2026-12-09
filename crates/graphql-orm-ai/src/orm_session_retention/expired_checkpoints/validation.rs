@@ -1,0 +1,314 @@
+use std::collections::{HashMap, HashSet};
+
+use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
+use graphql_orm::graphql::filters::UuidFilter;
+use graphql_orm::graphql::orm::RetentionContext;
+use uuid::Uuid;
+
+use super::super::native_checkpoints;
+use super::super::support::{
+    BoundedRetentionRows, PROTECTED_RUN_CHECKPOINT_KINDS, bounded_retention_rows,
+};
+use super::super::validation::validate_tool_call;
+use super::context::{ExpiredCheckpointLimits, ExpiredCheckpointTarget};
+use super::final_output::validate_final_output_proof;
+use super::selection::SelectedExpiredCheckpoints;
+use super::tool_graph::validate_tool_call_graph;
+use crate::orm_read_bounds::InternalReadBound as _;
+use crate::persistence::{
+    AiApprovalRecord, AiApprovalRecordWhereInput, AiBudgetReservationRecord,
+    AiBudgetReservationRecordWhereInput, AiRunAttemptOutcomeRecord,
+    AiRunAttemptOutcomeRecordWhereInput, AiRunAttemptRecord, AiRunAttemptRecordWhereInput,
+    AiRunCheckpointRetentionProjection, AiRunRecord, AiToolCallRecord, AiToolCallRecordWhereInput,
+};
+use crate::{AiOrmBackend, AiRunState};
+
+pub(super) struct ValidatedBudget {
+    pub(super) id: Uuid,
+    pub(super) record: AiBudgetReservationRecord,
+}
+
+pub(super) struct CheckpointToolGraph<'a> {
+    pub(super) calls: &'a [AiToolCallRecord],
+    pub(super) approvals: &'a [AiApprovalRecord],
+    pub(super) calls_by_id: HashMap<Uuid, &'a AiToolCallRecord>,
+    pub(super) approvals_by_id: HashMap<Uuid, &'a AiApprovalRecord>,
+}
+
+pub(super) async fn validate_expired_checkpoints(
+    maintenance: &mut RetentionContext<'_, AiOrmBackend>,
+    target: &ExpiredCheckpointTarget,
+    selected: &SelectedExpiredCheckpoints,
+    limits: &ExpiredCheckpointLimits,
+) -> Result<bool, OrmPublicError> {
+    let eligible_run_ids = selected
+        .eligible
+        .iter()
+        .map(|checkpoint| checkpoint.run_id)
+        .collect::<HashSet<_>>();
+    let maximum_calls = usize::try_from(limits.tool_call_limit)
+        .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+    let calls = bounded_retention_rows!(
+        maintenance,
+        AiToolCallRecord,
+        AiToolCallRecordWhereInput {
+            run_id: Some(UuidFilter {
+                in_list: Some(eligible_run_ids.iter().copied().collect()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        maximum_calls,
+        limits.retention_query_page_size
+    );
+    if calls.overflowed {
+        return Ok(false);
+    }
+    let maximum_approvals = usize::try_from(limits.approval_limit)
+        .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+    let approvals = if calls.rows.is_empty() {
+        BoundedRetentionRows {
+            rows: Vec::new(),
+            overflowed: false,
+        }
+    } else {
+        bounded_retention_rows!(
+            maintenance,
+            AiApprovalRecord,
+            AiApprovalRecordWhereInput {
+                session_id: Some(UuidFilter {
+                    eq: Some(target.session_id),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            maximum_approvals,
+            limits.retention_query_page_size
+        )
+    };
+    if approvals.overflowed {
+        return Ok(false);
+    }
+    let graph = CheckpointToolGraph {
+        calls: &calls.rows,
+        approvals: &approvals.rows,
+        calls_by_id: calls
+            .rows
+            .iter()
+            .map(|call| (call.id, call))
+            .collect::<HashMap<_, _>>(),
+        approvals_by_id: approvals
+            .rows
+            .iter()
+            .map(|approval| (approval.id, approval))
+            .collect::<HashMap<_, _>>(),
+    };
+    let eligible_run_ids = eligible_run_ids.into_iter().collect::<Vec<_>>();
+    for call in graph.calls {
+        validate_tool_call(call, &eligible_run_ids)?;
+    }
+
+    let mut validated_native_groups = HashSet::new();
+    for checkpoint in &selected.eligible {
+        let Some(run) = selected.terminal_runs.get(&checkpoint.run_id) else {
+            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        };
+        if native_checkpoints::is_native(&checkpoint.checkpoint_kind) {
+            let group_key = (checkpoint.run_id, checkpoint.budget_reservation_id);
+            if validated_native_groups.insert(group_key)
+                && !native_checkpoints::validate(
+                    maintenance,
+                    checkpoint,
+                    run,
+                    target.session_id,
+                    target.raw_cutoff,
+                    graph.calls,
+                    &graph.approvals_by_id,
+                )
+                .await?
+            {
+                return Ok(false);
+            }
+            continue;
+        }
+        if !validate_standard_checkpoint(maintenance, target, checkpoint, run, &graph).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn validate_standard_checkpoint(
+    maintenance: &mut RetentionContext<'_, AiOrmBackend>,
+    target: &ExpiredCheckpointTarget,
+    checkpoint: &AiRunCheckpointRetentionProjection,
+    run: &AiRunRecord,
+    graph: &CheckpointToolGraph<'_>,
+) -> Result<bool, OrmPublicError> {
+    if checkpoint.id.is_nil()
+        || checkpoint.attempt_id.is_nil()
+        || checkpoint.lease_generation <= 0
+        || checkpoint.lease_generation > run.lease_generation
+        || !PROTECTED_RUN_CHECKPOINT_KINDS.contains(&checkpoint.checkpoint_kind.as_str())
+        || checkpoint
+            .provider_response_id
+            .as_ref()
+            .is_some_and(|value| {
+                value.trim().is_empty()
+                    || value.len() > 1_024
+                    || value.chars().any(char::is_control)
+            })
+        || checkpoint.budget_reservation_id.is_none()
+        || checkpoint.assistant_message_id.is_some()
+        || checkpoint.checkpoint_hash.len() != 64
+    {
+        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+    }
+    let Some(outcome) = validate_attempt_and_outcome(maintenance, checkpoint).await? else {
+        return Ok(false);
+    };
+    let Some(budget) =
+        validate_budget_reservation(maintenance, target.session_id, checkpoint).await?
+    else {
+        return Ok(false);
+    };
+
+    let relevant_calls = graph
+        .calls
+        .iter()
+        .filter(|call| {
+            call.run_id == checkpoint.run_id
+                && call.lease_generation == checkpoint.lease_generation
+                && call.provider_response_id == checkpoint.provider_response_id
+                && call.budget_reservation_id == Some(budget.id)
+        })
+        .collect::<Vec<_>>();
+    if checkpoint.checkpoint_kind == "provider_turn_persisted"
+        && relevant_calls.is_empty()
+        && !validate_final_output_proof(maintenance, target, run, checkpoint, &outcome, &budget)
+            .await?
+    {
+        return Ok(false);
+    }
+    validate_tool_call_graph(maintenance, target, checkpoint, &relevant_calls, graph).await
+}
+
+async fn validate_attempt_and_outcome(
+    maintenance: &mut RetentionContext<'_, AiOrmBackend>,
+    checkpoint: &AiRunCheckpointRetentionProjection,
+) -> Result<Option<AiRunAttemptOutcomeRecord>, OrmPublicError> {
+    let attempts = maintenance
+        .query::<AiRunAttemptRecord>()
+        .filter(AiRunAttemptRecordWhereInput {
+            id: Some(UuidFilter {
+                eq: Some(checkpoint.attempt_id),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .internal_limit(2)
+        .fetch_all()
+        .await
+        .map_err(OrmPublicError::from)?;
+    if attempts.len() != 1 {
+        return Ok(None);
+    }
+    let attempt = &attempts[0];
+    if attempt.id != checkpoint.attempt_id
+        || attempt.run_id != checkpoint.run_id
+        || attempt.lease_generation != checkpoint.lease_generation
+        || attempt.worker_id.trim().is_empty()
+        || attempt.worker_id.len() > 256
+        || attempt.worker_id.chars().any(char::is_control)
+        || attempt.claimed_at > checkpoint.created_at
+    {
+        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+    }
+    let mut outcomes = maintenance
+        .query::<AiRunAttemptOutcomeRecord>()
+        .filter(AiRunAttemptOutcomeRecordWhereInput {
+            attempt_id: Some(UuidFilter {
+                eq: Some(checkpoint.attempt_id),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .internal_limit(2)
+        .fetch_all()
+        .await
+        .map_err(OrmPublicError::from)?;
+    if outcomes.len() != 1 {
+        return Ok(None);
+    }
+    let outcome = outcomes.remove(0);
+    let outcome_state = AiRunState::from_persisted(&outcome.final_state)
+        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+    if outcome.attempt_id != attempt.id
+        || outcome.run_id != attempt.run_id
+        || outcome.lease_generation != attempt.lease_generation
+        || outcome.worker_id != attempt.worker_id
+        || outcome.outcome_code.trim().is_empty()
+        || outcome.outcome_code.len() > 200
+        || outcome.outcome_code.chars().any(char::is_control)
+        || outcome.finished_at < attempt.claimed_at
+        || outcome.finished_at < checkpoint.created_at
+        || !matches!(
+            outcome_state,
+            AiRunState::Queued
+                | AiRunState::RetryScheduled
+                | AiRunState::RecoveryRequired
+                | AiRunState::Completed
+                | AiRunState::Failed
+                | AiRunState::Cancelled
+        )
+    {
+        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+    }
+    Ok(Some(outcome))
+}
+
+async fn validate_budget_reservation(
+    maintenance: &mut RetentionContext<'_, AiOrmBackend>,
+    session_id: Uuid,
+    checkpoint: &AiRunCheckpointRetentionProjection,
+) -> Result<Option<ValidatedBudget>, OrmPublicError> {
+    let budget_id = checkpoint
+        .budget_reservation_id
+        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+    let mut budgets = maintenance
+        .query::<AiBudgetReservationRecord>()
+        .filter(AiBudgetReservationRecordWhereInput {
+            id: Some(UuidFilter {
+                eq: Some(budget_id),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .internal_limit(2)
+        .fetch_all()
+        .await
+        .map_err(OrmPublicError::from)?;
+    if budgets.len() != 1 {
+        return Ok(None);
+    }
+    let budget = budgets.remove(0);
+    if budget.session_id != session_id
+        || budget.run_id != checkpoint.run_id
+        || budget.attempt_id != checkpoint.attempt_id
+        || budget.lease_generation != checkpoint.lease_generation
+        || budget.provider_kind.trim().is_empty()
+        || budget.provider_model.trim().is_empty()
+        || budget.state != "committed"
+        || budget.actual_runs != Some(1)
+        || budget
+            .reconciled_at
+            .is_none_or(|at| at > checkpoint.created_at)
+        || budget.created_at > checkpoint.created_at
+    {
+        return Ok(None);
+    }
+    Ok(Some(ValidatedBudget {
+        id: budget_id,
+        record: budget,
+    }))
+}

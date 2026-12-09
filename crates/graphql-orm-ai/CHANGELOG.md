@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.284.0
+
+- **Internal structure (#506):**
+  - Decomposed the 695-line `src/orm_session_retention/expired_checkpoints.rs`
+    monolith into an 8-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) and 6 production submodules under
+    `src/orm_session_retention/expired_checkpoints/` (`context`,
+    `final_output`, `purge`, `selection`, `tool_graph`, and `validation`).
+  - No effective visibility widened (`purge_expired_run_checkpoints` retains
+    exact `pub(in crate::orm_session_retention)` visibility); no public Rust
+    API, SemVer, GraphQL SDL, retention policy, checkpoint expiry, pruning,
+    fencing, transaction boundary, error handling, feature-gate, persistence,
+    or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.276.0
 
 - **Internal structure (#506):** `0.257.0`–`0.275.0` are folded into this

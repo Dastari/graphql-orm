@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.284.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/orm_session_retention/expired_checkpoints.rs` monolith into an 8-line
+Rust 2018+ module root (no globs, no `mod.rs`) and 6 production submodules
+(`context`, `final_output`, `purge`, `selection`, `tool_graph`, and
+`validation`) with no effective visibility widened. Public Rust API, GraphQL
+SDL, persistence, and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#02760-to-02840-internal-orm_session_retentionexpired_checkpoints-module-decomposition).
+
 AI 0.276.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.257.0`–`0.275.0` are folded into this release) splits 20 monoliths into
 Rust 2018+ module roots and cohesive submodules with explicit re-exports and
