@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.272.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,156-line `src/providers/http.rs` monolith into an 80-line
+    Rust 2018+ module root with explicit re-exports (no glob re-exports, no
+    `mod.rs`, no visibility widened), 6 cohesive production submodules under
+    `src/providers/http/` (`body`, `client`, `dns`, `headers`, `model_echo`,
+    and `tls`), and 4 unit-test submodules (`connect_timeout_tests`,
+    `model_echo_tests`, `proxy_environment_tests`, and `tests`).
+  - No public Rust API, SemVer, GraphQL SDL, TLS stack selection, ring client
+    configuration, proxy policy, redirect blocking, connect-timeout ceiling,
+    host-injected DNS resolution, IP-literal endpoint validation, transport
+    error classification, sensitive credential header redaction,
+    entity-reference delivery freshness, echoed-model matching, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
+
 ## Unreleased - 0.256.0
 
 - **Release policy (#506):**

@@ -10,6 +10,35 @@ supersedes: []
 
 # Migration Guide
 
+## 0.256.0 to 0.272.0: internal `providers/http` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, compile-time TLS feature guards
+and explicit `ring` TLS configuration, default-off proxy environment policy,
+redirect blocking, connect-timeout ceilings, host-injected DNS resolution and
+IP-literal endpoint validation, transport error classification, sensitive
+credential header redaction, entity-reference delivery freshness enforcement,
+echoed-model snapshot matching, feature-gate invariants, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/providers/http.rs` is now an 80-line Rust 2018+ module root with 6
+    production submodules (`body`, `client`, `dns`, `headers`, `model_echo`,
+    and `tls`) and 4 unit-test submodules (`connect_timeout_tests`,
+    `model_echo_tests`, `proxy_environment_tests`, and `tests`) under
+    `src/providers/http/`.
+  - The module root explicitly re-exports all shared crate-internal HTTP
+    provider helpers (`HTTP_ENTITY_REFERENCE_DELIVERY_AGE`, `PreparedHttpBody`,
+    `ProviderProxy`, `classify_transport_error`, `echoed_model_matches`,
+    `provider_client`, `sensitive_bearer_secret`, `sensitive_header_secret`,
+    `validate_entity_reference_delivery_age`,
+    `validate_literal_endpoint_address`, and `validate_literal_endpoint_str`)
+    without glob re-exports or `mod.rs`, with no visibility widened.
+  - All public types, traits, methods, error contracts, feature gates, and
+    security invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.255.0 to 0.256.0: persistence submodule release-policy gate hardening
 
 **No action.** Public Rust APIs, GraphQL SDL, persistence tables, and runtime
