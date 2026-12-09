@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.327.0
+
+- **Internal structure (#506):**
+  - Decomposed the 584-line `src/provider_calls/dynamic_tools.rs` monolith into
+    a 9-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 4 cohesive production
+    submodules under `src/provider_calls/dynamic_tools/` (`delivery`,
+    `execution`, `respond`, and `responder`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    dynamic-tool authorization, schema/manifest/broker validation,
+    tool-result/error mapping, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.316.0
 
 `0.308.0`–`0.315.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

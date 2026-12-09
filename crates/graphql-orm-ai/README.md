@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.327.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `src/provider_calls/dynamic_tools.rs` monolith into a 9-line Rust
+2018+ module root and 4 cohesive production submodules (`delivery`,
+`execution`, `respond`, and `responder`) with explicit visibility-preserving
+re-exports, no effective visibility widened, and no public Rust API, GraphQL
+SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03160-to-03270-internal-provider_callsdynamic_tools-module-decomposition).
+
 AI 0.316.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.308.0`–`0.315.0` are folded into this release) splits nine more internal
 monoliths (`orm_supervised_coordinator/execution`, `orm_provider_output`,
