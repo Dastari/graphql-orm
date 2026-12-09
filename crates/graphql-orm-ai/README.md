@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.334.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the `src/orm_runs/tool_calls/start.rs` monolith into a 9-line Rust 2018+ module
+root (no globs, no `mod.rs`) and 5 production submodules (`events`, `records`,
+`service`, `types`, and `validation`). Public Rust API, GraphQL SDL,
+persistence, and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#03250-to-03340-internal-orm_runstool_callsstart-module-decomposition).
+
 AI 0.325.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.317.0`–`0.324.0` are folded into this release) splits nine more internal
 monoliths (`providers/codex_app_server/protocol_wire`, `provider_calls/plan`,

@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.334.0
+
+- **Internal structure (#506):**
+  - Decomposed the 402-line `src/orm_runs/tool_calls/start.rs` monolith into a
+    9-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive production submodules under `src/orm_runs/tool_calls/start/`
+    (`events`, `records`, `service`, `types`, and `validation`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    tool-call start, transaction boundary, fencing, authorization, idempotency,
+    approval-binding, error-mapping, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.325.0
 
 `0.317.0`–`0.324.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

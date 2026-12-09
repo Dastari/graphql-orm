@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.325.0 to 0.334.0: internal `orm_runs/tool_calls/start` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, tool-call start transactions,
+fencing/authorization/idempotency/approval-binding checks, error mappings,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data migration is
+needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_runs/tool_calls/start.rs` is now a 9-line Rust 2018+ module root
+    with 5 cohesive production submodules (`events`, `records`, `service`,
+    `types`, and `validation`) under `src/orm_runs/tool_calls/start/`. No glob
+    re-exports or `mod.rs` are used, and no effective visibility widened.
+
 ## 0.316.0 to 0.325.0: Internal Module Decompositions
 
 **No action.** `0.317.0`–`0.324.0` are folded into this release.
