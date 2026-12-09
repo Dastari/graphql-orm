@@ -3,12 +3,23 @@ title: "graphql-orm-ai-harnesses migration guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 review_by: 2027-06-06
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.7.0: adopt `agql-auth` `v0.28.1` (#1119)
+
+**Action needed** in `graphql-orm-ai-harnesses` 0.7.0 for hosts with direct
+`agql-auth` dependencies. Align direct `agql-auth` dependencies on
+`tag = "v0.28.1", version = "0.28.1"` (commit
+`1ea36861b9d0e553524dbfde36fb170d181d4045`) alongside `graphql-orm-ai` 0.209.0.
+Zero breaking API changes relative to `v0.28.0`; no database or configuration
+migration is needed.
+
+[Workspace migration guide](../../MIGRATION.md#adopt-agql-auth-v0281-1119)
 
 ## 0.6.0: sync main 0.4.0 into the breaking release
 

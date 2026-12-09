@@ -3,12 +3,22 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.34.0: adopt `agql-auth` `v0.28.1` (#1119)
+
+**Action needed** in `graphql-orm-router` 0.34.0 for hosts enabling `auth-agql`
+or passing direct `agql-auth` types. Align direct `agql-auth` dependencies on
+`tag = "v0.28.1", version = "0.28.1"` (locked commit
+`1ea36861b9d0e553524dbfde36fb170d181d4045`) and refresh all lockfiles. Zero
+breaking API changes relative to `v0.28.0`.
+
+[Workspace migration guide](../../MIGRATION.md#adopt-agql-auth-v0281-1119)
 
 ## 0.33.0: sync main 0.31.0 into the breaking release
 

@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -67,6 +67,23 @@ changelog to decide.
 ## Releases
 
 ### Unreleased
+
+- **Action needed for direct `agql-auth` consumers** (ORM/macros 0.313.0, AI
+  0.209.0, AI harnesses 0.7.0, router 0.34.0, #1119). Updates the workspace's
+  `agql-auth` pin from `v0.28.0` to published `v0.28.1` (commit
+  `1ea36861b9d0e553524dbfde36fb170d181d4045`). Additive patch release with zero
+  breaking API changes relative to `v0.28.0`: adds ACR- and `context`-backed MFA
+  assurance and `step_up_session` support without `amr` (still failing closed on
+  empty evidence), Phase 0 post-quantum crypto-agility (RFC 9964 mixed-JWKS
+  `kty: "AKP"`, `HS384`/`HS512`, RFC 6238 SHA-256/SHA-512 TOTP), and direct
+  `base64 0.23.1` unification with `jsonwebtoken 12`. Align direct `agql-auth`
+  dependencies on `tag = "v0.28.1"` and refresh all lockfiles; no database or AI
+  schema-module migration is needed (`AI_SCHEMA_MODULE_VERSION` remains
+  `0.91.0`).
+  [Workspace migration](../../MIGRATION.md#adopt-agql-auth-v0281-1119) ·
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#02090-adopt-agql-auth-v0281-1119) ·
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#070-adopt-agql-auth-v0281-1119) ·
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0340-adopt-agql-auth-v0281-1119)
 
 - **No action beyond the linked entries** (ORM/macros 0.312.0, storage 0.34.0,
   AI tool profiles 0.53.0, AI 0.208.0, AI harnesses 0.6.0, router 0.33.0).

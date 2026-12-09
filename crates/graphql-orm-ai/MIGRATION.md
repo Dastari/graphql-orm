@@ -3,12 +3,24 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 review_by: 2027-06-06
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.209.0: adopt `agql-auth` `v0.28.1` (#1119)
+
+**Action needed** in AI 0.209.0 for hosts with direct `agql-auth` dependencies.
+Align direct `agql-auth` dependencies on `tag = "v0.28.1", version = "0.28.1"`
+(locked commit `1ea36861b9d0e553524dbfde36fb170d181d4045`) alongside
+`graphql-orm` 0.313.0 and refresh lockfiles so host, ORM, AI, AI harnesses, and
+router share one Auth type universe. Zero breaking API changes relative to
+`v0.28.0`; no database or AI schema-module migration is needed
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+[Workspace migration guide](../../MIGRATION.md#adopt-agql-auth-v0281-1119)
 
 ## 0.208.0: sync main 0.204.0 into the breaking release
 
