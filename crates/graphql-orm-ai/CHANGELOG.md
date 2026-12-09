@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.303.0
+
+- **Internal structure (#506):**
+  - Decomposed the 803-line `src/orm_session_activity.rs` monolith into a
+    12-line Rust 2018+ module root with explicit visibility-preserving
+    `pub(crate)` re-exports (`activity_state` and `session_activity`; no glob
+    re-exports, no `mod.rs`, no effective visibility widened), 4 cohesive
+    production submodules under `src/orm_session_activity/` (`schema`, `state`,
+    `metadata`, and `query`), and 1 SQLite unit-test submodule (`tests`).
+  - No public Rust API, SemVer, GraphQL SDL, activity-state derivation,
+    session-activity query, authorization, persistence
+    (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`), or behavioral changes.
+
 ## Unreleased - 0.289.0
 
 `0.284.0`–`0.288.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

@@ -10,6 +10,24 @@ supersedes: []
 
 # Migration Guide
 
+## 0.289.0 to 0.303.0: internal `orm_session_activity` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, session-activity state
+derivation, bounded five-query metadata loading, principal ownership checks,
+SQL Server fail-closed configuration behavior, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_session_activity.rs` is now a 12-line Rust 2018+ module root with
+    4 production submodules (`schema`, `state`, `metadata`, and `query`) and 1
+    SQLite unit-test submodule (`tests`) under `src/orm_session_activity/`.
+  - The module root explicitly re-exports `pub(crate)` `activity_state` and
+    `session_activity` with no glob re-exports, no `mod.rs`, and no effective
+    visibility widened.
+- All public types, methods, error contracts, feature gates, and security
+  invariants remain unchanged. No public Rust API, GraphQL SDL, schema, or data
+  migration is needed.
+
 ## 0.283.0 to 0.289.0: internal module decompositions
 
 **No action.** `0.284.0`–`0.288.0` are folded into this release.

@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.303.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+decomposes the 803-line `src/orm_session_activity.rs` monolith into a 12-line
+Rust 2018+ module root with 4 production submodules (`schema`, `state`,
+`metadata`, and `query`) and 1 SQLite unit-test submodule (`tests`) under
+`src/orm_session_activity/`. The module root explicitly preserves `pub(crate)`
+re-exports with no glob re-exports and no effective visibility widened; public
+Rust API, GraphQL SDL, persistence, and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#02890-to-03030-internal-orm_session_activity-module-decomposition).
+
 AI 0.289.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.284.0`–`0.288.0` are folded into this release) splits six more internal
 monoliths (`orm_provider_session/cleanup`,
