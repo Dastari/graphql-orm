@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.339.0
+
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+- **Internal structure (#506):** decomposed
+  `src/providers/codex_app_server/schema_projection.rs` (625 lines) into a
+  13-line Rust 2018+ module root with explicit visibility-preserving re-exports
+  (no glob re-exports, no `mod.rs`) and 6 cohesive submodules under
+  `src/providers/codex_app_server/schema_projection/` (`constraints`,
+  `fingerprint`, `node`, `nullable_union`, `object`, and `tools`), with no
+  effective visibility widened.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate (including
+  `provider-codex-app-server`), persistence, schema-projection,
+  nullable-scalar-union, description-constraint, canonical-JSON fingerprint, or
+  behavioral changes.
+
 ## Unreleased - 0.325.0
 
 `0.317.0`–`0.324.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

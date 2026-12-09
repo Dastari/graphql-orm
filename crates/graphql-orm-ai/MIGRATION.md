@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.325.0 to 0.339.0: internal providers/codex_app_server/schema_projection module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):**
+  `src/providers/codex_app_server/schema_projection.rs` is split into a thin
+  Rust 2018+ module root with explicit visibility-preserving re-exports (no
+  glob re-exports, no `mod.rs`) and 6 cohesive submodules under
+  `src/providers/codex_app_server/schema_projection/` (`constraints`,
+  `fingerprint`, `node`, `nullable_union`, `object`, and `tools`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, feature-gate (including `provider-codex-app-server`),
+  persistence, schema-projection, nullable-scalar-union, description-constraint,
+  canonical-JSON fingerprint, or behavioral changes.
+
 ## 0.316.0 to 0.325.0: Internal Module Decompositions
 
 **No action.** `0.317.0`–`0.324.0` are folded into this release.

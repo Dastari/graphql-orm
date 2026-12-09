@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.339.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+`src/providers/codex_app_server/schema_projection.rs` into a thin Rust 2018+
+module root with explicit visibility-preserving re-exports and 6 cohesive
+submodules (`constraints`, `fingerprint`, `node`, `nullable_union`, `object`,
+and `tools`) with no effective visibility widened and no public Rust API,
+GraphQL SDL, feature-gate (including `provider-codex-app-server`), persistence,
+or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03250-to-03390-internal-providerscodex_app_serverschema_projection-module-decomposition).
+
 AI 0.325.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.317.0`–`0.324.0` are folded into this release) splits nine more internal
 monoliths (`providers/codex_app_server/protocol_wire`, `provider_calls/plan`,
