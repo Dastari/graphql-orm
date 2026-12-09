@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## 0.316.0 to 0.324.0: internal `providers/xai` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, native xAI Responses adapter
+configuration and behavior, zero-data-retention attestation, egress/DNS/proxy
+hooks, redacting `Debug`, error mapping, feature-gate invariants
+(`provider-xai` / `provider-xai-core`), and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/providers/xai.rs` is now a 12-line Rust 2018+ module root with 2
+    production submodules (`config` and `provider`) and 2 unit-test submodules
+    (`tests` and `tests_support`) under `src/providers/xai/`.
+  - The module root explicitly re-exports `XAiProvider` and
+    `XAiProviderConfig` without glob re-exports or widened visibility, keeping
+    `core_config` and test-only `for_loopback_test` restricted to
+    `providers::xai`.
+- All public types, methods, error contracts, feature gates, and security
+  invariants remain unchanged. No public Rust API, GraphQL SDL, schema, or data
+  migration is needed.
+
 ## 0.307.0 to 0.316.0: Internal Module Decompositions
 
 **No action.** `0.308.0`–`0.315.0` are folded into this release.

@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.324.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+decomposes the 608-line `src/providers/xai.rs` monolith into a 12-line Rust
+2018+ module root with 2 production submodules (`config` and `provider`) and 2
+unit-test submodules (`tests` and `tests_support`) under `src/providers/xai/`.
+The module root explicitly re-exports `XAiProvider` and `XAiProviderConfig`
+with no glob re-exports and no effective visibility widened; public Rust API,
+GraphQL SDL, persistence, and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#03160-to-03240-internal-providersxai-module-decomposition).
+
 AI 0.316.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.308.0`–`0.315.0` are folded into this release) splits nine more internal
 monoliths (`orm_supervised_coordinator/execution`, `orm_provider_output`,

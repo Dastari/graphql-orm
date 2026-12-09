@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.324.0
+
+- **Internal structure (#506):**
+  - Decomposed the 608-line `src/providers/xai.rs` monolith into a 12-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`, no effective visibility widened), 2 production
+    submodules under `src/providers/xai/` (`config` and `provider`), and 2
+    unit-test submodules (`tests` and `tests_support`).
+  - No public Rust API, SemVer, GraphQL SDL, xAI Responses adapter,
+    zero-data-retention attestation, egress/DNS/proxy configuration, redacting
+    `Debug`, error mapping, feature-gate (`provider-xai` /
+    `provider-xai-core`), persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.316.0
 
 `0.308.0`–`0.315.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
