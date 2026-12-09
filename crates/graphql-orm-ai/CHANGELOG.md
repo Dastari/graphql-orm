@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.328.0
+
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+- **Internal structure (#506):** decomposed
+  `src/orm_session_retention/checkpoints.rs` (499 lines) into an 8-line Rust
+  2018+ module root with explicit visibility-preserving re-export (no glob
+  re-exports, no `mod.rs`) and 4 cohesive submodules under
+  `src/orm_session_retention/checkpoints/` (`context`, `prerequisites`,
+  `purge`, and `run_graph`), with no effective visibility widened.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence,
+  checkpoint retention/pruning/cleanup, transaction boundary, authorization,
+  or behavioral changes.
+
 ## Unreleased - 0.316.0
 
 `0.308.0`–`0.315.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

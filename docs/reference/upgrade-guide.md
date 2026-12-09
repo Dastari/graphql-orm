@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.316.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.328.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes `src/orm_session_retention/checkpoints.rs` into a thin Rust 2018+
+  module root with explicit visibility-preserving re-export and 4 cohesive
+  submodules (`context`, `prerequisites`, `purge`, and `run_graph`) with no
+  effective visibility widened and no public Rust API, GraphQL SDL,
+  persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03160-to-03280-internal-orm_session_retentioncheckpoints-module-decomposition)
+
 - **No action** — AI 0.316.0 (`0.308.0`–`0.315.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 internal monoliths
   (`orm_supervised_coordinator/execution.rs`, `orm_provider_output.rs`,
