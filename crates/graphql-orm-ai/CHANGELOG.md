@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.288.0
+
+- **Internal structure (#506):**
+  - Decomposed the 800-line `src/orm_tools/broker.rs` monolith into a 6-line
+    Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 4 cohesive
+    production submodules under `src/orm_tools/broker/` (`dispatch`,
+    `operations`, `projection`, and `static_tool`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    fixed-broker discovery/describe/execute routing, capability filtering,
+    disclosure checks, error handling, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.276.0
 
 - **Internal structure (#506):** `0.257.0`–`0.275.0` are folded into this

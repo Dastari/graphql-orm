@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.276.0 to 0.288.0: internal `orm_tools/broker` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, fixed-broker
+discover/describe/describe-type/execute routing, client-deferred definition
+projection, compact operation-signature projection, brokered static read-tool
+filtering and preauthorized execution, disclosure fingerprinting, output
+budgeting, result egress authorization and auditing, error handling,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`). No data migration is
+needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_tools/broker.rs` is now a 6-line Rust 2018+ module root with 4
+    cohesive production submodules (`dispatch`, `operations`, `projection`, and
+    `static_tool`) under `src/orm_tools/broker/`, with no glob re-exports, no
+    `mod.rs`, and no effective visibility widened.
+
 ## 0.256.0 to 0.276.0: internal module decompositions
 
 **No action.** `0.257.0`–`0.275.0` are folded into this release. Public Rust
