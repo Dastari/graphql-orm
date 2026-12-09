@@ -108,6 +108,12 @@ Packages (changed in bold): `graphql-orm` 0.320.0; `graphql-orm-macros` 0.320.0;
   GraphQL SDL, persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02490-to-02560-internal-orm_checkpointsnative-module-decomposition)
 
+- **No action** — AI 0.257.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+  decomposes the internal `orm_session_retention/prune.rs` submodule monolith
+  into a thin Rust 2018+ module root and 8 cohesive production submodules, with
+  no public Rust API, GraphQL SDL, persistence, or behavioral changes (refs
+  #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02490-to-02570-internal-orm_session_retentionprune-module-decomposition)
 - **No action** — AI 0.249.0 (`0.244.0`–`0.248.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
   `orm_session_title_work.rs`, `rules.rs`, `orm_skills.rs`,
