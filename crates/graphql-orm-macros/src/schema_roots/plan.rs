@@ -60,18 +60,24 @@ pub(super) fn parse_max_page_limit(input: ParseStream) -> syn::Result<u32> {
     Ok(maximum)
 }
 
-pub(super) fn schema_policy_value_tokens(policy: &str) -> TokenStream {
+pub(super) fn schema_policy_value_tokens(
+    policy: &str,
+    span: proc_macro2::Span,
+) -> syn::Result<TokenStream> {
     match policy {
         "external_read_only" => {
-            quote! { ::graphql_orm::graphql::orm::SchemaPolicy::ExternalReadOnly }
+            Ok(quote! { ::graphql_orm::graphql::orm::SchemaPolicy::ExternalReadOnly })
         }
         "external_writable" => {
-            quote! { ::graphql_orm::graphql::orm::SchemaPolicy::ExternalWritable }
+            Ok(quote! { ::graphql_orm::graphql::orm::SchemaPolicy::ExternalWritable })
         }
-        "validate_only" => quote! { ::graphql_orm::graphql::orm::SchemaPolicy::ValidateOnly },
-        "plan_only" => quote! { ::graphql_orm::graphql::orm::SchemaPolicy::PlanOnly },
-        "managed" => quote! { ::graphql_orm::graphql::orm::SchemaPolicy::Managed },
-        other => panic!("validated schema_policy had unexpected variant `{other}`"),
+        "validate_only" => Ok(quote! { ::graphql_orm::graphql::orm::SchemaPolicy::ValidateOnly }),
+        "plan_only" => Ok(quote! { ::graphql_orm::graphql::orm::SchemaPolicy::PlanOnly }),
+        "managed" => Ok(quote! { ::graphql_orm::graphql::orm::SchemaPolicy::Managed }),
+        other => Err(syn::Error::new(
+            span,
+            format!("unexpected schema_policy variant `{other}`"),
+        )),
     }
 }
 

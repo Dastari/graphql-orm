@@ -135,7 +135,7 @@ pub(crate) fn collect_primary_key_fields(
         } else {
             primary_keys.push(PrimaryKeyField {
                 field_name: syn::Ident::new("id", struct_name.span()),
-                field_type: syn::parse_quote!(String),
+                field_type: syn::parse_quote!(::std::string::String),
                 meta: FieldMetadata::default(),
                 rust_name: "id".to_string(),
                 graphql_name: "id".to_string(),

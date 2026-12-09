@@ -1649,7 +1649,7 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> TokenStream {
                 #kind,
                 #field_name,
                 #description,
-                vec![#(#arguments),*],
+                ::std::vec![#(#arguments),*],
                 ::graphql_orm::graphql::orm::parse_graphql_type(
                     &<#output as ::graphql_orm::async_graphql::OutputType>::qualified_type_name(),
                 ).expect("custom resolver result type must be valid GraphQL"),
@@ -1693,7 +1693,7 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> TokenStream {
                 static OPERATIONS: ::std::sync::OnceLock<
                     ::std::boxed::Box<[::graphql_orm::graphql::orm::GraphqlSemanticOperationDescriptor]>
                 > = ::std::sync::OnceLock::new();
-                OPERATIONS.get_or_init(|| vec![#(#descriptors),*].into_boxed_slice())
+                OPERATIONS.get_or_init(|| ::std::vec![#(#descriptors),*].into_boxed_slice())
             }
 
             fn graphql_custom_result_types(
@@ -1712,7 +1712,7 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> TokenStream {
 
             fn graphql_custom_result_type_sources(
             ) -> ::std::vec::Vec<::graphql_orm::graphql::orm::GraphqlSemanticEntitySource> {
-                vec![
+                ::std::vec![
                     #(
                         ::graphql_orm::graphql::orm::GraphqlSemanticEntitySource::of::<#result_types>(
                             <#result_types as

@@ -81,7 +81,9 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                 } else if meta.path.is_ident("default_sort") {
                     let value = meta.value()?;
                     let lit: syn::LitStr = value.parse()?;
-                    metadata.default_sort = Some(lit.value());
+                    let sort = lit.value();
+                    validate_default_sort(&sort, lit.span())?;
+                    metadata.default_sort = Some(sort);
                 } else if meta.path.is_ident("schema_policy") {
                     let value = meta.value()?;
                     let lit: syn::LitStr = value.parse()?;
@@ -1176,6 +1178,23 @@ pub(super) fn validate_graphql_order_name(value: &str, span: proc_macro2::Span) 
         return Err(syn::Error::new(
             span,
             "order_expression name must be a non-reserved GraphQL name",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_default_sort(value: &str, span: proc_macro2::Span) -> syn::Result<()> {
+    if value.trim().is_empty()
+        || value.len() > 4096
+        || value.chars().any(char::is_control)
+        || value.contains(';')
+        || value.contains("--")
+        || value.contains("/*")
+        || value.contains("*/")
+    {
+        return Err(syn::Error::new(
+            span,
+            "default_sort must be a non-empty SQL ORDER BY clause without comments, statement separators, or control characters",
         ));
     }
     Ok(())

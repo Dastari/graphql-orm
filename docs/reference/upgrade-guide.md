@@ -72,6 +72,16 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.321.0**; **`graphql-orm-macros` 0.321.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.256.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — ORM/macros 0.323.0 hardens macro generator hygiene and
+  validation: routes generated relation-filter and relation-count-order
+  preparation through `request_database` for sanitized `INTERNAL_ERROR`
+  responses, rejects unknown `#[graphql_orm(spatial(...))]` options and
+  malformed `default_sort` clauses at compile time, stops silently discarding
+  field-attribute parse errors, removes remaining proc-macro `panic!` / bare
+  `.unwrap()` paths, and qualifies remaining emitted `String`, `Into`, `Some`,
+  `vec!`, and `format!` references (refs #542).
+  [ORM migration](../../MIGRATION.md#03230-macro-hygiene-attribute-validation-and-sanitized-relation-database-lookups)
+
 - **No action** — ORM/macros 0.321.0 adds the opt-in `mssql-rustls` feature on
   `graphql-orm` to select `tiberius/rustls` with `ring` (no native TLS, OpenSSL,
   or `aws-lc-sys`), while keeping `mssql` on `tiberius/native-tls` (fixes

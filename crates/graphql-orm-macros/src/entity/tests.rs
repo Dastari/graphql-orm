@@ -815,6 +815,57 @@ mod default_sort_tests {
 
     #[cfg(feature = "sqlite")]
     #[test]
+    fn default_sort_rejects_empty_comments_separators_and_control_chars() {
+        for bad in [
+            "",
+            "   ",
+            "id ASC; DROP TABLE records",
+            "id ASC -- comment",
+            "id ASC /* comment */",
+            "id ASC */",
+            "id\0ASC",
+            "id\nASC",
+        ] {
+            let input: DeriveInput = parse_quote! {
+                #[graphql_entity(backend = "sqlite", table = "records", default_sort = #bad)]
+                struct Record {
+                    #[primary_key]
+                    id: String,
+                }
+            };
+            let err = generate_graphql_entity(&input)
+                .expect_err(&format!("expected default_sort `{bad:?}` to fail"))
+                .to_string();
+            assert!(
+                err.contains("default_sort must be a non-empty SQL ORDER BY clause"),
+                "{bad:?}: {err}"
+            );
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn spatial_rejects_unknown_nested_option() {
+        let input: DeriveInput = syn::parse_quote! {
+            #[graphql_entity(backend = "postgres", table = "places")]
+            struct Place {
+                #[primary_key]
+                id: String,
+                #[graphql_orm(spatial(kind = "geometry", unknown_flag))]
+                location: serde_json::Value,
+            }
+        };
+        let err = generate_graphql_entity(&input)
+            .expect_err("unknown spatial option must fail")
+            .to_string();
+        assert!(
+            err.contains("unsupported spatial option; expected kind, geometry_type, srid, index, or index_method"),
+            "{err}"
+        );
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
     fn implicit_id_key_uses_its_physical_column() {
         let input: DeriveInput = parse_quote! {
             #[graphql_entity(backend = "sqlite", table = "records")]

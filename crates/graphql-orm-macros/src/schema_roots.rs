@@ -752,7 +752,7 @@ fn expand_tokens(input: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
 
             pub fn graphql_orm_entity_metadata(
             ) -> ::std::vec::Vec<&'static ::graphql_orm::graphql::orm::EntityMetadata> {
-                vec![
+                ::std::vec![
                     #(#entity_metadata_items),*
                 ]
             }
@@ -765,7 +765,7 @@ fn expand_tokens(input: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
             }
 
             pub fn graphql_orm_schema_snapshot(
-                migration_version: impl Into<String>,
+                migration_version: impl ::core::convert::Into<::std::string::String>,
             ) -> ::graphql_orm::graphql::orm::GraphqlOrmSchemaSnapshot {
                 ::graphql_orm::graphql::orm::schema_snapshot_from_entities(
                     #backend_dialect,
@@ -951,7 +951,7 @@ fn expand_tokens(input: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
 
         pub fn graphql_orm_entity_metadata(
         ) -> ::std::vec::Vec<&'static ::graphql_orm::graphql::orm::EntityMetadata> {
-            vec![
+            ::std::vec![
                 #(#entity_metadata_items),*
             ]
         }
@@ -964,7 +964,7 @@ fn expand_tokens(input: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
         }
 
         pub fn graphql_orm_schema_snapshot(
-            migration_version: impl Into<String>,
+            migration_version: impl ::core::convert::Into<::std::string::String>,
         ) -> ::graphql_orm::graphql::orm::GraphqlOrmSchemaSnapshot {
             ::graphql_orm::graphql::orm::schema_snapshot_from_entities(
                 #backend_dialect,
@@ -1528,9 +1528,9 @@ mod tests {
             entities: [Customer, Item],
         })
         .to_string();
-        assert_eq!(writable.len(), 23903);
-        assert_eq!(fnv1a64(writable.as_bytes()), 0x9aa7f3abedebea46);
-        assert_eq!(readonly.len(), 17193);
-        assert_eq!(fnv1a64(readonly.as_bytes()), 0xc1eaa8af74216a35);
+        assert_eq!(writable.len(), 23955);
+        assert_eq!(fnv1a64(writable.as_bytes()), 0x34494b4787ea5573);
+        assert_eq!(readonly.len(), 17245);
+        assert_eq!(fnv1a64(readonly.as_bytes()), 0xf8e70c9994999ba0);
     }
 }

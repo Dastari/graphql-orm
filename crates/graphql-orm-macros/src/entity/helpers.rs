@@ -661,7 +661,7 @@ pub(super) fn lifetime_tokens(
     };
     let encoding = syn::Ident::new(encoding, lifetime.span);
     Ok(quote! {
-        Some(::graphql_orm::graphql::orm::GraphqlEntityLifetimeMetadata::new(
+        ::core::option::Option::Some(::graphql_orm::graphql::orm::GraphqlEntityLifetimeMetadata::new(
             #graphql_name,
             ::graphql_orm::graphql::orm::GraphqlLifetimeEncoding::#encoding,
         ))
@@ -672,25 +672,25 @@ pub(super) fn lifetime_tokens(
 pub(crate) fn current_updated_at_expr(
     backend: BackendKind,
     fields: &syn::punctuated::Punctuated<Field, syn::token::Comma>,
-) -> &'static str {
-    fields
-        .iter()
-        .find_map(|field| {
-            let ident = field.ident.as_ref()?;
-            let meta = parse_field_metadata(field).ok()?;
-            if !meta
-                .timestamp_behavior(&ident.to_string())
-                .update_updated_at
-            {
-                return None;
-            }
-            if meta.time_offset_datetime {
-                Some(backend_current_offset_datetime_expr(backend))
-            } else if is_string_type(&field.ty) {
-                Some(backend_current_timestamp_expr(backend, meta.is_date_field))
-            } else {
-                None
-            }
-        })
-        .unwrap_or_else(|| backend_current_epoch_expr(backend))
+) -> syn::Result<&'static str> {
+    for field in fields {
+        let Some(ident) = field.ident.as_ref() else {
+            continue;
+        };
+        let meta = parse_field_metadata(field)?;
+        if !meta
+            .timestamp_behavior(&ident.to_string())
+            .update_updated_at
+        {
+            continue;
+        }
+        if meta.time_offset_datetime {
+            return Ok(backend_current_offset_datetime_expr(backend));
+        } else if is_string_type(&field.ty) {
+            return Ok(backend_current_timestamp_expr(backend, meta.is_date_field));
+        } else {
+            break;
+        }
+    }
+    Ok(backend_current_epoch_expr(backend))
 }

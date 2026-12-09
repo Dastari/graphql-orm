@@ -293,16 +293,16 @@ fn generate_entity_tokens(
     let row_type = backend_row_type_tokens(backend);
     let helper_import = backend_helper_import_tokens(backend);
     let placeholder_body = if backend == BackendKind::Postgres {
-        quote! { format!("${}", index) }
+        quote! { ::std::format!("${}", index) }
     } else if backend == BackendKind::Mssql {
-        quote! { format!("@P{}", index) }
+        quote! { ::std::format!("@P{}", index) }
     } else {
         quote! { "?".to_string() }
     };
     let ci_like_body = if backend == BackendKind::Postgres {
-        quote! { format!("{} ILIKE {} ESCAPE '\\'", column, placeholder) }
+        quote! { ::std::format!("{} ILIKE {} ESCAPE '\\'", column, placeholder) }
     } else {
-        quote! { format!("LOWER({}) LIKE LOWER({}) ESCAPE '\\'", column, placeholder) }
+        quote! { ::std::format!("LOWER({}) LIKE LOWER({}) ESCAPE '\\'", column, placeholder) }
     };
     let bool_sql_value_body = if backend == BackendKind::Postgres || backend == BackendKind::Mssql {
         quote! { ::graphql_orm::graphql::orm::SqlValue::Bool(value) }
@@ -347,10 +347,12 @@ fn generate_entity_tokens(
                 "dependent_deletes supports SQLite and PostgreSQL only; MSSQL is unsupported",
             ));
         }
-        let key_count = fields
-            .iter()
-            .filter(|f| parse_field_metadata(f).is_ok_and(|m| m.is_primary_key))
-            .count();
+        let mut key_count = 0usize;
+        for f in fields {
+            if parse_field_metadata(f)?.is_primary_key {
+                key_count += 1;
+            }
+        }
         if key_count != 1 {
             return Err(syn::Error::new_spanned(
                 input,
@@ -377,7 +379,7 @@ fn generate_entity_tokens(
     }
 
     // Generated updates target the physical updated_at column, including aliases.
-    let current_updated_at_runtime = super::helpers::current_updated_at_expr(backend, fields);
+    let current_updated_at_runtime = super::helpers::current_updated_at_expr(backend, fields)?;
 
     let entity_name_lit = struct_name.to_string();
     if backend != BackendKind::Mssql {
@@ -834,8 +836,12 @@ fn generate_entity_tokens(
         .iter()
         .filter(|parsed| !parsed.meta.is_relation && !parsed.meta.skip_db)
         .flat_map(|parsed| {
-            // These fields were collected from syn::Fields::Named.
-            let rust_name = parsed.field.ident.as_ref().unwrap().to_string();
+            let rust_name = parsed
+                .field
+                .ident
+                .as_ref()
+                .expect("named struct field")
+                .to_string();
             let db_col = parsed.meta.db_column.as_deref().unwrap_or(&rust_name);
             let column = relation_column_identity(backend, db_col, false);
             let readable = parsed.meta.graphql_readable();

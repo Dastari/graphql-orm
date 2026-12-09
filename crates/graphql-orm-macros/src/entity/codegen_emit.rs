@@ -277,7 +277,7 @@ pub(super) fn emit_entity_tokens(
                     &[#(#search_column_names),*]
                 }
 
-                fn search_key(&self) -> String {
+                fn search_key(&self) -> ::std::string::String {
                     #search_key
                 }
 
@@ -471,7 +471,7 @@ pub(super) fn emit_entity_tokens(
         .map(|(field_ident, col)| {
             quote! {
                 if let ::core::option::Option::Some(dir) = &self.#field_ident {
-                    parts.push(format!("{} {}", #col, dir.to_sql()));
+                    parts.push(::std::format!("{} {}", #col, dir.to_sql()));
                 }
             }
         })
@@ -679,7 +679,7 @@ pub(super) fn emit_entity_tokens(
         (
             quote! {
                 ::graphql_orm::graphql::orm::__gom_with_computed_fields::<Self>(
-                    vec![#(#semantic_field_defs),*],
+                    ::std::vec![#(#semantic_field_defs),*],
                     #entity_classification_tokens,
                 )
             },
@@ -690,7 +690,7 @@ pub(super) fn emit_entity_tokens(
             },
         )
     } else {
-        (quote! { vec![#(#semantic_field_defs),*] }, quote! {})
+        (quote! { ::std::vec![#(#semantic_field_defs),*] }, quote! {})
     };
     let backend_name = backend.name();
     let relation_targets: Vec<TokenStream> = parsed_fields

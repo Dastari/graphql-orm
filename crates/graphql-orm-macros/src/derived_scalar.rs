@@ -1983,7 +1983,7 @@ pub(crate) fn emit_object_getter(
             if ctx.query_env.operation.node.ty
                 == ::graphql_orm::async_graphql::parser::types::OperationType::Subscription
             {
-                return ::core::result::Result::Err(::graphql_orm::async_graphql::Error::new(format!(
+                return ::core::result::Result::Err(::graphql_orm::async_graphql::Error::new(::std::format!(
                     "Field {}.{} is not available in subscriptions",
                     #entity_name_lit,
                     #graphql_name,
