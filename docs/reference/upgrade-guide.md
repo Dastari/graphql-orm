@@ -113,6 +113,14 @@ Packages (changed in bold): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0;
   behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03070-to-03190-internal-capability_deliverybroker-module-decomposition)
 
+- **No action** — AI 0.320.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes `src/orm_tools/consequential.rs` into a thin Rust 2018+ module
+  root with explicit re-exports and 4 cohesive submodules (`prepare`,
+  `recovery`, `service`, and `staging`) with no effective visibility widened
+  and no public Rust API, GraphQL SDL, persistence, or behavioral changes
+  (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03070-to-03200-internal-orm_toolsconsequential-module-decomposition)
+
 - **No action** — AI 0.307.0 (`0.299.0`–`0.306.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 internal monoliths
   (`orm_tools/media.rs`, `harness_control_plane/quota.rs`, `attachments.rs`,
