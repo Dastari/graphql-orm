@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.287.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/orm_background/graph.rs` monolith into a 21-line Rust 2018+ module
+root with explicit visibility-preserving re-exports (no globs, no `mod.rs`) and
+4 production submodules (`claim_graph`, `identity`, `recovery`, and
+`validation`). Public Rust API, GraphQL SDL, persistence, and behavior are
+unchanged (#506). See the
+[migration guide](MIGRATION.md#02760-to-02870-internal-orm_backgroundgraph-module-decomposition).
+
 AI 0.276.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.257.0`–`0.275.0` are folded into this release) splits 20 monoliths into
 Rust 2018+ module roots and cohesive submodules with explicit re-exports and

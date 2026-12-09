@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.276.0 to 0.287.0: internal `orm_background/graph` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, durable claim-graph loading,
+background submission and reconciliation validation, fail-closed recovery
+closure, deterministic submission identity hashing, feature-gate invariants,
+runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_background/graph.rs` is now a 21-line Rust 2018+ module root with
+    4 production submodules (`claim_graph`, `identity`, `recovery`, and
+    `validation`) under `src/orm_background/graph/`. The root explicitly
+    re-exports every `pub(super)` item without globs or `mod.rs`, and no
+    effective visibility widened.
+
 ## 0.256.0 to 0.276.0: internal module decompositions
 
 **No action.** `0.257.0`–`0.275.0` are folded into this release. Public Rust
