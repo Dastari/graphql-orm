@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.312.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+decomposes the 702-line `src/principal_projection.rs` monolith into a 28-line
+Rust 2018+ module root with 4 cohesive submodules (`projection`, `resolution`,
+`admission`, and `#[cfg(test)] tests`) under `src/principal_projection/`. The
+module root explicitly re-exports its public and `pub(crate)` items with no
+glob re-exports and no effective visibility widened; public Rust API, GraphQL
+SDL, persistence, and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#02980-to-03120-internal-principal_projection-module-decomposition).
+
 AI 0.298.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.290.0`–`0.297.0` are folded into this release) splits nine more internal
 monoliths (`orm_runs/lifecycle`, `provider_calls/result`, `dependent_effects`,

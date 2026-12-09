@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.312.0
+
+- **Internal structure (#506):**
+  - Decomposed the 702-line `src/principal_projection.rs` monolith into a
+    28-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`, no effective visibility
+    widened) and 4 cohesive submodules under `src/principal_projection/`
+    (`projection`, `resolution`, `admission`, and `#[cfg(test)] tests`).
+  - Narrowed the `project_boundaries` architectural guard test in
+    `tests/ai_contracts_and_graphql/project_boundaries.rs` to allow raw
+    `CurrentPrincipalResolver` ownership only in
+    `src/principal_projection/resolution.rs`.
+  - No public Rust API, SemVer, GraphQL SDL, principal-projection, delegation
+    refusal, resolution, stream/submission admission, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.298.0
 
 `0.290.0`–`0.297.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

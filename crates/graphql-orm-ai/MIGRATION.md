@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.298.0 to 0.312.0: internal `principal_projection` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, principal namespace projection,
+delegated/sessionless reference refusal, guarded current-principal resolution,
+freshness/identity checks, stream and submission admission semantics, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/principal_projection.rs` is now a 28-line Rust 2018+ module root with
+    4 cohesive submodules (`projection`, `resolution`, `admission`, and
+    `#[cfg(test)] tests`) under `src/principal_projection/`.
+  - The module root explicitly re-exports public and `pub(crate)` items with
+    their exact prior visibility, without glob re-exports, while keeping all
+    previously private types, fields, constants, and helper methods private to
+    their owning submodules (no effective visibility widened).
+  - The `project_boundaries` architectural guard test now scopes the raw
+    `CurrentPrincipalResolver` allowlist specifically to
+    `src/principal_projection/resolution.rs`.
+- All public types, traits, constants, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.289.0 to 0.298.0: Internal Module Decompositions
 
 **No action.** `0.290.0`–`0.297.0` are folded into this release.
