@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.283.0 to 0.291.0: internal `provider_calls/result` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, normalized provider tool-call and
+turn-result contracts, checkpoint payloads, native interactive tool-call outcome
+validation, static offering reset proofs, provider-session wait-park and
+transcript-commit hashes, continuation synthesis and entity-reference redaction,
+feature gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/provider_calls/result.rs` is now a 10-line Rust 2018+ module root
+    with explicit re-exports of `AiProviderCallResult` and `AiProviderToolCall`,
+    4 production submodules (`checkpoint`, `continuation`, `provider_session`,
+    and `types`), and 1 unit-test helper submodule (`test_support`) under
+    `src/provider_calls/result/`.
+  - No glob re-exports, no `mod.rs`, and no visibility widened beyond the
+    owning `provider_calls` module (`pub(in crate::provider_calls)` on internal
+    struct fields).
+  - All public types, methods, error contracts, feature gates, and security
+    invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.276.0 to 0.283.0: opt-in mssql-rustls SQL Server TLS feature and internal module decompositions
 
 **Action needed** (operational, no DDL or data migration): on SQLite,

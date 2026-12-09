@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.291.0
+
+- **Internal structure (#506):**
+  - Decomposed the 842-line `src/provider_calls/result.rs` monolith into a
+    10-line Rust 2018+ module root with explicit re-exports (no glob
+    re-exports, no `mod.rs`, no visibility widened), 4 cohesive production
+    submodules (`checkpoint`, `continuation`, `provider_session`, and `types`),
+    and 1 unit-test helper submodule (`test_support`) under
+    `src/provider_calls/result/`, preserving exact
+    `pub(in crate::provider_calls)` field visibility on `AiProviderToolCall`
+    and `AiProviderCallResult`.
+  - No public Rust API, SemVer, GraphQL SDL, provider result normalization,
+    continuation construction or entity-reference redaction, checkpoint
+    serialization, provider-session wait-park or transcript commit hashing,
+    usage/pricing accounting, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.283.0
 
 - **SQL Server TLS selection (#1295):** `0.277.0`–`0.282.0` are folded into

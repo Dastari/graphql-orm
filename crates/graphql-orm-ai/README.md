@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.291.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the `src/provider_calls/result.rs` monolith into a 10-line Rust 2018+ module
+root with explicit re-exports, 4 production submodules (`checkpoint`,
+`continuation`, `provider_session`, and `types`), and 1 unit-test helper
+submodule (`test_support`) under `src/provider_calls/result/`, with no glob
+re-exports, no `mod.rs`, and no visibility widened. Public Rust API, GraphQL
+SDL, persistence, and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#02830-to-02910-internal-provider_callsresult-module-decomposition).
+
 AI 0.283.0 (**Action needed**: operational worker drain/no mixed versions
 because `AI_SCHEMA_MODULE_VERSION` advances from `0.90.0` to `0.91.0` and
 records a `module_upgrade` successor epoch; generated DDL/schema unchanged, no
