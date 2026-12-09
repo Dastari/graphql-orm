@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.289.0 to 0.297.0: internal `provider/request` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, provider-neutral request types,
+request and stateless-conversation validation, approved-outcome hashing,
+egress-byte and token accounting, web-domain and provider-reference checks,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data migration is
+needed.
+
+- **Internal decomposition (#506):**
+  - `src/provider/request.rs` is now a 14-line Rust 2018+ module root with 4
+    production submodules (`egress`, `stateless`, `types`, and `validation`)
+    under `src/provider/request/`. The root explicitly re-exports every
+    `pub`, `pub(crate)`, and `pub(super)` item without globs or `mod.rs`, and
+    no effective visibility widened.
+
 ## 0.283.0 to 0.289.0: internal module decompositions
 
 **No action.** `0.284.0`–`0.288.0` are folded into this release.

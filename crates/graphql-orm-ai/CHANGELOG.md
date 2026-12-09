@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.297.0
+
+- **Internal structure (#506):**
+  - Decomposed the 789-line `src/provider/request.rs` monolith into a 14-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`) and 4 cohesive production submodules under
+    `src/provider/request/` (`egress`, `stateless`, `types`, and `validation`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    request validation, stateless conversation validation, approved-outcome
+    hashing, egress-byte/token accounting, web-domain or provider-reference
+    checks, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.289.0
 
 `0.284.0`–`0.288.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
