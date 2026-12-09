@@ -248,33 +248,85 @@ pub fn graphql_policy_object(args: TokenStream, input: TokenStream) -> TokenStre
     }
 }
 
-#[proc_macro_attribute]
-/// Select an entity's explicit backend from the consuming crate's backend feature.
-///
-/// This is intended for reusable companion crates that expose mutually
-/// exclusive `sqlite`, `postgres`, and `mssql` features while depending on a
-/// `graphql-orm` instance whose features may be unified with other workspace
-/// consumers. The attribute accepts the same arguments as `graphql_entity`
-/// except `backend`, which it supplies itself. Put options exclusive to SQL
-/// Server in an optional `mssql(...)` argument.
-pub fn backend_selected_graphql_entity(args: TokenStream, input: TokenStream) -> TokenStream {
-    let options = parse_macro_input!(args with syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated);
-    let input = parse_macro_input!(input as syn::ItemStruct);
+fn is_valid_cargo_feature_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphanumeric() || first == '_') {
+        return false;
+    }
+    chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+' | '.'))
+}
+
+fn expand_backend_selected_graphql_entity(
+    args: proc_macro2::TokenStream,
+    input: proc_macro2::TokenStream,
+) -> syn::Result<proc_macro2::TokenStream> {
+    let options = syn::parse::Parser::parse2(
+        syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+        args,
+    )?;
+    let input: syn::ItemStruct = syn::parse2(input)?;
     let mut shared = Vec::new();
     let mut mssql_options = None;
+    let mut mssql_feature: Option<syn::LitStr> = None;
     for option in options {
         match option {
             syn::Meta::List(list) if list.path.is_ident("mssql") && mssql_options.is_none() => {
                 mssql_options = Some(list.tokens);
             }
             option if option.path().is_ident("mssql") => {
-                return syn::Error::new_spanned(option, "expected a single mssql(...) argument")
-                    .to_compile_error()
-                    .into();
+                return Err(syn::Error::new_spanned(
+                    option,
+                    "expected a single mssql(...) argument",
+                ));
+            }
+            syn::Meta::NameValue(nv)
+                if nv.path.is_ident("mssql_feature") && mssql_feature.is_none() =>
+            {
+                let syn::Expr::Lit(syn::ExprLit {
+                    attrs,
+                    lit: syn::Lit::Str(lit),
+                }) = nv.value
+                else {
+                    return Err(syn::Error::new_spanned(
+                        nv.value,
+                        "expected a string literal for mssql_feature, e.g. mssql_feature = \"_mssql\"",
+                    ));
+                };
+                if !attrs.is_empty() {
+                    return Err(syn::Error::new_spanned(
+                        &attrs[0],
+                        "unexpected attribute on mssql_feature literal",
+                    ));
+                }
+                let value = lit.value();
+                if !is_valid_cargo_feature_name(&value) {
+                    return Err(syn::Error::new(
+                        lit.span(),
+                        "mssql_feature must be a valid non-empty Cargo feature name (starting with an ASCII alphanumeric character or `_`, followed by ASCII alphanumerics, `_`, `-`, `+`, or `.`)",
+                    ));
+                }
+                if matches!(value.as_str(), "sqlite" | "postgres") {
+                    return Err(syn::Error::new(
+                        lit.span(),
+                        "mssql_feature cannot be \"sqlite\" or \"postgres\" because those features already select other backends",
+                    ));
+                }
+                mssql_feature = Some(lit);
+            }
+            option if option.path().is_ident("mssql_feature") => {
+                return Err(syn::Error::new_spanned(
+                    option,
+                    "expected a single mssql_feature = \"...\" argument",
+                ));
             }
             option => shared.push(option),
         }
     }
+    let mssql_feature_lit =
+        mssql_feature.unwrap_or_else(|| syn::LitStr::new("mssql", proc_macro2::Span::call_site()));
     let args = quote::quote! { #(#shared,)* };
     let mut sqlite = input.clone();
     sqlite.attrs.push(syn::parse_quote!(
@@ -288,17 +340,41 @@ pub fn backend_selected_graphql_entity(args: TokenStream, input: TokenStream) ->
     mssql.attrs.push(syn::parse_quote!(
         #[graphql_entity(backend = "mssql", #args #mssql_options)]
     ));
-    quote::quote! {
+    Ok(quote::quote! {
         #[cfg(feature = "sqlite")]
         #sqlite
 
         #[cfg(feature = "postgres")]
         #postgres
 
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = #mssql_feature_lit)]
         #mssql
+    })
+}
+
+#[proc_macro_attribute]
+/// Select an entity's explicit backend from the consuming crate's backend feature.
+///
+/// This is intended for reusable companion crates that expose mutually
+/// exclusive `sqlite`, `postgres`, and SQL Server features while depending on a
+/// `graphql-orm` instance whose features may be unified with other workspace
+/// consumers. The attribute accepts the same arguments as `graphql_entity`
+/// except `backend`, which it supplies itself. Put options exclusive to SQL
+/// Server in an optional `mssql(...)` argument.
+///
+/// By default, the SQL Server branch is gated on `#[cfg(feature = "mssql")]`,
+/// matching single-feature SQL Server consumers that expose one `mssql` feature
+/// forwarded to either `graphql-orm/mssql` or `graphql-orm/mssql-rustls`.
+/// Companion crates that expose both `mssql` and `mssql-rustls` through a
+/// shared internal feature (such as `_mssql`) can pass
+/// `mssql_feature = "_mssql"` to gate the SQL Server branch on
+/// `#[cfg(feature = "_mssql")]` instead. `mssql_feature` is consumed by this
+/// attribute and is never forwarded into `#[graphql_entity(...)]`.
+pub fn backend_selected_graphql_entity(args: TokenStream, input: TokenStream) -> TokenStream {
+    match expand_backend_selected_graphql_entity(args.into(), input.into()) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
     }
-    .into()
 }
 
 #[proc_macro_derive(
@@ -808,3 +884,229 @@ pub fn graphql_orm_root_fields(args: TokenStream, input: TokenStream) -> TokenSt
 }
 
 mod dependent_deletes;
+
+#[cfg(test)]
+mod tests {
+    use super::expand_backend_selected_graphql_entity;
+    use quote::quote;
+
+    fn sample_struct() -> proc_macro2::TokenStream {
+        quote! {
+            #[derive(GraphQLEntity, Clone, Debug)]
+            pub struct SampleRecord {
+                #[primary_key]
+                pub id: String,
+            }
+        }
+    }
+
+    #[test]
+    fn default_omitted_mssql_feature_emits_byte_identical_mssql_cfg() {
+        let expanded = expand_backend_selected_graphql_entity(
+            quote! {
+                table = "sample_records",
+                plural = "SampleRecords",
+                mssql(schema_policy = "external_writable", exact_string_filters = true)
+            },
+            sample_struct(),
+        )
+        .expect("default expansion should succeed");
+
+        let expected = quote! {
+            #[cfg(feature = "sqlite")]
+            #[derive(GraphQLEntity, Clone, Debug)]
+            #[graphql_entity(backend = "sqlite", table = "sample_records", plural = "SampleRecords",)]
+            pub struct SampleRecord {
+                #[primary_key]
+                pub id: String,
+            }
+
+            #[cfg(feature = "postgres")]
+            #[derive(GraphQLEntity, Clone, Debug)]
+            #[graphql_entity(backend = "postgres", table = "sample_records", plural = "SampleRecords",)]
+            pub struct SampleRecord {
+                #[primary_key]
+                pub id: String,
+            }
+
+            #[cfg(feature = "mssql")]
+            #[derive(GraphQLEntity, Clone, Debug)]
+            #[graphql_entity(
+                backend = "mssql",
+                table = "sample_records",
+                plural = "SampleRecords",
+                schema_policy = "external_writable",
+                exact_string_filters = true
+            )]
+            pub struct SampleRecord {
+                #[primary_key]
+                pub id: String,
+            }
+        };
+
+        assert_eq!(expanded.to_string(), expected.to_string());
+    }
+
+    #[test]
+    fn explicit_mssql_feature_emits_custom_cfg_and_strips_argument() {
+        let expanded = expand_backend_selected_graphql_entity(
+            quote! {
+                mssql_feature = "_mssql",
+                table = "sample_records",
+                plural = "SampleRecords",
+                mssql(schema_policy = "external_writable", exact_string_filters = true)
+            },
+            sample_struct(),
+        )
+        .expect("explicit mssql_feature expansion should succeed");
+
+        let expected = quote! {
+            #[cfg(feature = "sqlite")]
+            #[derive(GraphQLEntity, Clone, Debug)]
+            #[graphql_entity(backend = "sqlite", table = "sample_records", plural = "SampleRecords",)]
+            pub struct SampleRecord {
+                #[primary_key]
+                pub id: String,
+            }
+
+            #[cfg(feature = "postgres")]
+            #[derive(GraphQLEntity, Clone, Debug)]
+            #[graphql_entity(backend = "postgres", table = "sample_records", plural = "SampleRecords",)]
+            pub struct SampleRecord {
+                #[primary_key]
+                pub id: String,
+            }
+
+            #[cfg(feature = "_mssql")]
+            #[derive(GraphQLEntity, Clone, Debug)]
+            #[graphql_entity(
+                backend = "mssql",
+                table = "sample_records",
+                plural = "SampleRecords",
+                schema_policy = "external_writable",
+                exact_string_filters = true
+            )]
+            pub struct SampleRecord {
+                #[primary_key]
+                pub id: String,
+            }
+        };
+
+        assert_eq!(expanded.to_string(), expected.to_string());
+        assert!(!expanded.to_string().contains("mssql_feature"));
+    }
+
+    #[test]
+    fn valid_cargo_feature_names_are_accepted_for_mssql_feature() {
+        for feature in [
+            "_mssql",
+            "mssql",
+            "mssql-rustls",
+            "sql_server.v2+tls",
+            "2fa",
+        ] {
+            let expanded = expand_backend_selected_graphql_entity(
+                quote! {
+                    table = "sample_records",
+                    plural = "SampleRecords",
+                    mssql_feature = #feature
+                },
+                sample_struct(),
+            )
+            .unwrap_or_else(|err| panic!("expected `{feature}` to be accepted: {err}"));
+            let expected_cfg = quote! { #[cfg(feature = #feature)] }.to_string();
+            assert!(
+                expanded.to_string().contains(&expected_cfg),
+                "expected `{expected_cfg}` in expansion for `{feature}`"
+            );
+            assert!(!expanded.to_string().contains("mssql_feature"));
+        }
+    }
+
+    #[test]
+    fn invalid_empty_and_duplicate_mssql_feature_arguments_return_errors() {
+        let invalid_cases = [
+            (
+                "empty string",
+                quote! { mssql_feature = "", table = "sample_records" },
+            ),
+            (
+                "whitespace only",
+                quote! { mssql_feature = "   ", table = "sample_records" },
+            ),
+            (
+                "leading whitespace",
+                quote! { mssql_feature = " _mssql", table = "sample_records" },
+            ),
+            (
+                "trailing whitespace",
+                quote! { mssql_feature = "_mssql ", table = "sample_records" },
+            ),
+            (
+                "internal whitespace",
+                quote! { mssql_feature = "mssql rustls", table = "sample_records" },
+            ),
+            (
+                "leading hyphen",
+                quote! { mssql_feature = "-mssql", table = "sample_records" },
+            ),
+            (
+                "leading dot",
+                quote! { mssql_feature = ".mssql", table = "sample_records" },
+            ),
+            (
+                "leading plus",
+                quote! { mssql_feature = "+mssql", table = "sample_records" },
+            ),
+            (
+                "dep syntax",
+                quote! { mssql_feature = "dep:mssql", table = "sample_records" },
+            ),
+            (
+                "slash syntax",
+                quote! { mssql_feature = "mssql/rustls", table = "sample_records" },
+            ),
+            (
+                "control character",
+                quote! { mssql_feature = "_mssql\n", table = "sample_records" },
+            ),
+            (
+                "collides with sqlite",
+                quote! { mssql_feature = "sqlite", table = "sample_records" },
+            ),
+            (
+                "collides with postgres",
+                quote! { mssql_feature = "postgres", table = "sample_records" },
+            ),
+            (
+                "non-string integer",
+                quote! { mssql_feature = 123, table = "sample_records" },
+            ),
+            (
+                "non-string bool",
+                quote! { mssql_feature = true, table = "sample_records" },
+            ),
+            (
+                "bare path",
+                quote! { mssql_feature, table = "sample_records" },
+            ),
+            (
+                "list syntax",
+                quote! { mssql_feature("_mssql"), table = "sample_records" },
+            ),
+            (
+                "duplicate mssql_feature",
+                quote! { mssql_feature = "_mssql", mssql_feature = "mssql", table = "sample_records" },
+            ),
+        ];
+
+        for (label, args) in invalid_cases {
+            let err = expand_backend_selected_graphql_entity(args, sample_struct())
+                .expect_err(&format!("case `{label}` must be rejected"));
+            assert!(
+                !err.to_string().is_empty(),
+                "case `{label}` must produce a non-empty diagnostic"
+            );
+        }
+    }
+}

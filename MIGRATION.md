@@ -10,6 +10,27 @@ supersedes: []
 
 # Migration Guide
 
+## 0.323.0: Custom SQL Server feature selection in backend_selected_graphql_entity
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Existing
+`#[backend_selected_graphql_entity(...)]` call sites that omit `mssql_feature`
+continue to emit `#[cfg(feature = "mssql")]` byte-identically, and runtime
+APIs, GraphQL SDL, catalogues, and migration plans are unchanged.
+
+- **Optional `mssql_feature` for multi-TLS companion crates (fixes #1307):**
+  companion crates that expose a single `mssql` feature forwarded to either
+  `graphql-orm/mssql` or `graphql-orm/mssql-rustls` need no change. Companion
+  crates that expose both `mssql` and `mssql-rustls` backed by a shared
+  internal feature (for example `_mssql`) can now pass
+  `mssql_feature = "_mssql"` on `#[backend_selected_graphql_entity(...)]` so
+  the SQL Server entity branch is gated on `#[cfg(feature = "_mssql")]` instead
+  of `#[cfg(feature = "mssql")]`.
+- **Compile-time validation:** `mssql_feature` must be a single valid non-empty
+  Cargo feature name string literal (and cannot collide with `"sqlite"` or
+  `"postgres"`). Invalid, empty, or duplicate `mssql_feature` arguments fail at
+  compile time with a spanned `syn::Error`, and `mssql_feature` is stripped
+  before emitting `#[graphql_entity(...)]`.
+
 ## 0.322.0: Macro hygiene, attribute validation, and sanitized relation database lookups
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Existing

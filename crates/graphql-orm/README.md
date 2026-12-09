@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.323.0 aligns with `graphql-orm-macros` 0.323.0 (optional
+`mssql_feature = "<feature-name>"` argument on
+`#[backend_selected_graphql_entity(...)]` for companion crates exposing both
+`mssql` and `mssql-rustls`, fixes #1307) with multi-backend regression coverage
+across `sqlite`, `postgres`, `mssql`, `mssql-rustls`, and `compile_ui`; runtime
+APIs and GraphQL SDL are unchanged. See
+[Migration](../../MIGRATION.md#03230-custom-sql-server-feature-selection-in-backend_selected_graphql_entity).
+
 Version 0.322.0 aligns with `graphql-orm-macros` 0.322.0 (macro hygiene,
 `default_sort` and `spatial(...)` validation, sanitized missing-database
 lookups in generated relation filter/order preparation, and proc-macro

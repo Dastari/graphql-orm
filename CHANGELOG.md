@@ -14,6 +14,32 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.323.0
+
+- **No action** (fixes #1307). Extend `#[backend_selected_graphql_entity(...)]`
+  with optional `mssql_feature = "<feature-name>"` support for multi-TLS SQL
+  Server consumers:
+  - `graphql-orm-macros`:
+    - Add an optional `mssql_feature = "<feature-name>"` argument to
+      `#[backend_selected_graphql_entity(...)]` (defaulting to `"mssql"` when
+      omitted, keeping existing expansions byte-identical) so companion crates
+      exposing both `mssql` and `mssql-rustls` through a shared internal feature
+      (such as `_mssql`) can gate their SQL Server entity branch on
+      `#[cfg(feature = "_mssql")]`.
+    - Validate `mssql_feature` at compile time, rejecting empty, whitespace,
+      invalid Cargo feature names, `"sqlite"`/`"postgres"` collisions,
+      non-string forms, and duplicate `mssql_feature` arguments with a spanned
+      `syn::Error`, and strip `mssql_feature` before emitting
+      `#[graphql_entity(...)]`.
+    - Update `crates/graphql-orm-macros/README.md` and rustdoc on
+      `backend_selected_graphql_entity` with single-feature vs multi-TLS
+      consumer guidance.
+  - `graphql-orm`: version alignment to `0.323.0` with regression coverage in
+    `backend_selected_graphql_entity` (verified across `sqlite`, `postgres`,
+    `mssql`, and `mssql-rustls`) and `compile_ui` (no runtime API or SDL
+    changes).
+  [Migration](MIGRATION.md#03230-custom-sql-server-feature-selection-in-backend_selected_graphql_entity)
+
 ## Unreleased - ORM/macros 0.322.0
 
 - **No action** (refs #542). Harden proc-macro hygiene, attribute validation,

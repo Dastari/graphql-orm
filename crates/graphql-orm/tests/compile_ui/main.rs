@@ -7,6 +7,7 @@
 mod ui;
 
 mod append_only_ui;
+mod backend_selected_entity_ui;
 mod backend_selection_ui;
 mod composite_relations_ui;
 mod composite_write_unavailable_ui;
