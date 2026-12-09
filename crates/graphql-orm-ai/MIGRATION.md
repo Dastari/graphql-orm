@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.289.0 to 0.296.0: internal `orm_subscription_waits/outcomes` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, claim release and closure, cursor
+advancement, event and limit outcome queueing, principal rehydration, rule and
+egress authorization, audit logging, content-protection and checkpoint hashing,
+transactional CAS adoption persistence, feature-gate invariants, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_subscription_waits/outcomes.rs` is now a 7-line Rust 2018+ module
+    root with 4 production submodules (`close`, `persist`, `queue`, and
+    `release`) under `src/orm_subscription_waits/outcomes/`.
+  - There are no glob re-exports and no `mod.rs`, with no effective visibility
+    widened (prior `pub(super)` service methods remain
+    `pub(in crate::orm_subscription_waits)`, `queue_outcome` remains private,
+    and `PreparedWaitAdoption` and `persist_adoption` stay `pub(super)` inside
+    `orm_subscription_waits::outcomes`).
+  - All public types, methods, error contracts, feature gates, and security
+    invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.283.0 to 0.289.0: internal module decompositions
 
 **No action.** `0.284.0`–`0.288.0` are folded into this release.

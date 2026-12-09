@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.296.0
+
+- **Internal structure (#506):**
+  - Decomposed the 711-line `src/orm_subscription_waits/outcomes.rs` monolith
+    into a 7-line Rust 2018+ module root (no glob re-exports, no `mod.rs`, no
+    effective visibility widened) and 4 cohesive production submodules under
+    `src/orm_subscription_waits/outcomes/` (`close`, `persist`, `queue`, and
+    `release`).
+  - No public Rust API, SemVer, GraphQL SDL, claim release or closure, cursor
+    advancement, event/limit outcome queueing, egress authorization or audit
+    recording, content-protection or checkpoint hashing, transactional CAS
+    adoption persistence, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.289.0
 
 `0.284.0`–`0.288.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
