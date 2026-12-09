@@ -10,6 +10,58 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.316.0
+
+`0.308.0`–`0.315.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine internal monoliths are decomposed into
+  thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and cohesive
+  submodules, with no effective visibility widened.
+  - `src/orm_supervised_coordinator/execution.rs` (749 lines, #1345): 6-line
+    root and 4 submodules under `execution/` (`runner`, `preflight`,
+    `provider`, and `observation`). The turn-step lifecycle is extracted into
+    staged `pub(super)` helpers and a shared post-consume rule-fencing helper
+    while preserving `pub(in crate::orm_supervised_coordinator)` visibility on
+    `AiSupervisedAgentCoordinator::execute_turn` and exact `heap_future`
+    framing, lease/budget/approval fencing, and drop ordering before unstarted
+    replanning.
+  - `src/orm_provider_output.rs` (865 lines, #1346): 18-line root, 5
+    production submodules under `orm_provider_output/` (`types`, `blocks`,
+    `protection`, `background`, and `service`), and an extracted `tests`
+    submodule. `OrmAiProviderOutputService::protect` delegates to the shared
+    `protect_value`. All `provider-openai-core` feature gates,
+    content-protection checks, session-binding validation, and error contracts
+    are preserved verbatim.
+  - `src/orm_session_retention/stored_responses.rs` (679 lines, #1343): 22-line
+    root and 6 submodules under `stored_responses/` (`claim`, `cleanup`,
+    `ledger`, `release`, `settle`, and `state`).
+  - `src/provider/context.rs` (713 lines, #1348): 10-line root and 5 submodules
+    under `context/` (`bindings`, `dispatch`, `permissions`, `types`, and
+    `validation`).
+  - `src/principal_projection.rs` (702 lines, #1349): 28-line root and 4
+    submodules under `principal_projection/` (`projection`, `resolution`,
+    `admission`, and `#[cfg(test)] tests`). The `project_boundaries`
+    architectural guard test in
+    `tests/ai_contracts_and_graphql/project_boundaries.rs` is narrowed so raw
+    `CurrentPrincipalResolver` ownership is allowed only in
+    `src/principal_projection/resolution.rs`.
+  - `src/restore.rs` (695 lines, #1347): 19-line root and 4 submodules under
+    `restore/` (`audits`, `facts`, `plan`, and `reconciler`).
+  - `src/approvals.rs` (750 lines, #1351): 25-line root, 6 production
+    submodules under `approvals/` (`access`, `binding`, `grant`, `roots`,
+    `service`, and `types`), and 1 unit-test submodule (`preview_bound_tests`).
+  - `src/orm_background/types.rs` (746 lines, #1352): 26-line root and 5
+    submodules under `types/` (`claim`, `limits`, `outcomes`,
+    `retrieval_route`, and `submission`).
+  - `src/orm_inbox.rs` (697 lines, #1350): 12-line root and 5 new submodules
+    under `orm_inbox/` (`append`, `page`, `pruning_service`, `service`, and
+    `stream`) alongside the existing `pruning` submodule.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence, turn
+  execution, provider-output, session-retention, provider-context, principal
+  projection, restore, approval, background, inbox, authorization, or
+  behavioral changes.
+
 ## Unreleased - 0.307.0
 
 `0.299.0`–`0.306.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
