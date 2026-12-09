@@ -128,6 +128,14 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02830-to-02930-internal-providerscodex_app_serverregistration-module-decomposition)
 
+- **No action** — AI 0.294.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes the internal `orm_background/terminal.rs` monolith into a thin Rust
+  2018+ module root and 4 production submodules (`commit`, `output`, `service`,
+  and `validation`) with no glob re-exports, no `mod.rs`, and no effective
+  visibility widened, with no public Rust API, GraphQL SDL, persistence, or
+  behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02830-to-02940-internal-orm_backgroundterminal-module-decomposition)
+
 - **Action needed** — AI 0.283.0 (`0.277.0`–`0.282.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` `0.90.0` -> `0.91.0`): stop or drain active AI
   workers before upgrading and do not run mixed versions against one store
