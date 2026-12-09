@@ -10,6 +10,28 @@ supersedes: []
 
 # Migration Guide
 
+## 0.289.0 to 0.298.0: internal `orm_approvals/wait_reconciliation` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, approval-wait reconciliation
+semantics, transaction boundaries, principal rehydration, content-protection
+policy enforcement, scan-cursor paging, deployment limits, runtime behavior,
+and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_approvals/wait_reconciliation.rs` is now an 8-line Rust 2018+
+    module root with 4 cohesive submodules (`service`, `reconcile`, `snapshot`,
+    and `protection`) under `src/orm_approvals/wait_reconciliation/`.
+  - The module root explicitly re-exports
+    `OrmAiApprovalWaitReconciliationService` without glob re-exports, preserves
+    exact `pub(in crate::orm_approvals)` visibility for fields previously
+    `pub(super)` in `wait_reconciliation.rs`, and keeps prior private fields
+    and helper methods scoped to `wait_reconciliation` (`pub(super)`) with no
+    effective visibility widened.
+- All public types, methods, error contracts, feature gates, and security
+  invariants remain unchanged. No public Rust API, GraphQL SDL, schema, or data
+  migration is needed.
+
 ## 0.283.0 to 0.289.0: internal module decompositions
 
 **No action.** `0.284.0`–`0.288.0` are folded into this release.

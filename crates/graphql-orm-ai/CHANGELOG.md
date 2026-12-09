@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.298.0
+
+- **Internal structure (#506):**
+  - Decomposed the 671-line `src/orm_approvals/wait_reconciliation.rs` monolith
+    into an 8-line Rust 2018+ module root with an explicit visibility-preserving
+    re-export (no glob re-exports, no `mod.rs`, no effective visibility
+    widened) and 4 cohesive submodules under
+    `src/orm_approvals/wait_reconciliation/` (`service`, `reconcile`,
+    `snapshot`, and `protection`).
+  - No public Rust API, SemVer, GraphQL SDL, transaction, approval-wait
+    reconciliation, principal resolution, content-protection policy,
+    scan-cursor, limit, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.289.0
 
 `0.284.0`–`0.288.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
