@@ -24,9 +24,11 @@ formats are unchanged.
   schema omits `Database<B>`.
 - **Stricter nested attribute and `default_sort` validation:** unknown options
   inside `#[graphql_orm(spatial(...))]` and malformed `default_sort` clauses
-  (empty/whitespace-only, control characters, `;`, `--`, `/*`, `*/`) now fail at
-  compile time with a spanned `syn::Error`; previously discarded field-attribute
-  parse errors now propagate instead of being ignored.
+  (empty/whitespace-only, non-whitespace control characters, or raw `;`, `--`,
+  `/*`, `*/` sequences, including inside quoted names or string literals) now
+  fail at compile time with a spanned `syn::Error` (standard SQL whitespace
+  `\t`, `\n`, and `\r` in multi-line clauses remains accepted); previously
+  discarded field-attribute parse errors now propagate instead of being ignored.
 - **Prelude hygiene and panic avoidance:** emitted `String`, `Into`, `Some`,
   `vec!`, and `format!` references are fully qualified against user-crate
   shadowing, and remaining proc-macro `panic!` / bare `.unwrap()` paths are

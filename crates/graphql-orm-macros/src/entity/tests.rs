@@ -824,7 +824,6 @@ mod default_sort_tests {
             "id ASC /* comment */",
             "id ASC */",
             "id\0ASC",
-            "id\nASC",
         ] {
             let input: DeriveInput = parse_quote! {
                 #[graphql_entity(backend = "sqlite", table = "records", default_sort = #bad)]
@@ -840,6 +839,19 @@ mod default_sort_tests {
                 err.contains("default_sort must be a non-empty SQL ORDER BY clause"),
                 "{bad:?}: {err}"
             );
+        }
+
+        for ok in ["id\nASC", "id\tDESC,\r\n  id ASC"] {
+            let input: DeriveInput = parse_quote! {
+                #[graphql_entity(backend = "sqlite", table = "records", default_sort = #ok)]
+                struct Record {
+                    #[primary_key]
+                    id: String,
+                }
+            };
+            generate_graphql_entity(&input).unwrap_or_else(|err| {
+                panic!("expected multi-line default_sort `{ok:?}` to succeed: {err}")
+            });
         }
     }
 

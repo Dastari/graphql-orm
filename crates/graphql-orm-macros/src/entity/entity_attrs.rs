@@ -1186,7 +1186,9 @@ pub(super) fn validate_graphql_order_name(value: &str, span: proc_macro2::Span) 
 pub(super) fn validate_default_sort(value: &str, span: proc_macro2::Span) -> syn::Result<()> {
     if value.trim().is_empty()
         || value.len() > 4096
-        || value.chars().any(char::is_control)
+        || value
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
         || value.contains(';')
         || value.contains("--")
         || value.contains("/*")
