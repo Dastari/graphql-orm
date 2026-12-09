@@ -1104,7 +1104,8 @@ See the [session reliability adoption contract](docs/session-reliability-adoptio
 | --- | --- | --- |
 | `sqlite` | Yes | Managed schema and runtime lane. |
 | `postgres` | No | PostgreSQL lane. |
-| `mssql` | No | Durable runtime on an externally provisioned SQL Server schema. |
+| `mssql` | No | Durable runtime on an externally provisioned SQL Server schema using `native-tls`. |
+| `mssql-rustls` | No | Durable runtime on an externally provisioned SQL Server schema using `rustls` with `ring` (no `native-tls`, OpenSSL, or `aws-lc-sys`); mutually exclusive with `mssql`. |
 | `provider-*` | No | Opt-in OpenAI, Anthropic, xAI, Ollama, or managed OpenAI-compatible adapters. |
 | `local-harness` | No | Installed sandboxed JSON-lines v2 driver; not a generic subprocess launcher. |
 | `provider-codex-app-server` | No | Experimental local adapter; deployment owns sandboxing, credentials, and network policy. |

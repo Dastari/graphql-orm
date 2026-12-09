@@ -3,14 +3,37 @@
 use graphql_orm::prelude::*;
 
 /// Scope/user budget counters and hard limits.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_budget_policies",
-    plural = "GraphqlOrmAiBudgetPolicies",
-    default_sort = "updated_at DESC",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_budget_policies",
+        plural = "GraphqlOrmAiBudgetPolicies",
+        default_sort = "updated_at DESC"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_budget_policies",
+        plural = "GraphqlOrmAiBudgetPolicies",
+        default_sort = "updated_at DESC"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_budget_policies",
+        plural = "GraphqlOrmAiBudgetPolicies",
+        default_sort = "updated_at DESC",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiBudgetPolicyRecord {
     /// Random for interactive policies; derived from the deployment actor and
@@ -47,16 +70,43 @@ pub(crate) struct AiBudgetPolicyRecord {
 }
 
 /// Immutable provider/model token pricing version.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_pricing_policies",
-    plural = "GraphqlOrmAiPricingPolicies",
-    default_sort = "created_at DESC",
-    append_only = true,
-    keyset = "created_at desc, id desc",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_pricing_policies",
+        plural = "GraphqlOrmAiPricingPolicies",
+        default_sort = "created_at DESC",
+        append_only = true,
+        keyset = "created_at desc, id desc"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_pricing_policies",
+        plural = "GraphqlOrmAiPricingPolicies",
+        default_sort = "created_at DESC",
+        append_only = true,
+        keyset = "created_at desc, id desc"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_pricing_policies",
+        plural = "GraphqlOrmAiPricingPolicies",
+        default_sort = "created_at DESC",
+        append_only = true,
+        keyset = "created_at desc, id desc",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiPricingPolicyRecord {
     #[primary_key]
@@ -92,16 +142,43 @@ pub(crate) struct AiPricingPolicyRecord {
 }
 
 /// Atomically maintained budget usage for one policy/time window.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_budget_counters",
-    plural = "GraphqlOrmAiBudgetCounters",
-    default_sort = "period_started_at DESC",
-    unique_composite = "budget_policy_id, period_key",
-    upsert = "budget_policy_id, period_key",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_budget_counters",
+        plural = "GraphqlOrmAiBudgetCounters",
+        default_sort = "period_started_at DESC",
+        unique_composite = "budget_policy_id, period_key",
+        upsert = "budget_policy_id, period_key"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_budget_counters",
+        plural = "GraphqlOrmAiBudgetCounters",
+        default_sort = "period_started_at DESC",
+        unique_composite = "budget_policy_id, period_key",
+        upsert = "budget_policy_id, period_key"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_budget_counters",
+        plural = "GraphqlOrmAiBudgetCounters",
+        default_sort = "period_started_at DESC",
+        unique_composite = "budget_policy_id, period_key",
+        upsert = "budget_policy_id, period_key",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiBudgetCounterRecord {
     #[primary_key]
@@ -133,20 +210,55 @@ pub(crate) struct AiBudgetCounterRecord {
 }
 
 /// Exact provider-call capacity held across all applicable budget counters.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_budget_reservations",
-    plural = "GraphqlOrmAiBudgetReservations",
-    default_sort = "created_at DESC",
-    unique_composite = "principal_kind, principal_subject, idempotency_key",
-    index(
+#[derive(
+    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_budget_reservations",
+        plural = "GraphqlOrmAiBudgetReservations",
+        default_sort = "created_at DESC",
+        unique_composite = "principal_kind, principal_subject, idempotency_key",
+        index(
+        name = "idx_graphql_orm_ai_budget_reservations_scope_state",
+        columns = ["scope_kind", "scope_id", "tenant_id", "state", "expires_at"],
+        directions = ["asc", "asc", "asc", "asc", "asc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_budget_reservations",
+        plural = "GraphqlOrmAiBudgetReservations",
+        default_sort = "created_at DESC",
+        unique_composite = "principal_kind, principal_subject, idempotency_key",
+        index(
+        name = "idx_graphql_orm_ai_budget_reservations_scope_state",
+        columns = ["scope_kind", "scope_id", "tenant_id", "state", "expires_at"],
+        directions = ["asc", "asc", "asc", "asc", "asc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_budget_reservations",
+        plural = "GraphqlOrmAiBudgetReservations",
+        default_sort = "created_at DESC",
+        unique_composite = "principal_kind, principal_subject, idempotency_key",
+        index(
         name = "idx_graphql_orm_ai_budget_reservations_scope_state",
         columns = ["scope_kind", "scope_id", "tenant_id", "state", "expires_at"],
         directions = ["asc", "asc", "asc", "asc", "asc"]
     ),
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiBudgetReservationRecord {
     #[primary_key]
@@ -209,21 +321,58 @@ pub(crate) struct AiBudgetReservationRecord {
 }
 
 /// Append-oriented provider/model usage and cost fact.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_usage_entries",
-    plural = "GraphqlOrmAiUsageEntries",
-    default_sort = "created_at DESC",
-    append_only = true,
-    keyset = "created_at desc, id desc",
-    index(
+#[derive(
+    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_usage_entries",
+        plural = "GraphqlOrmAiUsageEntries",
+        default_sort = "created_at DESC",
+        append_only = true,
+        keyset = "created_at desc, id desc",
+        index(
+        name = "idx_graphql_orm_ai_usage_entries_created_id",
+        columns = ["created_at", "id"],
+        directions = ["desc", "desc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_usage_entries",
+        plural = "GraphqlOrmAiUsageEntries",
+        default_sort = "created_at DESC",
+        append_only = true,
+        keyset = "created_at desc, id desc",
+        index(
+        name = "idx_graphql_orm_ai_usage_entries_created_id",
+        columns = ["created_at", "id"],
+        directions = ["desc", "desc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_usage_entries",
+        plural = "GraphqlOrmAiUsageEntries",
+        default_sort = "created_at DESC",
+        append_only = true,
+        keyset = "created_at desc, id desc",
+        index(
         name = "idx_graphql_orm_ai_usage_entries_created_id",
         columns = ["created_at", "id"],
         directions = ["desc", "desc"]
     ),
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiUsageEntryRecord {
     #[primary_key]
@@ -272,22 +421,61 @@ pub(crate) struct AiUsageEntryRecord {
 
 /// Append-oriented, consent-gated external harness usage fact ingested with
 /// scope-isolated idempotent deduplication (`scope_key`, `dedupe_key`).
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_external_usage_entries",
-    plural = "GraphqlOrmAiExternalUsageEntries",
-    default_sort = "recorded_at DESC",
-    append_only = true,
-    keyset = "recorded_at desc, id desc",
-    unique_composite = "scope_key, dedupe_key",
-    index(
+#[derive(
+    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_external_usage_entries",
+        plural = "GraphqlOrmAiExternalUsageEntries",
+        default_sort = "recorded_at DESC",
+        append_only = true,
+        keyset = "recorded_at desc, id desc",
+        unique_composite = "scope_key, dedupe_key",
+        index(
+        name = "idx_graphql_orm_ai_external_usage_scope_recorded",
+        columns = ["scope_key", "recorded_at", "id"],
+        directions = ["asc", "desc", "desc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_external_usage_entries",
+        plural = "GraphqlOrmAiExternalUsageEntries",
+        default_sort = "recorded_at DESC",
+        append_only = true,
+        keyset = "recorded_at desc, id desc",
+        unique_composite = "scope_key, dedupe_key",
+        index(
+        name = "idx_graphql_orm_ai_external_usage_scope_recorded",
+        columns = ["scope_key", "recorded_at", "id"],
+        directions = ["asc", "desc", "desc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_external_usage_entries",
+        plural = "GraphqlOrmAiExternalUsageEntries",
+        default_sort = "recorded_at DESC",
+        append_only = true,
+        keyset = "recorded_at desc, id desc",
+        unique_composite = "scope_key, dedupe_key",
+        index(
         name = "idx_graphql_orm_ai_external_usage_scope_recorded",
         columns = ["scope_key", "recorded_at", "id"],
         directions = ["asc", "desc", "desc"]
     ),
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiExternalUsageEntryRecord {
     #[primary_key]

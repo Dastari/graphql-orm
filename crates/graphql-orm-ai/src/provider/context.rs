@@ -164,7 +164,7 @@ impl ProviderRequestContext {
                 .verify(provider)
                 .await?;
         }
-        #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
+        #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "_mssql")))]
         let _ = provider;
         Ok(())
     }

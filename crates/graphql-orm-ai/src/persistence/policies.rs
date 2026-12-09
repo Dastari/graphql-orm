@@ -3,14 +3,37 @@
 use graphql_orm::prelude::*;
 
 /// Per-scope runtime and maturity policy.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_scope_policies",
-    plural = "GraphqlOrmAiScopePolicies",
-    default_sort = "updated_at DESC",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_scope_policies",
+        plural = "GraphqlOrmAiScopePolicies",
+        default_sort = "updated_at DESC"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_scope_policies",
+        plural = "GraphqlOrmAiScopePolicies",
+        default_sort = "updated_at DESC"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_scope_policies",
+        plural = "GraphqlOrmAiScopePolicies",
+        default_sort = "updated_at DESC",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiScopePolicyRecord {
     /// Policy ID.
@@ -40,14 +63,37 @@ pub(crate) struct AiScopePolicyRecord {
 }
 
 /// Scoped provider endpoint and credential-reference configuration.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_provider_profiles",
-    plural = "GraphqlOrmAiProviderProfiles",
-    default_sort = "display_name ASC",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_provider_profiles",
+        plural = "GraphqlOrmAiProviderProfiles",
+        default_sort = "display_name ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_provider_profiles",
+        plural = "GraphqlOrmAiProviderProfiles",
+        default_sort = "display_name ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_provider_profiles",
+        plural = "GraphqlOrmAiProviderProfiles",
+        default_sort = "display_name ASC",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiProviderProfileRecord {
     #[primary_key]
@@ -82,14 +128,37 @@ pub(crate) struct AiProviderProfileRecord {
 }
 
 /// Task-to-model route and bounded fallbacks.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_model_routes",
-    plural = "GraphqlOrmAiModelRoutes",
-    default_sort = "priority ASC",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_model_routes",
+        plural = "GraphqlOrmAiModelRoutes",
+        default_sort = "priority ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_model_routes",
+        plural = "GraphqlOrmAiModelRoutes",
+        default_sort = "priority ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_model_routes",
+        plural = "GraphqlOrmAiModelRoutes",
+        default_sort = "priority ASC",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiModelRouteRecord {
     #[primary_key]
@@ -119,14 +188,37 @@ pub(crate) struct AiModelRouteRecord {
 }
 
 /// Required per-scope content-protection choice and migration readiness.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_content_protection_policies",
-    plural = "GraphqlOrmAiContentProtectionPolicies",
-    default_sort = "effective_at DESC",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_content_protection_policies",
+        plural = "GraphqlOrmAiContentProtectionPolicies",
+        default_sort = "effective_at DESC"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_content_protection_policies",
+        plural = "GraphqlOrmAiContentProtectionPolicies",
+        default_sort = "effective_at DESC"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_content_protection_policies",
+        plural = "GraphqlOrmAiContentProtectionPolicies",
+        default_sort = "effective_at DESC",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiContentProtectionPolicyRecord {
     #[primary_key]
@@ -153,14 +245,37 @@ pub(crate) struct AiContentProtectionPolicyRecord {
 }
 
 /// Scope-controlled egress restrictions intersected with deployment limits.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_egress_policies",
-    plural = "GraphqlOrmAiEgressPolicies",
-    default_sort = "updated_at DESC",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_egress_policies",
+        plural = "GraphqlOrmAiEgressPolicies",
+        default_sort = "updated_at DESC"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_egress_policies",
+        plural = "GraphqlOrmAiEgressPolicies",
+        default_sort = "updated_at DESC"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_egress_policies",
+        plural = "GraphqlOrmAiEgressPolicies",
+        default_sort = "updated_at DESC",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiEgressPolicyRecord {
     #[primary_key]
@@ -186,14 +301,37 @@ pub(crate) struct AiEgressPolicyRecord {
 }
 
 /// Revocable purpose-bound egress consent containing no transferred content.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_egress_consents",
-    plural = "GraphqlOrmAiEgressConsents",
-    default_sort = "granted_at DESC",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_egress_consents",
+        plural = "GraphqlOrmAiEgressConsents",
+        default_sort = "granted_at DESC"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_egress_consents",
+        plural = "GraphqlOrmAiEgressConsents",
+        default_sort = "granted_at DESC"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_egress_consents",
+        plural = "GraphqlOrmAiEgressConsents",
+        default_sort = "granted_at DESC",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiEgressConsentRecord {
     #[primary_key]
@@ -219,14 +357,37 @@ pub(crate) struct AiEgressConsentRecord {
 }
 
 /// Default-deny tool exposure policy bound to an exact descriptor fingerprint.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_tool_policies",
-    plural = "GraphqlOrmAiToolPolicies",
-    default_sort = "updated_at DESC",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_tool_policies",
+        plural = "GraphqlOrmAiToolPolicies",
+        default_sort = "updated_at DESC"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_tool_policies",
+        plural = "GraphqlOrmAiToolPolicies",
+        default_sort = "updated_at DESC"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_tool_policies",
+        plural = "GraphqlOrmAiToolPolicies",
+        default_sort = "updated_at DESC",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiToolPolicyRecord {
     #[primary_key]
@@ -253,15 +414,40 @@ pub(crate) struct AiToolPolicyRecord {
 }
 
 /// Retention and purge behavior for one scope.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_retention_policies",
-    plural = "GraphqlOrmAiRetentionPolicies",
-    default_sort = "updated_at DESC",
-    unique_index = "scope_key",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_retention_policies",
+        plural = "GraphqlOrmAiRetentionPolicies",
+        default_sort = "updated_at DESC",
+        unique_index = "scope_key"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_retention_policies",
+        plural = "GraphqlOrmAiRetentionPolicies",
+        default_sort = "updated_at DESC",
+        unique_index = "scope_key"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_retention_policies",
+        plural = "GraphqlOrmAiRetentionPolicies",
+        default_sort = "updated_at DESC",
+        unique_index = "scope_key",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiRetentionPolicyRecord {
     #[primary_key]

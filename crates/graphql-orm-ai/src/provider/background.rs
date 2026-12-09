@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 #[cfg(all(
     feature = "provider-openai-core",
-    any(feature = "sqlite", feature = "postgres", feature = "mssql")
+    any(feature = "sqlite", feature = "postgres", feature = "_mssql")
 ))]
 use crate::AiError;
 use crate::{AiEgressCapability, AiEgressManifest, AuthorizedEgress};
@@ -310,7 +310,7 @@ impl ProviderBackgroundRetrievalBinding {
     #[allow(clippy::too_many_arguments)]
     #[cfg(all(
         feature = "provider-openai-core",
-        any(feature = "sqlite", feature = "postgres", feature = "mssql")
+        any(feature = "sqlite", feature = "postgres", feature = "_mssql")
     ))]
     pub(crate) fn new(
         submission_id: Uuid,
@@ -442,7 +442,7 @@ impl ProviderBackgroundRetrievalBinding {
             hasher.update(response_id.as_bytes());
             hex::encode(hasher.finalize())
         }
-        #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
+        #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "_mssql")))]
         {
             format!("{submission_id}:{response_id}")
         }
@@ -483,7 +483,7 @@ pub struct ProviderBackgroundRetrievalContext {
 impl ProviderBackgroundRetrievalContext {
     #[cfg(all(
         feature = "provider-openai-core",
-        any(feature = "sqlite", feature = "postgres", feature = "mssql")
+        any(feature = "sqlite", feature = "postgres", feature = "_mssql")
     ))]
     pub(crate) fn new(
         manifest: AiEgressManifest,

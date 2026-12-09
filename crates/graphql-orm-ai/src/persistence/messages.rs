@@ -29,7 +29,7 @@ use graphql_orm::prelude::*;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "graphql_orm_ai_messages",
@@ -40,7 +40,7 @@ use graphql_orm::prelude::*;
         exact_string_filters = true
     )
 )]
-#[cfg_attr(feature = "mssql", graphql_orm(conditional_index(
+#[cfg_attr(feature = "_mssql", graphql_orm(conditional_index(
     name = "idx_graphql_orm_ai_messages_session_id_client_message_id",
     columns = ["session_id", "client_message_id"],
     unique = true,
@@ -101,15 +101,40 @@ pub(crate) struct AiMessageRecord {
 }
 
 /// Windowable content block capped by runtime policy.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_message_blocks",
-    plural = "GraphqlOrmAiMessageBlocks",
-    default_sort = "block_index ASC",
-    keyset = "block_index asc, id asc",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_message_blocks",
+        plural = "GraphqlOrmAiMessageBlocks",
+        default_sort = "block_index ASC",
+        keyset = "block_index asc, id asc"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_message_blocks",
+        plural = "GraphqlOrmAiMessageBlocks",
+        default_sort = "block_index ASC",
+        keyset = "block_index asc, id asc"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_message_blocks",
+        plural = "GraphqlOrmAiMessageBlocks",
+        default_sort = "block_index ASC",
+        keyset = "block_index asc, id asc",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiMessageBlockRecord {
     /// Block ID.
@@ -138,15 +163,40 @@ pub(crate) struct AiMessageBlockRecord {
 }
 
 /// Quarantined/final attachment metadata; blob keys remain opaque.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_attachments",
-    plural = "GraphqlOrmAiAttachments",
-    default_sort = "created_at DESC",
-    keyset = "created_at desc, id desc",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_attachments",
+        plural = "GraphqlOrmAiAttachments",
+        default_sort = "created_at DESC",
+        keyset = "created_at desc, id desc"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_attachments",
+        plural = "GraphqlOrmAiAttachments",
+        default_sort = "created_at DESC",
+        keyset = "created_at desc, id desc"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_attachments",
+        plural = "GraphqlOrmAiAttachments",
+        default_sort = "created_at DESC",
+        keyset = "created_at desc, id desc",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiAttachmentRecord {
     #[primary_key]
@@ -204,15 +254,40 @@ pub(crate) struct AiAttachmentRecord {
 }
 
 /// Derived OCR, thumbnail, transcript, extracted text, or provider-file data.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_attachment_artifacts",
-    plural = "GraphqlOrmAiAttachmentArtifacts",
-    default_sort = "created_at ASC, id ASC",
-    keyset = "created_at asc, id asc",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_attachment_artifacts",
+        plural = "GraphqlOrmAiAttachmentArtifacts",
+        default_sort = "created_at ASC, id ASC",
+        keyset = "created_at asc, id asc"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_attachment_artifacts",
+        plural = "GraphqlOrmAiAttachmentArtifacts",
+        default_sort = "created_at ASC, id ASC",
+        keyset = "created_at asc, id asc"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_attachment_artifacts",
+        plural = "GraphqlOrmAiAttachmentArtifacts",
+        default_sort = "created_at ASC, id ASC",
+        keyset = "created_at asc, id asc",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiAttachmentArtifactRecord {
     #[primary_key]
@@ -258,17 +333,46 @@ pub(crate) struct AiAttachmentArtifactRecord {
 }
 
 /// Protected compacted context through a stable session sequence.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_context_checkpoints",
-    plural = "GraphqlOrmAiContextCheckpoints",
-    default_sort = "through_sequence DESC",
-    keyset = "through_sequence desc, id desc",
-    // One checkpoint per compacted session position.
-    unique_index = "session_id, through_sequence",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_context_checkpoints",
+        plural = "GraphqlOrmAiContextCheckpoints",
+        default_sort = "through_sequence DESC",
+        keyset = "through_sequence desc, id desc",
+        // One checkpoint per compacted session position.
+    unique_index = "session_id, through_sequence"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_context_checkpoints",
+        plural = "GraphqlOrmAiContextCheckpoints",
+        default_sort = "through_sequence DESC",
+        keyset = "through_sequence desc, id desc",
+        // One checkpoint per compacted session position.
+    unique_index = "session_id, through_sequence"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_context_checkpoints",
+        plural = "GraphqlOrmAiContextCheckpoints",
+        default_sort = "through_sequence DESC",
+        keyset = "through_sequence desc, id desc",
+        // One checkpoint per compacted session position.
+    unique_index = "session_id, through_sequence",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiContextCheckpointRecord {
     #[primary_key]
