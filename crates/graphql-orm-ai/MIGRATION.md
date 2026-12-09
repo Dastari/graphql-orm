@@ -10,6 +10,24 @@ supersedes: []
 
 # Migration Guide
 
+## 0.298.0 to 0.313.0: internal `restore` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, backup/restore snapshot facts,
+audit-completeness checks, restored-run disposition rules, fencing, restore
+hooks, error contracts, feature gates, runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/restore.rs` is now a 19-line Rust 2018+ module root with 4 cohesive
+    submodules under `src/restore/` (`audits`, `facts`, `plan`, and
+    `reconciler`).
+  - No glob re-exports, no `mod.rs`, and no visibility widened beyond what was
+    previously reachable.
+  - All public types, methods, error contracts, feature gates, and security
+    invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.289.0 to 0.298.0: Internal Module Decompositions
 
 **No action.** `0.290.0`–`0.297.0` are folded into this release.
