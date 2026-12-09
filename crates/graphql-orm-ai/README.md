@@ -10,15 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
-AI 0.314.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-decomposes the 750-line `src/approvals.rs` monolith into a 25-line Rust 2018+
-module root with 6 cohesive production submodules (`access`, `binding`,
-`grant`, `roots`, `service`, and `types`) and 1 unit-test submodule
-(`preview_bound_tests`) under `src/approvals/`. The module root explicitly
-re-exports all 21 public items and the crate-internal preview validation helper
-with no glob re-exports and no effective visibility widened; public Rust API,
-GraphQL SDL, persistence, and behavior are unchanged (#506). See the
-[migration guide](MIGRATION.md#03070-to-03140-internal-approvals-module-decomposition).
+AI 0.316.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.308.0`–`0.315.0` are folded into this release) splits nine more internal
+monoliths (`orm_supervised_coordinator/execution`, `orm_provider_output`,
+`orm_session_retention/stored_responses`, `provider/context`,
+`principal_projection`, `restore`, `approvals`, `orm_background/types`, and
+`orm_inbox`) into Rust 2018+ module roots and cohesive submodules with no
+effective visibility widened and no public Rust API, GraphQL SDL, persistence,
+or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03070-to-03160-internal-module-decompositions).
 
 AI 0.307.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.299.0`–`0.306.0` are folded into this release) splits nine more internal
