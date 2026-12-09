@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.298.0 to 0.310.0: internal `orm_session_retention/stored_responses` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, stored-response retention
+tracking, remote-delete orchestration, lease/generation-fenced claiming and
+settlement, transaction boundaries, error contracts, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_session_retention/stored_responses.rs` is now a 22-line Rust 2018+
+    module root with 6 cohesive submodules (`claim`, `cleanup`, `ledger`,
+    `release`, `settle`, and `state`) under
+    `src/orm_session_retention/stored_responses/`.
+  - The module root explicitly re-exports `record_retained_provider_response`
+    (`pub(crate)`), `session_has_retained_responses` (`pub(super)`), and
+    `RETAINED` (`pub(super)`) without glob re-exports, keeps
+    `release_stored_provider_responses` scoped to
+    `pub(in crate::orm_session_retention)`, and keeps prior private helpers
+    scoped inside `stored_responses` (`pub(super)` or private) with no
+    effective visibility widened.
+- All public types, methods, error contracts, feature gates, and security
+  invariants remain unchanged. No public Rust API, GraphQL SDL, schema, or data
+  migration is needed.
+
 ## 0.289.0 to 0.298.0: Internal Module Decompositions
 
 **No action.** `0.290.0`–`0.297.0` are folded into this release.

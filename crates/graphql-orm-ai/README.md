@@ -10,6 +10,16 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.310.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+decomposes the 679-line `src/orm_session_retention/stored_responses.rs`
+monolith into a 22-line Rust 2018+ module root with 6 cohesive submodules
+(`claim`, `cleanup`, `ledger`, `release`, `settle`, and `state`) under
+`src/orm_session_retention/stored_responses/`. The module root uses explicit
+visibility-preserving re-exports with no glob re-exports and no effective
+visibility widened; public Rust API, GraphQL SDL, persistence, and behavior are
+unchanged (#506). See the
+[migration guide](MIGRATION.md#02980-to-03100-internal-orm_session_retentionstored_responses-module-decomposition).
+
 AI 0.298.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.290.0`–`0.297.0` are folded into this release) splits nine more internal
 monoliths (`orm_runs/lifecycle`, `provider_calls/result`, `dependent_effects`,

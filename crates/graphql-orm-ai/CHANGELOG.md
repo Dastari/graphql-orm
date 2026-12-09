@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.310.0
+
+- **Internal structure (#506):**
+  - Decomposed the 679-line `src/orm_session_retention/stored_responses.rs`
+    monolith into a 22-line Rust 2018+ module root with explicit
+    visibility-preserving re-exports (no glob re-exports, no `mod.rs`, no
+    effective visibility widened) and 6 cohesive submodules under
+    `src/orm_session_retention/stored_responses/` (`claim`, `cleanup`,
+    `ledger`, `release`, `settle`, and `state`).
+  - No public Rust API, SemVer, GraphQL SDL, retention-tracking, remote-delete,
+    transaction boundary, error, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.298.0
 
 `0.290.0`–`0.297.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
