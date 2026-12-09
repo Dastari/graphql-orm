@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.316.0 to 0.323.0: internal OpenAI provider module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, OpenAI Responses API transport,
+request/response translation, background/retention/egress guards,
+TLS/redaction invariants, error mappings, feature-gate invariants
+(`provider-openai`, `provider-openai-core`, `provider-xai`,
+`provider-openai-compatible`), runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data migration is
+needed.
+
+- **Internal decomposition (#506):**
+  - `src/providers/openai/provider.rs` is now a 9-line Rust 2018+ module root
+    with 5 cohesive production submodules (`types`, `builder`, `options`,
+    `dispatch`, and `streaming`) under `src/providers/openai/provider/`. The
+    root explicitly re-exports `OpenAiProvider` without globs or `mod.rs`, and
+    no effective visibility widened.
+
 ## 0.307.0 to 0.316.0: Internal Module Decompositions
 
 **No action.** `0.308.0`–`0.315.0` are folded into this release.
