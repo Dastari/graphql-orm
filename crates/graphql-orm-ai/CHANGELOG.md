@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.306.0
+
+- **Internal structure (#506):**
+  - Decomposed the 735-line `src/orm_native_approvals.rs` monolith into a
+    16-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 5 cohesive production
+    submodules under `src/orm_native_approvals/` (`types`, `preparation`,
+    `prepare_receipt`, `pause`, and `continuation`), and 1 unit-test submodule
+    (`preparation_limit_tests`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    approval-decision matching, lease fencing, egress manifest, transaction
+    boundary, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.289.0
 
 `0.284.0`–`0.288.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

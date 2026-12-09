@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.289.0 to 0.306.0: internal `orm_native_approvals` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, approval-decision matching, lease
+fencing, egress manifests, transaction boundaries, feature-gate invariants,
+runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_native_approvals.rs` is now a 16-line Rust 2018+ module root with
+    5 production submodules (`types`, `preparation`, `prepare_receipt`, `pause`,
+    and `continuation`) and 1 unit-test submodule (`preparation_limit_tests`)
+    under `src/orm_native_approvals/`. The root explicitly re-exports public
+    and `pub(crate)` items without globs or `mod.rs`, and no effective
+    visibility widened.
+
 ## 0.283.0 to 0.289.0: internal module decompositions
 
 **No action.** `0.284.0`–`0.288.0` are folded into this release.

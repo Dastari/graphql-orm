@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.306.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the `src/orm_native_approvals.rs` monolith into a 16-line Rust 2018+ module
+root with explicit visibility-preserving re-exports (no globs, no `mod.rs`), 5
+production submodules (`types`, `preparation`, `prepare_receipt`, `pause`, and
+`continuation`), and 1 unit-test submodule (`preparation_limit_tests`). Public
+Rust API, GraphQL SDL, persistence, and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#02890-to-03060-internal-orm_native_approvals-module-decomposition).
+
 AI 0.289.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.284.0`–`0.288.0` are folded into this release) splits six more internal
 monoliths (`orm_provider_session/cleanup`,
