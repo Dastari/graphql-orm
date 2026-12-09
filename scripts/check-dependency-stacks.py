@@ -111,6 +111,17 @@ def check():
             f"(found forbidden dependencies: {', '.join(sorted(forbidden)) or 'none'})"
         )
 
+    graph = packages(
+        "-p", "graphql-orm-ai-harnesses", "--no-default-features",
+        "--features", "mssql-rustls", "--target", "all",
+    )
+    forbidden = {"async-native-tls", "native-tls", "openssl-sys", "aws-lc-rs", "aws-lc-sys"} & graph.keys()
+    if "tiberius" not in graph or "rustls" not in graph or "ring" not in graph or forbidden:
+        errors.append(
+            "AI harnesses mssql-rustls must resolve Tiberius with rustls+ring and without native TLS or aws-lc "
+            f"(found forbidden dependencies: {', '.join(sorted(forbidden)) or 'none'})"
+        )
+
     for error in errors:
         print(error)
     if not errors:

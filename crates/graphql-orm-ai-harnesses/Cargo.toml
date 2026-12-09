@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm-ai-harnesses"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 authors = ["Toby Martin <toby@dastari.net>"]
 description = "Local-CLI AI harness control-plane drivers and opt-in transcript scanner for graphql-orm-ai"
@@ -21,7 +21,10 @@ workspace = true
 default = ["sqlite"]
 sqlite = ["graphql-orm-ai/sqlite"]
 postgres = ["graphql-orm-ai/postgres"]
-mssql = ["graphql-orm-ai/mssql"]
+mssql = ["_mssql", "graphql-orm-ai/mssql"]
+mssql-rustls = ["_mssql", "graphql-orm-ai/mssql-rustls"]
+# Internal feature for the SQL Server backend shared by both TLS selections.
+_mssql = []
 # Deferred opt-in local JSONL transcript usage scanner (ADR-0016 Phase 3).
 # Off by default so deployments that do not opt into vendor-specific local
 # transcript files compile zero transcript-scanning code.

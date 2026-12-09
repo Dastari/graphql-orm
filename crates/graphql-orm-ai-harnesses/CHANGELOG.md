@@ -3,12 +3,31 @@ title: "graphql-orm-ai-harnesses changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-06
-review_by: 2027-06-06
+last_reviewed: 2026-12-09
+review_by: 2027-06-09
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.5.0
+
+- **SQL Server TLS selection (#1306):**
+  - Added the opt-in `mssql-rustls` pass-through feature mirroring
+    `graphql-orm` (`#1037`) and `graphql-orm-ai` (`#1295`):
+    `mssql = ["_mssql", "graphql-orm-ai/mssql"]`,
+    `mssql-rustls = ["_mssql", "graphql-orm-ai/mssql-rustls"]`, and internal
+    `_mssql = []`. SQL Server hosts using `graphql-orm-ai-harnesses` can now
+    select `mssql-rustls` to resolve `tiberius/rustls` with `ring` without
+    pulling `async-native-tls`, `native-tls`, `openssl-sys`, `aws-lc-rs`, or
+    `aws-lc-sys`, while existing `mssql` builds remain on `native-tls`.
+  - Added fail-closed compile-time guards in `src/lib.rs` rejecting `_mssql`
+    without either `mssql` or `mssql-rustls`, rejecting `mssql` and
+    `mssql-rustls` enabled together, and preserving single-backend mutual
+    exclusion between `_mssql` and `sqlite` or `postgres`.
+  - Extended `scripts/check-dependency-stacks.py` and CI `alternate-features`
+    coverage for `graphql-orm-ai-harnesses --no-default-features --features mssql-rustls`.
+  [Migration](MIGRATION.md#040-to-050-opt-in-mssql-rustls-sql-server-tls-pass-through-feature)
 
 ## Unreleased - 0.4.0
 
