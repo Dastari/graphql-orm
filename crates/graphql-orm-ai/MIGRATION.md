@@ -10,6 +10,25 @@ supersedes: []
 
 # Migration Guide
 
+## 0.256.0 to 0.277.0: internal `orm_webhooks` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, verified OpenAI webhook receipt
+intake, SHA-256 receipt-key deduplication, conflicting-replay rejection,
+trusted-worker entity-policy fallback (`AiTrustedWorkerEntityFallback`), atomic
+redacted audit insertion, bounded transaction retries, `provider-openai-core`
+feature gating, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_webhooks.rs` is now an 18-line Rust 2018+ module root (no `mod.rs`,
+    no glob re-exports) with 3 production submodules (`policy`, `service`, and
+    `types`) and 3 SQLite unit-test submodules (`tests_intake`,
+    `tests_policy_and_schema`, and `tests_support`) under `src/orm_webhooks/`.
+  - The module root explicitly re-exports all 3 public items
+    (`AiProviderWebhookReceiptOutcome`, `AiTrustedWorkerEntityFallback`, and
+    `OrmAiProviderWebhookReceiptService`) and the crate-internal helper
+    (`with_provider_webhook_receipt_policy`); no effective visibility widened.
+
 ## 0.255.0 to 0.256.0: persistence submodule release-policy gate hardening
 
 **No action.** Public Rust APIs, GraphQL SDL, persistence tables, and runtime

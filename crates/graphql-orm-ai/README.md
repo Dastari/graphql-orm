@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.277.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the 901-line `src/orm_webhooks.rs` monolith into an 18-line Rust 2018+ module
+root with explicit visibility-preserving re-exports (no glob re-exports, no
+`mod.rs`), 3 production submodules (`policy`, `service`, and `types`), and 3
+SQLite unit-test submodules (`tests_intake`, `tests_policy_and_schema`, and
+`tests_support`). Public Rust API, GraphQL SDL, persistence, and behavior are
+unchanged (#506). See the
+[migration guide](MIGRATION.md#02560-to-02770-internal-orm_webhooks-module-decomposition).
+
 AI 0.256.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) hardens
 `crates/graphql-orm-ai/scripts/check-release-policy.sh` to enforce
 `AI_SCHEMA_MODULE_VERSION` bumps across `src/persistence.rs` and

@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.277.0
+
+- **Internal structure (#506):**
+  - Decomposed the 901-line `src/orm_webhooks.rs` monolith into an 18-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`), 3 cohesive production submodules under
+    `src/orm_webhooks/` (`policy`, `service`, and `types`), and 3 SQLite
+    unit-test submodules (`tests_intake`, `tests_policy_and_schema`, and
+    `tests_support`).
+  - No public Rust API, SemVer, GraphQL SDL, webhook intake idempotency,
+    conflict/replay handling, entity-policy fallback, audit insertion,
+    transaction retry, feature-gate (`provider-openai-core`), persistence, or
+    behavioral changes; no effective visibility widened.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.256.0
 
 - **Release policy (#506):**
