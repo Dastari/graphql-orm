@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.275.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/sessions.rs` monolith into a 26-line Rust 2018+ module root and 7
+cohesive production submodules under `src/sessions/` (`bootstrap`, `context`,
+`inputs`, `mutation_root`, `query_root`, `service`, and `views`). The root
+re-exports all 25 public items explicitly, without globs or `mod.rs` and with
+no effective visibility widened. Public Rust API, GraphQL SDL, persistence, and
+behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#02560-to-02750-internal-sessions-module-decomposition).
+
 AI 0.256.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) hardens
 `crates/graphql-orm-ai/scripts/check-release-policy.sh` to enforce
 `AI_SCHEMA_MODULE_VERSION` bumps across `src/persistence.rs` and

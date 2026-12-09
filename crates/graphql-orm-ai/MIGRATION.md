@@ -10,6 +10,35 @@ supersedes: []
 
 # Migration Guide
 
+## 0.256.0 to 0.275.0: internal `sessions` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, bounded session/message/event
+views and redacted `Debug` formatting, conversation bootstrap summaries,
+session/message inputs and title actor mappings, `AiSessionService` defaults,
+composable `AiQueryRoot` and `AiMutationRoot` resolvers and input bounds,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/sessions.rs` is now a 26-line Rust 2018+ module root with 7 production
+    submodules (`bootstrap`, `context`, `inputs`, `mutation_root`, `query_root`,
+    `service`, and `views`) under `src/sessions/`. The root explicitly
+    re-exports all 25 public items (`AiConversationBootstrap`,
+    `AiConversationProviderActivitySummary`, `AiConversationRunSummary`,
+    `AiConversationToolCallSummary`, `AiMessageBlockView`,
+    `AiMessageConnection`, `AiMessageEdge`, `AiMessageView`, `AiMutationRoot`,
+    `AiQueryRoot`, `AiScopeInput`, `AiSessionActivity`,
+    `AiSessionActivitySnapshot`, `AiSessionActivityState`,
+    `AiSessionConnection`, `AiSessionEdge`, `AiSessionEventPage`,
+    `AiSessionEventView`, `AiSessionService`, `AiSessionTitleActor`,
+    `AiSessionView`, `CreateAiSessionInput`, `RenameAiSessionInput`,
+    `SendAiMessageInput`, and `SendAiMessagePayload`), without glob re-exports
+    or `mod.rs`, with no effective visibility widened (`pub(super)` is used
+    only for the 3 shared GraphQL context helpers inside private `context.rs`).
+- All public types, traits, methods, error contracts, feature gates, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL, schema,
+  or data migration is needed.
+
 ## 0.255.0 to 0.256.0: persistence submodule release-policy gate hardening
 
 **No action.** Public Rust APIs, GraphQL SDL, persistence tables, and runtime
