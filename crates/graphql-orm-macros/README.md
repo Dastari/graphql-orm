@@ -10,6 +10,15 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.323.0 extends `#[backend_selected_graphql_entity(...)]` with an
+optional `mssql_feature = "<feature-name>"` argument (defaulting to `"mssql"`,
+fixes #1307) so companion crates exposing both `mssql` and `mssql-rustls` via a
+shared internal feature (such as `_mssql`) can keep using the attribute macro
+instead of hand-expanding `#[cfg_attr(...)]`, with compile-time validation of
+the feature name and zero changes for existing callers that omit
+`mssql_feature`. See
+[ORM 0.323.0](../../MIGRATION.md#03230-custom-sql-server-feature-selection-in-backend_selected_graphql_entity).
+
 Version 0.322.0 hardens macro generator hygiene and diagnostics (refs #542):
 generated `#[relation(filter)]` and `#[relation(order_aggregate(...))]`
 preparation now calls `request_database` so missing-database requests return
@@ -1311,8 +1320,21 @@ than one.
 
 The ORM crate's `mssql` and `mssql-rustls` features both select the macros'
 `mssql` backend. Use `backend = "mssql"` with either TLS selection.
-Consumers using `backend_selected_graphql_entity` can forward their own
-`mssql` feature to either ORM feature.
+
+For companion crates using `#[backend_selected_graphql_entity(...)]`:
+
+- **Single SQL Server feature:** when a consumer crate exposes a single `mssql`
+  feature (forwarded to either `graphql-orm/mssql` or
+  `graphql-orm/mssql-rustls`), omit `mssql_feature`; the macro gates the SQL
+  Server branch on `#[cfg(feature = "mssql")]` by default.
+- **Both `mssql` and `mssql-rustls` features:** when a consumer crate exposes
+  both SQL Server TLS features backed by a shared internal feature (for example
+  `mssql = ["_mssql", "graphql-orm/mssql"]` and
+  `mssql-rustls = ["_mssql", "graphql-orm/mssql-rustls"]`), pass
+  `mssql_feature = "_mssql"` to `#[backend_selected_graphql_entity(...)]` so
+  the SQL Server branch is gated on `#[cfg(feature = "_mssql")]` instead of
+  `#[cfg(feature = "mssql")]`. `mssql_feature` is validated as a Cargo feature
+  name and stripped before emitting `#[graphql_entity(...)]`.
 
 Generated GraphQL naming is selected per build by the
 `GRAPHQL_ORM_RESOLVER_CASE`, `GRAPHQL_ORM_ARGUMENT_CASE` and
