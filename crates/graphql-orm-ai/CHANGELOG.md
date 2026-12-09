@@ -3,12 +3,22 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-09
 review_by: 2027-06-08
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.286.0
+
+- **Internal structure (#506):**
+  - Decomposed `src/orm_tools/execution.rs` (845 lines) into a 7-line Rust
+    2018+ module root (zero glob re-exports, no `mod.rs`) and 5 cohesive
+    production submodules under `src/orm_tools/execution/` (`entry`, `prepare`,
+    `start`, `dispatch`, and `finalization`); no effective visibility widened.
+  - No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
 
 ## Unreleased - 0.276.0
 

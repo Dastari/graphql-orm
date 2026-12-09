@@ -3,12 +3,20 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-09
 review_by: 2027-06-08
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.286.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+`src/orm_tools/execution.rs` into a thin Rust 2018+ module root and 5 cohesive
+production submodules under `src/orm_tools/execution/` (`entry`, `prepare`,
+`start`, `dispatch`, and `finalization`) with no glob re-exports and no
+effective visibility widened (#506). Public Rust API, GraphQL SDL, persistence,
+and behavior are unchanged. See the
+[migration guide](MIGRATION.md#02760-to-02860-internal-orm_toolsexecution-module-decomposition).
 
 AI 0.276.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.257.0`–`0.275.0` are folded into this release) splits 20 monoliths into

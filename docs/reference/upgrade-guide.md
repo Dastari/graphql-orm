@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.321.0**; **`graphql-orm-macros` 0.321.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.276.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.286.0 splits `src/orm_tools/execution.rs` into a thin
+  Rust 2018+ module root and 5 cohesive submodules under
+  `src/orm_tools/execution/` (`entry`, `prepare`, `start`, `dispatch`, and
+  `finalization`) with no glob re-exports, no visibility widening, and no public
+  API, SDL, persistence, or behavioral changes (#506; `AI_SCHEMA_MODULE_VERSION`
+  remains `0.90.0`).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#02760-to-02860-internal-orm_toolsexecution-module-decomposition)
+
 - **No action** — ORM/macros 0.321.0 adds the opt-in `mssql-rustls` feature on
   `graphql-orm` to select `tiberius/rustls` with `ring` (no native TLS, OpenSSL,
   or `aws-lc-sys`), while keeping `mssql` on `tiberius/native-tls` (fixes

@@ -3,12 +3,22 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-09
 review_by: 2027-06-08
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.276.0 to 0.286.0: internal `orm_tools/execution` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, persistence tables, feature gates,
+and runtime behavior are unchanged; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+`src/orm_tools/execution.rs` is split into a thin Rust 2018+ module root (no
+glob re-exports, no `mod.rs`) and 5 cohesive production submodules under
+`src/orm_tools/execution/` (`entry`, `prepare`, `start`, `dispatch`, and
+`finalization`), with no effective visibility widened. See the
+[changelog](CHANGELOG.md#unreleased---02860) for details.
 
 ## 0.256.0 to 0.276.0: internal module decompositions
 
