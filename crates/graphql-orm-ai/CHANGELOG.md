@@ -10,6 +10,90 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.276.0
+
+- **Internal structure (#506):** `0.257.0`–`0.275.0` are folded into this
+  release.
+  - Decomposed 20 monoliths into Rust 2018+ module roots with explicit
+    re-exports (no glob re-exports, no `mod.rs`) and cohesive submodules; no
+    effective visibility widened:
+    - `src/orm_checkpoints/native.rs` (1,707 lines; #1281) into a 16-line root,
+      9 production submodules (`types`, `completed_turn`, `source_persist`,
+      `source_validation`, `adopt_turn`, `outcome_persist`,
+      `outcome_validation`, `adopt_outcome`, and `support`), and 1 unit-test
+      submodule (`tests`).
+    - `src/orm_session_retention/prune.rs` (1,644 lines; #1279) into a 10-line
+      root and 8 production submodules (`context`, `session`, `messages`,
+      `events`, `attachments`, `proposals`, `run_checkpoints`, and
+      `tool_payloads`).
+    - `src/orm_runs/approval_handoff.rs` (1,146 lines; #1280) into a 9-line
+      root and 7 production submodules (`claim`, `claim_validation`,
+      `claim_commit`, `cancellation`, `cancellation_validation`, `reconcile`,
+      and `support`).
+    - `src/providers/codex_app_server/protocol_inbound.rs` (1,260 lines; #1284)
+      into an 8-line root and 6 production submodules (`dispatch`, `binding`,
+      `responses`, `dynamic_tools`, `item_lifecycle`, and
+      `control_notifications`).
+    - `src/providers/codex_app_server/run_pool.rs` (1,356 lines; #1283) into a
+      15-line root and 7 production submodules (`pool`,
+      `dynamic_tool_counter`, `stream_guard`, `lifecycle`, `threads`,
+      `bound_turns`, and `turns`). The byte-identical `guard_turn_stream`
+      helper shared by `bound_turns` and `turns` is deduplicated into a single
+      definition in `stream_guard` rather than copied into each submodule; its
+      body is unchanged and its effective visibility remains the
+      `codex_app_server` module (`pub(super)` before, `pub(in super::super)`
+      after), so no effective visibility widened.
+    - `src/orm_provider_session/lifecycle.rs` (962 lines; #1282) into a 6-line
+      root and 4 production submodules (`claim`, `bind`, `rebind`, and
+      `disposition`), preserving exact `pub(in crate::orm_provider_session)`
+      method visibility.
+    - `src/orm_runs/events.rs` (1,079 lines; #1287) into a 16-line root and 5
+      production submodules (`metadata`, `stream_events`, `proposal`,
+      `ui_intent`, and `terminal`).
+    - `src/orm_provider_session/parked_wait.rs` (1,102 lines; #1286) into a
+      9-line root and 5 production submodules (`park`, `confirm`, `reclaim`,
+      `cleanup`, and `validation`).
+    - `src/provider_calls/dispatch.rs` (1,166 lines; #1288) into a 15-line root
+      and 7 production submodules (`preflight`, `turn`, `transport`, `live`,
+      `stream`, `settlement`, and `retention`).
+    - `src/orm_background/reconciliation.rs` (984 lines; #1289) into a 10-line
+      root and 6 production submodules (`service`, `claim`, `heartbeat`,
+      `release`, `expiry`, and `retrieval_failure`).
+    - `src/orm_runs/checkpoints.rs` (973 lines; #1290) into an 8-line root and
+      6 production submodules (`context`, `coordinator`,
+      `coordinator_validation`, `adoption`, `provider_output`, and
+      `retained_response`).
+    - `src/provider_calls/plan_tools.rs` (1,145 lines; #1291) into a 10-line
+      root and 5 production submodules (`read_plans`, `classified_plans`,
+      `supervised_plans`, `capability_surface`, and `rule_usage`).
+    - `src/orm_runs/recovery.rs` (1,179 lines; #1297) into a 14-line root and 5
+      production submodules (`budget_settlement`, `classification`,
+      `filtering`, `lease_recovery`, and `progress`).
+    - `src/orm_runs/tool_calls.rs` (868 lines; #1294) into a 7-line root and 3
+      production submodules (`start`, `native_approvals`, and `finish`).
+    - `src/providers/codex_app_server/protocol_actor.rs` (1,010 lines; #1298)
+      into a 10-line root and 6 production submodules (`absence_scan`,
+      `dynamic_tools`, `initialization`, `state`, `thread_lifecycle`, and
+      `turn_dispatch`).
+    - `src/providers/http.rs` (1,156 lines; #1301) into an 80-line root, 6
+      production submodules (`body`, `client`, `dns`, `headers`, `model_echo`,
+      and `tls`), and 4 unit-test submodules (`connect_timeout_tests`,
+      `model_echo_tests`, `proxy_environment_tests`, and `tests`).
+    - `src/orm_pricing.rs` (1,097 lines; #1299) into a 14-line root, 4
+      production submodules (`accounting`, `limits`, `service`, and
+      `validation`), and 1 SQLite unit-test submodule (`tests`).
+    - `src/orm_background/submission.rs` (980 lines; #1300) into a 9-line root
+      and 5 production submodules (`accept`, `ambiguity`, `prepare`,
+      `service`, and `validation`).
+    - `src/sessions.rs` (1,143 lines; #1303) into a 26-line root and 7
+      production submodules (`bootstrap`, `context`, `inputs`,
+      `mutation_root`, `query_root`, `service`, and `views`).
+    - `src/orm_ui_intents.rs` (1,026 lines; #1302) into a 12-line root, 4
+      production submodules (`envelope`, `limits`, `service`, and `support`),
+      and 1 unit-test submodule (`tests`).
+  - No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.256.0
 
 - **Release policy (#506):**

@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.256.0 to 0.276.0: internal module decompositions
+
+**No action.** `0.257.0`–`0.275.0` are folded into this release. Public Rust
+APIs, GraphQL SDL, persistence tables, feature gates, and runtime behavior are
+unchanged; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`. Twenty monoliths are
+split into Rust 2018+ module roots with explicit re-exports (no glob
+re-exports, no `mod.rs`) and cohesive submodules, and no effective visibility
+widened: `orm_checkpoints/native` (#1281), `orm_session_retention/prune`
+(#1279), `orm_runs/approval_handoff` (#1280),
+`providers/codex_app_server/protocol_inbound` (#1284),
+`providers/codex_app_server/run_pool` (#1283), `orm_provider_session/lifecycle`
+(#1282), `orm_runs/events` (#1287), `orm_provider_session/parked_wait`
+(#1286), `provider_calls/dispatch` (#1288), `orm_background/reconciliation`
+(#1289), `orm_runs/checkpoints` (#1290), `provider_calls/plan_tools` (#1291),
+`orm_runs/recovery` (#1297), `orm_runs/tool_calls` (#1294),
+`providers/codex_app_server/protocol_actor` (#1298), `providers/http`
+(#1301), `orm_pricing` (#1299), `orm_background/submission` (#1300),
+`sessions` (#1303), and `orm_ui_intents` (#1302). In `run_pool`, the
+byte-identical `guard_turn_stream` helper shared by the `bound_turns` and
+`turns` submodules is deduplicated into a single definition in
+`stream_guard`; its body is unchanged and its effective visibility remains the
+`codex_app_server` module. See the
+[changelog](CHANGELOG.md#unreleased---02760) for per-module submodule lists.
+
 ## 0.255.0 to 0.256.0: persistence submodule release-policy gate hardening
 
 **No action.** Public Rust APIs, GraphQL SDL, persistence tables, and runtime
