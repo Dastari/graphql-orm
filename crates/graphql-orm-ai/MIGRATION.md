@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.307.0 to 0.315.0: internal orm_background/types module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):** `src/orm_background/types.rs` is split into a
+  thin Rust 2018+ module root with explicit re-exports (no glob re-exports, no
+  `mod.rs`) and 5 cohesive submodules under `src/orm_background/types/`
+  (`claim`, `limits`, `outcomes`, `retrieval_route`, and `submission`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, feature-gate, persistence, background validation, redaction, or
+  behavioral changes.
+
 ## 0.298.0 to 0.307.0: Internal Module Decompositions
 
 **No action.** `0.299.0`–`0.306.0` are folded into this release.
