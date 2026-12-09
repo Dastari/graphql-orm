@@ -555,6 +555,11 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                                         ));
                                     }
                                     spatial.index_method = method;
+                                } else {
+                                    return Err(syn::Error::new(
+                                        spatial_meta.path.span(),
+                                        "unsupported spatial option; expected kind, geometry_type, srid, index, or index_method",
+                                    ));
                                 }
                                 Ok(())
                             })?;
@@ -1274,9 +1279,13 @@ pub(crate) fn validate_host_timestamp_fields(
     fields: &syn::punctuated::Punctuated<Field, syn::token::Comma>,
     repository: bool,
 ) -> syn::Result<()> {
-    let explicit_primary_key = fields
-        .iter()
-        .any(|field| parse_field_metadata(field).is_ok_and(|meta| meta.is_primary_key));
+    let mut explicit_primary_key = false;
+    for field in fields {
+        if parse_field_metadata(field)?.is_primary_key {
+            explicit_primary_key = true;
+            break;
+        }
+    }
     for field in fields {
         let inferred_primary_key =
             !explicit_primary_key && field.ident.as_ref().is_some_and(|ident| ident == "id");

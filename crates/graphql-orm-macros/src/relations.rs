@@ -273,10 +273,14 @@ pub(crate) fn generate_graphql_relations(
 
     // Find primary key field
     let mut pk_field_name: Option<syn::Ident> = None;
-    // The derives reject unnamed fields before collecting relation metadata.
     for parsed_field in &parsed_fields {
         if parsed_field.meta.is_primary_key {
-            pk_field_name = Some(parsed_field.field.ident.clone().unwrap());
+            pk_field_name = Some(parsed_field.field.ident.clone().ok_or_else(|| {
+                syn::Error::new_spanned(
+                    &parsed_field.field,
+                    "GraphQLRelations requires named fields",
+                )
+            })?);
             break;
         }
     }
@@ -293,7 +297,9 @@ pub(crate) fn generate_graphql_relations(
             continue;
         }
 
-        let field_name = field.ident.clone().unwrap();
+        let field_name = field.ident.clone().ok_or_else(|| {
+            syn::Error::new_spanned(field, "GraphQLRelations requires named fields")
+        })?;
         let rust_name = field_name.to_string();
         let graphql_name =
             graphql_field_name(meta, &rust_name, graphql_rename_fields, serde_rename_all);
@@ -394,7 +400,12 @@ pub(crate) fn generate_graphql_relations(
                         ),
                     )
                 })?;
-            source_field_idents.push(source_field.field.ident.clone().unwrap());
+            source_field_idents.push(source_field.field.ident.clone().ok_or_else(|| {
+                syn::Error::new_spanned(
+                    &source_field.field,
+                    "GraphQLRelations requires named fields",
+                )
+            })?);
             source_kinds.push(source_kind);
             source_optional.push(source_is_option);
         }
@@ -654,12 +665,12 @@ pub(crate) fn generate_graphql_relations(
                     quote! {
                         ::core::option::Option::Some::<::graphql_orm::graphql::orm::FilterExpression>(
                             ::graphql_orm::graphql::orm::FilterExpression::trusted_fragment(
-                            format!("{} = ?", #target_column_sql),
-                            vec![#target_value],
+                            ::std::format!("{} = ?", #target_column_sql),
+                            ::std::vec![#target_value],
                         ))
                     },
                     quote! {
-                        ::core::option::Option::Some::<String>(format!(
+                        ::core::option::Option::Some::<::std::string::String>(::std::format!(
                             "{} = {}",
                             #target_column_sql,
                             <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::placeholder(#placeholder_index),
@@ -670,7 +681,7 @@ pub(crate) fn generate_graphql_relations(
             } else {
                 (
                     quote! { ::core::option::Option::None::<::graphql_orm::graphql::orm::FilterExpression> },
-                    quote! { ::core::option::Option::None::<String> },
+                    quote! { ::core::option::Option::None::<::std::string::String> },
                     quote! { ::core::option::Option::None::<::graphql_orm::graphql::orm::SqlValue> },
                 )
             };
@@ -763,24 +774,24 @@ pub(crate) fn generate_graphql_relations(
                 #relation_loader_identity,
                 relation_loader_key.clone(),
                 relation_sql_values.clone(),
-                vec![#(#fk_columns_sql),*],
-                vec![#(#key_part_kind_tokens),*],
+                ::std::vec![#(#fk_columns_sql),*],
+                ::std::vec![#(#key_part_kind_tokens),*],
                 where_input
                     .as_ref()
-                    .and_then(|filter| filter.to_filter_expression().map(|expr| format!("{expr:?}"))),
+                    .and_then(|filter| filter.to_filter_expression().map(|expr| ::std::format!("{expr:?}"))),
                 __gom_relation_sort
                     .as_ref()
-                    .map(|expr| format!("{expr:?}")),
+                    .map(|expr| ::std::format!("{expr:?}")),
                 __gom_relation_pagination
                     .as_ref()
-                    .map(|page| format!("limit={:?};offset={}", page.limit, page.offset)),
+                    .map(|page| ::std::format!("limit={:?};offset={}", page.limit, page.offset)),
                 {
                     let supplied = where_input
                         .as_ref()
                         .and_then(|filter| filter.to_filter_expression());
                     match (#target_condition_filter, supplied) {
                         (::core::option::Option::Some(fixed), ::core::option::Option::Some(supplied)) => ::core::option::Option::Some(
-                            ::graphql_orm::graphql::orm::FilterExpression::And(vec![fixed, supplied]),
+                            ::graphql_orm::graphql::orm::FilterExpression::And(::std::vec![fixed, supplied]),
                         ),
                         (::core::option::Option::Some(fixed), ::core::option::Option::None) => ::core::option::Option::Some(fixed),
                         (::core::option::Option::None, supplied) => supplied,
@@ -798,8 +809,8 @@ pub(crate) fn generate_graphql_relations(
                 #relation_loader_identity,
                 relation_loader_key.clone(),
                 relation_sql_values.clone(),
-                vec![#(#fk_columns_sql),*],
-                vec![#(#key_part_kind_tokens),*],
+                ::std::vec![#(#fk_columns_sql),*],
+                ::std::vec![#(#key_part_kind_tokens),*],
                 ::core::option::Option::None,
                 ::core::option::Option::None,
                 ::core::option::Option::None,
@@ -816,13 +827,13 @@ pub(crate) fn generate_graphql_relations(
             .map(|(index, column)| {
                 let placeholder_index = index + 1;
                 quote! {
-                    format!("{} = {}", #column, <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::placeholder(#placeholder_index))
+                    ::std::format!("{} = {}", #column, <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::placeholder(#placeholder_index))
                 }
             })
             .collect::<Vec<_>>();
         let fallback_relation_clause = quote! {
             {
-                let mut predicates = vec![#(#fallback_predicate_parts),*];
+                let mut predicates = ::std::vec![#(#fallback_predicate_parts),*];
                 if let ::core::option::Option::Some(predicate) = #fallback_target_predicate {
                     predicates.push(predicate);
                 }
@@ -1244,7 +1255,7 @@ pub(crate) fn generate_graphql_relations(
                     ::std::sync::OnceLock::new();
                 RELATIONS.get_or_init(|| {
                     let _generated_output = #struct_name::__gom_exposed_relation_fields();
-                    vec![#(#relation_metadata),*].into_boxed_slice()
+                    ::std::vec![#(#relation_metadata),*].into_boxed_slice()
                 })
             }
 

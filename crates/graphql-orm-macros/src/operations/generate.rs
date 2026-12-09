@@ -475,15 +475,13 @@ fn generate_graphql_operations_unfiltered(
             "repository mutation composite keys cannot contain an auto-generated primary field; set auto_generated = false",
         ));
     }
-    let version_fields = fields
-        .iter()
-        .filter_map(|field| {
-            parse_field_metadata(field)
-                .ok()
-                .filter(|meta| meta.is_version)
-                .map(|meta| (field, meta))
-        })
-        .collect::<Vec<_>>();
+    let mut version_fields = Vec::new();
+    for field in fields {
+        let meta = parse_field_metadata(field)?;
+        if meta.is_version {
+            version_fields.push((field, meta));
+        }
+    }
     if version_fields.len() > 1 {
         return Err(syn::Error::new_spanned(
             struct_name,
@@ -1015,23 +1013,23 @@ fn generate_graphql_operations_unfiltered(
         supports_nested_create,
         nested_create: &nested_create,
     })?;
-    let select_columns: Vec<String> = fields
-        .iter()
-        .filter_map(|f| {
-            let meta = parse_field_metadata(f).ok()?;
-            if meta.is_relation || meta.skip_db {
-                return None;
-            }
-            let name = f.ident.as_ref()?.to_string();
-            let db_col = meta.db_column.unwrap_or(name);
-            Some(backend_select_column_sql(
-                backend,
-                &db_col,
-                meta.spatial.is_some(),
-                meta.mssql_money,
-            ))
-        })
-        .collect();
+    let mut select_columns: Vec<String> = Vec::new();
+    for f in fields {
+        let meta = parse_field_metadata(f)?;
+        if meta.is_relation || meta.skip_db {
+            continue;
+        }
+        let Some(name) = f.ident.as_ref().map(ToString::to_string) else {
+            continue;
+        };
+        let db_col = meta.db_column.unwrap_or(name);
+        select_columns.push(backend_select_column_sql(
+            backend,
+            &db_col,
+            meta.spatial.is_some(),
+            meta.mssql_money,
+        ));
+    }
     let select_columns_sql = select_columns.join(", ");
     let composite_select_columns_sql = if backend == BackendKind::Mssql {
         select_columns_sql.clone()
@@ -1089,10 +1087,14 @@ fn generate_graphql_operations_unfiltered(
         source_id_field_name: &source_id_field_name,
         entity_result_field_name: &entity_result_field_name,
     });
-    let has_search = fields
-        .iter()
-        .filter_map(|f| parse_field_metadata(f).ok())
-        .any(|m| m.search.is_some() || !m.search_json.is_empty() || m.search_relation.is_some());
+    let mut has_search = false;
+    for f in fields {
+        let m = parse_field_metadata(f)?;
+        if m.search.is_some() || !m.search_json.is_empty() || m.search_relation.is_some() {
+            has_search = true;
+            break;
+        }
+    }
     let PublicMutationAvailability {
         generates_public_create,
         generates_public_upsert,

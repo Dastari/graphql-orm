@@ -165,7 +165,10 @@ pub(super) fn collect_relation_or_skipped_field(
                     },
                 )
             } else {
-                (quote! { vec![] }, quote! { ::core::option::Option::None })
+                (
+                    quote! { ::std::vec![] },
+                    quote! { ::core::option::Option::None },
+                )
             };
             let has_field_policy = field_meta.read_policy.is_some();
             semantic_field_defs.push(quote! {
@@ -174,11 +177,11 @@ pub(super) fn collect_relation_or_skipped_field(
                             description: ::std::string::ToString::to_string(#description),
                             type_ref: #relationship_type,
                             selectable: true,
-                            filter_operators: vec![],
+                            filter_operators: ::std::vec![],
                             filter_input: ::core::option::Option::None,
                             sortable: false,
                             groupable: false,
-                            aggregate_operators: vec![],
+                            aggregate_operators: ::std::vec![],
                             aggregate_value_kind: ::core::option::Option::None,
                             relationship: ::core::option::Option::Some(::graphql_orm::graphql::orm::GraphqlSemanticRelationshipDescriptor {
                                 target: ::std::string::ToString::to_string(#target_type),
@@ -494,10 +497,18 @@ pub(super) fn collect_relation_or_skipped_field(
                     let source = parsed_fields
                         .iter()
                         .find(|p| p.field.ident.as_ref().is_some_and(|i| i == name))
-                        .unwrap();
-                    source.meta.db_column.as_deref().unwrap_or(name).to_owned()
+                        .ok_or_else(|| {
+                            syn::Error::new_spanned(
+                                field,
+                                format!(
+                                    "Relation '{}' references unknown source field '{}' on '{}'",
+                                    rust_name, name, struct_name
+                                ),
+                            )
+                        })?;
+                    Ok(source.meta.db_column.as_deref().unwrap_or(name).to_owned())
                 })
-                .collect::<Vec<_>>();
+                .collect::<syn::Result<Vec<_>>>()?;
             where_input_fields.push(quote! {
                 /// Match any authorized related row satisfying one of these alternatives; an empty list matches nothing.
                 #[graphql(name = #graphql_name)]
@@ -580,7 +591,7 @@ pub(super) fn collect_relation_or_skipped_field(
                                 ctx,
                                 <#target as ::graphql_orm::graphql::orm::Entity>::entity_name(),
                             )?;
-                            ctx.data::<::graphql_orm::db::Database<#backend_marker>>()?
+                            ::graphql_orm::db::request_database::<#backend_marker>(ctx)?
                                 .ensure_readable_field(ctx, <#struct_name as ::graphql_orm::graphql::orm::Entity>::entity_name(), #graphql_name, ::core::option::Option::None, ::core::option::Option::None).await
                                 .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
                             for filter in alternatives.iter_mut() {
@@ -675,8 +686,8 @@ pub(super) fn collect_relation_or_skipped_field(
             relation_order_match_arms.push(quote! {
                         if let ::core::option::Option::Some(dir) = &self.#order_field_name {
                             match self.__gom_relation_counts.get(#aggregate_name) {
-                                ::core::option::Option::Some((expression, _)) => parts.push(format!("{} {}", expression, dir.to_sql())),
-                                ::core::option::Option::None => parts.push(format!(
+                                ::core::option::Option::Some((expression, _)) => parts.push(::std::format!("{} {}", expression, dir.to_sql())),
+                                ::core::option::Option::None => parts.push(::std::format!(
                                     #unauthorized_format,
                                     #dialect.render_identifier_path(
                                         <#target_type as ::graphql_orm::graphql::orm::DatabaseEntity>::TABLE_NAME,
@@ -709,7 +720,7 @@ pub(super) fn collect_relation_or_skipped_field(
                                 ctx,
                                 <#target_type as ::graphql_orm::graphql::orm::Entity>::entity_name(),
                             )?;
-                            ctx.data::<::graphql_orm::db::Database<#backend_marker>>()?
+                            ::graphql_orm::db::request_database::<#backend_marker>(ctx)?
                                 .ensure_readable_field(ctx, <#struct_name as ::graphql_orm::graphql::orm::Entity>::entity_name(), #graphql_name, ::core::option::Option::None, ::core::option::Option::None).await
                                 .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
                             let prepared = ::graphql_orm::graphql::orm::prepare_relation_count_order::<

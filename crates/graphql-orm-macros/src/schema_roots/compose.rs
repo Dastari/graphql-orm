@@ -398,7 +398,8 @@ fn expand_planned(args: ComposeSchemaRootsArgs) -> syn::Result<proc_macro2::Toke
         let backend_name = set.backend.name();
         let backend_marker = &set.backend_marker;
         let backend_dialect = &set.backend_dialect;
-        let schema_policy_value = schema_policy_value_tokens(&set.spec.schema_policy);
+        let schema_policy_value =
+            schema_policy_value_tokens(&set.spec.schema_policy, label.span())?;
         let db_expr = quote! { databases.#label };
 
         set_labels.push(label);

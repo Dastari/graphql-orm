@@ -60,7 +60,7 @@ impl GeneratedRelationshipArgumentContract {
         let where_input = self.where_input.to_string();
         let order_by_input = self.order_by_input.to_string();
         quote! {
-            vec![
+            ::std::vec![
                 ::graphql_orm::graphql::orm::GraphqlSemanticArgumentDescriptor {
                     graphql_name: ::std::string::ToString::to_string(#where_name),
                     description: ::std::string::ToString::to_string("Filter related records"),

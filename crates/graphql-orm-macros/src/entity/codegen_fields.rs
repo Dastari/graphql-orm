@@ -44,8 +44,10 @@ pub(super) fn collect_entity_fields(
         let subscription_field_policy_arms = &mut accum.subscription_field_policy_arms;
         let managed_version_api_name = &mut accum.managed_version_api_name;
         let field = &parsed_field.field;
-        // generate_entity_tokens rejects tuple and unit structs before this loop.
-        let field_name = field.ident.as_ref().unwrap();
+        let field_name = field
+            .ident
+            .as_ref()
+            .ok_or_else(|| syn::Error::new_spanned(field, "GraphQLEntity requires named fields"))?;
         let field_type = &field.ty;
         let field_meta = parsed_field.meta.clone();
 
@@ -296,20 +298,20 @@ fn collect_persisted_field(
             && !is_byte_vec_type(field_type);
         let is_boolean = type_name == "bool" || field_meta.is_boolean_field;
         let aggregate_operators = if is_numeric {
-            quote! { vec![
+            quote! { ::std::vec![
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Count,
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Min,
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Max,
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Sum,
             ] }
         } else if groupable && !is_boolean {
-            quote! { vec![
+            quote! { ::std::vec![
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Count,
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Min,
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Max,
             ] }
         } else {
-            quote! { vec![::graphql_orm::graphql::orm::GraphqlAggregateOperator::Count] }
+            quote! { ::std::vec![::graphql_orm::graphql::orm::GraphqlAggregateOperator::Count] }
         };
         let aggregate_value_kind = if is_numeric {
             if is_float {
@@ -1325,7 +1327,7 @@ fn collect_persisted_field(
                 if ctx.query_env.operation.node.ty
                     == ::graphql_orm::async_graphql::parser::types::OperationType::Subscription
                 {
-                    return ::core::result::Result::Err(::graphql_orm::async_graphql::Error::new(format!(
+                    return ::core::result::Result::Err(::graphql_orm::async_graphql::Error::new(::std::format!(
                         "Field {}.{} is not available in subscriptions",
                         #entity_name_lit,
                         #graphql_name,
@@ -1621,7 +1623,7 @@ pub(super) fn collect_derived_scalars(
                         ::graphql_orm::graphql::orm::parse_graphql_type(
                             &<#out_ty as ::graphql_orm::async_graphql::OutputType>::qualified_type_name(),
                         ).expect("derived scalar output type must be valid"),
-                        vec![
+                        ::std::vec![
                             ::graphql_orm::graphql::orm::GraphqlSemanticFilterInputOperator {
                                 graphql_name: ::std::string::String::from(#op_eq),
                                 operator: ::graphql_orm::graphql::orm::GraphqlSemanticFilterOperator::Equal,
@@ -1834,7 +1836,7 @@ pub(super) fn collect_derived_scalars(
                             ::core::option::Option::None,
                             _gom_clock,
                         );
-                        parts.push(format!("{} {}", __gom_expr, dir.to_sql()));
+                        parts.push(::std::format!("{} {}", __gom_expr, dir.to_sql()));
                         values.extend(__gom_binds);
                     }
                 }

@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.323.0 aligns with `graphql-orm-macros` 0.323.0 (macro hygiene,
+`default_sort` and `spatial(...)` validation, sanitized missing-database
+lookups in generated relation filter/order preparation, and proc-macro
+panic-avoidance follow-ups, refs #542) with regression coverage in
+`sqlite_missing_database` and `compile_ui`; runtime APIs and GraphQL SDL are
+unchanged. See
+[Migration](../../MIGRATION.md#03230-macro-hygiene-attribute-validation-and-sanitized-relation-database-lookups).
+
 Version 0.321.0 adds the opt-in `mssql-rustls` feature so SQL Server consumers
 can select `tiberius/rustls` with `ring` (honoring any process-installed
 `CryptoProvider::install_default()`) without `aws-lc-rs`, `aws-lc-sys`,
