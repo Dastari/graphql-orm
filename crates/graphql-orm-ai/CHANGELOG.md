@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.323.0
+
+- **Internal structure (#506):**
+  - Decomposed the 634-line `src/providers/openai/provider.rs` monolith into a
+    9-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 5 cohesive production
+    submodules under `src/providers/openai/provider/` (`types`, `builder`,
+    `options`, `dispatch`, and `streaming`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    OpenAI Responses API transport, request/response translation,
+    background/retention/egress guard, TLS/redaction invariant, error mapping,
+    feature-gate (`provider-openai`, `provider-openai-core`, `provider-xai`,
+    `provider-openai-compatible`), persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.316.0
 
 `0.308.0`–`0.315.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
