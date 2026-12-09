@@ -10,6 +10,19 @@ supersedes: []
 
 # Migration Guide
 
+## 0.283.0 to 0.293.0: internal providers/codex_app_server/registration module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, Codex registration identity,
+provider-session fingerprinting, launch profile CLI arguments, run limits,
+persistence tables, feature gates, and runtime behavior are unchanged;
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0` and no data migration is needed.
+The 845-line `src/providers/codex_app_server/registration.rs` monolith is split
+into a 10-line Rust 2018+ module root with explicit re-exports (no glob
+re-exports, no `mod.rs`) and 5 cohesive production submodules under
+`src/providers/codex_app_server/registration/` (`bootstrap`, `definition`,
+`identity`, `launch_profile`, and `run_limits`), with no effective visibility
+widened (#506).
+
 ## 0.276.0 to 0.283.0: opt-in mssql-rustls SQL Server TLS feature and internal module decompositions
 
 **Action needed** (operational, no DDL or data migration): on SQLite,

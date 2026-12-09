@@ -72,6 +72,15 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.322.0**; **`graphql-orm-macros` 0.322.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.283.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.293.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  splits the 845-line `src/providers/codex_app_server/registration.rs` monolith
+  into a 10-line Rust 2018+ module root with explicit re-exports (no glob
+  re-exports, no `mod.rs`) and 5 cohesive production submodules (`bootstrap`,
+  `definition`, `identity`, `launch_profile`, and `run_limits`), with no
+  effective visibility widened and no public Rust API, GraphQL SDL,
+  persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02830-to-02930-internal-providerscodex_app_serverregistration-module-decomposition)
+
 - **Action needed** — AI 0.283.0 (`0.277.0`–`0.282.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` `0.90.0` -> `0.91.0`): stop or drain active AI
   workers before upgrading and do not run mixed versions against one store

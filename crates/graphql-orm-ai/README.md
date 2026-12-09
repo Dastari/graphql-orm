@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.293.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the 845-line `src/providers/codex_app_server/registration.rs` monolith into a
+10-line Rust 2018+ module root with explicit re-exports (no glob re-exports, no
+`mod.rs`) and 5 cohesive production submodules (`bootstrap`, `definition`,
+`identity`, `launch_profile`, and `run_limits`) with no effective visibility
+widened and no public Rust API, GraphQL SDL, persistence, or behavioral changes
+(#506). See the
+[migration guide](MIGRATION.md#02830-to-02930-internal-providerscodex_app_serverregistration-module-decomposition).
+
 AI 0.283.0 (**Action needed**: operational worker drain/no mixed versions
 because `AI_SCHEMA_MODULE_VERSION` advances from `0.90.0` to `0.91.0` and
 records a `module_upgrade` successor epoch; generated DDL/schema unchanged, no

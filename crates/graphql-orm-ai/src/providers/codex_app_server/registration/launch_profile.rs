@@ -1,0 +1,156 @@
+use super::super::constants::{CODE_MODE_HOST_FEATURE, DYNAMIC_TOOLS_ONLY_DISABLED_FEATURES};
+use crate::ProviderError;
+
+/// Tool-delivery mode declared by the reviewed Codex model catalogue.
+///
+/// The declaration is deployment evidence bound to the exact executable
+/// digest and model registration. It is not selected by the model or a
+/// request. Codex models declared as Code Mode-only cannot safely advertise
+/// direct dynamic tools when the Code Mode host is unavailable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiCodexAppServerModelToolMode {
+    /// Ordinary Responses function tools are model-visible directly.
+    Direct,
+    /// The model prefers Code Mode but may fall back to direct tools.
+    CodeMode,
+    /// The model exposes tools only through Code Mode.
+    CodeModeOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AiCodexAppServerLaunchProfileKind {
+    StrictTextOnlyV1,
+    ExperimentalDynamicToolsOnlyV1,
+}
+
+/// Closed Codex app-server launch and thread-isolation contract.
+///
+/// The dynamic-tools-only profile fixes the reviewed CLI feature disables,
+/// supplies an empty environment list for every dynamic thread/turn, disables
+/// ordinary utility tools and hosted search by default in thread
+/// configuration, and requires an isolated configuration home. The process factory remains
+/// responsible for applying the returned argument vector and operating-system
+/// sandbox exactly; it cannot substitute a broader profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AiCodexAppServerLaunchProfile {
+    kind: AiCodexAppServerLaunchProfileKind,
+    web_search: bool,
+}
+
+impl AiCodexAppServerLaunchProfile {
+    /// Strict protocol profile for tool-free text turns.
+    pub const fn strict_text_only_v1() -> Self {
+        Self {
+            kind: AiCodexAppServerLaunchProfileKind::StrictTextOnlyV1,
+            web_search: false,
+        }
+    }
+
+    /// Creates the experimental dynamic-tools-only profile for a direct-tool
+    /// model registration.
+    ///
+    /// Code Mode and Code Mode-only catalogue declarations are rejected
+    /// because disabling the native Code Mode surface makes their direct
+    /// dynamic-tool availability unreliable or impossible.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] unless the reviewed
+    /// model catalogue declares [`AiCodexAppServerModelToolMode::Direct`].
+    pub fn experimental_dynamic_tools_only_v1(
+        model_tool_mode: AiCodexAppServerModelToolMode,
+    ) -> Result<Self, ProviderError> {
+        if model_tool_mode != AiCodexAppServerModelToolMode::Direct {
+            return Err(ProviderError::InvalidConfiguration(
+                "Codex dynamic-tools-only profile requires a direct-tool model".to_owned(),
+            ));
+        }
+        Ok(Self {
+            kind: AiCodexAppServerLaunchProfileKind::ExperimentalDynamicToolsOnlyV1,
+            web_search: false,
+        })
+    }
+
+    /// Enables or disables native provider-hosted web search for this profile.
+    ///
+    /// Search is disabled by default. Enabling it changes the immutable
+    /// registration identity, removes only the `standalone_web_search`
+    /// process disable, and permits one request-authorized web-search policy
+    /// to be projected into the closed thread configuration. It does not
+    /// enable shell, browser control, MCP, files, or another native surface.
+    #[must_use]
+    pub const fn with_web_search(mut self, enabled: bool) -> Self {
+        self.web_search = enabled;
+        self
+    }
+
+    /// Exact CLI arguments following the reviewed Codex executable path.
+    ///
+    /// The dynamic profile deliberately disables every native execution,
+    /// browser, connector, collaboration, image, plugin, and interactive tool
+    /// feature it relies on being absent. Hosted search remains in that list
+    /// unless [`Self::with_web_search`] enables its sole exception. Codex 0.148.0 is
+    /// the measured exception for the internal `code_mode_host` process gate:
+    /// disabling that one gate suppresses direct `dynamicToolCall` delivery,
+    /// so it remains available at process launch while Code Mode, Code
+    /// Mode-only routing, and the host itself remain false in the closed
+    /// per-thread configuration. The factory must also clear the environment,
+    /// use a private configuration home containing no project configuration
+    /// or MCP servers, use an empty working directory, and apply its reviewed
+    /// external sandbox.
+    #[must_use]
+    pub fn codex_arguments(self) -> Vec<&'static str> {
+        let mut arguments = vec!["app-server", "--stdio", "--strict-config"];
+        if self.supports_experimental_dynamic_tools() {
+            for feature in DYNAMIC_TOOLS_ONLY_DISABLED_FEATURES {
+                // Codex 0.148.0 suppresses direct `dynamicToolCall` delivery
+                // when this process-level feature gate is disabled. The
+                // per-thread configuration below still sets it false beside
+                // Code Mode and every model-native tool surface.
+                if *feature == CODE_MODE_HOST_FEATURE {
+                    continue;
+                }
+                if *feature == "standalone_web_search" && self.web_search {
+                    continue;
+                }
+                arguments.extend(["--disable", *feature]);
+            }
+        }
+        arguments
+    }
+
+    /// Whether this closed profile supports the experimental dynamic-tool
+    /// protocol without native execution tools.
+    pub const fn supports_experimental_dynamic_tools(self) -> bool {
+        matches!(
+            self.kind,
+            AiCodexAppServerLaunchProfileKind::ExperimentalDynamicToolsOnlyV1
+        )
+    }
+
+    /// Whether this profile admits request-authorized native web search.
+    pub const fn web_search_enabled(self) -> bool {
+        self.web_search
+    }
+
+    /// Whether the process must use a private configuration home containing
+    /// only the minimum provider authentication material.
+    pub const fn requires_isolated_configuration_home(self) -> bool {
+        true
+    }
+
+    pub(in crate::providers::codex_app_server) fn identity_label(self) -> &'static str {
+        match (self.kind, self.web_search) {
+            (AiCodexAppServerLaunchProfileKind::StrictTextOnlyV1, false) => "strict-text-only-v1",
+            (AiCodexAppServerLaunchProfileKind::StrictTextOnlyV1, true) => {
+                "strict-text-only-v1-web-search"
+            }
+            (AiCodexAppServerLaunchProfileKind::ExperimentalDynamicToolsOnlyV1, false) => {
+                "experimental-dynamic-tools-only-v1"
+            }
+            (AiCodexAppServerLaunchProfileKind::ExperimentalDynamicToolsOnlyV1, true) => {
+                "experimental-dynamic-tools-only-v1-web-search"
+            }
+        }
+    }
+}
