@@ -250,7 +250,7 @@ pub use proposals_and_skills::{
     UpdateGraphqlOrmAiSkillsResult,
 };
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 #[allow(unused_imports)]
 pub use provider_lifecycle::AiProviderWebhookReceiptRecordMutations;
 pub(crate) use provider_lifecycle::{

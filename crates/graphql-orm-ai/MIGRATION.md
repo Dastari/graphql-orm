@@ -3,12 +3,37 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-08
-review_by: 2027-06-08
+last_reviewed: 2026-12-09
+review_by: 2027-06-09
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.256.0 to 0.278.0: opt-in mssql-rustls SQL Server TLS feature
+
+**No action** for existing `sqlite`, `postgres`, or `mssql` deployments.
+
+- **New opt-in feature (`#1295`):** `graphql-orm-ai` now exposes
+  `mssql-rustls`, matching `graphql-orm`'s `#1037` SQL Server TLS split.
+  - Keep `features = ["mssql"]` (with `default-features = false`) to stay on
+    `tiberius/native-tls`.
+  - Switch to `features = ["mssql-rustls"]` (with `default-features = false`)
+    to build the SQL Server backend with `tiberius/rustls` and `ring` without
+    `async-native-tls`, `native-tls`, `openssl-sys`, `aws-lc-rs`, or
+    `aws-lc-sys`.
+  - Enabling both `mssql` and `mssql-rustls` together, enabling the internal
+    `_mssql` feature without one of the two public SQL Server TLS features, or
+    combining either SQL Server feature with `sqlite` or `postgres` fails
+    closed at compile time.
+- **Schema module version (`0.90.0` -> `0.91.0`, no data migration needed):**
+  `AI_SCHEMA_MODULE_VERSION` advances from `0.90.0` to `0.91.0` solely because
+  the persistence entity `#[cfg_attr]` backend gates in `src/persistence.rs`
+  and `src/persistence/*.rs` were broadened from `mssql` to `_mssql` (which
+  triggers the crate release-policy gate). The generated SQL Server,
+  PostgreSQL, and SQLite DDL, tables, columns, indexes, backup policies, and
+  restore hooks are completely unchanged, and no database or data migration is
+  needed.
 
 ## 0.255.0 to 0.256.0: persistence submodule release-policy gate hardening
 

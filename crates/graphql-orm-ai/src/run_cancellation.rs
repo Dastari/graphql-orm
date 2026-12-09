@@ -76,7 +76,7 @@ impl AiRunCancellationHub {
             let (sender, _) = broadcast::channel(capacity);
             Ok(Self { sender })
         }
-        #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
+        #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "_mssql")))]
         {
             Ok(Self {})
         }

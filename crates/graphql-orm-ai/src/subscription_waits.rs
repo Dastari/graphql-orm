@@ -395,7 +395,7 @@ impl AiReplayableSubscriptionSourceRegistry {
             descriptor.target_id.clone(),
             descriptor.semantic_operation_fingerprint.clone(),
         );
-        #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
+        #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "_mssql")))]
         drop(source);
         let registered = RegisteredReplaySource { descriptor, source };
         if self.sources.insert(key, registered).is_some() {

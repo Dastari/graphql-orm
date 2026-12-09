@@ -3,15 +3,40 @@
 use graphql_orm::prelude::*;
 
 /// AI-owned structured suggestion envelope.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_proposals",
-    plural = "GraphqlOrmAiProposals",
-    default_sort = "created_at DESC",
-    keyset = "created_at desc, id desc",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_proposals",
+        plural = "GraphqlOrmAiProposals",
+        default_sort = "created_at DESC",
+        keyset = "created_at desc, id desc"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_proposals",
+        plural = "GraphqlOrmAiProposals",
+        default_sort = "created_at DESC",
+        keyset = "created_at desc, id desc"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_proposals",
+        plural = "GraphqlOrmAiProposals",
+        default_sort = "created_at DESC",
+        keyset = "created_at desc, id desc",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiProposalRecord {
     /// Proposal ID.
@@ -67,15 +92,40 @@ pub(crate) struct AiProposalRecord {
 }
 
 /// Optional bounded proposal item for per-field human review.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_proposal_items",
-    plural = "GraphqlOrmAiProposalItems",
-    default_sort = "item_index ASC",
-    keyset = "item_index asc, id asc",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_proposal_items",
+        plural = "GraphqlOrmAiProposalItems",
+        default_sort = "item_index ASC",
+        keyset = "item_index asc, id asc"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_proposal_items",
+        plural = "GraphqlOrmAiProposalItems",
+        default_sort = "item_index ASC",
+        keyset = "item_index asc, id asc"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_proposal_items",
+        plural = "GraphqlOrmAiProposalItems",
+        default_sort = "item_index ASC",
+        keyset = "item_index asc, id asc",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiProposalItemRecord {
     #[primary_key]
@@ -102,14 +152,37 @@ pub(crate) struct AiProposalItemRecord {
 }
 
 /// Scoped skill identity. Skill instructions live in immutable versions.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_skills",
-    plural = "GraphqlOrmAiSkills",
-    default_sort = "name ASC",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_skills",
+        plural = "GraphqlOrmAiSkills",
+        default_sort = "name ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_skills",
+        plural = "GraphqlOrmAiSkills",
+        default_sort = "name ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_skills",
+        plural = "GraphqlOrmAiSkills",
+        default_sort = "name ASC",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiSkillRecord {
     #[primary_key]
@@ -135,15 +208,40 @@ pub(crate) struct AiSkillRecord {
 }
 
 /// Immutable skill instructions, tool fingerprints, policy, and provenance.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_skill_versions",
-    plural = "GraphqlOrmAiSkillVersions",
-    default_sort = "created_at DESC",
-    append_only = true,
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_skill_versions",
+        plural = "GraphqlOrmAiSkillVersions",
+        default_sort = "created_at DESC",
+        append_only = true
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_skill_versions",
+        plural = "GraphqlOrmAiSkillVersions",
+        default_sort = "created_at DESC",
+        append_only = true
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_skill_versions",
+        plural = "GraphqlOrmAiSkillVersions",
+        default_sort = "created_at DESC",
+        append_only = true,
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiSkillVersionRecord {
     #[primary_key]

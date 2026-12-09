@@ -483,12 +483,12 @@ pub(super) async fn purge_checkpoint_rows(
     filter: AiRunCheckpointRecordWhereInput,
     limit: MutationLimit,
 ) -> Result<RetentionPurgeOutcome, OrmPublicError> {
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     return maintenance
         .purge::<AiRunCheckpointRecord>(filter, limit)
         .await
         .map_err(OrmPublicError::from);
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         let _ = (maintenance, filter, limit);
         Err(OrmPublicError::with_message(

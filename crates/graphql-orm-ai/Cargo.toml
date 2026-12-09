@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm-ai"
-version = "0.256.0"
+version = "0.278.0"
 edition = "2024"
 authors = ["Toby Martin <toby@dastari.net>"]
 description = "Project-agnostic AI agent runtime for graphql-orm applications"
@@ -25,7 +25,10 @@ sqlite = [
 postgres = [
   "graphql-orm/postgres",
 ]
-mssql = ["graphql-orm/mssql"]
+mssql = ["_mssql", "graphql-orm/mssql"]
+mssql-rustls = ["_mssql", "graphql-orm/mssql-rustls"]
+# Internal feature for the SQL Server backend shared by both TLS selections.
+_mssql = []
 # Provider adapters. Each `provider-*` feature is its `-core` adapter plus the
 # historical TLS stack (rustls with aws-lc-rs). Select `-core` features with
 # exactly one `provider-tls-*` feature to choose the stack instead.

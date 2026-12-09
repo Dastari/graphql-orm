@@ -3,15 +3,40 @@
 use graphql_orm::prelude::*;
 
 /// Per-user conversational session metadata.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_sessions",
-    plural = "GraphqlOrmAiSessions",
-    default_sort = "last_activity_at DESC",
-    keyset = "last_activity_at desc, id desc",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_sessions",
+        plural = "GraphqlOrmAiSessions",
+        default_sort = "last_activity_at DESC",
+        keyset = "last_activity_at desc, id desc"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_sessions",
+        plural = "GraphqlOrmAiSessions",
+        default_sort = "last_activity_at DESC",
+        keyset = "last_activity_at desc, id desc"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_sessions",
+        plural = "GraphqlOrmAiSessions",
+        default_sort = "last_activity_at DESC",
+        keyset = "last_activity_at desc, id desc",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiSessionRecord {
     /// Canonical versioned immutable execution selection; NULL is legacy unbound.
@@ -63,19 +88,52 @@ pub(crate) struct AiSessionRecord {
 }
 
 /// Durable idempotency fact for one owner-authored session rename.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_session_title_mutations",
-    plural = "GraphqlOrmAiSessionTitleMutations",
-    default_sort = "created_at ASC, id ASC",
-    index(
+#[derive(
+    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_session_title_mutations",
+        plural = "GraphqlOrmAiSessionTitleMutations",
+        default_sort = "created_at ASC, id ASC",
+        index(
+        name = "idx_graphql_orm_ai_session_title_mutations_session",
+        columns = ["session_id", "created_at", "id"],
+        directions = ["asc", "asc", "asc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_session_title_mutations",
+        plural = "GraphqlOrmAiSessionTitleMutations",
+        default_sort = "created_at ASC, id ASC",
+        index(
+        name = "idx_graphql_orm_ai_session_title_mutations_session",
+        columns = ["session_id", "created_at", "id"],
+        directions = ["asc", "asc", "asc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_session_title_mutations",
+        plural = "GraphqlOrmAiSessionTitleMutations",
+        default_sort = "created_at ASC, id ASC",
+        index(
         name = "idx_graphql_orm_ai_session_title_mutations_session",
         columns = ["session_id", "created_at", "id"],
         directions = ["asc", "asc", "asc"]
     ),
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiSessionTitleMutationRecord {
     /// Client mutation UUID and globally unique idempotency identity.
@@ -97,24 +155,67 @@ pub(crate) struct AiSessionTitleMutationRecord {
 }
 
 /// Durable provider-neutral first-message title work item.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_session_title_work",
-    plural = "GraphqlOrmAiSessionTitleWork",
-    default_sort = "created_at ASC, id ASC",
-    index(
+#[derive(
+    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_session_title_work",
+        plural = "GraphqlOrmAiSessionTitleWork",
+        default_sort = "created_at ASC, id ASC",
+        index(
         name = "idx_graphql_orm_ai_session_title_work_ready",
         columns = ["state", "next_attempt_at", "created_at", "id"],
         directions = ["asc", "asc", "asc", "asc"]
     ),
-    index(
+        index(
+        name = "idx_graphql_orm_ai_session_title_work_expired_lease",
+        columns = ["state", "lease_expires_at", "created_at", "id"],
+        directions = ["asc", "asc", "asc", "asc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_session_title_work",
+        plural = "GraphqlOrmAiSessionTitleWork",
+        default_sort = "created_at ASC, id ASC",
+        index(
+        name = "idx_graphql_orm_ai_session_title_work_ready",
+        columns = ["state", "next_attempt_at", "created_at", "id"],
+        directions = ["asc", "asc", "asc", "asc"]
+    ),
+        index(
+        name = "idx_graphql_orm_ai_session_title_work_expired_lease",
+        columns = ["state", "lease_expires_at", "created_at", "id"],
+        directions = ["asc", "asc", "asc", "asc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_session_title_work",
+        plural = "GraphqlOrmAiSessionTitleWork",
+        default_sort = "created_at ASC, id ASC",
+        index(
+        name = "idx_graphql_orm_ai_session_title_work_ready",
+        columns = ["state", "next_attempt_at", "created_at", "id"],
+        directions = ["asc", "asc", "asc", "asc"]
+    ),
+        index(
         name = "idx_graphql_orm_ai_session_title_work_expired_lease",
         columns = ["state", "lease_expires_at", "created_at", "id"],
         directions = ["asc", "asc", "asc", "asc"]
     ),
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiSessionTitleWorkRecord {
     /// Work identity. The first-message producer uses the session UUID.
@@ -162,14 +263,37 @@ pub(crate) struct AiSessionTitleWorkRecord {
 }
 
 /// Session ownership/participation record.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_session_participants",
-    plural = "GraphqlOrmAiSessionParticipants",
-    default_sort = "created_at ASC",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_session_participants",
+        plural = "GraphqlOrmAiSessionParticipants",
+        default_sort = "created_at ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_session_participants",
+        plural = "GraphqlOrmAiSessionParticipants",
+        default_sort = "created_at ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_session_participants",
+        plural = "GraphqlOrmAiSessionParticipants",
+        default_sort = "created_at ASC",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiSessionParticipantRecord {
     /// Participant record ID.
@@ -197,28 +321,79 @@ pub(crate) struct AiSessionParticipantRecord {
 }
 
 /// Per-principal session triage state (settle/unsettle, pin, snooze).
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_session_triage",
-    plural = "GraphqlOrmAiSessionTriage",
-    default_sort = "last_updated_at DESC, id DESC",
-    unique_index(
+#[derive(
+    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_session_triage",
+        plural = "GraphqlOrmAiSessionTriage",
+        default_sort = "last_updated_at DESC, id DESC",
+        unique_index(
         name = "uq_graphql_orm_ai_session_triage_principal",
         columns = ["session_id", "principal_kind", "principal_subject"]
     ),
-    index(
+        index(
         name = "idx_graphql_orm_ai_session_triage_principal",
         columns = ["principal_kind", "principal_subject", "last_updated_at", "id"],
         directions = ["asc", "asc", "desc", "desc"]
     ),
-    index(
+        index(
+        name = "idx_graphql_orm_ai_session_triage_snoozed",
+        columns = ["snoozed_until", "id"],
+        directions = ["asc", "asc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_session_triage",
+        plural = "GraphqlOrmAiSessionTriage",
+        default_sort = "last_updated_at DESC, id DESC",
+        unique_index(
+        name = "uq_graphql_orm_ai_session_triage_principal",
+        columns = ["session_id", "principal_kind", "principal_subject"]
+    ),
+        index(
+        name = "idx_graphql_orm_ai_session_triage_principal",
+        columns = ["principal_kind", "principal_subject", "last_updated_at", "id"],
+        directions = ["asc", "asc", "desc", "desc"]
+    ),
+        index(
+        name = "idx_graphql_orm_ai_session_triage_snoozed",
+        columns = ["snoozed_until", "id"],
+        directions = ["asc", "asc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_session_triage",
+        plural = "GraphqlOrmAiSessionTriage",
+        default_sort = "last_updated_at DESC, id DESC",
+        unique_index(
+        name = "uq_graphql_orm_ai_session_triage_principal",
+        columns = ["session_id", "principal_kind", "principal_subject"]
+    ),
+        index(
+        name = "idx_graphql_orm_ai_session_triage_principal",
+        columns = ["principal_kind", "principal_subject", "last_updated_at", "id"],
+        directions = ["asc", "asc", "desc", "desc"]
+    ),
+        index(
         name = "idx_graphql_orm_ai_session_triage_snoozed",
         columns = ["snoozed_until", "id"],
         directions = ["asc", "asc"]
     ),
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiSessionTriageRecord {
     /// Deterministic per-(session, principal) triage identifier.
@@ -267,23 +442,64 @@ pub(crate) struct AiSessionTriageRecord {
 /// Stored independently from [`AiSessionRecord`] so marking a session read or
 /// unread never mutates conversation timestamps, durable event streams, or
 /// concurrent runs.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_session_visits",
-    plural = "GraphqlOrmAiSessionVisits",
-    default_sort = "last_updated_at DESC, id DESC",
-    unique_index(
+#[derive(
+    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_session_visits",
+        plural = "GraphqlOrmAiSessionVisits",
+        default_sort = "last_updated_at DESC, id DESC",
+        unique_index(
         name = "uq_graphql_orm_ai_session_visits_principal",
         columns = ["session_id", "principal_kind", "principal_subject"]
     ),
-    index(
+        index(
+        name = "idx_graphql_orm_ai_session_visits_principal",
+        columns = ["principal_kind", "principal_subject", "last_updated_at", "id"],
+        directions = ["asc", "asc", "desc", "desc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_session_visits",
+        plural = "GraphqlOrmAiSessionVisits",
+        default_sort = "last_updated_at DESC, id DESC",
+        unique_index(
+        name = "uq_graphql_orm_ai_session_visits_principal",
+        columns = ["session_id", "principal_kind", "principal_subject"]
+    ),
+        index(
+        name = "idx_graphql_orm_ai_session_visits_principal",
+        columns = ["principal_kind", "principal_subject", "last_updated_at", "id"],
+        directions = ["asc", "asc", "desc", "desc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_session_visits",
+        plural = "GraphqlOrmAiSessionVisits",
+        default_sort = "last_updated_at DESC, id DESC",
+        unique_index(
+        name = "uq_graphql_orm_ai_session_visits_principal",
+        columns = ["session_id", "principal_kind", "principal_subject"]
+    ),
+        index(
         name = "idx_graphql_orm_ai_session_visits_principal",
         columns = ["principal_kind", "principal_subject", "last_updated_at", "id"],
         directions = ["asc", "asc", "desc", "desc"]
     ),
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiSessionVisitRecord {
     /// Deterministic per-(session, principal) visit identifier.
@@ -316,15 +532,40 @@ pub(crate) struct AiSessionVisitRecord {
 }
 
 /// Durable per-session event row used as the subscription source of truth.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_session_events",
-    plural = "GraphqlOrmAiSessionEvents",
-    default_sort = "sequence ASC",
-    keyset = "sequence asc, id asc",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_session_events",
+        plural = "GraphqlOrmAiSessionEvents",
+        default_sort = "sequence ASC",
+        keyset = "sequence asc, id asc"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_session_events",
+        plural = "GraphqlOrmAiSessionEvents",
+        default_sort = "sequence ASC",
+        keyset = "sequence asc, id asc"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_session_events",
+        plural = "GraphqlOrmAiSessionEvents",
+        default_sort = "sequence ASC",
+        keyset = "sequence asc, id asc",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiSessionEventRecord {
     /// Event ID.
@@ -358,15 +599,40 @@ pub(crate) struct AiSessionEventRecord {
 }
 
 /// Durable per-principal cross-session notification stream head.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_inbox_streams",
-    plural = "GraphqlOrmAiInboxStreams",
-    default_sort = "last_event_at ASC",
-    unique_composite = "principal_kind, principal_subject",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_inbox_streams",
+        plural = "GraphqlOrmAiInboxStreams",
+        default_sort = "last_event_at ASC",
+        unique_composite = "principal_kind, principal_subject"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_inbox_streams",
+        plural = "GraphqlOrmAiInboxStreams",
+        default_sort = "last_event_at ASC",
+        unique_composite = "principal_kind, principal_subject"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_inbox_streams",
+        plural = "GraphqlOrmAiInboxStreams",
+        default_sort = "last_event_at ASC",
+        unique_composite = "principal_kind, principal_subject",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiInboxStreamRecord {
     /// Deterministic principal-stream identifier.
@@ -393,16 +659,43 @@ pub(crate) struct AiInboxStreamRecord {
 }
 
 /// Durable per-principal cross-session notification event.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_inbox_events",
-    plural = "GraphqlOrmAiInboxEvents",
-    default_sort = "sequence ASC",
-    keyset = "sequence asc, id asc",
-    unique_composite = "principal_kind, principal_subject, sequence",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_inbox_events",
+        plural = "GraphqlOrmAiInboxEvents",
+        default_sort = "sequence ASC",
+        keyset = "sequence asc, id asc",
+        unique_composite = "principal_kind, principal_subject, sequence"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_inbox_events",
+        plural = "GraphqlOrmAiInboxEvents",
+        default_sort = "sequence ASC",
+        keyset = "sequence asc, id asc",
+        unique_composite = "principal_kind, principal_subject, sequence"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_inbox_events",
+        plural = "GraphqlOrmAiInboxEvents",
+        default_sort = "sequence ASC",
+        keyset = "sequence asc, id asc",
+        unique_composite = "principal_kind, principal_subject, sequence",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiInboxEventRecord {
     /// Event ID.

@@ -1,8 +1,8 @@
 //! Trusted deployment provisioning of budget policies on SQLite and on a
 //! test-owned disposable PostgreSQL server.
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
 ))]
 
 #[cfg(feature = "postgres")]

@@ -8,30 +8,85 @@ use graphql_orm::prelude::*;
 ///
 /// This private entity is intentionally not composed as GraphQL CRUD. The
 /// cursor can be opened only through the fenced service below.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_provider_session_bindings",
-    plural = "GraphqlOrmAiProviderSessionBindings",
-    default_sort = "updated_at ASC, id ASC",
-    unique_index = "session_id",
-    index(
+#[derive(
+    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_provider_session_bindings",
+        plural = "GraphqlOrmAiProviderSessionBindings",
+        default_sort = "updated_at ASC, id ASC",
+        unique_index = "session_id",
+        index(
         name = "idx_graphql_orm_ai_provider_sessions_cleanup",
         columns = ["state", "cleanup_next_attempt_at", "updated_at", "id"],
         directions = ["asc", "asc", "asc", "asc"]
     ),
-    index(
+        index(
         name = "idx_graphql_orm_ai_provider_sessions_expired_claim",
         columns = ["state", "claim_expires_at", "updated_at", "id"],
         directions = ["asc", "asc", "asc", "asc"]
     ),
-    index(
+        index(
+        name = "idx_graphql_orm_ai_provider_sessions_parked_wait",
+        columns = ["state", "parked_expires_at", "updated_at", "id"],
+        directions = ["asc", "asc", "asc", "asc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_provider_session_bindings",
+        plural = "GraphqlOrmAiProviderSessionBindings",
+        default_sort = "updated_at ASC, id ASC",
+        unique_index = "session_id",
+        index(
+        name = "idx_graphql_orm_ai_provider_sessions_cleanup",
+        columns = ["state", "cleanup_next_attempt_at", "updated_at", "id"],
+        directions = ["asc", "asc", "asc", "asc"]
+    ),
+        index(
+        name = "idx_graphql_orm_ai_provider_sessions_expired_claim",
+        columns = ["state", "claim_expires_at", "updated_at", "id"],
+        directions = ["asc", "asc", "asc", "asc"]
+    ),
+        index(
+        name = "idx_graphql_orm_ai_provider_sessions_parked_wait",
+        columns = ["state", "parked_expires_at", "updated_at", "id"],
+        directions = ["asc", "asc", "asc", "asc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_provider_session_bindings",
+        plural = "GraphqlOrmAiProviderSessionBindings",
+        default_sort = "updated_at ASC, id ASC",
+        unique_index = "session_id",
+        index(
+        name = "idx_graphql_orm_ai_provider_sessions_cleanup",
+        columns = ["state", "cleanup_next_attempt_at", "updated_at", "id"],
+        directions = ["asc", "asc", "asc", "asc"]
+    ),
+        index(
+        name = "idx_graphql_orm_ai_provider_sessions_expired_claim",
+        columns = ["state", "claim_expires_at", "updated_at", "id"],
+        directions = ["asc", "asc", "asc", "asc"]
+    ),
+        index(
         name = "idx_graphql_orm_ai_provider_sessions_parked_wait",
         columns = ["state", "parked_expires_at", "updated_at", "id"],
         directions = ["asc", "asc", "asc", "asc"]
     ),
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiProviderSessionBindingRecord {
     #[primary_key]

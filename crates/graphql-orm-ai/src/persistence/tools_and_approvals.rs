@@ -3,14 +3,37 @@
 use graphql_orm::prelude::*;
 
 /// Model-requested tool invocation and protected result.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_tool_calls",
-    plural = "GraphqlOrmAiToolCalls",
-    default_sort = "created_at ASC",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_tool_calls",
+        plural = "GraphqlOrmAiToolCalls",
+        default_sort = "created_at ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_tool_calls",
+        plural = "GraphqlOrmAiToolCalls",
+        default_sort = "created_at ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_tool_calls",
+        plural = "GraphqlOrmAiToolCalls",
+        default_sort = "created_at ASC",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiToolCallRecord {
     /// Tool-call ID.
@@ -103,14 +126,37 @@ pub(crate) struct AiToolCallRecord {
 }
 
 /// Non-approvable preparation retained while a native provider turn settles.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_native_approval_candidates",
-    plural = "GraphqlOrmAiNativeApprovalCandidates",
-    default_sort = "created_at ASC",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_native_approval_candidates",
+        plural = "GraphqlOrmAiNativeApprovalCandidates",
+        default_sort = "created_at ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_native_approval_candidates",
+        plural = "GraphqlOrmAiNativeApprovalCandidates",
+        default_sort = "created_at ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_native_approval_candidates",
+        plural = "GraphqlOrmAiNativeApprovalCandidates",
+        default_sort = "created_at ASC",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiNativeApprovalCandidateRecord {
     #[primary_key]
@@ -157,17 +203,46 @@ impl std::fmt::Debug for AiNativeApprovalCandidateRecord {
 }
 
 /// Expiring, argument-bound tool approval.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_approvals",
-    plural = "GraphqlOrmAiApprovals",
-    default_sort = "created_at ASC",
-    keyset = "created_at asc, id asc",
-    // One approval per tool call.
-    unique_index = "tool_call_id",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_approvals",
+        plural = "GraphqlOrmAiApprovals",
+        default_sort = "created_at ASC",
+        keyset = "created_at asc, id asc",
+        // One approval per tool call.
+    unique_index = "tool_call_id"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_approvals",
+        plural = "GraphqlOrmAiApprovals",
+        default_sort = "created_at ASC",
+        keyset = "created_at asc, id asc",
+        // One approval per tool call.
+    unique_index = "tool_call_id"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_approvals",
+        plural = "GraphqlOrmAiApprovals",
+        default_sort = "created_at ASC",
+        keyset = "created_at asc, id asc",
+        // One approval per tool call.
+    unique_index = "tool_call_id",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiApprovalRecord {
     /// Approval ID.

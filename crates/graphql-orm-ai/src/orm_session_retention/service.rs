@@ -157,7 +157,7 @@ impl AiSessionRetentionService for OrmAiSessionRetentionService {
         &self,
         after_session_cursor: Option<String>,
     ) -> Result<AiSessionRetentionReport, AiError> {
-        if cfg!(feature = "mssql") {
+        if cfg!(feature = "_mssql") {
             return Err(AiError::InvalidConfiguration(
                 "SQL Server does not support the required append-only checkpoint purge for AI session retention".to_owned(),
             ));

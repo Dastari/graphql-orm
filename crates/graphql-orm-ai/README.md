@@ -3,12 +3,22 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-08
-review_by: 2027-06-08
+last_reviewed: 2026-12-09
+review_by: 2027-06-09
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.278.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` advances from `0.90.0` to
+`0.91.0` with unchanged generated DDL/schema) adds the opt-in `mssql-rustls`
+feature mirroring `graphql-orm`'s `#1037` SQL Server TLS split so SQL Server
+consumers can select `tiberius/rustls` with `ring` without pulling
+`async-native-tls`, `native-tls`, `openssl-sys`, `aws-lc-rs`, or `aws-lc-sys`
+(#1295). Existing `sqlite`, `postgres`, and `mssql` (`native-tls`) builds are
+unchanged, and enabling `mssql` and `mssql-rustls` together or enabling the
+internal `_mssql` feature directly fails closed at compile time. See the
+[migration guide](MIGRATION.md#02560-to-02780-opt-in-mssql-rustls-sql-server-tls-feature).
 
 AI 0.256.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) hardens
 `crates/graphql-orm-ai/scripts/check-release-policy.sh` to enforce
@@ -1088,7 +1098,8 @@ See the [session reliability adoption contract](docs/session-reliability-adoptio
 | --- | --- | --- |
 | `sqlite` | Yes | Managed schema and runtime lane. |
 | `postgres` | No | PostgreSQL lane. |
-| `mssql` | No | Durable runtime on an externally provisioned SQL Server schema. |
+| `mssql` | No | Durable runtime on an externally provisioned SQL Server schema using `native-tls`. |
+| `mssql-rustls` | No | Durable runtime on an externally provisioned SQL Server schema using `rustls` with `ring` (no `native-tls`, OpenSSL, or `aws-lc-sys`); mutually exclusive with `mssql`. |
 | `provider-*` | No | Opt-in OpenAI, Anthropic, xAI, Ollama, or managed OpenAI-compatible adapters. |
 | `local-harness` | No | Installed sandboxed JSON-lines v2 driver; not a generic subprocess launcher. |
 | `provider-codex-app-server` | No | Experimental local adapter; deployment owns sandboxing, credentials, and network policy. |

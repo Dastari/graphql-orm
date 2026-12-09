@@ -5,13 +5,26 @@
 //! executes through the host's authenticated GraphQL context, and external
 //! data egress requires a separate explicit decision.
 
-#[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
+#[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "_mssql")))]
 compile_error!("enable one graphql-orm-ai persistence backend");
+
+#[cfg(all(
+    feature = "_mssql",
+    not(any(feature = "mssql", feature = "mssql-rustls"))
+))]
+compile_error!(
+    "enable `mssql` or `mssql-rustls` on graphql-orm-ai to select the SQL Server TLS implementation"
+);
+
+#[cfg(all(feature = "mssql", feature = "mssql-rustls"))]
+compile_error!(
+    "enable only one graphql-orm-ai SQL Server TLS feature: either `mssql` (native TLS) or `mssql-rustls` (rustls)"
+);
 
 #[cfg(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql")
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql")
 ))]
 compile_error!(
     "the initial graphql-orm-ai schema module requires exactly one backend; explicit multi-backend schema modules are planned"
@@ -24,10 +37,10 @@ pub type AiOrmBackend = graphql_orm::prelude::SqliteBackend;
 #[cfg(feature = "postgres")]
 pub type AiOrmBackend = graphql_orm::prelude::PostgresBackend;
 /// ORM backend selected by this crate's persistence feature.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub type AiOrmBackend = graphql_orm::prelude::MssqlBackend;
 
-#[cfg(all(test, any(feature = "postgres", feature = "mssql")))]
+#[cfg(all(test, any(feature = "postgres", feature = "_mssql")))]
 #[path = "../tests/support/durable_database.rs"]
 mod durable_database;
 

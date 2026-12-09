@@ -3,12 +3,37 @@
 use graphql_orm::prelude::*;
 
 /// Durable agent run and current fenced lease state.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_runs",
-    plural = "GraphqlOrmAiRuns",
-    default_sort = "created_at ASC",
-    keyset = "recovery_examined_at asc, created_at asc, id asc",
-    mssql(
+#[derive(
+    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_runs",
+        plural = "GraphqlOrmAiRuns",
+        default_sort = "created_at ASC",
+        keyset = "recovery_examined_at asc, created_at asc, id asc"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_runs",
+        plural = "GraphqlOrmAiRuns",
+        default_sort = "created_at ASC",
+        keyset = "recovery_examined_at asc, created_at asc, id asc"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_runs",
+        plural = "GraphqlOrmAiRuns",
+        default_sort = "created_at ASC",
+        keyset = "recovery_examined_at asc, created_at asc, id asc",
         schema_policy = "external_writable",
         exact_string_filters = true,
         index(
@@ -20,9 +45,6 @@ use graphql_orm::prelude::*;
             columns = ["state", "lease_expires_at", "recovery_examined_at", "id"]
         )
     )
-)]
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
 )]
 pub(crate) struct AiRunRecord {
     /// Canonical versioned immutable execution selection; NULL is legacy unbound.
@@ -87,14 +109,37 @@ pub(crate) struct AiRunRecord {
 }
 
 /// Immutable owner cancellation request used for idempotent replay.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_run_cancellation_requests",
-    plural = "GraphqlOrmAiRunCancellationRequests",
-    default_sort = "requested_at ASC",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_run_cancellation_requests",
+        plural = "GraphqlOrmAiRunCancellationRequests",
+        default_sort = "requested_at ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_run_cancellation_requests",
+        plural = "GraphqlOrmAiRunCancellationRequests",
+        default_sort = "requested_at ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_run_cancellation_requests",
+        plural = "GraphqlOrmAiRunCancellationRequests",
+        default_sort = "requested_at ASC",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiRunCancellationRequestRecord {
     /// Client-generated idempotency key.
@@ -125,20 +170,55 @@ pub(crate) struct AiRunCancellationRequestRecord {
 /// dismissed. Both are recorded here rather than by mutating or deleting the
 /// original run: the source run row, its immutable attempt outcomes, and its
 /// durable session/inbox events all remain intact for audit.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_run_failure_dispositions",
-    plural = "GraphqlOrmAiRunFailureDispositions",
-    default_sort = "decided_at ASC, id ASC",
-    unique_index = "source_run_id",
-    index(
+#[derive(
+    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_run_failure_dispositions",
+        plural = "GraphqlOrmAiRunFailureDispositions",
+        default_sort = "decided_at ASC, id ASC",
+        unique_index = "source_run_id",
+        index(
+        name = "idx_graphql_orm_ai_run_failure_dispositions_session",
+        columns = ["session_id", "decided_at", "id"],
+        directions = ["asc", "asc", "asc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_run_failure_dispositions",
+        plural = "GraphqlOrmAiRunFailureDispositions",
+        default_sort = "decided_at ASC, id ASC",
+        unique_index = "source_run_id",
+        index(
+        name = "idx_graphql_orm_ai_run_failure_dispositions_session",
+        columns = ["session_id", "decided_at", "id"],
+        directions = ["asc", "asc", "asc"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_run_failure_dispositions",
+        plural = "GraphqlOrmAiRunFailureDispositions",
+        default_sort = "decided_at ASC, id ASC",
+        unique_index = "source_run_id",
+        index(
         name = "idx_graphql_orm_ai_run_failure_dispositions_session",
         columns = ["session_id", "decided_at", "id"],
         directions = ["asc", "asc", "asc"]
     ),
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiRunFailureDispositionRecord {
     /// Client-generated idempotency key.
@@ -177,17 +257,46 @@ pub(crate) struct AiRunFailureDispositionRecord {
 }
 
 /// Immutable run-attempt/fence history.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_run_attempts",
-    plural = "GraphqlOrmAiRunAttempts",
-    default_sort = "claimed_at ASC",
-    append_only = true,
-    // One attempt per fencing generation of a run.
-    unique_index = "run_id, lease_generation",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_run_attempts",
+        plural = "GraphqlOrmAiRunAttempts",
+        default_sort = "claimed_at ASC",
+        append_only = true,
+        // One attempt per fencing generation of a run.
+    unique_index = "run_id, lease_generation"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_run_attempts",
+        plural = "GraphqlOrmAiRunAttempts",
+        default_sort = "claimed_at ASC",
+        append_only = true,
+        // One attempt per fencing generation of a run.
+    unique_index = "run_id, lease_generation"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_run_attempts",
+        plural = "GraphqlOrmAiRunAttempts",
+        default_sort = "claimed_at ASC",
+        append_only = true,
+        // One attempt per fencing generation of a run.
+    unique_index = "run_id, lease_generation",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiRunAttemptRecord {
     /// Attempt ID.
@@ -220,15 +329,40 @@ pub(crate) struct AiRunAttemptRecord {
 /// retained-provider approval waits record their nonterminal waiting state
 /// because those transitions deliberately end the run-worker lease while
 /// leaving a separately fenced waiter or one-shot approval live.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_run_attempt_outcomes",
-    plural = "GraphqlOrmAiRunAttemptOutcomes",
-    default_sort = "finished_at ASC",
-    append_only = true,
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_run_attempt_outcomes",
+        plural = "GraphqlOrmAiRunAttemptOutcomes",
+        default_sort = "finished_at ASC",
+        append_only = true
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_run_attempt_outcomes",
+        plural = "GraphqlOrmAiRunAttemptOutcomes",
+        default_sort = "finished_at ASC",
+        append_only = true
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_run_attempt_outcomes",
+        plural = "GraphqlOrmAiRunAttemptOutcomes",
+        default_sort = "finished_at ASC",
+        append_only = true,
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiRunAttemptOutcomeRecord {
     /// Outcome fact ID.
@@ -258,14 +392,37 @@ pub(crate) struct AiRunAttemptOutcomeRecord {
 }
 
 /// Ordered run step.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_run_steps",
-    plural = "GraphqlOrmAiRunSteps",
-    default_sort = "step_index ASC",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_run_steps",
+        plural = "GraphqlOrmAiRunSteps",
+        default_sort = "step_index ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_run_steps",
+        plural = "GraphqlOrmAiRunSteps",
+        default_sort = "step_index ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_run_steps",
+        plural = "GraphqlOrmAiRunSteps",
+        default_sort = "step_index ASC",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiRunStepRecord {
     /// Step ID.
@@ -341,7 +498,7 @@ pub(crate) struct AiRunStepRecord {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",

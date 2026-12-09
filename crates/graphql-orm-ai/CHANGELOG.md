@@ -3,12 +3,36 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-08
-review_by: 2027-06-08
+last_reviewed: 2026-12-09
+review_by: 2027-06-09
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.278.0
+
+- **SQL Server TLS selection (#1295):**
+  - Added the opt-in `mssql-rustls` feature mirroring `graphql-orm`'s `#1037`
+    split (`mssql = ["_mssql", "graphql-orm/mssql"]`,
+    `mssql-rustls = ["_mssql", "graphql-orm/mssql-rustls"]`, and internal
+    `_mssql = []`). SQL Server consumers can now select `mssql-rustls` to use
+    `tiberius/rustls` with `ring` without pulling `async-native-tls`,
+    `native-tls`, `openssl-sys`, `aws-lc-rs`, or `aws-lc-sys`, while existing
+    `mssql` builds continue using `native-tls`.
+  - Added fail-closed compile-time guards in `src/lib.rs` rejecting `_mssql`
+    without either `mssql` or `mssql-rustls`, rejecting `mssql` and
+    `mssql-rustls` enabled together, and preserving single-backend mutual
+    exclusion between `_mssql` and `sqlite` or `postgres`.
+  - Broadened internal SQL Server backend gates across `src/` and `tests/`
+    (including persistence entity backend `#[cfg_attr]` gates) from `mssql` to
+    `_mssql`.
+  - Bumped `AI_SCHEMA_MODULE_VERSION` from `0.90.0` to `0.91.0` to satisfy the
+    persistence release-policy gate; the generated SQL Server, PostgreSQL, and
+    SQLite DDL/schema, tables, columns, indexes, and runtime behavior are
+    unchanged.
+  - Extended `scripts/check-dependency-stacks.py` and CI `alternate-features`
+    coverage for `graphql-orm-ai --no-default-features --features mssql-rustls`.
 
 ## Unreleased - 0.256.0
 
