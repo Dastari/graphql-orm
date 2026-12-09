@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.307.0
+
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+- **Internal structure (#506):** decomposed `src/orm_runs/native_checkpoints.rs`
+  (736 lines) into a 16-line Rust 2018+ module root with explicit re-exports
+  (no glob re-exports, no `mod.rs`) and 6 cohesive submodules under
+  `src/orm_runs/native_checkpoints/` (`approved_budget`, `cohort`, `outcome`,
+  `source`, `types`, and `waiting`), with no effective visibility widened.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence, native
+  checkpoint validation, budget-fence checking, or behavioral changes.
+
 ## Unreleased - 0.289.0
 
 `0.284.0`–`0.288.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

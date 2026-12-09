@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.289.0 to 0.307.0: internal orm_runs/native_checkpoints module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):** `src/orm_runs/native_checkpoints.rs` is split
+  into a thin Rust 2018+ module root with explicit re-exports (no glob
+  re-exports, no `mod.rs`) and 6 cohesive submodules under
+  `src/orm_runs/native_checkpoints/` (`approved_budget`, `cohort`, `outcome`,
+  `source`, `types`, and `waiting`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, feature-gate, persistence, native checkpoint validation, or
+  behavioral changes.
+
 ## 0.283.0 to 0.289.0: internal module decompositions
 
 **No action.** `0.284.0`–`0.288.0` are folded into this release.
