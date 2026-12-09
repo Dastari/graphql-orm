@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.307.0 to 0.316.0: internal `orm_inbox` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, inbox admission, transaction
+boundaries, authorization/ownership checks, limits/validations, error mappings,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data migration is
+needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_inbox.rs` is now a 12-line Rust 2018+ module root with 5 new
+    cohesive production submodules (`append`, `page`, `pruning_service`,
+    `service`, and `stream`) alongside the existing `pruning` submodule under
+    `src/orm_inbox/`. The root explicitly re-exports public and `pub(crate)`
+    items without globs or `mod.rs`, and no effective visibility widened.
+
 ## 0.298.0 to 0.307.0: Internal Module Decompositions
 
 **No action.** `0.299.0`–`0.306.0` are folded into this release.

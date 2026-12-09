@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.316.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the `src/orm_inbox.rs` monolith into a 12-line Rust 2018+ module root with
+explicit visibility-preserving re-exports (no globs, no `mod.rs`) and 5 new
+production submodules (`append`, `page`, `pruning_service`, `service`, and
+`stream`) alongside the existing `pruning` submodule. Public Rust API, GraphQL
+SDL, persistence, and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#03070-to-03160-internal-orm_inbox-module-decomposition).
+
 AI 0.307.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.299.0`–`0.306.0` are folded into this release) splits nine more internal
 monoliths (`orm_tools/media`, `harness_control_plane/quota`, `attachments`,

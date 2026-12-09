@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.316.0
+
+- **Internal structure (#506):**
+  - Decomposed the 697-line `src/orm_inbox.rs` monolith into a 12-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`) and 5 new cohesive production submodules under
+    `src/orm_inbox/` (`append`, `page`, `pruning_service`, `service`, and
+    `stream`) alongside the existing `pruning` submodule.
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    inbox admission, transaction boundary, authorization/ownership check,
+    limit/validation, error mapping, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.307.0
 
 `0.299.0`–`0.306.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
