@@ -76,7 +76,7 @@ impl MssqlTypedValue {
         &self.value
     }
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     pub(crate) fn parameter_type(&self) -> MssqlParameterType {
         self.parameter_type
     }
@@ -224,7 +224,7 @@ impl TemporalValue {
         }
     }
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     pub(crate) fn is_typed(&self) -> bool {
         !matches!(self.text, TemporalText::Input(_))
     }

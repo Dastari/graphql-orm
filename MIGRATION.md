@@ -10,6 +10,33 @@ supersedes: []
 
 # Migration Guide
 
+## 0.321.0: SQL Server TLS selection
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. The
+existing `mssql` feature continues to select `tiberius/native-tls` with no
+behavior or public API change.
+
+- **Opt-in `rustls` for SQL Server (fixes #1037):** to use `rustls` with `ring`
+  (honoring any process-installed `CryptoProvider::install_default()`) without
+  linking `aws-lc-sys`, `native-tls`, `async-native-tls`, or `openssl-sys`,
+  replace `"mssql"` with `"mssql-rustls"` in the `graphql-orm` dependency's
+  feature list and keep `default-features = false` for a SQL Server-only build.
+  Select exactly one SQL Server TLS feature (`mssql` or `mssql-rustls`) across
+  the dependency graph; enabling both fails at compile time. Under
+  `mssql-rustls`, default certificate trust caches system CA certificates once
+  and returns a TLS error (without panicking) if no OS CA certificates are
+  installed (or pass `TrustServerCertificateCA` / `trust_cert_ca(..)`).
+- **Retained Tiberius fork revision:** pinned at `Dastari/tiberius`
+  (`feature/query-notifications-rustls`, rev
+  `461d6b0d3146b7ba4d3ac9d698fbcb33b6a33c67`, moved from
+  `first-assist/tiberius`), based on upstream `prisma/tiberius` `main` commit
+  `c1d2e74` (rustls 0.23 upgrade) plus the two rebased SQL batch
+  query-notification commits and the `ring` / cached-roots / mutual-exclusion
+  TLS hardening commit.
+- **Macro backend naming unchanged:** entity attributes, `schema_roots!`, and
+  `compose_schema_roots!` continue to declare `backend = "mssql"` with either
+  `mssql` or `mssql-rustls`.
+
 ## 0.320.0: Deduplicated, affected-table-scoped SQLite rebuild foreign_key_check
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Public Rust APIs, GraphQL SDL, catalogues, and

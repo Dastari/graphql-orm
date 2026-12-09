@@ -1,8 +1,8 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 //! Closure parity across backends. SQLite and PostgreSQL render the closure
 //! as a recursive CTE; SQL Server unrolls it into a breadth-first search.
@@ -21,7 +21,7 @@
 
 #[path = "support/closure_legacy.rs"]
 mod closure_legacy;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -47,7 +47,7 @@ use std::collections::BTreeMap;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -98,7 +98,7 @@ struct ClosureParityNode {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -122,7 +122,7 @@ struct ClosureTextNode {
 schema_roots! { query_custom_ops: [], entities: [ClosureParityNode, ClosureTextNode] }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [ClosureParityNode, ClosureTextNode] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [ClosureParityNode, ClosureTextNode] }
 
 type B = DefaultBackend;
@@ -785,7 +785,7 @@ impl FixtureOwner {
 }
 #[cfg(feature = "postgres")]
 type FixtureOwner = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type FixtureOwner = owned_mssql::OwnedSqlServer;
 
 async fn fixture() -> (Database, FixtureOwner) {
@@ -814,7 +814,7 @@ async fn fixture() -> (Database, FixtureOwner) {
             .unwrap();
         (Database::new(pool), owner)
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, owner) = {
         let owner = FixtureOwner::start().await.unwrap();
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable_with(
@@ -841,7 +841,7 @@ async fn fixture() -> (Database, FixtureOwner) {
     let text_columns = "name TEXT COLLATE NOCASE NULL, label TEXT COLLATE RTRIM NULL";
     #[cfg(feature = "postgres")]
     let text_columns = r#"name TEXT COLLATE "C" NULL, label TEXT COLLATE "POSIX" NULL"#;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let text_columns = "name NVARCHAR(16) COLLATE Latin1_General_100_CI_AS NULL, \
                         label NVARCHAR(16) COLLATE Latin1_General_100_CS_AS NULL";
     execute(format!(
@@ -892,7 +892,7 @@ async fn fixture() -> (Database, FixtureOwner) {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owned database lane"
 )]
 async fn every_backend_admits_the_reference_sets() {
@@ -1393,7 +1393,7 @@ async fn postgres_untyped_truth_literal_uses_boolean_context() {
     owner.cleanup().unwrap();
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test]
 #[ignore = "owned database lane"]
 async fn mssql_empty_disjunction_beside_closure_keeps_deny_and_refuses_negation() {
@@ -1448,7 +1448,7 @@ impl graphql_orm::graphql::orm::ReadQueryObserver for SqlText {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owned database lane"
 )]
 async fn directly_nested_closures_agree_with_original_sql() {
@@ -1720,7 +1720,7 @@ async fn directly_nested_closures_agree_with_original_sql() {
 /// recursive tuple carries the truth in both.
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owned database lane"
 )]
 async fn collation_equal_text_pointers_agree_with_original_sql() {
@@ -1749,7 +1749,7 @@ async fn collation_equal_text_pointers_agree_with_original_sql() {
         .await;
         r#"ptr VARCHAR(8) COLLATE closure_ci NULL, tag VARCHAR(8) COLLATE "C" NULL, ptr_ci VARCHAR(8) COLLATE closure_ci NULL, tag_ci VARCHAR(8) COLLATE closure_ci NULL"#
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let columns = "ptr NVARCHAR(8) COLLATE Latin1_General_100_CI_AS NULL, \
                    tag NVARCHAR(8) COLLATE Latin1_General_100_CS_AS NULL, \
                    ptr_ci NVARCHAR(8) COLLATE Latin1_General_100_CI_AS NULL, \

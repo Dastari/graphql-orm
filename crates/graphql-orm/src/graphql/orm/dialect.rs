@@ -1,4 +1,4 @@
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use super::mssql_identifier_tables::{MSSQL_IDENTIFIER_PART, MSSQL_IDENTIFIER_START};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1508,7 +1508,7 @@ pub(crate) fn postgres_delimited_identifier(identifier: &str) -> Option<String> 
 
 /// Whether `character` is a Basic Multilingual Plane character in one of the
 /// generated SQL Server regular-identifier tables.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 fn mssql_identifier_character(character: char, table: &[(u16, u16)]) -> bool {
     u16::try_from(u32::from(character)).is_ok_and(|unit| {
         table
@@ -1525,24 +1525,24 @@ fn mssql_identifier_character(character: char, table: &[(u16, u16)]) -> bool {
     })
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 fn mssql_identifier_start(character: char) -> bool {
     mssql_identifier_character(character, MSSQL_IDENTIFIER_START)
 }
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 fn mssql_identifier_start(_character: char) -> bool {
     // Without the `mssql` feature, bracket non-ASCII SQL Server identifiers
     // conservatively rather than compiling the Unicode 3.2 BMP tables.
     false
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 fn mssql_identifier_part(character: char) -> bool {
     mssql_identifier_character(character, MSSQL_IDENTIFIER_PART)
 }
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 fn mssql_identifier_part(_character: char) -> bool {
     false
 }
@@ -1665,7 +1665,7 @@ impl DatabaseBackend {
     /// `a.b`) is delimited, so re-rendering it names the catalogue object
     /// rather than `ix` or `b`. Every ordinary name keeps its text, so
     /// introspected models and migration plans are unchanged for them.
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     pub(crate) fn raw_name_in_declared_form(self, name: &str) -> String {
         if self.is_one_delimited_identifier(name)
             || identifier_path_parts(self, name).nth(1).is_some()
@@ -2089,7 +2089,7 @@ mod identifier_rendering_tests {
             ] {
                 if backend == DatabaseBackend::Mssql
                     && !identifier.is_ascii()
-                    && !cfg!(feature = "mssql")
+                    && !cfg!(feature = "_mssql")
                 {
                     assert_eq!(
                         backend.render_identifier(identifier),
@@ -2546,16 +2546,16 @@ pub(crate) fn mssql_float_text(expression: &str) -> String {
 pub fn current_backend() -> DatabaseBackend {
     if cfg!(all(
         feature = "sqlite",
-        not(any(feature = "postgres", feature = "mssql"))
+        not(any(feature = "postgres", feature = "_mssql"))
     )) {
         DatabaseBackend::Sqlite
     } else if cfg!(all(
         feature = "postgres",
-        not(any(feature = "sqlite", feature = "mssql"))
+        not(any(feature = "sqlite", feature = "_mssql"))
     )) {
         DatabaseBackend::Postgres
     } else if cfg!(all(
-        feature = "mssql",
+        feature = "_mssql",
         not(any(feature = "sqlite", feature = "postgres"))
     )) {
         DatabaseBackend::Mssql

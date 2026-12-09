@@ -5,7 +5,7 @@
 //! The twins spell out the default (camel case) field names, so the check runs
 //! in the default naming lane only.
 #![cfg(feature = "sqlite")]
-#![cfg(not(any(feature = "postgres", feature = "mssql")))]
+#![cfg(not(any(feature = "postgres", feature = "_mssql")))]
 #![cfg(not(any(
     graphql_orm_field_case = "pascal",
     graphql_orm_field_case = "snake",

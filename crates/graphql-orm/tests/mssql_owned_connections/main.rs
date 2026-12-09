@@ -1,5 +1,5 @@
 //! SQL Server transport, TLS and notification contracts.
-#![cfg(feature = "mssql")]
+#![cfg(feature = "_mssql")]
 
 #[path = "../support/owned_mssql.rs"]
 mod owned_mssql;

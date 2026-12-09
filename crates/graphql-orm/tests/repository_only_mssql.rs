@@ -1,4 +1,4 @@
-#![cfg(feature = "mssql")]
+#![cfg(feature = "_mssql")]
 
 use graphql_orm::prelude::*;
 

@@ -1,10 +1,10 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 //! Read predicates over a schema-qualified table and table-qualified
 //! physical columns (#782 round 3).
 //!
@@ -16,7 +16,7 @@
 //! string constant). A wrong column in a read predicate is an authorization
 //! bug, so every case checks exactly which rows are admitted.
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -40,7 +40,7 @@ use graphql_orm::prelude::*;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -71,7 +71,7 @@ struct QualParent {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -102,7 +102,7 @@ struct QualChild {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -125,7 +125,7 @@ struct QualNode {
 schema_roots! { query_custom_ops: [], entities: [QualParent, QualChild, QualNode] }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [QualParent, QualChild, QualNode] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [QualParent, QualChild, QualNode] }
 
 type B = DefaultBackend;
@@ -145,7 +145,7 @@ impl Owner {
 }
 #[cfg(feature = "postgres")]
 type Owner = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Owner = owned_mssql::OwnedSqlServer;
 
 async fn execute(db: &Database, sql: &str) {
@@ -175,7 +175,7 @@ async fn fixture() -> (Database, Owner) {
             .unwrap();
         (Database::new(pool), owner)
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, owner) = {
         let owner = Owner::start().await.unwrap();
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
@@ -189,7 +189,7 @@ async fn fixture() -> (Database, Owner) {
     let (schema, text) = ("main", "TEXT");
     #[cfg(feature = "postgres")]
     let (schema, text) = ("public", "TEXT");
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (schema, text) = ("dbo", "nvarchar(50)");
     execute(
         &db,
@@ -336,9 +336,9 @@ async fn qualified_columns_admit_exactly_the_right_rows() {
             .unwrap();
         assert_eq!(admitted::<QualNode>(&db, &nodes, any).await, [3, 4]);
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     db.pool().close().await;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     drop(db);
     owner.cleanup().unwrap();
 }

@@ -5,16 +5,16 @@
 //! - a column type change that can lose stored values, and every step that
 //!   removes an integrity guarantee, is `Destructive` and needs
 //!   `ApplyOptions::allow_destructive`.
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 use graphql_orm::graphql::orm::*;
 use graphql_orm::prelude::*;
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -43,7 +43,7 @@ mod owned_postgres;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     repository_entity(
         backend = "mssql",
         table = "dbo.safety_records",
@@ -403,7 +403,7 @@ async fn undeclared_tables_survive_unless_the_plan_is_strict()
 
 /// SQL Server cannot apply migrations, but it plans them: the default plan
 /// has no drop for an undeclared table and a strict plan has.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test]
 #[ignore = "starts a test-owned SQL Server 2022 container"]
 async fn sql_server_plans_drop_undeclared_tables_only_when_strict()

@@ -422,7 +422,7 @@ impl fmt::Debug for RuntimePredicate {
 impl RuntimePredicate {
     // The point-read request can apply stricter limits than the constructors
     // that produced its predicates. This does not reconstruct folded intent.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(super) fn key_read_budget(
         &self,
         limits: RuntimeQueryLimits,
@@ -453,7 +453,7 @@ impl RuntimePredicate {
         Some((self.nodes, self.depth, self.binds))
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(super) fn validate_for_key_read(
         &self,
         schema: &ValidatedRuntimeSchema,
@@ -498,7 +498,7 @@ impl RuntimePredicate {
     // `C`, and SQLite `BINARY`), so refuse string range comparisons loudly.
     // SQL Server's CHARINDEX also truncates its search operand to 8,000
     // characters and cannot search for U+0000 under Windows collations.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(super) fn mssql_predicate_supported(&self) -> bool {
         fn supported(expr: &PredicateExpr) -> bool {
             match expr {
@@ -571,7 +571,7 @@ impl RuntimePredicate {
         visit(&self.expr, &mut fields);
         fields
     }
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) fn mutation_bind_count(&self, backend: DatabaseBackend) -> usize {
         // Count emitted values, not logical operands or placeholder occurrences.
         // Dialects may duplicate a value (SQLite suffixes) or reference one native
@@ -581,7 +581,7 @@ impl RuntimePredicate {
         values.len()
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) fn check_mutation_limits(
         &self,
         limits: super::RuntimeMutationLimits,
@@ -2895,7 +2895,7 @@ mod tests {
         .unwrap()
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[test]
     fn mutation_counts_emitted_backend_slots_including_nested_native_reuse() {
         let schema = schema();

@@ -10,6 +10,20 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.321.0 adds the opt-in `mssql-rustls` feature so SQL Server consumers
+can select `tiberius/rustls` with `ring` (honoring any process-installed
+`CryptoProvider::install_default()`) without `aws-lc-rs`, `aws-lc-sys`,
+`async-native-tls`, `native-tls`, or `openssl-sys`, while keeping `mssql`
+backwards-compatible on native TLS (fixes #1037). Under `mssql-rustls`, default
+trust caches system CA certificates and returns a TLS error (without panicking)
+if none are installed (or use `trust_cert_ca(..)`). The Tiberius pin moves to
+`Dastari/tiberius` (`feature/query-notifications-rustls`, rev
+`461d6b0d3146b7ba4d3ac9d698fbcb33b6a33c67`, moved from `first-assist/tiberius`),
+based on upstream `prisma/tiberius` `main` commit `c1d2e74` plus the two rebased
+query-notification commits and the `ring` / cached-roots / mutual-exclusion TLS
+hardening commit. See [SQL Server feature selection](../../docs/reference/graphql-orm/mssql.md#feature-selection)
+and [Migration](../../MIGRATION.md#03210-sql-server-tls-selection).
+
 Version 0.320.0 deduplicates and scopes SQLite table-rebuild
 `PRAGMA main.foreign_key_check` verification, eliminating `2N + 1` full-database
 scans across `preflight()` and `apply()` in favor of a single transactional
@@ -1455,7 +1469,8 @@ repository reference, or build matching local rustdoc with
 | --- | --- | --- |
 | `sqlite` (default) | SQLx SQLite, Tokio runtime, migrations, GeoJSON spatial support | spatial predicates run in Rust; no SQLite spatial index is created |
 | `postgres` | SQLx PostgreSQL + Rustls, migrations, native PostGIS/FTS paths | requires a PostgreSQL deployment and compatible extensions for spatial use |
-| `mssql` | Tiberius SQL Server reads and deliberate external-schema DML | compatibility constructors remain physically read-only; no managed migrations, backup/restore, search maintenance, or runtime-schema row decoding |
+| `mssql` | Tiberius SQL Server with native TLS | compatibility constructors remain physically read-only; no managed migrations, backup/restore, search maintenance, or runtime-schema row decoding |
+| `mssql-rustls` | Tiberius SQL Server with `rustls` + `ring` (no `aws-lc-sys`, `openssl-sys`, or `native-tls`) | same SQL Server capabilities and limits as `mssql`; honors `CryptoProvider::install_default()`; default trust caches OS CA roots and returns a TLS error if none are installed (or use `trust_cert_ca(..)`) |
 | `change-journal` | change-journal API surface | does not itself configure a journal |
 | `auth-agql` | one-way `agql-auth` bridge | does not install authentication or grant scopes |
 | `receiver-admission` | exact delegated HTTP query admission; enables `auth-agql` | requires registered contracts and authoritative host adapters; [reference](../../docs/reference/receiver-admission.md) |
@@ -1467,6 +1482,22 @@ select it per build; see
 [naming configuration](../../docs/reference/graphql-orm/macros-and-attributes.md#naming-configuration).
 In a multi-backend dependency graph, select `backend = "sqlite" | "postgres" |
 "mssql"` on each entity and in `schema_roots!`.
+
+For SQL Server with rustls, set `default-features = false` and use
+`features = ["mssql-rustls"]`. `mssql-rustls` uses `rustls` with `ring`
+(honoring any process-installed `CryptoProvider::install_default()`), pulls no
+`aws-lc-rs`, `aws-lc-sys`, `async-native-tls`, `native-tls`, or `openssl-sys`,
+and under default trust caches system CA certificates and returns a TLS error
+(without panicking) if none are installed (or use `trust_cert_ca(..)`). Select
+exactly one SQL Server TLS feature across the dependency graph because Cargo
+unifies features and Tiberius requires a single TLS implementation. The backend
+name in macros is `"mssql"` with either feature.
+
+`_mssql` is an internal shared feature used to gate SQL Server backend code
+inside `graphql-orm` (`cfg(feature = "_mssql")`). Do not enable `_mssql`
+directly in application manifests (selecting `_mssql` without `mssql` or
+`mssql-rustls` fails at compile time); new SQL Server code inside `graphql-orm`
+should gate on `cfg(feature = "_mssql")` rather than `cfg(feature = "mssql")`.
 
 Companion capabilities remain separate packages rather than core features.
 Depending on `graphql-orm` does not compile or link `graphql-orm-ai`,

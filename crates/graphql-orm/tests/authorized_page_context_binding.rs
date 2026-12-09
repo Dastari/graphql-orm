@@ -1,10 +1,10 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 
 //! `EntityQuery::fetch_authorized_page` in a handwritten resolver (#169).
 //!
@@ -12,7 +12,7 @@
 //! request. A continuation is accepted only under the binding it was issued
 //! under, and every page re-resolves entity, row and field authorization.
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 #[cfg(feature = "postgres")]
@@ -53,7 +53,7 @@ use std::time::Duration;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -191,7 +191,7 @@ impl PageQueries {
 schema_roots! { backend: "sqlite", auth: "none", entities: [BoundPageRow], described_query_types: [PageQueries], }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", auth: "none", entities: [BoundPageRow], described_query_types: [PageQueries], }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", auth: "none", entities: [BoundPageRow], described_query_types: [PageQueries], }
 
 /// Policy state the tests change between pages.
@@ -320,7 +320,7 @@ impl FixtureOwner {
 }
 #[cfg(feature = "postgres")]
 type FixtureOwner = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type FixtureOwner = owned_mssql::OwnedSqlServer;
 
 const BATCH: u32 = 4;
@@ -369,7 +369,7 @@ async fn fixture(label: &str) -> Result<Fixture, Box<dyn std::error::Error>> {
             .await?;
         (Database::new(pool), owner)
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (mut bare, owner) = {
         let owner = FixtureOwner::start().await?;
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(

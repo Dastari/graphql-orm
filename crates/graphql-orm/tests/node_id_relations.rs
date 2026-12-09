@@ -1,10 +1,10 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 //! Relation objects retain generated identity and managed version snapshots.
 use graphql_orm::async_graphql::SimpleObject;
 use graphql_orm::prelude::*;
@@ -29,7 +29,7 @@ use graphql_orm::prelude::*;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -50,7 +50,7 @@ impl BatchLoadEntity for Parent {
         "id"
     }
     fn batch_key_from_row(row: &graphql_orm::DbRow) -> Result<String, graphql_orm::sqlx::Error> {
-        #[cfg(not(feature = "mssql"))]
+        #[cfg(not(feature = "_mssql"))]
         use graphql_orm::sqlx::Row;
         row.try_get("id")
     }
@@ -76,7 +76,7 @@ impl BatchLoadEntity for Parent {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -98,7 +98,7 @@ impl BatchLoadEntity for Site {
         "id"
     }
     fn batch_key_from_row(row: &graphql_orm::DbRow) -> Result<String, graphql_orm::sqlx::Error> {
-        #[cfg(not(feature = "mssql"))]
+        #[cfg(not(feature = "_mssql"))]
         use graphql_orm::sqlx::Row;
         row.try_get("id")
     }
@@ -137,7 +137,7 @@ impl BatchLoadEntity for Site {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -206,7 +206,7 @@ pub struct Plain {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -281,7 +281,7 @@ impl Composed {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",

@@ -1,14 +1,14 @@
 //! GHSA-f7xj-6695-ww2q: `order_aggregate` count ordering must count only the
 //! related rows the request may read, and fail closed when it cannot.
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
 ))]
 
 #[path = "support/graphql_case.rs"]
 mod graphql_case;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -20,7 +20,7 @@ use graphql_case::{argument_name as a, field_name as f, resolver_name as r};
 use graphql_orm::async_graphql::SimpleObject;
 use graphql_orm::futures::future::BoxFuture;
 use graphql_orm::prelude::*;
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 use graphql_orm::sqlx::Row;
 use serde_json::Value;
 
@@ -28,7 +28,7 @@ use serde_json::Value;
 type Backend = SqliteBackend;
 #[cfg(feature = "postgres")]
 type Backend = PostgresBackend;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Backend = MssqlBackend;
 
 #[derive(
@@ -273,18 +273,18 @@ impl EntityPolicy<Backend> for Policy {
 /// Keeps a test-owned database container alive for the schema's lifetime.
 #[cfg(feature = "postgres")]
 type Owned = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Owned = owned_mssql::OwnedSqlServer;
 #[cfg(feature = "sqlite")]
 type Owned = ();
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const TEXT: &str = "NVARCHAR(64)";
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const TEXT: &str = "TEXT";
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const BOOL: (&str, &str, &str) = ("BIT", "1", "0");
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const BOOL: (&str, &str, &str) = ("BOOLEAN", "TRUE", "FALSE");
 
 fn seed_statements() -> Vec<String> {
@@ -344,7 +344,7 @@ async fn database() -> (Database<Backend>, Owned) {
             .unwrap();
         (db, owned)
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, owned) = {
         let owned = owned_mssql::OwnedSqlServer::start().await.unwrap();
         let db = Database::<Backend>::connect_ado(&owned.connection_string)
@@ -352,14 +352,14 @@ async fn database() -> (Database<Backend>, Owned) {
             .unwrap();
         (db, owned)
     };
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     for statement in seed_statements() {
         graphql_orm::sqlx::query(&statement)
             .execute(db.pool())
             .await
             .unwrap();
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     owned_mssql::execute_batch(&owned.connection_string, &seed_statements().join(";\n"))
         .await
         .unwrap();
@@ -402,7 +402,7 @@ fn list_query(order: &str) -> String {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn list_count_ordering_counts_only_readable_children() {
@@ -417,7 +417,7 @@ async fn list_count_ordering_counts_only_readable_children() {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn relation_connection_count_ordering_counts_only_readable_children() {
@@ -453,7 +453,7 @@ fn error_codes(response: &async_graphql::Response) -> Vec<String> {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn callback_only_target_visibility_fails_closed() {
@@ -471,7 +471,7 @@ async fn callback_only_target_visibility_fails_closed() {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn denied_target_entity_access_fails_closed() {
@@ -485,7 +485,7 @@ async fn denied_target_entity_access_fails_closed() {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn unauthorized_count_order_is_refused_by_query_builders() {
@@ -509,7 +509,7 @@ async fn unauthorized_count_order_is_refused_by_query_builders() {
 /// are numbered in one statement (#563).
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn list_count_ordering_composes_with_a_bound_filter() {
@@ -534,7 +534,7 @@ async fn list_count_ordering_composes_with_a_bound_filter() {
 /// and still counts only readable children.
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn relation_count_ordering_holds_with_relation_loaders_registered() {
@@ -571,7 +571,7 @@ async fn relation_count_ordering_holds_with_relation_loaders_registered() {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn prefilter_target_visibility_fails_closed() {
@@ -624,7 +624,7 @@ impl ProjectionProbe {
 /// A projection query carries the values a prepared count order binds (#563).
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn projection_queries_bind_prepared_count_order_values() {

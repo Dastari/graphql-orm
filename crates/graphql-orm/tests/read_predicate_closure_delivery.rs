@@ -1,14 +1,14 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "_mssql"))]
 //! Subscription delivery and search under a closure read policy admit exactly
 //! the rows the SQL read admits: both apply the same rendered policy clause.
 //! SQL Server runs delivery only; it has no full-text search execution.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -34,7 +34,7 @@ use tokio::time::{Duration, timeout};
     graphql_orm(search(index = true, tokenizer = "unicode61", min_token_len = 2))
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -56,7 +56,7 @@ struct ClosureTicket {
 }
 #[cfg(feature = "sqlite")]
 schema_roots! { query_custom_ops: [], entities: [ClosureTicket], }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [ClosureTicket], }
 type B = DefaultBackend;
 
@@ -129,7 +129,7 @@ async fn registered<S: Stream<Item = Response> + Unpin>(stream: &mut S) {
 }
 
 #[tokio::test]
-#[cfg_attr(feature = "mssql", ignore = "owned database lane")]
+#[cfg_attr(feature = "_mssql", ignore = "owned database lane")]
 async fn delivery_and_search_match_the_sql_read_under_closure_policies() {
     #[cfg(feature = "sqlite")]
     let mut db = {
@@ -149,9 +149,9 @@ async fn delivery_and_search_match_the_sql_read_under_closure_policies() {
         }
         db
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let mut owner = owned_mssql::OwnedSqlServer::start().await.unwrap();
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let mut db = {
         owned_mssql::execute_batch(
             &owner.connection_string,
@@ -241,7 +241,7 @@ async fn delivery_and_search_match_the_sql_read_under_closure_policies() {
 
     #[cfg(feature = "sqlite")]
     search_matches_the_read(&schema, &read).await;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     owner.cleanup().unwrap();
 }
 

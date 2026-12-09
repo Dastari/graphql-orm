@@ -14,6 +14,31 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.321.0
+
+- **No action** (fixes #1037). Add the opt-in `mssql-rustls` feature on
+  `graphql-orm` for SQL Server consumers who want `rustls` with `ring` instead
+  of native TLS (`native-tls` / OpenSSL), backed by `Dastari/tiberius`
+  (`feature/query-notifications-rustls`, rev
+  `461d6b0d3146b7ba4d3ac9d698fbcb33b6a33c67`, moved from
+  `first-assist/tiberius`), based on upstream `prisma/tiberius` `main` commit
+  `c1d2e74` (`rustls` 0.23.x / `tokio-rustls` 0.26.x / `rustls-webpki` 0.103.x)
+  plus the two rebased SQL batch query-notification commits and the `ring` /
+  cached-roots / mutual-exclusion TLS hardening commit:
+  - `graphql-orm`: split the internal `_mssql` SQL Server backend feature from
+    TLS selection so `mssql` continues to select `tiberius/native-tls`
+    backwards-compatibly, `mssql-rustls` selects `tiberius/rustls` with `ring`
+    (honoring any process-installed `CryptoProvider::install_default()`)
+    without pulling `aws-lc-rs`, `aws-lc-sys`, `async-native-tls`,
+    `native-tls`, or `openssl-sys`, default trust caches OS CA roots and
+    returns a TLS error (without panicking) if none are installed (or use
+    `trust_cert_ca(..)`), and enabling both TLS features simultaneously or
+    `_mssql` without a TLS selection fails cleanly at compile time.
+  - `graphql-orm-macros`: version alignment to `0.321.0` (no macro codegen
+    changes; entity and schema root declarations continue to use
+    `backend = "mssql"` with either SQL Server TLS feature).
+  [Migration](MIGRATION.md#03210-sql-server-tls-selection)
+
 ## Unreleased - ORM/macros 0.320.0
 
 - **No action** (fixes #1248). Deduplicate and scope SQLite table-rebuild

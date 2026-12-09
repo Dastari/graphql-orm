@@ -6,7 +6,7 @@ use graphql_orm::prelude::*;
 pub type Backend = SqliteBackend;
 #[cfg(all(feature = "postgres", not(feature = "sqlite")))]
 pub type Backend = PostgresBackend;
-#[cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+#[cfg(all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))))]
 pub type Backend = MssqlBackend;
 
 pub async fn exercise(database: &Database<Backend>) -> Result<(), Box<dyn std::error::Error>> {
@@ -102,7 +102,7 @@ pub async fn exercise(database: &Database<Backend>) -> Result<(), Box<dyn std::e
         UpdateHostBytesInput,
         [vec![0], vec![255, 0, 17], vec![1, 2, 3]]
     );
-    #[cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+    #[cfg(all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))))]
     {
         keys!(
             HostI8,

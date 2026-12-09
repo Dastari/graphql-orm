@@ -1,8 +1,8 @@
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 use graphql_orm::graphql::orm::*;
 use graphql_orm::prelude::*;
@@ -27,7 +27,7 @@ use graphql_orm::prelude::*;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     repository_entity(
         backend = "mssql",
         table = "dbo.unique_delta",
@@ -311,13 +311,13 @@ async fn populated_table_remove_add_change_and_duplicate_refusal()
     Ok(())
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 
 // MSSQL has no MigrationBackend implementation. Exercise the rendered DDL on
 // its test-owned disposable server without implying managed apply support.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test]
 async fn mssql_composite_constraint_ddl_and_introspection() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -502,7 +502,7 @@ fn dependency_schemas(constraint: bool, shape: Shape) -> (SchemaModel, SchemaMod
     let mut before = SchemaModel::from_entities(&[Record::metadata()]);
     before.tables[0].table_name = "accounts".into();
     before.tables[0].composite_unique_indexes.clear();
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     for column in &mut before.tables[0].columns {
         column.sql_type = "nvarchar(100)".into();
     }
@@ -1297,7 +1297,7 @@ async fn postgres_fk_target_keys_apply_drop_and_replan() -> Result<(), Box<dyn s
     Ok(())
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test]
 async fn mssql_fk_target_keys_including_cycles() -> Result<(), Box<dyn std::error::Error>> {
     let mut server = owned_mssql::OwnedSqlServer::start().await?;

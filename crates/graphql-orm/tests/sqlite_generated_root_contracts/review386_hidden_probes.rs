@@ -1,6 +1,6 @@
 //! Unreadable fields must not enter generated aggregate or catalogue surfaces.
 #![cfg(feature = "sqlite")]
-#![cfg(not(any(feature = "postgres", feature = "mssql")))]
+#![cfg(not(any(feature = "postgres", feature = "_mssql")))]
 
 use graphql_orm::async_graphql::{ComplexObject, SimpleObject};
 use graphql_orm::prelude::*;

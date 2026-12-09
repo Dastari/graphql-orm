@@ -1,4 +1,4 @@
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 #![allow(dead_code)]
 
 use async_graphql::{Request, SimpleObject, Variables};

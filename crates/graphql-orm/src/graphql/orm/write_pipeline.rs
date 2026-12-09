@@ -4153,7 +4153,7 @@ impl<'a, B: OrmBackend> GeneratedWriteAdmission<'a, B> {
 #[cfg(all(
     test,
     feature = "sqlite",
-    not(any(feature = "postgres", feature = "mssql"))
+    not(any(feature = "postgres", feature = "_mssql"))
 ))]
 #[path = "write_pipeline_authority_tests.rs"]
 mod write_pipeline_authority_tests;

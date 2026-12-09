@@ -1,7 +1,7 @@
 use super::super::core::{DbAuthContext, SqlValue};
 use super::super::dialect::SqlDialect;
 use super::super::{DefaultBackend, OrmBackend};
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::super::{MutationContext, WriteBackend};
 use super::ReadProjection;
 use super::aggregate::residual_visibility_refused;
@@ -462,7 +462,7 @@ where
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 /// Transaction-bound backend-neutral query for one projection DTO.
 pub struct TransactionProjectionQuery<'ctx, 'tx, P, B: WriteBackend>
 where
@@ -472,7 +472,7 @@ where
     state: ProjectionQueryState<P, B>,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<'ctx, 'tx, P, B> TransactionProjectionQuery<'ctx, 'tx, P, B>
 where
     B: WriteBackend,

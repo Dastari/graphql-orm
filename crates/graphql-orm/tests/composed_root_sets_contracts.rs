@@ -1,4 +1,4 @@
-#![cfg(all(feature = "sqlite", feature = "mssql"))]
+#![cfg(all(feature = "sqlite", feature = "_mssql"))]
 
 use std::collections::BTreeSet;
 

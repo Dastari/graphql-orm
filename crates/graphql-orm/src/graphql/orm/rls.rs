@@ -206,7 +206,7 @@ pub(crate) const SEARCH_DELETE_FUNCTION: &str = "delete_search_document";
 
 /// Drop the search-document delete trigger from `base_table`, if present.
 #[cfg_attr(
-    not(any(feature = "sqlite", feature = "postgres", feature = "mssql")),
+    not(any(feature = "sqlite", feature = "postgres", feature = "_mssql")),
     allow(dead_code)
 )]
 pub(crate) fn render_drop_search_delete_trigger_sql(base_table: &str) -> String {

@@ -8,8 +8,8 @@
 //! so a table that differs from the helper name only in case is the same
 //! table. PostgreSQL cases own a verified disposable server.
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
 ))]
 use graphql_orm::prelude::*;
 

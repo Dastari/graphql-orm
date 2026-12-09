@@ -1,17 +1,17 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
 //! Implicit defaults are insert-only and depend on the Rust field type.
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use graphql_orm::prelude::*;
 
 #[derive(RepositoryEntity, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     repository_entity(
         backend = "mssql",
         table = "dbo.implicit_clocks",
@@ -19,17 +19,17 @@ use graphql_orm::prelude::*;
     )
 )]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     repository_entity(table = "implicit_clocks", plural = "ImplicitClocks")
 )]
 struct ImplicitClock {
     #[primary_key]
     #[graphql_orm(auto_generated = false)]
-    #[cfg_attr(feature = "mssql", graphql_orm(db_column = "[id]"))]
+    #[cfg_attr(feature = "_mssql", graphql_orm(db_column = "[id]"))]
     id: i64,
-    #[cfg_attr(feature = "mssql", graphql_orm(db_column = "[created_at]"))]
+    #[cfg_attr(feature = "_mssql", graphql_orm(db_column = "[created_at]"))]
     created_at: String,
-    #[cfg_attr(feature = "mssql", graphql_orm(db_column = "[updated_at]"))]
+    #[cfg_attr(feature = "_mssql", graphql_orm(db_column = "[updated_at]"))]
     updated_at: i64,
 }
 
@@ -66,7 +66,7 @@ struct AliasedUpdateClock {
     modified_at: Option<String>,
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! {
     backend: "mssql", schema_policy: "external_writable",
     query_custom_ops: [], entities: [TextUpdateClock, AliasedUpdateClock],
@@ -84,7 +84,7 @@ schema_roots! {
 type Backend = SqliteBackend;
 #[cfg(feature = "postgres")]
 type Backend = PostgresBackend;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Backend = MssqlBackend;
 
 #[tokio::test]
@@ -110,9 +110,9 @@ async fn exercise_legacy_upsert(graphql: bool) -> Result<(), Box<dyn std::error:
     let pool = sqlx::SqlitePool::connect("sqlite::memory:").await?;
     #[cfg(feature = "postgres")]
     let pool = owned_postgres::OwnedPostgres::pool("legacy-upsert-clock", 1).await?;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let mut server = owned_mssql::OwnedSqlServer::start().await?;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let pool =
         graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(&server.connection_string)
             .await?;
@@ -121,9 +121,9 @@ async fn exercise_legacy_upsert(graphql: bool) -> Result<(), Box<dyn std::error:
         "CREATE TABLE text_update_clocks (id VARCHAR(32) PRIMARY KEY, label VARCHAR(32) NOT NULL, updated_at VARCHAR(32) NOT NULL DEFAULT 'seed')",
         "CREATE TABLE aliased_update_clocks (id VARCHAR(32) PRIMARY KEY, label VARCHAR(32) NOT NULL, updated_at VARCHAR(32) NULL)",
     ] {
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         owned_mssql::execute_batch(&server.connection_string, statement).await?;
-        #[cfg(not(feature = "mssql"))]
+        #[cfg(not(feature = "_mssql"))]
         <Backend as WriteBackend>::execute_with_binds(&pool, statement, &[]).await?;
     }
     for statement in [
@@ -213,7 +213,7 @@ async fn exercise_legacy_upsert(graphql: bool) -> Result<(), Box<dyn std::error:
         );
     }
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         drop(db);
         drop(pool);
@@ -250,7 +250,7 @@ fn check_values(text: &str, epoch: i64) {
 
 #[test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "included in the owned backend runner"
 )]
 fn generated_metadata_retains_legacy_text_defaults_without_a_plan() {
@@ -259,7 +259,7 @@ fn generated_metadata_retains_legacy_text_defaults_without_a_plan() {
     let backend = DatabaseBackend::Sqlite;
     #[cfg(all(feature = "postgres", not(feature = "sqlite")))]
     let backend = DatabaseBackend::Postgres;
-    #[cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+    #[cfg(all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))))]
     let backend = DatabaseBackend::Mssql;
     let target = SchemaModel::from_entities(&[ImplicitClock::metadata()]);
     let mut legacy = target.clone();
@@ -417,11 +417,11 @@ async fn postgres_defaults_parse() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test]
 #[ignore = "run only through scripts/run-owned-database-lanes.sh mssql"]
 async fn mssql_defaults_parse() -> Result<(), Box<dyn std::error::Error>> {

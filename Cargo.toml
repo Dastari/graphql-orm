@@ -48,7 +48,7 @@ cynic-parser = { version = "=0.11.2", features = ["pretty"] }
 futures = "0.3"
 getrandom = "0.3"
 graphql-composition = "=0.12.2"
-graphql-orm = { path = "crates/graphql-orm", version = "0.320.0", default-features = false }
+graphql-orm = { path = "crates/graphql-orm", version = "0.321.0", default-features = false }
 graphql-orm-ai = { path = "crates/graphql-orm-ai", version = "0.256.0", default-features = false }
 graphql-orm-ai-harnesses = { path = "crates/graphql-orm-ai-harnesses", version = "0.4.0", default-features = false }
 graphql-orm-ai-tool-profiles = { path = "crates/graphql-orm-ai-tool-profiles", version = "0.52.0" }
@@ -71,7 +71,7 @@ sha1 = "0.10"
 signal-hook = "0.4"
 sqlx = { version = "0.8", default-features = false }
 syn = { version = "2", features = ["full", "parsing", "extra-traits"] }
-tiberius = { git = "https://github.com/first-assist/tiberius.git", rev = "4d67cd1ad873dba0f42a838925f15fcfd40c2c67", version = "0.12.4", default-features = false, features = ["tds73", "native-tls", "tokio", "tokio-util", "rust_decimal", "sql-browser-tokio"] }
+tiberius = { git = "https://github.com/Dastari/tiberius.git", rev = "461d6b0d3146b7ba4d3ac9d698fbcb33b6a33c67", version = "0.12.4", default-features = false, features = ["tds73", "tokio", "tokio-util", "rust_decimal", "sql-browser-tokio"] }
 thiserror = "2"
 tokio = { version = "1" }
 tokio-stream = { version = "0.1", features = ["sync"] }

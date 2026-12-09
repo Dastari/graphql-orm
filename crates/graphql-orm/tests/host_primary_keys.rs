@@ -1,4 +1,4 @@
-#![cfg(all(any(feature = "sqlite", feature = "postgres"), not(feature = "mssql")))]
+#![cfg(all(any(feature = "sqlite", feature = "postgres"), not(feature = "_mssql")))]
 
 use graphql_orm::prelude::*;
 #[path = "support/host_primary_key_contract.rs"]

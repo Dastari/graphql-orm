@@ -445,7 +445,7 @@ impl OrmPublicError {
 }
 
 /// `Some(retryable)` when `error` is an error SQL Server reported.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 fn mssql_server_error(error: &sqlx::Error) -> Option<bool> {
     error
         .as_database_error()
@@ -453,7 +453,7 @@ fn mssql_server_error(error: &sqlx::Error) -> Option<bool> {
         .map(crate::db::mssql::MssqlServerError::is_retryable)
 }
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 fn mssql_server_error(_error: &sqlx::Error) -> Option<bool> {
     None
 }

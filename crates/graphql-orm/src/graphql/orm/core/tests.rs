@@ -45,7 +45,10 @@ mod mssql_money_domain_tests {
     }
 }
 
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
+#[cfg(all(
+    test,
+    any(feature = "sqlite", feature = "postgres", feature = "_mssql")
+))]
 mod statement_changed_rows_tests {
     use super::super::mutation_context::statement_changed_rows;
 
@@ -86,7 +89,10 @@ mod statement_changed_rows_tests {
     }
 }
 
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
+#[cfg(all(
+    test,
+    any(feature = "sqlite", feature = "postgres", feature = "_mssql")
+))]
 mod retention_context_poisoned_cleanup_tests {
     use super::super::super::backend::{OrmBackend, TransactionBackend, WriteBackend};
     use super::super::super::dialect::DatabaseBackend;

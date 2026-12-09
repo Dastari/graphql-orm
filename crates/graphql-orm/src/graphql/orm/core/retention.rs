@@ -10,7 +10,7 @@ use super::mutation_types::{
 use super::policies::{EntityAccessKind, EntityAccessSurface};
 use std::any::Any;
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<'tx, B> RetentionContext<'tx, B>
 where
     B: super::super::TransactionBackend,

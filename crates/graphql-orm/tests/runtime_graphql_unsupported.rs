@@ -1,4 +1,4 @@
-#![cfg(all(feature = "runtime-graphql", feature = "mssql"))]
+#![cfg(all(feature = "runtime-graphql", feature = "_mssql"))]
 use graphql_orm::{
     db::{Database, mssql::MssqlPool},
     graphql::{orm::MssqlBackend, runtime::RuntimeGraphqlComposer},

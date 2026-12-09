@@ -1,4 +1,4 @@
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 //! SQLite closures preserve the original verdict for collations, affinity
 //! and fan-out with collation-equal pointers.
 #[path = "../support/closure_legacy.rs"]

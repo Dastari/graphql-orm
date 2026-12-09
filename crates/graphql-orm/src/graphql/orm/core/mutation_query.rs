@@ -9,7 +9,7 @@ use super::policy_handle::{PolicyView, ensure_repository_row_fields, repository_
 use super::sql_value::SqlValue;
 use crate::graphql::auth::{AuthExt, AuthSubject};
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 /// Policy-aware read inside a [`MutationContext`] transaction.
 ///
 /// It follows the [`RepositoryQuery`](super::super::query::RepositoryQuery) row-bound
@@ -34,14 +34,14 @@ where
 /// The request a transaction-bound read is decided for. Ordinary
 /// [`MutationQuery`] reads use the repository surface with no request; a
 /// [`PostImageReader`](super::PostImageReader) read uses the request and surface of the write it checks.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[derive(Clone, Copy)]
 pub(super) struct ReadScope<'a> {
     pub(super) ctx: Option<&'a async_graphql::Context<'a>>,
     pub(super) surface: EntityAccessSurface,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl ReadScope<'_> {
     pub(super) fn repository() -> Self {
         Self {
@@ -51,7 +51,7 @@ impl ReadScope<'_> {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<'ctx, 'tx, T, B> MutationQuery<'ctx, 'tx, T, B>
 where
     B: WriteBackend,
@@ -505,7 +505,7 @@ where
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub struct WriteInputContext<'ctx, 'tx, B: WriteBackend = DefaultWriteBackend> {
     graphql_ctx: Option<&'ctx async_graphql::Context<'ctx>>,
     entity_name: &'static str,
@@ -514,7 +514,7 @@ pub struct WriteInputContext<'ctx, 'tx, B: WriteBackend = DefaultWriteBackend> {
     mutation_ctx: Option<&'ctx mut MutationContext<'tx, B>>,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub struct WriteQuery<'ctx, 'write, 'tx, T, B: WriteBackend = DefaultWriteBackend>
 where
     T: DatabaseEntity + FromSqlRow<B> + Clone + Send + Sync + 'static,
@@ -526,7 +526,7 @@ where
     max_limit: Option<i64>,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<'ctx, 'write, B> WriteInputContext<'ctx, 'write, B>
 where
     B: WriteBackend,
@@ -676,7 +676,7 @@ where
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<'ctx, 'write, 'tx, T, B> WriteQuery<'ctx, 'write, 'tx, T, B>
 where
     B: WriteBackend,

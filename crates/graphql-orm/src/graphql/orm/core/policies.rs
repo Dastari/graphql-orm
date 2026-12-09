@@ -1,11 +1,11 @@
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::super::query::{Entity, FromSqlRow};
 use super::super::{DefaultBackend, OrmBackend};
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::super::{DefaultWriteBackend, WriteBackend};
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::mutation_context::MutationContext;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::mutation_query::{MutationQuery, ReadScope, WriteInputContext};
 use crate::graphql::auth::AuthExt;
 
@@ -430,13 +430,13 @@ pub trait FieldPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
 /// generated GraphQL write's reads are decided for its GraphQL caller (field
 /// decisions use [`FieldPolicy::can_read_field`]); a repository write's reads
 /// use the repository surface under the transaction's own authority.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub struct PostImageReader<'a, 'tx, B: WriteBackend = DefaultWriteBackend> {
     pub(super) transaction: &'a mut MutationContext<'tx, B>,
     pub(super) scope: ReadScope<'a>,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<'tx, B: WriteBackend> PostImageReader<'_, 'tx, B> {
     /// Start a policy-aware query on the active write transaction, decided
     /// for the write's caller.
@@ -604,7 +604,7 @@ pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
     ///
     /// A read through `db.pool()` uses a separate connection. It can see stale
     /// data, miss the uncommitted row, or wait on the write's own locks.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[allow(clippy::too_many_arguments)]
     fn can_write_post_image<'a>(
         &'a self,
@@ -665,7 +665,7 @@ pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 /// Shapes or validates generated write inputs once per row, before mutation hooks.
 /// Bulk updates receive each locked existing row and an independent copy of the
 /// original input; different rows may produce different values. A refusal aborts

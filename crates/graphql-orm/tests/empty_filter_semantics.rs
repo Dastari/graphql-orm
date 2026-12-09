@@ -1,12 +1,12 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
 //! Empty membership and boolean predicates must never silently widen SQL.
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use graphql_orm::prelude::*;
 
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -19,7 +19,7 @@ use graphql_orm::prelude::*;
     graphql_entity(backend = "postgres", table = "empty_filter_rows", auth = "none")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "empty_filter_rows",
@@ -219,14 +219,14 @@ async fn bounded_delete_with_empty_inclusion_leaves_rows_intact()
     Ok(())
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 #[cfg(feature = "postgres")]
 #[path = "support/owned_postgres.rs"]
 mod owned_postgres;
 
-#[cfg(any(feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "postgres", feature = "_mssql"))]
 async fn verify_owned_database(db: Database) -> Result<(), Box<dyn std::error::Error>> {
     for filter in filters() {
         assert_eq!(
@@ -260,7 +260,7 @@ async fn postgres_empty_lists_preserve_rows() -> Result<(), Box<dyn std::error::
     owned.cleanup()?;
     result
 }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test]
 #[ignore = "requires test-owned SQL Server container"]
 async fn mssql_empty_lists_preserve_rows() -> Result<(), Box<dyn std::error::Error>> {

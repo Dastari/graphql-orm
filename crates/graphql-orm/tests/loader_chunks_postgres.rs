@@ -1,6 +1,6 @@
 //! Relation batches that run as several statements on PostgreSQL: every
 //! statement must carry the caller's database auth context.
-#![cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))))]
+#![cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))))]
 
 #[allow(dead_code)]
 #[path = "support/owned_postgres.rs"]

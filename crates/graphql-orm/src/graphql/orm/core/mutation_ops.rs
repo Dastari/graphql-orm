@@ -385,7 +385,7 @@ where
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationHook<B: WriteBackend = DefaultWriteBackend>: Send + Sync {
     fn on_mutation<'a>(
         &'a self,
@@ -395,7 +395,7 @@ pub trait MutationHook<B: WriteBackend = DefaultWriteBackend>: Send + Sync {
     ) -> futures::future::BoxFuture<'a, async_graphql::Result<()>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextInsert<B: WriteBackend = DefaultWriteBackend>: Sized {
     type CreateInput;
 
@@ -407,7 +407,7 @@ pub trait MutationContextInsert<B: WriteBackend = DefaultWriteBackend>: Sized {
 
 /// Macro-generated capability implemented only for append-only entities that
 /// explicitly declare a dedicated retention policy.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait RetentionPurge<B: super::super::TransactionBackend = DefaultWriteBackend>:
     Entity + FromSqlRow<B> + serde::Serialize + Clone + Send + Sync + 'static
 {
@@ -424,7 +424,7 @@ pub trait RetentionPurge<B: super::super::TransactionBackend = DefaultWriteBacke
     ) -> futures::future::BoxFuture<'a, crate::Result<()>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextUpsert<B: WriteBackend = DefaultWriteBackend>: Sized {
     type UpsertInput;
 
@@ -434,7 +434,7 @@ pub trait MutationContextUpsert<B: WriteBackend = DefaultWriteBackend>: Sized {
     ) -> futures::future::BoxFuture<'a, crate::Result<UpsertOutcome<Self>>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextUpdateById<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Id;
     type UpdateInput;
@@ -446,7 +446,7 @@ pub trait MutationContextUpdateById<B: WriteBackend = DefaultWriteBackend>: Size
     ) -> futures::future::BoxFuture<'a, crate::Result<Option<Self>>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextUpdateWhere<B: WriteBackend = DefaultWriteBackend>: Sized {
     type WhereInput;
     type UpdateInput;
@@ -458,7 +458,7 @@ pub trait MutationContextUpdateWhere<B: WriteBackend = DefaultWriteBackend>: Siz
     ) -> futures::future::BoxFuture<'a, crate::Result<i64>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextCompareAndSwap<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Id;
     type Expected;
@@ -473,7 +473,7 @@ pub trait MutationContextCompareAndSwap<B: WriteBackend = DefaultWriteBackend>: 
     ) -> futures::future::BoxFuture<'a, crate::Result<ConditionalUpdateOutcome<Self>>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextDeleteById<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Id;
 
@@ -483,7 +483,7 @@ pub trait MutationContextDeleteById<B: WriteBackend = DefaultWriteBackend>: Size
     ) -> futures::future::BoxFuture<'a, crate::Result<bool>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextDeleteWhere<B: WriteBackend = DefaultWriteBackend>: Sized {
     type WhereInput;
 
@@ -493,7 +493,7 @@ pub trait MutationContextDeleteWhere<B: WriteBackend = DefaultWriteBackend>: Siz
     ) -> futures::future::BoxFuture<'a, crate::Result<i64>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextFindById<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Id;
 
@@ -503,7 +503,7 @@ pub trait MutationContextFindById<B: WriteBackend = DefaultWriteBackend>: Sized 
     ) -> futures::future::BoxFuture<'a, crate::Result<Option<Self>>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextFindByKey<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Key;
 
@@ -513,7 +513,7 @@ pub trait MutationContextFindByKey<B: WriteBackend = DefaultWriteBackend>: Sized
     ) -> futures::future::BoxFuture<'a, crate::Result<Option<Self>>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextUpdateByKey<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Key;
     type UpdateInput;
@@ -525,7 +525,7 @@ pub trait MutationContextUpdateByKey<B: WriteBackend = DefaultWriteBackend>: Siz
     ) -> futures::future::BoxFuture<'a, crate::Result<Option<Self>>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextDeleteByKey<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Key;
 
@@ -535,7 +535,7 @@ pub trait MutationContextDeleteByKey<B: WriteBackend = DefaultWriteBackend>: Siz
     ) -> futures::future::BoxFuture<'a, crate::Result<bool>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextInsertIfAbsent<B: WriteBackend = DefaultWriteBackend>: Sized {
     type CreateInput;
 
@@ -545,7 +545,7 @@ pub trait MutationContextInsertIfAbsent<B: WriteBackend = DefaultWriteBackend>: 
     ) -> futures::future::BoxFuture<'a, crate::Result<InsertIfAbsentOutcome<Self>>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextBoundedUpdateWhere<B: WriteBackend = DefaultWriteBackend>: Sized {
     type WhereInput;
     type UpdateInput;
@@ -558,7 +558,7 @@ pub trait MutationContextBoundedUpdateWhere<B: WriteBackend = DefaultWriteBacken
     ) -> futures::future::BoxFuture<'a, crate::Result<BoundedMutationOutcome>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextBoundedDeleteWhere<B: WriteBackend = DefaultWriteBackend>: Sized {
     type WhereInput;
 
@@ -569,7 +569,7 @@ pub trait MutationContextBoundedDeleteWhere<B: WriteBackend = DefaultWriteBacken
     ) -> futures::future::BoxFuture<'a, crate::Result<BoundedMutationOutcome>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextPredicateUpdate<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Key;
     type Expected;
@@ -583,7 +583,7 @@ pub trait MutationContextPredicateUpdate<B: WriteBackend = DefaultWriteBackend>:
     ) -> futures::future::BoxFuture<'a, crate::Result<PredicateUpdateOutcome<Self>>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextKeysetPage<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Filter;
 
@@ -601,7 +601,7 @@ pub trait MutationContextKeysetPage<B: WriteBackend = DefaultWriteBackend>: Size
 }
 
 /// Generated repository contract for bounded bidirectional keyset reads.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextKeysetConnectionPage<B: WriteBackend = DefaultWriteBackend>:
     Sized
 {

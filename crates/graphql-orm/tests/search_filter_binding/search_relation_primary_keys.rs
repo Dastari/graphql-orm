@@ -13,7 +13,7 @@
 //! SQL Server cannot key a `VARBINARY(MAX)` column, so its Bytes fixture uses
 //! an externally owned `VARBINARY(16)` key.
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use super::owned_mssql;
 #[cfg(feature = "postgres")]
 use super::owned_postgres;
@@ -89,7 +89,7 @@ impl ReadQueryObserver for CaptureSql {
 /// One owned, empty database with a catalog table and a label target table.
 struct Fixture {
     db: Database,
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     owner: owned_mssql::OwnedSqlServer,
 }
 
@@ -168,7 +168,7 @@ impl Fixture {
             .await?;
             Ok(Self { db })
         }
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             let _ = entities;
             let owner = owned_mssql::OwnedSqlServer::start().await?;
@@ -201,11 +201,11 @@ impl Fixture {
 
     /// Run fixture SQL that is portable across the three backends.
     async fn execute(&self, sql: &str) -> TestResult {
-        #[cfg(not(feature = "mssql"))]
+        #[cfg(not(feature = "_mssql"))]
         graphql_orm::sqlx::query(sql)
             .execute(self.db.pool())
             .await?;
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         owned_mssql::execute_batch(&self.owner.connection_string, sql).await?;
         Ok(())
     }
@@ -231,7 +231,7 @@ impl Fixture {
     }
 
     fn close(self) -> TestResult {
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             let Self { db, mut owner } = self;
             drop(db);
@@ -353,12 +353,12 @@ macro_rules! searched_catalog {
             GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
         )]
         #[cfg_attr(
-            not(feature = "mssql"),
+            not(feature = "_mssql"),
             graphql_entity(table = $table, plural = $plural, auth = "none"),
             graphql_orm(search(index = true))
         )]
         #[cfg_attr(
-            feature = "mssql",
+            feature = "_mssql",
             graphql_entity(
                 table = $table,
                 plural = $plural,
@@ -392,9 +392,9 @@ macro_rules! searched_catalog {
 
         // Only the searched entity needs roots; SQL Server generates no
         // mutation root for an externally owned composite-key target.
-        #[cfg(not(feature = "mssql"))]
+        #[cfg(not(feature = "_mssql"))]
         schema_roots! { query_custom_ops: [], entities: [$catalog] }
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         schema_roots! {
             backend: "mssql",
             schema_policy: "external_writable",
@@ -425,11 +425,11 @@ mod uuid_key {
         GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
     )]
     #[cfg_attr(
-        not(feature = "mssql"),
+        not(feature = "_mssql"),
         graphql_entity(table = "uuid_key_labels", plural = "UuidKeyLabels", auth = "none")
     )]
     #[cfg_attr(
-        feature = "mssql",
+        feature = "_mssql",
         graphql_entity(
             table = "uuid_key_labels",
             plural = "UuidKeyLabels",
@@ -485,7 +485,7 @@ mod uuid_key {
             )
             .await?;
         }
-        #[cfg(not(feature = "mssql"))]
+        #[cfg(not(feature = "_mssql"))]
         UuidKeyCatalog::rebuild_search_index(&fixture.db).await?;
 
         let (db, checks, observed) = fixture.guarded::<UuidKeyLabel>("UuidKeyLabel");
@@ -515,11 +515,11 @@ mod bool_key {
         GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
     )]
     #[cfg_attr(
-        not(feature = "mssql"),
+        not(feature = "_mssql"),
         graphql_entity(table = "bool_key_labels", plural = "BoolKeyLabels", auth = "none")
     )]
     #[cfg_attr(
-        feature = "mssql",
+        feature = "_mssql",
         graphql_entity(
             table = "bool_key_labels",
             plural = "BoolKeyLabels",
@@ -572,7 +572,7 @@ mod bool_key {
                 )
                 .await?;
             }
-            #[cfg(not(feature = "mssql"))]
+            #[cfg(not(feature = "_mssql"))]
             BoolKeyCatalog::rebuild_search_index(&fixture.db).await?;
 
             let (db, checks, observed) = fixture.guarded::<BoolKeyLabel>("BoolKeyLabel");
@@ -605,11 +605,11 @@ mod bytes_key {
         GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
     )]
     #[cfg_attr(
-        not(feature = "mssql"),
+        not(feature = "_mssql"),
         graphql_entity(table = "bytes_key_labels", plural = "BytesKeyLabels", auth = "none")
     )]
     #[cfg_attr(
-        feature = "mssql",
+        feature = "_mssql",
         graphql_entity(
             table = "bytes_key_labels",
             plural = "BytesKeyLabels",
@@ -663,7 +663,7 @@ mod bytes_key {
             )
             .await?;
         }
-        #[cfg(not(feature = "mssql"))]
+        #[cfg(not(feature = "_mssql"))]
         BytesKeyCatalog::rebuild_search_index(&fixture.db).await?;
 
         let (db, checks, observed) = fixture.guarded::<BytesKeyLabel>("BytesKeyLabel");
@@ -693,7 +693,7 @@ mod composite_key {
         GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
     )]
     #[cfg_attr(
-        not(feature = "mssql"),
+        not(feature = "_mssql"),
         graphql_entity(
             table = "composite_key_labels",
             plural = "CompositeKeyLabels",
@@ -702,7 +702,7 @@ mod composite_key {
         )
     )]
     #[cfg_attr(
-        feature = "mssql",
+        feature = "_mssql",
         graphql_entity(
             table = "composite_key_labels",
             plural = "CompositeKeyLabels",
@@ -761,7 +761,7 @@ mod composite_key {
                     ('south', 2, 'delta', 'public delta')",
             )
             .await?;
-        #[cfg(not(feature = "mssql"))]
+        #[cfg(not(feature = "_mssql"))]
         CompositeKeyCatalog::rebuild_search_index(&fixture.db).await?;
 
         let (db, checks, observed) = fixture.guarded::<CompositeKeyLabel>("CompositeKeyLabel");

@@ -8,7 +8,7 @@
 //!
 //! The test's connection has its variable limit set to 999, as such a build
 //! has, so a statement above it fails in SQLite itself.
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 use graphql_orm::db::Database;
 use graphql_orm::graphql::orm::*;
 

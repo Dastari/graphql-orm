@@ -1,8 +1,8 @@
 // This fixture selects one backend per build.
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
 ))]
 #![allow(dead_code, unused_imports, clippy::let_unit_value)]
 //! Every read predicate that builds runs. Shapes grown to the composition
@@ -12,7 +12,7 @@
 
 #[path = "support/graphql_case.rs"]
 mod graphql_case;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 #[cfg(feature = "postgres")]
@@ -22,7 +22,7 @@ use graphql_case::{argument_name as a, field_name as f, resolver_name as r};
 use graphql_orm::async_graphql::SimpleObject;
 use graphql_orm::futures::future::BoxFuture;
 use graphql_orm::prelude::*;
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 use graphql_orm::sqlx::Row;
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -31,7 +31,7 @@ use std::sync::Mutex;
 type Backend = SqliteBackend;
 #[cfg(feature = "postgres")]
 type Backend = PostgresBackend;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Backend = MssqlBackend;
 type B = Backend;
 
@@ -157,14 +157,14 @@ impl EntityPolicy<Backend> for Policy {
 
 #[cfg(feature = "postgres")]
 type Owned = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Owned = owned_mssql::OwnedSqlServer;
 #[cfg(feature = "sqlite")]
 type Owned = ();
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const TEXT: &str = "NVARCHAR(64)";
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const TEXT: &str = "TEXT";
 
 fn seed() -> Vec<String> {
@@ -213,7 +213,7 @@ async fn database() -> (Database<Backend>, Owned) {
             .unwrap();
         (db, owned)
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, owned) = {
         let owned = owned_mssql::OwnedSqlServer::start().await.unwrap();
         let db = Database::<Backend>::connect_ado(&owned.connection_string)
@@ -221,14 +221,14 @@ async fn database() -> (Database<Backend>, Owned) {
             .unwrap();
         (db, owned)
     };
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     for statement in seed() {
         graphql_orm::sqlx::query(&statement)
             .execute(db.pool())
             .await
             .unwrap();
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     owned_mssql::execute_batch(&owned.connection_string, &seed().join(";\n"))
         .await
         .unwrap();
@@ -542,7 +542,7 @@ async fn run_graphql_paths(
 
 #[test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owned database lane"
 )]
 fn near_limit_shapes_execute_on_every_path() {
@@ -580,7 +580,7 @@ fn near_limit_shapes_execute_on_every_path() {
 
 #[test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owned database lane"
 )]
 fn wide_alternations_execute_when_they_build() {
@@ -693,10 +693,10 @@ fn random_tree(rng: &mut Lcg, depth: u32, leaves: &mut usize) -> (ReadPredicate,
     }
 }
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 #[test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owned database lane"
 )]
 fn balanced_grouping_matches_the_unbalanced_form() {
@@ -813,7 +813,7 @@ fn build(steps: &[(Step<'_>, usize)]) -> Option<ReadPredicate> {
     Some(predicate)
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[test]
 #[ignore = "owned database lane"]
 fn sql_server_caps_refuse_what_the_server_cannot_run() {
@@ -911,7 +911,7 @@ fn sql_server_caps_refuse_what_the_server_cannot_run() {
 
 #[test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owned database lane"
 )]
 fn generated_or_lists_render_shallow_and_run() {
@@ -920,7 +920,7 @@ fn generated_or_lists_render_shallow_and_run() {
             let (db, owned) = database().await;
             // SQL Server takes at most 2,100 bind parameters per statement,
             // which the composition budget does not cover.
-            let lengths: &[usize] = if cfg!(feature = "mssql") {
+            let lengths: &[usize] = if cfg!(feature = "_mssql") {
                 &[500, 1100, 2000]
             } else {
                 &[500, 1100, 3000]
@@ -999,7 +999,7 @@ fn code(response: &async_graphql::Response) -> Option<String> {
 
 #[test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owned database lane"
 )]
 fn relation_subqueries_are_budgeted_per_statement() {
@@ -1011,7 +1011,7 @@ fn relation_subqueries_are_budgeted_per_statement() {
             let (mut db, owned) = database().await;
             db.set_row_policy(Policy);
             db.set_entity_policy(Policy);
-            let mssql = cfg!(feature = "mssql");
+            let mssql = cfg!(feature = "_mssql");
             let (nesting, total, statement) = if mssql {
                 (
                     READ_PREDICATE_MSSQL_MAX_RELATION_NESTING,
@@ -1076,7 +1076,7 @@ fn relation_subqueries_are_budgeted_per_statement() {
 
 #[test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owned database lane"
 )]
 fn not_related_chains_stop_at_the_case_and_relation_limits() {
@@ -1094,7 +1094,7 @@ fn not_related_chains_stop_at_the_case_and_relation_limits() {
             // `not_related` is `related(..).not()`: one CASE level for every
             // two levels of the chain, so at most twenty within the CASE
             // limit of 10. SQL Server's nine-relation total stops it at nine.
-            assert_eq!(levels, if cfg!(feature = "mssql") { 9 } else { 20 });
+            assert_eq!(levels, if cfg!(feature = "_mssql") { 9 } else { 20 });
             let failures = run_statement_paths(&db, "deepest not_related chain", &deepest).await;
             let _keep = owned;
             assert!(failures.is_empty(), "{failures:#?}");
@@ -1122,7 +1122,7 @@ fn refusal_code(result: async_graphql::Result<ReadPredicate>) -> Option<String> 
 /// negated SQL it names. Needs no database.
 #[test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owned database lane"
 )]
 fn negation_limits_are_exact_and_refusals_are_coded() {
@@ -1143,7 +1143,7 @@ fn negation_limits_are_exact_and_refusals_are_coded() {
             assert_eq!(cases(p), levels, "{sql}");
         };
         assert_eq!(READ_PREDICATE_MAX_CASE_NESTING, 10);
-        if cfg!(feature = "mssql") {
+        if cfg!(feature = "_mssql") {
             // Nine nested relations build and negate; a tenth is refused when
             // the chain is built.
             let limit = READ_PREDICATE_MSSQL_MAX_RELATION_NESTING as usize;
@@ -1166,7 +1166,7 @@ fn negation_limits_are_exact_and_refusals_are_coded() {
             assert_eq!(refusal_code(over.not()), misconfigured, "eleven negated");
         }
         // A `not_related` chain: the deepest that builds, and one more.
-        let levels = if cfg!(feature = "mssql") { 9 } else { 20 };
+        let levels = if cfg!(feature = "_mssql") { 9 } else { 20 };
         let deepest = build(&[(&not_related_step, levels)]).expect("the deepest chain builds");
         assert!(rendered(&deepest).contains("IS NOT NULL AND NOT EXISTS ("));
         assert_eq!(
@@ -1216,7 +1216,7 @@ fn parents_ordered_by_kid_counts(terms: usize) -> String {
 
 #[test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owned database lane"
 )]
 fn closures_and_count_orderings_are_charged_per_statement() {
@@ -1242,7 +1242,7 @@ fn closures_and_count_orderings_are_charged_per_statement() {
             // policy, each kid filter costs 1 + 3 + 16 relations elsewhere
             // (the closure's own three subqueries and its weight) and 1 + 1
             // on SQL Server: three fit the budget of 64, or two of 5.
-            let filters = if cfg!(feature = "mssql") { 2 } else { 3 };
+            let filters = if cfg!(feature = "_mssql") { 2 } else { 3 };
             *KID_POLICY.lock().unwrap() = Some(
                 ReadPredicate::related_closure::<B, ZrKid>(&[("parent_id", "id")], leaf()).unwrap(),
             );
@@ -1256,7 +1256,7 @@ fn closures_and_count_orderings_are_charged_per_statement() {
                 response.errors
             );
             // Each count ordering costs its policy plus its own subquery.
-            let policy = if cfg!(feature = "mssql") { 1 } else { 4 };
+            let policy = if cfg!(feature = "_mssql") { 1 } else { 4 };
             *KID_POLICY.lock().unwrap() = Some(
                 grow(
                     leaf(),
@@ -1271,7 +1271,7 @@ fn closures_and_count_orderings_are_charged_per_statement() {
                 )
                 .0,
             );
-            let statement = if cfg!(feature = "mssql") {
+            let statement = if cfg!(feature = "_mssql") {
                 READ_PREDICATE_MSSQL_MAX_STATEMENT_RELATIONS
             } else {
                 READ_PREDICATE_MAX_STATEMENT_RELATIONS
@@ -1309,7 +1309,7 @@ fn closures_and_count_orderings_are_charged_per_statement() {
                 "{:?}",
                 response.errors
             );
-            if cfg!(feature = "mssql") {
+            if cfg!(feature = "_mssql") {
                 let response = schema
                     .execute(async_graphql::Request::new(parents_ordered_by_kid_counts(
                         statement + 1,

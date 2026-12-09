@@ -522,22 +522,22 @@ pub struct MssqlBackend;
 /// Placeholder backend used when no single read backend is selected.
 pub struct NoDefaultBackend;
 
-#[cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#[cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 /// Default backend when only SQLite is enabled.
 pub type DefaultBackend = SqliteBackend;
 
-#[cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))))]
+#[cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))))]
 /// Default backend when only PostgreSQL is enabled.
 pub type DefaultBackend = PostgresBackend;
 
-#[cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+#[cfg(all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))))]
 /// Default backend when only SQL Server is enabled.
 pub type DefaultBackend = MssqlBackend;
 
 #[cfg(not(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres")))
 )))]
 /// Placeholder default when an explicit backend is required.
 pub type DefaultBackend = NoDefaultBackend;
@@ -550,11 +550,11 @@ pub type DefaultWriteBackend = SqliteBackend;
 /// Compatibility write backend when PostgreSQL is enabled without SQLite.
 pub type DefaultWriteBackend = PostgresBackend;
 
-#[cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+#[cfg(all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))))]
 /// Compatibility write backend in SQL Server-only builds.
 pub type DefaultWriteBackend = MssqlBackend;
 
-#[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
+#[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "_mssql")))]
 /// Placeholder write backend when no database backend is enabled.
 pub type DefaultWriteBackend = NoDefaultBackend;
 
@@ -1249,7 +1249,7 @@ impl TransactionBackend for PostgresBackend {
 #[cfg(feature = "postgres")]
 impl SubscriptionBackend for PostgresBackend {}
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl OrmBackend for MssqlBackend {
     type Pool = crate::db::mssql::MssqlPool;
     type Row = crate::db::mssql::MssqlRow;
@@ -1298,7 +1298,7 @@ impl OrmBackend for MssqlBackend {
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl WriteBackend for MssqlBackend {
     type WriteResult = crate::db::mssql::MssqlWriteResult;
     type Transaction<'pool> = crate::db::mssql::MssqlTransaction;
@@ -1369,7 +1369,7 @@ impl WriteBackend for MssqlBackend {
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl TransactionBackend for MssqlBackend {
     fn begin_read_snapshot(
         pool: &Self::Pool,
@@ -1378,7 +1378,7 @@ impl TransactionBackend for MssqlBackend {
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl SubscriptionBackend for MssqlBackend {}
 
 #[cfg(feature = "sqlite")]

@@ -1,5 +1,5 @@
 //! An omitted `default_sort` orders by the declared primary key (#404).
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 
 use graphql_orm::async_graphql::SimpleObject;
 use graphql_orm::prelude::*;

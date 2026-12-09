@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.321.0 aligns with `graphql-orm` 0.321.0 (opt-in `mssql-rustls` TLS
+selection for SQL Server, fixes #1037); macro codegen and generated Rust output
+are unchanged and continue to use `backend = "mssql"` with either `mssql` or
+`mssql-rustls`. See [ORM 0.321.0](../../MIGRATION.md#03210-sql-server-tls-selection).
+
 Version 0.320.0 aligns with `graphql-orm` 0.320.0 (deduplicated,
 affected-table-scoped SQLite table-rebuild `PRAGMA main.foreign_key_check`,
 fixes #1248); macro codegen and generated Rust output are unchanged. See
@@ -1292,6 +1297,11 @@ positive `result_maximum_items`; `secret` may only use `never_export`.
 features. The macro compiler rejects a build with no backend and a consumer
 must select an explicit backend when Cargo feature unification enables more
 than one.
+
+The ORM crate's `mssql` and `mssql-rustls` features both select the macros'
+`mssql` backend. Use `backend = "mssql"` with either TLS selection.
+Consumers using `backend_selected_graphql_entity` can forward their own
+`mssql` feature to either ORM feature.
 
 Generated GraphQL naming is selected per build by the
 `GRAPHQL_ORM_RESOLVER_CASE`, `GRAPHQL_ORM_ARGUMENT_CASE` and
