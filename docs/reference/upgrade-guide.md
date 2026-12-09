@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.321.0**; **`graphql-orm-macros` 0.321.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.256.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.321.0**; **`graphql-orm-macros` 0.321.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.276.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
 - **No action** — ORM/macros 0.321.0 adds the opt-in `mssql-rustls` feature on
   `graphql-orm` to select `tiberius/rustls` with `ring` (no native TLS, OpenSSL,
@@ -78,12 +78,12 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   #1037).
   [ORM migration](../../MIGRATION.md#03210-sql-server-tls-selection)
 
-- **No action** — AI 0.269.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
-  decomposes the internal `orm_runs/recovery.rs` monolith into a thin Rust
-  2018+ module root and 5 cohesive submodules with explicit re-exports and no
-  visibility widened, with no public Rust API, GraphQL SDL, persistence, or
-  behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02560-to-02690-internal-orm_runsrecovery-module-decomposition)
+- **No action** — AI 0.276.0 (`0.257.0`–`0.275.0` folded into this release;
+  `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits 20 internal monoliths
+  into module roots and cohesive submodules with no effective visibility
+  widened and no public Rust API, GraphQL SDL, persistence, or behavioral
+  changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02560-to-02760-internal-module-decompositions)
 - **No action** — AI 0.256.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
   hardens `crates/graphql-orm-ai/scripts/check-release-policy.sh` to enforce
   `AI_SCHEMA_MODULE_VERSION` bumps across `src/persistence.rs` and
@@ -107,19 +107,6 @@ Commit `9dc57209030c` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): `graphql-orm` 0.320.0; `graphql-orm-macros` 0.320.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.249.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
-- **No action** — AI 0.256.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
-  decomposes the internal `orm_checkpoints/native.rs` monolith into a thin
-  Rust 2018+ module root, 9 production submodules, and 1 unit-test submodule
-  with explicit visibility-preserving re-exports, with no public Rust API,
-  GraphQL SDL, persistence, or behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02490-to-02560-internal-orm_checkpointsnative-module-decomposition)
-
-- **No action** — AI 0.257.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
-  decomposes the internal `orm_session_retention/prune.rs` submodule monolith
-  into a thin Rust 2018+ module root and 8 cohesive production submodules, with
-  no public Rust API, GraphQL SDL, persistence, or behavioral changes (refs
-  #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02490-to-02570-internal-orm_session_retentionprune-module-decomposition)
 - **No action** — AI 0.249.0 (`0.244.0`–`0.248.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
   `orm_session_title_work.rs`, `rules.rs`, `orm_skills.rs`,
