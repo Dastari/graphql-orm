@@ -10,6 +10,47 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.325.0
+
+`0.317.0`–`0.324.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine more internal monoliths are decomposed
+  into thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and
+  cohesive submodules, with no effective visibility widened.
+  - `src/providers/codex_app_server/protocol_wire.rs` (722 lines, #1355):
+    29-line root and 6 submodules under `protocol_wire/` (`envelopes`,
+    `inbound`, `lifecycle`, `outbound`, `projection`, and `validation`).
+  - `src/provider_calls/plan.rs` (681 lines, #1354): 14-line root and 6
+    submodules under `plan/` (`accessors`, `construction`,
+    `frozen_tool_surface_budget_tests`, `predicates`, `test_support`, and
+    `types`).
+  - `src/capability_delivery/broker.rs` (623 lines, #1353): 9-line root and 5
+    submodules under `broker/` (`cache`, `discovery`, `execution`, `loading`,
+    and `service`).
+  - `src/orm_tools/consequential.rs` (627 lines, #1357): 8-line root and 4
+    submodules under `consequential/` (`prepare`, `recovery`, `service`, and
+    `staging`).
+  - `src/orm_run_disposition.rs` (609 lines, #1358): 10-line root and 5
+    submodules under `orm_run_disposition/` (`limits`, `mapping`, `retry`,
+    `service`, and `transaction`).
+  - `src/provider_calls/static_offering.rs` (599 lines, #1359): 8-line root
+    and 4 submodules under `static_offering/` (`cleanup`, `replan`, `reset`,
+    and `withheld_context`).
+  - `src/providers/openai/provider.rs` (634 lines, #1362): 9-line root and 5
+    submodules under `provider/` (`types`, `builder`, `options`, `dispatch`,
+    and `streaming`).
+  - `src/providers/xai.rs` (608 lines, #1361): 12-line root, 2 production
+    submodules under `xai/` (`config` and `provider`), and 2 unit-test
+    submodules (`tests` and `tests_support`).
+  - `src/provider_calls/retained_turn.rs` (587 lines, #1360): 7-line root and
+    5 submodules under `retained_turn/` (`active`, `disposition`, `finish`,
+    `lifecycle`, and `prepare`).
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence,
+  wire-protocol, plan-binding, authorization, approval, run-disposition,
+  static-offering fingerprint, provider-transport, egress/retention/redaction,
+  retained-turn, error-mapping, or behavioral changes.
+
 ## Unreleased - 0.316.0
 
 `0.308.0`–`0.315.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
