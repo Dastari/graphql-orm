@@ -12,7 +12,8 @@ default = ["sqlite"]
 runtime-graphql = ["graphql-orm/runtime-graphql"]
 sqlite = ["graphql-orm/sqlite"]
 postgres = ["graphql-orm/postgres"]
-mssql = ["graphql-orm/mssql"]
+mssql = ["_mssql", "graphql-orm/mssql"]
+_mssql = []
 
 [dependencies]
 graphql-orm = { path = "../../..", default-features = false }
