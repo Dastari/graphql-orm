@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.269.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,179-line `src/orm_runs/recovery.rs` monolith into a
+    14-line Rust 2018+ module root with explicit re-exports (no glob
+    re-exports, no `mod.rs`, no visibility widened) and 5 cohesive submodules
+    under `src/orm_runs/recovery/` (`budget_settlement`, `classification`,
+    `filtering`, `lease_recovery`, and `progress`).
+  - No public Rust API, SemVer, GraphQL SDL, expired-lease reconciliation,
+    checkpoint classification, quarantine/fencing, row-security filtering
+    exclusion, scan-rotation progress stamping, stranded budget-reservation
+    settlement, audit, authorization, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.256.0
 
 - **Release policy (#506):**

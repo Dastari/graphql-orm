@@ -78,6 +78,12 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   #1037).
   [ORM migration](../../MIGRATION.md#03210-sql-server-tls-selection)
 
+- **No action** — AI 0.269.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+  decomposes the internal `orm_runs/recovery.rs` monolith into a thin Rust
+  2018+ module root and 5 cohesive submodules with explicit re-exports and no
+  visibility widened, with no public Rust API, GraphQL SDL, persistence, or
+  behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02560-to-02690-internal-orm_runsrecovery-module-decomposition)
 - **No action** — AI 0.256.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
   hardens `crates/graphql-orm-ai/scripts/check-release-policy.sh` to enforce
   `AI_SCHEMA_MODULE_VERSION` bumps across `src/persistence.rs` and
