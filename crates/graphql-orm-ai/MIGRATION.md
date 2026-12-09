@@ -10,6 +10,27 @@ supersedes: []
 
 # Migration Guide
 
+## 0.276.0 to 0.283.0: internal `orm_tools/consequential_execution` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, approval validation and atomic
+consumption, post-consumption cancellation fencing, policy and resolver
+authorization fencing, prepared mutation and tool execution, idempotency,
+disclosure source retention and reopening, egress authorization and durable
+audit logging, content protection, recovery handling (`RecoveryRequired`),
+feature gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_tools/consequential_execution.rs` is now a 7-line Rust 2018+
+    module root with 5 production submodules (`dispatch`, `egress`, `execute`,
+    `finish`, and `prepare`) under `src/orm_tools/consequential_execution/`.
+  - No glob re-exports, no `mod.rs`, and no visibility widened beyond the
+    owning `consequential_execution` module.
+  - All public types, methods, error contracts, feature gates, and security
+    invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.256.0 to 0.276.0: internal module decompositions
 
 **No action.** `0.257.0`–`0.275.0` are folded into this release. Public Rust

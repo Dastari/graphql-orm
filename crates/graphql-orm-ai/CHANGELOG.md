@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.283.0
+
+- **Internal structure (#506):**
+  - Decomposed the 903-line `src/orm_tools/consequential_execution.rs` monolith
+    into a 7-line Rust 2018+ module root (no glob re-exports, no `mod.rs`, no
+    visibility widened) and 5 cohesive production submodules under
+    `src/orm_tools/consequential_execution/` (`dispatch`, `egress`, `execute`,
+    `finish`, and `prepare`).
+  - No public Rust API, SemVer, GraphQL SDL, approval consumption, policy or
+    authorization fencing, mutation execution, idempotency, disclosure
+    retention, egress authorization, audit logging, recovery handling,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.276.0
 
 - **Internal structure (#506):** `0.257.0`–`0.275.0` are folded into this
