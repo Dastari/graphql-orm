@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.298.0 to 0.311.0: internal `provider/context` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, persistence
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`), provider feature gates, request
+and profile validation, runtime dispatch authorization, compaction admission,
+tool-source delivery checks, and runtime behavior are unchanged, and no worker
+drain or data migration is needed.
+
+- **Internal structure (#506):** `src/provider/context.rs` (713 lines) is split
+  into a 10-line Rust 2018+ module root with explicit visibility-preserving
+  re-exports (no glob re-exports, no `mod.rs`) and 5 cohesive production
+  submodules under `src/provider/context/` (`bindings`, `dispatch`,
+  `permissions`, `types`, and `validation`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, feature-gate, persistence, or behavioral changes.
+
 ## 0.289.0 to 0.298.0: Internal Module Decompositions
 
 **No action.** `0.290.0`–`0.297.0` are folded into this release.

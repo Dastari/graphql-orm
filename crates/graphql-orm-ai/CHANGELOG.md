@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.311.0
+
+- **Internal structure (#506):**
+  - Decomposed the 713-line `src/provider/context.rs` monolith into a 10-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`) and 5 cohesive production submodules under
+    `src/provider/context/` (`bindings`, `dispatch`, `permissions`, `types`,
+    and `validation`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    request or profile validation, runtime dispatch authorization, compaction
+    admission, tool-source delivery checks, provider feature-gate, persistence,
+    or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.298.0
 
 `0.290.0`–`0.297.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

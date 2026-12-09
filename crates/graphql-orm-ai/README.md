@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.311.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `src/provider/context.rs` monolith into a 10-line Rust 2018+
+module root and 5 cohesive production submodules (`bindings`, `dispatch`,
+`permissions`, `types`, and `validation`) with explicit visibility-preserving
+re-exports, no effective visibility widened, and no public Rust API, GraphQL
+SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#02980-to-03110-internal-providercontext-module-decomposition).
+
 AI 0.298.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.290.0`–`0.297.0` are folded into this release) splits nine more internal
 monoliths (`orm_runs/lifecycle`, `provider_calls/result`, `dependent_effects`,
