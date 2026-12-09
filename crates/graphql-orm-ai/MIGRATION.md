@@ -12,7 +12,14 @@ supersedes: []
 
 ## 0.256.0 to 0.278.0: opt-in mssql-rustls SQL Server TLS feature
 
-**No action** for existing `sqlite`, `postgres`, or `mssql` deployments.
+**Action needed** (operational, no DDL or data migration): on SQLite,
+PostgreSQL, and SQL Server, stop or drain active AI workers before upgrading
+and do not run mixed versions (for example, `0.256.x`/`0.276.x` alongside
+`0.278.0`) against one store. Because `AI_SCHEMA_MODULE_VERSION` advances from
+`0.90.0` to `0.91.0`, the compiled schema-module fingerprint changes on every
+backend: the first open records a `module_upgrade` successor epoch, leases from
+the previous epoch stop validating, and running mixed versions can flip
+successor epochs back and forth.
 
 - **New opt-in feature (`#1295`):** `graphql-orm-ai` now exposes
   `mssql-rustls`, matching `graphql-orm`'s `#1037` SQL Server TLS split.
@@ -26,14 +33,14 @@ supersedes: []
     `_mssql` feature without one of the two public SQL Server TLS features, or
     combining either SQL Server feature with `sqlite` or `postgres` fails
     closed at compile time.
-- **Schema module version (`0.90.0` -> `0.91.0`, no data migration needed):**
-  `AI_SCHEMA_MODULE_VERSION` advances from `0.90.0` to `0.91.0` solely because
-  the persistence entity `#[cfg_attr]` backend gates in `src/persistence.rs`
-  and `src/persistence/*.rs` were broadened from `mssql` to `_mssql` (which
-  triggers the crate release-policy gate). The generated SQL Server,
-  PostgreSQL, and SQLite DDL, tables, columns, indexes, backup policies, and
-  restore hooks are completely unchanged, and no database or data migration is
-  needed.
+- **Schema module version (`0.90.0` -> `0.91.0`, no DDL or data migration):**
+  `AI_SCHEMA_MODULE_VERSION` advances from `0.90.0` to `0.91.0` because the
+  persistence entity `#[cfg_attr]` backend gates in `src/persistence.rs` and
+  `src/persistence/*.rs` were broadened from `mssql` to `_mssql` (satisfying
+  the crate release-policy gate). The generated SQL Server, PostgreSQL, and
+  SQLite DDL, tables, columns, indexes, backup policies, and restore hooks are
+  completely unchanged, so no database or data migration is needed — only the
+  operational worker drain/cutover above.
 
 ## 0.255.0 to 0.256.0: persistence submodule release-policy gate hardening
 

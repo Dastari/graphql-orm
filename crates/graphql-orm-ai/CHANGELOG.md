@@ -29,8 +29,12 @@ supersedes: []
     `_mssql`.
   - Bumped `AI_SCHEMA_MODULE_VERSION` from `0.90.0` to `0.91.0` to satisfy the
     persistence release-policy gate; the generated SQL Server, PostgreSQL, and
-    SQLite DDL/schema, tables, columns, indexes, and runtime behavior are
-    unchanged.
+    SQLite DDL/schema, tables, columns, indexes, backup policies, and restore
+    hooks are unchanged (no DDL or data migration needed). Because
+    `AI_SCHEMA_MODULE_VERSION` is included in the schema-module fingerprint,
+    the first open records a `module_upgrade` successor epoch that invalidates
+    previous-epoch leases — stop or drain AI workers before upgrading and do
+    not run mixed versions against one store.
   - Extended `scripts/check-dependency-stacks.py` and CI `alternate-features`
     coverage for `graphql-orm-ai --no-default-features --features mssql-rustls`.
 

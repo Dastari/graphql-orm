@@ -10,8 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
-AI 0.278.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` advances from `0.90.0` to
-`0.91.0` with unchanged generated DDL/schema) adds the opt-in `mssql-rustls`
+AI 0.278.0 (**Action needed**: operational worker drain/no mixed versions
+because `AI_SCHEMA_MODULE_VERSION` advances from `0.90.0` to `0.91.0` and
+records a `module_upgrade` successor epoch; generated DDL/schema unchanged, no
+data migration) adds the opt-in `mssql-rustls`
 feature mirroring `graphql-orm`'s `#1037` SQL Server TLS split so SQL Server
 consumers can select `tiberius/rustls` with `ring` without pulling
 `async-native-tls`, `native-tls`, `openssl-sys`, `aws-lc-rs`, or `aws-lc-sys`
