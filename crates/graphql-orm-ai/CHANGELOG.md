@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.304.0
+
+- **Internal structure (#506):**
+  - Decomposed the 659-line `src/orm_checkpoints/adopt.rs` monolith into a
+    6-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 4
+    cohesive production submodules under `src/orm_checkpoints/adopt/`
+    (`current_tools`, `entrypoints`, `envelope`, and `historical_replay`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    checkpoint adoption, lease fencing, transaction boundary, authorization,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.289.0
 
 `0.284.0`–`0.288.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

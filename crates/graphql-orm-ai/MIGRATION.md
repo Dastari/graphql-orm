@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.289.0 to 0.304.0: internal `orm_checkpoints/adopt` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, read-only/automatic-mutation/
+classified-mutation checkpoint adoption, lease fencing, transaction boundaries,
+authorization, feature-gate invariants, runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data
+migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_checkpoints/adopt.rs` is now a 6-line Rust 2018+ module root with
+    4 production submodules (`current_tools`, `entrypoints`, `envelope`, and
+    `historical_replay`) under `src/orm_checkpoints/adopt/`. No glob
+    re-exports or `mod.rs` were introduced, and no effective visibility
+    widened.
+
 ## 0.283.0 to 0.289.0: internal module decompositions
 
 **No action.** `0.284.0`–`0.288.0` are folded into this release.

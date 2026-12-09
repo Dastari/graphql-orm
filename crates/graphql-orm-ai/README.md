@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.304.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the `src/orm_checkpoints/adopt.rs` monolith into a 6-line Rust 2018+ module
+root (no globs, no `mod.rs`) and 4 production submodules (`current_tools`,
+`entrypoints`, `envelope`, and `historical_replay`). Public Rust API, GraphQL
+SDL, persistence, and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#02890-to-03040-internal-orm_checkpointsadopt-module-decomposition).
+
 AI 0.289.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.284.0`–`0.288.0` are folded into this release) splits six more internal
 monoliths (`orm_provider_session/cleanup`,
