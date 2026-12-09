@@ -83,6 +83,14 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02980-to-03070-internal-module-decompositions)
 
+- **No action** — AI 0.308.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes `src/orm_supervised_coordinator/execution.rs` into a 6-line Rust
+  2018+ module root and 4 cohesive submodules (`runner`, `preflight`,
+  `provider`, and `observation`) using staged `pub(super)` helpers, with no
+  glob re-exports, no effective visibility widened, and no public Rust API,
+  GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02980-to-03080-internal-orm_supervised_coordinatorexecution-module-decomposition)
+
 - **No action** — AI 0.298.0 (`0.290.0`–`0.297.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 internal monoliths
   (`orm_runs/lifecycle.rs`, `provider_calls/result.rs`,
