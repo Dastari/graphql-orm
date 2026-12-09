@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.332.0
+
+- **Internal structure (#506):**
+  - Decomposed the 488-line `src/orm_checkpoints/native/source_validation.rs`
+    monolith into a 7-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) and 5 cohesive production submodules under
+    `src/orm_checkpoints/native/source_validation/` (`entrypoint`, `envelope`,
+    `candidate`, `outcomes`, and `control_receipt`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    native-checkpoint source validation, ownership/fencing/cohort invariant,
+    error mapping, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.325.0
 
 `0.317.0`–`0.324.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
