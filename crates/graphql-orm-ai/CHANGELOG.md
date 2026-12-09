@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.285.0
+
+- **Internal structure (#506):**
+  - Decomposed the 755-line `src/orm_provider_session/cleanup.rs` monolith into
+    a 9-line Rust 2018+ module root with explicit re-exports (no glob
+    re-exports, no `mod.rs`, no visibility widened) and 5 cohesive production
+    submodules under `src/orm_provider_session/cleanup/` (`require`, `claim`,
+    `quarantine`, `complete`, and `retry`), preserving exact
+    `pub(in crate::orm_provider_session)` method visibility and `pub(super)`
+    helper visibility.
+  - No public Rust API, SemVer, GraphQL SDL, provider-session cleanup
+    initiation, candidate scanning, parked-wait confirmation reconciliation,
+    malformed-binding quarantine, CAS fencing, cursor opening, absence-proof
+    completion, retry backoff/exhaustion scheduling, audit/disclosure logging,
+    feature-gate, persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION`
+    remains `0.90.0`.
+
 ## Unreleased - 0.276.0
 
 - **Internal structure (#506):** `0.257.0`–`0.275.0` are folded into this

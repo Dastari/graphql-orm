@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.276.0 to 0.285.0: internal `orm_provider_session/cleanup` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, provider-session cleanup
+initiation, candidate scanning and parked-wait fallback pagination,
+malformed-binding quarantine, CAS fencing and generation bumping, cleanup
+cursor opening, absence-proof verification and completion, retry backoff and
+exhaustion scheduling, durable audit and disclosure logging, feature gates,
+runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_provider_session/cleanup.rs` is now a 9-line Rust 2018+ module
+    root with 5 production submodules (`require`, `claim`, `quarantine`,
+    `complete`, and `retry`) under `src/orm_provider_session/cleanup/`.
+  - The module root explicitly re-exports `cleanup_required_update` and
+    `is_pre_dispatch_rebind_cleanup_reason` with `pub(super)` visibility
+    (no glob re-exports, no `mod.rs`, no visibility widened), and all inherent
+    `OrmAiProviderSessionService` cleanup methods retain exact
+    `pub(in crate::orm_provider_session)` visibility.
+  - All public types, methods, error contracts, feature gates, and security
+    invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.256.0 to 0.276.0: internal module decompositions
 
 **No action.** `0.257.0`–`0.275.0` are folded into this release. Public Rust
