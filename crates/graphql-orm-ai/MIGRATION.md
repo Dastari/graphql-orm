@@ -10,6 +10,25 @@ supersedes: []
 
 # Migration Guide
 
+## 0.289.0 to 0.301.0: internal `attachments` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL (both camelCase and PascalCase),
+secret and token redaction, cleanup evidence semantics, authorization checks,
+runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/attachments.rs` is now a 29-line Rust 2018+ module root with 7
+    cohesive submodules (`cleanup`, `provider`, `roots`, `scanning`, `service`,
+    `types`, and `validation`) under `src/attachments/`.
+  - The module root explicitly re-exports all 23 public items and the 2
+    crate-internal validation helpers (`valid_mime` and `valid_safe_reference`)
+    without glob re-exports or widened visibility; private GraphQL root helpers
+    (`attachment_service`, `extend`) remain private to `attachments/roots.rs`.
+- All public types, traits, methods, GraphQL root fields, error contracts, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.283.0 to 0.289.0: internal module decompositions
 
 **No action.** `0.284.0`–`0.288.0` are folded into this release.
