@@ -10,6 +10,16 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.307.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.299.0`–`0.306.0` are folded into this release) splits nine more internal
+monoliths (`orm_tools/media`, `harness_control_plane/quota`, `attachments`,
+`harness_control_plane/account`, `orm_session_activity`,
+`orm_checkpoints/adopt`, `orm_subscription_waits/processing`,
+`orm_native_approvals`, and `orm_runs/native_checkpoints`) into Rust 2018+
+module roots and cohesive submodules with no effective visibility widened and
+no public Rust API, GraphQL SDL, persistence, or behavioral changes (#506). See
+the [migration guide](MIGRATION.md#02980-to-03070-internal-module-decompositions).
+
 AI 0.298.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.290.0`–`0.297.0` are folded into this release) splits nine more internal
 monoliths (`orm_runs/lifecycle`, `provider_calls/result`, `dependent_effects`,

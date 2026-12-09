@@ -10,6 +10,46 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.307.0
+
+`0.299.0`–`0.306.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine internal monoliths are decomposed into
+  thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and cohesive
+  submodules, with no effective visibility widened.
+  - `src/orm_tools/media.rs` (759 lines, #1333): 9-line root and 5 submodules
+    under `media/` (`images`, `references`, `reopen`, `retention`, and
+    `session_sources`).
+  - `src/harness_control_plane/quota.rs` (780 lines, #1335): 22-line root and 4
+    submodules under `quota/` (`pooling`, `service`, `snapshot`, and
+    `update`).
+  - `src/attachments.rs` (905 lines, #1334): 29-line root and 7 submodules
+    under `attachments/` (`cleanup`, `provider`, `roots`, `scanning`,
+    `service`, `types`, and `validation`).
+  - `src/harness_control_plane/account.rs` (769 lines, #1339): 20-line root and
+    5 submodules under `account/` (`flow_state`, `interaction`, `service`,
+    `status`, and `submissions`).
+  - `src/orm_session_activity.rs` (803 lines, #1338): 12-line root and 5
+    submodules under `orm_session_activity/` (`metadata`, `query`, `schema`,
+    `state`, and `tests`).
+  - `src/orm_checkpoints/adopt.rs` (659 lines, #1337): 6-line root and 4
+    submodules under `adopt/` (`current_tools`, `entrypoints`, `envelope`, and
+    `historical_replay`).
+  - `src/orm_subscription_waits/processing.rs` (695 lines, #1341): 10-line root
+    and 5 submodules under `processing/` (`entry`, `event`, `open_claim`,
+    `stream`, and `types`).
+  - `src/orm_native_approvals.rs` (735 lines, #1340): 16-line root and 6
+    submodules under `orm_native_approvals/` (`continuation`, `pause`,
+    `preparation`, `preparation_limit_tests`, `prepare_receipt`, and `types`).
+  - `src/orm_runs/native_checkpoints.rs` (736 lines, #1342): 16-line root and 6
+    submodules under `native_checkpoints/` (`approved_budget`, `cohort`,
+    `outcome`, `source`, `types`, and `waiting`).
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence, run
+  lifecycle, provider-call, tool-media, harness control plane, attachment,
+  session-activity, checkpoint, subscription-wait, native-approval, or
+  behavioral changes.
+
 ## Unreleased - 0.298.0
 
 `0.290.0`–`0.297.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
