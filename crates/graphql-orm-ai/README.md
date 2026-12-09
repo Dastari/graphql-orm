@@ -3,12 +3,22 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-09
 review_by: 2027-06-08
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.289.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.284.0`–`0.288.0` are folded into this release) splits six more internal
+monoliths (`orm_provider_session/cleanup`,
+`orm_session_retention/expired_checkpoints`, `orm_tools/execution`,
+`orm_tools/broker`, `providers/grok_acp`, and `orm_background/graph`) into
+Rust 2018+ module roots and cohesive submodules with no effective visibility
+widened and no public Rust API, GraphQL SDL, persistence, or behavioral
+changes (#506). See the
+[migration guide](MIGRATION.md#02830-to-02890-internal-module-decompositions).
 
 AI 0.283.0 (**Action needed**: operational worker drain/no mixed versions
 because `AI_SCHEMA_MODULE_VERSION` advances from `0.90.0` to `0.91.0` and
