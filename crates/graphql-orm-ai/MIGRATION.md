@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## 0.298.0 to 0.308.0: internal `orm_supervised_coordinator/execution` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, supervised turn-execution
+coordination, lease/budget/approval fencing, wait-reclaim and unstarted
+replanning semantics, authorization, error semantics, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_supervised_coordinator/execution.rs` is now a 6-line Rust 2018+
+    module root with 4 cohesive submodules (`runner`, `preflight`, `provider`,
+    and `observation`) under `src/orm_supervised_coordinator/execution/`.
+  - `AiSupervisedAgentCoordinator::execute_turn` retains exact
+    `pub(in crate::orm_supervised_coordinator)` visibility with no glob
+    re-exports and no effective visibility widened; the turn-step flow is
+    organized into staged `pub(super)` helpers scoped strictly to `execution`.
+- All public types, methods, error contracts, feature gates, and security
+  invariants remain unchanged. No public Rust API, GraphQL SDL, schema, or data
+  migration is needed.
+
 ## 0.289.0 to 0.298.0: Internal Module Decompositions
 
 **No action.** `0.290.0`–`0.297.0` are folded into this release.

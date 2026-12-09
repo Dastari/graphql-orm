@@ -10,6 +10,25 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.308.0
+
+- **Internal structure (#506):**
+  - Decomposed the 749-line `src/orm_supervised_coordinator/execution.rs`
+    monolith into a 6-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`, no effective visibility widened) and 4 cohesive submodules under
+    `src/orm_supervised_coordinator/execution/` (`runner`, `preflight`,
+    `provider`, and `observation`).
+  - Extracted the turn-step lifecycle into staged `pub(super)` helpers
+    (`prepare_turn_execution`, `dispatch_provider_turn`, and
+    `observe_provider_turn_result`) and a shared post-consume rule-fencing
+    helper while preserving `pub(in crate::orm_supervised_coordinator)`
+    visibility on `AiSupervisedAgentCoordinator::execute_turn` and exact
+    `heap_future` framing, lease/budget/approval fencing, and drop ordering
+    before unstarted replanning.
+  - No public Rust API, SemVer, GraphQL SDL, turn-execution, coordination,
+    authorization, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.298.0
 
 `0.290.0`–`0.297.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
