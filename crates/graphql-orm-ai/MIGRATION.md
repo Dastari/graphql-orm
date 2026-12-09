@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.298.0 to 0.309.0: internal `orm_provider_output` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, provider-output persistence
+semantics, content-protection checks, session-binding validation, block
+normalization limits, feature gates, runtime behavior, and persistence schemas
+are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_provider_output.rs` is now an 18-line Rust 2018+ module root with
+    5 cohesive production submodules (`types`, `blocks`, `protection`,
+    `background`, and `service`) and an extracted `tests` submodule under
+    `src/orm_provider_output/`.
+  - The module root explicitly re-exports `AiPersistedProviderOutput`,
+    `AiProviderOutputLimits`, `OrmAiProviderOutputService`, and (under
+    `#[cfg(feature = "provider-openai-core")]`) `pub(crate)`
+    `BackgroundProviderOutputPreparation` and
+    `prepare_background_provider_output` without glob re-exports, and keeps
+    prior private fields and helpers scoped to `orm_provider_output`
+    (`pub(super)`) with no effective visibility widened.
+- All public types, methods, error contracts, feature gates, and security
+  invariants remain unchanged. No public Rust API, GraphQL SDL, schema, or data
+  migration is needed.
+
 ## 0.289.0 to 0.298.0: Internal Module Decompositions
 
 **No action.** `0.290.0`–`0.297.0` are folded into this release.

@@ -10,6 +10,16 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.309.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+decomposes the 865-line `src/orm_provider_output.rs` monolith into an 18-line
+Rust 2018+ module root with 5 cohesive production submodules (`types`,
+`blocks`, `protection`, `background`, and `service`) and an extracted `tests`
+submodule under `src/orm_provider_output/`. The module root uses explicit
+visibility-preserving re-exports with no glob re-exports and no effective
+visibility widened; public Rust API, GraphQL SDL, feature gates, persistence,
+and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#02980-to-03090-internal-orm_provider_output-module-decomposition).
+
 AI 0.298.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.290.0`–`0.297.0` are folded into this release) splits nine more internal
 monoliths (`orm_runs/lifecycle`, `provider_calls/result`, `dependent_effects`,

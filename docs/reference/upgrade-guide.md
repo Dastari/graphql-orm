@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.298.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.309.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes `src/orm_provider_output.rs` into an 18-line Rust 2018+ module root
+  with explicit visibility-preserving re-exports, 5 cohesive production
+  submodules (`types`, `blocks`, `protection`, `background`, and `service`),
+  and an extracted `tests` submodule, with no public Rust API, GraphQL SDL,
+  feature-gate, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02980-to-03090-internal-orm_provider_output-module-decomposition)
+
 - **No action** — AI 0.298.0 (`0.290.0`–`0.297.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 internal monoliths
   (`orm_runs/lifecycle.rs`, `provider_calls/result.rs`,
