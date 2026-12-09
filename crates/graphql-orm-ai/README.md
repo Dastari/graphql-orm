@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.329.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+decomposes the 661-line `src/budget.rs` monolith into a 17-line Rust 2018+
+module root with 4 cohesive production submodules (`reconciliation`,
+`reservation`, `service`, and `types`) and 1 unit-test submodule (`tests`)
+under `src/budget/`. The module root explicitly re-exports all 10 public items
+with no glob re-exports and no effective visibility widened; public Rust API,
+GraphQL SDL, persistence, and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#03160-to-03290-internal-budget-module-decomposition).
+
 AI 0.316.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.308.0`–`0.315.0` are folded into this release) splits nine more internal
 monoliths (`orm_supervised_coordinator/execution`, `orm_provider_output`,

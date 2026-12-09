@@ -10,6 +10,28 @@ supersedes: []
 
 # Migration Guide
 
+## 0.316.0 to 0.329.0: internal `budget` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL (both camelCase and PascalCase),
+budget accounting, limit enforcement, reservation and reasoning-effort
+authorization fencing, reconciliation semantics, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/budget.rs` is now a 17-line Rust 2018+ module root with 4 cohesive
+    production submodules (`reconciliation`, `reservation`, `service`, and
+    `types`) and 1 unit-test submodule (`tests`) under `src/budget/`.
+  - The module root explicitly re-exports all 10 public items without glob
+    re-exports or widened visibility, while crate-internal helpers
+    (`AiBudgetReservationState::as_str`, `AiBudgetReservationState::from_persisted`,
+    `AiBudgetReservation::from_persisted`, and
+    `AuthorizedBudgetReservation::matches`) and private reservation/proof fields
+    retain their exact prior visibility.
+- All public types, traits, methods, error contracts, and security invariants
+  remain unchanged. No public Rust API, GraphQL SDL, schema, or data migration
+  is needed.
+
 ## 0.307.0 to 0.316.0: Internal Module Decompositions
 
 **No action.** `0.308.0`–`0.315.0` are folded into this release.

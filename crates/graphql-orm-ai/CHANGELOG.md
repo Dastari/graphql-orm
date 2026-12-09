@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.329.0
+
+- **Internal structure (#506):**
+  - Decomposed the 661-line `src/budget.rs` monolith into a 17-line Rust 2018+
+    module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`, no effective visibility widened), 4 cohesive
+    production submodules under `src/budget/` (`reconciliation`, `reservation`,
+    `service`, and `types`), and 1 unit-test submodule (`tests`).
+  - No public Rust API, SemVer, GraphQL SDL (camelCase or PascalCase), budget
+    accounting, limit enforcement, reservation/authorization fencing,
+    reconciliation, error mapping, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.316.0
 
 `0.308.0`–`0.315.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
