@@ -101,6 +101,13 @@ Commit `9dc57209030c` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): `graphql-orm` 0.320.0; `graphql-orm-macros` 0.320.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.249.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.256.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+  decomposes the internal `orm_checkpoints/native.rs` monolith into a thin
+  Rust 2018+ module root, 9 production submodules, and 1 unit-test submodule
+  with explicit visibility-preserving re-exports, with no public Rust API,
+  GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02490-to-02560-internal-orm_checkpointsnative-module-decomposition)
+
 - **No action** — AI 0.249.0 (`0.244.0`–`0.248.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) decomposes the internal
   `orm_session_title_work.rs`, `rules.rs`, `orm_skills.rs`,
