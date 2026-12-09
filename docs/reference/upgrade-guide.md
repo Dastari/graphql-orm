@@ -92,6 +92,14 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   API, GraphQL SDL, persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03160-to-03260-internal-orm_attachmentslifecycle-module-decomposition)
 
+- **No action** — AI 0.327.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes the internal `provider_calls/dynamic_tools.rs` monolith into a
+  thin Rust 2018+ module root and 4 production submodules (`delivery`,
+  `execution`, `respond`, and `responder`) with explicit visibility-preserving
+  re-exports and no effective visibility widened, with no public Rust API,
+  GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03160-to-03270-internal-provider_callsdynamic_tools-module-decomposition)
+
 - **No action** — AI 0.316.0 (`0.308.0`–`0.315.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 internal monoliths
   (`orm_supervised_coordinator/execution.rs`, `orm_provider_output.rs`,
