@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.300.0
+
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+- **Internal structure (#506):** `src/harness_control_plane/quota.rs` (780
+  lines) is decomposed into a 22-line Rust 2018+ module root (no glob
+  re-exports, no `mod.rs`) and 4 cohesive submodules under `quota/`
+  (`snapshot`, `update`, `pooling`, and `service`), with no effective
+  visibility widened.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence, quota
+  validation/merge/pooling, or behavioral changes.
+
 ## Unreleased - 0.289.0
 
 `0.284.0`–`0.288.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

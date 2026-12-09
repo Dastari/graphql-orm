@@ -72,6 +72,13 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.323.0**; **`graphql-orm-macros` 0.323.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.289.0**; **`graphql-orm-ai-harnesses` 0.5.0**; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.300.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes `harness_control_plane/quota.rs` into a Rust 2018+ module root
+  and 4 cohesive submodules (`snapshot`, `update`, `pooling`, and `service`)
+  with no effective visibility widened and no public Rust API, GraphQL SDL,
+  persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02890-to-03000-internal-harness-control-plane-quota-decomposition)
+
 - **No action** — AI 0.289.0 (`0.284.0`–`0.288.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 6 internal monoliths
   (`orm_provider_session/cleanup.rs`, `orm_session_retention/expired_checkpoints.rs`,

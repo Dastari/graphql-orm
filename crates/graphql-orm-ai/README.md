@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.300.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+`harness_control_plane/quota` into a Rust 2018+ module root and 4 cohesive
+submodules (`snapshot`, `update`, `pooling`, and `service`) with no effective
+visibility widened and no public Rust API, GraphQL SDL, persistence, or
+behavioral changes (#506). See the
+[migration guide](MIGRATION.md#02890-to-03000-internal-harness-control-plane-quota-decomposition).
+
 AI 0.289.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.284.0`–`0.288.0` are folded into this release) splits six more internal
 monoliths (`orm_provider_session/cleanup`,
