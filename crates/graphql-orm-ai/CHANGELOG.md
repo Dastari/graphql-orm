@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.305.0
+
+- **Internal structure (#506):**
+  - Decomposed the 695-line `src/orm_subscription_waits/processing.rs` monolith
+    into a 10-line Rust 2018+ module root with explicit re-exports (no glob
+    re-exports, no `mod.rs`, no visibility widened) and 5 cohesive production
+    submodules under `src/orm_subscription_waits/processing/` (`entry`,
+    `event`, `open_claim`, `stream`, and `types`), preserving exact `pub`
+    visibility on `process_next`, `pub(in crate::orm_subscription_waits)`
+    visibility on `process_claim` and `OpenedWait`, and `pub(super)` helper
+    visibility inside `processing`.
+  - No public Rust API, SemVer, GraphQL SDL, subscription-wait claim opening,
+    stream polling, condition evaluation, disclosure/egress, authorization,
+    error, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.289.0
 
 `0.284.0`–`0.288.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

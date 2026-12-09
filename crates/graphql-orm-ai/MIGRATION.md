@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.289.0 to 0.305.0: internal `orm_subscription_waits/processing` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, subscription-wait claim opening
+and verification, replay-then-live stream polling and timeouts, post-event
+reauthorization and validation, condition evaluation, disclosure/egress
+handling, outcome queuing and cursor advancement, error contracts, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_subscription_waits/processing.rs` is now a 10-line Rust 2018+
+    module root with 5 production submodules (`entry`, `event`, `open_claim`,
+    `stream`, and `types`) under `src/orm_subscription_waits/processing/`.
+  - The module root explicitly re-exports `OpenedWait` with `pub(super)`
+    visibility (no glob re-exports, no `mod.rs`, no visibility widened),
+    `OrmAiSubscriptionWaitService::process_next` retains `pub` visibility,
+    `process_claim` and `OpenedWait` retain
+    `pub(in crate::orm_subscription_waits)` visibility, and internal helpers
+    remain private to `processing`.
+  - All public types, methods, error contracts, feature gates, and security
+    invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.283.0 to 0.289.0: internal module decompositions
 
 **No action.** `0.284.0`–`0.288.0` are folded into this release.
