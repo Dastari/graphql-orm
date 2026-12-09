@@ -10,6 +10,24 @@ supersedes: []
 
 # Migration Guide
 
+## 0.256.0 to 0.276.0: internal `orm_ui_intents` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, strict UI-intent envelope
+extraction and event-sequence validation, session/scope binding checks,
+before-and-after principal rehydration and protection-policy fencing,
+deterministic source-hash/UUID derivation, idempotent event persistence,
+redacted audit logging, feature-gate invariants, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.90.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_ui_intents.rs` is now a 12-line Rust 2018+ module root with 4
+    production submodules (`envelope`, `limits`, `service`, and `support`) and
+    1 unit-test submodule (`tests`) under `src/orm_ui_intents/`. The root
+    explicitly re-exports both public items (`AiUiIntentDeliveryLimits` and
+    `OrmAiUiIntentDeliveryService`) without globs or `mod.rs`, and no effective
+    visibility widened.
+
 ## 0.255.0 to 0.256.0: persistence submodule release-policy gate hardening
 
 **No action.** Public Rust APIs, GraphQL SDL, persistence tables, and runtime
