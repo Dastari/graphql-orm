@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.273.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/orm_pricing.rs` monolith into a 14-line Rust 2018+ module root with
+explicit re-exports and no visibility widened (no globs, no `mod.rs`), 4
+production submodules (`accounting`, `limits`, `service`, and `validation`),
+and 1 SQLite unit-test submodule (`tests`). Public Rust API, GraphQL SDL,
+persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02560-to-02730-internal-orm_pricing-module-decomposition).
+
 AI 0.256.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) hardens
 `crates/graphql-orm-ai/scripts/check-release-policy.sh` to enforce
 `AI_SCHEMA_MODULE_VERSION` bumps across `src/persistence.rs` and

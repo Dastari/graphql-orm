@@ -10,6 +10,25 @@ supersedes: []
 
 # Migration Guide
 
+## 0.256.0 to 0.273.0: internal `orm_pricing` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, immutable pricing-catalog
+administration, deployment rate and cardinality limits, recent-MFA and access
+guards, audit appends, transaction modes, exact-version preflight quotes,
+authoritative token and built-in settlement arithmetic, cache-savings
+calculation, restored pricing-record validation, feature-gate invariants,
+runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_pricing.rs` is now a 14-line Rust 2018+ module root with 4
+    production submodules (`accounting`, `limits`, `service`, and `validation`)
+    and 1 SQLite unit-test submodule (`tests`) under `src/orm_pricing/`. The
+    root explicitly re-exports `AiPricingCatalogManagementLimits`,
+    `OrmAiPricingService`, `compute_cache_savings_microunits`, and
+    `validate_restored_pricing_record` with no visibility widened, no globs,
+    and no `mod.rs`.
+
 ## 0.255.0 to 0.256.0: persistence submodule release-policy gate hardening
 
 **No action.** Public Rust APIs, GraphQL SDL, persistence tables, and runtime

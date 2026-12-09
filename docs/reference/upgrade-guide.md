@@ -72,6 +72,12 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.320.0; `graphql-orm-macros` 0.320.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.256.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.273.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+  decomposes the internal `orm_pricing.rs` monolith into a thin Rust 2018+
+  module root, 4 production submodules, and 1 SQLite unit-test submodule with
+  explicit re-exports and no visibility widened, with no public Rust API,
+  GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02560-to-02730-internal-orm_pricing-module-decomposition)
 - **No action** — AI 0.256.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
   hardens `crates/graphql-orm-ai/scripts/check-release-policy.sh` to enforce
   `AI_SCHEMA_MODULE_VERSION` bumps across `src/persistence.rs` and

@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.273.0
+
+- **Internal structure (#506):**
+  - Decomposed the 1,097-line `src/orm_pricing.rs` monolith into a 14-line
+    Rust 2018+ module root with explicit re-exports and no visibility widened
+    (no glob re-exports, no `mod.rs`), 4 production submodules under
+    `src/orm_pricing/` (`accounting`, `limits`, `service`, and `validation`),
+    and 1 SQLite unit-test submodule (`tests`).
+  - No public Rust API, SemVer, GraphQL SDL, immutable pricing-catalog
+    administration, recent-MFA/access enforcement, audit append, transaction
+    mode, exact-version preflight quoting, authoritative token and built-in
+    settlement, rounding/arithmetic, restored pricing-record validation,
+    cache-savings calculation, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.256.0
 
 - **Release policy (#506):**
