@@ -10,13 +10,23 @@ supersedes: []
 
 # graphql-orm-ai
 
-AI 0.279.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
-the `src/orm_runs/approvals.rs` monolith into a 6-line Rust 2018+ module root
-(no globs, no `mod.rs`) and 4 cohesive production submodules (`request`,
-`request_validation`, `request_commit`, and `consume`) with no effective
-visibility widened. Public Rust API, GraphQL SDL, persistence, and behavior are
-unchanged (#506).
-See the [migration guide](MIGRATION.md#02760-to-02790-internal-orm_runsapprovals-module-decomposition).
+AI 0.283.0 (**Action needed**: operational worker drain/no mixed versions
+because `AI_SCHEMA_MODULE_VERSION` advances from `0.90.0` to `0.91.0` and
+records a `module_upgrade` successor epoch; generated DDL/schema unchanged, no
+data migration; `0.277.0`–`0.282.0` are folded into this release) adds the
+opt-in `mssql-rustls` feature mirroring `graphql-orm`'s `#1037` SQL Server TLS
+split so SQL Server consumers can select `tiberius/rustls` with `ring` without
+pulling `async-native-tls`, `native-tls`, `openssl-sys`, `aws-lc-rs`, or
+`aws-lc-sys` (#1295). Existing `sqlite`, `postgres`, and `mssql`
+(`native-tls`) builds are unchanged, and enabling `mssql` and `mssql-rustls`
+together or enabling the internal `_mssql` feature directly fails closed at
+compile time. It also splits six internal monoliths (`orm_webhooks`,
+`orm_runs/approvals`, `orm_run_cancellation`,
+`orm_subscription_waits/claiming`, `orm_subscription_waits/registration`, and
+`orm_tools/consequential_execution`) into Rust 2018+ module roots and cohesive
+submodules with no effective visibility widened and no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#02760-to-02830-opt-in-mssql-rustls-sql-server-tls-feature-and-internal-module-decompositions).
 
 AI 0.276.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.257.0`–`0.275.0` are folded into this release) splits 20 monoliths into

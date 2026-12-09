@@ -10,7 +10,7 @@ supersedes: []
 
 # Migration Guide
 
-## 0.323.0: Macro hygiene, attribute validation, and sanitized relation database lookups
+## 0.322.0: Macro hygiene, attribute validation, and sanitized relation database lookups
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Existing
 valid entities, public Rust APIs, GraphQL SDL, catalogues, and migration-plan

@@ -14,7 +14,7 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - ORM/macros 0.323.0
+## Unreleased - ORM/macros 0.322.0
 
 - **No action** (refs #542). Harden proc-macro hygiene, attribute validation,
   missing-database error sanitization, and panic avoidance in
@@ -37,9 +37,9 @@ for historical context.
       spanned `syn::Error` / guarded lookups, and fully qualify remaining
       emitted prelude paths (`::std::string::String`, `::core::convert::Into`,
       `::core::option::Option::Some`, `::std::vec!`, and `::std::format!`).
-  - `graphql-orm`: version alignment to `0.323.0` with regression coverage in
+  - `graphql-orm`: version alignment to `0.322.0` with regression coverage in
     `sqlite_missing_database` and `compile_ui` (no runtime API or SDL changes).
-  [Migration](MIGRATION.md#03230-macro-hygiene-attribute-validation-and-sanitized-relation-database-lookups)
+  [Migration](MIGRATION.md#03220-macro-hygiene-attribute-validation-and-sanitized-relation-database-lookups)
 
 ## Unreleased - ORM/macros 0.321.0
 

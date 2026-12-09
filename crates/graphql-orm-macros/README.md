@@ -10,7 +10,7 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-Version 0.323.0 hardens macro generator hygiene and diagnostics (refs #542):
+Version 0.322.0 hardens macro generator hygiene and diagnostics (refs #542):
 generated `#[relation(filter)]` and `#[relation(order_aggregate(...))]`
 preparation now calls `request_database` so missing-database requests return
 the sanitized `INTERNAL_ERROR`, `#[graphql_orm(spatial(...))]` rejects unknown
@@ -19,7 +19,7 @@ clauses at compile time, field-attribute parse errors propagate instead of
 being dropped via `.ok()`, remaining proc-macro `panic!` and bare `.unwrap()`
 paths are eliminated, and remaining emitted `String`/`Into`/`Some`/`vec!`/
 `format!` references are fully qualified. See
-[ORM 0.323.0](../../MIGRATION.md#03230-macro-hygiene-attribute-validation-and-sanitized-relation-database-lookups).
+[ORM 0.322.0](../../MIGRATION.md#03220-macro-hygiene-attribute-validation-and-sanitized-relation-database-lookups).
 
 Version 0.321.0 aligns with `graphql-orm` 0.321.0 (opt-in `mssql-rustls` TLS
 selection for SQL Server, fixes #1037); macro codegen and generated Rust output

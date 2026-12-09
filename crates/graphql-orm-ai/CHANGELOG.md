@@ -10,17 +10,64 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.279.0
+## Unreleased - 0.283.0
 
-- **Internal structure (#506):**
-  - Decomposed the 743-line `src/orm_runs/approvals.rs` monolith into a 6-line
-    Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 4 cohesive
-    production submodules under `src/orm_runs/approvals/` (`request`,
-    `request_validation`, `request_commit`, and `consume`).
-  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
-    approval policy, native-approval parking, one-shot consumption, replay or
-    custody fencing, tenant/session validation, feature-gate, persistence, or
-    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+- **SQL Server TLS selection (#1295):** `0.277.0`–`0.282.0` are folded into
+  this release.
+  - Added the opt-in `mssql-rustls` feature mirroring `graphql-orm`'s `#1037`
+    split (`mssql = ["_mssql", "graphql-orm/mssql"]`,
+    `mssql-rustls = ["_mssql", "graphql-orm/mssql-rustls"]`, and internal
+    `_mssql = []`). SQL Server consumers can now select `mssql-rustls` to use
+    `tiberius/rustls` with `ring` without pulling `async-native-tls`,
+    `native-tls`, `openssl-sys`, `aws-lc-rs`, or `aws-lc-sys`, while existing
+    `mssql` builds continue using `native-tls`.
+  - Added fail-closed compile-time guards in `src/lib.rs` rejecting `_mssql`
+    without either `mssql` or `mssql-rustls`, rejecting `mssql` and
+    `mssql-rustls` enabled together, and preserving single-backend mutual
+    exclusion between `_mssql` and `sqlite` or `postgres`.
+  - Broadened internal SQL Server backend gates across `src/` and `tests/`
+    (including persistence entity backend `#[cfg_attr]` gates) from `mssql` to
+    `_mssql`.
+  - Bumped `AI_SCHEMA_MODULE_VERSION` from `0.90.0` to `0.91.0` to satisfy the
+    persistence release-policy gate; the generated SQL Server, PostgreSQL, and
+    SQLite DDL/schema, tables, columns, indexes, backup policies, and restore
+    hooks are unchanged (no DDL or data migration needed). Because
+    `AI_SCHEMA_MODULE_VERSION` is included in the schema-module fingerprint,
+    the first open records a `module_upgrade` successor epoch that invalidates
+    previous-epoch leases — stop or drain AI workers before upgrading and do
+    not run mixed versions against one store.
+  - Extended `scripts/check-dependency-stacks.py` and CI `alternate-features`
+    coverage for `graphql-orm-ai --no-default-features --features mssql-rustls`.
+- **Internal structure (#506):** decomposed six monoliths into Rust 2018+
+  module roots with explicit visibility-preserving re-exports (no glob
+  re-exports, no `mod.rs`) and cohesive submodules; no effective visibility
+  widened:
+  - `src/orm_webhooks.rs` (901 lines; #1304) into an 18-line root, 3
+    production submodules (`policy`, `service`, and `types`), and 3 SQLite
+    unit-test submodules (`tests_intake`, `tests_policy_and_schema`, and
+    `tests_support`).
+  - `src/orm_runs/approvals.rs` (743 lines; #1309) into a 6-line root and 4
+    production submodules (`request`, `request_validation`, `request_commit`,
+    and `consume`).
+  - `src/orm_run_cancellation.rs` (882 lines; #1310) into a 9-line root and 4
+    production submodules (`dependents`, `limits`, `service`, and
+    `transaction`).
+  - `src/orm_subscription_waits/claiming.rs` (895 lines; #1311) into an
+    11-line root and 6 production submodules (`attempt`, `candidates`,
+    `claim_next`, `failure_episodes`, `failure_rotation`, and `quarantine`),
+    preserving exact `pub(in crate::orm_subscription_waits)` visibility for
+    failure-episode tracking helpers and `WaiterFailureState`.
+  - `src/orm_subscription_waits/registration.rs` (784 lines; #1313) into a
+    7-line root and 5 production submodules (`persist`, `preauthorize`,
+    `prepare`, `register`, and `types`).
+  - `src/orm_tools/consequential_execution.rs` (903 lines; #1312) into a
+    7-line root and 5 production submodules (`dispatch`, `egress`, `execute`,
+    `finish`, and `prepare`).
+  - No public Rust API, SemVer, GraphQL SDL, webhook intake idempotency,
+    approval policy, cancellation state transitions, claim fencing,
+    subscription registration, consequential-execution approval consumption,
+    policy or authorization fencing, feature-gate, persistence, or behavioral
+    changes from these decompositions.
 
 ## Unreleased - 0.276.0
 

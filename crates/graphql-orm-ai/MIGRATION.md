@@ -10,20 +10,49 @@ supersedes: []
 
 # Migration Guide
 
-## 0.276.0 to 0.279.0: internal `orm_runs/approvals` module decomposition
+## 0.276.0 to 0.283.0: opt-in mssql-rustls SQL Server TLS feature and internal module decompositions
 
-**No action.** Public Rust APIs, GraphQL SDL, approval creation,
-native-approval candidate validation and parking, one-shot approval
-consumption, replay and custody fencing, tenant/session validation, error
-classification, feature-gate invariants, runtime behavior, and persistence
-schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`). No data
-migration is needed.
+**Action needed** (operational, no DDL or data migration): on SQLite,
+PostgreSQL, and SQL Server, stop or drain active AI workers before upgrading
+and do not run mixed versions (for example, `0.276.x` alongside `0.283.0`)
+against one store. `0.277.0`–`0.282.0` are folded into this release. Because
+`AI_SCHEMA_MODULE_VERSION` advances from `0.90.0` to `0.91.0`, the compiled
+schema-module fingerprint changes on every backend: the first open records a
+`module_upgrade` successor epoch, leases from the previous epoch stop
+validating, and running mixed versions can flip successor epochs back and
+forth.
 
-- **Internal decomposition (#506):**
-  - `src/orm_runs/approvals.rs` is now a 6-line Rust 2018+ module root with 4
-    cohesive production submodules (`request`, `request_validation`,
-    `request_commit`, and `consume`) under `src/orm_runs/approvals/`. No glob
-    re-exports or `mod.rs` are used, and no effective visibility widened.
+- **New opt-in feature (`#1295`):** `graphql-orm-ai` now exposes
+  `mssql-rustls`, matching `graphql-orm`'s `#1037` SQL Server TLS split.
+  - Keep `features = ["mssql"]` (with `default-features = false`) to stay on
+    `tiberius/native-tls`.
+  - Switch to `features = ["mssql-rustls"]` (with `default-features = false`)
+    to build the SQL Server backend with `tiberius/rustls` and `ring` without
+    `async-native-tls`, `native-tls`, `openssl-sys`, `aws-lc-rs`, or
+    `aws-lc-sys`.
+  - Enabling both `mssql` and `mssql-rustls` together, enabling the internal
+    `_mssql` feature without one of the two public SQL Server TLS features, or
+    combining either SQL Server feature with `sqlite` or `postgres` fails
+    closed at compile time.
+- **Schema module version (`0.90.0` -> `0.91.0`, no DDL or data migration):**
+  `AI_SCHEMA_MODULE_VERSION` advances from `0.90.0` to `0.91.0` because the
+  persistence entity `#[cfg_attr]` backend gates in `src/persistence.rs` and
+  `src/persistence/*.rs` were broadened from `mssql` to `_mssql` (satisfying
+  the crate release-policy gate). The generated SQL Server, PostgreSQL, and
+  SQLite DDL, tables, columns, indexes, backup policies, and restore hooks are
+  completely unchanged, so no database or data migration is needed — only the
+  operational worker drain/cutover above.
+- **Internal decompositions (#506, no code or data changes):** six monoliths
+  are split into Rust 2018+ module roots with explicit visibility-preserving
+  re-exports (no glob re-exports, no `mod.rs`) and cohesive submodules, and no
+  effective visibility widened: `orm_webhooks` (#1304), `orm_runs/approvals`
+  (#1309), `orm_run_cancellation` (#1310), `orm_subscription_waits/claiming`
+  (#1311), `orm_subscription_waits/registration` (#1313), and
+  `orm_tools/consequential_execution` (#1312). Public Rust APIs, GraphQL SDL,
+  webhook intake, approval, cancellation, claiming, registration, and
+  consequential-execution behavior, feature gates, and persistence schemas are
+  unchanged. See the [changelog](CHANGELOG.md#unreleased---02830) for
+  per-module submodule lists.
 
 ## 0.256.0 to 0.276.0: internal module decompositions
 
