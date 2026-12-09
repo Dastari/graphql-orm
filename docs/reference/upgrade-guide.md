@@ -99,6 +99,14 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   feature-gate, persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02980-to-03090-internal-orm_provider_output-module-decomposition)
 
+- **No action** — AI 0.310.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes `src/orm_session_retention/stored_responses.rs` into a 22-line
+  Rust 2018+ module root with explicit visibility-preserving re-exports and 6
+  cohesive submodules (`claim`, `cleanup`, `ledger`, `release`, `settle`, and
+  `state`), with no public Rust API, GraphQL SDL, persistence, or behavioral
+  changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02980-to-03100-internal-orm_session_retentionstored_responses-module-decomposition)
+
 - **No action** — AI 0.298.0 (`0.290.0`–`0.297.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 internal monoliths
   (`orm_runs/lifecycle.rs`, `provider_calls/result.rs`,
