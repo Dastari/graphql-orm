@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.289.0
+
+- **Internal structure (#506):**
+  - Decomposed the 914-line `src/providers/grok_acp.rs` monolith into a
+    19-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`, no effective visibility
+    widened), 3 production submodules under `src/providers/grok_acp/`
+    (`protocol`, `sdk_broker`, and `usage`), and 2 unit-test submodules
+    (`tests_sdk_broker` and `tests_usage`).
+  - No public Rust API, SemVer, GraphQL SDL, SDK MCP reverse-channel framing,
+    prompt/call binding, frame/total byte budgeting, prompt usage decoding,
+    feature-gate (`provider-grok-acp`), persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.276.0
 
 - **Internal structure (#506):** `0.257.0`–`0.275.0` are folded into this

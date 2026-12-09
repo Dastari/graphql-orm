@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.276.0 to 0.289.0: internal `providers/grok_acp` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, SDK MCP reverse-channel protocol
+handling, tool-definition capacity and schema validation, callback/frame/total
+byte budgets, prompt-bound call identities, poison-on-error semantics,
+prompt-level usage decoding, error classification, feature-gate invariants
+(`provider-grok-acp`), runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/providers/grok_acp.rs` is now a 19-line Rust 2018+ module root with 3
+    production submodules (`protocol`, `sdk_broker`, and `usage`) and 2
+    unit-test submodules (`tests_sdk_broker` and `tests_usage`) under
+    `src/providers/grok_acp/`.
+  - The module root explicitly re-exports all 3 public items
+    (`AiGrokAcpSdkBroker`, `AiGrokAcpSdkInbound`, and `AiGrokAcpUsage`) and
+    preserves exact `pub(super)` / `pub(in crate::providers)` visibility for
+    internal constants (`MAX_SDK_CALLS`, `MAX_USAGE_TOKENS`) and
+    `AiGrokAcpSdkBroker::bind_prompt` without glob re-exports or widened
+    visibility.
+- All public types, methods, error contracts, feature gates, and security
+  invariants remain unchanged. No public Rust API, GraphQL SDL, schema, or data
+  migration is needed.
+
 ## 0.256.0 to 0.276.0: internal module decompositions
 
 **No action.** `0.257.0`–`0.275.0` are folded into this release. Public Rust
