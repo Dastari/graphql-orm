@@ -125,6 +125,13 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03160-to-03300-internal-providersopenai_webhooks-module-decomposition)
 
+- **No action** — AI 0.331.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes `src/orm_checkpoints/supervised_turn.rs` into a thin Rust 2018+
+  module root and 4 cohesive submodules (`adopt`, `envelope`, `persist`, and
+  `validation`) with no effective visibility widened and no public Rust API,
+  GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03160-to-03310-internal-orm_checkpointssupervised_turn-module-decomposition)
+
 - **No action** — AI 0.316.0 (`0.308.0`–`0.315.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 internal monoliths
   (`orm_supervised_coordinator/execution.rs`, `orm_provider_output.rs`,
