@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.292.0
+
+- **Internal structure (#506):**
+  - Decomposed the 876-line `src/dependent_effects.rs` monolith into a thin
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`, no effective visibility widened), 3 cohesive
+    production submodules under `src/dependent_effects/` (`evaluation`,
+    `policy`, and `types`), and 2 unit-test submodules (`tests` and
+    `tests/registered_capabilities`, preserving
+    `crate::dependent_effects::tests::registered_capabilities::{entity,
+    generated}`).
+  - No public Rust API, SemVer, GraphQL SDL, dependent-effect classification,
+    approval/risk derivation, cascade/set-null delete policy, row-bound
+    enforcement, error handling, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.283.0
 
 - **SQL Server TLS selection (#1295):** `0.277.0`–`0.282.0` are folded into

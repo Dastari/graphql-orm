@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## 0.283.0 to 0.292.0: internal `dependent_effects` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, dependent-effect declaration and
+validation, fingerprinting, cascade/set-null delete policy evaluation,
+approval/risk derivation, row-bound enforcement, error contracts, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/dependent_effects.rs` is now a thin Rust 2018+ module root with 3
+    production submodules (`evaluation`, `policy`, and `types`) and 2
+    unit-test submodules (`tests` and `tests/registered_capabilities`) under
+    `src/dependent_effects/`.
+  - No glob re-exports, no `mod.rs`, and no visibility widened beyond what was
+    previously reachable.
+  - All public types, methods, error contracts, feature gates, and security
+    invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.276.0 to 0.283.0: opt-in mssql-rustls SQL Server TLS feature and internal module decompositions
 
 **Action needed** (operational, no DDL or data migration): on SQLite,
