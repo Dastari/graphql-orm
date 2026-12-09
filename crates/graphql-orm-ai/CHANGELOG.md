@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.325.0
+
+- **Internal structure (#506):**
+  - Decomposed the 587-line `src/provider_calls/retained_turn.rs` monolith into
+    a 7-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive production submodules under `src/provider_calls/retained_turn/`
+    (`active`, `disposition`, `finish`, `lifecycle`, and `prepare`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    retained-turn execution, retention/redaction/checkpoint invariant, error
+    mapping, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.316.0
 
 `0.308.0`–`0.315.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

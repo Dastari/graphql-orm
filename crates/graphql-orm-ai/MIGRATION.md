@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.316.0 to 0.325.0: internal `provider_calls/retained_turn` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, retained-turn execution,
+retention/redaction/checkpoint invariants, error mappings, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/provider_calls/retained_turn.rs` is now a 7-line Rust 2018+ module
+    root with 5 cohesive production submodules (`active`, `disposition`,
+    `finish`, `lifecycle`, and `prepare`) under
+    `src/provider_calls/retained_turn/`. No glob re-exports or `mod.rs` are
+    used, and no effective visibility widened.
+
 ## 0.307.0 to 0.316.0: Internal Module Decompositions
 
 **No action.** `0.308.0`–`0.315.0` are folded into this release.
