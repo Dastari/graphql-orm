@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.321.0
+
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+- **Internal structure (#506):** decomposed `src/orm_run_disposition.rs` (609
+  lines) into a 10-line Rust 2018+ module root with explicit re-exports (no
+  glob re-exports, no `mod.rs`) and 5 cohesive submodules under
+  `src/orm_run_disposition/` (`limits`, `mapping`, `retry`, `service`, and
+  `transaction`), with no effective visibility widened.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence,
+  run-disposition transition, transaction boundary, fencing/authorization
+  check, error mapping, or behavioral changes.
+
 ## Unreleased - 0.307.0
 
 `0.299.0`–`0.306.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
