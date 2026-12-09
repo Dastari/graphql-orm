@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## 0.307.0 to 0.314.0: internal `approvals` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL (both camelCase and PascalCase),
+approval binding and canonical preview validation, one-shot grant/execution
+claim semantics, authorization checks, runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/approvals.rs` is now a 25-line Rust 2018+ module root with 6 cohesive
+    production submodules (`access`, `binding`, `grant`, `roots`, `service`,
+    and `types`) and 1 unit-test submodule (`preview_bound_tests`) under
+    `src/approvals/`.
+  - The module root explicitly re-exports all 21 public items and the
+    crate-internal preview validation helper (`validate_preview_resources`)
+    without glob re-exports or widened visibility; private GraphQL root helpers
+    (`approval_service`, `extend`) remain private to `approvals/roots.rs`.
+- All public types, traits, methods, constants, GraphQL root fields, error
+  contracts, and security invariants remain unchanged. No public Rust API,
+  GraphQL SDL, schema, or data migration is needed.
+
 ## 0.298.0 to 0.307.0: Internal Module Decompositions
 
 **No action.** `0.299.0`–`0.306.0` are folded into this release.
