@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.319.0
+
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+- **Internal structure (#506):** decomposed `src/capability_delivery/broker.rs`
+  (623 lines) into a 9-line Rust 2018+ module root with explicit re-exports
+  (no glob re-exports, no `mod.rs`) and 5 cohesive submodules under
+  `src/capability_delivery/broker/` (`cache`, `discovery`, `execution`,
+  `loading`, and `service`), with no effective visibility widened.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence,
+  capability-delivery authorization, broker binding/freshness validation, or
+  behavioral changes.
+
 ## Unreleased - 0.307.0
 
 `0.299.0`–`0.306.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

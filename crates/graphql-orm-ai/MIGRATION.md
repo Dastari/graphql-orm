@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.307.0 to 0.319.0: internal capability_delivery/broker module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):** `src/capability_delivery/broker.rs` is split
+  into a thin Rust 2018+ module root with explicit re-exports (no glob
+  re-exports, no `mod.rs`) and 5 cohesive submodules under
+  `src/capability_delivery/broker/` (`cache`, `discovery`, `execution`,
+  `loading`, and `service`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, feature-gate, persistence, capability-delivery authorization, or
+  behavioral changes.
+
 ## 0.298.0 to 0.307.0: Internal Module Decompositions
 
 **No action.** `0.299.0`–`0.306.0` are folded into this release.
