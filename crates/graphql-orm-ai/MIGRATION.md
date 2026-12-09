@@ -10,6 +10,24 @@ supersedes: []
 
 # Migration Guide
 
+## 0.325.0 to 0.336.0: internal OpenAI normalizer module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, OpenAI Responses API SSE event
+parsing, tool-call argument accumulation, citation/reference validation, error
+mappings, feature-gate invariants (`provider-openai`, `provider-openai-core`,
+`provider-xai`, `provider-openai-compatible`), runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/providers/openai/normalizer.rs` is now a 16-line Rust 2018+ module
+    root with 5 cohesive production submodules (`types`, `dispatch`,
+    `lifecycle`, `items`, and `helpers`) under
+    `src/providers/openai/normalizer/`. The root explicitly re-exports only the
+    provider-internal normalizer types and helpers needed by
+    `providers::openai` without glob re-exports or widening effective
+    visibility.
+
 ## 0.316.0 to 0.325.0: Internal Module Decompositions
 
 **No action.** `0.317.0`–`0.324.0` are folded into this release.

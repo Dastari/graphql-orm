@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.336.0
+
+- **Internal structure (#506):**
+  - Decomposed the 592-line `src/providers/openai/normalizer.rs` monolith into
+    a 16-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 5 cohesive production
+    submodules under `src/providers/openai/normalizer/` (`types`, `dispatch`,
+    `lifecycle`, `items`, and `helpers`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    SSE event parsing, tool-call argument accumulation, citation/reference
+    validation, error mapping, feature-gate (`provider-openai`,
+    `provider-openai-core`, `provider-xai`, `provider-openai-compatible`),
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
 ## Unreleased - 0.325.0
 
 `0.317.0`–`0.324.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
