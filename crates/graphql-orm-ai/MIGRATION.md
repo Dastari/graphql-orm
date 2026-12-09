@@ -10,6 +10,25 @@ supersedes: []
 
 # Migration Guide
 
+## 0.276.0 to 0.280.0: internal `orm_run_cancellation` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, cancellation limits validation,
+principal rehydration and ownership/scope authorization checks,
+content-protection fencing, transactional cancellation state transitions,
+idempotent duplicate request handling, active tool-call/background-submission/
+subscription-wait cancellation, attempt-outcome and audit persistence,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`). No data migration is
+needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_run_cancellation.rs` is now a 9-line Rust 2018+ module root with 4
+    production submodules (`dependents`, `limits`, `service`, and
+    `transaction`) under `src/orm_run_cancellation/`. The root explicitly
+    re-exports both public items (`AiRunCancellationLimits` and
+    `OrmAiRunCancellationService`) without globs or `mod.rs`, and no effective
+    visibility widened.
+
 ## 0.256.0 to 0.276.0: internal module decompositions
 
 **No action.** `0.257.0`–`0.275.0` are folded into this release. Public Rust
