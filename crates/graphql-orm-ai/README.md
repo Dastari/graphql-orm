@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.317.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+`src/providers/codex_app_server/protocol_wire.rs` into a thin Rust 2018+ module
+root with explicit visibility-preserving re-exports and 6 cohesive submodules
+(`envelopes`, `inbound`, `lifecycle`, `outbound`, `projection`, and
+`validation`) with no effective visibility widened and no public Rust API,
+GraphQL SDL, feature-gate (including `provider-codex-app-server`), persistence,
+or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03070-to-03170-internal-providerscodex_app_serverprotocol_wire-module-decomposition).
+
 AI 0.307.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.299.0`–`0.306.0` are folded into this release) splits nine more internal
 monoliths (`orm_tools/media`, `harness_control_plane/quota`, `attachments`,

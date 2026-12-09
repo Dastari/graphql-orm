@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.317.0
+
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+- **Internal structure (#506):** decomposed
+  `src/providers/codex_app_server/protocol_wire.rs` (722 lines) into a 29-line
+  Rust 2018+ module root with explicit visibility-preserving re-exports (no glob
+  re-exports, no `mod.rs`) and 6 cohesive submodules under
+  `src/providers/codex_app_server/protocol_wire/` (`envelopes`, `inbound`,
+  `lifecycle`, `outbound`, `projection`, and `validation`), with no effective
+  visibility widened.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate (including
+  `provider-codex-app-server`), persistence, wire-protocol parsing, validation,
+  echo-projection, or behavioral changes.
+
 ## Unreleased - 0.307.0
 
 `0.299.0`–`0.306.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
