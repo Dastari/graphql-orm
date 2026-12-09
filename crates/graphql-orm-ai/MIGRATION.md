@@ -10,6 +10,24 @@ supersedes: []
 
 # Migration Guide
 
+## 0.325.0 to 0.338.0: internal attachment cleanup module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, attachment cleanup eligibility,
+lease/retry/tombstone semantics, blob-deletion verification, retention-policy
+gates, error mappings, transaction boundaries, feature-gate invariants, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_attachments/cleanup.rs` is now a 9-line Rust 2018+ module root
+    with 5 cohesive production submodules (`candidates`, `claim`,
+    `eligibility`, `finish`, and `service`) under
+    `src/orm_attachments/cleanup/`. The root explicitly re-exports
+    `cleanup_retry_facts` with `pub(super)` visibility (scoped to
+    `orm_attachments`) without glob re-exports or `mod.rs`, and
+    `delete_blob_if_present` remains scoped to `orm_attachments` via
+    `pub(in crate::orm_attachments)`. No effective visibility was widened.
+
 ## 0.316.0 to 0.325.0: Internal Module Decompositions
 
 **No action.** `0.317.0`–`0.324.0` are folded into this release.
