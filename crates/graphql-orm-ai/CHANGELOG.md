@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.279.0
+
+- **Internal structure (#506):**
+  - Decomposed the 743-line `src/orm_runs/approvals.rs` monolith into a 6-line
+    Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 4 cohesive
+    production submodules under `src/orm_runs/approvals/` (`request`,
+    `request_validation`, `request_commit`, and `consume`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    approval policy, native-approval parking, one-shot consumption, replay or
+    custody fencing, tenant/session validation, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.276.0
 
 - **Internal structure (#506):** `0.257.0`–`0.275.0` are folded into this

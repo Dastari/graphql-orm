@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.276.0 to 0.279.0: internal `orm_runs/approvals` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, approval creation,
+native-approval candidate validation and parking, one-shot approval
+consumption, replay and custody fencing, tenant/session validation, error
+classification, feature-gate invariants, runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`). No data
+migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_runs/approvals.rs` is now a 6-line Rust 2018+ module root with 4
+    cohesive production submodules (`request`, `request_validation`,
+    `request_commit`, and `consume`) under `src/orm_runs/approvals/`. No glob
+    re-exports or `mod.rs` are used, and no effective visibility widened.
+
 ## 0.256.0 to 0.276.0: internal module decompositions
 
 **No action.** `0.257.0`–`0.275.0` are folded into this release. Public Rust
