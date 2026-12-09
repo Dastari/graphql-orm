@@ -10,14 +10,6 @@ supersedes: []
 
 # graphql-orm-ai
 
-AI 0.296.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
-the `src/orm_subscription_waits/outcomes.rs` monolith into a 7-line Rust 2018+
-module root and 4 production submodules (`close`, `persist`, `queue`, and
-`release`) under `src/orm_subscription_waits/outcomes/`, with no globs, no
-`mod.rs`, and no effective visibility widened. Public Rust API, GraphQL SDL,
-persistence, and behavior are unchanged (#506). See the
-[migration guide](MIGRATION.md#02890-to-02960-internal-orm_subscription_waitsoutcomes-module-decomposition).
-
 AI 0.289.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.284.0`–`0.288.0` are folded into this release) splits six more internal
 monoliths (`orm_provider_session/cleanup`,
