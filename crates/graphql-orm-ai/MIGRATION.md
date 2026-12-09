@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## 0.276.0 to 0.281.0: internal `orm_subscription_waits/claiming` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, subscription-wait candidate
+selection and ordering, per-candidate claim fencing and CAS lease acquisition,
+claim-time graph validation and quarantine, failure-episode warning rate
+limiting and audit rotation, transaction boundaries, error handling,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`). No data migration is
+needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_subscription_waits/claiming.rs` is now an 11-line Rust 2018+
+    module root with 6 cohesive production submodules (`attempt`, `candidates`,
+    `claim_next`, `failure_episodes`, `failure_rotation`, and `quarantine`)
+    under `src/orm_subscription_waits/claiming/`. The root explicitly
+    re-exports `WaiterFailureState` (`pub(super)`) without globs or `mod.rs`,
+    failure-episode helpers preserve exact
+    `pub(in crate::orm_subscription_waits)` visibility, and no effective
+    visibility widened.
+
 ## 0.256.0 to 0.276.0: internal module decompositions
 
 **No action.** `0.257.0`–`0.275.0` are folded into this release. Public Rust

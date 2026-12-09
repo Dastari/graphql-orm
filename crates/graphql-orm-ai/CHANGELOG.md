@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.281.0
+
+- **Internal structure (#506):**
+  - Decomposed the 895-line `src/orm_subscription_waits/claiming.rs` monolith
+    into an 11-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 6 cohesive production
+    submodules under `src/orm_subscription_waits/claiming/` (`attempt`,
+    `candidates`, `claim_next`, `failure_episodes`, `failure_rotation`, and
+    `quarantine`).
+  - No effective visibility widened (preserving exact
+    `pub(in crate::orm_subscription_waits)` visibility for failure-episode
+    tracking helpers and `WaiterFailureState`); no public Rust API, SemVer,
+    GraphQL SDL, claim fencing, quarantine logic, lease expiry, transaction
+    boundary, error handling, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.276.0
 
 - **Internal structure (#506):** `0.257.0`–`0.275.0` are folded into this
