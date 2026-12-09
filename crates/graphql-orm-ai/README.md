@@ -10,6 +10,17 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.330.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+decomposes the 656-line `src/providers/openai_webhooks.rs` monolith into a
+17-line Rust 2018+ module root with 6 cohesive production submodules (`event`,
+`headers`, `limits`, `payload`, `signature`, and `verifier`) and 1 unit-test
+submodule (`tests`) under `src/providers/openai_webhooks/`. The module root
+explicitly re-exports all 5 public items and the crate-internal receipt
+identity helper with no glob re-exports and no effective visibility widened;
+public Rust API, feature gates, webhook verification behavior, GraphQL SDL, and
+persistence are unchanged (#506). See the
+[migration guide](MIGRATION.md#03160-to-03300-internal-providersopenai_webhooks-module-decomposition).
+
 AI 0.316.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.308.0`–`0.315.0` are folded into this release) splits nine more internal
 monoliths (`orm_supervised_coordinator/execution`, `orm_provider_output`,

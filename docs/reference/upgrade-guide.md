@@ -72,6 +72,15 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.316.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.330.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes `src/providers/openai_webhooks.rs` into a 17-line Rust 2018+
+  module root with explicit visibility-preserving re-exports, 6 cohesive
+  production submodules (`event`, `headers`, `limits`, `payload`, `signature`,
+  and `verifier`), and 1 unit-test submodule (`tests`), with no public Rust
+  API, feature-gate, GraphQL SDL, persistence, or behavioral changes (refs
+  #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03160-to-03300-internal-providersopenai_webhooks-module-decomposition)
+
 - **No action** — AI 0.316.0 (`0.308.0`–`0.315.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 internal monoliths
   (`orm_supervised_coordinator/execution.rs`, `orm_provider_output.rs`,

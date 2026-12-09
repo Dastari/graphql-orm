@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.316.0 to 0.330.0: internal `providers/openai_webhooks` module decomposition
+
+**No action.** Public Rust APIs, feature gates (`provider-openai-core` /
+`provider-openai`), webhook signature verification, replay/timestamp window
+checks, secret and identifier redaction, event parsing, error mapping, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/providers/openai_webhooks.rs` is now a 17-line Rust 2018+ module root
+    with 6 cohesive production submodules (`event`, `headers`, `limits`,
+    `payload`, `signature`, and `verifier`) and 1 unit-test submodule (`tests`)
+    under `src/providers/openai_webhooks/`.
+  - The module root explicitly re-exports all 5 public items
+    (`OpenAiVerifiedWebhookEvent`, `OpenAiWebhookEventKind`,
+    `OpenAiWebhookHeaders`, `OpenAiWebhookVerifier`, and
+    `OpenAiWebhookVerifierLimits`) and the crate-internal receipt identity
+    helper (`webhook_receipt_identity`) without glob re-exports or widened
+    visibility.
+- All public types, methods, feature gates, error contracts, and security
+  invariants remain unchanged. No public Rust API, GraphQL SDL, schema, or data
+  migration is needed.
+
 ## 0.307.0 to 0.316.0: Internal Module Decompositions
 
 **No action.** `0.308.0`–`0.315.0` are folded into this release.
