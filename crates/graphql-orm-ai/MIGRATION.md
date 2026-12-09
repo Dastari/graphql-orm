@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.307.0 to 0.318.0: internal provider_calls/plan module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):** `src/provider_calls/plan.rs` is split into a
+  thin Rust 2018+ module root with explicit re-exports (no glob re-exports, no
+  `mod.rs`) and 6 cohesive submodules under `src/provider_calls/plan/`
+  (`accessors`, `construction`, `frozen_tool_surface_budget_tests`,
+  `predicates`, `test_support`, and `types`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, feature-gate, persistence, plan binding, budget-admission, or
+  behavioral changes.
+
 ## 0.298.0 to 0.307.0: Internal Module Decompositions
 
 **No action.** `0.299.0`–`0.306.0` are folded into this release.
