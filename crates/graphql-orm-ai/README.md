@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.337.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the `src/capability_delivery/broker_dispatch.rs` monolith into a 6-line Rust
+2018+ module root (no globs, no `mod.rs`) and 4 production submodules
+(`discover`, `describe`, `describe_type`, and `execute`). Public Rust API,
+GraphQL SDL, persistence, and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#03250-to-03370-internal-capability_deliverybroker_dispatch-module-decomposition).
+
 AI 0.325.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.317.0`–`0.324.0` are folded into this release) splits nine more internal
 monoliths (`providers/codex_app_server/protocol_wire`, `provider_calls/plan`,

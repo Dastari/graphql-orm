@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.325.0 to 0.337.0: internal `capability_delivery/broker_dispatch` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, capability broker
+authorization/disclosure/discovery/invocation checks, error mappings,
+audit/receipt semantics, feature-gate invariants, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/capability_delivery/broker_dispatch.rs` is now a 6-line Rust 2018+
+    module root with 4 cohesive production submodules (`discover`, `describe`,
+    `describe_type`, and `execute`) under
+    `src/capability_delivery/broker_dispatch/`. No glob re-exports or `mod.rs`
+    are used, and no effective visibility widened.
+
 ## 0.316.0 to 0.325.0: Internal Module Decompositions
 
 **No action.** `0.317.0`–`0.324.0` are folded into this release.

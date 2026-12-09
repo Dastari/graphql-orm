@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.337.0
+
+- **Internal structure (#506):**
+  - Decomposed the 520-line `src/capability_delivery/broker_dispatch.rs`
+    monolith into a 6-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) and 4 cohesive production submodules under
+    `src/capability_delivery/broker_dispatch/` (`discover`, `describe`,
+    `describe_type`, and `execute`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    authorization, disclosure, discovery, invocation, error-mapping, audit,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.325.0
 
 `0.317.0`–`0.324.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
