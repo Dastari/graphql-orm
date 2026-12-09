@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.289.0 to 0.299.0: internal `orm_tools::media` module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):** `src/orm_tools/media.rs` is split into a thin
+  Rust 2018+ module root with explicit re-exports and 5 cohesive submodules
+  under `src/orm_tools/media/` (`images`, `references`, `reopen`, `retention`,
+  and `session_sources`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, feature-gate, persistence, disclosure-retention, delivery-fence,
+  image-authorization, content-protection, or behavioral changes.
+
 ## 0.283.0 to 0.289.0: internal module decompositions
 
 **No action.** `0.284.0`–`0.288.0` are folded into this release.

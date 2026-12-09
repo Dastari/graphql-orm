@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.299.0
+
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+- **Internal structure (#506):** `src/orm_tools/media.rs` (759 lines) is
+  decomposed into a thin 9-line Rust 2018+ module root (no glob re-exports, no
+  `mod.rs`) and 5 cohesive submodules under `src/orm_tools/media/` (`images`,
+  `references`, `reopen`, `retention`, and `session_sources`), with no
+  effective visibility widened.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence,
+  disclosure-retention, delivery-fence, image-authorization, content-protection,
+  or behavioral changes.
+
 ## Unreleased - 0.289.0
 
 `0.284.0`–`0.288.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

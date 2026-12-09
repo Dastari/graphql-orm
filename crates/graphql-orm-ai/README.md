@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.299.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+`src/orm_tools/media.rs` into a thin Rust 2018+ module root and 5 cohesive
+submodules (`images`, `references`, `reopen`, `retention`, and
+`session_sources`) with explicit re-exports, no effective visibility widened,
+and no public Rust API, GraphQL SDL, persistence, or behavioral changes (#506).
+See the
+[migration guide](MIGRATION.md#02890-to-02990-internal-orm_toolsmedia-module-decomposition).
+
 AI 0.289.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.284.0`–`0.288.0` are folded into this release) splits six more internal
 monoliths (`orm_provider_session/cleanup`,
