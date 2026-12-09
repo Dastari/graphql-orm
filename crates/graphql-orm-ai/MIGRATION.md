@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.316.0 to 0.331.0: internal orm_checkpoints/supervised_turn module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):** `src/orm_checkpoints/supervised_turn.rs` is
+  split into a 6-line Rust 2018+ module root (no glob re-exports, no `mod.rs`)
+  and 4 cohesive production submodules under
+  `src/orm_checkpoints/supervised_turn/` (`adopt`, `envelope`, `persist`, and
+  `validation`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, feature-gate, persistence, checkpoint fencing/authorization,
+  replay/adoption invariant, error mapping, or behavioral changes.
+
 ## 0.307.0 to 0.316.0: Internal Module Decompositions
 
 **No action.** `0.308.0`–`0.315.0` are folded into this release.

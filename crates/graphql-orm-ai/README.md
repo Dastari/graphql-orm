@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.331.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+`src/orm_checkpoints/supervised_turn.rs` into a 6-line Rust 2018+ module root
+(no glob re-exports, no `mod.rs`) and 4 cohesive submodules (`adopt`,
+`envelope`, `persist`, and `validation`) with no effective visibility widened
+and no public Rust API, GraphQL SDL, persistence, or behavioral changes (#506).
+See the
+[migration guide](MIGRATION.md#03160-to-03310-internal-orm_checkpointssupervised_turn-module-decomposition).
+
 AI 0.316.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.308.0`–`0.315.0` are folded into this release) splits nine more internal
 monoliths (`orm_supervised_coordinator/execution`, `orm_provider_output`,
