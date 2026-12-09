@@ -122,6 +122,13 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   public Rust API, GraphQL SDL, persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02980-to-03120-internal-principal_projection-module-decomposition)
 
+- **No action** — AI 0.313.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  splits `src/restore.rs` into a 19-line Rust 2018+ module root and 4 cohesive
+  submodules (`audits`, `facts`, `plan`, and `reconciler`) with no glob
+  re-exports, no `mod.rs`, no visibility widened, and no public Rust API,
+  GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02980-to-03130-internal-restore-module-decomposition)
+
 - **No action** — AI 0.298.0 (`0.290.0`–`0.297.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 internal monoliths
   (`orm_runs/lifecycle.rs`, `provider_calls/result.rs`,
