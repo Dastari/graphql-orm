@@ -14,6 +14,33 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.322.0
+
+- **No action** (refs #542). Harden proc-macro hygiene, attribute validation,
+  missing-database error sanitization, and panic avoidance in
+  `graphql-orm-macros`:
+  - `graphql-orm-macros`:
+    - Route generated relation-filter (`#[relation(filter)]`) and
+      relation-count-order (`#[relation(order_aggregate(...))]`) preparation
+      through `::graphql_orm::db::request_database::<B>(ctx)?` instead of raw
+      `ctx.data::<Database<B>>()?`, returning the sanitized `INTERNAL_ERROR`
+      without leaking internal Rust type names when a schema is built without a
+      registered `Database`.
+    - Reject unknown options inside `#[graphql_orm(spatial(...))]` with a
+      spanned `syn::Error`, and propagate field-attribute parse errors instead
+      of discarding them with `.ok()` / `.is_ok_and(...)`.
+    - Validate `default_sort` declarations at compile time against empty or
+      whitespace-only clauses, SQL statement separators (`;`), SQL comments
+      (`--`, `/*`, `*/`), and control characters while keeping valid column
+      lists, quoted identifiers, and SQL expressions unchanged.
+    - Replace remaining proc-macro `panic!` and bare `.unwrap()` calls with
+      spanned `syn::Error` / guarded lookups, and fully qualify remaining
+      emitted prelude paths (`::std::string::String`, `::core::convert::Into`,
+      `::core::option::Option::Some`, `::std::vec!`, and `::std::format!`).
+  - `graphql-orm`: version alignment to `0.322.0` with regression coverage in
+    `sqlite_missing_database` and `compile_ui` (no runtime API or SDL changes).
+  [Migration](MIGRATION.md#03220-macro-hygiene-attribute-validation-and-sanitized-relation-database-lookups)
+
 ## Unreleased - ORM/macros 0.321.0
 
 - **No action** (fixes #1037). Add the opt-in `mssql-rustls` feature on

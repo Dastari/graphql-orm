@@ -14,7 +14,7 @@ use graphql_orm::prelude::{GraphQLEntity, GraphQLOperations};
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         table = "graphql_orm_ai_sessions",
         plural = "PostgresRestoreAttachmentSeedSessions",
@@ -54,7 +54,7 @@ pub(super) struct PostgresRestoreAttachmentSessionSeed {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         table = "graphql_orm_ai_attachments",
         plural = "PostgresRestoreAttachmentSeeds",
@@ -99,7 +99,7 @@ pub(super) struct PostgresRestoreAttachmentSeed {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         table = "graphql_orm_ai_attachment_artifacts",
         plural = "PostgresRestoreAttachmentArtifactSeeds",

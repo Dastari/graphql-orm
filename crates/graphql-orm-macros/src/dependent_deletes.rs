@@ -63,11 +63,12 @@ pub(crate) fn validate(input: &syn::DeriveInput, generates_public_update: bool) 
     let syn::Data::Struct(data) = &input.data else {
         return Err(error("dependent_deletes requires a struct"));
     };
-    let keys = data
-        .fields
-        .iter()
-        .filter(|f| parse_field_metadata(f).is_ok_and(|m| m.is_primary_key))
-        .collect::<Vec<_>>();
+    let mut keys = Vec::new();
+    for f in &data.fields {
+        if parse_field_metadata(f)?.is_primary_key {
+            keys.push(f);
+        }
+    }
     if keys.len() != 1 {
         return Err(error(
             "dependent_deletes requires a single-column primary key; composite keys are unsupported",
@@ -109,14 +110,15 @@ pub(crate) fn emit(input: &syn::DeriveInput, args: EmitInput<'_>) -> syn::Result
     let syn::Data::Struct(data) = &input.data else {
         return Err(error("dependent_deletes requires a struct"));
     };
-    let keys = data
-        .fields
-        .iter()
-        .filter(|f| parse_field_metadata(f).is_ok_and(|m| m.is_primary_key))
-        .collect::<Vec<_>>();
-    let pk = keys[0]
-        .ident
-        .as_ref()
+    let mut keys = Vec::new();
+    for f in &data.fields {
+        if parse_field_metadata(f)?.is_primary_key {
+            keys.push(f);
+        }
+    }
+    let pk = keys
+        .first()
+        .and_then(|field| field.ident.as_ref())
         .ok_or_else(|| error("dependent_deletes requires a named primary-key field"))?;
     let name = &input.ident;
     let marker = backend_marker_tokens(backend);

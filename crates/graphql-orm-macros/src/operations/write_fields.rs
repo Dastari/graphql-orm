@@ -225,8 +225,9 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
 
     let mut changed_where_fields = Vec::new();
     for field in fields {
-        // The operations derive reaches this loop only for syn::Fields::Named.
-        let field_name = field.ident.as_ref().unwrap();
+        let field_name = field.ident.as_ref().ok_or_else(|| {
+            syn::Error::new_spanned(field, "GraphQLOperations requires named fields")
+        })?;
         let field_type = &field.ty;
         let meta = parse_field_metadata(field)?;
         let rust_name = field_name.to_string();
@@ -1253,15 +1254,22 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         }
     };
 
-    let current_updated_at_expr = crate::entity::current_updated_at_expr(backend, fields);
+    let current_updated_at_expr = crate::entity::current_updated_at_expr(backend, fields)?;
     let updated_at_col_quoted = backend_delimit_identifier(backend, "updated_at");
-    let updated_at_meta = fields.iter().find_map(|field| {
-        let ident = field.ident.as_ref()?;
-        let meta = parse_field_metadata(field).ok()?;
-        meta.timestamp_behavior(&ident.to_string())
+    let mut updated_at_meta = None;
+    for field in fields {
+        let Some(ident) = field.ident.as_ref() else {
+            continue;
+        };
+        let meta = parse_field_metadata(field)?;
+        if meta
+            .timestamp_behavior(&ident.to_string())
             .update_updated_at
-            .then_some(meta)
-    });
+        {
+            updated_at_meta = Some(meta);
+            break;
+        }
+    }
     let has_updated_at_column = updated_at_meta.is_some();
     let upsert_clock_expr = match updated_at_meta {
         Some(meta) if meta.time_offset_datetime => Some(current_updated_at_expr),

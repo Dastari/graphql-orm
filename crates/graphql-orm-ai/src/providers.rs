@@ -89,7 +89,7 @@ pub use openai::{
 
 #[cfg(all(
     feature = "provider-openai-core",
-    any(feature = "sqlite", feature = "postgres", feature = "mssql")
+    any(feature = "sqlite", feature = "postgres", feature = "_mssql")
 ))]
 pub(crate) use openai_webhooks::webhook_receipt_identity;
 #[cfg(feature = "provider-openai-core")]

@@ -47,7 +47,7 @@ pub trait AiRunAuthorizationIssuer: Send + Sync {
 /// admitting service's reference, projected when a projection is installed.
 // MSSQL exposes the configuration type, but durable admission is not implemented there.
 #[cfg_attr(
-    not(any(test, feature = "sqlite", feature = "postgres", feature = "mssql")),
+    not(any(test, feature = "sqlite", feature = "postgres", feature = "_mssql")),
     expect(dead_code, reason = "MSSQL has no durable run admission service")
 )]
 pub struct AiRunAuthorization {

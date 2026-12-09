@@ -31,7 +31,7 @@ pub(crate) fn expand(parsed: MutationResultInput) -> proc_macro2::TokenStream {
             #[derive(Debug, Clone)]
             pub struct #struct_name {
                 pub success: bool,
-                pub error: ::core::option::Option<String>,
+                pub error: ::core::option::Option<::std::string::String>,
                 pub #field_name: ::core::option::Option<#field_type>,
             }
         });
@@ -47,7 +47,7 @@ pub(crate) fn expand(parsed: MutationResultInput) -> proc_macro2::TokenStream {
                     }
                 }
 
-                pub fn err(msg: impl Into<String>) -> Self {
+                pub fn err(msg: impl ::core::convert::Into<::std::string::String>) -> Self {
                     Self {
                         success: false,
                         error: ::core::option::Option::Some(msg.into()),
@@ -61,7 +61,7 @@ pub(crate) fn expand(parsed: MutationResultInput) -> proc_macro2::TokenStream {
             #[derive(Debug, Clone)]
             pub struct #struct_name {
                 pub success: bool,
-                pub error: ::core::option::Option<String>,
+                pub error: ::core::option::Option<::std::string::String>,
             }
         });
         quote! {
@@ -75,7 +75,7 @@ pub(crate) fn expand(parsed: MutationResultInput) -> proc_macro2::TokenStream {
                     }
                 }
 
-                pub fn err(msg: impl Into<String>) -> Self {
+                pub fn err(msg: impl ::core::convert::Into<::std::string::String>) -> Self {
                     Self {
                         success: false,
                         error: ::core::option::Option::Some(msg.into()),

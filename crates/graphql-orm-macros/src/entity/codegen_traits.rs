@@ -173,7 +173,7 @@ fn emit_shared_entity_traits(
                     ::std::sync::OnceLock::new();
                 RELATIONS.get_or_init(|| {
                     let _generated_output = #struct_name::__gom_exposed_relation_fields();
-                    vec![#(#relation_metadata_defs),*].into_boxed_slice()
+                    ::std::vec![#(#relation_metadata_defs),*].into_boxed_slice()
                 })
             }
         }
@@ -212,7 +212,7 @@ fn emit_shared_entity_traits(
                 > = ::std::sync::OnceLock::new();
                 ::core::option::Option::Some(METADATA.get_or_init(|| {
                     ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata {
-                        generated_input_members: vec![#(#hidden_input_member_defs),*],
+                        generated_input_members: ::std::vec![#(#hidden_input_member_defs),*],
                         entity_name: ::std::string::ToString::to_string(#struct_name_str),
                         description: ::std::string::ToString::to_string(#entity_description),
                         default_classification: #entity_classification_tokens,
@@ -386,7 +386,7 @@ pub(super) fn emit_full_entity_traits(
         quote! {}
     } else {
         quote! {
-            fn keyset_filter_identity(&self) -> ::core::option::Option<String> {
+            fn keyset_filter_identity(&self) -> ::core::option::Option<::std::string::String> {
                 if ::graphql_orm::graphql::orm::DatabaseFilter::is_empty(self) { return ::core::option::Option::None; }
                 ::core::option::Option::Some(::graphql_orm::async_graphql::InputType::to_value(self).to_string())
             }
@@ -399,11 +399,11 @@ pub(super) fn emit_full_entity_traits(
             /// Request-authorized relation predicates. Internal to generated resolvers.
             #[doc(hidden)]
             #[graphql(skip)]
-            pub __gom_related: ::std::collections::BTreeMap<String, (::std::vec::Vec<::graphql_orm::graphql::orm::RowBoundSql>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>)>,
+            pub __gom_related: ::std::collections::BTreeMap<::std::string::String, (::std::vec::Vec<::graphql_orm::graphql::orm::RowBoundSql>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>)>,
             /// Clock-rebindable renderers for prepared relation predicates. Internal to generated resolvers.
             #[doc(hidden)]
             #[graphql(skip)]
-            pub __gom_related_clock: ::std::collections::BTreeMap<String, ::graphql_orm::graphql::orm::PreparedRelationClock>,
+            pub __gom_related_clock: ::std::collections::BTreeMap<::std::string::String, ::graphql_orm::graphql::orm::PreparedRelationClock>,
         }
     };
     let related_clear = if related_prepare.is_empty() {
@@ -421,7 +421,7 @@ pub(super) fn emit_full_entity_traits(
             /// Request-authorized relation count expressions. Internal to generated resolvers.
             #[doc(hidden)]
             #[graphql(skip)]
-            pub __gom_relation_counts: ::std::collections::BTreeMap<String, (String, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>)>,
+            pub __gom_relation_counts: ::std::collections::BTreeMap<::std::string::String, (::std::string::String, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>)>,
         }
     };
     let relation_order_clear = if relation_order_prepare.is_empty() {
@@ -868,8 +868,8 @@ pub(super) fn emit_full_entity_traits(
         #identity_field_error
 
         impl ::graphql_orm::graphql::orm::DatabaseOrderBy for #order_by_name {
-            fn to_sql_order(&self) -> ::core::option::Option<String> {
-                let mut parts: ::std::vec::Vec<String> = ::std::vec::Vec::new();
+            fn to_sql_order(&self) -> ::core::option::Option<::std::string::String> {
+                let mut parts: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
                 #[allow(unused_mut, unused_variables)]
                 let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
                 let _gom_clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock> = ::core::option::Option::None;
@@ -908,7 +908,7 @@ pub(super) fn emit_full_entity_traits(
             }
 
             fn to_sort_expression(&self) -> ::core::option::Option<::graphql_orm::graphql::orm::SortExpression> {
-                let mut parts: ::std::vec::Vec<String> = ::std::vec::Vec::new();
+                let mut parts: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
                 #[allow(unused_mut)]
                 let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
                 let _gom_clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock> = ::core::option::Option::None;
@@ -930,7 +930,7 @@ pub(super) fn emit_full_entity_traits(
                 &self,
                 clock: ::graphql_orm::graphql::orm::PolicyClock,
             ) -> ::core::option::Option<::graphql_orm::graphql::orm::SortExpression> {
-                let mut parts: ::std::vec::Vec<String> = ::std::vec::Vec::new();
+                let mut parts: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
                 #[allow(unused_mut)]
                 let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
                 let _gom_clock = ::core::option::Option::Some(clock);
@@ -961,7 +961,7 @@ pub(super) fn emit_full_entity_traits(
                 } else {
                     ::graphql_orm::graphql::orm::policy_clock_from_context(ctx)
                 };
-                let mut parts: ::std::vec::Vec<String> = ::std::vec::Vec::new();
+                let mut parts: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
                 #[allow(unused_mut)]
                 let mut values = ::std::vec::Vec::new();
                 #(#order_by_match_arms)*
@@ -1031,14 +1031,14 @@ pub(super) fn emit_full_entity_traits(
                 self.__gom_find_policy_clock()
             }
 
-            fn to_sql_conditions(&self) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            fn to_sql_conditions(&self) -> (::std::vec::Vec<::std::string::String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 self.__gom_sql_conditions(false, ::core::option::Option::None, self.__gom_find_policy_clock())
             }
 
             fn to_sql_conditions_at_clock(
                 &self,
                 clock: ::graphql_orm::graphql::orm::PolicyClock,
-            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            ) -> (::std::vec::Vec<::std::string::String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 self.__gom_sql_conditions(false, ::core::option::Option::None, ::core::option::Option::Some(clock))
             }
 
@@ -1046,7 +1046,7 @@ pub(super) fn emit_full_entity_traits(
                 &self,
                 backend: ::graphql_orm::graphql::orm::DatabaseBackend,
                 table: &str,
-            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            ) -> (::std::vec::Vec<::std::string::String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 self.__gom_sql_conditions(self.requires_in_memory_filtering(backend), ::core::option::Option::Some(table), self.__gom_find_policy_clock())
             }
 
@@ -1055,7 +1055,7 @@ pub(super) fn emit_full_entity_traits(
                 backend: ::graphql_orm::graphql::orm::DatabaseBackend,
                 table: &str,
                 clock: ::graphql_orm::graphql::orm::PolicyClock,
-            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            ) -> (::std::vec::Vec<::std::string::String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 self.__gom_sql_conditions(self.requires_in_memory_filtering(backend), ::core::option::Option::Some(table), ::core::option::Option::Some(clock))
             }
 
@@ -1107,7 +1107,7 @@ pub(super) fn emit_full_entity_traits(
             fn to_sql_prefilter_conditions(
                 &self,
                 backend: ::graphql_orm::graphql::orm::DatabaseBackend,
-            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            ) -> (::std::vec::Vec<::std::string::String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 if !self.requires_in_memory_filtering(backend) {
                     return self.to_sql_conditions();
                 }
@@ -1118,7 +1118,7 @@ pub(super) fn emit_full_entity_traits(
                 &self,
                 backend: ::graphql_orm::graphql::orm::DatabaseBackend,
                 clock: ::graphql_orm::graphql::orm::PolicyClock,
-            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            ) -> (::std::vec::Vec<::std::string::String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 if !self.requires_in_memory_filtering(backend) {
                     return self.to_sql_conditions_at_clock(clock);
                 }
@@ -1206,7 +1206,7 @@ pub(super) fn emit_full_entity_traits(
             fn __gom_to_sql_prefilter_conditions(
                 &self,
                 _gom_clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock>,
-            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            ) -> (::std::vec::Vec<::std::string::String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 self.__gom_sql_conditions(true, ::core::option::Option::None, _gom_clock)
             }
 
@@ -1217,12 +1217,12 @@ pub(super) fn emit_full_entity_traits(
                 _gom_spatial_prefilter: bool,
                 _gom_table: ::core::option::Option<&str>,
                 _gom_clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock>,
-            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            ) -> (::std::vec::Vec<::std::string::String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 let _ = &_gom_clock;
                 if self.__gom_validate_without_clock().is_err()
                     || (self.__gom_requires_policy_clock() && _gom_clock.is_none())
                 {
-                    return (vec!["1 = 0".to_owned()], ::std::vec::Vec::new());
+                    return (::std::vec!["1 = 0".to_owned()], ::std::vec::Vec::new());
                 }
                 let mut conditions = ::std::vec::Vec::new();
                 let mut values = ::std::vec::Vec::new();
@@ -1259,7 +1259,7 @@ pub(super) fn emit_full_entity_traits(
                         conditions.push(if or_parts.is_empty() {
                             "1 = 0".to_owned()
                         } else {
-                            format!("({})", ::graphql_orm::graphql::orm::join_conditions_balanced(&or_parts, " OR "))
+                            ::std::format!("({})", ::graphql_orm::graphql::orm::join_conditions_balanced(&or_parts, " OR "))
                         });
                     }
 
@@ -1267,7 +1267,7 @@ pub(super) fn emit_full_entity_traits(
                     if let ::core::option::Option::Some(ref not_filter) = self.not {
                         let (sub_conds, sub_vals) = not_filter.__gom_sql_conditions(_gom_spatial_prefilter, _gom_table, _gom_clock);
                         if !sub_conds.is_empty() {
-                            conditions.push(format!(
+                            conditions.push(::std::format!(
                                 "NOT ({})",
                                 ::graphql_orm::graphql::orm::join_conditions_balanced(&sub_conds, " AND ")
                             ));
@@ -1367,15 +1367,15 @@ pub(super) fn emit_full_entity_traits(
         #database_entity_impl
 
         impl #struct_name {
-            pub(crate) fn __gom_placeholder(index: usize) -> String {
+            pub(crate) fn __gom_placeholder(index: usize) -> ::std::string::String {
                 #placeholder_body
             }
 
-            pub(crate) fn __gom_ci_like(column: &str, placeholder: &str) -> String {
+            pub(crate) fn __gom_ci_like(column: &str, placeholder: &str) -> ::std::string::String {
                 #ci_like_body
             }
 
-            pub(crate) fn __gom_spatial_geojson_expr(placeholder: &str, srid: i32) -> String {
+            pub(crate) fn __gom_spatial_geojson_expr(placeholder: &str, srid: i32) -> ::std::string::String {
                 ::graphql_orm::graphql::orm::SqlDialect::spatial_geojson_expr(
                     &<#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT,
                     placeholder,
@@ -1387,7 +1387,7 @@ pub(super) fn emit_full_entity_traits(
                 predicate: ::graphql_orm::graphql::orm::SpatialPredicate,
                 column: &str,
                 geometry_expr: &str,
-            ) -> String {
+            ) -> ::std::string::String {
                 ::graphql_orm::graphql::orm::SqlDialect::spatial_predicate(
                     &<#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT,
                     predicate,

@@ -187,11 +187,12 @@ fn repository_write_authorizers(
     let Fields::Named(fields) = &data.fields else {
         return Ok((None, None));
     };
-    let primary_keys = fields
-        .named
-        .iter()
-        .filter(|field| parse_field_metadata(field).is_ok_and(|meta| meta.is_primary_key))
-        .collect::<Vec<_>>();
+    let mut primary_keys = Vec::new();
+    for field in &fields.named {
+        if parse_field_metadata(field)?.is_primary_key {
+            primary_keys.push(field);
+        }
+    }
     let composite = primary_keys.len() > 1;
     let create_available = writable_backend && (!composite || metadata.repository_mutations);
     let update_available = create_available && !metadata.append_only;
@@ -204,14 +205,12 @@ fn repository_write_authorizers(
             .iter()
             .find(|field| field.ident.as_ref().is_some_and(|ident| ident == "id"))
     });
-    let auto_generated_pk = first_primary
-        .and_then(|field| {
-            parse_field_metadata(field).ok().map(|meta| {
-                meta.auto_generated
-                    .unwrap_or_else(|| field.ident.as_ref().is_some_and(|ident| ident == "id"))
-            })
-        })
-        .unwrap_or(false);
+    let auto_generated_pk = match first_primary {
+        Some(field) => parse_field_metadata(field)?
+            .auto_generated
+            .unwrap_or_else(|| field.ident.as_ref().is_some_and(|ident| ident == "id")),
+        None => false,
+    };
     let entity = &input.ident;
     let create_input = syn::Ident::new(&format!("Create{entity}Input"), entity.span());
     let update_input = syn::Ident::new(&format!("Update{entity}Input"), entity.span());

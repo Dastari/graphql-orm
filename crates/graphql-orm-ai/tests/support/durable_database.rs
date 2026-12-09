@@ -3,7 +3,7 @@
 #[cfg(feature = "postgres")]
 use graphql_orm::graphql::orm::ApplyOptions;
 use graphql_orm::prelude::Database;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use graphql_orm::prelude::MssqlBackend as ParityBackend;
 #[cfg(feature = "postgres")]
 use graphql_orm::prelude::PostgresBackend as ParityBackend;
@@ -17,7 +17,7 @@ use std::time::Instant;
 #[cfg(feature = "postgres")]
 use uuid::Uuid;
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "../../../graphql-orm/tests/support/owned_mssql.rs"]
 mod owned_mssql;
@@ -214,7 +214,7 @@ fn local_docker_available() -> bool {
 
 #[cfg(feature = "postgres")]
 pub(crate) type OwnedServer = OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub(crate) type OwnedServer = owned_mssql::OwnedSqlServer;
 
 #[cfg(feature = "postgres")]
@@ -226,12 +226,12 @@ pub(crate) async fn owned_database() -> Option<(OwnedServer, Database<ParityBack
     Some((container, database))
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub(crate) async fn owned_database() -> Option<(OwnedServer, Database<ParityBackend>)> {
     owned_database_with_options(graphql_orm::db::mssql::MssqlPoolOptions::default()).await
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub(crate) async fn owned_database_with_options(
     options: graphql_orm::db::mssql::MssqlPoolOptions,
 ) -> Option<(OwnedServer, Database<ParityBackend>)> {
@@ -265,7 +265,7 @@ pub(crate) async fn apply_parity_migration(
         .apply_migration(plan, ApplyOptions::default())
         .await
         .expect("apply managed parity schema");
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         for sql in &plan.statements {
             execute_sql_server_batch(_server, sql)
@@ -275,7 +275,7 @@ pub(crate) async fn apply_parity_migration(
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub(crate) async fn execute_sql_server_batch(
     server: &OwnedServer,
     sql: &str,

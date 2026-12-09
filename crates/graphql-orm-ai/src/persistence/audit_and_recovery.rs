@@ -3,16 +3,43 @@
 use graphql_orm::prelude::*;
 
 /// Immutable redacted action/audit fact containing no prompts or arguments.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_audit_events",
-    plural = "GraphqlOrmAiAuditEvents",
-    default_sort = "created_at DESC",
-    append_only = true,
-    keyset = "created_at desc, id desc",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_audit_events",
+        plural = "GraphqlOrmAiAuditEvents",
+        default_sort = "created_at DESC",
+        append_only = true,
+        keyset = "created_at desc, id desc"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_audit_events",
+        plural = "GraphqlOrmAiAuditEvents",
+        default_sort = "created_at DESC",
+        append_only = true,
+        keyset = "created_at desc, id desc"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_audit_events",
+        plural = "GraphqlOrmAiAuditEvents",
+        default_sort = "created_at DESC",
+        append_only = true,
+        keyset = "created_at desc, id desc",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiAuditEventRecord {
     #[primary_key]
@@ -34,15 +61,40 @@ pub(crate) struct AiAuditEventRecord {
 }
 
 /// Durable cleanup command for an obsolete or compensating secret reference.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_secret_cleanup",
-    plural = "GraphqlOrmAiSecretCleanup",
-    default_sort = "created_at ASC",
-    keyset = "created_at asc, id asc",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_secret_cleanup",
+        plural = "GraphqlOrmAiSecretCleanup",
+        default_sort = "created_at ASC",
+        keyset = "created_at asc, id asc"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_secret_cleanup",
+        plural = "GraphqlOrmAiSecretCleanup",
+        default_sort = "created_at ASC",
+        keyset = "created_at asc, id asc"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_secret_cleanup",
+        plural = "GraphqlOrmAiSecretCleanup",
+        default_sort = "created_at ASC",
+        keyset = "created_at asc, id asc",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiSecretCleanupRecord {
     #[primary_key]
@@ -69,15 +121,40 @@ pub(crate) struct AiSecretCleanupRecord {
 }
 
 /// Redacted immutable external-transfer decision.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_egress_events",
-    plural = "GraphqlOrmAiEgressEvents",
-    default_sort = "created_at ASC",
-    append_only = true,
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_egress_events",
+        plural = "GraphqlOrmAiEgressEvents",
+        default_sort = "created_at ASC",
+        append_only = true
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_egress_events",
+        plural = "GraphqlOrmAiEgressEvents",
+        default_sort = "created_at ASC",
+        append_only = true
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_egress_events",
+        plural = "GraphqlOrmAiEgressEvents",
+        default_sort = "created_at ASC",
+        append_only = true,
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiEgressEventRecord {
     /// Decision ID.
@@ -124,18 +201,49 @@ pub(crate) struct AiEgressEventRecord {
 /// backups, so a row restored from a portable backup is never live and the
 /// restored store stays closed until [`crate::OrmAiRuntimeRecoveryService`]
 /// records a new epoch.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_runtime_recovery",
-    plural = "GraphqlOrmAiRuntimeRecovery",
-    default_sort = "created_at DESC",
-    unique_index(
+#[derive(
+    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_runtime_recovery",
+        plural = "GraphqlOrmAiRuntimeRecovery",
+        default_sort = "created_at DESC",
+        unique_index(
+        name = "graphql_orm_ai_runtime_recovery_epoch_sequence",
+        columns = ["epoch_sequence"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_runtime_recovery",
+        plural = "GraphqlOrmAiRuntimeRecovery",
+        default_sort = "created_at DESC",
+        unique_index(
+        name = "graphql_orm_ai_runtime_recovery_epoch_sequence",
+        columns = ["epoch_sequence"]
+    )
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_runtime_recovery",
+        plural = "GraphqlOrmAiRuntimeRecovery",
+        default_sort = "created_at DESC",
+        unique_index(
         name = "graphql_orm_ai_runtime_recovery_epoch_sequence",
         columns = ["epoch_sequence"]
     ),
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiRuntimeRecoveryRecord {
     /// Recovery epoch ID.

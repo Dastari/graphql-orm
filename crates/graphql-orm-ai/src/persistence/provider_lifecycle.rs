@@ -3,14 +3,37 @@
 use graphql_orm::prelude::*;
 
 /// Content-free binding for one fenced provider background submission.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_provider_background_submissions",
-    plural = "GraphqlOrmAiProviderBackgroundSubmissions",
-    default_sort = "created_at ASC",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(GraphQLEntity, GraphQLOperations)]
-#[cfg_attr(feature = "mssql", graphql_orm(conditional_index(
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_provider_background_submissions",
+        plural = "GraphqlOrmAiProviderBackgroundSubmissions",
+        default_sort = "created_at ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_provider_background_submissions",
+        plural = "GraphqlOrmAiProviderBackgroundSubmissions",
+        default_sort = "created_at ASC"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_provider_background_submissions",
+        plural = "GraphqlOrmAiProviderBackgroundSubmissions",
+        default_sort = "created_at ASC",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
+)]
+#[cfg_attr(feature = "_mssql", graphql_orm(conditional_index(
     name = "uidx_ai_background_provider_response",
     columns = ["provider_response_id"],
     unique = true,
@@ -60,7 +83,7 @@ pub(crate) struct AiProviderBackgroundSubmissionRecord {
     /// Exact redacted model-inference manifest hash.
     pub egress_manifest_hash: String,
     /// Provider response reference returned by a successful create call.
-    #[cfg_attr(not(feature = "mssql"), unique)]
+    #[cfg_attr(not(feature = "_mssql"), unique)]
     pub provider_response_id: Option<String>,
     /// Bounded provider status observed in the create acknowledgement.
     pub provider_status: Option<String>,
@@ -107,16 +130,43 @@ pub(crate) struct AiProviderBackgroundSubmissionRecord {
 }
 
 /// Idempotent receipt for a provider background/webhook event.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_provider_webhook_receipts",
-    plural = "GraphqlOrmAiProviderWebhookReceipts",
-    default_sort = "received_at DESC",
-    index = "provider_kind,provider_profile_id,provider_response_id,state",
-    repository_mutations = true,
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_provider_webhook_receipts",
+        plural = "GraphqlOrmAiProviderWebhookReceipts",
+        default_sort = "received_at DESC",
+        index = "provider_kind,provider_profile_id,provider_response_id,state",
+        repository_mutations = true
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_provider_webhook_receipts",
+        plural = "GraphqlOrmAiProviderWebhookReceipts",
+        default_sort = "received_at DESC",
+        index = "provider_kind,provider_profile_id,provider_response_id,state",
+        repository_mutations = true
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_provider_webhook_receipts",
+        plural = "GraphqlOrmAiProviderWebhookReceipts",
+        default_sort = "received_at DESC",
+        index = "provider_kind,provider_profile_id,provider_response_id,state",
+        repository_mutations = true,
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiProviderWebhookReceiptRecord {
     #[primary_key]
@@ -163,15 +213,40 @@ pub(crate) struct AiProviderWebhookReceiptRecord {
 /// deletion removes the row. After the bounded attempts it ends in the
 /// terminal `cleanup_unconfirmed` state, keeping the identifier for operator
 /// follow-up; it is never reported as deleted.
-#[backend_selected_graphql_entity(
-    table = "graphql_orm_ai_stored_provider_responses",
-    plural = "GraphqlOrmAiStoredProviderResponses",
-    default_sort = "created_at ASC",
-    keyset = "created_at asc, id asc",
-    mssql(schema_policy = "external_writable", exact_string_filters = true)
-)]
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_stored_provider_responses",
+        plural = "GraphqlOrmAiStoredProviderResponses",
+        default_sort = "created_at ASC",
+        keyset = "created_at asc, id asc"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_stored_provider_responses",
+        plural = "GraphqlOrmAiStoredProviderResponses",
+        default_sort = "created_at ASC",
+        keyset = "created_at asc, id asc"
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_stored_provider_responses",
+        plural = "GraphqlOrmAiStoredProviderResponses",
+        default_sort = "created_at ASC",
+        keyset = "created_at asc, id asc",
+        schema_policy = "external_writable",
+        exact_string_filters = true
+    )
 )]
 pub(crate) struct AiStoredProviderResponseRecord {
     /// Deterministic identity of the provider kind, profile and response.

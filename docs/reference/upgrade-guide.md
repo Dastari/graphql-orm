@@ -70,7 +70,37 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.321.0**; **`graphql-orm-macros` 0.321.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.276.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.322.0**; **`graphql-orm-macros` 0.322.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.283.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+- **Action needed** — AI 0.283.0 (`0.277.0`–`0.282.0` folded into this release;
+  `AI_SCHEMA_MODULE_VERSION` `0.90.0` -> `0.91.0`): stop or drain active AI
+  workers before upgrading and do not run mixed versions against one store
+  (the fingerprint change records a `module_upgrade` successor epoch that
+  invalidates previous-epoch leases; generated DDL/schema, tables, columns,
+  indexes, backup policies, and restore hooks are unchanged, so no DDL or data
+  migration is needed). Adds the opt-in `mssql-rustls` feature mirroring
+  `graphql-orm`'s `#1037` SQL Server TLS split (fixes #1295) and decomposes 6
+  internal monoliths (`orm_webhooks.rs`, `orm_runs/approvals.rs`,
+  `orm_run_cancellation.rs`, `orm_subscription_waits/claiming.rs`,
+  `orm_subscription_waits/registration.rs`, and
+  `orm_tools/consequential_execution.rs`, refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02760-to-02830-opt-in-mssql-rustls-sql-server-tls-feature-and-internal-module-decompositions)
+
+- **No action** — ORM/macros 0.322.0 hardens macro generator hygiene and
+  validation: routes generated relation-filter and relation-count-order
+  preparation through `request_database` for sanitized `INTERNAL_ERROR`
+  responses, rejects unknown `#[graphql_orm(spatial(...))]` options and
+  malformed `default_sort` clauses at compile time, stops silently discarding
+  field-attribute parse errors, removes remaining proc-macro `panic!` / bare
+  `.unwrap()` paths, and qualifies remaining emitted `String`, `Into`, `Some`,
+  `vec!`, and `format!` references (refs #542).
+  [ORM migration](../../MIGRATION.md#03220-macro-hygiene-attribute-validation-and-sanitized-relation-database-lookups)
+
+### workspace-2026.12.09.1
+
+Commit `d6b625b13e5f` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.09.1)
+
+Packages (changed in bold): **`graphql-orm` 0.321.0**; **`graphql-orm-macros` 0.321.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.276.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
 - **No action** — ORM/macros 0.321.0 adds the opt-in `mssql-rustls` feature on
   `graphql-orm` to select `tiberius/rustls` with `ring` (no native TLS, OpenSSL,

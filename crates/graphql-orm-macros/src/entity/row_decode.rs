@@ -58,7 +58,7 @@ pub(super) fn generate_row_field_assignment(
         quote! { row.try_get(#db_col)? }
     } else {
         quote! {{
-            let s: String = row.try_get(#db_col)?;
+            let s: ::std::string::String = row.try_get(#db_col)?;
             str_to_uuid(&s).map_err(|e| ::graphql_orm::sqlx::Error::Decode(e.into()))?
         }}
     };
@@ -66,7 +66,7 @@ pub(super) fn generate_row_field_assignment(
         quote! { row.try_get(#db_col)? }
     } else {
         quote! {{
-            let s: String = row.try_get(#db_col)?;
+            let s: ::std::string::String = row.try_get(#db_col)?;
             str_to_datetime(&s).map_err(|e| ::graphql_orm::sqlx::Error::Decode(e.into()))?
         }}
     };
@@ -74,7 +74,7 @@ pub(super) fn generate_row_field_assignment(
     if meta.is_date_field {
         return Ok(quote! {
             #field_name: {
-                let s: ::core::option::Option<String> = row.try_get(#db_col)?;
+                let s: ::core::option::Option<::std::string::String> = row.try_get(#db_col)?;
                 s.and_then(|s| str_to_datetime(&s).ok())
             },
         });
@@ -113,7 +113,7 @@ pub(super) fn generate_row_field_assignment(
         if is_option_type(field_type) {
             return Ok(quote! {
                 #field_name: {
-                    let s: ::core::option::Option<String> = row.try_get(#db_col)?;
+                    let s: ::core::option::Option<::std::string::String> = row.try_get(#db_col)?;
                     s.map(|value| ::graphql_orm::serde_json::from_str::<::graphql_orm::serde_json::Value>(&value))
                         .transpose()
                         .map_err(|e| ::graphql_orm::sqlx::Error::Decode(e.into()))?
@@ -122,7 +122,7 @@ pub(super) fn generate_row_field_assignment(
         }
         return Ok(quote! {
             #field_name: {
-                let s: String = row.try_get(#db_col)?;
+                let s: ::std::string::String = row.try_get(#db_col)?;
                 ::graphql_orm::serde_json::from_str::<::graphql_orm::serde_json::Value>(&s)
                     .map_err(|e| ::graphql_orm::sqlx::Error::Decode(e.into()))?
             },
@@ -138,7 +138,7 @@ pub(super) fn generate_row_field_assignment(
             }}
         } else {
             quote! {{
-                let s: String = row.try_get(#db_col)?;
+                let s: ::std::string::String = row.try_get(#db_col)?;
                 json_from_str(&s)?
             }}
         };
@@ -155,7 +155,7 @@ pub(super) fn generate_row_field_assignment(
 
         match type_name.as_str() {
             "String" => {
-                let raw_expr = quote! { row.try_get::<String, _>(#db_col)? };
+                let raw_expr = quote! { row.try_get::<::std::string::String, _>(#db_col)? };
                 let expr = maybe_wrap_read_transform(raw_expr, &meta.transform_read);
                 return Ok(quote! {
                     #field_name: #expr,
@@ -205,7 +205,7 @@ pub(super) fn generate_row_field_assignment(
                 // JSON array field
                 return Ok(quote! {
                     #field_name: {
-                        let s: String = row.try_get(#db_col)?;
+                        let s: ::std::string::String = row.try_get(#db_col)?;
                         json_to_vec(&s)
                     },
                 });
@@ -244,7 +244,7 @@ fn generate_option_row_field_assignment(
         quote! { row.try_get(#db_col)? }
     } else {
         quote! {{
-            let s: ::core::option::Option<String> = row.try_get(#db_col)?;
+            let s: ::core::option::Option<::std::string::String> = row.try_get(#db_col)?;
             s.map(|s| str_to_uuid(&s))
                 .transpose()
                 .map_err(|e| ::graphql_orm::sqlx::Error::Decode(e.into()))?
@@ -254,7 +254,7 @@ fn generate_option_row_field_assignment(
         quote! { row.try_get(#db_col)? }
     } else {
         quote! {{
-            let s: ::core::option::Option<String> = row.try_get(#db_col)?;
+            let s: ::core::option::Option<::std::string::String> = row.try_get(#db_col)?;
             s.map(|s| str_to_datetime(&s))
                 .transpose()
                 .map_err(|e| ::graphql_orm::sqlx::Error::Decode(e.into()))?
@@ -295,7 +295,7 @@ fn generate_option_row_field_assignment(
                 }}
             } else {
                 quote! {{
-                    let s: ::core::option::Option<String> = row.try_get(#db_col)?;
+                    let s: ::core::option::Option<::std::string::String> = row.try_get(#db_col)?;
                     match s.as_deref() {
                         ::core::option::Option::Some("") | ::core::option::Option::None => ::core::option::Option::None,
                         ::core::option::Option::Some(value) => ::core::option::Option::Some(json_from_str(value)?),
@@ -314,7 +314,7 @@ fn generate_option_row_field_assignment(
                         .unwrap_or_else(|_| syn::parse_quote!(unknown_transform));
                     return Ok(quote! {
                         #field_name: {
-                            let v: ::core::option::Option<String> = row.try_get(#db_col)?;
+                            let v: ::core::option::Option<::std::string::String> = row.try_get(#db_col)?;
                             v.map(|s| #transform_path(s))
                         },
                     });
@@ -356,7 +356,7 @@ fn generate_option_row_field_assignment(
                 }
                 return Ok(quote! {
                     #field_name: {
-                        let s: ::core::option::Option<String> = row.try_get(#db_col)?;
+                        let s: ::core::option::Option<::std::string::String> = row.try_get(#db_col)?;
                         s.map(|s| json_to_vec(&s))
                     },
                 });

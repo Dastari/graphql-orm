@@ -10,6 +10,24 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.283.0 (**Action needed**: operational worker drain/no mixed versions
+because `AI_SCHEMA_MODULE_VERSION` advances from `0.90.0` to `0.91.0` and
+records a `module_upgrade` successor epoch; generated DDL/schema unchanged, no
+data migration; `0.277.0`–`0.282.0` are folded into this release) adds the
+opt-in `mssql-rustls` feature mirroring `graphql-orm`'s `#1037` SQL Server TLS
+split so SQL Server consumers can select `tiberius/rustls` with `ring` without
+pulling `async-native-tls`, `native-tls`, `openssl-sys`, `aws-lc-rs`, or
+`aws-lc-sys` (#1295). Existing `sqlite`, `postgres`, and `mssql`
+(`native-tls`) builds are unchanged, and enabling `mssql` and `mssql-rustls`
+together or enabling the internal `_mssql` feature directly fails closed at
+compile time. It also splits six internal monoliths (`orm_webhooks`,
+`orm_runs/approvals`, `orm_run_cancellation`,
+`orm_subscription_waits/claiming`, `orm_subscription_waits/registration`, and
+`orm_tools/consequential_execution`) into Rust 2018+ module roots and cohesive
+submodules with no effective visibility widened and no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#02760-to-02830-opt-in-mssql-rustls-sql-server-tls-feature-and-internal-module-decompositions).
+
 AI 0.276.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
 `0.257.0`–`0.275.0` are folded into this release) splits 20 monoliths into
 Rust 2018+ module roots and cohesive submodules with explicit re-exports and
@@ -1104,7 +1122,8 @@ See the [session reliability adoption contract](docs/session-reliability-adoptio
 | --- | --- | --- |
 | `sqlite` | Yes | Managed schema and runtime lane. |
 | `postgres` | No | PostgreSQL lane. |
-| `mssql` | No | Durable runtime on an externally provisioned SQL Server schema. |
+| `mssql` | No | Durable runtime on an externally provisioned SQL Server schema using `native-tls`. |
+| `mssql-rustls` | No | Durable runtime on an externally provisioned SQL Server schema using `rustls` with `ring` (no `native-tls`, OpenSSL, or `aws-lc-sys`); mutually exclusive with `mssql`. |
 | `provider-*` | No | Opt-in OpenAI, Anthropic, xAI, Ollama, or managed OpenAI-compatible adapters. |
 | `local-harness` | No | Installed sandboxed JSON-lines v2 driver; not a generic subprocess launcher. |
 | `provider-codex-app-server` | No | Experimental local adapter; deployment owns sandboxing, credentials, and network policy. |

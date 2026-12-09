@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.322.0: Macro hygiene, attribute validation, and sanitized relation database lookups
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Existing
+valid entities, public Rust APIs, GraphQL SDL, catalogues, and migration-plan
+formats are unchanged.
+
+- **Sanitized missing-database errors in relation preparation (refs #542):**
+  generated `#[relation(filter)]` and `#[relation(order_aggregate(...))]`
+  `__gom_prepare_read` helpers now call
+  `graphql_orm::db::request_database::<B>(ctx)?` instead of raw
+  `ctx.data::<Database<B>>()?`, returning the sanitized `INTERNAL_ERROR` when a
+  schema omits `Database<B>`.
+- **Stricter nested attribute and `default_sort` validation:** unknown options
+  inside `#[graphql_orm(spatial(...))]` and malformed `default_sort` clauses
+  (empty/whitespace-only, non-whitespace control characters, or raw `;`, `--`,
+  `/*`, `*/` sequences, including inside quoted names or string literals) now
+  fail at compile time with a spanned `syn::Error` (standard SQL whitespace
+  `\t`, `\n`, and `\r` in multi-line clauses remains accepted); previously
+  discarded field-attribute parse errors now propagate instead of being ignored.
+- **Prelude hygiene and panic avoidance:** emitted `String`, `Into`, `Some`,
+  `vec!`, and `format!` references are fully qualified against user-crate
+  shadowing, and remaining proc-macro `panic!` / bare `.unwrap()` paths are
+  replaced with spanned `syn::Error` / guarded checks.
+
 ## 0.321.0: SQL Server TLS selection
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. The

@@ -142,8 +142,9 @@ pub(super) fn collect_propagated_relations(
             continue;
         }
 
-        // The operations derive reaches this loop only for syn::Fields::Named.
-        let field_name = field.ident.clone().unwrap();
+        let field_name = field.ident.clone().ok_or_else(|| {
+            syn::Error::new_spanned(field, "GraphQLOperations requires named fields")
+        })?;
         let rust_name = field_name.to_string();
         let graphql_name =
             graphql_field_name(&meta, &rust_name, graphql_rename_fields, serde_rename_all);
