@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## 0.283.0 to 0.295.0: internal `harness_control_plane/graphql` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL (both camelCase and PascalCase),
+harness control-plane access-policy checks, root-field registration, quota
+filtering and validation, secret-input redaction attributes, feature gates,
+runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/harness_control_plane/graphql.rs` is now a 21-line Rust 2018+ module
+    root with explicit re-exports and 5 production submodules (`context`,
+    `inputs`, `mutation_root`, `query_root`, and `quota_validation`) under
+    `src/harness_control_plane/graphql/`.
+  - No glob re-exports, no `mod.rs`, and no visibility widened beyond the
+    owning `graphql` module.
+  - All public types, GraphQL roots, input objects, resolver names,
+    authorization boundaries, and error contracts remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.276.0 to 0.283.0: opt-in mssql-rustls SQL Server TLS feature and internal module decompositions
 
 **Action needed** (operational, no DDL or data migration): on SQLite,

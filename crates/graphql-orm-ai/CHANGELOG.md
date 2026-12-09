@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.295.0
+
+- **Internal structure (#506):**
+  - Decomposed the 875-line `src/harness_control_plane/graphql.rs` monolith
+    into a 21-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`, no visibility widened) and 5
+    cohesive production submodules under `src/harness_control_plane/graphql/`
+    (`context`, `inputs`, `mutation_root`, `query_root`, and
+    `quota_validation`).
+  - No public Rust API, SemVer, GraphQL SDL, control-plane access-policy
+    enforcement, root-field registration, quota filtering or pooling, secret
+    input redaction, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.283.0
 
 - **SQL Server TLS selection (#1295):** `0.277.0`–`0.282.0` are folded into
