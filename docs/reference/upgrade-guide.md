@@ -150,6 +150,14 @@ Packages (changed in bold): **`graphql-orm` 0.323.0**; **`graphql-orm-macros` 0.
   persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02890-to-03060-internal-orm_native_approvals-module-decomposition)
 
+- **No action** — AI 0.307.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes `src/orm_runs/native_checkpoints.rs` into a thin Rust 2018+ module
+  root with explicit re-exports and 6 cohesive submodules (`approved_budget`,
+  `cohort`, `outcome`, `source`, `types`, and `waiting`) with no effective
+  visibility widened and no public Rust API, GraphQL SDL, persistence, or
+  behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02890-to-03070-internal-orm_runsnative_checkpoints-module-decomposition)
+
 - **No action** — AI 0.289.0 (`0.284.0`–`0.288.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 6 internal monoliths
   (`orm_provider_session/cleanup.rs`, `orm_session_retention/expired_checkpoints.rs`,
