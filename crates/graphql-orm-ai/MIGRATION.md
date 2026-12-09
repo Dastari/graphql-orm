@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.316.0 to 0.326.0: internal `orm_attachments/lifecycle` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, attachment lifecycle transitions,
+ownership/authorization/storage-cleanup/deletion invariants, transaction
+boundaries, error mappings, feature-gate invariants, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_attachments/lifecycle.rs` is now a 7-line Rust 2018+ module root
+    with 5 cohesive production submodules (`service`, `list`, `create_upload`,
+    `finalize_upload`, and `remove`) under `src/orm_attachments/lifecycle/`
+    using `pub(super)` helpers scoped strictly to `orm_attachments::lifecycle`.
+    No glob re-exports, no `mod.rs`, and no effective visibility widened.
+
 ## 0.307.0 to 0.316.0: Internal Module Decompositions
 
 **No action.** `0.308.0`–`0.315.0` are folded into this release.

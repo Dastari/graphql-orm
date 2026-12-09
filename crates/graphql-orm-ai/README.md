@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.326.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the `src/orm_attachments/lifecycle.rs` monolith into a 7-line Rust 2018+ module
+root (no globs, no `mod.rs`) and 5 cohesive production submodules (`service`,
+`list`, `create_upload`, `finalize_upload`, and `remove`) with no effective
+visibility widened. Public Rust API, GraphQL SDL, persistence, and behavior are
+unchanged (#506). See the
+[migration guide](MIGRATION.md#03160-to-03260-internal-orm_attachmentslifecycle-module-decomposition).
+
 AI 0.316.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.308.0`–`0.315.0` are folded into this release) splits nine more internal
 monoliths (`orm_supervised_coordinator/execution`, `orm_provider_output`,

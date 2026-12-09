@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.326.0
+
+- **Internal structure (#506):**
+  - Decomposed the 582-line `src/orm_attachments/lifecycle.rs` monolith into a
+    7-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive production submodules under `src/orm_attachments/lifecycle/`
+    (`service`, `list`, `create_upload`, `finalize_upload`, and `remove`),
+    using `pub(super)` helpers scoped strictly to `orm_attachments::lifecycle`.
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    attachment lifecycle transition, ownership/authorization/storage-cleanup/deletion
+    invariant, transaction boundary, error mapping, feature-gate, persistence,
+    or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.316.0
 
 `0.308.0`–`0.315.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
