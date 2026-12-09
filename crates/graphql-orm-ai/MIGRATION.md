@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.325.0 to 0.335.0: internal attachment upload module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, attachment upload ticket, owner,
+size, digest, MIME, scanner, and acceptance-policy checks, quarantine/rollback
+and cleanup behavior, transaction boundaries, error mappings, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_attachments/upload.rs` is now a 7-line Rust 2018+ module root
+    with 5 cohesive production submodules (`body`, `claim`, `outcomes`,
+    `quarantine`, and `service`) under `src/orm_attachments/upload/`. All
+    internal upload helpers remain module-private (`pub(super)`) within
+    `orm_attachments::upload`, with no glob re-exports, no `mod.rs`, and no
+    effective visibility widened.
+
 ## 0.316.0 to 0.325.0: Internal Module Decompositions
 
 **No action.** `0.317.0`–`0.324.0` are folded into this release.

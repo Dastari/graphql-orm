@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.335.0
+
+- **Internal structure (#506):**
+  - Decomposed the 564-line `src/orm_attachments/upload.rs` monolith into a
+    7-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive production submodules under `src/orm_attachments/upload/`
+    (`body`, `claim`, `outcomes`, `quarantine`, and `service`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    upload ticket/owner/size/digest/MIME validation, quarantine/rollback/cleanup
+    behavior, transaction boundary, error mapping, feature-gate, persistence,
+    or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.325.0
 
 `0.317.0`–`0.324.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
