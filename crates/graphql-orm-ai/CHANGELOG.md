@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.320.0
+
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+- **Internal structure (#506):** decomposed `src/orm_tools/consequential.rs`
+  (627 lines) into an 8-line Rust 2018+ module root with explicit re-exports
+  (no glob re-exports, no `mod.rs`) and 4 cohesive submodules under
+  `src/orm_tools/consequential/` (`prepare`, `recovery`, `service`, and
+  `staging`), with no effective visibility widened.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence,
+  consequential-tool authorization, approval-gate/preview binding,
+  idempotency/effect-ledger, or behavioral changes.
+
 ## Unreleased - 0.307.0
 
 `0.299.0`–`0.306.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
