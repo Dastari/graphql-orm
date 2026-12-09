@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.340.0
+
+- **Internal structure (#506):**
+  - Decomposed the 540-line `src/orm_background/retrieval.rs` monolith into a
+    9-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive production submodules under `src/orm_background/retrieval/`
+    (`authority`, `binding`, `classification`, `egress`, and `service`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    egress validation, timeout/classification/error-mapping, transaction
+    boundary, feature-gate (`provider-openai-core` / `provider-openai` /
+    `provider-codex-app-server`), persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.325.0
 
 `0.317.0`–`0.324.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
