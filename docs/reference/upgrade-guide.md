@@ -111,6 +111,14 @@ Packages (changed in bold): **`graphql-orm` 0.323.0**; **`graphql-orm-macros` 0.
   #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02890-to-03010-internal-attachments-module-decomposition)
 
+- **No action** — AI 0.302.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes `src/harness_control_plane/account.rs` into a 20-line Rust 2018+
+  module root with explicit visibility-preserving re-exports and 5 cohesive
+  submodules (`status`, `interaction`, `flow_state`, `submissions`, and
+  `service`), with no public Rust API, GraphQL SDL, persistence, or behavioral
+  changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02890-to-03020-internal-harness_control_planeaccount-module-decomposition)
+
 - **No action** — AI 0.289.0 (`0.284.0`–`0.288.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 6 internal monoliths
   (`orm_provider_session/cleanup.rs`, `orm_session_retention/expired_checkpoints.rs`,
