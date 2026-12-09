@@ -134,6 +134,13 @@ Packages (changed in bold): **`graphql-orm` 0.323.0**; **`graphql-orm-macros` 0.
   GraphQL SDL, persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02890-to-03040-internal-orm_checkpointsadopt-module-decomposition)
 
+- **No action** — AI 0.305.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes the internal `orm_subscription_waits/processing.rs` monolith into
+  a thin Rust 2018+ module root and 5 production submodules with explicit
+  re-exports and no visibility widened, with no public Rust API, GraphQL SDL,
+  persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02890-to-03050-internal-orm_subscription_waitsprocessing-module-decomposition)
+
 - **No action** — AI 0.289.0 (`0.284.0`–`0.288.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 6 internal monoliths
   (`orm_provider_session/cleanup.rs`, `orm_session_retention/expired_checkpoints.rs`,
