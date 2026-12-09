@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.282.0
+
+- **Internal structure (#506):**
+  - Decomposed the 784-line `src/orm_subscription_waits/registration.rs`
+    monolith into a 7-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`, no visibility widened) and 5 cohesive production submodules under
+    `src/orm_subscription_waits/registration/` (`persist`, `preauthorize`,
+    `prepare`, `register`, and `types`).
+  - No public Rust API, SemVer, GraphQL SDL, subscription capability
+    compilation, source/position capture, principal rehydration,
+    session/rule/content-protection authorization, provider-session parking or
+    cleanup, transactional CAS persistence, audit logging, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
+
 ## Unreleased - 0.276.0
 
 - **Internal structure (#506):** `0.257.0`–`0.275.0` are folded into this

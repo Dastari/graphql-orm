@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.276.0 to 0.282.0: internal `orm_subscription_waits/registration` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, subscription capability
+compilation and validation, replay-source resolution and cursor capture,
+principal rehydration, session/rule/content-protection authorization,
+protected-payload size limits, parked-checkpoint hashing, provider-session
+parking/cleanup/confirmation, transactional CAS persistence, audit logging,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_subscription_waits/registration.rs` is now a 7-line Rust 2018+
+    module root with 5 production submodules (`persist`, `preauthorize`,
+    `prepare`, `register`, and `types`) under
+    `src/orm_subscription_waits/registration/`.
+  - There are no glob re-exports and no `mod.rs`, with no visibility widened
+    (`OrmAiSubscriptionWaitService::register_wait` remains the only public
+    item; internal handoff types and helpers stay `pub(super)` within
+    `orm_subscription_waits::registration`).
+  - All public types, methods, error contracts, feature gates, and security
+    invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.256.0 to 0.276.0: internal module decompositions
 
 **No action.** `0.257.0`–`0.275.0` are folded into this release. Public Rust
