@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.294.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the `src/orm_background/terminal.rs` monolith into a 12-line Rust 2018+ module
+root and 4 production submodules (`commit`, `output`, `service`, and
+`validation`) under `src/orm_background/terminal/`, with no glob re-exports,
+no `mod.rs`, and no effective visibility widened. Public Rust API, GraphQL SDL,
+persistence, and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#02830-to-02940-internal-orm_backgroundterminal-module-decomposition).
+
 AI 0.283.0 (**Action needed**: operational worker drain/no mixed versions
 because `AI_SCHEMA_MODULE_VERSION` advances from `0.90.0` to `0.91.0` and
 records a `module_upgrade` successor epoch; generated DDL/schema unchanged, no

@@ -10,6 +10,30 @@ supersedes: []
 
 # Migration Guide
 
+## 0.283.0 to 0.294.0: internal `orm_background/terminal` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, OpenAI background terminal
+observation validation, submission/budget binding checks, usage settlement,
+replay verification, current-principal and content-protection policy
+rehydration, receipt conflict recovery, atomic state-machine terminal graph
+commits, protected assistant output persistence, feature gates, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_background/terminal.rs` is now a 12-line Rust 2018+ module root
+    with 4 production submodules (`commit`, `output`, `service`, and
+    `validation`) under `src/orm_background/terminal/`.
+  - No glob re-exports, no `mod.rs`, and no effective visibility widened
+    (`background_terminal_identity`,
+    `validate_observation_submission_binding`, and
+    `validate_terminal_budget_binding` remain visible only within
+    `crate::orm_background`).
+  - All public types, methods, error contracts, feature gates, and security
+    invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.276.0 to 0.283.0: opt-in mssql-rustls SQL Server TLS feature and internal module decompositions
 
 **Action needed** (operational, no DDL or data migration): on SQLite,

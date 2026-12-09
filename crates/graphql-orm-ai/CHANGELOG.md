@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.294.0
+
+- **Internal structure (#506):**
+  - Decomposed the 792-line `src/orm_background/terminal.rs` monolith into a
+    12-line Rust 2018+ module root (no glob re-exports, no `mod.rs`, no
+    effective visibility widened) and 4 cohesive production submodules under
+    `src/orm_background/terminal/` (`commit`, `output`, `service`, and
+    `validation`), preserving exact `pub(in crate::orm_background)` visibility
+    for `background_terminal_identity`,
+    `validate_observation_submission_binding`, and
+    `validate_terminal_budget_binding`.
+  - No public Rust API, SemVer, GraphQL SDL, principal/policy rehydration,
+    usage settlement, replay validation, receipt conflict handling,
+    state-machine transaction semantics, protected output persistence,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.283.0
 
 - **SQL Server TLS selection (#1295):** `0.277.0`–`0.282.0` are folded into
