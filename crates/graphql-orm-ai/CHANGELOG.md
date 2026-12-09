@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.290.0
+
+- **Internal structure (#506):**
+  - Decomposed the 856-line `src/orm_runs/lifecycle.rs` monolith into a 9-line
+    Rust 2018+ module root (no glob re-exports, no `mod.rs`, no visibility
+    widened) and 7 cohesive production submodules under
+    `src/orm_runs/lifecycle/` (`cancellation`, `candidates`, `claim`,
+    `claim_attempt`, `completion`, `lease`, and `service`), preserving exact
+    `pub(in crate::orm_runs)` visibility for `finish_once` and
+    `load_claim_candidates` and preserving `_mssql` feature gating.
+  - No public Rust API, SemVer, GraphQL SDL, leasing, fencing, heartbeat,
+    cancellation, retry scheduling, terminal completion, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
 ## Unreleased - 0.283.0
 
 - **SQL Server TLS selection (#1295):** `0.277.0`–`0.282.0` are folded into

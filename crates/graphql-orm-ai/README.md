@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.290.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the `src/orm_runs/lifecycle.rs` monolith into a 9-line Rust 2018+ module root
+and 7 production submodules (`cancellation`, `candidates`, `claim`,
+`claim_attempt`, `completion`, `lease`, and `service`) under
+`src/orm_runs/lifecycle/`, with no glob re-exports, no `mod.rs`, and no
+visibility widened. Public Rust API, GraphQL SDL, persistence, and behavior are
+unchanged (#506). See the
+[migration guide](MIGRATION.md#02830-to-02900-internal-orm_runslifecycle-module-decomposition).
+
 AI 0.283.0 (**Action needed**: operational worker drain/no mixed versions
 because `AI_SCHEMA_MODULE_VERSION` advances from `0.90.0` to `0.91.0` and
 records a `module_upgrade` successor epoch; generated DDL/schema unchanged, no

@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.283.0 to 0.290.0: internal `orm_runs/lifecycle` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, run leasing, candidate
+selection, delegated-claim refusal, lease heartbeats and adoption fence
+verification, cancellation observation and wakeup waiting, terminal completion,
+bounded retry scheduling, feature gates (`_mssql`, `mssql`, `mssql-rustls`,
+`postgres`, `sqlite`), runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_runs/lifecycle.rs` is now a 9-line Rust 2018+ module root with 7
+    production submodules (`cancellation`, `candidates`, `claim`,
+    `claim_attempt`, `completion`, `lease`, and `service`) under
+    `src/orm_runs/lifecycle/`.
+  - No glob re-exports, no `mod.rs`, and no visibility widened beyond the
+    owning `orm_runs` / `lifecycle` scopes (`finish_once` and
+    `load_claim_candidates` retain `pub(in crate::orm_runs)` visibility;
+    `claim_once` is `pub(super)` inside `lifecycle`).
+  - All public types, methods, error contracts, `_mssql` feature gates, and
+    fencing/leasing invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.276.0 to 0.283.0: opt-in mssql-rustls SQL Server TLS feature and internal module decompositions
 
 **Action needed** (operational, no DDL or data migration): on SQLite,
