@@ -10,6 +10,48 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.298.0
+
+`0.290.0`–`0.297.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine internal monoliths are decomposed into
+  thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and cohesive
+  submodules, with no effective visibility widened.
+  - `src/orm_runs/lifecycle.rs` (856 lines, #1323): 9-line root and 7
+    submodules under `lifecycle/` (`cancellation`, `candidates`, `claim`,
+    `claim_attempt`, `completion`, `lease`, and `service`).
+  - `src/provider_calls/result.rs` (842 lines, #1324): 10-line root and 5
+    submodules under `result/` (`checkpoint`, `continuation`,
+    `provider_session`, `test_support`, and `types`).
+  - `src/dependent_effects.rs` (876 lines, #1325): 26-line root and 3
+    production submodules under `dependent_effects/` (`evaluation`, `policy`,
+    and `types`), plus a `tests` submodule with a `registered_capabilities`
+    child.
+  - `src/providers/codex_app_server/registration.rs` (845 lines, #1327):
+    10-line root and 5 submodules under `registration/` (`bootstrap`,
+    `definition`, `identity`, `launch_profile`, and `run_limits`).
+  - `src/orm_background/terminal.rs` (792 lines, #1328): 12-line root and 4
+    submodules under `terminal/` (`commit`, `output`, `service`, and
+    `validation`).
+  - `src/harness_control_plane/graphql.rs` (875 lines, #1329): 21-line root
+    and 5 submodules under `graphql/` (`context`, `inputs`, `mutation_root`,
+    `query_root`, and `quota_validation`).
+  - `src/orm_subscription_waits/outcomes.rs` (711 lines, #1331): 7-line root
+    and 4 submodules under `outcomes/` (`close`, `persist`, `queue`, and
+    `release`).
+  - `src/provider/request.rs` (789 lines, #1330): 14-line root and 4
+    submodules under `request/` (`egress`, `stateless`, `types`, and
+    `validation`).
+  - `src/orm_approvals/wait_reconciliation.rs` (671 lines, #1332): 8-line root
+    and 4 submodules under `wait_reconciliation/` (`protection`, `reconcile`,
+    `service`, and `snapshot`).
+- No public Rust API, SemVer, GraphQL SDL, feature-gate (including
+  `provider-codex-app-server`), persistence, run lifecycle, provider-call
+  result, dependent-effect, background terminal, harness control plane,
+  subscription-wait outcome, provider request, approval wait-reconciliation,
+  or behavioral changes.
+
 ## Unreleased - 0.289.0
 
 `0.284.0`–`0.288.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

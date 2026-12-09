@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.289.0 to 0.298.0: Internal Module Decompositions
+
+**No action.** `0.290.0`–`0.297.0` are folded into this release.
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the schema-module fingerprint,
+generated DDL/schema, and persisted data are unchanged and no worker drain or
+data migration is needed beyond the `0.283.0` notes below.
+
+- **Internal structure (#506):** nine internal monoliths are split into thin
+  Rust 2018+ module roots with explicit re-exports and cohesive submodules:
+  `orm_runs/lifecycle.rs`, `provider_calls/result.rs`, `dependent_effects.rs`,
+  `providers/codex_app_server/registration.rs`, `orm_background/terminal.rs`,
+  `harness_control_plane/graphql.rs`, `orm_subscription_waits/outcomes.rs`,
+  `provider/request.rs`, and `orm_approvals/wait_reconciliation.rs`.
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, feature-gate (including `provider-codex-app-server`),
+  persistence, or behavioral changes.
+
 ## 0.283.0 to 0.289.0: internal module decompositions
 
 **No action.** `0.284.0`–`0.288.0` are folded into this release.
