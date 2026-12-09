@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.333.0
+
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+- **Internal structure (#506):** `src/orm_session_retention/finalize.rs` (481
+  lines) is decomposed into a 7-line Rust 2018+ module root (no glob
+  re-exports, no `mod.rs`) and 5 cohesive submodules under `finalize/`
+  (`cleanup`, `context`, `dependencies`, `records`, and `session`), with no
+  effective visibility widened.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence,
+  session-retention finalization, purge-verification, audit, transaction
+  boundary, error-mapping, or behavioral changes.
+
 ## Unreleased - 0.325.0
 
 `0.317.0`–`0.324.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

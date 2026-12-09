@@ -10,6 +10,12 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.333.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+`orm_session_retention/finalize` into a thin Rust 2018+ module root and
+cohesive submodules with no effective visibility widened and no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03250-to-03330-internal-module-decomposition).
+
 AI 0.325.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.317.0`–`0.324.0` are folded into this release) splits nine more internal
 monoliths (`providers/codex_app_server/protocol_wire`, `provider_calls/plan`,

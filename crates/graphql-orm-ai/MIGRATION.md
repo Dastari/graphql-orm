@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.325.0 to 0.333.0: Internal Module Decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed beyond the `0.283.0`
+notes below.
+
+- **Internal structure (#506):** `orm_session_retention/finalize.rs` is split
+  into a thin Rust 2018+ module root and cohesive submodules under
+  `orm_session_retention/finalize/` (`cleanup`, `context`, `dependencies`,
+  `records`, and `session`). No effective visibility is widened, and there are
+  no public Rust API, SemVer, GraphQL SDL, feature-gate, persistence,
+  session-retention finalization, purge-verification, audit, transaction
+  boundary, or behavioral changes.
+
 ## 0.316.0 to 0.325.0: Internal Module Decompositions
 
 **No action.** `0.317.0`–`0.324.0` are folded into this release.
