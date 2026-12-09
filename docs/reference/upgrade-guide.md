@@ -97,6 +97,14 @@ Packages (changed in bold): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0;
   `provider-codex-app-server`), persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03070-to-03170-internal-providerscodex_app_serverprotocol_wire-module-decomposition)
 
+- **No action** — AI 0.318.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes `src/provider_calls/plan.rs` into a thin Rust 2018+ module root
+  with explicit re-exports and 6 cohesive submodules (`accessors`,
+  `construction`, `frozen_tool_surface_budget_tests`, `predicates`,
+  `test_support`, and `types`) with no effective visibility widened and no
+  public Rust API, GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03070-to-03180-internal-provider_callsplan-module-decomposition)
+
 - **No action** — AI 0.307.0 (`0.299.0`–`0.306.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 internal monoliths
   (`orm_tools/media.rs`, `harness_control_plane/quota.rs`, `attachments.rs`,
