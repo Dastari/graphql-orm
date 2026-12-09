@@ -10,6 +10,25 @@ supersedes: []
 
 # Migration Guide
 
+## 0.289.0 to 0.302.0: internal `harness_control_plane/account` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, redacted account status and
+credential-custody views, interactive auth-flow state transitions,
+`status_message` contract checks, write-only `SecretString` callback and
+credential submissions, `AiHarnessAccountService` contracts, runtime behavior,
+and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/harness_control_plane/account.rs` is now a 20-line Rust 2018+ module
+    root with 5 cohesive submodules under `src/harness_control_plane/account/`
+    (`status`, `interaction`, `flow_state`, `submissions`, and `service`).
+  - The module root explicitly re-exports all 13 public items without glob
+    re-exports, `mod.rs`, or widened visibility.
+- All public types, methods, GraphQL descriptions, error contracts, feature
+  gates, and security invariants remain unchanged. No public Rust API, GraphQL
+  SDL, schema, or data migration is needed.
+
 ## 0.283.0 to 0.289.0: internal module decompositions
 
 **No action.** `0.284.0`–`0.288.0` are folded into this release.

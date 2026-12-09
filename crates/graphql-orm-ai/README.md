@@ -10,6 +10,16 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.302.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+decomposes the 769-line `src/harness_control_plane/account.rs` monolith into a
+20-line Rust 2018+ module root with 5 cohesive submodules (`status`,
+`interaction`, `flow_state`, `submissions`, and `service`) under
+`src/harness_control_plane/account/`. The module root explicitly re-exports all
+13 public items with no glob re-exports and no effective visibility widened;
+public Rust API, GraphQL SDL, persistence, and behavior are unchanged (#506).
+See the
+[migration guide](MIGRATION.md#02890-to-03020-internal-harness_control_planeaccount-module-decomposition).
+
 AI 0.289.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.284.0`–`0.288.0` are folded into this release) splits six more internal
 monoliths (`orm_provider_session/cleanup`,
