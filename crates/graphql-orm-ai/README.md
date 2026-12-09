@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.274.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) splits
+the `src/orm_background/submission.rs` monolith into a 9-line Rust 2018+ module
+root and 5 production submodules (`accept`, `ambiguity`, `prepare`, `service`,
+and `validation`) under `src/orm_background/submission/`, with explicit
+re-exports, no globs, and no visibility widened. Public Rust API, GraphQL SDL,
+persistence, and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#02560-to-02740-internal-orm_backgroundsubmission-module-decomposition).
+
 AI 0.256.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) hardens
 `crates/graphql-orm-ai/scripts/check-release-policy.sh` to enforce
 `AI_SCHEMA_MODULE_VERSION` bumps across `src/persistence.rs` and

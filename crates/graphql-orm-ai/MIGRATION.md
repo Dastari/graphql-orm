@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.256.0 to 0.274.0: internal `orm_background/submission` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, plan validation, principal
+rehydration, scope/session access authorization, egress authorization and
+durable audit logging, atomic budget reservation and uncertainty fencing,
+prepared submission binding, lease heartbeat renewal, provider acknowledgement
+validation and CAS transitions, ambiguity closure (`RecoveryRequired`),
+feature-gate invariants (`provider-openai-core`), runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.90.0`).
+
+- **Internal decomposition (#506):**
+  - `src/orm_background/submission.rs` is now a 9-line Rust 2018+ module root
+    with 5 production submodules (`accept`, `ambiguity`, `prepare`, `service`,
+    and `validation`) under `src/orm_background/submission/`.
+  - The module root explicitly re-exports
+    `OrmAiOpenAiBackgroundSubmissionService` without glob re-exports or
+    `mod.rs`, with no visibility widened.
+  - All public types, methods, error contracts, feature gates, and security
+    invariants remain unchanged.
+
+No public Rust API, GraphQL SDL, schema, or data migration is needed.
+
 ## 0.255.0 to 0.256.0: persistence submodule release-policy gate hardening
 
 **No action.** Public Rust APIs, GraphQL SDL, persistence tables, and runtime

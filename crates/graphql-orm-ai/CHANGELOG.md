@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.274.0
+
+- **Internal structure (#506):**
+  - Decomposed the 980-line `src/orm_background/submission.rs` monolith into a
+    9-line Rust 2018+ module root with explicit re-exports (no glob re-exports,
+    no `mod.rs`, no visibility widened) and 5 cohesive production submodules
+    under `src/orm_background/submission/` (`accept`, `ambiguity`, `prepare`,
+    `service`, and `validation`).
+  - No public Rust API, SemVer, GraphQL SDL, plan validation, principal
+    rehydration, access/egress authorization, atomic budget reservation or
+    uncertainty fencing, lease heartbeat renewal, CAS state transition,
+    ambiguity closure, audit logging, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.256.0
 
 - **Release policy (#506):**
