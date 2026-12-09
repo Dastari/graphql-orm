@@ -10,13 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
-AI 0.323.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
-the `src/providers/openai/provider.rs` monolith into a 9-line Rust 2018+
-module root with explicit visibility-preserving re-exports (no globs, no
-`mod.rs`) and 5 production submodules (`types`, `builder`, `options`,
-`dispatch`, and `streaming`). Public Rust API, GraphQL SDL, persistence, and
-behavior are unchanged (#506). See the
-[migration guide](MIGRATION.md#03160-to-03230-internal-openai-provider-module-decomposition).
+AI 0.325.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.317.0`–`0.324.0` are folded into this release) splits nine more internal
+monoliths (`providers/codex_app_server/protocol_wire`, `provider_calls/plan`,
+`capability_delivery/broker`, `orm_tools/consequential`, `orm_run_disposition`,
+`provider_calls/static_offering`, `providers/openai/provider`, `providers/xai`,
+and `provider_calls/retained_turn`) into Rust 2018+ module roots and cohesive
+submodules with no effective visibility widened and no public Rust API, GraphQL
+SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03160-to-03250-internal-module-decompositions).
 
 AI 0.316.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.308.0`–`0.315.0` are folded into this release) splits nine more internal

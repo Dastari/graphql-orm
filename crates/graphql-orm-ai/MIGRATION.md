@@ -10,22 +10,22 @@ supersedes: []
 
 # Migration Guide
 
-## 0.316.0 to 0.323.0: internal OpenAI provider module decomposition
+## 0.316.0 to 0.325.0: Internal Module Decompositions
 
-**No action.** Public Rust APIs, GraphQL SDL, OpenAI Responses API transport,
-request/response translation, background/retention/egress guards,
-TLS/redaction invariants, error mappings, feature-gate invariants
-(`provider-openai`, `provider-openai-core`, `provider-xai`,
-`provider-openai-compatible`), runtime behavior, and persistence schemas are
-unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data migration is
-needed.
+**No action.** `0.317.0`–`0.324.0` are folded into this release.
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the schema-module fingerprint,
+generated DDL/schema, and persisted data are unchanged and no worker drain or
+data migration is needed beyond the `0.283.0` notes below.
 
-- **Internal decomposition (#506):**
-  - `src/providers/openai/provider.rs` is now a 9-line Rust 2018+ module root
-    with 5 cohesive production submodules (`types`, `builder`, `options`,
-    `dispatch`, and `streaming`) under `src/providers/openai/provider/`. The
-    root explicitly re-exports `OpenAiProvider` without globs or `mod.rs`, and
-    no effective visibility widened.
+- **Internal structure (#506):** nine internal monoliths are split into thin
+  Rust 2018+ module roots with explicit re-exports and cohesive submodules:
+  `providers/codex_app_server/protocol_wire.rs`, `provider_calls/plan.rs`,
+  `capability_delivery/broker.rs`, `orm_tools/consequential.rs`,
+  `orm_run_disposition.rs`, `provider_calls/static_offering.rs`,
+  `providers/openai/provider.rs`, `providers/xai.rs`, and
+  `provider_calls/retained_turn.rs`. No effective visibility is widened, and
+  there are no public Rust API, GraphQL SDL, feature-gate, persistence, or
+  behavioral changes.
 
 ## 0.307.0 to 0.316.0: Internal Module Decompositions
 
