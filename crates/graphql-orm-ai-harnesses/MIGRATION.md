@@ -3,12 +3,30 @@ title: "graphql-orm-ai-harnesses migration guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-06
-review_by: 2027-06-06
+last_reviewed: 2026-12-09
+review_by: 2027-06-09
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.4.0 to 0.5.0: opt-in mssql-rustls SQL Server TLS pass-through feature
+
+**No action** for existing hosts.
+
+- **New opt-in feature (`#1306`):** `graphql-orm-ai-harnesses` now exposes
+  `mssql-rustls`, mirroring `graphql-orm` (`#1037`) and `graphql-orm-ai`
+  (`#1295`).
+  - Keep `features = ["mssql"]` (with `default-features = false`) to stay on
+    `tiberius/native-tls`.
+  - Switch to `features = ["mssql-rustls"]` (with `default-features = false`)
+    to forward `graphql-orm-ai/mssql-rustls` and build with `tiberius/rustls`
+    and `ring` without `async-native-tls`, `native-tls`, `openssl-sys`,
+    `aws-lc-rs`, or `aws-lc-sys`.
+  - Enabling both `mssql` and `mssql-rustls` together, enabling the internal
+    `_mssql` feature without one of the two public SQL Server TLS features, or
+    combining either SQL Server feature with `sqlite` or `postgres` fails
+    closed at compile time.
 
 ## 0.2.0 to 0.4.0: Selective harness discovery resolution
 

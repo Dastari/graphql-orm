@@ -3,12 +3,42 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-09
 review_by: 2027-06-08
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.289.0
+
+`0.284.0`–`0.288.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** six internal monoliths are decomposed into
+  thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and cohesive
+  submodules, with no effective visibility widened.
+  - `src/orm_provider_session/cleanup.rs` (755 lines, #1315): 9-line root and 5
+    submodules under `cleanup/` (`require`, `claim`, `quarantine`, `complete`,
+    and `retry`).
+  - `src/orm_session_retention/expired_checkpoints.rs` (695 lines, #1316):
+    8-line root and 6 submodules under `expired_checkpoints/` (`context`,
+    `final_output`, `purge`, `selection`, `tool_graph`, and `validation`).
+  - `src/orm_tools/execution.rs` (845 lines, #1317): 7-line root and 5
+    submodules under `execution/` (`entry`, `prepare`, `start`, `dispatch`, and
+    `finalization`).
+  - `src/orm_tools/broker.rs` (800 lines, #1318): 6-line root and 4 submodules
+    under `broker/` (`dispatch`, `operations`, `projection`, and
+    `static_tool`).
+  - `src/providers/grok_acp.rs` (914 lines, #1319): 19-line root, 3 production
+    submodules under `grok_acp/` (`protocol`, `sdk_broker`, and `usage`), and 2
+    unit-test submodules (`tests_sdk_broker` and `tests_usage`).
+  - `src/orm_background/graph.rs` (848 lines, #1321): 21-line root and 4
+    submodules under `graph/` (`claim_graph`, `identity`, `recovery`, and
+    `validation`).
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence, retention,
+  provider-session cleanup, tool broker or execution, `provider-grok-acp`
+  protocol, background claim-graph, or behavioral changes.
 
 ## Unreleased - 0.283.0
 

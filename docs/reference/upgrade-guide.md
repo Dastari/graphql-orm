@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-09
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -70,7 +70,31 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.322.0**; **`graphql-orm-macros` 0.322.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.283.0**; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.323.0**; **`graphql-orm-macros` 0.323.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.289.0**; **`graphql-orm-ai-harnesses` 0.5.0**; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+- **No action** — AI 0.289.0 (`0.284.0`–`0.288.0` folded into this release;
+  `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 6 internal monoliths
+  (`orm_provider_session/cleanup.rs`, `orm_session_retention/expired_checkpoints.rs`,
+  `orm_tools/execution.rs`, `orm_tools/broker.rs`, `providers/grok_acp.rs`, and
+  `orm_background/graph.rs`) into Rust 2018+ module roots and cohesive
+  submodules with no effective visibility widened and no public Rust API,
+  GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02830-to-02890-internal-module-decompositions)
+
+- **No action** — ai-harnesses 0.5.0 adds the opt-in `mssql-rustls` SQL Server
+  TLS pass-through feature. It mirrors `graphql-orm-ai` (`#1295`) and forwards
+  `graphql-orm-ai/mssql-rustls` (`tiberius/rustls` with `ring`; no native TLS,
+  OpenSSL, or `aws-lc-sys`). `mssql` stays on `native-tls`, and enabling both
+  features together fails at compile time (fixes #1306).
+  [Migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#040-to-050-opt-in-mssql-rustls-sql-server-tls-pass-through-feature)
+
+- **No action** — ORM/macros 0.323.0 adds an optional
+  `mssql_feature = "<feature-name>"` argument to
+  `#[backend_selected_graphql_entity(...)]` (defaulting to `"mssql"`,
+  byte-identical when omitted) with compile-time feature-name validation, so
+  companion crates that expose both `mssql` and `mssql-rustls` through a shared
+  internal feature such as `_mssql` can use the macro directly (fixes #1307).
+  [ORM migration](../../MIGRATION.md#03230-custom-sql-server-feature-selection-in-backend_selected_graphql_entity)
 
 - **Action needed** — AI 0.283.0 (`0.277.0`–`0.282.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` `0.90.0` -> `0.91.0`): stop or drain active AI

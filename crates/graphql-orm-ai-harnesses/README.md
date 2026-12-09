@@ -3,8 +3,8 @@ title: "graphql-orm-ai-harnesses"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-06
-review_by: 2027-06-06
+last_reviewed: 2026-12-09
+review_by: 2027-06-09
 supersedes: []
 ---
 
@@ -19,7 +19,7 @@ Keeping concrete CLI drivers in this companion crate (`graphql-orm-ai-harnesses
 isolated from local executable probing, fixed-argv updater execution, and
 optional local-log scanning.
 
-## Scope and honest capability matrix (`0.4.0`)
+## Scope and honest capability matrix (`0.5.0`)
 
 Every built-in driver executes **only** subcommands verified via `--help`
 against a specific CLI version (recorded in `ReviewedCliCommands`), runs child
@@ -84,7 +84,8 @@ feature required by `graphql-orm-ai`:
 
 - `sqlite` (default)
 - `postgres`
-- `mssql`
+- `mssql` (forwards `graphql-orm-ai/mssql`, using `tiberius/native-tls`)
+- `mssql-rustls` (opt-in; forwards `graphql-orm-ai/mssql-rustls`, using `tiberius/rustls` with `ring` and without `native-tls`, OpenSSL, or `aws-lc-sys`; mutually exclusive with `mssql`)
 
 Enable `local-transcript-scan` explicitly only when a deployment opts into
 reading local CLI transcript JSONL files. Never run `--all-features`.
