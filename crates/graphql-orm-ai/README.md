@@ -10,13 +10,16 @@ supersedes: []
 
 # graphql-orm-ai
 
-AI 0.332.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
-the `src/orm_checkpoints/native/source_validation.rs` monolith into a 7-line
-Rust 2018+ module root (no globs, no `mod.rs`) and 5 production submodules
-(`entrypoint`, `envelope`, `candidate`, `outcomes`, and `control_receipt`).
-Public Rust API, GraphQL SDL, persistence, and behavior are unchanged (#506).
+AI 0.334.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.326.0`–`0.333.0` are folded into this release) splits nine more internal
+monoliths (`orm_attachments/lifecycle`, `provider_calls/dynamic_tools`,
+`orm_session_retention/checkpoints`, `budget`, `providers/openai_webhooks`,
+`orm_checkpoints/supervised_turn`, `orm_checkpoints/native/source_validation`,
+`orm_session_retention/finalize`, and `orm_runs/tool_calls/start`) into Rust
+2018+ module roots and cohesive submodules with no effective visibility widened
+and no public Rust API, GraphQL SDL, persistence, or behavioral changes (#506).
 See the
-[migration guide](MIGRATION.md#03250-to-03320-internal-orm_checkpointsnativesource_validation-module-decomposition).
+[migration guide](MIGRATION.md#03250-to-03340-internal-module-decompositions).
 
 AI 0.325.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.317.0`–`0.324.0` are folded into this release) splits nine more internal

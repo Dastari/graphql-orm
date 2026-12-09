@@ -70,15 +70,25 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.325.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.334.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
-- **No action** — AI 0.332.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes the internal `orm_checkpoints/native/source_validation.rs`
-  monolith into a thin Rust 2018+ module root and 5 production submodules
-  (`entrypoint`, `envelope`, `candidate`, `outcomes`, and `control_receipt`)
-  with no effective visibility widened and no public Rust API, GraphQL SDL,
-  persistence, or behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03250-to-03320-internal-orm_checkpointsnativesource_validation-module-decomposition)
+- **No action** — AI 0.334.0 (`0.326.0`–`0.333.0` folded into this release;
+  `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 more internal
+  monoliths (`orm_attachments/lifecycle.rs`, `provider_calls/dynamic_tools.rs`,
+  `orm_session_retention/checkpoints.rs`, `budget.rs`,
+  `providers/openai_webhooks.rs`, `orm_checkpoints/supervised_turn.rs`,
+  `orm_checkpoints/native/source_validation.rs`,
+  `orm_session_retention/finalize.rs`, and `orm_runs/tool_calls/start.rs`)
+  into Rust 2018+ module roots and cohesive submodules with no effective
+  visibility widened and no public Rust API, GraphQL SDL, persistence, or
+  behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03250-to-03340-internal-module-decompositions)
+
+### workspace-2026.12.09.4
+
+Commit `a2640c9d0f38` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.09.4)
+
+Packages (changed in bold): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.325.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
 - **No action** — AI 0.325.0 (`0.317.0`–`0.324.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 more internal
@@ -91,54 +101,6 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   no public Rust API, GraphQL SDL, persistence, or behavioral changes (refs
   #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03160-to-03250-internal-module-decompositions)
-
-- **No action** — AI 0.326.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes `src/orm_attachments/lifecycle.rs` into a 7-line Rust 2018+ module
-  root and 5 cohesive production submodules (`service`, `list`,
-  `create_upload`, `finalize_upload`, and `remove`) using `pub(super)` helpers
-  with no glob re-exports, no effective visibility widened, and no public Rust
-  API, GraphQL SDL, persistence, or behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03160-to-03260-internal-orm_attachmentslifecycle-module-decomposition)
-
-- **No action** — AI 0.327.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes the internal `provider_calls/dynamic_tools.rs` monolith into a
-  thin Rust 2018+ module root and 4 production submodules (`delivery`,
-  `execution`, `respond`, and `responder`) with explicit visibility-preserving
-  re-exports and no effective visibility widened, with no public Rust API,
-  GraphQL SDL, persistence, or behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03160-to-03270-internal-provider_callsdynamic_tools-module-decomposition)
-
-- **No action** — AI 0.328.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes `src/orm_session_retention/checkpoints.rs` into a thin Rust 2018+
-  module root with explicit visibility-preserving re-export and 4 cohesive
-  submodules (`context`, `prerequisites`, `purge`, and `run_graph`) with no
-  effective visibility widened and no public Rust API, GraphQL SDL,
-  persistence, or behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03160-to-03280-internal-orm_session_retentioncheckpoints-module-decomposition)
-
-- **No action** — AI 0.329.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes `src/budget.rs` into a 17-line Rust 2018+ module root with
-  explicit visibility-preserving re-exports, 4 cohesive production submodules
-  (`reconciliation`, `reservation`, `service`, and `types`), and 1 unit-test
-  submodule (`tests`), with no public Rust API, GraphQL SDL, persistence, or
-  behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03160-to-03290-internal-budget-module-decomposition)
-
-- **No action** — AI 0.330.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes `src/providers/openai_webhooks.rs` into a 17-line Rust 2018+
-  module root with explicit visibility-preserving re-exports, 6 cohesive
-  production submodules (`event`, `headers`, `limits`, `payload`, `signature`,
-  and `verifier`), and 1 unit-test submodule (`tests`), with no public Rust
-  API, feature-gate, GraphQL SDL, persistence, or behavioral changes (refs
-  #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03160-to-03300-internal-providersopenai_webhooks-module-decomposition)
-
-- **No action** — AI 0.331.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes `src/orm_checkpoints/supervised_turn.rs` into a thin Rust 2018+
-  module root and 4 cohesive submodules (`adopt`, `envelope`, `persist`, and
-  `validation`) with no effective visibility widened and no public Rust API,
-  GraphQL SDL, persistence, or behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03160-to-03310-internal-orm_checkpointssupervised_turn-module-decomposition)
 
 - **No action** — AI 0.316.0 (`0.308.0`–`0.315.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 internal monoliths
