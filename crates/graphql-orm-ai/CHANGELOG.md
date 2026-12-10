@@ -10,6 +10,25 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.398.0
+
+- **Internal structure (#506):**
+  - Decomposed the 406-line `src/entity_references/dispatch.rs` monolith into
+    an 18-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 4 cohesive submodules
+    under `src/entity_references/dispatch/` (`references`, `request`,
+    `resolution`, and `#[cfg(test)]`-gated `test_support`).
+  - No effective visibility widened: `ModelDispatchReferences`,
+    `ModelDispatchRequest`, and their public methods remain `pub`;
+    `withheld`, `resolve`, `into_unavailable_parts`, `expire_for_test`, and
+    `resolved_for_test` retain their exact `pub(crate)` visibility and
+    `#[cfg]` gates; `DispatchSlot`, `dispatch_slots`, and `assemble` remain
+    private to `resolution`; and struct fields remain private to their owning
+    submodules.
+  - No public Rust API, SemVer, GraphQL SDL, authorization, redaction,
+    delivery-age, error-mapping, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.388.0
 
 - **Internal structure (#506):**
