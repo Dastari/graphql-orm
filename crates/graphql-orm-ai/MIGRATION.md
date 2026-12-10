@@ -10,6 +10,19 @@ supersedes: []
 
 # Migration Guide
 
+## 0.343.0 to 0.350.0: internal `provider/dynamic_tools` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, redacting `Debug`
+implementations, feature-gate invariants, runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data
+migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/provider/dynamic_tools.rs` is now a 17-line Rust 2018+ module root
+    with 5 cohesive production submodules (`call`, `failure`, `invalid_call`,
+    `responder`, and `result`) under `src/provider/dynamic_tools/`. No glob
+    re-exports or `mod.rs` are used, and no effective visibility is widened.
+
 ## 0.334.0 to 0.343.0: internal module decompositions
 
 **No action.** `0.335.0`–`0.342.0` are folded into this release.
