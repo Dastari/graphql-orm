@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.352.0 to 0.367.0: internal `orm_approvals/request` module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):**
+  `src/orm_approvals/request.rs` is split into a 7-line Rust 2018+ module root
+  (no glob re-exports, no `mod.rs`) and 5 cohesive submodules under
+  `src/orm_approvals/request/` (`binding`, `entry`, `parked_wait`, `prepare`,
+  and `submit`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, approval request, parked-provider-wait preparation, binding
+  validation, authorization, fencing, transaction-boundary, error-mapping,
+  persistence, or behavioral changes.
+
 ## 0.343.0 to 0.352.0: internal module decompositions
 
 **No action.** `0.344.0`–`0.351.0` are folded into this release.

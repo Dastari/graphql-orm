@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.367.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+`src/orm_approvals/request.rs` into a thin Rust 2018+ module root and 5
+cohesive submodules (`binding`, `entry`, `parked_wait`, `prepare`, and
+`submit`) with no effective visibility widened and no public Rust API, GraphQL
+SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03520-to-03670-internal-orm_approvalsrequest-module-decomposition).
+
 AI 0.352.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.344.0`–`0.351.0` are folded into this release) splits nine more internal
 monoliths (`run_state`, `orm_configuration/provider_profiles`,

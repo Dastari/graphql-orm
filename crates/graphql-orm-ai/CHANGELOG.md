@@ -10,6 +10,24 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.367.0
+
+- **Internal structure (#506):**
+  - Decomposed the 479-line `src/orm_approvals/request.rs` monolith into a
+    7-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive submodules under `src/orm_approvals/request/` (`binding`, `entry`,
+    `parked_wait`, `prepare`, and `submit`).
+  - Preserved exact effective visibility (`request_approval` remains `pub`;
+    `request_approval_with_id`, `request_parked_approval_with_id`, and
+    `request_prepared_native_approval_with_id` remain `pub(crate)`;
+    `require_registered_binding` remains visible only to `orm_approvals`;
+    `request_approval_inner`, `prepare_approval_request`, and
+    `prepare_parked_provider_wait` remain private/`pub(super)` within `request`
+    only). No public Rust API, SemVer, GraphQL SDL, approval request,
+    parked-provider-wait preparation, binding validation, authorization,
+    fencing, transaction-boundary, error-mapping, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.352.0
 
 `0.344.0`–`0.351.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
