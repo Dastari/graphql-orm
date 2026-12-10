@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.381.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+`src/providers/codex_app_server/provider.rs` into a thin Rust 2018+ module root
+and 6 cohesive submodules (`adapter`, `ai_provider`, `capabilities`,
+`deletion`, `sessions`, and `stream`) with no effective visibility widened and
+no public Rust API, GraphQL SDL, persistence, or behavioral changes (#506). See
+the
+[migration guide](MIGRATION.md#03700-to-03810-internal-codex-app-server-provider-module-decomposition).
+
 AI 0.370.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.362.0`–`0.369.0` are folded into this release) splits nine more internal
 monoliths (`session_triage`, `orm_subscription_waits/adoption`,

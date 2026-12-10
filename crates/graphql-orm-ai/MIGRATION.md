@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.370.0 to 0.381.0: internal codex app-server provider module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no schema, data, or API migration or worker drain is needed.
+
+- **Internal structure (#506):** `src/providers/codex_app_server/provider.rs` is
+  now an 8-line Rust 2018+ module root with explicit visibility-preserving
+  re-exports delegating to 6 cohesive submodules under
+  `src/providers/codex_app_server/provider/` (`adapter`, `ai_provider`,
+  `capabilities`, `deletion`, `sessions`, and `stream`). No glob re-exports or
+  `mod.rs` are used, and no effective visibility is widened.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, provider lifecycle,
+  streaming, session deletion, persistence, or behavioral changes.
+
 ## 0.361.0 to 0.370.0
 
 **No action.** `0.362.0`–`0.369.0` are folded into this release.

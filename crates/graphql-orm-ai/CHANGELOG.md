@@ -10,6 +10,26 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.381.0
+
+- **Internal structure (#506):**
+  - Decomposed the 458-line `src/providers/codex_app_server/provider.rs`
+    monolith into an 8-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) with explicit visibility-preserving re-exports delegating to 6
+    cohesive submodules under `src/providers/codex_app_server/provider/`
+    (`adapter`, `ai_provider`, `capabilities`, `deletion`, `sessions`, and
+    `stream`).
+  - Preserved `AiCodexAppServerProvider`,
+    `AiCodexAppServerProviderSessionDeletionService`, the redacting `Debug`
+    implementation, `AiProvider` and `AiProviderSessionDeletionService`
+    implementations, capability and tool-result image/source checks, turn and
+    dynamic-tool streaming dispatch, empty provider-session creation and
+    discarding, `provider-codex-app-server` feature gating, and exact effective
+    visibility (nothing widened; `pool` remains scoped to
+    `providers::codex_app_server`). No public Rust API, SemVer, GraphQL SDL,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.370.0
 
 `0.362.0`–`0.369.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
