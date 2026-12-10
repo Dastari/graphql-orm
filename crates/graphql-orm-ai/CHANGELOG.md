@@ -10,16 +10,48 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.350.0
+## Unreleased - 0.352.0
 
-- **Internal structure (#506):**
-  - Decomposed the 567-line `src/provider/dynamic_tools.rs` monolith into a
-    17-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
-    cohesive production submodules under `src/provider/dynamic_tools/`
-    (`call`, `failure`, `invalid_call`, `responder`, and `result`).
-  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
-    redacting `Debug`, feature-gate, persistence, or behavioral changes.
-    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+`0.344.0`–`0.351.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine more internal monoliths are decomposed
+  into thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and
+  cohesive submodules, with no effective visibility widened.
+  - `src/run_state.rs` (578 lines, #1384): 14-line root and 4 submodules under
+    `run_state/` (`failure`, `lease`, `retry`, and `state`).
+  - `src/orm_configuration/provider_profiles.rs` (509 lines, #1386): 6-line
+    root and 4 submodules under `provider_profiles/` (`read`, `upsert`,
+    `set_credential`, and `remove_credential`).
+  - `src/orm_tools/types.rs` (613 lines, #1385): 23-line root and 5 submodules
+    under `types/` (`consequential`, `context`, `egress_route`, `internal`, and
+    `outcomes`).
+  - `src/orm_restore/attachment_audit.rs` (525 lines, #1389): 10-line root and
+    5 submodules under `attachment_audit/` (`types`, `audit`,
+    `attachment_validation`, `artifact_validation`, and `helpers`).
+  - `src/orm_attachments/artifact_cleanup.rs` (480 lines, #1388): 9-line root
+    and 5 submodules under `artifact_cleanup/` (`candidates`, `claim`,
+    `eligibility`, `external`, and `finish`).
+  - `src/orm_checkpoints/supervised_batch.rs` (476 lines, #1390): 8-line root
+    and 6 submodules under `supervised_batch/` (`entry`, `envelope`,
+    `continuation`, `records`, `evidence`, and `authority`).
+  - `src/provider/dynamic_tools.rs` (567 lines, #1391): 17-line root and 5
+    submodules under `dynamic_tools/` (`call`, `failure`, `invalid_call`,
+    `responder`, and `result`).
+  - `src/providers/codex_app_server/turn_input.rs` (554 lines, #1393): 13-line
+    root with explicit visibility-preserving re-exports and 5 submodules under
+    `turn_input/` (`conversion`, `dispatch`, `reference_delivery`, `types`, and
+    `validation`).
+  - `src/custody_field_policy.rs` (549 lines, #1392): 22-line root, a
+    production submodule (`policy`), and split SQLite unit-test submodules
+    (`tests` and `tests_support`) under `custody_field_policy/`.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate (including
+  `provider-codex-app-server`), persistence, run-state transition, lease and
+  fencing, retry admission, provider-profile authorization, recent-MFA,
+  credential-secret cleanup, ORM tool outcome, restore attachment audit,
+  artifact cleanup, supervised batch adoption, dynamic-tool redaction, turn
+  input validation, custody field-policy decision, transaction-boundary,
+  error-mapping, or behavioral changes.
 
 ## Unreleased - 0.343.0
 

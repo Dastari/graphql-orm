@@ -10,18 +10,21 @@ supersedes: []
 
 # Migration Guide
 
-## 0.343.0 to 0.350.0: internal `provider/dynamic_tools` module decomposition
+## 0.343.0 to 0.352.0: internal module decompositions
 
-**No action.** Public Rust APIs, GraphQL SDL, redacting `Debug`
-implementations, feature-gate invariants, runtime behavior, and persistence
-schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data
-migration is needed.
+**No action.** `0.344.0`–`0.351.0` are folded into this release.
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the schema-module fingerprint,
+generated DDL/schema, and persisted data are unchanged and no worker drain or
+data migration is needed beyond the `0.283.0` notes below.
 
-- **Internal decomposition (#506):**
-  - `src/provider/dynamic_tools.rs` is now a 17-line Rust 2018+ module root
-    with 5 cohesive production submodules (`call`, `failure`, `invalid_call`,
-    `responder`, and `result`) under `src/provider/dynamic_tools/`. No glob
-    re-exports or `mod.rs` are used, and no effective visibility is widened.
+- **Internal structure (#506):** nine internal monoliths are split into thin
+  Rust 2018+ module roots with cohesive submodules: `run_state.rs`,
+  `orm_configuration/provider_profiles.rs`, `orm_tools/types.rs`,
+  `orm_restore/attachment_audit.rs`, `orm_attachments/artifact_cleanup.rs`,
+  `orm_checkpoints/supervised_batch.rs`, `provider/dynamic_tools.rs`,
+  `providers/codex_app_server/turn_input.rs`, and `custody_field_policy.rs`.
+  No effective visibility is widened, and there are no public Rust API, GraphQL
+  SDL, feature-gate, persistence, or behavioral changes.
 
 ## 0.334.0 to 0.343.0: internal module decompositions
 
