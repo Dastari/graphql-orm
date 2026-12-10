@@ -10,6 +10,38 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.388.0
+
+- **Internal structure (#506):**
+  - Decomposed the 447-line `src/rules/constraints.rs` monolith into an
+    11-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 4 cohesive submodules
+    under `src/rules/constraints/` (`budget`, `enums`, `limits`, and `set`).
+  - No effective visibility widened: all 5 public types and their public
+    methods remain `pub`, `AiRuleBudgetCeilings::validate`,
+    `AiRuleBudgetCeilings::narrow`, and `budget_is_no_broader` stay scoped
+    `pub(super)` within `rules::constraints`, and `minimum_optional`,
+    `intersect_optional_sets`, and `optional_set_is_subset` remain private.
+  - No public Rust API, SemVer, GraphQL SDL, rule constraint validation,
+    narrowing, bounds, serde/GraphQL attribute, error mapping, ordering,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.387.0
+
+- **Internal structure (#506):**
+  - Decomposed the 448-line `src/orm_sessions/service.rs` monolith into an
+    11-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 6
+    cohesive production submodules under `src/orm_sessions/service/`
+    (`access`, `builders`, `inbox`, `protection`, `session_service`, and
+    `types`).
+  - No effective visibility widened; `OrmAiSessionService` struct fields and
+    builders, session lifecycle/creation/rename/archive/event/message trait
+    delegations, authorization/scoping, content protection, inbox watermark
+    reads, error mappings, ordering, transaction boundaries, GraphQL SDL,
+    feature gates, persistence, and runtime behavior are unchanged.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.386.0
 
 - **Internal structure (#506):**
@@ -22,6 +54,97 @@ supersedes: []
     `WireCapture` `Debug` output, feature-gate, error-mapping, ordering,
     persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
     `0.91.0`.
+
+## Unreleased - 0.385.0
+
+- **Internal structure (#506):**
+  - Decomposed the 449-line `src/orm_tools/application.rs` monolith into a
+    9-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 5 cohesive submodules under
+    `src/orm_tools/application/` (`access`, `classification`, `native_blocked`,
+    `protection`, and `service`).
+  - Preserved exact effective visibility (`OrmAiApplicationToolCallService`,
+    `new`, and `classify_tool_call` remain `pub`; previously `pub(super)` fields
+    and methods remain scoped to `crate::orm_tools`; `pub(crate)` methods remain
+    `pub(crate)`). No public Rust API, SemVer, GraphQL SDL, tool
+    classification, approval/policy gating, access rehydration, content
+    protection, error-mapping, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.384.0
+
+- **Internal structure (#506):**
+  - Decomposed the 453-line `src/orm_background/receipts.rs` monolith into a
+    13-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive submodules under `src/orm_background/receipts/` (`matching`,
+    `query`, `recovery`, `terminal`, and `validation`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    webhook receipt matching, terminal commitment, duplicate closure, recovery
+    closure, CAS/fencing, audit emission, error mapping, transaction-boundary,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.383.0
+
+- **Internal structure (#506):**
+  - Decomposed the 456-line `src/orm_coordinator/boundaries.rs` monolith into a
+    13-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 5 cohesive submodules under
+    `src/orm_coordinator/boundaries/` (`output_writer`, `provider_turn`,
+    `rule_resolver`, `run_control`, and `tool_executor`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    authorization, fencing, boundary enforcement, transaction/CAS check, error
+    mapping, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.382.0
+
+- **Internal structure (#506):**
+  - Decomposed the 457-line `src/control_plane.rs` monolith into a 20-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`), 3 cohesive production submodules under
+    `src/control_plane/` (`roots`, `derivation`, and `admission`), and a
+    `tests` submodule (`src/control_plane/tests.rs`).
+  - No effective visibility widened; `ai_control_plane_root_fields` remains
+    `pub`, crate-internal control-plane helpers and `AI_CONTROL_PLANE_ROOT_TYPES`
+    keep `pub(crate)` visibility, and SDL root-field derivation helpers stay
+    scoped to `control_plane` via `pub(super)`.
+  - No public Rust API, SemVer, GraphQL SDL (camelCase or PascalCase),
+    control-plane root derivation, tool-document admission, exact operation
+    matching, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.381.0
+
+- **Internal structure (#506):**
+  - Decomposed the 458-line `src/providers/codex_app_server/provider.rs`
+    monolith into an 8-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) with explicit visibility-preserving re-exports delegating to 6
+    cohesive submodules under `src/providers/codex_app_server/provider/`
+    (`adapter`, `ai_provider`, `capabilities`, `deletion`, `sessions`, and
+    `stream`).
+  - Preserved `AiCodexAppServerProvider`,
+    `AiCodexAppServerProviderSessionDeletionService`, the redacting `Debug`
+    implementation, `AiProvider` and `AiProviderSessionDeletionService`
+    implementations, capability and tool-result image/source checks, turn and
+    dynamic-tool streaming dispatch, empty provider-session creation and
+    discarding, `provider-codex-app-server` feature gating, and exact effective
+    visibility (nothing widened; `pool` remains scoped to
+    `providers::codex_app_server`). No public Rust API, SemVer, GraphQL SDL,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.380.0
+
+- **Internal structure (#506):**
+  - Decomposed the 525-line `src/provider/background.rs` monolith into an
+    11-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 3
+    cohesive production submodules under `src/provider/background/`
+    (`observation`, `retrieval`, and `submission`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    background binding/submission/observation/retrieval validation, redacting
+    `Debug` implementations, serde attributes, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
 
 ## Unreleased - 0.379.0
 
