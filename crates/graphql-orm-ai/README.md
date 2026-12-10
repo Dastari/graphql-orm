@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.357.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the `src/orm_tool_result_preview.rs` monolith into an 11-line Rust 2018+ module
+root (no globs, no `mod.rs`), 4 production submodules (`admission`, `helpers`,
+`preview`, and `service`), and 1 unit-test submodule (`tests`). Public Rust
+API, GraphQL SDL, persistence, and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#03430-to-03570-internal-orm_tool_result_preview-module-decomposition).
+
 AI 0.343.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.335.0`–`0.342.0` are folded into this release) splits nine more internal
 monoliths (`orm_attachments/upload`, `providers/openai/normalizer`,

@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.357.0
+
+- **Internal structure (#506):**
+  - Decomposed the 543-line `src/orm_tool_result_preview.rs` monolith into an
+    11-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) with 4
+    cohesive production submodules (`admission`, `helpers`, `preview`, and
+    `service`) and 1 unit-test submodule (`tests`) under
+    `src/orm_tool_result_preview/`.
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    content-protection, size-cap (`MAXIMUM_BROWSER_ARGUMENT_BYTES`), JSON
+    shape/depth, safe-failure extraction, classification, authorization,
+    error-mapping, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.343.0
 
 `0.335.0`–`0.342.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
