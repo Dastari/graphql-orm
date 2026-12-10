@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.343.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_session_triage/reads` monolith into a thin Rust 2018+ module
+root and 5 cohesive production submodules (`batch`, `list`, `scans`, `single`,
+and `triage_maps`) with no effective visibility widened and no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03250-to-03430-internal-orm_session_triagereads-module-decomposition).
+
 AI 0.325.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.317.0`–`0.324.0` are folded into this release) splits nine more internal
 monoliths (`providers/codex_app_server/protocol_wire`, `provider_calls/plan`,

@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.343.0
+
+- **Internal structure (#506):**
+  - Decomposed the 563-line `src/orm_session_triage/reads.rs` monolith into a
+    10-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive production submodules under `src/orm_session_triage/reads/`
+    (`batch`, `list`, `scans`, `single`, and `triage_maps`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    batch/list bound (`MAXIMUM_BATCH_SESSION_IDS`/`MAXIMUM_LIST_LIMIT`),
+    owner/visibility/tenant isolation, cursor/pagination/sorting, error
+    mapping, transaction boundary, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.325.0
 
 `0.317.0`–`0.324.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
