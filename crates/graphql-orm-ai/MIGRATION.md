@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.352.0 to 0.365.0: internal orm_session_retention/native_checkpoints module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):**
+  `src/orm_session_retention/native_checkpoints.rs` is split into an 11-line
+  Rust 2018+ module root (no glob re-exports, no `mod.rs`) with explicit
+  visibility-preserving re-exports and 6 cohesive submodules under
+  `src/orm_session_retention/native_checkpoints/` (`group`, `records`,
+  `lifecycle`, `cohort`, `binding`, and `validate`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, feature-gate, persistence, native-checkpoint retention grouping,
+  hash validation, attempt-outcome verification, ordering, transaction/query
+  semantics, error mapping, or behavioral changes.
+
 ## 0.343.0 to 0.352.0: internal module decompositions
 
 **No action.** `0.344.0`–`0.351.0` are folded into this release.

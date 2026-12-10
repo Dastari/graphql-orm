@@ -10,6 +10,24 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.365.0
+
+- **Internal structure (#506):**
+  - Decomposed the 500-line `src/orm_session_retention/native_checkpoints.rs`
+    monolith into an 11-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) with explicit visibility-preserving re-exports and 6 cohesive
+    submodules under `src/orm_session_retention/native_checkpoints/` (`group`,
+    `records`, `lifecycle`, `cohort`, `binding`, and `validate`).
+  - Preserved exact effective visibility (`SOURCE`, `OUTCOME`, `is_native`,
+    `group`, and `validate` remain visible only within
+    `orm_session_retention`; `hash`, `attempt_outcome`, and extracted
+    validation helpers stay private or `pub(super)` within
+    `native_checkpoints`). No public Rust API, SemVer, GraphQL SDL,
+    native-checkpoint retention grouping, hash validation, attempt-outcome
+    verification, ordering, transaction/query semantics, error mapping,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.352.0
 
 `0.344.0`–`0.351.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

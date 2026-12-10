@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.365.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+`src/orm_session_retention/native_checkpoints.rs` into an 11-line Rust 2018+
+module root (no glob re-exports, no `mod.rs`) with explicit
+visibility-preserving re-exports and 6 cohesive submodules (`group`, `records`,
+`lifecycle`, `cohort`, `binding`, and `validate`) with no effective visibility
+widened and no public Rust API, GraphQL SDL, persistence, or behavioral changes
+(#506). See the
+[migration guide](MIGRATION.md#03520-to-03650-internal-orm_session_retentionnative_checkpoints-module-decomposition).
+
 AI 0.352.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.344.0`–`0.351.0` are folded into this release) splits nine more internal
 monoliths (`run_state`, `orm_configuration/provider_profiles`,
