@@ -70,15 +70,19 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.352.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.361.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
-- **No action** — AI 0.359.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes the internal `subscription_waits.rs` monolith into a thin Rust
-  2018+ module root with cohesive production (`descriptor`, `event`,
-  `registry`, `source`, `validation`) and unit-test (`tests`) submodules with
+- **No action** — AI 0.361.0 (`0.353.0`–`0.360.0` folded into this release;
+  `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 more internal
+  monoliths (`orm_runs/dependents.rs`, `providers/openai/background.rs`,
+  `orm_configuration/policies.rs`, `proposals.rs`,
+  `orm_tool_result_preview.rs`, `orm_coordinator/execution.rs`,
+  `subscription_waits.rs`, `orm_session_retention/validation.rs`, and
+  `runtime/tools.rs`) into Rust 2018+ module roots and cohesive submodules with
   no effective visibility widened and no public Rust API, GraphQL SDL,
-  persistence, or behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03520-to-03590-internal-subscription_waits-module-decomposition)
+  persistence, or behavioral changes (refs #506; PRs #1394, #1395, #1396,
+  #1398, #1399, #1400, #1401, #1402, #1403).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03520-to-03610-internal-module-decompositions)
 - **No action** — AI 0.352.0 (`0.344.0`–`0.351.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 more internal
   monoliths (`run_state.rs`, `orm_configuration/provider_profiles.rs`,
@@ -97,13 +101,6 @@ Commit `51936bf26d74` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.343.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
-- **No action** — AI 0.353.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes the internal `orm_runs/dependents.rs` monolith into a thin Rust
-  2018+ module root and 5 production submodules (`approvals`, `candidates`,
-  `close`, `dispatch`, and `quarantine`) with no effective visibility widened
-  and no public Rust API, GraphQL SDL, persistence, or behavioral changes
-  (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03430-to-03530-internal-orm_runsdependents-module-decomposition)
 - **No action** — AI 0.343.0 (`0.335.0`–`0.342.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 more internal
   monoliths (`orm_attachments/upload.rs`, `providers/openai/normalizer.rs`,
