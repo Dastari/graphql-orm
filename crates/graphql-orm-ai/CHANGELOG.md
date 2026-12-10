@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.362.0
+
+- **Internal structure (#506):**
+  - Decomposed the 465-line `src/session_triage.rs` monolith into a 24-line
+    Rust 2018+ module root (no glob re-exports, no `mod.rs`) with four cohesive
+    submodules (`inputs`, `service`, `views`, and `wakeup`) under
+    `src/session_triage/`.
+  - Preserved exact effective visibility and all public Rust types, traits
+    (`AiSessionTriageService`, `AiSessionSnoozeWakeupService`),
+    `graphql_case_pascal` attributes, GraphQL SDL (camelCase and PascalCase),
+    doc comments, persistence contracts (`AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`), and runtime behavior.
+
 ## Unreleased - 0.352.0
 
 `0.344.0`–`0.351.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
