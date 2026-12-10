@@ -10,6 +10,19 @@ supersedes: []
 
 # Migration Guide
 
+## 0.352.0 to 0.359.0: internal `subscription_waits` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, replay-source descriptor and
+position fingerprinting, size bounds, feature gates, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/subscription_waits.rs` is now a 23-line Rust 2018+ module root
+    delegating to `descriptor`, `event`, `registry`, `source`, `validation`,
+    and `tests` submodules under `src/subscription_waits/`. No glob re-exports
+    or `mod.rs` are used, and no effective visibility widened.
+
 ## 0.343.0 to 0.352.0: internal module decompositions
 
 **No action.** `0.344.0`–`0.351.0` are folded into this release.
