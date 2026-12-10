@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.388.0 to 0.400.0: internal `providers/grok_acp_provider/registration` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, `AiGrokAcpRegistration`
+construction, builders, identity/fingerprint calculation, capability binding,
+entity-reference delivery opt-in, retained namespace binding, accessors,
+session descriptor matching, request validation, error mappings, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or API
+migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/providers/grok_acp_provider/registration.rs` is now an 8-line Rust
+    2018+ module root with explicit visibility-preserving re-exports and 4
+    cohesive submodules (`accessors`, `builders`, `types`, and `validation`)
+    under `src/providers/grok_acp_provider/registration/`. No glob re-exports
+    or `mod.rs` are used, and no effective visibility is widened.
+
 ## 0.379.0 to 0.388.0: internal `rules/constraints` module decomposition
 
 **No action.** Public Rust APIs, GraphQL SDL, rule constraint types, bounds,

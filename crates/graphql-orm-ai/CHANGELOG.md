@@ -10,6 +10,24 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.400.0
+
+- **Internal structure (#506):**
+  - Decomposed the 403-line `src/providers/grok_acp_provider/registration.rs`
+    monolith into an 8-line Rust 2018+ module root with explicit
+    visibility-preserving re-exports (no glob re-exports, no `mod.rs`) and 4
+    cohesive submodules under
+    `src/providers/grok_acp_provider/registration/` (`accessors`, `builders`,
+    `types`, and `validation`).
+  - No effective visibility widened: `AiGrokAcpRegistration` and its public
+    methods remain `pub`, `model`, `effort`, `tools`, `effort_profile`,
+    `matches`, and `validate_request` remain scoped to
+    `providers::grok_acp_provider`, internal fields and `PROTOCOL` remain
+    scoped within `registration`, and `refresh_identity` remains private.
+  - No public Rust API, SemVer, GraphQL SDL, harness/process-registration,
+    capability/profile, error-mapping, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.388.0
 
 - **Internal structure (#506):**
