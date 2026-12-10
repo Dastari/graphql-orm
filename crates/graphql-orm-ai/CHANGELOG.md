@@ -10,6 +10,27 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.378.0
+
+- **Internal structure (#506):**
+  - Decomposed the 420-line `src/orm_budget_provisioning.rs` monolith into a
+    23-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 4 production submodules
+    plus unit tests under `src/orm_budget_provisioning/` (`actor`, `ensure`,
+    `identity`, `types`, and `tests`).
+  - Preserved exact effective visibility (`AI_DEPLOYMENT_BUDGET_POLICY_ACTION`,
+    `AI_DEPLOYMENT_ACTOR_KIND`, `AiDeploymentActor`,
+    `AiDeploymentBudgetPolicy`, `AiDeploymentBudgetPolicyOutcome`, and
+    `OrmAiBudgetPolicyProvisioner` remain `pub`;
+    `DEPLOYMENT_BUDGET_POLICY_REASON`, `valid_deployment_actor`, and
+    `deployment_budget_policy_id` remain `pub(crate)`;
+    `OrmAiBudgetPolicyProvisioner` fields stay `pub(super)` within
+    `orm_budget_provisioning`, and internal ensure helpers remain private). No
+    public Rust API, SemVer, GraphQL SDL, budget provisioning, validation,
+    idempotent upsert, derived-ID, audit, transaction-boundary, error-mapping,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
 ## Unreleased - 0.370.0
 
 `0.362.0`–`0.369.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

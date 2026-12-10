@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.370.0 to 0.378.0: internal orm_budget_provisioning module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no schema, data, or API migration or worker drain is needed.
+
+- **Internal structure (#506):**
+  `src/orm_budget_provisioning.rs` is split into a 23-line Rust 2018+ module
+  root with explicit visibility-preserving re-exports (no glob re-exports, no
+  `mod.rs`) and 4 production submodules plus unit tests under
+  `src/orm_budget_provisioning/` (`actor`, `ensure`, `identity`, `types`, and
+  `tests`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, budget provisioning, validation, idempotent upsert, derived-ID,
+  audit, transaction-boundary, error-mapping, persistence, or behavioral
+  changes.
+
 ## 0.361.0 to 0.370.0
 
 **No action.** `0.362.0`–`0.369.0` are folded into this release.
