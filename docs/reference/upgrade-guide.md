@@ -131,6 +131,14 @@ Packages (changed in bold): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0;
   persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03250-to-03390-internal-providerscodex_app_serverschema_projection-module-decomposition)
 
+- **No action** — AI 0.340.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes the internal `orm_background/retrieval.rs` monolith into a thin
+  Rust 2018+ module root and 5 production submodules (`authority`, `binding`,
+  `classification`, `egress`, and `service`) with no effective visibility
+  widened and no public Rust API, GraphQL SDL, persistence, or behavioral
+  changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03250-to-03400-internal-orm_backgroundretrieval-module-decomposition)
+
 - **No action** — AI 0.325.0 (`0.317.0`–`0.324.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 more internal
   monoliths (`providers/codex_app_server/protocol_wire.rs`,
