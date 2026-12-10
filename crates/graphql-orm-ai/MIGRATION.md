@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.397.0 to 0.410.0: internal `orm_tools/unexecuted_failure` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL,
+`OrmAiApplicationToolCallService::persist_safe_read_failure`, authorization,
+CAS/transaction boundaries, failure recording, egress authorization and audit
+handling, error mappings, feature-gate invariants, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+No schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_tools/unexecuted_failure.rs` is now a 7-line Rust 2018+ module
+    root with 5 cohesive private submodules (`egress`, `entry`, `finish`,
+    `prepare`, and `start`) under `src/orm_tools/unexecuted_failure/`. No glob
+    re-exports or `mod.rs` are used, and no effective visibility widened.
+
 ## 0.388.0 to 0.397.0: internal `orm_checkpoints/persist` module decomposition
 
 **No action.** Public Rust APIs, GraphQL SDL, `AiAgentCheckpointWriter`

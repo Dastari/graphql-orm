@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.410.0
+
+- **Internal structure (#506):**
+  - Decomposed the 379-line `src/orm_tools/unexecuted_failure.rs` monolith into
+    a 7-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive private submodules under `src/orm_tools/unexecuted_failure/`
+    (`egress`, `entry`, `finish`, `prepare`, and `start`).
+  - No effective visibility widened: `OrmAiApplicationToolCallService::persist_safe_read_failure`
+    remains `pub`, `OrmAiApplicationToolCallService::persist_unexecuted_failure`
+    remains scoped to `crate::orm_tools`, and all internal preparation, start,
+    egress, and finalization types and helpers remain scoped `pub(super)` within
+    `orm_tools::unexecuted_failure`.
+  - No public Rust API, SemVer, GraphQL SDL, authorization, CAS/transaction-boundary,
+    failure-recording, egress/audit classification, error-mapping, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
 ## Unreleased - 0.397.0
 
 - **Internal structure (#506):**
