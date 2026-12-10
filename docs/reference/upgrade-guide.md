@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.352.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.360.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes `src/orm_session_retention/validation.rs` into a thin Rust 2018+
+  module root with explicit visibility-preserving re-exports and 5 cohesive
+  submodules (`attachment_artifacts`, `attachments`, `execution`, `policy`, and
+  `session`) with no effective visibility widened and no public Rust API,
+  GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03520-to-03600-internal-orm_session_retentionvalidation-module-decomposition)
+
 - **No action** — AI 0.352.0 (`0.344.0`–`0.351.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 more internal
   monoliths (`run_state.rs`, `orm_configuration/provider_profiles.rs`,

@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.352.0 to 0.360.0: internal orm_session_retention/validation module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):**
+  `src/orm_session_retention/validation.rs` is split into a 26-line Rust 2018+
+  module root with explicit visibility-preserving re-exports (no glob
+  re-exports, no `mod.rs`) and 5 cohesive submodules under
+  `src/orm_session_retention/validation/` (`attachment_artifacts`, `attachments`,
+  `execution`, `policy`, and `session`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, retention validation, terminal-state, cleanup-eligibility,
+  policy-validation, scope-derivation, persistence, or behavioral changes.
+
 ## 0.343.0 to 0.352.0: internal module decompositions
 
 **No action.** `0.344.0`–`0.351.0` are folded into this release.

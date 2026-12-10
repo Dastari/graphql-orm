@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.360.0
+
+- **Internal structure (#506):**
+  - Decomposed the 532-line `src/orm_session_retention/validation.rs` monolith
+    into a 26-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 5 cohesive submodules
+    under `src/orm_session_retention/validation/` (`attachment_artifacts`,
+    `attachments`, `execution`, `policy`, and `session`).
+  - Preserved exact effective visibility (`validate_session`,
+    `validate_attachment`, `validate_attachment_artifact`,
+    `attachment_retention_cleanup_pending`, `valid_policy`, and `session_scope`
+    remain `pub(crate)`; all `pub(super)` validators remain visible only within
+    `orm_session_retention`). No public Rust API, SemVer, GraphQL SDL,
+    retention validation, terminal-state, cleanup-eligibility, policy, scope,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
 ## Unreleased - 0.352.0
 
 `0.344.0`–`0.351.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
