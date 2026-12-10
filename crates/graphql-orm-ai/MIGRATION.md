@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.370.0 to 0.383.0: internal `orm_coordinator/boundaries` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, coordinator service boundary
+traits and default ORM/executor adapters, authorization, fencing, boundary
+enforcement, transaction/CAS checks, error mappings, feature-gate invariants,
+runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or API
+migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_coordinator/boundaries.rs` is now a 13-line Rust 2018+ module root
+    with explicit visibility-preserving re-exports and 5 cohesive submodules
+    (`output_writer`, `provider_turn`, `rule_resolver`, `run_control`, and
+    `tool_executor`) under `src/orm_coordinator/boundaries/`. No glob
+    re-exports or `mod.rs` are used, and no effective visibility widened.
+
 ## 0.361.0 to 0.370.0
 
 **No action.** `0.362.0`–`0.369.0` are folded into this release.
