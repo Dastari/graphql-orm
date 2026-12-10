@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.380.0
+
+- **Internal structure (#506):**
+  - Decomposed the 525-line `src/provider/background.rs` monolith into an
+    11-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 3
+    cohesive production submodules under `src/provider/background/`
+    (`observation`, `retrieval`, and `submission`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    background binding/submission/observation/retrieval validation, redacting
+    `Debug` implementations, serde attributes, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.370.0
 
 `0.362.0`–`0.369.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
