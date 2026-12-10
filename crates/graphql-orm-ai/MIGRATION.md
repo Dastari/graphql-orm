@@ -10,6 +10,145 @@ supersedes: []
 
 # Migration Guide
 
+## 0.379.0 to 0.388.0: internal `rules/constraints` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, rule constraint types, bounds,
+validation, narrowing, serde and GraphQL attributes, error mappings, ordering,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or
+API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/rules/constraints.rs` is now an 11-line Rust 2018+ module root with
+    explicit visibility-preserving re-exports and 4 cohesive submodules
+    (`budget`, `enums`, `limits`, and `set`) under `src/rules/constraints/`.
+    No glob re-exports or `mod.rs` are used, and no effective visibility
+    widened.
+
+## 0.379.0 to 0.387.0: internal `orm_sessions/service` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, `OrmAiSessionService` struct
+fields and builders, session lifecycle/creation/rename/archive/event/message
+delegations, authorization/scoping, content protection, inbox watermark reads,
+error mappings, ordering, transaction boundaries, feature-gate invariants,
+runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or API
+migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_sessions/service.rs` is now an 11-line Rust 2018+ module root
+    with 6 cohesive production submodules (`access`, `builders`, `inbox`,
+    `protection`, `session_service`, and `types`) under
+    `src/orm_sessions/service/`. No glob re-exports or `mod.rs` are used, and
+    no effective visibility widened.
+
+## 0.379.0 to 0.386.0: internal `providers/mock` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, `MockProvider` builder, turn,
+stream, background, and session behaviors, redacting `WireCapture` `Debug`
+formatting, error mappings, ordering, feature gates, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`). No schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/providers/mock.rs` is now a 10-line Rust 2018+ module root with 4
+    cohesive submodules (`types`, `wire_capture`, `builders`, and `provider`)
+    under `src/providers/mock/`. No glob re-exports or `mod.rs` are used, and
+    no effective visibility is widened.
+
+## 0.370.0 to 0.385.0: internal orm_tools/application module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged. No schema, data, or API migration is needed, and no worker drain is
+needed beyond the `0.283.0` notes below.
+
+- **Internal structure (#506):**
+  `src/orm_tools/application.rs` is split into a 9-line Rust 2018+ module root
+  with explicit visibility-preserving re-exports (no glob re-exports, no
+  `mod.rs`) and 5 cohesive submodules under `src/orm_tools/application/`
+  (`access`, `classification`, `native_blocked`, `protection`, and `service`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, tool classification, approval/policy gating, access rehydration,
+  content protection, error-mapping, feature-gate, persistence, or behavioral
+  changes.
+
+## 0.370.0 to 0.384.0: internal `orm_background/receipts` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, webhook receipt matching,
+terminal receipt commitment, duplicate receipt closure, recovery closure,
+CAS/fencing, audit event emission, error mappings, transaction boundaries,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or
+API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_background/receipts.rs` is now a 13-line Rust 2018+ module root
+    with 5 cohesive submodules (`matching`, `query`, `recovery`, `terminal`,
+    and `validation`) under `src/orm_background/receipts/`. No glob re-exports
+    or `mod.rs` are used, and no effective visibility widened.
+
+## 0.370.0 to 0.383.0: internal `orm_coordinator/boundaries` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, coordinator service boundary
+traits and default ORM/executor adapters, authorization, fencing, boundary
+enforcement, transaction/CAS checks, error mappings, feature-gate invariants,
+runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or API
+migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_coordinator/boundaries.rs` is now a 13-line Rust 2018+ module root
+    with explicit visibility-preserving re-exports and 5 cohesive submodules
+    (`output_writer`, `provider_turn`, `rule_resolver`, `run_control`, and
+    `tool_executor`) under `src/orm_coordinator/boundaries/`. No glob
+    re-exports or `mod.rs` are used, and no effective visibility widened.
+
+## 0.370.0 to 0.382.0: internal `control_plane` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, control-plane root derivation,
+static tool document admission, exact operation matching, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or API
+migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/control_plane.rs` is now a 20-line Rust 2018+ module root with 3
+    cohesive production submodules (`roots`, `derivation`, and `admission`) and
+    a `tests` submodule under `src/control_plane/`. Explicit
+    visibility-preserving re-exports are used (no glob re-exports, no `mod.rs`),
+    and no effective visibility is widened.
+
+## 0.370.0 to 0.381.0: internal codex app-server provider module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no schema, data, or API migration or worker drain is needed.
+
+- **Internal structure (#506):** `src/providers/codex_app_server/provider.rs` is
+  now an 8-line Rust 2018+ module root with explicit visibility-preserving
+  re-exports delegating to 6 cohesive submodules under
+  `src/providers/codex_app_server/provider/` (`adapter`, `ai_provider`,
+  `capabilities`, `deletion`, `sessions`, and `stream`). No glob re-exports or
+  `mod.rs` are used, and no effective visibility is widened.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, provider lifecycle,
+  streaming, session deletion, persistence, or behavioral changes.
+
+## 0.370.0 to 0.380.0: internal `provider/background` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, provider background binding,
+submission, status, usage, observation, retrieval binding, retrieval context,
+redacting `Debug` implementations, validation, serde attributes, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or API
+migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/provider/background.rs` is now an 11-line Rust 2018+ module root with
+    3 cohesive production submodules (`observation`, `retrieval`, and
+    `submission`) under `src/provider/background/`. No glob re-exports or
+    `mod.rs` are used, and no effective visibility widened.
+
 ## 0.370.0 to 0.379.0
 
 **No action.** `0.371.0`–`0.378.0` are folded into this release.
