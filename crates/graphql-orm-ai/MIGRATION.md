@@ -10,6 +10,24 @@ supersedes: []
 
 # Migration Guide
 
+## 0.343.0 to 0.351.0: internal providers/codex_app_server/turn_input module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):**
+  `src/providers/codex_app_server/turn_input.rs` is split into a thin Rust
+  2018+ module root with explicit visibility-preserving re-exports (no glob
+  re-exports, no `mod.rs`) and 5 cohesive submodules under
+  `src/providers/codex_app_server/turn_input/` (`conversion`, `dispatch`,
+  `reference_delivery`, `types`, and `validation`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, feature-gate (including `provider-codex-app-server`),
+  persistence, redacting `Debug`, tool-source delivery authorization,
+  entity-reference marker/encoding privacy, turn validation, instruction
+  fingerprinting, request conversion, or behavioral changes.
+
 ## 0.334.0 to 0.343.0: internal module decompositions
 
 **No action.** `0.335.0`–`0.342.0` are folded into this release.

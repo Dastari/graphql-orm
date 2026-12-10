@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.351.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+`src/providers/codex_app_server/turn_input.rs` into a thin Rust 2018+ module
+root with explicit visibility-preserving re-exports and 5 cohesive submodules
+(`conversion`, `dispatch`, `reference_delivery`, `types`, and `validation`)
+with no effective visibility widened and no public Rust API, GraphQL SDL,
+feature-gate (including `provider-codex-app-server`), persistence, or
+behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03430-to-03510-internal-providerscodex_app_serverturn_input-module-decomposition).
+
 AI 0.343.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.335.0`–`0.342.0` are folded into this release) splits nine more internal
 monoliths (`orm_attachments/upload`, `providers/openai/normalizer`,

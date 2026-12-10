@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.351.0
+
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+- **Internal structure (#506):** decomposed
+  `src/providers/codex_app_server/turn_input.rs` (554 lines) into a 13-line
+  Rust 2018+ module root with explicit visibility-preserving re-exports (no
+  glob re-exports, no `mod.rs`) and 5 cohesive submodules under
+  `src/providers/codex_app_server/turn_input/` (`conversion`, `dispatch`,
+  `reference_delivery`, `types`, and `validation`), with no effective
+  visibility widened.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate (including
+  `provider-codex-app-server`), persistence, redacting `Debug`, tool-source
+  delivery authorization, entity-reference marker/encoding privacy, turn
+  validation, instruction fingerprinting, request conversion, or behavioral
+  changes.
+
 ## Unreleased - 0.343.0
 
 `0.335.0`–`0.342.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
