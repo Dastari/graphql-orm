@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.371.0
+
+- **Internal structure (#506):**
+  - Decomposed the 447-line `src/orm_subscriptions.rs` monolith into an
+    11-line Rust 2018+ module root (no glob re-exports, no `mod.rs`), 4
+    cohesive production submodules under `src/orm_subscriptions/`
+    (`reauthorization`, `replay`, `service`, and `stream`), and a SQLite
+    unit-test submodule (`tests`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    subscription bounds validation, principal admission, catch-up-to-watermark
+    replay, fallback head-check, wakeup handling, periodic reauthorization,
+    grace-window jittered backoff, error-mapping, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.361.0
 
 `0.353.0`–`0.360.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

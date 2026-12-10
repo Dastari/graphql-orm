@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.371.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_subscriptions` monolith into a thin Rust 2018+ module root, 4
+cohesive production submodules (`reauthorization`, `replay`, `service`, and
+`stream`), and a SQLite unit-test submodule (`tests`) with no effective
+visibility widened and no public Rust API, GraphQL SDL, persistence, or
+behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03610-to-03710-internal-orm_subscriptions-module-decomposition).
+
 AI 0.361.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.353.0`–`0.360.0` are folded into this release) splits nine more internal
 monoliths (`orm_runs/dependents`, `providers/openai/background`,

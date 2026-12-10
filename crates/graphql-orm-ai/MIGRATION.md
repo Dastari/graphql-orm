@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.361.0 to 0.371.0: internal `orm_subscriptions` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, subscription bounds validation,
+stream principal admission, durable catch-up-to-watermark replay, fallback
+head-check delivery, wakeup channel handling, periodic reauthorization,
+transient-outage grace-window backoff, error mappings, feature-gate invariants,
+runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_subscriptions.rs` is now an 11-line Rust 2018+ module root with 4
+    cohesive production submodules (`reauthorization`, `replay`, `service`, and
+    `stream`) and a SQLite unit-test submodule (`tests`) under
+    `src/orm_subscriptions/`. No glob re-exports or `mod.rs` are used, and no
+    effective visibility is widened.
+
 ## 0.352.0 to 0.361.0: internal module decompositions
 
 **No action.** `0.353.0`–`0.360.0` are folded into this release.
