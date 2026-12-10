@@ -10,6 +10,68 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.379.0
+
+`0.371.0`–`0.378.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine more internal monoliths are decomposed
+  into thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and
+  cohesive submodules, with no effective visibility widened.
+  - `src/orm_subscriptions.rs` (447 lines, #1417): 11-line root, 4 production
+    submodules under `orm_subscriptions/` (`reauthorization`, `replay`,
+    `service`, and `stream`), and a SQLite unit-test submodule (`tests`).
+    Subscription bounds validation, principal admission, catch-up-to-watermark
+    replay, fallback head-check, wakeup handling, periodic reauthorization,
+    and grace-window jittered backoff are preserved.
+  - `src/orm_tools/broker/dispatch.rs` (425 lines, #1415): 8-line root and 6
+    submodules under `dispatch/` (`admission`, `start`, `outcome`, `egress`,
+    `finish`, and `entry`). `execute_capability_broker_call` remains `pub` on
+    `OrmAiApplicationToolCallService`, `dispatch_capability_broker` remains
+    private to `entry`, and the lifecycle stage helpers and transfer structs
+    stay `pub(super)` within `orm_tools::broker::dispatch`.
+  - `src/orm_provider_session/static_offering.rs` (416 lines, #1414): 7-line
+    root and 3 submodules under `static_offering/` (`validation`, `prepare`,
+    and `rebind`). `validate_static_reset_graph` is explicitly re-exported as
+    `pub(super)`, and the other helpers and `OrmAiProviderSessionService`
+    methods stay scoped to `crate::orm_provider_session`.
+  - `src/skills.rs` (496 lines, #1420): 21-line root with explicit
+    visibility-preserving re-exports and 5 submodules under `skills/`
+    (`graphql`, `inputs`, `schema_bounds`, `service`, and `views`). The public
+    types, GraphQL and serde attributes, and schema publication bounds are
+    preserved; `MAXIMUM_PUBLISHED_SCHEMA_DEPTH`,
+    `MAXIMUM_PUBLISHED_SCHEMA_PATTERN_BYTES`, and
+    `schema_exceeds_publication_bounds` remain `pub(crate)`.
+  - `src/capability_delivery/contracts.rs` (476 lines, #1418): 11-line root
+    and 4 submodules under `contracts/` (`builders`, `description`,
+    `execution`, and `type_request`). All public contract types and methods
+    remain `pub`, their struct fields plus `candidate_value` and
+    `planning_contract` stay scoped to `crate::capability_delivery`, and
+    `DESCRIBE_USAGE` stays private to `builders`.
+  - `src/providers/anthropic/normalizer.rs` (473 lines, #1419): 10-line root
+    and 5 submodules under `normalizer/` (`types`, `dispatch`, `blocks`,
+    `lifecycle`, and `helpers`). `AnthropicEventNormalizer` and its methods
+    stay scoped to `crate::providers::anthropic`, and the `provider-anthropic`
+    and `provider-anthropic-core` feature gates are unchanged.
+  - `src/orm_sessions/reads.rs` (466 lines, #1421): 6-line root and 4
+    submodules under `reads/` (`sessions`, `messages`, `message_blocks`, and
+    `events`). `OrmAiSessionService::session_stream_head` remains `pub`, and
+    the read implementations stay `pub(in crate::orm_sessions)`. Owner and
+    principal scoping, pagination bounds, retention-purged message checks, and
+    event sequence watermark/gap detection are preserved.
+  - `src/orm_budget_provisioning.rs` (420 lines, #1423): 23-line root with
+    explicit visibility-preserving re-exports, 4 production submodules under
+    `orm_budget_provisioning/` (`actor`, `ensure`, `identity`, and `types`),
+    and a unit-test submodule (`tests`). The public types and constants remain
+    `pub`, `DEPLOYMENT_BUDGET_POLICY_REASON`, `valid_deployment_actor`, and
+    `deployment_budget_policy_id` remain `pub(crate)`, and the
+    `OrmAiBudgetPolicyProvisioner` fields are scoped to `pub(super)` within
+    `orm_budget_provisioning`, preserving the same module boundary.
+  - `src/orm_approvals/decisions.rs` (420 lines, #1422): 6-line root and 4
+    submodules under `decisions/` (`commit`, `prepare`, `queries`, and
+    `service`). Approval decision authorization, MFA/fencing/CAS/expiration
+    checks, and parked-wait and session-wakeup queueing are preserved.
+
 ## Unreleased - 0.370.0
 
 `0.362.0`–`0.369.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
