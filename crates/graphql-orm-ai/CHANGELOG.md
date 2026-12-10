@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.394.0
+
+- **Internal structure (#506):**
+  - Decomposed the 424-line `src/orm_supervised_coordinator/mutations.rs`
+    monolith into a 6-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) and 4 cohesive production submodules under
+    `src/orm_supervised_coordinator/mutations/` (`approval`, `automatic`,
+    `dispatch`, and `native_approval`).
+  - No effective visibility widened; `finalize_native_pending_approval` and
+    `handle_tool_call_turn` remain `pub(in crate::orm_supervised_coordinator)`
+    and internal dispatch helpers stay `pub(super)` within `mutations`. No
+    public Rust API, SemVer, GraphQL SDL, authorization, approval-staging,
+    fencing, error-mapping, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.379.0
 
 `0.371.0`–`0.378.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
