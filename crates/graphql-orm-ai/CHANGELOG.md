@@ -10,6 +10,24 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.368.0
+
+- **Internal structure (#506):**
+  - Decomposed the 470-line `src/providers/codex_app_server/process.rs`
+    monolith into a 9-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) with explicit visibility-preserving re-exports delegating to 3
+    cohesive submodules under `src/providers/codex_app_server/process/`
+    (`run_process`, `launched`, and `factory`).
+  - Preserved all public traits and structs (`AiCodexAppServerRunProcess`,
+    `AiCodexAppServerLaunchedProcess`, and `AiCodexAppServerRunProcessFactory`),
+    `#[cfg(doc)]` doc-link imports, the redacting `Debug` implementation, both
+    `Drop` implementations (`IncompleteCodexDispatch` and
+    `AiCodexAppServerLaunchedProcess` force-kill on drop), and exact effective
+    visibility (nothing widened; crate-internal `codex_app_server` items remain
+    scoped to `providers::codex_app_server`). No public Rust API, SemVer,
+    GraphQL SDL, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.361.0
 
 `0.353.0`–`0.360.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
