@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.388.0 to 0.403.0: internal `orm_restore/collector` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, `OrmAiRestoreFactCollector`
+builders, accessors, and `collect` behavior, restore invariants, bounded row
+collection and row-byte budgeting, error mappings, ordering, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or API
+migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_restore/collector.rs` is now a 9-line Rust 2018+ module root with
+    explicit visibility-preserving re-exports and 5 cohesive submodules
+    (`attachments`, `collect`, `core_rows`, `policies`, and `types`) under
+    `src/orm_restore/collector/`. No glob re-exports or `mod.rs` are used, and
+    no effective visibility is widened.
+
 ## 0.379.0 to 0.388.0: internal `rules/constraints` module decomposition
 
 **No action.** Public Rust APIs, GraphQL SDL, rule constraint types, bounds,
