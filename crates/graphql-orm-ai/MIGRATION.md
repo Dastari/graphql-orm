@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.388.0 to 0.395.0: internal `orm_runs/recovery/classification` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, expired-lease recovery
+classification, checkpoint validation, lease/fencing checks, error mappings,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or
+API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_runs/recovery/classification.rs` is now a 10-line Rust 2018+
+    module root with explicit visibility-preserving re-exports and 5 cohesive
+    submodules (`assistant_output`, `authorization`, `entry`, `tool_batch`, and
+    `transition`) under `src/orm_runs/recovery/classification/`. No glob
+    re-exports or `mod.rs` are used, and no effective visibility widened.
+
 ## 0.379.0 to 0.388.0: internal `rules/constraints` module decomposition
 
 **No action.** Public Rust APIs, GraphQL SDL, rule constraint types, bounds,
