@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.361.0 to 0.376.0: internal providers/anthropic/normalizer module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):** `src/providers/anthropic/normalizer.rs` is now
+  a 10-line Rust 2018+ module root with an explicit visibility-preserving
+  re-export of `AnthropicEventNormalizer`, delegating to 5 cohesive submodules
+  under `src/providers/anthropic/normalizer/` (`types`, `dispatch`, `blocks`,
+  `lifecycle`, and `helpers`). No glob re-exports or `mod.rs` are used, and no
+  effective visibility is widened.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate (`provider-anthropic`,
+  `provider-anthropic-core`), SSE normalization, tool-call holding, stop-reason
+  handling, usage accounting, stream-error classification, persistence, or
+  behavioral changes.
+
 ## 0.352.0 to 0.361.0: internal module decompositions
 
 **No action.** `0.353.0`–`0.360.0` are folded into this release.

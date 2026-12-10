@@ -10,6 +10,24 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.376.0
+
+- **Internal structure (#506):**
+  - Decomposed the 473-line `src/providers/anthropic/normalizer.rs` monolith
+    into a 10-line Rust 2018+ module root (no glob re-exports, no `mod.rs`)
+    with 5 cohesive submodules under `src/providers/anthropic/normalizer/`
+    (`types`, `dispatch`, `blocks`, `lifecycle`, and `helpers`).
+  - Preserved exact effective visibility (`AnthropicEventNormalizer`, its
+    `visible_text_bytes` field, and `new`, `with_pinned_snapshot`, `normalize`,
+    `message_start`, and `finish` remain scoped to `crate::providers::anthropic`,
+    while internal state types, methods, and helpers stay scoped to
+    `crate::providers::anthropic::normalizer` or private to `types.rs`). No
+    public Rust API, SemVer, GraphQL SDL, feature-gate (`provider-anthropic`,
+    `provider-anthropic-core`), SSE normalization, tool-call holding,
+    stop-reason handling, usage accounting, stream-error classification,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
 ## Unreleased - 0.361.0
 
 `0.353.0`–`0.360.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

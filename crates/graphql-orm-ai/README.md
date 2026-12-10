@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.376.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+`src/providers/anthropic/normalizer.rs` into a thin Rust 2018+ module root and
+5 cohesive submodules (`types`, `dispatch`, `blocks`, `lifecycle`, and `helpers`)
+with no effective visibility widened and no public Rust API, GraphQL SDL,
+feature-gate, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03610-to-03760-internal-providersanthropicnormalizer-module-decomposition).
+
 AI 0.361.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.353.0`–`0.360.0` are folded into this release) splits nine more internal
 monoliths (`orm_runs/dependents`, `providers/openai/background`,
