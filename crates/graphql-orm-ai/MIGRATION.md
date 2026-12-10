@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.397.0 to 0.411.0: internal `telemetry/lifecycle` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, operational telemetry types and
+projections (`AiRunTransitionTelemetry`, `AiRunRecoveryTelemetry`,
+`AiRetentionTelemetry`, `AiRestorePlanTelemetry`, and
+`AiRestoreReadinessTelemetry`), event/metric names, content-free redaction
+invariants, error mappings, feature-gate invariants, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+No schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/telemetry/lifecycle.rs` is now a 3-line Rust 2018+ module root with 3
+    cohesive private submodules (`restore`, `retention`, and `runs`) under
+    `src/telemetry/lifecycle/`. No glob re-exports or `mod.rs` are used, and no
+    effective visibility widened.
+
 ## 0.388.0 to 0.397.0: internal `orm_checkpoints/persist` module decomposition
 
 **No action.** Public Rust APIs, GraphQL SDL, `AiAgentCheckpointWriter`

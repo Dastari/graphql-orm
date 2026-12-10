@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.411.0
+
+- **Internal structure (#506):**
+  - Decomposed the 377-line `src/telemetry/lifecycle.rs` monolith into a 3-line
+    Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 3 cohesive
+    private submodules under `src/telemetry/lifecycle/` (`restore`, `retention`,
+    and `runs`).
+  - No effective visibility widened: all three submodules stay private under
+    `telemetry::lifecycle` and only hold the existing inherent `impl` blocks for
+    `AiRunTransitionTelemetry`, `AiRunRecoveryTelemetry`,
+    `AiRetentionTelemetry`, `AiRestorePlanTelemetry`, and
+    `AiRestoreReadinessTelemetry`.
+  - No public Rust API, SemVer, GraphQL SDL, telemetry/metric-name, redaction,
+    error-mapping, doc-comment, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.397.0
 
 - **Internal structure (#506):**
