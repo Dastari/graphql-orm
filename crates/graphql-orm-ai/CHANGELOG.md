@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.390.0
+
+- **Internal structure (#506):**
+  - Decomposed the 444-line `src/orm_live_delta.rs` monolith into a 10-line
+    Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5 cohesive
+    production submodules under `src/orm_live_delta/` (`activity`, `batch`,
+    `limits`, `service`, and `validation`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    live-delta persistence limits, principal reauthorization, content
+    protection, session-binding validation, activity/batch payload formatting,
+    error mapping, ordering, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.379.0
 
 `0.371.0`–`0.378.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
