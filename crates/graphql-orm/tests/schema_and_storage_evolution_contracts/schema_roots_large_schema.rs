@@ -1,10 +1,10 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 
 /// Compile-time multi-backend parity check across sqlite, postgres, and mssql.
 /// Exercises chunked custom roots, `queries = false`, and `generated_subscriptions`
@@ -106,7 +106,7 @@ mod backend_compile_parity {
         )
     )]
     #[cfg_attr(
-        feature = "mssql",
+        feature = "_mssql",
         graphql_entity(
             backend = "mssql",
             table = "parity_deliveries",
@@ -137,7 +137,7 @@ mod backend_compile_parity {
         graphql_entity(backend = "postgres", table = "parity_views", auth = "none")
     )]
     #[cfg_attr(
-        feature = "mssql",
+        feature = "_mssql",
         graphql_entity(
             backend = "mssql",
             table = "parity_views",
@@ -193,7 +193,7 @@ mod backend_compile_parity {
         ],
     }
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     schema_roots! {
         backend: "mssql",
         schema_policy: "external_writable",

@@ -206,7 +206,7 @@ fn point(context: &QueryContext<'_>, input: &RootInput<'_>) -> TokenStream {
                 db,
                 ctx,
                 EntityQuery::<#struct_name, #backend_marker>::new()
-                    .where_values(&#struct_name::__gom_key_where_clause(), #struct_name::__gom_key_values(&key)),
+                    .where_values(#struct_name::__gom_key_where_clause(), #struct_name::__gom_key_values(&key)),
             ).await
         }
     }

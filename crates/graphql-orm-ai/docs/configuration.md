@@ -3,8 +3,8 @@ title: "AI configuration and limits catalogue"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-08-15
-review_by: 2027-02-01
+last_reviewed: 2026-12-09
+review_by: 2027-06-09
 supersedes: []
 ---
 
@@ -22,7 +22,8 @@ authority.
 | --- | --- | --- |
 | `sqlite` | Yes | Initial managed schema and runtime lane. |
 | `postgres` | No | PostgreSQL schema and runtime lane. |
-| `mssql` | No | Durable AI services on an [externally provisioned SQL Server schema](backend-capability-matrix.md#sql-server-deployment). |
+| `mssql` | No | Durable AI services on an [externally provisioned SQL Server schema](backend-capability-matrix.md#sql-server-deployment) using `native-tls`. |
+| `mssql-rustls` | No | Durable AI services on an [externally provisioned SQL Server schema](backend-capability-matrix.md#sql-server-deployment) using `rustls` with `ring` (mutually exclusive with `mssql`). |
 | `provider-openai`, `provider-anthropic`, `provider-xai`, `provider-ollama`, `provider-openai-compatible`, `provider-chat-completions` | No | Explicit provider adapters with the rustls/aws-lc-rs TLS stack; each still needs host egress, secret, and budget policy. |
 | `provider-openai-core`, `provider-anthropic-core`, `provider-xai-core`, `provider-ollama-core`, `provider-openai-compatible-core`, `provider-chat-completions-core` | No | The same adapters without a TLS stack; combine with exactly one `provider-tls-*` feature. |
 | `provider-tls-aws-lc`, `provider-tls-ring`, `provider-tls-native` | No | Provider HTTP TLS stack: rustls with aws-lc-rs, rustls with an explicit `ring` provider and the platform verifier, or the platform's native TLS. Exactly one is required by any adapter. |

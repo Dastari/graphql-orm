@@ -1,5 +1,5 @@
 use super::codegen::{EntityCodegenAccum, EntityCodegenContext, generate_complex_identity_fields};
-use super::codegen_traits::emit_full_entity_traits;
+use super::codegen_traits::{emit_full_entity_traits, emit_schema_only_entity_traits};
 use super::entity_attrs::{bounded_generated_identifier, has_repository_entity_attribute};
 use super::helpers::{
     DefaultSort, implicit_id_db_column, order_field_variant, primary_key_default_sort,
@@ -10,6 +10,7 @@ use super::policy_rls::schema_policy_tokens;
 use super::projections::generate_projection_definitions;
 use super::sql_types::is_byte_vec_type;
 use crate::backend::{BackendKind, backend_quote_identifier_path, backend_render_identifier_path};
+use crate::naming::graphql_field_name;
 use proc_macro2::TokenStream;
 use quote::quote;
 
@@ -41,6 +42,7 @@ pub(super) struct EntityEmitParts {
     pub(super) persisted_field_names_impl: TokenStream,
     pub(super) parameter_types_impl: Option<TokenStream>,
     pub(super) sensitive_json_keys_impl: Option<TokenStream>,
+    pub(super) schema_entity_composed: TokenStream,
 }
 
 pub(super) fn emit_entity_tokens(
@@ -61,50 +63,29 @@ pub(super) fn emit_entity_tokens(
     let entity_name_lit = &ctx.entity_name_lit;
     let schema_only = ctx.schema_only;
     let schema_only_override = ctx.schema_only_override;
-    let backup_enabled = ctx.backup_enabled;
-    let append_only = ctx.append_only;
-    let retention_policy = &ctx.retention_policy;
-    let backup_export_order = &ctx.backup_export_order;
-    let backup_restore_order = &ctx.backup_restore_order;
     let graphql_rename_fields = ctx.entity_meta.graphql_rename_fields.as_deref();
     let serde_rename_all = ctx.entity_meta.serde_rename_all.as_deref();
     let entity_description = &ctx.entity_description;
     let entity_classification_tokens = &ctx.entity_classification_tokens;
     let field_case_rule = ctx.field_case_rule;
-    let read_policy = &ctx.read_policy;
-    let write_policy = &ctx.write_policy;
-    let policy_decision_declared = ctx.policy_decision_declared;
     let legacy_graphql_complex = ctx.legacy_graphql_complex;
     let externally_owned_object = ctx.externally_owned_object;
     let hosts_object_fields = ctx.hosts_object_fields;
     let raw_table_name = ctx.raw_table_name.as_str();
     let table_name = &ctx.table_name;
-    let rls_impl = &ctx.rls_impl;
-    let plural_name = &ctx.plural_name;
-    let composite_unique_indexes = &ctx.composite_unique_indexes;
     let plain_object = ctx.plain_object;
-    let hidden_input_member_defs = &ctx.hidden_input_member_defs;
-    let relation_readability_impl = &ctx.relation_readability_impl;
     let aggregate_field_name = &ctx.aggregate_field_name;
-    let guarded_update_schema_method = &ctx.guarded_update_schema_method;
-    let policy_object_witness = &ctx.policy_object_witness;
-    let mssql_resolved_type_checks = &ctx.mssql_resolved_type_checks;
 
     let EntityCodegenAccum {
         ref mut object_field_names,
         ref declared_field_names,
-        ref index_defs,
-        ref column_names,
         ref search_column_names,
         ref search_base_columns,
         ref projected_column_names,
         ref mssql_parameter_types,
-        ref column_defs,
-        ref constraint_defs,
         ref mut primary_key_cols,
         ref mut primary_key_declarations,
         ref persisted_columns,
-        ref relation_metadata_defs,
         ref search_field_defs,
         ref search_json_path_defs,
         ref search_relation_defs,
@@ -116,11 +97,9 @@ pub(super) fn emit_entity_tokens(
         ref mut identity_field_methods,
         ref mut identity_field_names,
         ref managed_version_api_name,
-        ref repository_field_policy_defs,
         ref sensitive_json_keys,
         ref persisted_field_rust_names,
         ref search_document_field_names,
-        ref search_relation_field_checks,
         ref search_relation_traversal_checks,
         ref search_relation_hit_checks,
         ref mut subscription_field_policy_arms,
@@ -130,7 +109,6 @@ pub(super) fn emit_entity_tokens(
         ref aggregate_field_match_arms,
         ref mut derived_order_field_variants,
         ref mut derived_order_field_arms,
-        ref relation_target_checks,
         ..
     } = accum;
     let semantic_lifetime = semantic_lifetime.take();
@@ -188,7 +166,6 @@ pub(super) fn emit_entity_tokens(
         .map(|column| syn::LitStr::new(column, struct_name.span()))
         .collect();
     let schema_policy_const = schema_policy_tokens(entity_meta.schema_policy.as_deref());
-    let columns_array: Vec<&str> = column_names.iter().map(|s| s.as_str()).collect();
     let has_search = !search_field_defs.is_empty()
         || !search_json_path_defs.is_empty()
         || !search_relation_defs.is_empty();
@@ -335,7 +312,7 @@ pub(super) fn emit_entity_tokens(
                     &[#(#search_column_names),*]
                 }
 
-                fn search_key(&self) -> String {
+                fn search_key(&self) -> ::std::string::String {
                     #search_key
                 }
 
@@ -529,7 +506,7 @@ pub(super) fn emit_entity_tokens(
         .map(|(field_ident, col)| {
             quote! {
                 if let ::core::option::Option::Some(dir) = &self.#field_ident {
-                    parts.push(format!("{} {}", #col, dir.to_sql()));
+                    parts.push(::std::format!("{} {}", #col, dir.to_sql()));
                 }
             }
         })
@@ -743,7 +720,7 @@ pub(super) fn emit_entity_tokens(
         (
             quote! {
                 ::graphql_orm::graphql::orm::__gom_with_computed_fields::<Self>(
-                    vec![#(#semantic_field_defs),*],
+                    ::std::vec![#(#semantic_field_defs),*],
                     #entity_classification_tokens,
                 )
             },
@@ -754,8 +731,24 @@ pub(super) fn emit_entity_tokens(
             },
         )
     } else {
-        (quote! { vec![#(#semantic_field_defs),*] }, quote! {})
+        (quote! { ::std::vec![#(#semantic_field_defs),*] }, quote! {})
     };
+    let backend_name = backend.name();
+    let relation_targets: Vec<TokenStream> = parsed_fields
+        .iter()
+        .filter(|parsed| parsed.meta.is_relation)
+        .filter_map(|parsed| {
+            let target = parsed.meta.relation_target.as_deref()?;
+            let field_name = parsed.field.ident.as_ref()?.to_string();
+            let graphql_name = graphql_field_name(
+                &parsed.meta,
+                &field_name,
+                graphql_rename_fields,
+                serde_rename_all,
+            );
+            Some(quote! { (#graphql_name, #target) })
+        })
+        .collect();
     let persisted_field_names_impl = quote! {
         impl #struct_name {
             /// Rust names of the entity's persisted fields, for generated
@@ -767,6 +760,16 @@ pub(super) fn emit_entity_tokens(
             #[doc(hidden)]
             pub const __GOM_SEARCH_DOCUMENT_FIELD_NAMES: &'static [&'static str] =
                 &[#(#search_document_field_names),*];
+            /// Canonical backend name this entity was derived for, used by
+            /// `compose_schema_roots!` to refuse backend reinterpretation.
+            #[doc(hidden)]
+            pub const __GOM_BACKEND: &'static str = #backend_name;
+            /// Declared `(graphql_field_name, target_entity_name)` pairs for
+            /// this entity's relations, used by `compose_schema_roots!` to
+            /// refuse cross-set relation targets at compile time.
+            #[doc(hidden)]
+            pub const __GOM_RELATION_TARGETS: &'static [(&'static str, &'static str)] =
+                &[#(#relation_targets),*];
         }
     };
     let parameter_types_impl = (!mssql_parameter_types.is_empty()).then(|| {
@@ -783,150 +786,6 @@ pub(super) fn emit_entity_tokens(
             }
         }
     });
-    if schema_only {
-        return Ok(quote! {
-            #(#mssql_resolved_type_checks)*
-            #schema_entity_composed
-            #identity_field_error
-            #relation_readability_impl
-            #(#relation_target_checks)*
-        #persisted_field_names_impl
-        #(#search_relation_field_checks)*
-            #rls_impl
-            #policy_object_witness
-            #search_schema_impl
-            #searchable_entity_impl
-
-            impl ::graphql_orm::graphql::orm::DatabaseEntity for #struct_name {
-                const TABLE_NAME: &'static str = #table_name;
-                const PLURAL_NAME: &'static str = #plural_name;
-                const PRIMARY_KEY: &'static str = #primary_key;
-                const PRIMARY_KEYS: &'static [&'static str] = &[#(#primary_key_literals),*];
-                const SCHEMA_POLICY: ::core::option::Option<::graphql_orm::graphql::orm::SchemaPolicy> = #schema_policy_const;
-                const DEFAULT_SORT: &'static str = #default_sort;
-                const DEFAULT_SORT_TERMS: &'static [::graphql_orm::graphql::orm::DefaultSortTerm] =
-                    &[#(#default_sort_terms),*];
-                #parameter_types_impl
-
-                fn column_names() -> &'static [&'static str] {
-                    &[#(#columns_array),*]
-                }
-            }
-
-            impl ::graphql_orm::graphql::orm::DatabaseSchema for #struct_name {
-                #guarded_update_schema_method
-                fn columns() -> &'static [::graphql_orm::graphql::orm::ColumnDef] {
-                    static COLUMNS: &[::graphql_orm::graphql::orm::ColumnDef] = &[
-                        #(#column_defs),*
-                    ];
-                    COLUMNS
-                }
-
-                fn indexes() -> &'static [::graphql_orm::graphql::orm::IndexDef] {
-                    static INDEXES: &[::graphql_orm::graphql::orm::IndexDef] = &[
-                        #(#index_defs),*
-                    ];
-                    INDEXES
-                }
-
-                fn composite_unique_indexes() -> &'static [&'static [&'static str]] {
-                    static UNIQUE_INDEXES: &[&[&str]] = &[
-                        #(#composite_unique_indexes),*
-                    ];
-                    UNIQUE_INDEXES
-                }
-
-                fn check_constraints() -> &'static [::graphql_orm::graphql::orm::CheckConstraintDef] {
-                    static CONSTRAINTS: &[::graphql_orm::graphql::orm::CheckConstraintDef] = &[
-                        #(#constraint_defs),*
-                    ];
-                    CONSTRAINTS
-                }
-            }
-
-            impl ::graphql_orm::graphql::orm::EntityRelations for #struct_name {
-                fn relation_metadata() -> &'static [::graphql_orm::graphql::orm::RelationMetadata] {
-                    // Inherent methods win over this local blanket fallback.
-                    // No witness means no generated getter ownership.
-                    #[allow(dead_code)]
-                    trait OutputFallback {
-                        fn __gom_exposed_relation_fields() -> &'static [&'static str] { &[] }
-                    }
-                    impl<T> OutputFallback for T {}
-                    static RELATIONS: ::std::sync::OnceLock<::std::boxed::Box<[::graphql_orm::graphql::orm::RelationMetadata]>> =
-                        ::std::sync::OnceLock::new();
-                    RELATIONS.get_or_init(|| {
-                        let _generated_output = #struct_name::__gom_exposed_relation_fields();
-                        vec![#(#relation_metadata_defs),*].into_boxed_slice()
-                    })
-                }
-            }
-
-            impl ::graphql_orm::graphql::orm::Entity for #struct_name {
-                const POLICY_DECISION_DECLARED: bool = #policy_decision_declared;
-
-                fn entity_name() -> &'static str {
-                    #struct_name_str
-                }
-
-                fn metadata() -> &'static ::graphql_orm::graphql::orm::EntityMetadata {
-                    static METADATA: ::std::sync::OnceLock<::graphql_orm::graphql::orm::EntityMetadata> =
-                        ::std::sync::OnceLock::new();
-                    METADATA.get_or_init(|| {
-                        ::graphql_orm::graphql::orm::EntityMetadata::from_schema_with_retention::<Self>(
-                            #struct_name_str,
-                            #backup_enabled,
-                            #backup_export_order,
-                            #backup_restore_order,
-                            #read_policy,
-                            #write_policy,
-                            #append_only,
-                            #retention_policy,
-                        )
-                    })
-                }
-
-                fn graphql_semantic_metadata() -> ::core::option::Option<&'static ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata> {
-                    static METADATA: ::std::sync::OnceLock<
-                        ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata
-                    > = ::std::sync::OnceLock::new();
-                    ::core::option::Option::Some(METADATA.get_or_init(|| {
-                        ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata {
-                            generated_input_members: vec![#(#hidden_input_member_defs),*],
-                            entity_name: ::std::string::ToString::to_string(#struct_name_str),
-                            description: ::std::string::ToString::to_string(#entity_description),
-                            default_classification: #entity_classification_tokens,
-                            fields: vec![#(#semantic_field_defs),*].into_boxed_slice(),
-                            label_fields: ::std::vec::Vec::new(),
-                            record_version: ::core::option::Option::None,
-                        }
-                    }))
-                }
-
-                fn subscription_field_policy(field: &str) -> ::core::option::Option<(&'static str, bool, ::core::option::Option<&'static str>)> {
-                    match field { #(#subscription_field_policy_arms)* _ => ::core::option::Option::None }
-                }
-
-                fn repository_field_policies() -> &'static [::graphql_orm::graphql::orm::RepositoryFieldPolicyDef] {
-                    static FIELDS: &[::graphql_orm::graphql::orm::RepositoryFieldPolicyDef] = &[
-                        #(#repository_field_policy_defs),*
-                    ];
-                    FIELDS
-                }
-                #sensitive_json_keys_impl
-            }
-
-            impl ::graphql_orm::graphql::orm::GraphqlSemanticResultTypeMetadata for #struct_name {
-                fn graphql_semantic_result_type(
-                ) -> &'static ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata {
-                    <Self as ::graphql_orm::graphql::orm::Entity>
-                        ::graphql_semantic_metadata()
-                        .expect("GraphQLEntity must emit semantic metadata")
-                }
-            }
-        });
-    }
-
     let primary_key = primary_key.to_owned();
     let parts = EntityEmitParts {
         default_sort,
@@ -956,6 +815,11 @@ pub(super) fn emit_entity_tokens(
         persisted_field_names_impl,
         parameter_types_impl,
         sensitive_json_keys_impl,
+        schema_entity_composed,
     };
-    emit_full_entity_traits(ctx, accum, parts)
+    if schema_only {
+        emit_schema_only_entity_traits(ctx, accum, parts)
+    } else {
+        emit_full_entity_traits(ctx, accum, parts)
+    }
 }

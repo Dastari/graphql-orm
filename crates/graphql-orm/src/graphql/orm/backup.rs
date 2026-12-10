@@ -7,14 +7,14 @@ use std::collections::BTreeMap;
 mod sqlx_runtime;
 
 #[cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
 ))]
 mod journal;
 const CHANGE_JOURNAL_TABLE: &str = "__graphql_orm_change_log";
 #[cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
 ))]
 pub(crate) use journal::{begin_change_journal_transaction, record_change_journal_event};
 

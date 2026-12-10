@@ -1,7 +1,7 @@
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
 ))]
 
 use graphql_orm::graphql::orm::{
@@ -11,14 +11,14 @@ use graphql_orm_macros::GraphQLSchemaEntity;
 
 #[derive(GraphQLSchemaEntity, serde::Serialize, serde::Deserialize, Clone, Debug)]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_entity(
         table = "sort_records",
         default_sort = r#"sort_records.id DESC, "line,no" ASC, "order""#
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         table = "sort_records",
         default_sort = "sort_records.id DESC, [line,no] ASC, [order]"

@@ -2630,7 +2630,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm"
-version = "0.313.0"
+version = "0.324.0"
 dependencies = [
  "async-graphql",
  "base64 0.22.1",
@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.209.0"
+version = "0.398.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -2705,7 +2705,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-macros"
-version = "0.313.0"
+version = "0.324.0"
 dependencies = [
  "convert_case 0.7.1",
  "proc-macro2",
@@ -8314,7 +8314,7 @@ dependencies = [
 [[package]]
 name = "tiberius"
 version = "0.12.4"
-source = "git+https://github.com/first-assist/tiberius.git?rev=4d67cd1ad873dba0f42a838925f15fcfd40c2c67#4d67cd1ad873dba0f42a838925f15fcfd40c2c67"
+source = "git+https://github.com/Dastari/tiberius.git?rev=461d6b0d3146b7ba4d3ac9d698fbcb33b6a33c67#461d6b0d3146b7ba4d3ac9d698fbcb33b6a33c67"
 dependencies = [
  "async-native-tls",
  "async-trait",

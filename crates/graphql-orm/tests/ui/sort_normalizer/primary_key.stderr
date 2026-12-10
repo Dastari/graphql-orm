@@ -1,0 +1,5 @@
+error: sort_normalizer cannot be used on a primary key field
+ --> tests/ui/sort_normalizer/primary_key.rs:8:19
+  |
+8 |     #[graphql_orm(sort_normalizer = IpAddrSortNormalizer)]
+  |                   ^^^^^^^^^^^^^^^

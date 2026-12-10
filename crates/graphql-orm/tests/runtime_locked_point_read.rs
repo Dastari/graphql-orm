@@ -1,8 +1,8 @@
 //! Locked point reads use only test-owned databases.
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres")))
 ))]
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -12,7 +12,7 @@ use graphql_orm::{db::Database, graphql::orm::*, uuid::Uuid};
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -25,7 +25,7 @@ mod owned_postgres;
 type Backend = SqliteBackend;
 #[cfg(feature = "postgres")]
 type Backend = PostgresBackend;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Backend = MssqlBackend;
 
 fn field(
@@ -322,9 +322,9 @@ async fn run_competing_sql(db: &Database<Backend>, sql: &str) -> graphql_orm::Re
         .unwrap();
     // On SQL Server, `SET LOCK_TIMEOUT` inside `sp_executesql` reverts when
     // that call returns, so include it in the same batch as the competing DML.
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let batch = format!("SET LOCK_TIMEOUT 100; {sql}");
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let sql = batch.as_str();
     let result = competitor.execute(sql, &[]).await.map(|_| ());
     competitor.rollback().await.unwrap();
@@ -335,13 +335,13 @@ fn assert_lock_denied(error: &graphql_orm::sqlx::Error) {
     let code = error.as_database_error().and_then(|db_err| db_err.code());
     #[cfg(feature = "postgres")]
     assert_eq!(code.as_deref(), Some("55P03"));
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     assert_eq!(code.as_deref(), Some("1222"));
     #[cfg(feature = "sqlite")]
     assert_eq!(code.as_deref(), Some("5"));
 }
 
-#[cfg(any(feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "postgres", feature = "_mssql"))]
 async fn run_competing_locked_read(
     db: &Database<Backend>,
     request: &RuntimeKeyReadRequest,
@@ -369,7 +369,7 @@ async fn verify_typed_scalars(
 ) {
     let dialect = Backend::DIALECT;
     let typed_table = dialect.quote_identifier("typed_point_rows");
-    let ddl = if cfg!(feature = "mssql") {
+    let ddl = if cfg!(feature = "_mssql") {
         format!(
             "CREATE TABLE {typed_table} (
                 [id] BIGINT NOT NULL PRIMARY KEY,
@@ -430,7 +430,7 @@ async fn verify_typed_scalars(
     let p = |i: usize| dialect.placeholder(i);
     let dt_bind = if cfg!(feature = "postgres") {
         format!("{}::timestamptz", p(8))
-    } else if cfg!(feature = "mssql") {
+    } else if cfg!(feature = "_mssql") {
         format!("CONVERT(datetimeoffset(7), {}, 127)", p(8))
     } else {
         p(8)
@@ -502,7 +502,7 @@ async fn verify_typed_scalars(
     let key = schema
         .runtime_key(&coll, &[(id_f.clone(), RuntimeValue::Integer(10))])
         .unwrap();
-    let required = if cfg!(feature = "mssql") {
+    let required = if cfg!(feature = "_mssql") {
         schema
             .runtime_compare(
                 &coll,
@@ -591,13 +591,13 @@ async fn verify_typed_scalars(
     let lt_req = schema
         .runtime_key_read_request(&key, &proj, &lt_filter, None, Default::default())
         .unwrap();
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     assert!(
         !tx.execute_runtime_key_exists_locked(&lt_req, RuntimeRowLockMode::ForShare)
             .await
             .unwrap()
     );
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         for range_pred in [
             lt_filter,
@@ -661,7 +661,7 @@ async fn verify_typed_scalars(
     tx.rollback().await.unwrap();
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test]
 #[ignore = "requires an owned database"]
 async fn mssql_sc_collation_and_string_relation_lock_scope() {
@@ -1389,7 +1389,7 @@ async fn verify_runtime_write_authority_locks_and_denies(db: &Database<Backend>)
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires an owned database"
 )]
 async fn locked_reads_are_projected_scoped_and_held_until_transaction_end() {
@@ -1415,15 +1415,15 @@ async fn locked_reads_are_projected_scoped_and_held_until_transaction_end() {
     let db = Database::<Backend>::connect_postgres(&owned.url)
         .await
         .unwrap();
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let mut owned = owned_mssql::OwnedSqlServer::start().await.unwrap();
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let db = Database::<Backend>::new(
         graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(&owned.connection_string)
             .await
             .unwrap(),
     );
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let fast_lock_db = Database::<Backend>::new(
         graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable_with(
             &owned.connection_string,
@@ -1446,7 +1446,7 @@ async fn locked_reads_are_projected_scoped_and_held_until_transaction_end() {
     let str_table = dialect.quote_identifier("string_key_rows");
     let code_col = dialect.quote_identifier("code");
     let scope_col = dialect.quote_identifier("scope");
-    let text_type = if cfg!(feature = "mssql") {
+    let text_type = if cfg!(feature = "_mssql") {
         "NVARCHAR(80)"
     } else {
         "TEXT"
@@ -1748,7 +1748,7 @@ async fn locked_reads_are_projected_scoped_and_held_until_transaction_end() {
     assert_lock_denied(&denied);
 
     // On PostgreSQL and SQL Server, ForShare permits concurrent ForShare.
-    #[cfg(any(feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "postgres", feature = "_mssql"))]
     {
         assert!(
             run_competing_locked_read(&fast_lock_db, &matching, RuntimeRowLockMode::ForShare)
@@ -1788,7 +1788,7 @@ async fn locked_reads_are_projected_scoped_and_held_until_transaction_end() {
     run_competing_sql(&db, &update_row_1).await.unwrap();
 
     // ForUpdate blocks both competing UPDATE and competing ForUpdate (and ForShare on PG).
-    #[cfg(any(feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "postgres", feature = "_mssql"))]
     {
         let mut tx = MutationContext::begin(&db, TransactionMode::Default)
             .await
@@ -2017,7 +2017,7 @@ async fn locked_reads_are_projected_scoped_and_held_until_transaction_end() {
         db.pool().close().await;
         std::fs::remove_file(path).unwrap();
     }
-    #[cfg(any(feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "postgres", feature = "_mssql"))]
     {
         drop(fast_lock_db);
         drop(db);

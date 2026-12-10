@@ -3,8 +3,8 @@ title: "graphql-orm-ai-harnesses changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-09
-review_by: 2027-06-06
+last_reviewed: 2026-12-10
+review_by: 2027-06-10
 supersedes: []
 ---
 
@@ -15,23 +15,45 @@ supersedes: []
 - **Action needed for direct `agql-auth` consumers (#1119):** Updated
   `agql-auth` from `v0.28.0` to published `v0.28.1` (commit
   `1ea36861b9d0e553524dbfde36fb170d181d4045`) alongside `graphql-orm-ai`
-  `0.209.0`. Zero breaking API changes relative to `v0.28.0`.
+  `0.398.0`, preserving `0.5.0`'s opt-in `mssql-rustls` pass-through feature
+  (`#1306`), `0.4.0`'s selective harness discovery resolution (`#1137`), and
+  `0.3.0`'s explicit environment allowlist (`#1063`). Zero breaking API changes
+  relative to `v0.28.0`.
   [Migration](MIGRATION.md#070-adopt-agql-auth-v0281-1119)
 
 ## Unreleased - 0.6.0 (breaking release)
 
 - **No action beyond 0.5.0.** Syncs main's `0.4.0` selective harness discovery
-  resolution (#1137) into the breaking release while preserving `0.5.0`'s
-  `agql-auth` `v0.28.0` adoption and `0.3.0`'s explicit environment allowlist.
+  resolution (#1137) into the breaking release while preserving `agql-auth`
+  `v0.28.0` adoption and `0.3.0`'s explicit environment allowlist.
   [Migration](MIGRATION.md#060-sync-main-040-into-the-breaking-release)
 
-## Unreleased - 0.5.0 (breaking release)
+## Unreleased - 0.5.0 (breaking release — `agql-auth v0.28.0`)
 
 - **Breaking (Action needed, #1119):** Adopted published `agql-auth` `v0.28.0`
   (commit `9069f57107e24d671e163173268d8a18adc35e07`) alongside
-  `graphql-orm-ai` `0.207.0` (`0.4.0` remains reserved on `main`). Updated test
-  fixtures for boxed `AuthPrincipal::User` and `#[non_exhaustive]` `AuthUser`.
+  `graphql-orm-ai` `0.398.0`. Updated test fixtures for boxed
+  `AuthPrincipal::User` and `#[non_exhaustive]` `AuthUser`.
   [Migration](MIGRATION.md#adopt-agql-auth-v0280-1119)
+
+## Unreleased - 0.5.0
+
+- **SQL Server TLS selection (#1306):**
+  - Added the opt-in `mssql-rustls` pass-through feature mirroring
+    `graphql-orm` (`#1037`) and `graphql-orm-ai` (`#1295`):
+    `mssql = ["_mssql", "graphql-orm-ai/mssql"]`,
+    `mssql-rustls = ["_mssql", "graphql-orm-ai/mssql-rustls"]`, and internal
+    `_mssql = []`. SQL Server hosts using `graphql-orm-ai-harnesses` can now
+    select `mssql-rustls` to resolve `tiberius/rustls` with `ring` without
+    pulling `async-native-tls`, `native-tls`, `openssl-sys`, `aws-lc-rs`, or
+    `aws-lc-sys`, while existing `mssql` builds remain on `native-tls`.
+  - Added fail-closed compile-time guards in `src/lib.rs` rejecting `_mssql`
+    without either `mssql` or `mssql-rustls`, rejecting `mssql` and
+    `mssql-rustls` enabled together, and preserving single-backend mutual
+    exclusion between `_mssql` and `sqlite` or `postgres`.
+  - Extended `scripts/check-dependency-stacks.py` and CI `alternate-features`
+    coverage for `graphql-orm-ai-harnesses --no-default-features --features mssql-rustls`.
+  [Migration](MIGRATION.md#040-to-050-opt-in-mssql-rustls-sql-server-tls-pass-through-feature)
 
 ## Unreleased - 0.4.0
 

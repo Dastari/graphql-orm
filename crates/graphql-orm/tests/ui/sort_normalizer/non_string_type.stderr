@@ -1,0 +1,5 @@
+error: sort_normalizer currently supports only String and Option<String> fields
+  --> tests/ui/sort_normalizer/non_string_type.rs:10:19
+   |
+10 |     #[graphql_orm(sort_normalizer = IpAddrSortNormalizer)]
+   |                   ^^^^^^^^^^^^^^^

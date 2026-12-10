@@ -32,7 +32,7 @@ fn sqlite_spatial_field_is_accepted() {
 }
 
 #[test]
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 fn mssql_spatial_field_is_rejected() {
     let t = ui::test_cases();
     t.compile_fail("tests/ui/spatial_mssql_backend.rs");

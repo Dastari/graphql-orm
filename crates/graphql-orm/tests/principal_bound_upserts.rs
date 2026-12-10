@@ -1,10 +1,10 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 //! Generated upserts with a principal-bound private conflict key, a typed
 //! transient input and a hook acknowledgement (#908).
 //!
@@ -35,7 +35,7 @@ use serde_json::{Value, json};
 mod graphql_case;
 use graphql_case::{argument_name as a, field_name as f, resolver_name as r};
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 #[cfg(feature = "postgres")]
@@ -49,7 +49,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type Backend = SqliteBackend;
 #[cfg(feature = "postgres")]
 type Backend = PostgresBackend;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Backend = MssqlBackend;
 
 /// The request's verified machine identity, as the conflict key.
@@ -178,7 +178,7 @@ impl graphql_orm::graphql::orm::GraphqlRootFieldNames for OrdinaryProofMutation 
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -258,7 +258,7 @@ pub struct StatusSnapshot {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -303,7 +303,7 @@ schema_roots! {
     extra_mutation_types: [OrdinaryProofMutation],
     client_metadata: true,
 }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! {
     backend: "mssql",
     schema_policy: "external_writable",
@@ -650,19 +650,19 @@ impl MutationHook<Backend> for ProofHook {
 
 struct Fixture {
     db: Database<Backend>,
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     owner: owned_mssql::OwnedSqlServer,
 }
 
 impl Fixture {
     fn finish(self) -> TestResult {
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             let Self { db, mut owner } = self;
             drop(db);
             owner.cleanup()?;
         }
-        #[cfg(not(feature = "mssql"))]
+        #[cfg(not(feature = "_mssql"))]
         drop(self);
         Ok(())
     }
@@ -702,7 +702,7 @@ async fn fixture() -> TestResult<Fixture> {
     )
     .execute(db.pool())
     .await?;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, owner) = {
         let owner = owned_mssql::OwnedSqlServer::start().await?;
         owned_mssql::execute_batch(
@@ -725,7 +725,7 @@ async fn fixture() -> TestResult<Fixture> {
     };
     Ok(Fixture {
         db,
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         owner,
     })
 }

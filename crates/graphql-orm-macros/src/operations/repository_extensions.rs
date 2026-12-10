@@ -1,28 +1,29 @@
 use super::primary_key::PrimaryKeyField;
 use super::sql_binds::push_field_sql_value_tokens;
-use crate::backend::BackendKind;
+use crate::backend::{
+    BackendKind, backend_delimit_identifier_path, backend_render_table_identifier_path,
+};
 use crate::entity::EntityMetadata;
 use quote::quote;
 
 pub(super) fn emit_managed_version_helper_methods(
-    backend_marker: &proc_macro2::TokenStream,
+    backend: BackendKind,
     managed_version_field: Option<&(syn::Ident, syn::Type, String)>,
 ) -> proc_macro2::TokenStream {
     if let Some((version_ident, _, version_column)) = managed_version_field {
+        let quoted_version_column = backend_delimit_identifier_path(backend, version_column);
+        let assignment = format!("{quoted_version_column} = {quoted_version_column} + 1");
+        let guard = format!(" AND {quoted_version_column} < {}", i64::MAX);
+        let expectation_prefix = format!(" AND {quoted_version_column} = ");
         quote! {
             #[doc(hidden)]
-            pub(crate) fn __gom_managed_version_assignment() -> ::std::option::Option<::std::string::String> {
-                use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect};
-                let dialect = <#backend_marker as OrmBackend>::DIALECT;
-                let column = dialect.quote_identifier_path(#version_column);
-                ::std::option::Option::Some(::std::format!("{column} = {column} + 1"))
+            pub(crate) fn __gom_managed_version_assignment() -> ::std::option::Option<&'static str> {
+                ::std::option::Option::Some(#assignment)
             }
 
             #[doc(hidden)]
-            pub(crate) fn __gom_managed_version_guard() -> ::std::string::String {
-                use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect};
-                let dialect = <#backend_marker as OrmBackend>::DIALECT;
-                ::std::format!(" AND {} < {}", dialect.quote_identifier_path(#version_column), i64::MAX)
+            pub(crate) fn __gom_managed_version_guard() -> &'static str {
+                #guard
             }
 
             #[doc(hidden)]
@@ -32,11 +33,9 @@ pub(super) fn emit_managed_version_helper_methods(
 
             #[doc(hidden)]
             pub(crate) fn __gom_managed_version_expectation(expected: ::std::option::Option<i64>) -> ::std::string::String {
-                use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect};
-                let dialect = <#backend_marker as OrmBackend>::DIALECT;
                 // An i64 literal cannot carry SQL; it keeps the bind order unchanged.
                 expected
-                    .map(|expected| ::std::format!(" AND {} = {expected}", dialect.quote_identifier_path(#version_column)))
+                    .map(|expected| ::std::format!("{}{expected}", #expectation_prefix))
                     .unwrap_or_default()
             }
 
@@ -64,13 +63,13 @@ pub(super) fn emit_managed_version_helper_methods(
     } else {
         quote! {
             #[doc(hidden)]
-            pub(crate) fn __gom_managed_version_assignment() -> ::std::option::Option<::std::string::String> {
+            pub(crate) fn __gom_managed_version_assignment() -> ::std::option::Option<&'static str> {
                 ::std::option::Option::None
             }
 
             #[doc(hidden)]
-            pub(crate) fn __gom_managed_version_guard() -> ::std::string::String {
-                ::std::string::String::new()
+            pub(crate) fn __gom_managed_version_guard() -> &'static str {
+                ""
             }
 
             #[doc(hidden)]
@@ -98,8 +97,12 @@ pub(super) fn emit_managed_version_helper_methods(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_cas_surface(
+    backend: BackendKind,
     struct_name: &syn::Ident,
     backend_marker: &proc_macro2::TokenStream,
+    table_name: &str,
+    pk_column: &str,
+    cas_output_columns_sql: &str,
     pk_type_ty: &syn::Type,
     where_input: &syn::Ident,
     update_input: &syn::Ident,
@@ -111,27 +114,26 @@ pub(super) fn emit_cas_surface(
         version_field
     {
         let version_column = version_column.clone();
+        let cas_table_sql = backend_render_table_identifier_path(backend, table_name);
+        let cas_pk_column_sql = backend_delimit_identifier_path(backend, pk_column);
+        let cas_version_column_sql = backend_delimit_identifier_path(backend, &version_column);
+        let version_set_lit = format!("{cas_version_column_sql} = {cas_version_column_sql} + 1");
+        let requote_set_clauses = if backend == BackendKind::Mssql {
+            quote! {}
+        } else {
+            quote! {
+                let dialect = <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT;
+                for (clause, column) in set_clauses.iter_mut().zip(changed_fields.iter()).skip(1) {
+                    let rhs = clause.split_once('=').map(|(_, rhs)| rhs.trim()).unwrap_or("?");
+                    *clause = ::std::format!(
+                        "{} = {rhs}",
+                        ::graphql_orm::graphql::orm::SqlDialect::quote_identifier_path(&dialect, column)
+                    );
+                }
+            }
+        };
         (
             quote! {
-                #[doc(hidden)]
-                async fn __gom_compare_and_swap_with_mutation_context<'a>(
-                    hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                    id: &#pk_type_ty,
-                    expected_version: i64,
-                    expected: #where_input,
-                    input: #update_input,
-                ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::ConditionalUpdateOutcome<Self>> {
-                    ::graphql_orm::__private::repository_write::__compare_and_swap_in_context::<Self, #backend_marker>(
-                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
-                        hook_ctx,
-                        id,
-                        expected_version,
-                        expected,
-                        input,
-                    )
-                    .await
-                }
-
                 /// Atomically update this versioned entity when all typed expectations match.
                 #[allow(clippy::ptr_arg)]
                 pub async fn compare_and_swap(
@@ -155,6 +157,10 @@ pub(super) fn emit_cas_surface(
             quote! {
                 impl ::graphql_orm::__private::repository_write::GeneratedCompareAndSwapRepository for #struct_name {
                     const __GOM_CAS_VERSION_COLUMN: &'static str = #version_column;
+                    const __GOM_CAS_TABLE_SQL: &'static str = #cas_table_sql;
+                    const __GOM_CAS_PK_COLUMN_SQL: &'static str = #cas_pk_column_sql;
+                    const __GOM_CAS_VERSION_COLUMN_SQL: &'static str = #cas_version_column_sql;
+                    const __GOM_CAS_OUTPUT_COLUMNS_SQL: &'static str = #cas_output_columns_sql;
 
                     #[allow(unused_mut, unused_variables)]
                     fn __gom_cas_build_assignments(
@@ -164,17 +170,11 @@ pub(super) fn emit_cas_surface(
                         ::std::vec::Vec<&'static str>,
                         ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>,
                     )> {
-                        use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect, SqlValue};
-                        let dialect = <#backend_marker as OrmBackend>::DIALECT;
-                        let quoted_version_column = dialect.quote_identifier_path(#version_column);
-                        let mut set_clauses = ::std::vec![::std::format!("{quoted_version_column} = {quoted_version_column} + 1")];
+                        let mut set_clauses = ::std::vec![::std::string::String::from(#version_set_lit)];
                         let mut changed_fields = ::std::vec![#version_column];
-                        let mut values: ::std::vec::Vec<SqlValue> = ::std::vec::Vec::new();
+                        let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
                         #update_assignments_repo_call
-                        for (clause, column) in set_clauses.iter_mut().zip(changed_fields.iter()) {
-                            let rhs = clause.split_once('=').map(|(_, rhs)| rhs.trim()).unwrap_or("?");
-                            *clause = ::std::format!("{} = {rhs}", dialect.quote_identifier_path(column));
-                        }
+                        #requote_set_clauses
                         #repository_updated_at
                         ::std::result::Result::Ok((set_clauses, changed_fields, values))
                     }
@@ -192,11 +192,16 @@ pub(super) fn emit_cas_surface(
                         expected: Self::Expected,
                         input: Self::UpdateInput,
                     ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<::graphql_orm::graphql::orm::ConditionalUpdateOutcome<Self>>> {
-                        ::std::boxed::Box::pin(async move {
-                            Self::__gom_compare_and_swap_with_mutation_context(
-                                hook_ctx, id, expected_version, expected, input,
-                            ).await
-                        })
+                        ::std::boxed::Box::pin(
+                            ::graphql_orm::__private::repository_write::__compare_and_swap_in_context::<Self, #backend_marker>(
+                                ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                                hook_ctx,
+                                id,
+                                expected_version,
+                                expected,
+                                input,
+                            ),
+                        )
                     }
                 }
             },
@@ -212,28 +217,10 @@ pub(super) fn emit_search_maintenance(
     backend: BackendKind,
     backend_marker: &proc_macro2::TokenStream,
     pk_type_ty: &syn::Type,
-    entity_name_lit: &str,
     has_search: bool,
     schema_policy_read_only: bool,
     has_composite_primary_key: bool,
-) -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
-    let rebuild_rls_guard = if backend == BackendKind::Postgres {
-        quote! { hook_ctx.execute("SET LOCAL row_security = off", &[]).await?; }
-    } else {
-        quote! {}
-    };
-    let rebuild_document_read = if backend == BackendKind::Postgres {
-        quote! {
-            let mut read_tx = db.pool().begin().await?;
-            ::graphql_orm::sqlx::query("SET LOCAL row_security = off")
-                .execute(&mut *read_tx).await?;
-            let entity = query.fetch_one_on(&mut *read_tx).await?;
-            read_tx.commit().await?;
-            entity
-        }
-    } else {
-        quote! { query.fetch_one(db).await? }
-    };
+) -> (proc_macro2::TokenStream, bool) {
     let search_rebuild_methods = if has_search
         && backend != BackendKind::Mssql
         && !schema_policy_read_only
@@ -243,120 +230,149 @@ pub(super) fn emit_search_maintenance(
             pub async fn rebuild_search_index(
                 db: &::graphql_orm::db::Database<#backend_marker>,
             ) -> ::graphql_orm::Result<()> {
-                let ::std::option::Option::Some(index) = <Self as ::graphql_orm::graphql::orm::DatabaseSearchSchema>::search_index() else {
-                    return ::std::result::Result::Ok(());
-                };
-                if !index.enabled {
-                    return ::std::result::Result::Ok(());
-                }
-                let mut hook_ctx = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin(
+                ::graphql_orm::__private::repository_write::__rebuild_search_index::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     db,
-                    ::graphql_orm::graphql::orm::TransactionMode::Default,
-                ).await?;
-                #rebuild_rls_guard
-                let rows = ::graphql_orm::graphql::orm::EntityQuery::<Self, #backend_marker>::new()
-                    .fetch_all_in_transaction(&mut hook_ctx)
-                    .await?;
-                for entity in &rows {
-                    let document = <Self as ::graphql_orm::graphql::orm::SearchableEntity>::search_document(entity);
-                    ::graphql_orm::graphql::orm::upsert_search_document_on::<#backend_marker>(
-                        &mut hook_ctx,
-                        index,
-                        &document,
-                    ).await?;
-                }
-                hook_ctx.commit_and_emit().await?;
-                ::std::result::Result::Ok(())
+                )
+                .await
             }
 
             pub async fn rebuild_search_document(
                 db: &::graphql_orm::db::Database<#backend_marker>,
                 id: &#pk_type_ty,
             ) -> ::graphql_orm::Result<()> {
-                let ::std::option::Option::Some(index) = <Self as ::graphql_orm::graphql::orm::DatabaseSearchSchema>::search_index() else {
-                    return ::std::result::Result::Ok(());
-                };
-                if !index.enabled {
-                    return ::std::result::Result::Ok(());
-                }
-                db.ensure_entity_access(::std::option::Option::None, #entity_name_lit,
-                    <Self as ::graphql_orm::graphql::orm::Entity>::metadata().read_policy,
-                    ::graphql_orm::graphql::orm::EntityAccessKind::Read,
-                    ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                let query = ::graphql_orm::graphql::orm::with_repository_read_visibility(
+                ::graphql_orm::__private::repository_write::__rebuild_search_document::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     db,
-                    ::graphql_orm::graphql::orm::EntityQuery::<Self, #backend_marker>::new()
-                        .where_values(&Self::__gom_key_where_clause(), Self::__gom_key_values(id)),
-                ).await?;
-                // The short guarded read finishes before host callbacks, which may
-                // query through a one-connection pool. They authorize the exact
-                // fetched row used for the document; the later index write is separate.
-                let entity = { #rebuild_document_read };
-                let ::std::option::Option::Some(entity) = entity else {
-                    return ::std::result::Result::Ok(());
-                };
-                if !db.can_read_row(::std::option::Option::None, #entity_name_lit,
-                    <Self as ::graphql_orm::graphql::orm::Entity>::metadata().read_policy,
-                    ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
-                    &entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)? {
-                    return ::std::result::Result::Ok(());
-                }
-                for field in <Self as ::graphql_orm::graphql::orm::Entity>::repository_field_policies() {
-                    db.ensure_repository_readable_field(::std::option::Option::None, #entity_name_lit,
-                        field.api_name, field.read_policy,
-                        ::std::option::Option::Some(&entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
-                    ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_public)?;
-                }
-                let document = <Self as ::graphql_orm::graphql::orm::SearchableEntity>::search_document(&entity);
-                let mut hook_ctx = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin(
-                    db,
-                    ::graphql_orm::graphql::orm::TransactionMode::Default,
-                ).await?;
-                #rebuild_rls_guard
-                ::graphql_orm::graphql::orm::upsert_search_document_on::<#backend_marker>(
-                    &mut hook_ctx,
-                    index,
-                    &document,
-                ).await?;
-                hook_ctx.commit_and_emit().await?;
+                    Self::__gom_key_values(id),
+                )
+                .await
+            }
+        }
+    } else {
+        quote! {}
+    };
+    let has_search_write_maintenance = has_search && backend != BackendKind::Mssql;
+    (search_rebuild_methods, has_search_write_maintenance)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_queue_changed_event_method(
+    backend_marker: &proc_macro2::TokenStream,
+    changed_event: &syn::Ident,
+    entity_name_lit: &str,
+    event_expr: proc_macro2::TokenStream,
+    source_id_expr: proc_macro2::TokenStream,
+    has_search_write_maintenance: bool,
+    has_propagation: bool,
+    is_repository_entity: bool,
+    changed_replay: bool,
+) -> proc_macro2::TokenStream {
+    let queue_direct = if is_repository_entity {
+        quote! {
+            hook_ctx.queue_event(#event_expr);
+        }
+    } else {
+        let publish_replay = if changed_replay {
+            quote! { ::std::option::Option::Some(Self::__gom_publish_changed_replay) }
+        } else {
+            quote! { ::std::option::Option::None }
+        };
+        quote! {
+            let event = #event_expr;
+            ::graphql_orm::__private::repository_write::__queue_direct_changed_event::<
+                #backend_marker,
+                #changed_event,
+            >(
+                ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                hook_ctx,
+                action,
+                event,
+                Self::__gom_subscription_key_values(entity),
+                |event| event.entity = ::std::option::Option::None,
+                #publish_replay,
+            );
+        }
+    };
+    if !has_search_write_maintenance && !has_propagation {
+        quote! {
+            #[doc(hidden)]
+            #[allow(unused_variables)]
+            fn __gom_queue_changed_event(
+                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                action: ::graphql_orm::graphql::orm::ChangeAction,
+                entity: &Self,
+            ) -> ::graphql_orm::Result<()> {
+                #queue_direct
                 ::std::result::Result::Ok(())
             }
         }
     } else {
-        quote! {}
-    };
-    let search_write_maintenance = if has_search && backend != BackendKind::Mssql {
+        let search_step = if has_search_write_maintenance {
+            quote! {
+                ::graphql_orm::__private::repository_write::__maintain_search_document_on::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                    hook_ctx,
+                    action,
+                    entity,
+                )
+                .await?;
+            }
+        } else {
+            quote! {}
+        };
+        let propagate_step = if has_propagation {
+            quote! {
+                let source_id = #source_id_expr;
+                let mut visited = ::graphql_orm::__private::repository_write::__origin_propagation_visited(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                    #entity_name_lit,
+                    &Self::__gom_subscription_key_values(entity),
+                    &source_id,
+                )?;
+                Self::__gom_propagate_changed_event(
+                    hook_ctx,
+                    action,
+                    entity,
+                    #entity_name_lit,
+                    &source_id,
+                    ::std::vec::Vec::new(),
+                    &mut visited,
+                    &[],
+                )
+                .await?;
+            }
+        } else {
+            quote! {}
+        };
         quote! {
-            if let ::std::option::Option::Some(index) = <Self as ::graphql_orm::graphql::orm::DatabaseSearchSchema>::search_index() {
-                if index.enabled {
-                    match action {
-                        ::graphql_orm::graphql::orm::ChangeAction::Deleted => {
-                            let key = <Self as ::graphql_orm::graphql::orm::SearchableEntity>::search_key(entity);
-                            ::graphql_orm::graphql::orm::delete_search_document_on::<#backend_marker>(
-                                hook_ctx,
-                                index,
-                                &key,
-                            ).await?;
-                        }
-                        ::graphql_orm::graphql::orm::ChangeAction::Created
-                        | ::graphql_orm::graphql::orm::ChangeAction::Updated => {
-                            let document = <Self as ::graphql_orm::graphql::orm::SearchableEntity>::search_document(entity);
-                            ::graphql_orm::graphql::orm::upsert_search_document_on::<#backend_marker>(
-                                hook_ctx,
-                                index,
-                                &document,
-                            ).await?;
-                        }
-                    }
-                }
+            #[doc(hidden)]
+            #[allow(unused_variables)]
+            async fn __gom_queue_changed_event(
+                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                action: ::graphql_orm::graphql::orm::ChangeAction,
+                entity: &Self,
+            ) -> ::graphql_orm::Result<()> {
+                #search_step
+                #queue_direct
+                #propagate_step
+                ::std::result::Result::Ok(())
             }
         }
+    }
+}
+
+pub(super) fn queue_changed_event_future_expr(
+    queue_changed_event_is_async: bool,
+    hook_ctx_expr: proc_macro2::TokenStream,
+    action_expr: proc_macro2::TokenStream,
+    entity_expr: proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    if queue_changed_event_is_async {
+        quote! { Self::__gom_queue_changed_event(#hook_ctx_expr, #action_expr, #entity_expr) }
     } else {
-        quote! {}
-    };
-    (search_rebuild_methods, search_write_maintenance)
+        quote! { ::std::future::ready(Self::__gom_queue_changed_event(#hook_ctx_expr, #action_expr, #entity_expr)) }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -370,6 +386,7 @@ pub(super) fn emit_retention_surface(
     has_composite_primary_key: bool,
     pk_field: &syn::Ident,
     pk_is_bytes: bool,
+    queue_changed_event_is_async: bool,
 ) -> proc_macro2::TokenStream {
     let retention_event_id_values = primary_key_fields
         .iter()
@@ -396,6 +413,12 @@ pub(super) fn emit_retention_surface(
     } else {
         quote! { self.#pk_field.to_string() }
     };
+    let retention_queue_future = queue_changed_event_future_expr(
+        queue_changed_event_is_async,
+        quote! { hook_ctx },
+        quote! { ::graphql_orm::graphql::orm::ChangeAction::Deleted },
+        quote! { entity },
+    );
     if entity_meta.retention_policy.is_some() {
         quote! {
             impl ::graphql_orm::graphql::orm::RetentionPurge<#backend_marker> for #struct_name {
@@ -409,13 +432,7 @@ pub(super) fn emit_retention_surface(
                     hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     entity: &'a Self,
                 ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
-                    ::std::boxed::Box::pin(async move {
-                        Self::__gom_queue_changed_event(
-                            hook_ctx,
-                            ::graphql_orm::graphql::orm::ChangeAction::Deleted,
-                            entity,
-                        ).await
-                    })
+                    ::std::boxed::Box::pin(#retention_queue_future)
                 }
             }
         }
@@ -426,7 +443,6 @@ pub(super) fn emit_retention_surface(
 
 pub(super) struct SetDeleteAndBoundedEmission {
     pub(super) set_delete_model_impl: proc_macro2::TokenStream,
-    pub(super) single_bounded_helper_methods: proc_macro2::TokenStream,
     pub(super) single_bounded_repository_methods: proc_macro2::TokenStream,
     pub(super) single_bounded_trait_impls: proc_macro2::TokenStream,
 }
@@ -444,7 +460,14 @@ pub(super) fn emit_set_delete_and_bounded_surfaces(
     has_composite_primary_key: bool,
     schema_policy_read_only: bool,
     pk_id_for_entity: &proc_macro2::TokenStream,
+    queue_changed_event_is_async: bool,
 ) -> SetDeleteAndBoundedEmission {
+    let set_delete_queue_future = queue_changed_event_future_expr(
+        queue_changed_event_is_async,
+        quote! { hook_ctx },
+        quote! { ::graphql_orm::graphql::orm::ChangeAction::Deleted },
+        quote! { self },
+    );
     let set_delete_model_impl = if (generates_standard_write_surface
         || composite_repository_mutations)
         && !entity_meta.dependent_deletes
@@ -476,49 +499,8 @@ pub(super) fn emit_set_delete_and_bounded_surfaces(
                     &'a self,
                     hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                 ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
-                    ::std::boxed::Box::pin(Self::__gom_queue_changed_event(hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Deleted, ::std::option::Option::Some(self)))
+                    ::std::boxed::Box::pin(#set_delete_queue_future)
                 }
-            }
-        }
-    } else {
-        quote! {}
-    };
-
-    let single_bounded_helper_methods = if !has_composite_primary_key
-        && !schema_policy_read_only
-        && !entity_meta.append_only
-    {
-        quote! {
-            #[doc(hidden)]
-            async fn __gom_update_where_bounded_with_mutation_context(
-                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                where_input: #where_input,
-                input: #update_input,
-                limit: ::graphql_orm::graphql::orm::MutationLimit,
-            ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::BoundedMutationOutcome> {
-                ::graphql_orm::__private::repository_write::__update_where_bounded_in_context::<Self, #backend_marker>(
-                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
-                    hook_ctx,
-                    where_input,
-                    input,
-                    limit,
-                )
-                .await
-            }
-
-            #[doc(hidden)]
-            async fn __gom_delete_where_bounded_with_mutation_context(
-                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                where_input: #where_input,
-                limit: ::graphql_orm::graphql::orm::MutationLimit,
-            ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::BoundedMutationOutcome> {
-                ::graphql_orm::__private::repository_write::__delete_where_bounded_in_context::<Self, #backend_marker>(
-                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
-                    hook_ctx,
-                    where_input,
-                    limit,
-                )
-                .await
             }
         }
     } else {
@@ -574,7 +556,15 @@ pub(super) fn emit_set_delete_and_bounded_surfaces(
                     where_input: Self::WhereInput, input: Self::UpdateInput,
                     limit: ::graphql_orm::graphql::orm::MutationLimit,
                 ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<::graphql_orm::graphql::orm::BoundedMutationOutcome>> {
-                    ::std::boxed::Box::pin(async move { Self::__gom_update_where_bounded_with_mutation_context(context, where_input, input, limit).await })
+                    ::std::boxed::Box::pin(
+                        ::graphql_orm::__private::repository_write::__update_where_bounded_in_context::<Self, #backend_marker>(
+                            ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                            context,
+                            where_input,
+                            input,
+                            limit,
+                        ),
+                    )
                 }
             }
             impl ::graphql_orm::graphql::orm::MutationContextBoundedDeleteWhere<#backend_marker> for #struct_name {
@@ -583,7 +573,14 @@ pub(super) fn emit_set_delete_and_bounded_surfaces(
                     context: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     where_input: Self::WhereInput, limit: ::graphql_orm::graphql::orm::MutationLimit,
                 ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<::graphql_orm::graphql::orm::BoundedMutationOutcome>> {
-                    ::std::boxed::Box::pin(async move { Self::__gom_delete_where_bounded_with_mutation_context(context, where_input, limit).await })
+                    ::std::boxed::Box::pin(
+                        ::graphql_orm::__private::repository_write::__delete_where_bounded_in_context::<Self, #backend_marker>(
+                            ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                            context,
+                            where_input,
+                            limit,
+                        ),
+                    )
                 }
             }
         }
@@ -592,7 +589,6 @@ pub(super) fn emit_set_delete_and_bounded_surfaces(
     };
     SetDeleteAndBoundedEmission {
         set_delete_model_impl,
-        single_bounded_helper_methods,
         single_bounded_repository_methods,
         single_bounded_trait_impls,
     }

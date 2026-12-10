@@ -52,7 +52,7 @@ impl KeysetOrderColumn {
         self
     }
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     pub(crate) const fn is_temporal_text(self) -> bool {
         self.temporal_text
     }

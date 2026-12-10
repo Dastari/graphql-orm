@@ -1,0 +1,23 @@
+error[E0425]: cannot find function `graphql_orm_schema_target` in module `schema::erp`
+  --> tests/ui_composed/readonly_set_schema_target_absent.rs:43:26
+   |
+22 |     graphql_orm::compose_schema_roots! {
+   |     ---------------------------------- similarly named function `graphql_orm_schema_snapshot` defined here
+...
+43 |     let _ = schema::erp::graphql_orm_schema_target();
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a function with a similar name exists
+   |
+43 -     let _ = schema::erp::graphql_orm_schema_target();
+43 +     let _ = schema::erp::graphql_orm_schema_snapshot();
+   |
+help: consider importing this function
+   |
+ 1 + use crate::schema::cache::graphql_orm_schema_target;
+   |
+help: if you import `graphql_orm_schema_target`, refer to it directly
+   |
+43 -     let _ = schema::erp::graphql_orm_schema_target();
+43 +     let _ = graphql_orm_schema_target();
+   |

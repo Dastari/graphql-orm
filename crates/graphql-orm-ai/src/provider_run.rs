@@ -59,7 +59,7 @@ impl AiProviderRunBinding {
     #[cfg(all(
         test,
         feature = "provider-codex-app-server",
-        any(feature = "sqlite", feature = "postgres", feature = "mssql")
+        any(feature = "sqlite", feature = "postgres", feature = "_mssql")
     ))]
     pub(crate) fn new_for_principal_reference(
         session_id: AiSessionId,

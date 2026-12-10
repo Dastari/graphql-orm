@@ -630,13 +630,13 @@ mod tests {
             RuntimeKeyReadErrorCode::LimitExceeded
         );
         assert_eq!(state.calls.load(Ordering::SeqCst), 0);
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         assert_eq!(
             MssqlBackend::RUNTIME_ROW_DECODING_SUPPORTED,
             Probe::<false>::RUNTIME_ROW_DECODING_SUPPORTED
         );
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     #[tokio::test]
     async fn actual_mssql_pool_is_rejected_without_acquisition() {
         // Even a regression must target only this test's owned loopback socket,

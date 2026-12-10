@@ -36,18 +36,31 @@
 //!     status, auto-update, logout, and transcript scanning.
 //!   - `Npm` installs remain manual-only display commands.
 
-#[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
+#[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "_mssql")))]
 compile_error!(
-    "enable one graphql-orm-ai-harnesses persistence backend (sqlite, postgres, or mssql)"
+    "enable one graphql-orm-ai-harnesses persistence backend (sqlite, postgres, mssql, or mssql-rustls)"
+);
+
+#[cfg(all(
+    feature = "_mssql",
+    not(any(feature = "mssql", feature = "mssql-rustls"))
+))]
+compile_error!(
+    "enable `mssql` or `mssql-rustls` on graphql-orm-ai-harnesses to select the SQL Server TLS implementation"
+);
+
+#[cfg(all(feature = "mssql", feature = "mssql-rustls"))]
+compile_error!(
+    "enable only one graphql-orm-ai-harnesses SQL Server TLS feature: either `mssql` (native TLS) or `mssql-rustls` (rustls)"
 );
 
 #[cfg(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql")
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql")
 ))]
 compile_error!(
-    "graphql-orm-ai-harnesses requires exactly one persistence backend feature (sqlite, postgres, or mssql)"
+    "graphql-orm-ai-harnesses requires exactly one persistence backend feature (sqlite, postgres, mssql, or mssql-rustls)"
 );
 
 mod config;

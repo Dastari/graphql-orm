@@ -745,17 +745,15 @@ pub(crate) mod standalone_create {
         /// runtime.
         const __GOM_INSERT_SQL: &'static str;
         const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str];
+        const __GOM_CREATE_FIELDS: &'static [GeneratedCreateField<Self::Input>];
 
         fn __gom_create_client_supplied(
             input: &Self::Input,
         ) -> async_graphql::Result<HashSet<&'static str>>;
 
-        fn __gom_prepare_create<'a>(
-            ctx: &'a async_graphql::Context<'_>,
-            db: &'a Database<B>,
-            input: &'a mut Self::Input,
-            client_supplied: &'a HashSet<&'static str>,
-        ) -> impl Future<Output = async_graphql::Result<GeneratedCreateInsert<Self::Key>>> + Send + 'a;
+        fn __gom_build_create_insert(
+            input: &Self::Input,
+        ) -> async_graphql::Result<GeneratedCreateInsert<Self::Key>>;
 
         // The state owns any temporaries that the inline ID expression kept
         // alive across the hook await, including the cloned composite row key.
@@ -782,7 +780,7 @@ pub(crate) mod standalone_create {
         // the local bindings in the resolver that performed the write inline.
         _changes: Vec<crate::graphql::orm::MutationFieldValue>,
         _values: Vec<SqlValue>,
-        _sql: String,
+        _sql: &'static str,
         _key: T::Key,
         _client_supplied: HashSet<&'static str>,
         _input: T::Input,
@@ -881,9 +879,18 @@ pub(crate) mod standalone_create {
                 .map_err(graphql_error_from_callback)?;
             None
         };
-        let sql = B::DIALECT.normalize_sql(T::__GOM_INSERT_SQL, 1);
-        let GeneratedCreateInsert { key, values } =
-            T::__gom_prepare_create(ctx, db, &mut input, &client_supplied).await?;
+        let sql = T::__GOM_INSERT_SQL;
+        __apply_generated_create_fields::<B, T::Input>(
+            db,
+            ctx,
+            entity.entity_name(),
+            &mut input,
+            &client_supplied,
+            T::__GOM_CREATE_FIELDS,
+            GeneratedCreateFieldMode::Create { nested: false },
+        )
+        .await?;
+        let GeneratedCreateInsert { key, values } = T::__gom_build_create_insert(&input)?;
         let changes = mutation_changes(T::__GOM_CREATE_MUTATION_FIELDS, &values);
 
         // A create has no pre-existing target to admit or lock. Its authority is
@@ -911,7 +918,7 @@ pub(crate) mod standalone_create {
         }
 
         outcome.write_attempted();
-        tx.execute(&sql, &values)
+        tx.execute(sql, &values)
             .await
             .map_err(graphql_error_from_sqlx)?;
 
@@ -974,7 +981,7 @@ pub(crate) mod nested_create {
 
     /// Compare two MSSQL temporal string spellings at their declared SQL Server
     /// physical type inside the active write transaction.
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     #[doc(hidden)]
     pub async fn __mssql_temporal_identity_mismatch<B: WriteBackend>(
         tx: &mut MutationContext<'_, B>,
@@ -1181,7 +1188,7 @@ pub(crate) mod nested_create {
         outcome: &'tx MutationOutcomeTracker,
     }
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     impl<B: WriteBackend> NestedCreateWriteContext<'_, '_, B> {
         #[doc(hidden)]
         pub async fn __mssql_temporal_identity_mismatch(
@@ -1305,7 +1312,7 @@ pub(crate) mod nested_create {
         } = row;
         let child_ctx = &ctx.with_field(&field);
         let entity = GeneratedWriteEntity::of::<C>();
-        let sql = B::DIALECT.normalize_sql(C::__GOM_INSERT_SQL, 1);
+        let sql = C::__GOM_INSERT_SQL;
         let changes = mutation_changes(C::__GOM_CREATE_MUTATION_FIELDS, &values);
         let request = Some((child_ctx, &authority));
         let action = ChangeAction::Created;
@@ -1327,7 +1334,7 @@ pub(crate) mod nested_create {
         }
 
         outcome.write_attempted();
-        tx.execute(&sql, &values)
+        tx.execute(sql, &values)
             .await
             .map_err(graphql_error_from_sqlx)?;
 
@@ -1428,7 +1435,7 @@ pub(crate) mod nested_create {
         // the local bindings in the resolver that performed the write inline.
         _changes: Vec<crate::graphql::orm::MutationFieldValue>,
         _values: Vec<SqlValue>,
-        _sql: String,
+        _sql: &'static str,
         _key: <T::Row as GeneratedSingleKeyRepository>::Id,
         _client_supplied: HashSet<&'static str>,
         _input: <T::Row as GeneratedSingleKeyRepository>::CreateInput,
@@ -1642,7 +1649,7 @@ pub(crate) mod nested_create {
                         .await
                         .map_err(graphql_error_from_callback)?;
                 }
-                let sql = B::DIALECT.normalize_sql(T::Row::__GOM_INSERT_SQL, 1);
+                let sql = T::Row::__GOM_INSERT_SQL;
                 __apply_generated_create_fields(
                     db,
                     ctx,
@@ -1672,7 +1679,7 @@ pub(crate) mod nested_create {
                     &entity,
                     &mut tx,
                     outcome,
-                    &sql,
+                    sql,
                     &key,
                     &values,
                     &changes,
@@ -1696,7 +1703,7 @@ pub(crate) mod nested_create {
             db.run_before_create(Some(ctx), entity.entity_name(), &mut input)
                 .await
                 .map_err(graphql_error_from_callback)?;
-            let sql = B::DIALECT.normalize_sql(T::Row::__GOM_INSERT_SQL, 1);
+            let sql = T::Row::__GOM_INSERT_SQL;
             __apply_generated_create_fields(
                 db,
                 ctx,
@@ -1730,7 +1737,7 @@ pub(crate) mod nested_create {
                 &entity,
                 &mut tx,
                 outcome,
-                &sql,
+                sql,
                 &key,
                 &values,
                 &changes,
@@ -1821,7 +1828,7 @@ pub(crate) mod graphql_upsert {
         // the local bindings in the resolver that performed the write inline.
         _changes: Vec<crate::graphql::orm::MutationFieldValue>,
         _values: Vec<SqlValue>,
-        _sql: String,
+        _sql: std::borrow::Cow<'static, str>,
         _current: Option<T::Row>,
         _client_supplied: HashSet<&'static str>,
         _input: <T::Row as GeneratedUpsertRepository>::CreateInput,
@@ -1936,25 +1943,29 @@ pub(crate) mod graphql_upsert {
             .map(T::Row::__gom_upsert_capture_state)
             .transpose()
             .map_err(graphql_error_from_sqlx)?;
-        let update_columns: Vec<&'static str> = T::Row::__GOM_UPSERT_CHANGE_FIELDS
-            .iter()
-            .zip(T::Row::__GOM_UPSERT_UPDATE_COLUMNS.iter())
-            .filter(|(column, _)| !denied_columns.contains(column))
-            .map(|(_, rendered)| *rendered)
-            .collect();
-        let sql = B::DIALECT.normalize_sql(
-            &crate::graphql::orm::render_upsert_sql_with_clock(
-                B::DIALECT,
-                T::Row::TABLE_NAME,
-                T::Row::__GOM_UPSERT_INSERT_COLUMNS,
-                T::Row::__GOM_UPSERT_INSERT_VALUES,
-                T::Row::__GOM_UPSERT_CONFLICT_COLUMNS,
-                &update_columns,
-                T::Row::__gom_upsert_clock(),
-                T::Row::__GOM_UPSERT_MANAGED_VERSION_COLUMN,
-            ),
-            1,
-        );
+        let sql = if denied_columns.is_empty() {
+            std::borrow::Cow::Borrowed(T::Row::__GOM_UPSERT_SQL)
+        } else {
+            let update_columns: Vec<&'static str> = T::Row::__GOM_UPSERT_CHANGE_FIELDS
+                .iter()
+                .zip(T::Row::__GOM_UPSERT_UPDATE_COLUMNS.iter())
+                .filter(|(column, _)| !denied_columns.contains(column))
+                .map(|(_, rendered)| *rendered)
+                .collect();
+            std::borrow::Cow::Owned(B::DIALECT.normalize_sql(
+                &crate::graphql::orm::render_upsert_sql_with_clock(
+                    B::DIALECT,
+                    T::Row::TABLE_NAME,
+                    T::Row::__GOM_UPSERT_INSERT_COLUMNS,
+                    T::Row::__GOM_UPSERT_INSERT_VALUES,
+                    T::Row::__GOM_UPSERT_CONFLICT_COLUMNS,
+                    &update_columns,
+                    T::Row::__gom_upsert_clock(),
+                    T::Row::__GOM_UPSERT_MANAGED_VERSION_COLUMN,
+                ),
+                1,
+            ))
+        };
         let (created_pk_id, bind_values) =
             T::Row::__gom_prepare_upsert(&input).map_err(graphql_error_from_sqlx)?;
         let event_id = current_entity
@@ -2101,20 +2112,19 @@ pub(crate) mod graphql_upsert {
 
 /// Entity-specific parts of an ordinary single-row generated delete.
 #[doc(hidden)]
-pub trait GeneratedDelete: GeneratedWriteConfig + Sized
+pub trait GeneratedDelete: super::repository_write::GeneratedSingleKeyRepository + Sized
 where
-    Self::Backend: WriteBackend,
+    Self::RepoBackend: WriteBackend,
 {
     const __GOM_DELETE_TABLE: &'static str;
 
-    fn __gom_delete_version(&self) -> Option<i64>;
+    fn __gom_delete_version(&self) -> Option<i64> {
+        None
+    }
 
-    fn __gom_delete_version_predicate(expected: Option<i64>) -> String;
-
-    fn __gom_queue_delete_event<'a>(
-        &'a self,
-        tx: &'a mut MutationContext<'_, Self::Backend>,
-    ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
+    fn __gom_delete_version_predicate(_expected: Option<i64>) -> String {
+        String::new()
+    }
 }
 
 /// The delete payload's result. Root field errors use the outer GraphQL result.
@@ -2141,7 +2151,7 @@ where
         + DatabaseRls
         + Entity
         + FromSqlRow<B>
-        + GeneratedDelete<Backend = B>
+        + GeneratedDelete<RepoBackend = B>
         + serde::Serialize
         + Clone
         + Send
@@ -2176,7 +2186,7 @@ where
         + DatabaseRls
         + Entity
         + FromSqlRow<B>
-        + GeneratedDelete<Backend = B>
+        + GeneratedDelete<RepoBackend = B>
         + serde::Serialize
         + Clone
         + Send
@@ -2208,7 +2218,7 @@ where
         + DatabaseRls
         + Entity
         + FromSqlRow<B>
-        + GeneratedDelete<Backend = B>
+        + GeneratedDelete<RepoBackend = B>
         + serde::Serialize
         + Clone
         + Send
@@ -2226,11 +2236,9 @@ where
     let mut tx = write.begin(TransactionMode::StateMachine).await?;
     attach_transient(&mut tx)?;
 
-    let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
-    let predicate = format!("{column} = {}", B::placeholder(1));
     // The locking read and DML must use the same bound key.
     let key = bind_key();
-    let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+    let target = EntityQuery::<T, B>::new().where_clause(T::__GOM_PK_PREDICATE_SQL, key.clone());
     let Some(row) = write.__lock_target(ctx, &mut tx, target).await? else {
         return Ok(GeneratedDeleteOutcome::NotFound);
     };
@@ -2255,12 +2263,12 @@ where
     .await
     .map_err(graphql_error_from_callback)?;
 
-    let table = T::__GOM_DELETE_TABLE;
     let version = T::__gom_delete_version_predicate(expected_version);
-    let sql = B::DIALECT.normalize_sql(
-        &format!("DELETE FROM {table} WHERE {column} = ?{version}"),
-        1,
-    );
+    let sql = if version.is_empty() {
+        std::borrow::Cow::Borrowed(T::__GOM_DELETE_BY_ID_SQL)
+    } else {
+        std::borrow::Cow::Owned(format!("{}{version}", T::__GOM_DELETE_BY_ID_SQL))
+    };
     let values = [key];
     outcome.write_attempted();
     match tx.execute(&sql, &values).await {
@@ -2289,7 +2297,7 @@ where
     )
     .await
     .map_err(graphql_error_from_callback)?;
-    row.__gom_queue_delete_event(&mut tx)
+    T::__gom_queue_change(&mut tx, ChangeAction::Deleted, &row)
         .await
         .map_err(graphql_error_from_sqlx)?;
     tx.commit_and_emit_tracked(Some(outcome))
@@ -2311,45 +2319,46 @@ pub struct GeneratedUpdateAssignments {
 
 /// Entity-specific input, version, and readback for an ordinary generated update.
 #[doc(hidden)]
-pub trait GeneratedUpdate: GeneratedWriteConfig + Sized
+pub trait GeneratedUpdate:
+    super::repository_write::GeneratedSingleKeyRepository<UpdateInput = Self::Input> + Sized
 where
-    Self::Backend: WriteBackend,
+    Self::RepoBackend: WriteBackend,
 {
-    type Input: Send + Sync + 'static;
+    type Input: Clone + Send + Sync + 'static;
 
     const __GOM_UPDATE_TABLE: &'static str;
 
-    fn __gom_validate_update(input: &Self::Input) -> async_graphql::Result<HashSet<&'static str>>;
+    fn __gom_validate_update(input: &Self::Input) -> async_graphql::Result<HashSet<&'static str>> {
+        Ok(Self::__gom_client_supplied_update_fields(input))
+    }
 
-    fn __gom_prepare_update<'a>(
-        ctx: &'a async_graphql::Context<'_>,
-        db: &'a Database<Self::Backend>,
-        current: &'a Self,
-        input: Self::Input,
-        client_supplied: HashSet<&'static str>,
-    ) -> impl Future<Output = async_graphql::Result<(Self::Input, GeneratedUpdateAssignments)>> + Send + 'a;
+    fn __gom_build_graphql_update_assignments(
+        input: &Self::Input,
+    ) -> async_graphql::Result<GeneratedUpdateAssignments> {
+        let (set_clauses, changed_fields, values) =
+            Self::__gom_build_update_assignments(input).map_err(graphql_error_from_sqlx)?;
+        Ok(GeneratedUpdateAssignments {
+            set_clauses,
+            changed_fields,
+            values,
+        })
+    }
 
-    fn __gom_update_version(&self) -> Option<i64>;
+    fn __gom_update_version(&self) -> Option<i64> {
+        None
+    }
 
-    fn __gom_require_update_version_headroom(&self) -> crate::Result<()>;
-
-    fn __gom_update_version_predicate(expected: Option<i64>) -> String;
+    fn __gom_update_version_predicate(_expected: Option<i64>) -> String {
+        String::new()
+    }
 
     fn __gom_select_update_assurance(
         &self,
-        ctx: &async_graphql::Context<'_>,
-        input: &Self::Input,
-    ) -> async_graphql::Result<()>;
-
-    fn __gom_read_updated_row<'a>(
-        tx: &'a mut MutationContext<'_, Self::Backend>,
-        key: SqlValue,
-    ) -> impl Future<Output = crate::Result<Option<Self>>> + Send + 'a;
-
-    fn __gom_queue_update_event<'a>(
-        &'a self,
-        tx: &'a mut MutationContext<'_, Self::Backend>,
-    ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
+        _ctx: &async_graphql::Context<'_>,
+        _input: &Self::Input,
+    ) -> async_graphql::Result<()> {
+        Ok(())
+    }
 }
 
 /// Update payload outcomes. Root field errors use the outer GraphQL result.
@@ -2378,7 +2387,7 @@ where
     T: DatabaseRls
         + Entity
         + FromSqlRow<B>
-        + GeneratedUpdate<Backend = B>
+        + GeneratedUpdate<RepoBackend = B>
         + serde::Serialize
         + Clone
         + Send
@@ -2414,7 +2423,7 @@ where
     T: DatabaseRls
         + Entity
         + FromSqlRow<B>
-        + GeneratedUpdate<Backend = B>
+        + GeneratedUpdate<RepoBackend = B>
         + serde::Serialize
         + Clone
         + Send
@@ -2447,7 +2456,7 @@ where
     T: DatabaseRls
         + Entity
         + FromSqlRow<B>
-        + GeneratedUpdate<Backend = B>
+        + GeneratedUpdate<RepoBackend = B>
         + serde::Serialize
         + Clone
         + Send
@@ -2464,11 +2473,9 @@ where
     let mut tx = write.begin(TransactionMode::StateMachine).await?;
     attach_transient(&mut tx)?;
 
-    let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
-    let predicate = format!("{column} = {}", B::placeholder(1));
     // Bind once so target admission, DML, and readback share the selector.
     let key = bind_key();
-    let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+    let target = EntityQuery::<T, B>::new().where_clause(T::__GOM_PK_PREDICATE_SQL, key.clone());
     let Some(current) = write.__lock_target(ctx, &mut tx, target).await? else {
         return Ok(GeneratedUpdateOutcome::NotFound);
     };
@@ -2485,19 +2492,27 @@ where
             .await
             .map_err(graphql_error_from_callback)?;
     }
-    let (
-        input,
-        GeneratedUpdateAssignments {
-            set_clauses,
-            changed_fields,
-            mut values,
-        },
-    ) = T::__gom_prepare_update(ctx, db, &current, input, client_supplied).await?;
+    T::__gom_reset_principal_key_update(&mut input);
+    __apply_generated_update_fields::<B, T::Input>(
+        db,
+        ctx,
+        entity.entity_name(),
+        &current as &(dyn Any + Send + Sync),
+        &mut input,
+        &client_supplied,
+        T::__GOM_UPDATE_FIELDS,
+    )
+    .await?;
+    let GeneratedUpdateAssignments {
+        set_clauses,
+        changed_fields,
+        mut values,
+    } = T::__gom_build_graphql_update_assignments(&input)?;
     if set_clauses.is_empty() {
         return Ok(GeneratedUpdateOutcome::NoFields);
     }
     current
-        .__gom_require_update_version_headroom()
+        .__gom_require_version_headroom()
         .map_err(graphql_error_from_sqlx)?;
     current.__gom_select_update_assurance(ctx, &input)?;
 
@@ -2517,13 +2532,14 @@ where
     .await
     .map_err(graphql_error_from_callback)?;
 
-    let table = T::__GOM_UPDATE_TABLE;
     let assignments = set_clauses.join(", ");
     let version = T::__gom_update_version_predicate(expected_version);
-    let sql = B::DIALECT.normalize_sql(
-        &format!("UPDATE {table} SET {assignments} WHERE {column} = ?{version}"),
-        1,
+    let raw_sql = format!(
+        "{}{assignments}{}{version}",
+        T::__GOM_UPDATE_PREFIX_SQL,
+        T::__GOM_UPDATE_WHERE_BASE_SQL,
     );
+    let sql = B::DIALECT.normalize_sql_cow(&raw_sql, 1);
     values.push(key.clone());
     outcome.write_attempted();
     match tx.execute(&sql, &values).await {
@@ -2540,9 +2556,13 @@ where
         }
     }
 
-    let Some(row) = T::__gom_read_updated_row(&mut tx, key)
-        .await
-        .map_err(graphql_error_from_sqlx)?
+    let Some(row) = super::repository_write::fetch_by_bound_id::<T, B>(
+        &mut tx,
+        key,
+        super::repository_write::RowLockMode::ForUpdate,
+    )
+    .await
+    .map_err(graphql_error_from_sqlx)?
     else {
         return Ok(GeneratedUpdateOutcome::ReadbackMissing);
     };
@@ -2568,7 +2588,7 @@ where
     )
     .await
     .map_err(graphql_error_from_callback)?;
-    row.__gom_queue_update_event(&mut tx)
+    T::__gom_queue_change(&mut tx, ChangeAction::Updated, &row)
         .await
         .map_err(graphql_error_from_sqlx)?;
     tx.commit_and_emit_tracked(Some(outcome))
@@ -2645,8 +2665,8 @@ pub(crate) mod dependent_delete {
         + DatabaseRls
         + Entity
         + FromSqlRow<B>
-        + GeneratedDelete<Backend = B>
-        + GeneratedUpdate<Backend = B>
+        + GeneratedDelete<RepoBackend = B, Backend = B>
+        + GeneratedUpdate<RepoBackend = B, Backend = B>
         + StaticDeleteEntity<B>
         + serde::Serialize
         + Clone
@@ -2920,9 +2940,8 @@ pub(crate) mod dependent_delete {
             __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::Delete, &scope_refs)?;
         let write = request.__admit_entity(ctx).await?;
         let key = entity.__gom_dependent_key();
-        let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
-        let predicate = format!("{column} = {}", B::placeholder(1));
-        let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+        let target =
+            EntityQuery::<T, B>::new().where_clause(T::__GOM_PK_PREDICATE_SQL, key.clone());
         let Some(locked) = write.__lock_target(ctx, tx, target).await? else {
             return Ok(StaticWriteResult::Rejected(rejection_from_code(
                 OrmErrorCode::NotFound,
@@ -2991,9 +3010,8 @@ pub(crate) mod dependent_delete {
                     &scope_refs,
                 )?;
                 let write = request.__admit_entity(ctx).await?;
-                let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
-                let predicate = format!("{column} = {}", B::placeholder(1));
-                let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+                let target =
+                    EntityQuery::<T, B>::new().where_clause(T::__GOM_PK_PREDICATE_SQL, key.clone());
                 let Some(locked) = write.__lock_target(ctx, tx, target).await? else {
                     return Ok(StaticWriteResult::Rejected(rejection_from_code(
                         OrmErrorCode::NotFound,
@@ -3004,12 +3022,12 @@ pub(crate) mod dependent_delete {
                     return Err(OrmPublicError::new(OrmErrorCode::Conflict).into_graphql_error());
                 }
 
-                let table = T::__GOM_DELETE_TABLE;
                 let version = T::__gom_delete_version_predicate(expected_version);
-                let sql = B::DIALECT.normalize_sql(
-                    &format!("DELETE FROM {table} WHERE {column} = ?{version}"),
-                    1,
-                );
+                let sql = if version.is_empty() {
+                    std::borrow::Cow::Borrowed(T::__GOM_DELETE_BY_ID_SQL)
+                } else {
+                    std::borrow::Cow::Owned(format!("{}{version}", T::__GOM_DELETE_BY_ID_SQL))
+                };
                 let values = [key];
                 match tx.execute(&sql, &values).await {
                     Ok(result) if B::rows_affected(&result) == 1 => {}
@@ -3038,8 +3056,7 @@ pub(crate) mod dependent_delete {
                 )
                 .await
                 .map_err(graphql_error_from_callback)?;
-                locked
-                    .__gom_queue_delete_event(tx)
+                T::__gom_queue_change(tx, ChangeAction::Deleted, &locked)
                     .await
                     .map_err(graphql_error_from_sqlx)?;
                 let notification = T::__GOM_HAS_NOTIFY.then(|| {
@@ -3097,9 +3114,8 @@ pub(crate) mod dependent_delete {
         let db = write.db();
         let client_supplied = T::__gom_validate_update(&input)?;
         let key = entity.__gom_dependent_key();
-        let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
-        let predicate = format!("{column} = {}", B::placeholder(1));
-        let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+        let target =
+            EntityQuery::<T, B>::new().where_clause(T::__GOM_PK_PREDICATE_SQL, key.clone());
         let Some(current) = write.__lock_target(ctx, tx, target).await? else {
             return Ok(StaticWriteResult::Rejected(rejection_from_code(
                 OrmErrorCode::NotFound,
@@ -3142,7 +3158,7 @@ pub(crate) mod dependent_delete {
             )));
         }
         current
-            .__gom_require_update_version_headroom()
+            .__gom_require_version_headroom()
             .map_err(graphql_error_from_sqlx)?;
         current.__gom_select_update_assurance(ctx, &input)?;
 
@@ -3219,9 +3235,8 @@ pub(crate) mod dependent_delete {
                 let write = request.__admit_entity(ctx).await?;
                 let db = write.db();
                 let recheck_supplied = T::__gom_validate_update(&authorized_input)?;
-                let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
-                let predicate = format!("{column} = {}", B::placeholder(1));
-                let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+                let target =
+                    EntityQuery::<T, B>::new().where_clause(T::__GOM_PK_PREDICATE_SQL, key.clone());
                 let Some(current) = write.__lock_target(ctx, tx, target).await? else {
                     return Ok(StaticWriteResult::Rejected(rejection_from_code(
                         OrmErrorCode::NotFound,
@@ -3244,13 +3259,14 @@ pub(crate) mod dependent_delete {
                 )
                 .await?;
 
-                let table = T::__GOM_UPDATE_TABLE;
                 let assignments = set_clauses.join(", ");
                 let version = T::__gom_update_version_predicate(expected_version);
-                let sql = B::DIALECT.normalize_sql(
-                    &format!("UPDATE {table} SET {assignments} WHERE {column} = ?{version}"),
-                    1,
+                let raw_sql = format!(
+                    "{}{assignments}{}{version}",
+                    T::__GOM_UPDATE_PREFIX_SQL,
+                    T::__GOM_UPDATE_WHERE_BASE_SQL,
                 );
+                let sql = B::DIALECT.normalize_sql_cow(&raw_sql, 1);
                 values.push(key.clone());
                 match tx.execute(&sql, &values).await {
                     Ok(result) if B::rows_affected(&result) == 1 => {}
@@ -3266,9 +3282,13 @@ pub(crate) mod dependent_delete {
                     }
                 }
 
-                let Some(row) = T::__gom_read_updated_row(tx, key)
-                    .await
-                    .map_err(graphql_error_from_sqlx)?
+                let Some(row) = crate::graphql::orm::repository_write::fetch_by_bound_id::<T, B>(
+                    tx,
+                    key,
+                    crate::graphql::orm::repository_write::RowLockMode::ForUpdate,
+                )
+                .await
+                .map_err(graphql_error_from_sqlx)?
                 else {
                     return Ok(StaticWriteResult::Rejected(rejection_from_code(
                         OrmErrorCode::NotFound,
@@ -3298,7 +3318,7 @@ pub(crate) mod dependent_delete {
                 )
                 .await
                 .map_err(graphql_error_from_callback)?;
-                row.__gom_queue_update_event(tx)
+                T::__gom_queue_change(tx, ChangeAction::Updated, &row)
                     .await
                     .map_err(graphql_error_from_sqlx)?;
                 let notification = T::__GOM_HAS_NOTIFY.then(|| {
@@ -4224,7 +4244,7 @@ impl<'a, B: OrmBackend> GeneratedWriteAdmission<'a, B> {
 #[cfg(all(
     test,
     feature = "sqlite",
-    not(any(feature = "postgres", feature = "mssql"))
+    not(any(feature = "postgres", feature = "_mssql"))
 ))]
 #[path = "write_pipeline_authority_tests.rs"]
 mod write_pipeline_authority_tests;

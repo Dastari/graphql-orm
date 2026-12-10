@@ -24,7 +24,14 @@ where
         )));
     }
     if B::DIALECT == orm::DatabaseBackend::Postgres {
-        return verify_postgres_change_journal_recorder(hook_ctx, event).await;
+        #[cfg(feature = "postgres")]
+        {
+            return verify_postgres_change_journal_recorder(hook_ctx, event).await;
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            return Ok(());
+        }
     }
 
     let action = match event.action {
@@ -123,12 +130,21 @@ where
         if B::DIALECT != orm::DatabaseBackend::Postgres {
             return Ok(());
         }
-        check_postgres_change_journal_recorder(self, metadata).await
+        #[cfg(feature = "postgres")]
+        {
+            check_postgres_change_journal_recorder(self, metadata).await
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            let _ = metadata;
+            Ok(())
+        }
     }
 }
 
 /// Fail closed unless the PostgreSQL recorder records `event`'s table in this
 /// transaction. The check runs once per table per transaction.
+#[cfg(feature = "postgres")]
 async fn verify_postgres_change_journal_recorder<B>(
     hook_ctx: &mut orm::MutationContext<'_, B>,
     event: &MutationEvent,
@@ -157,6 +173,7 @@ where
 /// A role with `TRIGGER` on the journal could run code as its owner, one with
 /// `INSERT` or `UPDATE` could write entries if it bypasses RLS, and one with
 /// `EXECUTE` on the recorder could attach it to other triggers.
+#[cfg(feature = "postgres")]
 const RECORDER_PRIVILEGES_CLEAN: &str = "(pg_catalog.pg_has_role(CURRENT_USER, j.relowner, 'MEMBER')
           OR (NOT EXISTS (
                   SELECT 1
@@ -177,6 +194,7 @@ const RECORDER_PRIVILEGES_CLEAN: &str = "(pg_catalog.pg_has_role(CURRENT_USER, j
 
 /// The registry is owned by the recorder's owner and grants no role other
 /// than its owner anything beyond `SELECT`, at table or column level.
+#[cfg(feature = "postgres")]
 const REGISTRY_INTACT: &str = "EXISTS (
               SELECT 1 FROM pg_catalog.pg_class g
               WHERE g.oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass('graphql_orm.change_journal_tables')
@@ -200,6 +218,7 @@ const REGISTRY_INTACT: &str = "EXISTS (
 /// existing journal owned by that owner that carries no trigger or rule. The
 /// current role must not hold privileges that would let it run code as the
 /// journal owner (see [`RECORDER_PRIVILEGES_CLEAN`]).
+#[cfg(feature = "postgres")]
 async fn check_postgres_change_journal_recorder<B>(
     hook_ctx: &mut orm::MutationContext<'_, B>,
     metadata: &'static EntityMetadata,
@@ -318,6 +337,7 @@ where
 }
 
 /// Describe why the registry cannot be read by this transaction, if it cannot.
+#[cfg(feature = "postgres")]
 async fn probe_postgres_change_journal_registry<B>(
     hook_ctx: &mut orm::MutationContext<'_, B>,
 ) -> crate::Result<Option<String>>
@@ -354,6 +374,7 @@ where
 }
 
 /// Name the first reason the recorder check failed for `table_name`.
+#[cfg(feature = "postgres")]
 async fn diagnose_postgres_change_journal_recorder<B>(
     hook_ctx: &mut orm::MutationContext<'_, B>,
     table_name: &str,

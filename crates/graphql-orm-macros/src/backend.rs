@@ -723,6 +723,319 @@ pub(crate) fn backend_quote_identifier_path(backend: BackendKind, identifier: &s
     }
 }
 
+/// Bind placeholder for a 1-based parameter position on `backend`.
+pub(crate) fn backend_placeholder(backend: BackendKind, index: usize) -> String {
+    match backend {
+        BackendKind::Postgres => format!("${index}"),
+        BackendKind::Mssql => format!("@P{index}"),
+        BackendKind::Sqlite => "?".to_string(),
+    }
+}
+
+/// Delimit a single identifier for `backend`, matching runtime
+/// `SqlDialect::quote_identifier`: `"..."` on SQLite/PostgreSQL, `[...]` on
+/// SQL Server, passing through an already well-formed delimited identifier.
+pub(crate) fn backend_delimit_identifier(backend: BackendKind, identifier: &str) -> String {
+    if backend_is_one_delimited_identifier(backend, identifier) {
+        return identifier.to_string();
+    }
+    match backend {
+        BackendKind::Mssql => format!("[{}]", identifier.replace(']', "]]")),
+        BackendKind::Sqlite | BackendKind::Postgres => {
+            format!("\"{}\"", identifier.replace('"', "\"\""))
+        }
+    }
+}
+
+/// [`backend_delimit_identifier`] for each part of a qualified identifier path,
+/// matching runtime `SqlDialect::quote_identifier_path`.
+pub(crate) fn backend_delimit_identifier_path(backend: BackendKind, identifier: &str) -> String {
+    identifier_path_parts(backend, identifier)
+        .filter(|part| !part.is_empty())
+        .map(|part| backend_delimit_identifier(backend, part))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Delimit a table path while preserving PostgreSQL case-folding of plain,
+/// non-reserved components, matching runtime
+/// `DatabaseBackend::render_table_identifier_path`.
+pub(crate) fn backend_render_table_identifier_path(
+    backend: BackendKind,
+    identifier: &str,
+) -> String {
+    if backend != BackendKind::Postgres {
+        return backend_delimit_identifier_path(backend, identifier);
+    }
+    identifier_path_parts(backend, identifier)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            if !part.starts_with('"')
+                && !backend_is_one_delimited_identifier(backend, part)
+                && backend_render_identifier(backend, part) == part
+            {
+                backend_delimit_identifier(backend, &part.to_ascii_lowercase())
+            } else {
+                backend_delimit_identifier(backend, part)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Render one persisted field's `SELECT` projection expression, matching
+/// `DatabaseEntity::column_names()`.
+pub(crate) fn backend_select_column_sql(
+    backend: BackendKind,
+    db_col: &str,
+    is_spatial: bool,
+    mssql_money: bool,
+) -> String {
+    let db_col_sql = backend_render_identifier_path(backend, db_col);
+    if is_spatial && backend == BackendKind::Postgres {
+        format!("ST_AsGeoJSON({db_col_sql}, 9, 8)::text AS {db_col_sql}")
+    } else if mssql_money {
+        format!("CAST({db_col_sql} AS DECIMAL(19,4)) AS {db_col_sql}")
+    } else {
+        db_col_sql
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StaticRowLockMode {
+    None,
+    CreatedRowReadback,
+    ForUpdate,
+}
+
+/// Table-level hint and trailing suffix for a static point `SELECT`, matching
+/// `graphql_orm::__private::repository_write::RowLockMode`.
+pub(crate) fn backend_row_lock_clauses(
+    backend: BackendKind,
+    lock_mode: StaticRowLockMode,
+) -> (&'static str, &'static str) {
+    let table_hint = match (lock_mode, backend) {
+        (
+            StaticRowLockMode::CreatedRowReadback | StaticRowLockMode::ForUpdate,
+            BackendKind::Mssql,
+        ) => " WITH (UPDLOCK, HOLDLOCK)",
+        _ => "",
+    };
+    let suffix = match (lock_mode, backend) {
+        (StaticRowLockMode::ForUpdate, BackendKind::Postgres) => " FOR UPDATE",
+        _ => "",
+    };
+    (table_hint, suffix)
+}
+
+/// Render an ordered `col1 = p1 AND col2 = p2` predicate with delimited column
+/// paths and 1-based backend placeholders.
+pub(crate) fn backend_render_key_where_clause(backend: BackendKind, columns: &[&str]) -> String {
+    columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            format!(
+                "{} = {}",
+                backend_delimit_identifier_path(backend, column),
+                backend_placeholder(backend, index + 1),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+/// Render an ordered `col1 = ? AND col2 = ?` predicate with delimited column
+/// paths for dynamic-prefix statements (e.g. composite `UPDATE`) normalized at
+/// runtime after the `SET` clause.
+pub(crate) fn backend_render_key_where_qmarks(backend: BackendKind, columns: &[&str]) -> String {
+    columns
+        .iter()
+        .map(|column| format!("{} = ?", backend_delimit_identifier_path(backend, column)))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+/// Render a static `INSERT ... ON CONFLICT DO NOTHING` (or SQL Server
+/// `WHERE NOT EXISTS`) statement with backend-native placeholders, matching
+/// `normalize_sql(&render_insert_if_absent_sql(...), 1)`.
+pub(crate) fn backend_render_insert_if_absent_sql(
+    backend: BackendKind,
+    table_name: &str,
+    insert_columns: &[String],
+    numbered_insert_values: &[String],
+    conflict_columns: &[String],
+) -> String {
+    let table = backend_render_table_identifier_path(backend, table_name);
+    let columns = insert_columns
+        .iter()
+        .map(|column| backend_delimit_identifier_path(backend, column))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let conflicts = conflict_columns
+        .iter()
+        .map(|column| backend_delimit_identifier_path(backend, column))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if backend == BackendKind::Mssql {
+        let predicates = conflict_columns
+            .iter()
+            .map(|column| {
+                let quoted = backend_delimit_identifier_path(backend, column);
+                format!("target.{quoted} = source.{quoted}")
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let source_projection = numbered_insert_values.join(", ");
+        let source_columns = insert_columns
+            .iter()
+            .map(|column| {
+                format!(
+                    "source.{}",
+                    backend_delimit_identifier_path(backend, column)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!(
+            "INSERT INTO {table} ({columns}) SELECT {source_columns} \
+             FROM (VALUES ({source_projection})) AS source ({columns}) \
+             WHERE NOT EXISTS (SELECT 1 FROM {table} AS target WITH (UPDLOCK, HOLDLOCK) \
+             WHERE {predicates})"
+        );
+    }
+    format!(
+        "INSERT INTO {table} ({columns}) VALUES ({}) ON CONFLICT ({conflicts}) DO NOTHING",
+        numbered_insert_values.join(", ")
+    )
+}
+
+/// Render a static upsert statement with backend-native placeholders, matching
+/// `normalize_sql(&render_upsert_sql_with_clock(...), 1)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn backend_render_upsert_sql(
+    backend: BackendKind,
+    table_name: &str,
+    insert_columns: &[String],
+    numbered_insert_values: &[String],
+    conflict_columns: &[String],
+    update_columns: &[String],
+    updated_at_expr: Option<&str>,
+    managed_version: Option<&str>,
+) -> String {
+    let quoted_table = backend_render_table_identifier_path(backend, table_name);
+    let quoted_insert_columns = insert_columns
+        .iter()
+        .map(|column| backend_delimit_identifier_path(backend, column))
+        .collect::<Vec<_>>();
+    let quoted_conflict_columns = conflict_columns
+        .iter()
+        .map(|column| backend_delimit_identifier_path(backend, column))
+        .collect::<Vec<_>>();
+    if backend == BackendKind::Mssql {
+        let mut assignments = update_columns
+            .iter()
+            .map(|column| {
+                let quoted = backend_delimit_identifier_path(backend, column);
+                format!("target.{quoted} = source.{quoted}")
+            })
+            .collect::<Vec<_>>();
+        if let Some(clock) = updated_at_expr {
+            assignments.push(format!(
+                "target.{} = {}",
+                backend_delimit_identifier(backend, "updated_at"),
+                clock
+            ));
+        }
+        let mut predicates = conflict_columns
+            .iter()
+            .map(|column| {
+                let quoted = backend_delimit_identifier_path(backend, column);
+                format!("target.{quoted} = source.{quoted}")
+            })
+            .collect::<Vec<_>>();
+        if let Some(column) = managed_version {
+            let quoted = backend_delimit_identifier_path(backend, column);
+            assignments.push(format!("target.{quoted} = target.{quoted} + 1"));
+            predicates.push(format!("target.{quoted} < {}", i64::MAX));
+        }
+        if assignments.is_empty()
+            && let Some(column) = conflict_columns.first()
+        {
+            let quoted = backend_delimit_identifier_path(backend, column);
+            assignments.push(format!("target.{quoted} = target.{quoted}"));
+        }
+        let predicates = predicates.join(" AND ");
+        let source_projection = numbered_insert_values
+            .iter()
+            .zip(&quoted_insert_columns)
+            .map(|(value, column)| format!("{value} AS {column}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let outer = "(SELECT TOP (1) [__graphql_orm_upsert_outer] FROM #graphql_orm_upsert_source)";
+        return format!(
+            "SELECT {source_projection}, @@TRANCOUNT AS [__graphql_orm_upsert_outer] \
+             INTO #graphql_orm_upsert_source; \
+             BEGIN TRY \
+             IF {outer} = 0 BEGIN TRANSACTION; \
+             UPDATE target WITH (UPDLOCK, HOLDLOCK) SET {} \
+             FROM {quoted_table} AS target CROSS JOIN #graphql_orm_upsert_source AS source \
+             WHERE {predicates}; \
+             IF @@ROWCOUNT = 0 BEGIN \
+             INSERT INTO {quoted_table} ({}) SELECT {} FROM #graphql_orm_upsert_source; END; \
+             IF {outer} = 0 COMMIT TRANSACTION; \
+             END TRY \
+             BEGIN CATCH \
+             IF OBJECT_ID(N'tempdb..#graphql_orm_upsert_source') IS NOT NULL BEGIN \
+             IF {outer} = 0 AND @@TRANCOUNT > 0 ROLLBACK TRANSACTION; \
+             IF XACT_STATE() <> -1 DROP TABLE #graphql_orm_upsert_source; \
+             END; \
+             THROW; \
+             END CATCH; \
+             DROP TABLE #graphql_orm_upsert_source",
+            assignments.join(", "),
+            quoted_insert_columns.join(", "),
+            quoted_insert_columns.join(", "),
+        );
+    }
+    let mut set_clauses = update_columns
+        .iter()
+        .map(|column| {
+            let quoted = backend_delimit_identifier_path(backend, column);
+            format!("{quoted} = EXCLUDED.{quoted}")
+        })
+        .collect::<Vec<_>>();
+    if let Some(clock) = updated_at_expr {
+        set_clauses.push(format!(
+            "{} = {}",
+            backend_delimit_identifier(backend, "updated_at"),
+            clock
+        ));
+    }
+    let mut version_guard = String::new();
+    if let Some(column) = managed_version {
+        let quoted = backend_delimit_identifier_path(backend, column);
+        set_clauses.push(format!("{quoted} = {quoted_table}.{quoted} + 1"));
+        version_guard = format!(" WHERE {quoted_table}.{quoted} < {}", i64::MAX);
+    }
+    if set_clauses.is_empty()
+        && let Some(column) = conflict_columns.first()
+    {
+        let quoted = backend_delimit_identifier_path(backend, column);
+        set_clauses.push(format!("{quoted} = {quoted_table}.{quoted}"));
+    }
+
+    format!(
+        "INSERT INTO {} ({}) VALUES ({}) ON CONFLICT ({}) DO UPDATE SET {}{}",
+        quoted_table,
+        quoted_insert_columns.join(", "),
+        numbered_insert_values.join(", "),
+        quoted_conflict_columns.join(", "),
+        set_clauses.join(", "),
+        version_guard
+    )
+}
+
 #[cfg(test)]
 mod identifier_path_tests {
     use super::*;
@@ -889,5 +1202,148 @@ mod identifier_path_tests {
             BackendKind::Mssql,
             "[__gom_self]]]"
         ));
+    }
+
+    #[test]
+    fn static_sql_helpers_cover_sqlite_postgres_and_mssql() {
+        // Placeholders
+        assert_eq!(backend_placeholder(BackendKind::Sqlite, 1), "?");
+        assert_eq!(backend_placeholder(BackendKind::Sqlite, 3), "?");
+        assert_eq!(backend_placeholder(BackendKind::Postgres, 1), "$1");
+        assert_eq!(backend_placeholder(BackendKind::Postgres, 3), "$3");
+        assert_eq!(backend_placeholder(BackendKind::Mssql, 1), "@P1");
+        assert_eq!(backend_placeholder(BackendKind::Mssql, 3), "@P3");
+
+        // Delimited identifier paths & table paths (including schema-qualified and mixed-case)
+        assert_eq!(
+            backend_delimit_identifier_path(BackendKind::Sqlite, "app.order"),
+            "\"app\".\"order\""
+        );
+        assert_eq!(
+            backend_delimit_identifier_path(BackendKind::Postgres, "app.order"),
+            "\"app\".\"order\""
+        );
+        assert_eq!(
+            backend_delimit_identifier_path(BackendKind::Mssql, "dbo.order"),
+            "[dbo].[order]"
+        );
+        assert_eq!(
+            backend_render_table_identifier_path(BackendKind::Postgres, "App.\"MixedCase\""),
+            "\"app\".\"MixedCase\""
+        );
+        assert_eq!(
+            backend_render_table_identifier_path(BackendKind::Sqlite, "App.Items"),
+            "\"App\".\"Items\""
+        );
+        assert_eq!(
+            backend_render_table_identifier_path(BackendKind::Mssql, "dbo.Items"),
+            "[dbo].[Items]"
+        );
+
+        // Select projections including spatial & MSSQL money casts
+        assert_eq!(
+            backend_select_column_sql(BackendKind::Postgres, "geom", true, false),
+            "ST_AsGeoJSON(geom, 9, 8)::text AS geom"
+        );
+        assert_eq!(
+            backend_select_column_sql(BackendKind::Sqlite, "geom", true, false),
+            "geom"
+        );
+        assert_eq!(
+            backend_select_column_sql(BackendKind::Mssql, "amount", false, true),
+            "CAST([amount] AS DECIMAL(19,4)) AS [amount]"
+        );
+
+        // Key WHERE clauses (single & composite)
+        assert_eq!(
+            backend_render_key_where_clause(BackendKind::Sqlite, &["tenant_id", "code"]),
+            "\"tenant_id\" = ? AND \"code\" = ?"
+        );
+        assert_eq!(
+            backend_render_key_where_clause(BackendKind::Postgres, &["tenant_id", "code"]),
+            "\"tenant_id\" = $1 AND \"code\" = $2"
+        );
+        assert_eq!(
+            backend_render_key_where_clause(BackendKind::Mssql, &["tenant_id", "code"]),
+            "[tenant_id] = @P1 AND [code] = @P2"
+        );
+
+        // Static INSERT IF ABSENT across all 3 dialects
+        let cols = vec![
+            "tenant_id".to_string(),
+            "code".to_string(),
+            "label".to_string(),
+        ];
+        let conflicts = vec!["tenant_id".to_string(), "code".to_string()];
+        assert_eq!(
+            backend_render_insert_if_absent_sql(
+                BackendKind::Sqlite,
+                "app.items",
+                &cols,
+                &["?".to_string(), "?".to_string(), "?".to_string()],
+                &conflicts,
+            ),
+            "INSERT INTO \"app\".\"items\" (\"tenant_id\", \"code\", \"label\") VALUES (?, ?, ?) ON CONFLICT (\"tenant_id\", \"code\") DO NOTHING"
+        );
+        assert_eq!(
+            backend_render_insert_if_absent_sql(
+                BackendKind::Postgres,
+                "app.items",
+                &cols,
+                &["$1".to_string(), "$2".to_string(), "$3".to_string()],
+                &conflicts,
+            ),
+            "INSERT INTO \"app\".\"items\" (\"tenant_id\", \"code\", \"label\") VALUES ($1, $2, $3) ON CONFLICT (\"tenant_id\", \"code\") DO NOTHING"
+        );
+        assert_eq!(
+            backend_render_insert_if_absent_sql(
+                BackendKind::Mssql,
+                "dbo.items",
+                &cols,
+                &["@P1".to_string(), "@P2".to_string(), "@P3".to_string()],
+                &conflicts,
+            ),
+            "INSERT INTO [dbo].[items] ([tenant_id], [code], [label]) SELECT source.[tenant_id], source.[code], source.[label] FROM (VALUES (@P1, @P2, @P3)) AS source ([tenant_id], [code], [label]) WHERE NOT EXISTS (SELECT 1 FROM [dbo].[items] AS target WITH (UPDLOCK, HOLDLOCK) WHERE target.[tenant_id] = source.[tenant_id] AND target.[code] = source.[code])"
+        );
+
+        // Static UPSERT across all 3 dialects (with updated_at + managed version)
+        let update_cols = vec!["label".to_string()];
+        let pg_upsert = backend_render_upsert_sql(
+            BackendKind::Postgres,
+            "app.items",
+            &cols,
+            &["$1".to_string(), "$2".to_string(), "$3".to_string()],
+            &conflicts,
+            &update_cols,
+            Some("EXTRACT(EPOCH FROM NOW())::bigint"),
+            Some("version"),
+        );
+        assert_eq!(
+            pg_upsert,
+            format!(
+                "INSERT INTO \"app\".\"items\" (\"tenant_id\", \"code\", \"label\") VALUES ($1, $2, $3) ON CONFLICT (\"tenant_id\", \"code\") DO UPDATE SET \"label\" = EXCLUDED.\"label\", \"updated_at\" = EXTRACT(EPOCH FROM NOW())::bigint, \"version\" = \"app\".\"items\".\"version\" + 1 WHERE \"app\".\"items\".\"version\" < {}",
+                i64::MAX
+            )
+        );
+        let mssql_upsert = backend_render_upsert_sql(
+            BackendKind::Mssql,
+            "dbo.items",
+            &cols,
+            &["@P1".to_string(), "@P2".to_string(), "@P3".to_string()],
+            &conflicts,
+            &update_cols,
+            Some("DATEDIFF_BIG(second, '1970-01-01', SYSUTCDATETIME())"),
+            Some("version"),
+        );
+        assert!(mssql_upsert.starts_with(
+            "SELECT @P1 AS [tenant_id], @P2 AS [code], @P3 AS [label], @@TRANCOUNT AS [__graphql_orm_upsert_outer] INTO #graphql_orm_upsert_source;"
+        ));
+        assert!(mssql_upsert.contains(
+            "SET target.[label] = source.[label], target.[updated_at] = DATEDIFF_BIG(second, '1970-01-01', SYSUTCDATETIME()), target.[version] = target.[version] + 1 FROM [dbo].[items] AS target"
+        ));
+        assert!(mssql_upsert.contains(&format!(
+            "WHERE target.[tenant_id] = source.[tenant_id] AND target.[code] = source.[code] AND target.[version] < {};",
+            i64::MAX
+        )));
     }
 }

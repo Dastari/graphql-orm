@@ -1,11 +1,11 @@
 //! Generated nested create on the three writable backends.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -32,11 +32,11 @@ use std::sync::{Arc, Mutex};
     Debug,
 )]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_entity(table = "nested_orders", plural = "Orders")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         table = "nested_orders",
         plural = "Orders",
@@ -58,8 +58,8 @@ struct Order {
 }
 
 #[derive(GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug)]
-#[cfg_attr(not(feature = "mssql"), graphql_entity(table = "nested_lines", plural = "Lines", nested_create_keys = ["order_id", "tenant"], changed_started = true, changed_replay = true))]
-#[cfg_attr(feature = "mssql", graphql_entity(table = "nested_lines", plural = "Lines", nested_create_keys = ["order_id", "tenant"], changed_started = true, changed_replay = true, schema_policy = "external_writable"))]
+#[cfg_attr(not(feature = "_mssql"), graphql_entity(table = "nested_lines", plural = "Lines", nested_create_keys = ["order_id", "tenant"], changed_started = true, changed_replay = true))]
+#[cfg_attr(feature = "_mssql", graphql_entity(table = "nested_lines", plural = "Lines", nested_create_keys = ["order_id", "tenant"], changed_started = true, changed_replay = true, schema_policy = "external_writable"))]
 #[graphql_orm(operation_authorization(categories = ["create"], all_scopes = ["lines.write"]))]
 struct Line {
     #[primary_key]
@@ -73,9 +73,9 @@ struct Line {
     version: i64,
 }
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 schema_roots! { query_custom_ops: [], entities: [Order, Line] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [Order, Line] }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,7 +308,7 @@ async fn rows(db: &Database, table: &str) -> usize {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "owns a disposable database"
 )]
 async fn nested_create_is_bounded_authorized_and_atomic() {
@@ -320,7 +320,7 @@ async fn nested_create_is_bounded_authorized_and_atomic() {
             .await
             .unwrap(),
     );
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (mut db, mut owner) = {
         let owner = owned_mssql::OwnedSqlServer::start().await.unwrap();
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
@@ -522,6 +522,6 @@ async fn nested_create_is_bounded_authorized_and_atomic() {
     assert!(child_replay.try_recv().is_err());
     assert!(parents.try_recv().is_err());
     assert!(children_events.try_recv().is_err());
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     owner.cleanup().unwrap();
 }

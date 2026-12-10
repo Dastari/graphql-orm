@@ -3,12 +3,23 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-10
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.324.0 promotes the `next/breaking` batch onto `main`
+(`workspace-2026.12.10.4`), adopting `agql-auth` `v0.28.1` / `jsonwebtoken 12`
+(#1119), opt-in `spatial` (#1028), MSSQL search and legacy attribute rejections
+(#542), `search_relation` static exposure and internal-key FK refusals (#1139,
+#1112, #905), per-table streaming backup restore source (#1130), read snapshots
+(#833), and dotted-column delimiting (#793), while preserving `main` 0.313.0–0.323.0
+(`compose_schema_roots!`, `SortNormalizer` / `IpAddrSortNormalizer`, opt-in
+`mssql-rustls`, SQLite rebuild `foreign_key_check` scoping, static SQL
+templates, and hoisted write pipelines).
+[Migration](../../MIGRATION.md#03240-promote-nextbreaking-with-agql-auth-v0281-and-breaking-batch-1119).
 
 Version 0.313.0 updates the optional `auth-agql` bridge and tests to published
 `agql-auth` `v0.28.1` (commit `1ea36861b9d0e553524dbfde36fb170d181d4045`, an
@@ -91,6 +102,129 @@ Version 0.266.0 re-exports operation catalog 0.24.0, whose
 `GraphqlSemanticTypeRef` now implements `Drop` and, with `parse_graphql_type`,
 is limited to 16 nested lists.
 [Migration](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047)
+
+Version 0.323.0 aligns with `graphql-orm-macros` 0.323.0 (optional
+`mssql_feature = "<feature-name>"` argument on
+`#[backend_selected_graphql_entity(...)]` for companion crates exposing both
+`mssql` and `mssql-rustls`, fixes #1307) with multi-backend regression coverage
+across `sqlite`, `postgres`, `mssql`, `mssql-rustls`, and `compile_ui`; runtime
+APIs and GraphQL SDL are unchanged. See
+[Migration](../../MIGRATION.md#03230-custom-sql-server-feature-selection-in-backend_selected_graphql_entity).
+
+Version 0.322.0 aligns with `graphql-orm-macros` 0.322.0 (macro hygiene,
+`default_sort` and `spatial(...)` validation, sanitized missing-database
+lookups in generated relation filter/order preparation, and proc-macro
+panic-avoidance follow-ups, refs #542) with regression coverage in
+`sqlite_missing_database` and `compile_ui`; runtime APIs and GraphQL SDL are
+unchanged. See
+[Migration](../../MIGRATION.md#03220-macro-hygiene-attribute-validation-and-sanitized-relation-database-lookups).
+
+Version 0.321.0 adds the opt-in `mssql-rustls` feature so SQL Server consumers
+can select `tiberius/rustls` with `ring` (honoring any process-installed
+`CryptoProvider::install_default()`) without `aws-lc-rs`, `aws-lc-sys`,
+`async-native-tls`, `native-tls`, or `openssl-sys`, while keeping `mssql`
+backwards-compatible on native TLS (fixes #1037). Under `mssql-rustls`, default
+trust caches system CA certificates and returns a TLS error (without panicking)
+if none are installed (or use `trust_cert_ca(..)`). The Tiberius pin moves to
+`Dastari/tiberius` (`feature/query-notifications-rustls`, rev
+`461d6b0d3146b7ba4d3ac9d698fbcb33b6a33c67`, moved from `first-assist/tiberius`),
+based on upstream `prisma/tiberius` `main` commit `c1d2e74` plus the two rebased
+query-notification commits and the `ring` / cached-roots / mutual-exclusion TLS
+hardening commit. See [SQL Server feature selection](../../docs/reference/graphql-orm/mssql.md#feature-selection)
+and [Migration](../../MIGRATION.md#03210-sql-server-tls-selection).
+
+Version 0.320.0 deduplicates and scopes SQLite table-rebuild
+`PRAGMA main.foreign_key_check` verification, eliminating `2N + 1` full-database
+scans across `preflight()` and `apply()` in favor of a single transactional
+pass over affected tables (`mutated_tables ∪ incoming_fk_child_tables`,
+case-insensitively deduplicated and properly double-quote escaped) with
+fail-closed fallback to unscoped `PRAGMA main.foreign_key_check` whenever
+unrecognized raw SQL runs under `PRAGMA foreign_keys = OFF` (fixes #1248). See
+[Migration](../../MIGRATION.md#03200-deduplicated-affected-table-scoped-sqlite-rebuild-foreign_key_check).
+
+Version 0.319.0 completes canonical cross-backend sort keys (fixes #1237) with
+the live SQLite, disposable PostgreSQL, and disposable SQL Server parity
+acceptance suite (`tests/sort_normalizer_parity.rs`) wired into
+`scripts/run-owned-database-lanes.sh` and CI's owned database lanes, live
+empirical confirmation of SQL Server `VARBINARY` `0x00` right-padding parity,
+and SQL Server primary-key identifier normalization in
+`validate_schema_models`. See
+[Canonical cross-backend sort keys](../../docs/reference/graphql-orm/canonical-sort-keys.md)
+and
+[Migration](../../MIGRATION.md#03190-live-cross-backend-canonical-sort-key-parity-acceptance-and-mssql-schema-validation-fixes).
+
+Version 0.318.0 adds opt-in canonical cross-backend sort keys via
+`SortNormalizer`, built-in `IpAddrSortNormalizer`
+(`ID = "graphql_orm.ip_addr.v1"`, `MAX_LEN = 64`), `SortKeyColumn`,
+`SortKeyedEntity`, `SortKeyRebuildOptions`, `SortKeyRebuildReport`, and
+`Database::rebuild_sort_keys` / `Database::verify_sort_keys`, maintaining a
+hidden indexed binary shadow column (`BLOB` / `BYTEA` / bucketed
+`VARBINARY(16 | 32 | 64 | 128 | 256)`, `VARBINARY(64)` for
+`IpAddrSortNormalizer`)
+across all ORM write paths, `OrderBy`, relation `orderBy`, and keyset
+pagination with zero overhead on entities that do not opt in (refs #1237). See
+[Canonical cross-backend sort keys](../../docs/reference/graphql-orm/canonical-sort-keys.md),
+[Add a canonical sort key](../../docs/how-to/add-canonical-sort-key.md), and
+[Migration](../../MIGRATION.md#03180-canonical-cross-backend-sort-keys-with-sortnormalizer-and-ipaddrsortnormalizer).
+
+Version 0.317.0 completes multi-backend root-set composition (#247) with the
+live disposable SQL Server + SQLite acceptance suite
+(`composed_root_sets_mssql_sqlite`), runnable example
+`examples/composed_root_sets.rs` (`required-features = ["sqlite", "mssql"]`),
+and tightened fail-closed per-set `graphql_orm_schema_target()` /
+`graphql_orm_backup_entities()` emission (owned non-MSSQL policies `managed`,
+`plan_only`, and `validate_only` only; omitted for `external_writable`,
+`external_read_only`, and all SQL Server sets). See
+[Composed multi-backend root sets](../../docs/reference/graphql-orm/composed-root-sets.md)
+and
+[Migration](../../MIGRATION.md#03170-composed-root-set-owned-helper-tightening-and-live-mssqlsqlite-acceptance).
+
+Version 0.316.0 adds `compose_schema_roots!` (re-exported at the crate root and
+in `prelude`) together with runtime types `GraphqlRootSet`,
+`GraphqlRootSetDescriptor`, `GraphqlRootSetEntityExposure`,
+`RootSetCompositionError`, `admit_root_set_database`, and
+`interpretation_fingerprint_for_root_sets` for composing two or more distinct
+backend/policy root sets into one GraphQL schema and merged discovery catalogue
+with zero impact on existing `schema_roots!` users (refs #247). See
+[Composed multi-backend root sets](../../docs/reference/graphql-orm/composed-root-sets.md)
+and
+[Migration](../../MIGRATION.md#03160-additive-multi-backend-root-set-composition-compose_schema_roots).
+
+Version 0.315.0 (`0.314.0` folded in) consumes compile-time `&'static str` SQL
+templates emitted by `graphql-orm-macros` 0.315.0 inside
+`graphql_orm::__private::{repository_write, write_pipeline}` for static point
+`SELECT`, `DELETE`, `INSERT`, `INSERT IF ABSENT`, `UPSERT`, and `UPDATE`
+statements across SQLite, PostgreSQL, and SQL Server, avoiding runtime
+identifier re-quoting, `.join(", ")`, `format!`, and `normalize_sql` lexing on
+static queries; composite-key `INSERT` / `INSERT IF ABSENT` in multi-backend
+builds now render with the entity's declared backend dialect rather than
+falling back to SQLite `ON CONFLICT ... DO NOTHING` (refs #1030, #677). It
+also gates PostgreSQL-only RLS / change-journal internals (~2,901 lines across
+`rls/postgres.rs`, `journal_key.rs`, `backup/journal.rs`, `schema_manager.rs`,
+and `dialect.rs`) behind `#[cfg(feature = "postgres")]` and SQL Server's
+Unicode 3.2 identifier tables (439 lines across `mssql_identifier_tables.rs`
+and `dialect.rs`) behind `#[cfg(feature = "mssql")]`, so single-backend builds
+(such as default `sqlite`) skip ~3,340 lines of dead backend code (refs
+#1030). Without `feature = "postgres"`, offline
+`build_schema_target_rls_plan(DatabaseBackend::Postgres, Managed | PlanOnly, target)`
+returns only the base `build_rls_policy_plan` statements. Public Rust API,
+SemVer, GraphQL SDL, and authorization/policy/hook/CAS/journal invariants are
+unchanged.
+[Migration](../../MIGRATION.md#03150-static-sql-templates-schema-only-trait-deduplication-and-backend-gated-internals).
+
+Version 0.313.0 (skipping `0.312.0`, reserved on `next/breaking`) adds shared
+`#[doc(hidden)]` runtime helpers under
+`graphql_orm::__private::{repository_write, write_pipeline}` for upsert
+lookups, append-only readback, search index/document rebuilds and write
+maintenance, direct changed-event queueing, propagation visited-set seeding,
+and consolidated create/update/delete write-pipeline orchestration, aligning
+with `graphql-orm-macros` 0.313.0 to eliminate ~330 expanded Rust lines and
+~33 emitted async state machines per entity (refs #1030, #677). Public Rust
+API, SemVer, GraphQL SDL, authorization, policy, hook, CAS, and journal
+invariants are unchanged. Generated creates now derive the new primary key
+after field-write authorization checks rather than before, keeping the
+inserted row and its readback consistent.
+[Migration](../../MIGRATION.md#03130-hoist-remaining-repository-write-and-write-pipeline-async-state-machines).
 
 Version 0.311.0 (`0.307.0`–`0.310.0` folded into this release) decomposes the internal
 `graphql::orm::authorized_pagination` monolith into a 68-line root plus 12
@@ -1465,7 +1599,8 @@ repository reference, or build matching local rustdoc with
 | --- | --- | --- |
 | `sqlite` (default) | SQLx SQLite, Tokio runtime, migrations, GeoJSON spatial support | spatial predicates run in Rust; no SQLite spatial index is created |
 | `postgres` | SQLx PostgreSQL + Rustls, migrations, native PostGIS/FTS paths | requires a PostgreSQL deployment and compatible extensions for spatial use |
-| `mssql` | Tiberius SQL Server reads and deliberate external-schema DML | compatibility constructors remain physically read-only; no managed migrations, backup/restore, search maintenance, or runtime-schema row decoding |
+| `mssql` | Tiberius SQL Server with native TLS | compatibility constructors remain physically read-only; no managed migrations, backup/restore, search maintenance, or runtime-schema row decoding |
+| `mssql-rustls` | Tiberius SQL Server with `rustls` + `ring` (no `aws-lc-sys`, `openssl-sys`, or `native-tls`) | same SQL Server capabilities and limits as `mssql`; honors `CryptoProvider::install_default()`; default trust caches OS CA roots and returns a TLS error if none are installed (or use `trust_cert_ca(..)`) |
 | `change-journal` | change-journal API surface | does not itself configure a journal |
 | `auth-agql` | one-way `agql-auth` bridge | does not install authentication or grant scopes |
 | `receiver-admission` | exact delegated HTTP query admission; enables `auth-agql` | requires registered contracts and authoritative host adapters; [reference](../../docs/reference/receiver-admission.md) |
@@ -1477,6 +1612,22 @@ select it per build; see
 [naming configuration](../../docs/reference/graphql-orm/macros-and-attributes.md#naming-configuration).
 In a multi-backend dependency graph, select `backend = "sqlite" | "postgres" |
 "mssql"` on each entity and in `schema_roots!`.
+
+For SQL Server with rustls, set `default-features = false` and use
+`features = ["mssql-rustls"]`. `mssql-rustls` uses `rustls` with `ring`
+(honoring any process-installed `CryptoProvider::install_default()`), pulls no
+`aws-lc-rs`, `aws-lc-sys`, `async-native-tls`, `native-tls`, or `openssl-sys`,
+and under default trust caches system CA certificates and returns a TLS error
+(without panicking) if none are installed (or use `trust_cert_ca(..)`). Select
+exactly one SQL Server TLS feature across the dependency graph because Cargo
+unifies features and Tiberius requires a single TLS implementation. The backend
+name in macros is `"mssql"` with either feature.
+
+`_mssql` is an internal shared feature used to gate SQL Server backend code
+inside `graphql-orm` (`cfg(feature = "_mssql")`). Do not enable `_mssql`
+directly in application manifests (selecting `_mssql` without `mssql` or
+`mssql-rustls` fails at compile time); new SQL Server code inside `graphql-orm`
+should gate on `cfg(feature = "_mssql")` rather than `cfg(feature = "mssql")`.
 
 Companion capabilities remain separate packages rather than core features.
 Depending on `graphql-orm` does not compile or link `graphql-orm-ai`,

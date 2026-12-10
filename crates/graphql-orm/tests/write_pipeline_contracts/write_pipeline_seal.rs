@@ -9,7 +9,7 @@
 //!   `delete_expected_version`, binary primary keys, rollback atomicity, and
 //!   GraphQL SDL are preserved.
 
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 
 use graphql_orm::async_graphql::{Context, ErrorExtensions, Object, Request};
 use graphql_orm::futures::future::BoxFuture;

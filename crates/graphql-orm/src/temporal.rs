@@ -71,7 +71,7 @@ impl CalendarDate {
         Self(date.to_julian_day() - UNIX_JULIAN_DAY)
     }
 
-    #[cfg(any(feature = "mssql", all(feature = "postgres", feature = "time")))]
+    #[cfg(any(feature = "_mssql", all(feature = "postgres", feature = "time")))]
     pub(crate) fn to_time(self) -> Option<Date> {
         Date::from_julian_day(self.0 + UNIX_JULIAN_DAY).ok()
     }
@@ -81,7 +81,7 @@ impl CalendarDate {
         legacy_year(date.to_ymd().0).then_some(date)
     }
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     pub(crate) fn from_tds_days(days: u32) -> Option<Self> {
         const TDS_EPOCH: i32 =
             time::macros::date!(0001 - 01 - 01).to_julian_day() - UNIX_JULIAN_DAY;
@@ -121,7 +121,7 @@ impl CivilDateTime {
         CalendarDate::from_time(stamp.date()).with_time(stamp.time())
     }
 
-    #[cfg(any(feature = "mssql", all(feature = "postgres", feature = "time")))]
+    #[cfg(any(feature = "_mssql", all(feature = "postgres", feature = "time")))]
     pub(crate) fn to_time(self) -> Option<PrimitiveDateTime> {
         Some(self.date.to_time()?.with_time(self.clock))
     }
@@ -461,7 +461,7 @@ fn clock_prefix(text: &mut &str, relaxed: bool) -> Option<(Time, bool)> {
     Some((time, leap_second))
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub(crate) fn parse_clock(mut text: &str) -> Option<Time> {
     let (clock, leap_second) = clock_prefix(&mut text, true)?;
     (text.is_empty() && !leap_second).then_some(clock)
@@ -612,12 +612,12 @@ pub(crate) fn time_offset_text(value: OffsetDateTime) -> String {
     )
 }
 
-#[cfg(any(feature = "mssql", feature = "time"))]
+#[cfg(any(feature = "_mssql", feature = "time"))]
 pub(crate) fn display_date(date: Date) -> String {
     CalendarDate::from_time(date).to_string()
 }
 
-#[cfg(any(feature = "mssql", feature = "time"))]
+#[cfg(any(feature = "_mssql", feature = "time"))]
 pub(crate) fn clock_text(time: Time) -> String {
     let (hour, minute, second, nanos) = time.as_hms_nano();
     let mut text = format!("{hour:02}:{minute:02}:{second:02}");
@@ -634,7 +634,7 @@ pub(crate) fn clock_text(time: Time) -> String {
     text
 }
 
-#[cfg(any(feature = "mssql", feature = "time"))]
+#[cfg(any(feature = "_mssql", feature = "time"))]
 fn offset_text(offset: UtcOffset) -> String {
     let (hour, minute, second) = offset.as_hms();
     let sign = if offset.is_negative() { '-' } else { '+' };
@@ -650,7 +650,7 @@ fn offset_text(offset: UtcOffset) -> String {
     text
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub(crate) fn mssql_rfc3339(value: OffsetDateTime) -> String {
     mssql_rfc3339_parts(
         CivilDateTime::from_time(value.date().with_time(value.time())),
@@ -658,7 +658,7 @@ pub(crate) fn mssql_rfc3339(value: OffsetDateTime) -> String {
     )
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub(crate) fn mssql_rfc3339_parts(value: CivilDateTime, offset: UtcOffset) -> String {
     // SQL Server stores offset minutes and uses the established UTC spelling.
     let zone = if offset.is_utc() {

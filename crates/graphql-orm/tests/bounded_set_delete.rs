@@ -1,11 +1,11 @@
 //! Bounded set deletes use the same typed transaction and hooks on each backend.
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
 ))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -16,10 +16,10 @@ mod owned_postgres;
 
 use graphql_orm::futures::future::BoxFuture;
 use graphql_orm::prelude::*;
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use std::time::Duration;
 #[cfg(feature = "postgres")]
 use tracing::instrument::WithSubscriber;
@@ -34,7 +34,7 @@ use tracing::instrument::WithSubscriber;
     graphql_entity(backend = "postgres", table = "batch_records")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "batch_records",
@@ -53,11 +53,11 @@ struct BatchRecord {
 
 impl SetDeleteEntity for BatchRecord {}
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 #[derive(Clone, Default)]
 struct DeleteTrace(Arc<AtomicUsize>);
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 impl tracing::Subscriber for DeleteTrace {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
         metadata.target() == "sqlx::query"
@@ -170,7 +170,7 @@ fn limit(max: u32) -> MutationLimit {
 type FixtureOwner = tokio::sync::MutexGuard<'static, ()>;
 #[cfg(feature = "postgres")]
 type FixtureOwner = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type FixtureOwner = owned_mssql::OwnedSqlServer;
 
 async fn fixture() -> (Database, FixtureOwner) {
@@ -201,9 +201,9 @@ async fn fixture() -> (Database, FixtureOwner) {
             .await
             .unwrap(),
     );
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let owner = owned_mssql::OwnedSqlServer::start().await.unwrap();
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let db = Database::builder(
         graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable_with(
             &owner.connection_string,
@@ -251,14 +251,14 @@ async fn bounded_set_delete_in_state_machine() {
                 .map_err(OrmPublicError::from)
         })
     });
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     let capture = DeleteTrace::default();
     #[cfg(feature = "sqlite")]
     tracing::subscriber::set_global_default(capture.clone()).unwrap();
     #[cfg(feature = "postgres")]
     let deletion = deletion.with_subscriber(capture.clone());
     let deletion = deletion.await;
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     assert_eq!(capture.0.load(Ordering::Relaxed), 1);
     assert_eq!(
         deletion.unwrap(),

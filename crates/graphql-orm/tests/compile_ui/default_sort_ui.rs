@@ -9,7 +9,7 @@ fn default_sort_requires_known_columns_and_optional_directions() {
     tests.pass("tests/ui/default_sort_columns.rs");
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[test]
 fn default_sort_rejects_unclosed_sql_server_brackets() {
     crate::ui::test_cases().compile_fail("tests/ui/default_sort_unclosed_bracket.rs");

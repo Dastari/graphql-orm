@@ -1,10 +1,10 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 //! The page-size contract of generated GraphQL pages and of host-side keyset
 //! pages, on every backend.
 //!
@@ -27,7 +27,7 @@ use graphql_orm::graphql::pagination::KeysetPageInput;
 use graphql_orm::prelude::*;
 use serde_json::Value;
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 #[cfg(feature = "postgres")]
@@ -56,7 +56,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
     graphql_entity(backend = "postgres", table = "limit_boards", plural = "LimitBoards")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -104,7 +104,7 @@ struct LimitBoard {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -115,7 +115,7 @@ struct LimitBoard {
     )
 )]
 // Full-text search is supported on SQLite and PostgreSQL only.
-#[cfg_attr(not(feature = "mssql"), graphql_orm(search(index = true)))]
+#[cfg_attr(not(feature = "_mssql"), graphql_orm(search(index = true)))]
 struct LimitCard {
     #[primary_key]
     #[graphql_orm(auto_generated = false)]
@@ -123,7 +123,7 @@ struct LimitCard {
     #[sortable]
     id: String,
     #[filterable(type = "string")]
-    #[cfg_attr(not(feature = "mssql"), graphql_orm(searchable(weight = "A")))]
+    #[cfg_attr(not(feature = "_mssql"), graphql_orm(searchable(weight = "A")))]
     board_id: String,
 }
 
@@ -142,7 +142,7 @@ schema_roots! {
     query_custom_ops: [],
     entities: [LimitBoard, LimitCard],
 }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! {
     backend: "mssql",
     schema_policy: "external_writable",
@@ -158,7 +158,7 @@ mod undeclared {
     schema_roots! { backend: "sqlite", query_custom_ops: [], entities: [LimitBoard, LimitCard], }
     #[cfg(feature = "postgres")]
     schema_roots! { backend: "postgres", query_custom_ops: [], entities: [LimitBoard, LimitCard], }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     schema_roots! {
         backend: "mssql",
         schema_policy: "external_writable",
@@ -171,7 +171,7 @@ mod undeclared {
 type Backend = SqliteBackend;
 #[cfg(feature = "postgres")]
 type Backend = PostgresBackend;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Backend = MssqlBackend;
 
 /// Cards on the one board.
@@ -181,13 +181,13 @@ const MAXIMUM: i64 = 2;
 
 struct Fixture {
     db: Database,
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     owner: owned_mssql::OwnedSqlServer,
 }
 
 impl Fixture {
     fn finish(self) -> TestResult {
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             let Self { db, mut owner } = self;
             drop(db);
@@ -217,7 +217,7 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
             .apply_migration(&plan, ApplyOptions::default())
             .await?;
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, owner) = {
         let owner = owned_mssql::OwnedSqlServer::start().await?;
         owned_mssql::execute_batch(
@@ -249,7 +249,7 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     for insert in [boards, cards] {
         #[cfg(any(feature = "sqlite", feature = "postgres"))]
         sqlx::query(&insert).execute(db.pool()).await?;
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         owned_mssql::execute_batch(&owner.connection_string, &insert).await?;
     }
     // Rows inserted with SQL reach the native search index on a rebuild.
@@ -257,7 +257,7 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     LimitCard::rebuild_search_index(&db).await?;
     Ok(Fixture {
         db,
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         owner,
     })
 }
@@ -286,7 +286,7 @@ const PAGES: &[(&str, &str, &[&str])] = &[
         "{ limitBoard(id: \"board\") { cards(page: { limit: LIMIT }) { edges { node { id } } } } }",
         &["limitBoard", "cards"],
     ),
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     (
         "search connection",
         "{ limitCardsSearch(search: { query: \"board\" }, page: { limit: LIMIT }) { edges { node { id } } } }",
@@ -353,7 +353,7 @@ const OFFSET_PAGES: &[(&str, &str, &[&str])] = &[
         "{ limitBoard(id: \"board\") { cards(page: { limit: 2, offset: OFFSET }) { edges { node { id } } } } }",
         &["limitBoard", "cards"],
     ),
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     (
         "search connection",
         "{ limitCardsSearch(search: { query: \"board\" }, page: { limit: 2, offset: OFFSET }) { edges { node { id } } } }",
@@ -695,7 +695,7 @@ mod large_declared {
     schema_roots! { backend: "sqlite", max_page_limit: 200, query_custom_ops: [], entities: [LimitBoard, LimitCard], }
     #[cfg(feature = "postgres")]
     schema_roots! { backend: "postgres", max_page_limit: 200, query_custom_ops: [], entities: [LimitBoard, LimitCard], }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     schema_roots! { backend: "mssql", schema_policy: "external_writable", max_page_limit: 200, query_custom_ops: [], entities: [LimitBoard, LimitCard], }
 }
 

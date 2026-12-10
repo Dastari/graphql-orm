@@ -450,9 +450,9 @@ fn postgres_spatial_dialect_renders_geojson_predicates() {
 }
 
 #[cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
 ))]
 mod generated_default_sort {
     use super::*;

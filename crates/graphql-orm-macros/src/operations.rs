@@ -7,7 +7,7 @@ mod nested_create;
 mod primary_key;
 mod queries;
 mod repository_extensions;
-mod sql_binds;
+pub(crate) mod sql_binds;
 pub(crate) mod standard_paths;
 mod standard_surface;
 mod subscriptions;

@@ -3,7 +3,7 @@ use super::super::{DefaultWriteBackend, OrmBackend, WriteBackend};
 use super::auth_context::DbAuthContext;
 use super::helpers::{
     REDACTED_EVENT_VALUE, entity_has_sensitive_fields, entity_has_sensitive_primary_key,
-    redact_mutation_changes,
+    filter_sort_key_shadow_changes, has_sort_key_shadow_changes, redact_mutation_changes,
 };
 use super::mutation_query::ReadScope;
 use super::mutation_types::{MutationEvent, MutationLimit, TransactionMode};
@@ -12,13 +12,13 @@ use super::policy_handle::TransactionPolicyHandle;
 use super::sql_value::SqlValue;
 use crate::graphql::auth::{AuthExt, AuthSubject};
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 trait DeferredEventEmitter<B: OrmBackend>: Send {
     fn requires_commit(&self) -> bool;
     fn emit(self: Box<Self>, db: &crate::db::Database<B>);
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 trait PostCommitActionRunner<B: OrmBackend>: Send {
     fn run(
         self: Box<Self>,
@@ -26,7 +26,7 @@ trait PostCommitActionRunner<B: OrmBackend>: Send {
     ) -> futures::future::BoxFuture<'static, Result<(), String>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 struct DeferredEvent<T, B: OrmBackend, const COMMIT_ONLY: bool>
 where
     T: Clone + Send + Sync + 'static,
@@ -35,7 +35,7 @@ where
     publish: fn(&crate::db::Database<B>, T),
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<T, B, const COMMIT_ONLY: bool> DeferredEventEmitter<B> for DeferredEvent<T, B, COMMIT_ONLY>
 where
     B: OrmBackend,
@@ -50,12 +50,12 @@ where
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 struct DeferredAction<F> {
     action: Option<F>,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<F, Fut, E, B> PostCommitActionRunner<B> for DeferredAction<F>
 where
     B: OrmBackend,
@@ -78,7 +78,7 @@ where
 /// Typed values scoped to one transaction; see
 /// [`MutationContext::insert_extension`]. Allocates nothing until a value is
 /// attached.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[derive(Default)]
 struct TransactionExtensions(
     // One pointer wide: a `MutationContext` is stored in every generated
@@ -87,7 +87,7 @@ struct TransactionExtensions(
     Option<Box<std::collections::HashMap<std::any::TypeId, Box<dyn std::any::Any + Send + Sync>>>>,
 );
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl TransactionExtensions {
     fn get_or_insert_default<T: Default + Send + Sync + 'static>(&mut self) -> &mut T {
         self.0
@@ -124,12 +124,12 @@ impl TransactionExtensions {
 
 /// A mutation's typed transient input, stored apart from host-set
 /// transaction extensions so request data never reads as one.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 struct TransientMutationInput<T>(T);
 
 /// Whether the running generated write may be, or was, acknowledged without
 /// writing; see [`MutationContext::acknowledge_without_write`].
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[derive(Clone, Copy)]
 enum WriteAcknowledgement {
     /// The `Before` hook running at this hook depth may acknowledge.
@@ -138,21 +138,21 @@ enum WriteAcknowledgement {
 }
 
 /// The acknowledgement state an enclosing generated write restores.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[doc(hidden)]
 pub struct __WriteAcknowledgementScope(Option<WriteAcknowledgement>);
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[derive(Default)]
 struct CommitOnlyEventKeys(
     std::collections::HashSet<(std::any::TypeId, crate::graphql::loaders::RelationKey)>,
 );
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[derive(Default)]
 struct HoldEventsUntilCommit;
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(in super::super) enum WriteTransaction<'tx, B: WriteBackend> {
     Borrowed(B::Transaction<'tx>),
     Owned(B::Transaction<'static>),
@@ -160,13 +160,13 @@ pub(in super::super) enum WriteTransaction<'tx, B: WriteBackend> {
 
 /// Whether an owned commit's driver has left its caller, and the bound its
 /// deferred actions then share with the database's other detached writes.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 struct DetachGate {
     detached: std::sync::atomic::AtomicBool,
     writes: std::sync::Arc<crate::db::DetachedWrites>,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl DetachGate {
     fn is_detached(&self) -> bool {
         self.detached.load(std::sync::atomic::Ordering::SeqCst)
@@ -178,7 +178,7 @@ impl DetachGate {
 /// its dispatch work on the runtime that was polling it, counted by the
 /// database's detached writes. Outside a Tokio runtime nothing can take the
 /// work over, so it is driven inline and ends with its caller.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 async fn finish_on_cancellation<F>(gate: std::sync::Arc<DetachGate>, future: F) -> crate::Result<()>
 where
     F: std::future::Future<Output = crate::Result<()>> + Send + 'static,
@@ -239,7 +239,7 @@ where
     .await
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub struct MutationContext<'tx, B: WriteBackend = DefaultWriteBackend> {
     /// Identifies this transaction; never reused.
     pub(super) identity: u64,
@@ -264,7 +264,7 @@ pub struct MutationContext<'tx, B: WriteBackend = DefaultWriteBackend> {
     extensions: TransactionExtensions,
     /// Tables whose PostgreSQL change journal recorder this transaction has verified.
     #[cfg_attr(
-        not(all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))),
+        not(all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))),
         allow(dead_code)
     )]
     pub(crate) change_journal_verified_tables: Vec<&'static str>,
@@ -278,7 +278,7 @@ pub struct MutationContext<'tx, B: WriteBackend = DefaultWriteBackend> {
 /// `MERGE`. SQLite reports a stale count for any other statement, so those
 /// (for example a SQL Server `SELECT ... INTO` batch, or host SQL) count as
 /// writes.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(super) fn statement_changed_rows(sql: &str, rows_affected: u64) -> bool {
     let keyword = sql
         .trim_start()
@@ -308,14 +308,14 @@ pub(super) fn statement_changed_rows(sql: &str, rows_affected: u64) -> bool {
 }
 
 /// Tracks one generated write operation on a [`MutationContext`].
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[doc(hidden)]
 pub struct WriteTracker {
     state: std::sync::Arc<super::super::runtime_transaction::RuntimeTransactionState>,
     start: usize,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl WriteTracker {
     /// Poison the transaction when the operation failed after changing rows.
     pub fn finish<T, E>(self, result: &Result<T, E>) {
@@ -325,7 +325,7 @@ impl WriteTracker {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<'tx, B> MutationContext<'tx, B>
 where
     B: WriteBackend,
@@ -1227,17 +1227,24 @@ where
         super::super::ensure_write_allowed()
             .map_err(crate::graphql::errors::OrmPublicError::into_graphql_error)?;
         if let Some(hook) = self.db.mutation_hook() {
-            let redacted_event = policies
-                .filter(|policies| entity_has_sensitive_fields(policies))
-                .map(|policies| {
-                    let mut copy = event.clone();
+            let needs_redaction = policies.is_some_and(entity_has_sensitive_fields);
+            let has_shadow_changes = has_sort_key_shadow_changes(event.metadata, &event.changes);
+            let sanitized_event = (needs_redaction || has_shadow_changes).then(|| {
+                let mut copy = event.clone();
+                if has_shadow_changes {
+                    copy.changes = filter_sort_key_shadow_changes(event.metadata, copy.changes);
+                }
+                if let Some(policies) =
+                    policies.filter(|policies| entity_has_sensitive_fields(policies))
+                {
                     if entity_has_sensitive_primary_key(event.metadata, policies) {
                         copy.id = REDACTED_EVENT_VALUE.to_string();
                     }
                     copy.changes = redact_mutation_changes(event.metadata, policies, copy.changes);
-                    copy
-                });
-            let hook_event = redacted_event.as_ref().unwrap_or(event);
+                }
+                copy
+            });
+            let hook_event = sanitized_event.as_ref().unwrap_or(event);
             // Restore the origin even on refusal or cancellation, including nested hooks.
             struct HookDepth(std::sync::Arc<std::sync::atomic::AtomicUsize>);
             impl Drop for HookDepth {
@@ -1269,8 +1276,8 @@ where
             result?;
         }
         #[cfg(any(
-            all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-            all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+            all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+            all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
         ))]
         {
             // Internal change journal always receives the unredacted row key so

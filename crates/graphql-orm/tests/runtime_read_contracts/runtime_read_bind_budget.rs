@@ -1,7 +1,7 @@
 //! Emitted-slot admission through public reads on test-owned databases.
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
 ))]
 #[cfg(feature = "postgres")]
 use super::owned_postgres;

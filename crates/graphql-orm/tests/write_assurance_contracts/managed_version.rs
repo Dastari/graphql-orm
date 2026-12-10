@@ -1,10 +1,10 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 //! `#[graphql_orm(version = "managed")]` advances on every generated write.
 //!
 //! A bare `#[graphql_orm(version)]` stays compare-and-swap only; the CAS-only
@@ -25,7 +25,7 @@ use graphql_orm::prelude::*;
 use super::graphql_case;
 use graphql_case::{argument_name, field_name, resolver_name};
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use super::owned_mssql;
 #[cfg(feature = "postgres")]
 use super::owned_postgres;
@@ -54,7 +54,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -103,7 +103,7 @@ struct ManagedTicket {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -146,7 +146,7 @@ struct CasOnlyJob {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     repository_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -176,7 +176,7 @@ struct ManagedSlot {
 schema_roots! { backend: "sqlite", query_custom_ops: [], entities: [ManagedTicket, CasOnlyJob], }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [ManagedTicket, CasOnlyJob], }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [ManagedTicket, CasOnlyJob], }
 
 struct AllowEntityPolicy;
@@ -227,13 +227,13 @@ const TABLES: [&str; 3] = ["managed_tickets", "cas_only_jobs", "managed_slots"];
 
 struct Fixture {
     db: Database,
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     owner: owned_mssql::OwnedSqlServer,
 }
 
 impl Fixture {
     fn finish(self) -> TestResult {
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             let Self { db, mut owner } = self;
             drop(db);
@@ -267,7 +267,7 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
             .apply_migration(&plan, ApplyOptions::default())
             .await?;
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (mut db, owner) = {
         let owner = owned_mssql::OwnedSqlServer::start().await?;
         owned_mssql::execute_batch(
@@ -294,7 +294,7 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     db.set_entity_policy(AllowEntityPolicy);
     Ok(Fixture {
         db,
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         owner,
     })
 }

@@ -1,10 +1,10 @@
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
 ))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -29,7 +29,7 @@ use std::time::Duration;
     graphql_entity(backend = "postgres", table = "snapshot_rows", keyset = "id asc")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "snapshot_rows",
@@ -49,7 +49,7 @@ struct SnapshotRow {
 schema_roots! { backend: "sqlite", query_custom_ops: [], entities: [SnapshotRow] }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [SnapshotRow] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [SnapshotRow] }
 
 async fn write(db: &Database, sql: &str) -> graphql_orm::Result<()> {
@@ -326,7 +326,7 @@ async fn check_snapshot(reader: &Database, writer: &Database, auth: Option<&DbAu
                     .await
                     .unwrap_err();
                 assert_eq!(OrmPublicError::from(error).code, OrmErrorCode::Forbidden);
-                #[cfg(not(feature = "mssql"))]
+                #[cfg(not(feature = "_mssql"))]
                 assert_eq!(
                     OrmPublicError::from(tx.executor().err().unwrap()).code,
                     OrmErrorCode::Forbidden
@@ -694,7 +694,7 @@ async fn postgres_snapshot_preserves_rls_and_concurrent_commits() {
         .unwrap();
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test]
 #[ignore = "requires Docker for an owned SQL Server"]
 async fn mssql_requires_snapshot_isolation_and_allows_concurrent_commits() {

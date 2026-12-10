@@ -123,10 +123,10 @@ pub(in crate::operations) fn keyset(
             let rust_name = ident.to_string();
             let graphql_name =
                 graphql_field_name(&meta, &rust_name, graphql_rename_fields, serde_rename_all);
-            let column = backend_render_identifier_path(
-                backend,
-                meta.db_column.as_deref().unwrap_or(&rust_name),
-            );
+            let db_col = meta.db_column.as_deref().unwrap_or(&rust_name);
+            let resolved_col = meta.resolved_sort_column(db_col);
+            let column =
+                backend_render_identifier_path(backend, resolved_col.as_deref().unwrap_or(db_col));
             let policy = match meta.read_policy.as_deref() {
                 Some(policy) => quote! { ::std::option::Option::Some(#policy) },
                 None => quote! { ::std::option::Option::None },
@@ -292,7 +292,13 @@ pub(in crate::operations) fn keyset(
                 .map(|inner| (inner, true))
                 .unwrap_or((ty, false));
             let type_name = quote! { #inner }.to_string().replace(' ', "");
-            let value = if is_string_type(inner) {
+            let value = if let Some(normalizer) = &meta.sort_normalizer {
+                quote! {
+                    ::graphql_orm::graphql::pagination::KeysetValue::Bytes(
+                        ::graphql_orm::graphql::orm::__compute_sort_key::<#normalizer>(value.as_str())
+                    )
+                }
+            } else if is_string_type(inner) {
                 quote! { ::graphql_orm::graphql::pagination::KeysetValue::String(value.clone()) }
             } else if is_byte_vec_type(inner) {
                 quote! { ::graphql_orm::graphql::pagination::KeysetValue::Bytes(value.clone()) }

@@ -4,7 +4,7 @@ mod generated_mutation_missing_database;
 mod generated_query_missing_database;
 mod scalar_object_dispatch;
 
-#[cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#[cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 fn assert_sanitized_database_error(error: &graphql_orm::async_graphql::ServerError) {
     use graphql_orm::async_graphql::Value;
     use graphql_orm::graphql::errors::OrmErrorCode;

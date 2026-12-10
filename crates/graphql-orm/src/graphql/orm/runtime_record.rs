@@ -1339,10 +1339,10 @@ pub trait RuntimeRowDecoder: OrmBackend {
 
 impl RuntimeRowDecoder for NoDefaultBackend {}
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl RuntimeRowDecoder for super::MssqlBackend {}
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 fn map_sqlx_decode_error(field: &RuntimeFieldHandle, error: sqlx::Error) -> RuntimeRecordError {
     let code = if matches!(error, sqlx::Error::ColumnNotFound(_)) {
         RuntimeRecordErrorCode::MissingColumn
@@ -1369,7 +1369,7 @@ where
 
 /// A stored decimal outside its definition (for example written by another
 /// client) is rejected, never rounded.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 fn decimal_value(
     field: &RuntimeFieldHandle,
     definition: super::DecimalDef,
@@ -1543,7 +1543,7 @@ impl RuntimeRowDecoder for super::PostgresBackend {
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub(super) fn decode_mssql_point_read_value(
     row: &crate::db::mssql::MssqlRow,
     field: &RuntimeFieldHandle,

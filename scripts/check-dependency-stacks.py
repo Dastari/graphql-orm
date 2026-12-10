@@ -65,7 +65,7 @@ def check():
                 f"root Cargo.lock resolves unexpected jsonwebtoken {version} owned by {owners}; "
                 f"only hive-router may pin {HIVE_ROUTER_JWT_MAJOR}x"
             )
-    for backend in ("sqlite", "postgres", "mssql"):
+    for backend in ("sqlite", "postgres", "mssql", "mssql-rustls"):
         graph = packages(
             "-p", "graphql-orm", "--no-default-features", "--features",
             f"{backend},auth-agql", "-e", "normal,build,dev",
@@ -73,6 +73,34 @@ def check():
         versions = graph.get("jsonwebtoken", set())
         if len(versions) != 1 or not all(version.startswith(JWT_MAJOR) for version in versions):
             errors.append(f"ORM {backend} + auth-agql resolved jsonwebtoken {sorted(versions)}; expected only {JWT_MAJOR}x")
+
+    graph = packages(
+        "-p", "graphql-orm", "--no-default-features",
+        "--features", "mssql-rustls", "--target", "all",
+    )
+    forbidden = {"async-native-tls", "native-tls", "openssl-sys", "aws-lc-rs", "aws-lc-sys"} & graph.keys()
+    if "tiberius" not in graph or "rustls" not in graph or "ring" not in graph or forbidden:
+        errors.append(
+            "ORM mssql-rustls must resolve Tiberius with rustls+ring and without native TLS or aws-lc "
+            f"(found forbidden dependencies: {', '.join(sorted(forbidden)) or 'none'})"
+        )
+
+    graph = packages(
+        "-p", "graphql-orm", "--no-default-features",
+        "--features", "postgres,mssql-rustls", "--target", "all",
+    )
+    forbidden = {"async-native-tls", "native-tls", "openssl-sys", "aws-lc-rs", "aws-lc-sys"} & graph.keys()
+    if (
+        "sqlx-postgres" not in graph
+        or "tiberius" not in graph
+        or len(graph.get("rustls", set())) != 1
+        or "ring" not in graph
+        or forbidden
+    ):
+        errors.append(
+            "ORM postgres+mssql-rustls must resolve one rustls+ring stack without native TLS or aws-lc "
+            f"(found forbidden dependencies: {', '.join(sorted(forbidden)) or 'none'})"
+        )
 
     fixture = "crates/graphql-orm-macros/fixtures/full-stack/Cargo.toml"
     graph = packages("--manifest-path", fixture, "--no-default-features", "--features", "sqlite")
@@ -99,6 +127,28 @@ def check():
         or {"aws-lc-rs", "native-tls"} & graph.keys()
     ):
         errors.append("PostgreSQL with AI's explicit ring HTTP stack must resolve only rustls with ring")
+
+    graph = packages(
+        "-p", "graphql-orm-ai", "--no-default-features",
+        "--features", "mssql-rustls", "--target", "all",
+    )
+    forbidden = {"async-native-tls", "native-tls", "openssl-sys", "aws-lc-rs", "aws-lc-sys"} & graph.keys()
+    if "tiberius" not in graph or "rustls" not in graph or "ring" not in graph or forbidden:
+        errors.append(
+            "AI mssql-rustls must resolve Tiberius with rustls+ring and without native TLS or aws-lc "
+            f"(found forbidden dependencies: {', '.join(sorted(forbidden)) or 'none'})"
+        )
+
+    graph = packages(
+        "-p", "graphql-orm-ai-harnesses", "--no-default-features",
+        "--features", "mssql-rustls", "--target", "all",
+    )
+    forbidden = {"async-native-tls", "native-tls", "openssl-sys", "aws-lc-rs", "aws-lc-sys"} & graph.keys()
+    if "tiberius" not in graph or "rustls" not in graph or "ring" not in graph or forbidden:
+        errors.append(
+            "AI harnesses mssql-rustls must resolve Tiberius with rustls+ring and without native TLS or aws-lc "
+            f"(found forbidden dependencies: {', '.join(sorted(forbidden)) or 'none'})"
+        )
 
     for error in errors:
         print(error)

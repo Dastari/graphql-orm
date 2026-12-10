@@ -4,11 +4,11 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use super::owned_mssql;
 #[cfg(feature = "postgres")]
 use super::owned_postgres;
@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "target_records",
@@ -72,7 +72,7 @@ struct TargetRecord {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "target_records",
@@ -96,7 +96,7 @@ struct GuardedRecord {
 schema_roots! { backend: "sqlite", query_custom_ops: [], entities: [TargetRecord, GuardedRecord] }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [TargetRecord, GuardedRecord] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [TargetRecord, GuardedRecord] }
 
 #[cfg(feature = "sqlite")]
@@ -109,7 +109,7 @@ impl FixtureOwner {
 }
 #[cfg(feature = "postgres")]
 type FixtureOwner = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type FixtureOwner = owned_mssql::OwnedSqlServer;
 
 struct AllowEntityPolicy;
@@ -149,12 +149,12 @@ struct OwnerRows {
     asked: Arc<Mutex<Vec<String>>>,
     /// SQL Server: on each write callback, whether another session could
     /// update the hidden row `key4` at once (see [`hidden_row_is_free`]).
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     probe: Option<(String, Arc<Mutex<Vec<bool>>>)>,
     /// SQL Server: on the first write callback, another session inserts two
     /// matching rows of the caller's in one transaction, giving up on a lock
     /// after one second; whether it committed is recorded.
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     insert_once: Option<(String, Arc<Mutex<Option<bool>>>)>,
 }
 impl OwnerRows {
@@ -164,9 +164,9 @@ impl OwnerRows {
             visibility: Visibility::CallbackOnly,
             writes_theirs: false,
             asked,
-            #[cfg(feature = "mssql")]
+            #[cfg(feature = "_mssql")]
             probe: None,
-            #[cfg(feature = "mssql")]
+            #[cfg(feature = "_mssql")]
             insert_once: None,
         }
     }
@@ -232,12 +232,12 @@ impl RowPolicy for OwnerRows {
     ) -> BoxFuture<'a, async_graphql::Result<bool>> {
         Box::pin(async move {
             // The bulk write's transaction is open, and its targets locked.
-            #[cfg(feature = "mssql")]
+            #[cfg(feature = "_mssql")]
             if let Some((connection, free)) = &self.probe {
                 let result = hidden_row_is_free(connection).await;
                 free.lock().unwrap().push(result);
             }
-            #[cfg(feature = "mssql")]
+            #[cfg(feature = "_mssql")]
             if let Some((connection, committed)) = &self.insert_once {
                 let first = committed.lock().unwrap().is_none();
                 if first {
@@ -294,7 +294,7 @@ async fn fixture() -> Result<(Database, FixtureOwner), Box<dyn std::error::Error
             .await?;
         Ok((Database::new(pool), owner))
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         let owner = FixtureOwner::start().await?;
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
@@ -320,7 +320,7 @@ async fn setup() -> (Database, FixtureOwner) {
     let ddl = "CREATE TABLE target_records (id TEXT PRIMARY KEY, record_key TEXT UNIQUE NOT NULL, owner TEXT NOT NULL, other TEXT NOT NULL)";
     #[cfg(feature = "postgres")]
     let ddl = "CREATE TABLE target_records (id UUID PRIMARY KEY, record_key TEXT UNIQUE NOT NULL, owner TEXT NOT NULL, other TEXT NOT NULL)";
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let ddl = "CREATE TABLE target_records (id UNIQUEIDENTIFIER PRIMARY KEY, record_key NVARCHAR(100) UNIQUE NOT NULL, owner NVARCHAR(100) NOT NULL, other NVARCHAR(100) NOT NULL)";
     execute(&db, ddl).await.unwrap();
     for (id, owner_name) in [(1, "mine"), (2, "mine"), (3, "theirs"), (4, "theirs")] {
@@ -734,7 +734,7 @@ async fn a_lock_on_a_hidden_row_does_not_block_an_opted_in_narrowed_bulk_write()
 
 /// A new session on `connection` updates the hidden row `key4`, giving up on
 /// a lock after one second: `true` when nothing held it.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 async fn hidden_row_is_free(connection: &str) -> bool {
     owned_mssql::execute_batch(
         connection,
@@ -745,7 +745,7 @@ async fn hidden_row_is_free(connection: &str) -> bool {
 }
 
 /// A SQL Server session held open across statements.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 async fn sql_server_session(
     connection: &str,
 ) -> graphql_orm::tiberius::Client<graphql_orm::tokio_util::compat::Compat<tokio::net::TcpStream>> {
@@ -760,7 +760,7 @@ async fn sql_server_session(
         .unwrap()
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 async fn run_batch(
     session: &mut graphql_orm::tiberius::Client<
         graphql_orm::tokio_util::compat::Compat<tokio::net::TcpStream>,
@@ -778,7 +778,7 @@ async fn run_batch(
 
 /// Whether a write that gave up on a wait refused. Its session, abandoned by
 /// the pool, may still be waiting on the server: end it.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 async fn waited(
     connection: &str,
     response: async_graphql::Response,
@@ -798,16 +798,16 @@ async fn waited(
 }
 
 /// The SQL statements a database runs for its reads.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[derive(Clone, Default)]
 struct SqlLog(Arc<Mutex<Vec<String>>>);
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl graphql_orm::graphql::orm::ReadQueryObserver for SqlLog {
     fn on_read(&self, sql: &str, _: usize) {
         self.0.lock().unwrap().push(sql.to_owned());
     }
 }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl SqlLog {
     /// Whether a bulk write since the last call locked its candidates by key
     /// rather than with the single `UPDLOCK, HOLDLOCK` read.
@@ -826,12 +826,12 @@ impl SqlLog {
 
 /// Two matching rows of the caller's, one before the existing keys' end and
 /// one after them, inserted in one transaction.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const LATE_ROWS: &str = "SET LOCK_TIMEOUT 1000; INSERT INTO target_records VALUES \
     ('00000000-0000-0000-0000-000000000007', 'keylatebefore', 'mine', 'before'), \
     ('00000000-0000-0000-0000-000000002000', 'keylateafter', 'mine', 'before')";
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 async fn open_sql_server(connection: &str, log: &SqlLog) -> Database {
     use graphql_orm::db::mssql::{MssqlPool, MssqlPoolOptions};
     let pool = MssqlPool::connect_ado_external_writable_with(
@@ -852,7 +852,7 @@ async fn open_sql_server(connection: &str, log: &SqlLog) -> Database {
 
 /// Turn `READ_COMMITTED_SNAPSHOT` on. Every other session of the database is
 /// ended, so open new pools afterwards.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 async fn read_committed_snapshot_on(connection: &str) {
     owned_mssql::execute_batch(
         connection,
@@ -862,7 +862,7 @@ async fn read_committed_snapshot_on(connection: &str) {
     .unwrap();
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 async fn run_mutation(
     db: Database,
     mutation: &str,
@@ -895,7 +895,7 @@ async fn run_mutation(
 /// The controls (no predicate, or the setting off) read every matching row
 /// under `UPDLOCK, HOLDLOCK`: they wait on the locked hidden row, and hold
 /// the other one until they commit.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test]
 async fn a_lock_on_a_hidden_row_does_not_block_an_opted_in_narrowed_sql_server_bulk_write() {
     let (db, mut owner) = setup().await;
@@ -1055,7 +1055,7 @@ async fn a_lock_on_a_hidden_row_does_not_block_an_opted_in_narrowed_sql_server_b
 ///   insert, as they do without narrowing.
 ///
 /// The write never writes one inserted row but not the other.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test]
 async fn a_concurrent_atomic_insert_is_never_split_by_a_narrowed_sql_server_bulk_write() {
     for (snapshot, narrow, snapshot_targets) in [
@@ -1240,7 +1240,7 @@ async fn a_narrowed_bulk_write_reads_every_page_of_candidates_once() {
     #[cfg(feature = "postgres")]
     let rows = "INSERT INTO target_records SELECT ('10000000-0000-0000-0000-' || lpad(i::text, 12, '0'))::uuid, \
         'keyp' || i, CASE WHEN i % 2 = 0 THEN 'mine' ELSE 'theirs' END, 'before' FROM generate_series(1, 2400) AS i";
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let rows = "WITH n AS (SELECT TOP (2400) ROW_NUMBER() OVER (ORDER BY (SELECT 1)) AS i \
         FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b) \
         INSERT INTO target_records SELECT CAST(CONCAT('10000000-0000-0000-0000-', RIGHT(CONCAT('000000000000', i), 12)) AS UNIQUEIDENTIFIER), \

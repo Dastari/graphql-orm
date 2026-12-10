@@ -214,7 +214,7 @@ pub const fn assert_unique_root_fields(
 }
 
 /// The fields `declared` omits from the root fields a type really exposes.
-fn undeclared_root_fields(
+pub(crate) fn undeclared_root_fields(
     registry: &async_graphql::registry::Registry,
     type_name: &str,
     declared: &[&str],

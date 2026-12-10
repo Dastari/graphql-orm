@@ -1,5 +1,5 @@
 //! Owned SQL Server query, decoding, and backend correctness contracts.
-#![cfg(feature = "mssql")]
+#![cfg(feature = "_mssql")]
 
 #[path = "../support/owned_mssql.rs"]
 mod owned_mssql;

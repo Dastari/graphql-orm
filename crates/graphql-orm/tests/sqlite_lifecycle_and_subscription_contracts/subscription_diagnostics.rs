@@ -1,8 +1,8 @@
 // Regression probes for diagnostics buffered by host authorization callbacks.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 #![cfg(feature = "sqlite")]
 use graphql_orm::async_graphql::{Request, Response};

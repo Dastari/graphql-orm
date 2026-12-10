@@ -552,7 +552,10 @@ impl ChangedReplaySize for SqlValue {
     }
 }
 
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
+#[cfg(all(
+    test,
+    any(feature = "sqlite", feature = "postgres", feature = "_mssql")
+))]
 mod tests {
     use super::*;
     use crate::graphql::orm::DefaultBackend;

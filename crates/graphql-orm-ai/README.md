@@ -3,12 +3,22 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-09
-review_by: 2027-06-06
+last_reviewed: 2026-12-10
+review_by: 2027-06-10
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.398.0 (**Action needed**; `AI_SCHEMA_MODULE_VERSION` advances from
+`0.91.0` to `0.92.0`) promotes the `next/breaking` batch onto `main` `0.397.0`
+(`workspace-2026.12.10.4`), adopting `agql-auth` `v0.28.1`
+(`1ea36861b9d0e553524dbfde36fb170d181d4045`, #1119), opt-in `tool-media-image`
+(#1035), `#1063` disclosure/entity-ref/harness-env hardening, backup
+schema-module preflight and per-table streaming restore (#1097, #1130),
+capability broker v3 (#551), and Codex consuming turn dispatch (#828), while
+preserving opt-in `mssql-rustls` (#1295) and `main` 0.209.0–0.397.0.
+See the [migration guide](MIGRATION.md#03980-promote-nextbreaking-with-agql-auth-v0281-and-schema-module-0920-1119).
 
 AI 0.209.0 uses published `agql-auth` `v0.28.1` (commit
 `1ea36861b9d0e553524dbfde36fb170d181d4045`) and ORM 0.313.0 (no schema or data
@@ -162,6 +172,455 @@ host registers as durable waits classified by the resolved subscription;
 the wait answers the provider's broker call.
 [Generated subscriptions through the broker](docs/capability-discovery-and-execution.md#generated-subscriptions-through-the-fixed-broker) ·
 [migration](MIGRATION.md#generated-subscriptions-through-the-capability-broker-551)
+
+AI 0.397.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_checkpoints/persist` monolith into a thin Rust 2018+ module
+root and 5 cohesive private submodules (`authority`, `commit`, `evidence`,
+`validation`, and `writer`) with no effective visibility widened and no public
+Rust API, GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03880-to-03970-internal-orm_checkpointspersist-module-decomposition).
+
+AI 0.396.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `ui_intents` monolith into a thin Rust 2018+ module root and 4
+cohesive submodules (`catalog`, `delivery`, `descriptor`, and `schema`) with no
+effective visibility widened and no public Rust API, GraphQL SDL, persistence,
+or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03880-to-03960-internal-ui_intents-module-decomposition).
+
+AI 0.395.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_runs/recovery/classification` monolith into a thin Rust
+2018+ module root and 5 cohesive submodules (`assistant_output`,
+`authorization`, `entry`, `tool_batch`, and `transition`) with no effective
+visibility widened and no public Rust API, GraphQL SDL, persistence, or
+behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03880-to-03950-internal-orm_runsrecoveryclassification-module-decomposition).
+
+AI 0.394.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_supervised_coordinator/mutations` monolith into a thin Rust
+2018+ module root and 4 cohesive production submodules (`approval`,
+`automatic`, `dispatch`, and `native_approval`) with no effective visibility
+widened and no public Rust API, GraphQL SDL, persistence, or behavioral changes
+(#506). See the
+[migration guide](MIGRATION.md#03790-to-03940-internal-orm_supervised_coordinatormutations-module-decomposition).
+
+AI 0.393.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `providers/anthropic/provider` monolith into a thin Rust 2018+
+module root and 4 cohesive private submodules (`types`, `builder`, `options`,
+and `dispatch`) with no effective visibility widened and no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03790-to-03930-internal-providersanthropicprovider-module-decomposition).
+
+AI 0.392.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+migrates `harness_control_plane/mod.rs` to a thin Rust 2018+ module root
+(`harness_control_plane.rs`) and 6 cohesive private submodules
+(`access_policy`, `identity`, `limits`, `locking`, `urls`, and `validation`)
+with no effective visibility widened and no public Rust API, GraphQL SDL,
+persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03790-to-03920-internal-harness_control_plane-root-module-decomposition).
+
+AI 0.391.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_session_retention/prune/tool_payloads` monolith into a thin
+Rust 2018+ module root and 4 cohesive production submodules (`apply`,
+`collect`, `graph`, and `purge`) with no effective visibility widened and no
+public Rust API, GraphQL SDL, persistence, or behavioral changes (#506). See
+the
+[migration guide](MIGRATION.md#03790-to-03910-internal-orm_session_retentionprunetool_payloads-module-decomposition).
+
+AI 0.390.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_live_delta` monolith into a thin Rust 2018+ module root and
+5 cohesive production submodules (`activity`, `batch`, `limits`, `service`, and
+`validation`) with no effective visibility widened and no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03790-to-03900-internal-orm_live_delta-module-decomposition).
+
+AI 0.389.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_session_triage/hooks` monolith into a thin Rust 2018+ module
+root and 4 cohesive production submodules (`active_runs`, `run_terminal`,
+`session_lifecycle`, and `user_attention`) with no effective visibility widened
+and no public Rust API, GraphQL SDL, persistence, or behavioral changes (#506).
+See the
+[migration guide](MIGRATION.md#03790-to-03890-internal-orm_session_triagehooks-module-decomposition).
+
+AI 0.388.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `rules/constraints` monolith into a thin Rust 2018+ module root
+and 4 cohesive submodules (`budget`, `enums`, `limits`, and `set`) with no
+effective visibility widened and no public Rust API, GraphQL SDL, persistence,
+or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03790-to-03880-internal-rulesconstraints-module-decomposition).
+
+AI 0.387.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_sessions/service` monolith into a thin Rust 2018+ module
+root and 6 cohesive production submodules (`access`, `builders`, `inbox`,
+`protection`, `session_service`, and `types`) with no effective visibility
+widened and no public Rust API, GraphQL SDL, persistence, or behavioral
+changes (#506). See the
+[migration guide](MIGRATION.md#03790-to-03870-internal-orm_sessionsservice-module-decomposition).
+
+AI 0.386.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `providers/mock` monolith into a thin Rust 2018+ module root and 4
+cohesive submodules (`types`, `wire_capture`, `builders`, and `provider`) with
+no effective visibility widened and no public Rust API, GraphQL SDL,
+persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03790-to-03860-internal-providersmock-module-decomposition).
+
+AI 0.385.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+`src/orm_tools/application.rs` into a thin Rust 2018+ module root with explicit
+visibility-preserving re-exports and 5 cohesive submodules (`access`,
+`classification`, `native_blocked`, `protection`, and `service`) with no
+effective visibility widened and no public Rust API, GraphQL SDL, persistence,
+or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03700-to-03850-internal-orm_toolsapplication-module-decomposition).
+
+AI 0.384.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_background/receipts` monolith into a thin Rust 2018+ module
+root and 5 cohesive submodules (`matching`, `query`, `recovery`, `terminal`,
+and `validation`) with no effective visibility widened and no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03700-to-03840-internal-orm_backgroundreceipts-module-decomposition).
+
+AI 0.383.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_coordinator/boundaries` monolith into a thin Rust 2018+
+module root and 5 cohesive submodules (`output_writer`, `provider_turn`,
+`rule_resolver`, `run_control`, and `tool_executor`) with no effective
+visibility widened and no public Rust API, GraphQL SDL, persistence, or
+behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03700-to-03830-internal-orm_coordinatorboundaries-module-decomposition).
+
+AI 0.382.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `control_plane` monolith into a thin Rust 2018+ module root, 3
+cohesive production submodules (`roots`, `derivation`, and `admission`), and a
+`tests` submodule with no effective visibility widened and no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03700-to-03820-internal-control_plane-module-decomposition).
+
+AI 0.381.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+`src/providers/codex_app_server/provider.rs` into a thin Rust 2018+ module root
+and 6 cohesive submodules (`adapter`, `ai_provider`, `capabilities`,
+`deletion`, `sessions`, and `stream`) with no effective visibility widened and
+no public Rust API, GraphQL SDL, persistence, or behavioral changes (#506). See
+the
+[migration guide](MIGRATION.md#03700-to-03810-internal-codex-app-server-provider-module-decomposition).
+
+AI 0.380.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `provider/background` monolith into a thin Rust 2018+ module root
+and 3 cohesive production submodules (`observation`, `retrieval`, and
+`submission`) with no effective visibility widened and no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03700-to-03800-internal-providerbackground-module-decomposition).
+
+AI 0.379.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.371.0`–`0.378.0` are folded into this release) splits nine more internal
+monoliths (`orm_subscriptions`, `orm_tools/broker/dispatch`,
+`orm_provider_session/static_offering`, `skills`,
+`capability_delivery/contracts`, `providers/anthropic/normalizer`,
+`orm_sessions/reads`, `orm_budget_provisioning`, and
+`orm_approvals/decisions`) into Rust 2018+ module roots and cohesive
+submodules with no effective visibility widened and no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03700-to-03790).
+
+AI 0.370.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.362.0`–`0.369.0` are folded into this release) splits nine more internal
+monoliths (`session_triage`, `orm_subscription_waits/adoption`,
+`orm_skills/mutations`, `orm_session_retention/native_checkpoints`,
+`providers/openai/deletion`, `orm_approvals/request`,
+`providers/codex_app_server/process`, `orm_session_retention/service`, and
+`orm_configuration/budget_reclamation`) into Rust 2018+ module roots and
+cohesive submodules with no effective visibility widened and no public Rust
+API, GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03610-to-03700).
+
+AI 0.361.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.353.0`–`0.360.0` are folded into this release) splits nine more internal
+monoliths (`orm_runs/dependents`, `providers/openai/background`,
+`orm_configuration/policies`, `proposals`, `orm_tool_result_preview`,
+`orm_coordinator/execution`, `subscription_waits`,
+`orm_session_retention/validation`, and `runtime/tools`) into Rust 2018+ module
+roots and cohesive submodules with no effective visibility widened and no
+public Rust API, GraphQL SDL, persistence, or behavioral changes (#506). See
+the
+[migration guide](MIGRATION.md#03520-to-03610-internal-module-decompositions).
+
+AI 0.352.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.344.0`–`0.351.0` are folded into this release) splits nine more internal
+monoliths (`run_state`, `orm_configuration/provider_profiles`,
+`orm_tools/types`, `orm_restore/attachment_audit`,
+`orm_attachments/artifact_cleanup`, `orm_checkpoints/supervised_batch`,
+`provider/dynamic_tools`, `providers/codex_app_server/turn_input`, and
+`custody_field_policy`) into Rust 2018+ module roots and cohesive submodules
+with no effective visibility widened and no public Rust API, GraphQL SDL,
+persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03430-to-03520-internal-module-decompositions).
+
+AI 0.343.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.335.0`–`0.342.0` are folded into this release) splits nine more internal
+monoliths (`orm_attachments/upload`, `providers/openai/normalizer`,
+`capability_delivery/broker_dispatch`, `orm_attachments/cleanup`,
+`providers/codex_app_server/schema_projection`, `orm_background/retrieval`,
+`capability_delivery/surface`, `orm_sessions/messages`, and
+`orm_session_triage/reads`) into Rust 2018+ module roots and cohesive
+submodules with no effective visibility widened and no public Rust API, GraphQL
+SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03340-to-03430-internal-module-decompositions).
+
+AI 0.334.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.326.0`–`0.333.0` are folded into this release) splits nine more internal
+monoliths (`orm_attachments/lifecycle`, `provider_calls/dynamic_tools`,
+`orm_session_retention/checkpoints`, `budget`, `providers/openai_webhooks`,
+`orm_checkpoints/supervised_turn`, `orm_checkpoints/native/source_validation`,
+`orm_session_retention/finalize`, and `orm_runs/tool_calls/start`) into Rust
+2018+ module roots and cohesive submodules with no effective visibility widened
+and no public Rust API, GraphQL SDL, persistence, or behavioral changes (#506).
+See the
+[migration guide](MIGRATION.md#03250-to-03340-internal-module-decompositions).
+
+AI 0.325.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.317.0`–`0.324.0` are folded into this release) splits nine more internal
+monoliths (`providers/codex_app_server/protocol_wire`, `provider_calls/plan`,
+`capability_delivery/broker`, `orm_tools/consequential`, `orm_run_disposition`,
+`provider_calls/static_offering`, `providers/openai/provider`, `providers/xai`,
+and `provider_calls/retained_turn`) into Rust 2018+ module roots and cohesive
+submodules with no effective visibility widened and no public Rust API, GraphQL
+SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03160-to-03250-internal-module-decompositions).
+
+AI 0.316.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.308.0`–`0.315.0` are folded into this release) splits nine more internal
+monoliths (`orm_supervised_coordinator/execution`, `orm_provider_output`,
+`orm_session_retention/stored_responses`, `provider/context`,
+`principal_projection`, `restore`, `approvals`, `orm_background/types`, and
+`orm_inbox`) into Rust 2018+ module roots and cohesive submodules with no
+effective visibility widened and no public Rust API, GraphQL SDL, persistence,
+or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03070-to-03160-internal-module-decompositions).
+
+AI 0.307.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.299.0`–`0.306.0` are folded into this release) splits nine more internal
+monoliths (`orm_tools/media`, `harness_control_plane/quota`, `attachments`,
+`harness_control_plane/account`, `orm_session_activity`,
+`orm_checkpoints/adopt`, `orm_subscription_waits/processing`,
+`orm_native_approvals`, and `orm_runs/native_checkpoints`) into Rust 2018+
+module roots and cohesive submodules with no effective visibility widened and
+no public Rust API, GraphQL SDL, persistence, or behavioral changes (#506). See
+the [migration guide](MIGRATION.md#02980-to-03070-internal-module-decompositions).
+
+AI 0.298.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.290.0`–`0.297.0` are folded into this release) splits nine more internal
+monoliths (`orm_runs/lifecycle`, `provider_calls/result`, `dependent_effects`,
+`providers/codex_app_server/registration`, `orm_background/terminal`,
+`harness_control_plane/graphql`, `orm_subscription_waits/outcomes`,
+`provider/request`, and `orm_approvals/wait_reconciliation`) into Rust 2018+
+module roots and cohesive submodules with no effective visibility widened and
+no public Rust API, GraphQL SDL, persistence, or behavioral changes (#506). See
+the [migration guide](MIGRATION.md#02890-to-02980-internal-module-decompositions).
+
+AI 0.289.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.284.0`–`0.288.0` are folded into this release) splits six more internal
+monoliths (`orm_provider_session/cleanup`,
+`orm_session_retention/expired_checkpoints`, `orm_tools/execution`,
+`orm_tools/broker`, `providers/grok_acp`, and `orm_background/graph`) into
+Rust 2018+ module roots and cohesive submodules with no effective visibility
+widened and no public Rust API, GraphQL SDL, persistence, or behavioral
+changes (#506). See the
+[migration guide](MIGRATION.md#02830-to-02890-internal-module-decompositions).
+
+AI 0.283.0 (**Action needed**: operational worker drain/no mixed versions
+because `AI_SCHEMA_MODULE_VERSION` advances from `0.90.0` to `0.91.0` and
+records a `module_upgrade` successor epoch; generated DDL/schema unchanged, no
+data migration; `0.277.0`–`0.282.0` are folded into this release) adds the
+opt-in `mssql-rustls` feature mirroring `graphql-orm`'s `#1037` SQL Server TLS
+split so SQL Server consumers can select `tiberius/rustls` with `ring` without
+pulling `async-native-tls`, `native-tls`, `openssl-sys`, `aws-lc-rs`, or
+`aws-lc-sys` (#1295). Existing `sqlite`, `postgres`, and `mssql`
+(`native-tls`) builds are unchanged, and enabling `mssql` and `mssql-rustls`
+together or enabling the internal `_mssql` feature directly fails closed at
+compile time. It also splits six internal monoliths (`orm_webhooks`,
+`orm_runs/approvals`, `orm_run_cancellation`,
+`orm_subscription_waits/claiming`, `orm_subscription_waits/registration`, and
+`orm_tools/consequential_execution`) into Rust 2018+ module roots and cohesive
+submodules with no effective visibility widened and no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#02760-to-02830-opt-in-mssql-rustls-sql-server-tls-feature-and-internal-module-decompositions).
+
+AI 0.276.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.257.0`–`0.275.0` are folded into this release) splits 20 monoliths into
+Rust 2018+ module roots and cohesive submodules with explicit re-exports and
+no effective visibility widened: `orm_checkpoints/native`,
+`orm_session_retention/prune`, `orm_runs/approval_handoff`,
+`providers/codex_app_server/protocol_inbound`,
+`providers/codex_app_server/run_pool` (deduplicating the byte-identical
+`guard_turn_stream` helper into `stream_guard`), `orm_provider_session/lifecycle`,
+`orm_runs/events`, `orm_provider_session/parked_wait`, `provider_calls/dispatch`,
+`orm_background/reconciliation`, `orm_runs/checkpoints`,
+`provider_calls/plan_tools`, `orm_runs/recovery`, `orm_runs/tool_calls`,
+`providers/codex_app_server/protocol_actor`, `providers/http`, `orm_pricing`,
+`orm_background/submission`, `sessions`, and `orm_ui_intents` (#506). Public
+Rust API, GraphQL SDL, persistence, and behavior are unchanged. See the
+[migration guide](MIGRATION.md#02560-to-02760-internal-module-decompositions).
+
+AI 0.256.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`) hardens
+`crates/graphql-orm-ai/scripts/check-release-policy.sh` to enforce
+`AI_SCHEMA_MODULE_VERSION` bumps across `src/persistence.rs` and
+`src/persistence/*.rs` with fail-closed constant parsing and CI regression
+tests (#506). Public Rust API, GraphQL SDL, persistence, and behavior are
+unchanged. See the
+[migration guide](MIGRATION.md#02550-to-02560-persistence-submodule-release-policy-gate-hardening).
+
+AI 0.255.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.250.0`–`0.254.0` are folded into this release) splits the
+`src/persistence.rs`, `src/local_harness.rs`, `src/configuration.rs`,
+`src/agent_loop.rs`, `src/orm_rules.rs`, and `src/execution.rs` monoliths into
+Rust 2018+ module roots and cohesive submodules: `persistence` (481-line root
+and 12 submodules, 11 new plus existing `tool_media`), `local_harness`
+(20-line root, 8 production submodules), `configuration` (37-line root, 6
+production submodules), `agent_loop` (14-line root, 5 production and 1
+unit-test submodules), `orm_rules` (14-line root, 4 production and 1 unit-test
+submodules), and `execution` (19-line root, 6 production submodules). Each
+root re-exports its items explicitly, without globs. The release manifest now
+reads `AI_SCHEMA_MODULE_VERSION` from `src/persistence/schema_module.rs`.
+Public Rust API, GraphQL SDL, persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02490-to-02550-internal-persistence-local_harness-configuration-agent_loop-orm_rules-and-execution-module-decompositions).
+
+AI 0.249.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.244.0`–`0.248.0` are folded into this release) splits the
+`src/orm_session_title_work.rs`, `src/rules.rs`, `src/orm_skills.rs`,
+`src/orm_usage_rollup.rs`, `src/usage_rollup.rs`, and
+`src/providers/openai_compatible.rs` monoliths into thin Rust 2018+ module
+roots and cohesive submodules: `orm_session_title_work` (15-line root, 7
+production and 1 SQLite unit-test submodules), `rules` (24-line root, 5
+production and 1 unit-test submodules), `orm_skills` (18-line root, 8
+production and 2 unit-test submodules), `orm_usage_rollup` (16-line root, 9
+production submodules), `usage_rollup` (54-line root, 9 production and 1
+unit-test submodules), and `providers/openai_compatible` (14-line root, 2
+production and 3 unit-test submodules). Each root re-exports its items
+explicitly, without globs. Public Rust API, GraphQL SDL, persistence, and
+behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02430-to-02490-internal-orm_session_title_work-rules-orm_skills-orm_usage_rollup-usage_rollup-and-providersopenai_compatible-module-decompositions).
+
+AI 0.243.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.238.0`–`0.242.0` are folded into this release) splits the
+`src/provider_session.rs`, `src/tools.rs`, `src/entity_references.rs`,
+`src/providers/ollama.rs`, `src/providers/grok_acp_provider.rs`, and
+`src/orm_proposals.rs` monoliths into thin Rust 2018+ module roots and
+cohesive submodules: `provider_session` (52-line root, 8 production and 1
+unit-test submodules), `tools` (21-line root, 7 production and 1 unit-test
+submodules), `entity_references` (67-line root, 6 production and 1 unit-test
+submodules), `providers/ollama` (19-line root, 5 production and 4 unit-test
+submodules), `providers/grok_acp_provider` (17-line root, 6 production and 1
+unit-test submodules), and `orm_proposals` (14-line root, 6 production and 1
+SQLite unit-test submodules). Each root re-exports its items explicitly,
+without globs. Public Rust API, GraphQL SDL, persistence, and behavior are
+unchanged (#506).
+See the [migration guide](MIGRATION.md#02370-to-02430-internal-provider_session-tools-entity_references-providersollama-providersgrok_acp_provider-and-orm_proposals-module-decompositions).
+
+AI 0.237.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.232.0`–`0.236.0` are folded into this release) splits the
+`src/providers/anthropic.rs`, `src/runtime.rs`, `src/remote_execution.rs`,
+`src/orm_session_triage.rs`, `src/providers/chat_completions.rs`, and
+`src/orm_context_compaction.rs` monoliths into thin Rust 2018+ module roots and
+cohesive submodules: `providers/anthropic` (20-line root, 6 production and 4
+unit-test submodules), `runtime` (35-line root, 11 production and 2 unit-test
+submodules), `remote_execution` (25-line root, 6 production and 4 unit-test
+submodules), `orm_session_triage` (22-line root, 9 production submodules),
+`providers/chat_completions` (25-line root, 5 production and 4 unit-test
+submodules), and `orm_context_compaction` (24-line root, 8 production and 2
+unit-test submodules). Each root re-exports its items explicitly, without
+globs. Public Rust API, GraphQL SDL, persistence, and behavior are unchanged
+(#506).
+See the [migration guide](MIGRATION.md#02310-to-02370-internal-providersanthropic-runtime-remote_execution-orm_session_triage-providerschat_completions-and-orm_context_compaction-module-decompositions).
+
+AI 0.231.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.229.0`–`0.230.0` are folded into this release) splits the
+`src/providers/grok_acp_wire.rs`, `src/orm_checkpoints.rs`, and
+`src/orm_attachments.rs` monoliths into thin Rust 2018+ module roots and
+cohesive submodules: `providers/grok_acp_wire` (27-line root, 5 production and
+5 unit-test submodules), `orm_checkpoints` (21-line root, 8 new plus 2 existing
+production submodules and 1 unit-test submodule), and `orm_attachments`
+(16-line root, 8 production submodules). Each root re-exports its items
+explicitly, without globs. Public Rust API, GraphQL SDL, persistence, and
+behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02280-to-02310-internal-providersgrok_acp_wire-orm_checkpoints-and-orm_attachments-module-decompositions).
+
+AI 0.228.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.226.0`–`0.227.0` are folded into this release) splits the
+`src/orm_runtime_recovery.rs`, `src/orm_sessions.rs`, and `src/orm_budget.rs`
+monoliths into thin Rust 2018+ module roots and cohesive submodules:
+`orm_runtime_recovery` (41-line root, 8 production submodules, 1 test helper
+and 4 SQLite unit-test submodules), `orm_sessions` (20-line root, 9 production
+and 2 unit-test submodules), and `orm_budget` (26-line root, 9 production and
+3 SQLite unit-test submodules). Each root re-exports its items explicitly,
+without globs. Public Rust API, GraphQL SDL, persistence, and behavior are
+unchanged (#506).
+See the [migration guide](MIGRATION.md#02250-to-02280-internal-orm_runtime_recovery-orm_sessions-and-orm_budget-module-decompositions).
+
+AI 0.225.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.223.0`–`0.224.0` are folded into this release) splits the
+`src/provider.rs`, `src/orm_restore.rs`, and `src/orm_configuration.rs`
+monoliths into thin Rust 2018+ module roots and cohesive submodules:
+`provider` (51-line root, 9 production and 2 unit-test submodules),
+`orm_restore` (23-line root, 6 production and 4 SQLite test submodules), and
+`orm_configuration` (26-line root, 9 production submodules and 1 SQLite test
+submodule). Each root re-exports its items explicitly, without globs. Public
+Rust API, GraphQL SDL, persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02220-to-02250-internal-provider-orm_restore-and-orm_configuration-module-decompositions).
+
+AI 0.222.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.220.0`–`0.221.0` are folded into this release) splits three large internal
+files into Rust 2018+ module roots with explicit visibility-preserving
+re-exports and no glob re-exports: `src/providers/openai.rs` (34-line root,
+8 new production and 6 unit-test submodules), `src/orm_tools.rs` (34-line
+root, 10 new plus 3 existing production submodules and 1 unit-test
+submodule), and `src/orm_supervised_coordinator.rs` (33-line root, 10 new plus
+1 existing production submodules and 4 unit-test submodules). Public Rust API,
+GraphQL SDL, persistence, and behavior are unchanged (#506).
+See the [migration guide](MIGRATION.md#02190-to-02220-internal-providersopenai-orm_tools-and-orm_supervised_coordinator-module-decompositions).
+
+AI 0.219.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.217.0`–`0.218.0` are folded into this release) decomposes
+`src/orm_approvals.rs` (35-line root, 9 production and 5 SQLite test
+submodules), `src/orm_background.rs` (24-line root, 8 production submodules),
+and `src/orm_coordinator.rs` (38-line root, 11 production and 4 SQLite test
+submodules) into Rust 2018+ module roots with explicit visibility-preserving
+re-exports and no glob re-exports, with no public Rust API, GraphQL SDL,
+persistence, or behavioral changes (#506).
+See the [migration guide](MIGRATION.md#02160-to-02190-internal-orm_approvals-orm_background-and-orm_coordinator-module-decompositions).
+
+AI 0.216.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.215.0` is folded into this release) decomposes
+`src/orm_provider_session.rs` (32-line root, 10 production and 3 SQLite test
+submodules) and `src/capability_delivery.rs` (56-line root, 10 production and
+5 test submodules) into Rust 2018+ module roots with explicit
+visibility-preserving re-exports and no glob re-exports, with no public Rust
+API, GraphQL SDL, persistence, or behavioral changes (#506).
+See the [migration guide](MIGRATION.md#02140-to-02160-internal-orm_provider_session-and-capability_delivery-module-decompositions).
+
+AI 0.214.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.211.0`–`0.213.0` are folded into this release) decomposes
+`src/provider_calls.rs` (33-line root, 10 production and 12 test submodules),
+`src/providers/codex_app_server.rs` (62-line root, 11 production and 7 test
+submodules), and `src/orm_subscription_waits.rs` (28-line root, 10 production
+and 4 test submodules) into Rust 2018+ module roots with explicit
+visibility-preserving re-exports, and replaces the remaining 35 crate-root
+`pub use ...::*;` glob re-exports in `src/lib.rs` with explicit lists (35 → 0
+crate-root globs), with no public Rust API, GraphQL SDL, persistence, or
+behavioral changes (#506).
+See the [migration guide](MIGRATION.md#02100-to-02140-internal-module-decompositions-and-explicit-crate-root-facade).
+
+AI 0.210.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`)
+replaces 45 crate-root `pub use <module>::*;` glob re-exports in `src/lib.rs`
+with explicit visibility-preserving `pub use <module>::{...};` lists (80 → 35
+crate-root globs) while preserving every feature gate and making zero public
+Rust API, GraphQL SDL, or persistence changes (#506).
+See the [migration guide](MIGRATION.md#02090-to-02100-explicit-crate-root-re-export-facade-slice-1).
+
+AI 0.209.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+`0.208.0` is folded into this release and versions `0.205.0`–`0.207.0` are
+reserved on `next/breaking`) decomposes `src/orm_runs.rs` (58-line root, 11
+production and 4 test submodules) and `src/orm_session_retention.rs` (36-line
+root, 10 production and 6 test submodules) into thin module roots with
+explicit visibility-preserving re-exports, with no public Rust API, GraphQL
+SDL, persistence, or behavioral changes (#506).
+See the [migration guide](MIGRATION.md#02040-to-02090-internal-orm_runs-and-orm_session_retention-module-decompositions).
 
 AI 0.204.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; version
 `0.203.0` is reserved on `next/breaking`) switches `OrmAiSessionRetentionService`
@@ -1091,7 +1550,8 @@ See the [session reliability adoption contract](docs/session-reliability-adoptio
 | --- | --- | --- |
 | `sqlite` | Yes | Managed schema and runtime lane. |
 | `postgres` | No | PostgreSQL lane. |
-| `mssql` | No | Durable runtime on an externally provisioned SQL Server schema. |
+| `mssql` | No | Durable runtime on an externally provisioned SQL Server schema using `native-tls`. |
+| `mssql-rustls` | No | Durable runtime on an externally provisioned SQL Server schema using `rustls` with `ring` (no `native-tls`, OpenSSL, or `aws-lc-sys`); mutually exclusive with `mssql`. |
 | `provider-*` | No | Opt-in OpenAI, Anthropic, xAI, Ollama, or managed OpenAI-compatible adapters. |
 | `local-harness` | No | Installed sandboxed JSON-lines v2 driver; not a generic subprocess launcher. |
 | `provider-codex-app-server` | No | Experimental local adapter; deployment owns sandboxing, credentials, and network policy. |

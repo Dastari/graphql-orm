@@ -1,6 +1,9 @@
 use super::primary_key::{create_input_visibility, resolve_schema_column_name};
 use super::sql_binds::push_field_sql_value_tokens;
-use crate::backend::BackendKind;
+use crate::backend::{
+    BackendKind, StaticRowLockMode, backend_render_key_where_clause, backend_render_upsert_sql,
+    backend_row_lock_clauses,
+};
 use crate::entity::{FieldMetadata, is_option_type, parse_field_metadata};
 use quote::quote;
 use std::collections::HashMap;
@@ -344,7 +347,6 @@ pub(super) fn resolve_upsert_bound_keys(
 
 pub(super) struct UpsertHelpersEmission {
     pub(super) upsert_result_definition: proc_macro2::TokenStream,
-    pub(super) upsert_key_columns: Vec<String>,
     pub(super) upsert_key_column_literals: Vec<syn::LitStr>,
     pub(super) upsert_helper_methods: proc_macro2::TokenStream,
     pub(super) principal_key_assertions: proc_macro2::TokenStream,
@@ -356,7 +358,6 @@ pub(super) struct UpsertHelpersEmission {
 pub(super) fn emit_upsert_helpers(
     backend: BackendKind,
     struct_name: &syn::Ident,
-    backend_marker: &proc_macro2::TokenStream,
     create_input: &syn::Ident,
     upsert_result_type: &syn::Ident,
     upsert_result_type_str: &str,
@@ -445,28 +446,6 @@ pub(super) fn emit_upsert_helpers(
                 #(#upsert_fetch_bind_tokens)*
                 ::std::result::Result::Ok(bind_values)
             }
-
-            #[doc(hidden)]
-            pub(crate) async fn __gom_fetch_by_upsert_on(
-                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                input: &#create_input,
-            ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                let bind_values = Self::__gom_upsert_key_values(input)?;
-                Self::__gom_fetch_by_upsert_key_on(hook_ctx, &bind_values).await
-            }
-
-            #[doc(hidden)]
-            async fn __gom_fetch_by_upsert_key_on(
-                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                bind_values: &[::graphql_orm::graphql::orm::SqlValue],
-            ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                ::graphql_orm::__private::repository_write::__fetch_by_upsert_key::<Self, #backend_marker>(
-                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
-                    hook_ctx,
-                    bind_values,
-                )
-                .await
-            }
         }
     } else {
         quote! {}
@@ -513,7 +492,6 @@ pub(super) fn emit_upsert_helpers(
         .collect::<proc_macro2::TokenStream>();
     UpsertHelpersEmission {
         upsert_result_definition,
-        upsert_key_columns,
         upsert_key_column_literals,
         upsert_helper_methods,
         principal_key_assertions,
@@ -523,12 +501,21 @@ pub(super) fn emit_upsert_helpers(
 }
 
 pub(super) struct UpsertRepositoryInput<'a> {
+    pub(super) backend: BackendKind,
     pub(super) struct_name: &'a syn::Ident,
     pub(super) backend_marker: &'a proc_macro2::TokenStream,
+    pub(super) table_name: &'a str,
+    pub(super) sql_table_name: &'a str,
+    pub(super) select_columns_sql: &'a str,
     pub(super) create_input: &'a syn::Ident,
     pub(super) upsert_config: Option<&'a ResolvedUpsertConfig>,
     pub(super) composite_repository_mutations: bool,
     pub(super) upsert_key_column_literals: &'a [syn::LitStr],
+    pub(super) upsert_insert_columns: &'a [String],
+    pub(super) upsert_insert_values_numbered: &'a [String],
+    pub(super) upsert_update_columns: &'a [String],
+    pub(super) upsert_clock_expr: Option<&'static str>,
+    pub(super) managed_version_column: Option<&'a str>,
     pub(super) upsert_insert_column_literals: &'a [syn::LitStr],
     pub(super) upsert_insert_value_literals: &'a [syn::LitStr],
     pub(super) upsert_conflict_column_literals: &'a [syn::LitStr],
@@ -545,18 +532,28 @@ pub(super) struct UpsertRepositoryInput<'a> {
     pub(super) insert_binds_repo: &'a [proc_macro2::TokenStream],
     pub(super) upsert_change_binds_repo: &'a [proc_macro2::TokenStream],
     pub(super) repository_upsert_entity_id: &'a proc_macro2::TokenStream,
+    pub(super) queue_changed_event_is_async: bool,
 }
 
 pub(super) fn emit_upsert_repository_and_trait(
     input: UpsertRepositoryInput<'_>,
 ) -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
     let UpsertRepositoryInput {
+        backend,
         struct_name,
         backend_marker,
+        table_name,
+        sql_table_name,
+        select_columns_sql,
         create_input,
         upsert_config,
         composite_repository_mutations,
         upsert_key_column_literals,
+        upsert_insert_columns,
+        upsert_insert_values_numbered,
+        upsert_update_columns,
+        upsert_clock_expr,
+        managed_version_column,
         upsert_insert_column_literals,
         upsert_insert_value_literals,
         upsert_conflict_column_literals,
@@ -573,7 +570,14 @@ pub(super) fn emit_upsert_repository_and_trait(
         insert_binds_repo,
         upsert_change_binds_repo,
         repository_upsert_entity_id,
+        queue_changed_event_is_async,
     } = input;
+    let queue_change_future = super::repository_extensions::queue_changed_event_future_expr(
+        queue_changed_event_is_async,
+        quote! { hook_ctx },
+        quote! { action },
+        quote! { entity },
+    );
     let upsert_repository_method = if upsert_config.is_some() {
         quote! {
             pub async fn upsert(
@@ -607,13 +611,38 @@ pub(super) fn emit_upsert_repository_and_trait(
     } else {
         quote! {}
     };
-    let upsert_trait_impl = if upsert_config.is_some() {
+    let upsert_trait_impl = if let Some(config) = upsert_config {
+        let upsert_conflict_columns: Vec<String> = config
+            .fields
+            .iter()
+            .map(|field| field.db_column.clone())
+            .collect();
+        let upsert_key_col_refs: Vec<&str> =
+            upsert_conflict_columns.iter().map(String::as_str).collect();
+        let upsert_where_clause = backend_render_key_where_clause(backend, &upsert_key_col_refs);
+        let (lock_hint, lock_suffix) =
+            backend_row_lock_clauses(backend, StaticRowLockMode::ForUpdate);
+        let upsert_select_sql = format!(
+            "SELECT {select_columns_sql} FROM {sql_table_name}{lock_hint} WHERE {upsert_where_clause}{lock_suffix}"
+        );
+        let upsert_sql = backend_render_upsert_sql(
+            backend,
+            table_name,
+            upsert_insert_columns,
+            upsert_insert_values_numbered,
+            &upsert_conflict_columns,
+            upsert_update_columns,
+            upsert_clock_expr,
+            managed_version_column,
+        );
         quote! {
             impl ::graphql_orm::__private::repository_write::GeneratedUpsertRepository for #struct_name {
                 type RepoBackend = #backend_marker;
                 type CreateInput = #create_input;
 
                 const __GOM_UPSERT_REQUIRE_COMPOSITE_POLICY: bool = #composite_repository_mutations;
+                const __GOM_UPSERT_SELECT_SQL: &'static str = #upsert_select_sql;
+                const __GOM_UPSERT_SQL: &'static str = #upsert_sql;
                 const __GOM_UPSERT_KEY_COLUMNS: &'static [&'static str] = &[#(#upsert_key_column_literals),*];
                 const __GOM_UPSERT_INSERT_COLUMNS: &'static [&'static str] = &[#(#upsert_insert_column_literals),*];
                 const __GOM_UPSERT_INSERT_VALUES: &'static [&'static str] = &[#(#upsert_insert_value_literals),*];
@@ -695,7 +724,7 @@ pub(super) fn emit_upsert_repository_and_trait(
                     action: ::graphql_orm::graphql::orm::ChangeAction,
                     entity: &'a Self,
                 ) -> impl ::std::future::Future<Output = ::graphql_orm::Result<()>> + ::std::marker::Send + 'a {
-                    Self::__gom_queue_changed_event(hook_ctx, action, ::std::option::Option::Some(entity))
+                    #queue_change_future
                 }
             }
 
@@ -706,14 +735,13 @@ pub(super) fn emit_upsert_repository_and_trait(
                     hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     input: Self::UpsertInput,
                 ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<::graphql_orm::graphql::orm::UpsertOutcome<Self>>> {
-                    ::std::boxed::Box::pin(async move {
+                    ::std::boxed::Box::pin(
                         ::graphql_orm::__private::repository_write::__upsert_in_mutation_context::<Self, #backend_marker>(
                             ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                             hook_ctx,
                             input,
-                        )
-                        .await
-                    })
+                        ),
+                    )
                 }
             }
         }

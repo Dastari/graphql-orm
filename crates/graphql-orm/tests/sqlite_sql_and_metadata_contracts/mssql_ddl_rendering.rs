@@ -1,6 +1,6 @@
 //! Rendered SQL Server DDL. Rendering needs no server and no `mssql` feature;
 //! `mssql_correctness.rs` executes the same statements on an owned server.
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 
 use graphql_orm::graphql::orm::{
     ColumnModel, DatabaseBackend, DeletePolicy, ForeignKeyModel, MigrationStep,

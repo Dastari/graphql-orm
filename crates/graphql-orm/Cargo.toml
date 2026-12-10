@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm"
-version = "0.313.0"
+version = "0.324.0"
 edition = "2024"
 description = "Runtime support crate for graphql-orm-macros"
 license = "MIT"
@@ -39,7 +39,10 @@ postgres = [
   "sqlx/rust_decimal",
   "sqlx/uuid",
 ]
-mssql = [
+mssql = ["_mssql", "tiberius/native-tls"]
+mssql-rustls = ["_mssql", "tiberius/rustls"]
+# Internal feature for the SQL Server backend shared by both TLS selections.
+_mssql = [
   "graphql-orm-macros/mssql",
   "dep:tiberius",
   "tiberius/time",
@@ -81,7 +84,7 @@ futures = "0.3"
 geo = { version = "0.33", optional = true, default-features = false }
 geo-types = { version = "0.7", optional = true }
 geojson = { version = "1", optional = true, default-features = true }
-graphql-orm-macros = { path = "../graphql-orm-macros", version = "0.313.0", default-features = false }
+graphql-orm-macros = { path = "../graphql-orm-macros", version = "0.324.0", default-features = false }
 graphql-orm-operation-catalog = { workspace = true }
 rust_decimal = { workspace = true }
 serde = { version = "1", features = ["derive"] }
@@ -128,3 +131,7 @@ required-features = ["sqlite", "owned-planning-replay"]
 [[example]]
 name = "operation_catalog"
 required-features = ["sqlite"]
+
+[[example]]
+name = "composed_root_sets"
+required-features = ["sqlite", "_mssql"]

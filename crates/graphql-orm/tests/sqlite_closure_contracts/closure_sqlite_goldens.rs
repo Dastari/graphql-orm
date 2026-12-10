@@ -10,7 +10,7 @@
 //! The file compiles unchanged against both commits. Set
 //! `GRAPHQL_ORM_CAPTURE_GOLDENS=1` only when deliberately recapturing at the
 //! pinned historical commit.
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 
 use graphql_orm::prelude::*;
 use std::fmt::Write as _;

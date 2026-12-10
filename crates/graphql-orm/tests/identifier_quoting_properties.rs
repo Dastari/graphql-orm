@@ -2,10 +2,10 @@
 // cover every dialect in each build.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 
 //! Bounded property suite for SQL identifier quoting (#725, #782, #783).
 //!
@@ -30,7 +30,7 @@
 //! `PROPTEST_CASES` or `PROPTEST_RNG_SEED` to explore further, and keep any
 //! minimized failure as an explicit regression case below.
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -758,7 +758,16 @@ fn sql_server_renders_names_outside_the_regular_identifier_rule_bracketed() {
         "\u{ff3f}x",
         "x\u{30fb}y",
     ] {
+        // Without the `mssql` feature, SQL Server's Unicode 3.2 BMP tables are
+        // gated out and non-ASCII names are conservatively bracket-delimited.
+        #[cfg(feature = "_mssql")]
         assert_eq!(mssql.render_identifier(name), name, "{name:?}");
+        #[cfg(not(feature = "_mssql"))]
+        assert_eq!(
+            mssql.render_identifier(name),
+            format!("[{name}]"),
+            "{name:?}"
+        );
     }
     // PostgreSQL and SQLite read any of these bare.
     for backend in [DatabaseBackend::Sqlite, DatabaseBackend::Postgres] {
@@ -772,7 +781,7 @@ fn sql_server_renders_names_outside_the_regular_identifier_rule_bracketed() {
 const BACKEND: DatabaseBackend = DatabaseBackend::Sqlite;
 #[cfg(feature = "postgres")]
 const BACKEND: DatabaseBackend = DatabaseBackend::Postgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const BACKEND: DatabaseBackend = DatabaseBackend::Mssql;
 
 /// Whether the backend can hold `name` as written, under limits that are the
@@ -1193,7 +1202,7 @@ async fn identifiers_round_trip_through_owned_postgres() -> Result<(), Box<dyn s
     Ok(())
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test(flavor = "multi_thread")]
 async fn identifiers_round_trip_through_owned_sql_server() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -1301,7 +1310,7 @@ async fn identifiers_round_trip_through_owned_sql_server() -> Result<(), Box<dyn
 /// owned server. A character the renderer leaves bare must be read bare by
 /// the server as that same name, and a character the server reads bare must
 /// stay bare, so statement text for every name that worked is unchanged.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sql_server_regular_identifier_tables_match_the_server()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1371,7 +1380,7 @@ async fn sql_server_regular_identifier_tables_match_the_server()
 /// Round 2 of #782: SQL Server introspection treats raw catalogue names as
 /// literal names. A table literally named `[ledger]` is reported, and its
 /// index and foreign-key metadata read, as that table, never as `ledger`.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sql_server_introspection_reads_each_raw_table_name_literally()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1611,7 +1620,7 @@ async fn postgres_foreign_key_targets_resolve_to_the_referenced_table()
 /// index-column and constraint names that are themselves bracketed, are
 /// introspected in a form the migration renderers turn back into the same
 /// objects; the rendered statements run against the owned server.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sql_server_catalogue_names_round_trip_through_migration_rendering()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1763,7 +1772,7 @@ async fn sql_server_catalogue_names_round_trip_through_migration_rendering()
 
 /// A unique filtered index exposes exactly which rows the recreated predicate
 /// admits. The owned server's database code page cannot represent the value.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sql_server_filtered_index_preserves_unicode_through_recreation()
 -> Result<(), Box<dyn std::error::Error>> {

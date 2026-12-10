@@ -4725,7 +4725,7 @@ impl OrmAiRunService {
                     crate::orm_runtime_recovery::require_live_epoch(tx).await?;
                     // Select only eligible rows, oldest first, in SQL so rows
                     // not yet due cannot fill the bounded window.
-                    #[cfg(not(feature = "mssql"))]
+                    #[cfg(not(feature = "_mssql"))]
                     let mut candidates = tx
                         .query::<AiRunRecord>()
                         .filter(AiRunRecordWhereInput {
@@ -4756,7 +4756,7 @@ impl OrmAiRunService {
                         .fetch_all()
                         .await
                         .map_err(OrmPublicError::from)?;
-                    #[cfg(feature = "mssql")]
+                    #[cfg(feature = "_mssql")]
                     let mut candidates = {
                         // Preserve SQL Server's distinct NULL / <= index-seek shapes on
                         // `idx_graphql_orm_ai_runs_claim_candidates` while still combining

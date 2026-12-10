@@ -3,7 +3,7 @@ title: "graphql-orm-backup"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-10
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -55,6 +55,13 @@ See the [migration guide](MIGRATION.md#0390-to-0410-default-on-manifest-object-s
 
 Version 0.41.0 uses `graphql-orm-storage` 0.27 for its `BlobStore` adapters.
 See the [migration guide](MIGRATION.md#0410-storage-027-compatibility).
+
+Version 0.40.0 propagates adapter-level
+`OrmBackupAdapter::with_column_backup_policy` `Exclude` and `Redact` overrides
+on sort-keyed source columns to `ColumnBackupPolicy::Exclude` on their
+companion hidden sort-key shadow columns so normalized key bytes are never
+leaked into backups.
+[Migration](MIGRATION.md#0390-to-0400-propagate-column-backup-policy-overrides-to-sort-key-shadow-columns).
 
 Version 0.39.0 fixes opt-in authenticated object-size limits
 (`ManifestAuthenticator::with_object_size_limits_for_key`) so verification,

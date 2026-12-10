@@ -6,7 +6,7 @@
 //!   may read it.
 //! - Generated GraphQL writes treat a row the caller can neither read nor write
 //!   exactly like a missing row.
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 
 use graphql_orm::prelude::*;
 

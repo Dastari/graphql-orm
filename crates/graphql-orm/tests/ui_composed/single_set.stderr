@@ -1,0 +1,5 @@
+error: compose_schema_roots! requires at least two root sets; for a single root set, use `schema_roots!` instead
+  --> tests/ui_composed/single_set.rs:12:5
+   |
+12 |     root_sets: {
+   |     ^^^^^^^^^

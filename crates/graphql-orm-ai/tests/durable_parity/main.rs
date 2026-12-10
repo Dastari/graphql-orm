@@ -1,6 +1,6 @@
 //! Durable AI runtime contracts on repository-owned databases.
 
-#![cfg(any(feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "postgres", feature = "_mssql"))]
 
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -24,7 +24,7 @@ use uuid::Uuid;
 #[path = "../support/durable_database.rs"]
 mod durable_database;
 mod fixtures;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 mod mssql_run_candidates;
 #[cfg(feature = "postgres")]
 use durable_database::OwnedPostgres;
@@ -677,7 +677,7 @@ async fn owned_database_runs_generated_migration_sessions_skills_rules_and_fenci
         .await
         .expect("current generated AI schema should plan for database");
     apply_parity_migration(&container, &database, &migration).await;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         let replan = database
             .schema()
@@ -1238,7 +1238,7 @@ async fn owned_database_runs_generated_migration_sessions_skills_rules_and_fenci
                 .is_none()
         );
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     assert!(matches!(
         sessions
             .sessions(
@@ -1737,7 +1737,7 @@ async fn owned_database_epoch_anchor_rotates_and_refuses_a_generation_it_does_no
     let recovery = OrmAiRuntimeRecoveryService::new(database.clone(), clock.clone())
         .with_epoch_anchor(anchor.clone());
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         let restore = database
             .begin_restore("owned-ai-restore", StdDuration::from_secs(1))
@@ -2027,7 +2027,7 @@ async fn owned_postgres_upgrades_legacy_approval_lookup_index() {
     legacy_approval_upgrade::legacy_approval_upgrade(&database).await;
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test]
 async fn owned_mssql_upgrades_legacy_approval_lookup_index() {
     let Some((_server, database)) = owned_database().await else {
@@ -2396,7 +2396,7 @@ async fn owned_postgres_backup_restore_preflight_enforces_module_identity_before
     drop(source_server);
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test]
 async fn owned_mssql_backup_restore_preflight_enforces_module_identity_before_import() {
     use std::collections::BTreeMap;
@@ -3435,13 +3435,13 @@ async fn owned_database_0_88_0_to_0_90_0_usage_upgrade_is_non_destructive() {
     let catalog = SchemaModuleCatalog::compose(&[&module]).expect("AI module should compose");
     let target_090 = catalog.schema_model();
 
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     const USAGE_TABLE: &str = "graphql_orm_ai_usage_entries";
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     const USAGE_TABLE: &str = "[graphql_orm_ai_usage_entries]";
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     const EXTERNAL_USAGE_TABLE: &str = "graphql_orm_ai_external_usage_entries";
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     const EXTERNAL_USAGE_TABLE: &str = "[graphql_orm_ai_external_usage_entries]";
 
     // Construct the exact physical 0.88.0 schema model (52 tables, no external usage table,
@@ -3473,7 +3473,7 @@ async fn owned_database_0_88_0_to_0_90_0_usage_upgrade_is_non_destructive() {
                 .iter()
                 .any(|col| matches!(*col, "harness_kind" | "provider_instance_id"))
     });
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     for legacy_col in ["scope_kind", "scope_id", "tenant_id"] {
         assert!(
             legacy_usage

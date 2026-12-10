@@ -34,6 +34,7 @@ tells a coding agent which approach to choose, what to avoid, and how to review 
 Follow a focused task rather than reading reference material end-to-end.
 
 - [How-to index](how-to/README.md)
+- [Add a canonical sort key](how-to/add-canonical-sort-key.md)
 - [Choose backend features](reference/graphql-orm/backends.md)
 - [Manage a schema](reference/graphql-orm/schema-management.md)
 - [Model entities and relations](reference/graphql-orm/entities-and-relations.md)

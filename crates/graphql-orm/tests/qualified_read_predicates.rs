@@ -1,12 +1,12 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 //! Read predicates over schema-qualified tables with literal dotted columns.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -30,7 +30,7 @@ use graphql_orm::prelude::*;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -44,10 +44,10 @@ struct QualParent {
     #[sortable]
     id: i64,
     #[cfg_attr(
-        not(feature = "mssql"),
+        not(feature = "_mssql"),
         graphql_orm(db_column = "\"qual_parents.owner\"")
     )]
-    #[cfg_attr(feature = "mssql", graphql_orm(db_column = "[qual_parents.owner]"))]
+    #[cfg_attr(feature = "_mssql", graphql_orm(db_column = "[qual_parents.owner]"))]
     owner: Option<String>,
 }
 
@@ -65,7 +65,7 @@ struct QualParent {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -79,11 +79,11 @@ struct QualChild {
     #[sortable]
     id: i64,
     #[cfg_attr(
-        not(feature = "mssql"),
+        not(feature = "_mssql"),
         graphql_orm(db_column = "\"qual_children.parent_ref\"")
     )]
     #[cfg_attr(
-        feature = "mssql",
+        feature = "_mssql",
         graphql_orm(db_column = "[qual_children.parent_ref]")
     )]
     parent_ref: Option<i64>,
@@ -103,7 +103,7 @@ struct QualChild {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -116,14 +116,14 @@ struct QualNode {
     #[graphql_orm(auto_generated = false)]
     #[sortable]
     id: i64,
-    #[cfg_attr(not(feature = "mssql"), graphql_orm(db_column = "\"qual_nodes.up\""))]
-    #[cfg_attr(feature = "mssql", graphql_orm(db_column = "[qual_nodes.up]"))]
+    #[cfg_attr(not(feature = "_mssql"), graphql_orm(db_column = "\"qual_nodes.up\""))]
+    #[cfg_attr(feature = "_mssql", graphql_orm(db_column = "[qual_nodes.up]"))]
     up: Option<i64>,
     #[cfg_attr(
-        not(feature = "mssql"),
+        not(feature = "_mssql"),
         graphql_orm(db_column = "\"qual_nodes.score\"")
     )]
-    #[cfg_attr(feature = "mssql", graphql_orm(db_column = "[qual_nodes.score]"))]
+    #[cfg_attr(feature = "_mssql", graphql_orm(db_column = "[qual_nodes.score]"))]
     score: Option<i64>,
 }
 
@@ -131,26 +131,26 @@ struct QualNode {
 schema_roots! { query_custom_ops: [], entities: [QualParent, QualChild, QualNode] }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [QualParent, QualChild, QualNode] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [QualParent, QualChild, QualNode] }
 
 type B = DefaultBackend;
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const OWNER: &str = "\"qual_parents.owner\"";
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const OWNER: &str = "[qual_parents.owner]";
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const PARENT_REF: &str = "\"qual_children.parent_ref\"";
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const PARENT_REF: &str = "[qual_children.parent_ref]";
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const UP: &str = "\"qual_nodes.up\"";
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const UP: &str = "[qual_nodes.up]";
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const SCORE: &str = "\"qual_nodes.score\"";
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const SCORE: &str = "[qual_nodes.score]";
 
 #[cfg(feature = "sqlite")]
@@ -163,7 +163,7 @@ impl Owner {
 }
 #[cfg(feature = "postgres")]
 type Owner = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Owner = owned_mssql::OwnedSqlServer;
 
 async fn execute(db: &Database, sql: &str) {
@@ -193,7 +193,7 @@ async fn fixture() -> (Database, Owner) {
             .unwrap();
         (Database::new(pool), owner)
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, owner) = {
         let owner = Owner::start().await.unwrap();
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
@@ -377,9 +377,9 @@ async fn dotted_columns_decode_and_admit_exactly_the_right_rows() {
             .unwrap();
         assert_eq!(admitted::<QualNode>(&db, &nodes, any).await, [3, 4]);
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     db.pool().close().await;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     drop(db);
     owner.cleanup().unwrap();
 }

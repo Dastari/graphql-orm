@@ -93,15 +93,13 @@ pub(super) fn validate_repository_mutations_fields(
     fields: &syn::punctuated::Punctuated<Field, syn::token::Comma>,
 ) -> syn::Result<()> {
     if entity_meta.repository_mutations {
-        let declared_keys = fields
-            .iter()
-            .filter_map(|field| {
-                parse_field_metadata(field)
-                    .ok()
-                    .filter(|metadata| metadata.is_primary_key)
-                    .map(|metadata| (field, metadata))
-            })
-            .collect::<Vec<_>>();
+        let mut declared_keys = Vec::new();
+        for field in fields {
+            let metadata = parse_field_metadata(field)?;
+            if metadata.is_primary_key {
+                declared_keys.push((field, metadata));
+            }
+        }
         if declared_keys.len() < 2 {
             return Err(syn::Error::new_spanned(
                 struct_name,
@@ -585,22 +583,20 @@ pub(super) fn validate_mutation_shapes_and_policies(
     // plan) rewrite the row when its parent is deleted, so it is refused too.
     // `cascade` deletes the row instead, and is refused by
     // `delete_expected_version = "required"` (#1171).
-    let set_null_relation = fields.iter().find_map(|field| {
-        parse_field_metadata(field)
-            .ok()
-            .filter(|meta| {
-                meta.is_relation && meta.relation_on_delete.as_deref() == Some("set_null")
-            })
-            .and_then(|_| field.ident.as_ref().map(ToString::to_string))
-    });
-    let cascade_relation = fields.iter().find_map(|field| {
-        parse_field_metadata(field)
-            .ok()
-            .filter(|meta| {
-                meta.is_relation && meta.relation_on_delete.as_deref() == Some("cascade")
-            })
-            .and_then(|_| field.ident.as_ref().map(ToString::to_string))
-    });
+    let mut set_null_relation = None;
+    let mut cascade_relation = None;
+    for field in fields {
+        let meta = parse_field_metadata(field)?;
+        if !meta.is_relation {
+            continue;
+        }
+        if set_null_relation.is_none() && meta.relation_on_delete.as_deref() == Some("set_null") {
+            set_null_relation = field.ident.as_ref().map(ToString::to_string);
+        }
+        if cascade_relation.is_none() && meta.relation_on_delete.as_deref() == Some("cascade") {
+            cascade_relation = field.ident.as_ref().map(ToString::to_string);
+        }
+    }
     for (option, span) in [
         (
             "update_expected_version = \"required\"",
@@ -688,15 +684,12 @@ pub(super) struct TransientInputs {
     pub(super) upsert_transient_argument: proc_macro2::TokenStream,
     pub(super) upsert_transient_store: proc_macro2::TokenStream,
     pub(super) create_transient_argument: proc_macro2::TokenStream,
-    pub(super) create_transient_default_check: proc_macro2::TokenStream,
     pub(super) create_transient_store: proc_macro2::TokenStream,
     pub(super) create_has_transient: bool,
     pub(super) update_transient_argument: proc_macro2::TokenStream,
-    pub(super) update_transient_default_check: proc_macro2::TokenStream,
     pub(super) update_transient_store: proc_macro2::TokenStream,
     pub(super) update_has_transient: bool,
     pub(super) delete_transient_argument: proc_macro2::TokenStream,
-    pub(super) delete_transient_default_check: proc_macro2::TokenStream,
     pub(super) delete_transient_store: proc_macro2::TokenStream,
     pub(super) delete_has_transient: bool,
 }
@@ -706,7 +699,6 @@ pub(super) fn build_transient_inputs(
     argument_case: GraphqlNameCase,
 ) -> TransientInputs {
     let mut transient_arg_name: Option<String> = None;
-    let mut transient_default_check = quote! {};
     let (transient_argument, transient_store, upsert_store) = match &entity_meta.transient_input {
         Some(transient) => {
             let ty = &transient.ty;
@@ -726,9 +718,6 @@ pub(super) fn build_transient_inputs(
                     secret,
                     directive = ::graphql_orm::graphql::orm::transient_input_argument::apply()
                 )]
-            };
-            transient_default_check = quote! {
-                ::graphql_orm::graphql::orm::__refuse_transient_variable_defaults(ctx, #name)?;
             };
             transient_arg_name = Some(name);
             // The catalogue records the declared type, not the wrapper.
@@ -764,14 +753,9 @@ pub(super) fn build_transient_inputs(
     };
     let transient_for = |enabled: bool| {
         if enabled {
-            (
-                transient_argument.clone(),
-                transient_default_check.clone(),
-                transient_store.clone(),
-                true,
-            )
+            (transient_argument.clone(), transient_store.clone(), true)
         } else {
-            (quote! {}, quote! {}, quote! {}, false)
+            (quote! {}, quote! {}, false)
         }
     };
     // Upsert checks request-variable defaults through the adapter's
@@ -785,34 +769,19 @@ pub(super) fn build_transient_inputs(
     } else {
         (quote! {}, quote! {})
     };
-    let (
-        create_transient_argument,
-        create_transient_default_check,
-        create_transient_store,
-        create_has_transient,
-    ) = transient_for(
+    let (create_transient_argument, create_transient_store, create_has_transient) = transient_for(
         entity_meta
             .transient_input
             .as_ref()
             .is_some_and(|t| t.on.create),
     );
-    let (
-        update_transient_argument,
-        update_transient_default_check,
-        update_transient_store,
-        update_has_transient,
-    ) = transient_for(
+    let (update_transient_argument, update_transient_store, update_has_transient) = transient_for(
         entity_meta
             .transient_input
             .as_ref()
             .is_some_and(|t| t.on.update),
     );
-    let (
-        delete_transient_argument,
-        delete_transient_default_check,
-        delete_transient_store,
-        delete_has_transient,
-    ) = transient_for(
+    let (delete_transient_argument, delete_transient_store, delete_has_transient) = transient_for(
         entity_meta
             .transient_input
             .as_ref()
@@ -824,15 +793,12 @@ pub(super) fn build_transient_inputs(
         upsert_transient_argument,
         upsert_transient_store,
         create_transient_argument,
-        create_transient_default_check,
         create_transient_store,
         create_has_transient,
         update_transient_argument,
-        update_transient_default_check,
         update_transient_store,
         update_has_transient,
         delete_transient_argument,
-        delete_transient_default_check,
         delete_transient_store,
         delete_has_transient,
     }

@@ -4,12 +4,12 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use super::owned_mssql;
 #[cfg(feature = "postgres")]
 use super::owned_postgres;
@@ -71,7 +71,7 @@ mod fixture_schema {
         )
     )]
     #[cfg_attr(
-        feature = "mssql",
+        feature = "_mssql",
         graphql_entity(
             backend = "mssql",
             schema_policy = "external_writable",
@@ -108,7 +108,7 @@ mod fixture_schema {
     schema_roots! { backend: "sqlite", auth: "none", entities: [DeliveryWindow], }
     #[cfg(feature = "postgres")]
     schema_roots! { backend: "postgres", auth: "none", entities: [DeliveryWindow], }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     schema_roots! { backend: "mssql", schema_policy: "external_writable", auth: "none", entities: [DeliveryWindow], }
 }
 
@@ -255,7 +255,7 @@ impl FixtureOwner {
 }
 #[cfg(feature = "postgres")]
 type FixtureOwner = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type FixtureOwner = owned_mssql::OwnedSqlServer;
 
 const PAGE_KEY: [u8; 32] = [0x42; 32];
@@ -282,7 +282,7 @@ async fn setup_fixture(label: &str) -> Result<Fixture, Box<dyn std::error::Error
             .await?;
         (Database::new(pool), owner)
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (mut db, owner) = {
         let owner = FixtureOwner::start().await?;
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
@@ -388,7 +388,7 @@ fn error_reason(response: &graphql_orm::async_graphql::Response) -> Option<Strin
 
 #[tokio::test]
 #[cfg_attr(feature = "postgres", ignore = "starts disposable PostgreSQL")]
-#[cfg_attr(feature = "mssql", ignore = "starts disposable SQL Server")]
+#[cfg_attr(feature = "_mssql", ignore = "starts disposable SQL Server")]
 async fn derived_scalar_filter_order_keyset_clock_and_policy_contract()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut fixture = setup_fixture("derived-scalar-filters").await?;
@@ -1072,7 +1072,7 @@ mod round2_schema {
         )
     )]
     #[cfg_attr(
-        feature = "mssql",
+        feature = "_mssql",
         graphql_entity(
             backend = "mssql",
             schema_policy = "external_writable",
@@ -1130,7 +1130,7 @@ mod round2_schema {
         )
     )]
     #[cfg_attr(
-        feature = "mssql",
+        feature = "_mssql",
         graphql_entity(
             backend = "mssql",
             schema_policy = "external_writable",
@@ -1202,7 +1202,7 @@ mod round2_schema {
         )
     )]
     #[cfg_attr(
-        feature = "mssql",
+        feature = "_mssql",
         graphql_entity(
             backend = "mssql",
             schema_policy = "external_writable",
@@ -1256,7 +1256,7 @@ mod round2_schema {
         )
     )]
     #[cfg_attr(
-        feature = "mssql",
+        feature = "_mssql",
         graphql_entity(
             backend = "mssql",
             schema_policy = "external_writable",
@@ -1320,7 +1320,7 @@ mod round2_schema {
         )
     )]
     #[cfg_attr(
-        feature = "mssql",
+        feature = "_mssql",
         graphql_entity(
             backend = "mssql",
             schema_policy = "external_writable",
@@ -1352,7 +1352,7 @@ mod round2_schema {
         expression = "CASE WHEN deadline_text <= '2023-11-14' THEN 'on_or_before' ELSE 'after' END",
     ))]
     #[cfg_attr(
-        all(feature = "chrono", any(feature = "postgres", feature = "mssql")),
+        all(feature = "chrono", any(feature = "postgres", feature = "_mssql")),
         graphql_orm(derived_scalar(
             name = "chrono_state",
             expression = "CASE WHEN expires_utc <= :now THEN 'due' ELSE 'future' END",
@@ -1374,10 +1374,10 @@ mod round2_schema {
         #[filterable(type = "string")]
         #[sortable]
         pub code: Option<String>,
-        #[cfg_attr(feature = "mssql", graphql_orm(mssql_type = "NVARCHAR(MAX)"))]
+        #[cfg_attr(feature = "_mssql", graphql_orm(mssql_type = "NVARCHAR(MAX)"))]
         #[filterable(type = "date")]
         pub deadline_text: String,
-        #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "mssql")))]
+        #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "_mssql")))]
         #[filterable(type = "date")]
         pub expires_utc: chrono::DateTime<chrono::Utc>,
         #[cfg(feature = "time")]
@@ -1515,7 +1515,7 @@ mod round2_schema {
         query_custom_ops: [PinnedClockCustomOps],
         entities: [R2Project, R2Window, R2WindowNote, R2Secret, R2ParityItem],
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     schema_roots! {
         backend: "mssql",
         schema_policy: "external_writable",
@@ -1589,7 +1589,7 @@ async fn setup_r2_db(label: &str) -> Result<(Database, FixtureOwner), Box<dyn st
             .await?;
         (Database::new(pool), owner)
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, owner) = {
         let owner = FixtureOwner::start().await?;
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
@@ -1692,7 +1692,7 @@ fn derived_scalar_classification_and_parameter_bounds() {
 /// Findings 1, 2, 3, 6, 7 + verified-OK probes (P1–P9b) + Nit 2 live MSSQL check.
 #[tokio::test]
 #[cfg_attr(feature = "postgres", ignore = "starts disposable PostgreSQL")]
-#[cfg_attr(feature = "mssql", ignore = "starts disposable SQL Server")]
+#[cfg_attr(feature = "_mssql", ignore = "starts disposable SQL Server")]
 async fn derived_scalar_relation_and_pinned_clock_regressions()
 -> Result<(), Box<dyn std::error::Error>> {
     use round2_schema::*;
@@ -2040,7 +2040,7 @@ async fn derived_scalar_relation_and_pinned_clock_regressions()
     );
 
     // Nit 2 live GraphQL check on SQL Server: > 2,000 total parameters returns INVALID_INPUT, not a driver error.
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         let ones = vec!["OPEN"; 1000].join(", ");
         let twos = vec!["EXPIRED"; 1000].join(", ");
@@ -2079,7 +2079,7 @@ fn r2_parity_table_ddl(mssql_deadline_len: usize) -> String {
             "deadline_text TEXT NOT NULL".to_owned(),
         ],
     };
-    #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "mssql")))]
+    #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "_mssql")))]
     match DefaultBackend::DIALECT {
         DatabaseBackend::Postgres => columns.push("expires_utc TIMESTAMPTZ NOT NULL".to_owned()),
         DatabaseBackend::Mssql => columns.push("expires_utc DATETIME2(6) NOT NULL".to_owned()),
@@ -2117,7 +2117,7 @@ async fn insert_r2_parity_row(
         code_val,
         SqlValue::String(deadline_text.to_owned()),
     ];
-    #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "mssql")))]
+    #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "_mssql")))]
     {
         use chrono::{DateTime, Utc};
         let dt: DateTime<Utc> = DateTime::parse_from_rfc3339(utc_str)?.to_utc();
@@ -2152,7 +2152,7 @@ async fn insert_r2_parity_row(
 /// across SQLite, owned PostgreSQL, and owned SQL Server.
 #[tokio::test]
 #[cfg_attr(feature = "postgres", ignore = "starts disposable PostgreSQL")]
-#[cfg_attr(feature = "mssql", ignore = "starts disposable SQL Server")]
+#[cfg_attr(feature = "_mssql", ignore = "starts disposable SQL Server")]
 async fn derived_scalar_string_and_datetext_parity() -> Result<(), Box<dyn std::error::Error>> {
     use round2_schema::*;
 
@@ -2215,7 +2215,7 @@ async fn derived_scalar_string_and_datetext_parity() -> Result<(), Box<dyn std::
     assert_eq!(by_id("04-a-space").eval_deadline_state(clock), "due");
     assert_eq!(by_id("05-a-bang").eval_deadline_state(clock), "future");
 
-    #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "mssql")))]
+    #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "_mssql")))]
     {
         assert_eq!(by_id("01-closed-cap").eval_chrono_state(clock), "due");
         assert_eq!(by_id("03-a-plain").eval_chrono_state(clock), "due");
@@ -2321,7 +2321,7 @@ async fn derived_scalar_string_and_datetext_parity() -> Result<(), Box<dyn std::
         vec![("deadlineState", |r: &R2ParityItem, c: PolicyClock| {
             r.eval_deadline_state(c)
         })];
-    #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "mssql")))]
+    #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "_mssql")))]
     temporal_checks.push(("chronoState", |r: &R2ParityItem, c: PolicyClock| {
         r.eval_chrono_state(c)
     }));
@@ -2416,14 +2416,14 @@ async fn derived_scalar_string_and_datetext_parity() -> Result<(), Box<dyn std::
 /// stored text (yielding SQL NULL / Rust UNKNOWN -> ELSE, never a cast error).
 #[tokio::test]
 #[cfg_attr(feature = "postgres", ignore = "starts disposable PostgreSQL")]
-#[cfg_attr(feature = "mssql", ignore = "starts disposable SQL Server")]
+#[cfg_attr(feature = "_mssql", ignore = "starts disposable SQL Server")]
 async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
 -> Result<(), Box<dyn std::error::Error>> {
     use round2_schema::*;
 
     #[cfg(feature = "sqlite")]
     let (db, mut owner) = setup_r2_db("derived-scalar-r3-temporal").await?;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, mut owner) = setup_r2_db("derived-scalar-r3-temporal").await?;
     #[cfg(feature = "postgres")]
     let (db, mut owner) = {
@@ -2681,7 +2681,7 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
             exp_range,
             "Rust eval_deadline_range_state mismatch for {id}"
         );
-        #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "mssql")))]
+        #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "_mssql")))]
         assert_eq!(
             row.eval_chrono_state(clock),
             exp_chrono,
@@ -2731,7 +2731,7 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
             |r, _| r.eval_deadline_literal_state(),
         ),
     ];
-    #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "mssql")))]
+    #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "_mssql")))]
     fields.push(("chronoState", &["due", "future"], |r, c| {
         r.eval_chrono_state(c)
     }));
@@ -2801,7 +2801,7 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
 /// INTERNAL_ERROR, R7 / R7b).
 #[tokio::test]
 #[cfg_attr(feature = "postgres", ignore = "starts disposable PostgreSQL")]
-#[cfg_attr(feature = "mssql", ignore = "starts disposable SQL Server")]
+#[cfg_attr(feature = "_mssql", ignore = "starts disposable SQL Server")]
 async fn derived_scalar_mssql_bind_cap_scoping_and_aggregate()
 -> Result<(), Box<dyn std::error::Error>> {
     use round2_schema::*;
@@ -2898,7 +2898,7 @@ async fn derived_scalar_mssql_bind_cap_scoping_and_aggregate()
 /// clock-dependent derived scalar filters on the relation field itself.
 #[tokio::test]
 #[cfg_attr(feature = "postgres", ignore = "starts disposable PostgreSQL")]
-#[cfg_attr(feature = "mssql", ignore = "starts disposable SQL Server")]
+#[cfg_attr(feature = "_mssql", ignore = "starts disposable SQL Server")]
 async fn relation_field_where_refuses_nested_relation_filter()
 -> Result<(), Box<dyn std::error::Error>> {
     use round2_schema::*;

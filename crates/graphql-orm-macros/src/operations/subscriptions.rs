@@ -158,8 +158,9 @@ pub(super) fn collect_propagated_relations(
             continue;
         }
 
-        // The operations derive reaches this loop only for syn::Fields::Named.
-        let field_name = field.ident.clone().unwrap();
+        let field_name = field.ident.clone().ok_or_else(|| {
+            syn::Error::new_spanned(field, "GraphQLOperations requires named fields")
+        })?;
         let rust_name = field_name.to_string();
         let graphql_name =
             graphql_field_name(&meta, &rust_name, graphql_rename_fields, serde_rename_all);
@@ -222,7 +223,6 @@ pub(super) struct SubscriptionPropagationInput<'a> {
     pub(super) entity_meta: &'a EntityMetadata,
     pub(super) backend: BackendKind,
     pub(super) struct_name: &'a syn::Ident,
-    pub(super) entity_name_lit: &'a str,
     pub(super) backend_marker: &'a proc_macro2::TokenStream,
     pub(super) resolver_auth_mode: &'a proc_macro2::TokenStream,
     pub(super) rls_request_guard: &'a proc_macro2::TokenStream,
@@ -247,10 +247,7 @@ pub(super) struct SubscriptionPropagationEmission {
     pub(super) subscription_key_initializer: proc_macro2::TokenStream,
     pub(super) propagated_event_id: proc_macro2::TokenStream,
     pub(super) propagation_entity_key: proc_macro2::TokenStream,
-    pub(super) queue_subscription_witness: proc_macro2::TokenStream,
-    pub(super) emit_subscription_witness: proc_macro2::TokenStream,
     pub(super) propagated_subscription_emitter: proc_macro2::TokenStream,
-    pub(super) propagation_visited_seed: proc_macro2::TokenStream,
     pub(super) propagation_blocks: Vec<proc_macro2::TokenStream>,
 }
 
@@ -263,7 +260,6 @@ pub(super) fn emit_subscription_propagation_helpers(
         entity_meta,
         backend,
         struct_name,
-        entity_name_lit,
         backend_marker,
         resolver_auth_mode,
         rls_request_guard,
@@ -403,32 +399,11 @@ pub(super) fn emit_subscription_propagation_helpers(
     } else {
         quote! { entity.#pk_field.clone() }
     };
-    // Repository-only observers keep their existing redacted event contract;
-    // these entities have no generated GraphQL subscription channel.
-    let subscription_witness_emission = |publish: proc_macro2::TokenStream| {
-        if crate::entity::has_repository_entity_attribute(&input.attrs) {
-            quote! {}
-        } else {
-            quote! {
-                let mut event = event;
-                if action != ::graphql_orm::graphql::orm::ChangeAction::Deleted { event.entity = ::std::option::Option::None; }
-                if let ::std::option::Option::Some(witness) = ::graphql_orm::graphql::subscriptions::SubscriptionEvent::<#changed_event, #backend_marker>::new(
-                    event, Self::__gom_subscription_key_values(entity), action == ::graphql_orm::graphql::orm::ChangeAction::Deleted, ::std::vec::Vec::new(),
-                ) { #publish }
-            }
-        }
-    };
     let queue_witness = if changed_replay {
         quote! { hook_ctx.queue_changed_replay(witness, Self::__gom_publish_changed_replay); }
     } else {
         quote! { hook_ctx.queue_event(witness); }
     };
-    let queue_subscription_witness = subscription_witness_emission(queue_witness.clone());
-    let emit_subscription_witness = subscription_witness_emission(if changed_replay {
-        quote! { Self::__gom_publish_changed_replay(db, witness); }
-    } else {
-        quote! { db.emit_event(witness); }
-    });
     let propagated_witness_emission = if crate::entity::has_repository_entity_attribute(
         &input.attrs,
     ) {
@@ -479,17 +454,6 @@ pub(super) fn emit_subscription_propagation_helpers(
             hook_ctx.queue_event(event.clone());
             #propagated_witness_emission
         }
-    };
-    // Direct and propagated events must share exactly the same typed target
-    // identity and origin encoding, so a cycle cannot re-emit its source.
-    let propagation_visited_seed = quote! {
-        let origin_target_id = ::graphql_orm::graphql::orm::composite_key_id(
-            &Self::__gom_subscription_key_values(entity),
-        );
-        let origin_dedupe_key = ::graphql_orm::serde_json::to_string(&(
-            #entity_name_lit, origin_target_id, #entity_name_lit, &source_id,
-        )).map_err(|error| ::graphql_orm::sqlx::Error::Protocol(error.to_string()))?;
-        let mut visited = ::std::collections::HashSet::from([origin_dedupe_key]);
     };
     let propagation_blocks: Vec<proc_macro2::TokenStream> = propagated_relations.iter()
         .map(|relation| -> syn::Result<proc_macro2::TokenStream> {
@@ -573,10 +537,7 @@ pub(super) fn emit_subscription_propagation_helpers(
         subscription_key_initializer,
         propagated_event_id,
         propagation_entity_key,
-        queue_subscription_witness,
-        emit_subscription_witness,
         propagated_subscription_emitter,
-        propagation_visited_seed,
         propagation_blocks,
     })
 }
@@ -1128,6 +1089,21 @@ pub(super) fn emit_propagation_and_readonly_changed(
         subscription_key_method,
         propagated_subscription_emitter,
     } = args;
+    let propagation_body = if propagation_blocks.is_empty() {
+        quote! {
+            let _ = (hook_ctx, action, entity, source_entity, source_id, path, visited, provenance);
+            ::std::boxed::Box::pin(::std::future::ready(::std::result::Result::Ok(())))
+        }
+    } else {
+        quote! {
+            ::std::boxed::Box::pin(async move {
+                if provenance.len() >= ::graphql_orm::graphql::subscriptions::MAX_SUBSCRIPTION_PROVENANCE_HOPS
+                        || visited.len() >= ::graphql_orm::graphql::subscriptions::MAX_SUBSCRIPTION_PROPAGATION_EVENTS { return ::std::result::Result::Ok(()); }
+                #(#propagation_blocks)*
+                ::std::result::Result::Ok(())
+            })
+        }
+    };
     let generated_propagation_driver = quote! {
             #[doc(hidden)]
             #[allow(clippy::too_many_arguments)]
@@ -1141,12 +1117,7 @@ pub(super) fn emit_propagation_and_readonly_changed(
                 visited: &'a mut ::std::collections::HashSet<::std::string::String>,
                 provenance: &'a [::graphql_orm::graphql::subscriptions::SubscriptionEventSource<#backend_marker>],
             ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
-                ::std::boxed::Box::pin(async move {
-                    if provenance.len() >= ::graphql_orm::graphql::subscriptions::MAX_SUBSCRIPTION_PROVENANCE_HOPS
-                            || visited.len() >= ::graphql_orm::graphql::subscriptions::MAX_SUBSCRIPTION_PROPAGATION_EVENTS { return ::std::result::Result::Ok(()); }
-                    #(#propagation_blocks)*
-                    ::std::result::Result::Ok(())
-                })
+                #propagation_body
             }
 
     };

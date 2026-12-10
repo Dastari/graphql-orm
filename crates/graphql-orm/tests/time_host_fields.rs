@@ -2,9 +2,9 @@
 #![cfg(all(
     feature = "time",
     any(
-        all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-        all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-        all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres")))
+        all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+        all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+        all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres")))
     )
 ))]
 
@@ -12,7 +12,7 @@ use graphql_orm::prelude::*;
 use std::any::Any;
 use time::{OffsetDateTime, UtcOffset, macros::datetime};
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 #[cfg(feature = "postgres")]
@@ -23,7 +23,7 @@ mod owned_postgres;
 type Backend = SqliteBackend;
 #[cfg(feature = "postgres")]
 type Backend = PostgresBackend;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Backend = MssqlBackend;
 
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -51,7 +51,7 @@ struct TimeHostField {
     updated_at: Option<OffsetDateTime>,
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! {
     backend: "mssql", schema_policy: "external_writable",
     query_custom_ops: [], entities: [TimeHostField],
@@ -239,9 +239,9 @@ async fn assert_host_timestamp_output(mut db: Database<Backend>, mut record: Tim
 
 async fn create_table(
     pool: &<Backend as OrmBackend>::Pool,
-    #[cfg(feature = "mssql")] connection_string: &str,
+    #[cfg(feature = "_mssql")] connection_string: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let _ = pool;
     use graphql_orm::graphql::orm::{SchemaModel, build_migration_plan};
 
@@ -253,9 +253,9 @@ async fn create_table(
     let plan = build_migration_plan(Backend::DIALECT, &empty, &model);
     assert!(!plan.statements.is_empty());
     for statement in &plan.statements {
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         owned_mssql::execute_batch(connection_string, statement).await?;
-        #[cfg(not(feature = "mssql"))]
+        #[cfg(not(feature = "_mssql"))]
         <Backend as WriteBackend>::execute_with_binds(pool, statement, &[]).await?;
     }
 
@@ -279,15 +279,15 @@ async fn exercise_upsert(graphql: bool) -> Result<(), Box<dyn std::error::Error>
     let pool = graphql_orm::sqlx::SqlitePool::connect("sqlite::memory:").await?;
     #[cfg(feature = "postgres")]
     let pool = owned_postgres::OwnedPostgres::pool("time-upsert-clock", 1).await?;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let mut server = owned_mssql::OwnedSqlServer::start().await?;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let pool =
         graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(&server.connection_string)
             .await?;
     create_table(
         &pool,
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         &server.connection_string,
     )
     .await?;
@@ -359,7 +359,7 @@ async fn exercise_upsert(graphql: bool) -> Result<(), Box<dyn std::error::Error>
         }
     }
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         drop(schema);
         drop(db);
@@ -475,16 +475,16 @@ async fn binds_and_generated_decode_round_trip_nullable_fields()
     let pool = graphql_orm::sqlx::SqlitePool::connect("sqlite::memory:").await?;
     #[cfg(feature = "postgres")]
     let pool = owned_postgres::OwnedPostgres::pool("time-host-fields", 1).await?;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let mut server = owned_mssql::OwnedSqlServer::start().await?;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let pool =
         graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(&server.connection_string)
             .await?;
 
     create_table(
         &pool,
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         &server.connection_string,
     )
     .await?;
@@ -730,7 +730,7 @@ async fn binds_and_generated_decode_round_trip_nullable_fields()
             );
         }
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         drop(db);
         drop(pool);

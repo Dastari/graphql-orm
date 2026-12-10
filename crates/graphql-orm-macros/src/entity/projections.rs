@@ -173,17 +173,17 @@ pub(super) fn generate_projection_definitions(
                 let ty = option_inner_type(&key.field.ty).unwrap_or(&key.field.ty);
                 quote! { #ident: &#ty }
             });
-            let key_values = primary_keys
-                .iter()
-                .map(|key| projection_lookup_sql_value(key, key.field.ident.as_ref().unwrap()));
+            let key_values = primary_keys.iter().map(|key| {
+                projection_lookup_sql_value(key, key.field.ident.as_ref().expect("named field"))
+            });
             let transaction_key_arguments = primary_keys.iter().map(|key| {
                 let ident = key.field.ident.as_ref().expect("named field");
                 let ty = option_inner_type(&key.field.ty).unwrap_or(&key.field.ty);
                 quote! { #ident: &#ty }
             });
-            let transaction_key_values = primary_keys
-                .iter()
-                .map(|key| projection_lookup_sql_value(key, key.field.ident.as_ref().unwrap()));
+            let transaction_key_values = primary_keys.iter().map(|key| {
+                projection_lookup_sql_value(key, key.field.ident.as_ref().expect("named field"))
+            });
             let single_id_alias = if primary_keys.len() == 1 {
                 let key = primary_keys[0];
                 let ty = option_inner_type(&key.field.ty).unwrap_or(&key.field.ty);
@@ -210,7 +210,7 @@ pub(super) fn generate_projection_definitions(
                     db: &::graphql_orm::db::Database<#backend_marker>,
                     #(#key_arguments),*
                 ) -> ::graphql_orm::Result<::core::option::Option<Self>> {
-                    let values = vec![#(#key_values),*];
+                    let values = ::std::vec![#(#key_values),*];
                     Self::query(db).__where_primary_key(values).fetch_optional_one().await
                 }
 
@@ -218,7 +218,7 @@ pub(super) fn generate_projection_definitions(
                     transaction: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     #(#transaction_key_arguments),*
                 ) -> ::graphql_orm::Result<::core::option::Option<Self>> {
-                    let values = vec![#(#transaction_key_values),*];
+                    let values = ::std::vec![#(#transaction_key_values),*];
                     transaction.project::<Self>()
                         .__where_primary_key(values)
                         .fetch_optional_one()

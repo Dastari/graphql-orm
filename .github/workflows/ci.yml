@@ -102,6 +102,7 @@ jobs:
           python3 scripts/test-release-workflow-contract.py
           python3 scripts/test-release-approval.py
           python3 scripts/test-reviewed-cargo-tool.py
+          python3 scripts/test-ai-release-policy.py
       # Read the current body, so a job rerun after a body edit sees the edit.
       - name: Check PR documentation impact
         if: github.event_name == 'pull_request'
@@ -357,7 +358,7 @@ jobs:
         env:
           CARGO_BUILD_JOBS: "1"
         run: |
-          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test full_text_search --test search_helper_conflicts --test like_escape_matrix --test loader_chunks_postgres --test query_loader_batch --test order_aggregate_visibility --test owned_postgres_lifecycle --test computed_field_invalidation --test postgres_rls --test postgres_rls_drift --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test point_read_visibility_backends --test runtime_locked_point_read --test server_only_relation_keys --test internal_relation_keys --test principal_bound_upserts --test postgres_table_case --test migration_safety --test migration_composite_uniques --test postgres_table_contracts --test temporal_bind_compatibility --test mutation_hook_public_errors --test visible_row_pages --test write_scope_contracts --test ordered_sort --test keyset_decimals --test page_limit_contract --test client_error_contract --test client_facing_metadata --run-ignored all
+          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test full_text_search --test search_helper_conflicts --test like_escape_matrix --test loader_chunks_postgres --test query_loader_batch --test order_aggregate_visibility --test owned_postgres_lifecycle --test computed_field_invalidation --test postgres_rls --test postgres_rls_drift --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test point_read_visibility_backends --test runtime_locked_point_read --test server_only_relation_keys --test internal_relation_keys --test principal_bound_upserts --test postgres_table_case --test migration_safety --test migration_composite_uniques --test postgres_table_contracts --test temporal_bind_compatibility --test mutation_hook_public_errors --test visible_row_pages --test write_scope_contracts --test ordered_sort --test keyset_decimals --test sort_normalizer_parity --test page_limit_contract --test client_error_contract --test client_facing_metadata --run-ignored all
           cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test runtime_read_contracts postgres_non_superuser_rls_isolation
           cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres,change-journal --test postgres_rls_coverage --test postgres_change_journal_paths --test postgres_change_journal_truncate --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip --run-ignored all
           cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation --run-ignored all
@@ -398,10 +399,19 @@ jobs:
           done
           cargo test -p graphql-orm --locked --no-default-features --features postgres,chrono --test temporal_bind_compatibility -- --include-ignored --test-threads=1
           cargo test -p graphql-orm --locked --no-default-features --features mssql,chrono --lib chrono
-      - name: Check standalone MSSQL production graph without dev-dependency unification
-        run: cargo check -p graphql-orm --locked --no-default-features --features mssql
+      - name: Check standalone MSSQL builds for both TLS selections
+        run: |
+          for backend in mssql mssql-rustls; do
+            cargo check -p graphql-orm --locked --no-default-features --features "$backend"
+          done
+          cargo clippy -p graphql-orm --locked --no-default-features --features mssql-rustls --all-targets -- -D warnings
+          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql-rustls --lib
       - name: Execute MSSQL schema and query regressions without a database
-        run: cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --test mssql_federation_contracts --test runtime_record_contracts --test runtime_schema_ir --test composite_primary_keys --test zero_public_write_inputs_backends --test mssql_owned_connections --test mssql_owned_queries --test mssql_owned_writes
+        run: |
+          for backend in mssql mssql-rustls; do
+            cargo nextest run -p graphql-orm --locked --no-default-features --features "$backend" --test mssql_federation_contracts --test runtime_record_contracts --test runtime_schema_ir --test composite_primary_keys --test zero_public_write_inputs_backends --test mssql_owned_connections --test mssql_owned_queries --test mssql_owned_writes
+          done
+          cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite,mssql,router-protocol --test composed_root_sets_contracts --test ui_composed
 
   orm-security-sqlite:
     name: Current authority and subscription privacy (SQLite)
@@ -782,12 +792,19 @@ jobs:
             cargo check -p graphql-orm-ai-harnesses --locked --no-default-features --features "$backend" --all-targets
             cargo check -p graphql-orm-ai-harnesses --locked --no-default-features --features "$backend,local-transcript-scan" --all-targets
           done
+          cargo check -p graphql-orm-ai --locked --no-default-features --features mssql-rustls --all-targets
+          cargo clippy -p graphql-orm-ai --locked --no-default-features --features mssql-rustls --all-targets -- -D warnings
+          cargo check -p graphql-orm-ai-harnesses --locked --no-default-features --features mssql-rustls --all-targets
+          cargo check -p graphql-orm-ai-harnesses --locked --no-default-features --features mssql-rustls,local-transcript-scan --all-targets
+          cargo clippy -p graphql-orm-ai-harnesses --locked --no-default-features --features mssql-rustls --all-targets -- -D warnings
       - name: Check standalone library graphs without dev-dependency feature unification
         run: |
           cargo check -p graphql-orm-ai --no-default-features --features postgres,provider-openai --locked
           cargo check -p graphql-orm-ai --no-default-features --features postgres,tool-media-image --locked
           cargo check -p graphql-orm-ai --no-default-features --features mssql --locked
           cargo check -p graphql-orm-ai --no-default-features --features mssql,tool-media-image --locked
+          cargo check -p graphql-orm-ai --no-default-features --features mssql-rustls --locked
+          cargo check -p graphql-orm-ai-harnesses --no-default-features --features mssql-rustls --locked
           cargo check -p graphql-orm-storage --no-default-features --features local,s3,smb,azure --locked
       - run: cargo check -p graphql-orm-ai -p graphql-orm --no-default-features --features graphql-orm-ai/sqlite,graphql-orm/mssql
       - run: cargo check -p graphql-orm-backup --no-default-features --features local,orm-postgres --locked

@@ -1,8 +1,8 @@
 //! Backup and restore of a static entity with a composite primary key. Before composite-key
 //! descriptors, its rows were identified by the first key column only and collided.
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
 ))]
 #[cfg(feature = "postgres")]
 use super::owned_postgres;

@@ -1,0 +1,5 @@
+error: compose_schema_roots!: duplicate root set label `erp`
+  --> tests/ui_composed/duplicate_label.rs:28:9
+   |
+28 |         erp: {
+   |         ^^^

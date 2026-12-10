@@ -1,13 +1,13 @@
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
 ))]
 #[path = "support/graphql_case.rs"]
 mod graphql_case;
 use graphql_case::{argument_name as a, field_name as f, resolver_name as r};
 use serde_json::{Value, json};
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -19,7 +19,7 @@ mod owned_postgres;
 type Backend = SqliteBackend;
 #[cfg(feature = "postgres")]
 type Backend = PostgresBackend;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Backend = MssqlBackend;
 use graphql_orm::prelude::*;
 
@@ -184,7 +184,7 @@ async fn setup_options(callback: bool, include_denied: bool) -> Schema {
     };
     #[cfg(feature = "postgres")]
     let (mut db, owned) = db;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (mut db, owned) = {
         let owned = owned_mssql::OwnedSqlServer::start().await.unwrap();
         let db = Database::<Backend>::connect_ado(&owned.connection_string)
@@ -192,7 +192,7 @@ async fn setup_options(callback: bool, include_denied: bool) -> Schema {
             .unwrap();
         (db, owned)
     };
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     {
         let plan = db
             .schema()
@@ -212,7 +212,7 @@ async fn setup_options(callback: bool, include_denied: bool) -> Schema {
             .await
             .unwrap();
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     {
         for id in ["a", "b", "c", "d"] {
             FilterParent::insert(
@@ -260,7 +260,7 @@ async fn setup_options(callback: bool, include_denied: bool) -> Schema {
             .unwrap();
         }
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         // MSSQL exposes generated reads here; seed this disposable server
         // directly rather than requiring the SQLx-only repository write API.
@@ -291,7 +291,7 @@ async fn setup_options(callback: bool, include_denied: bool) -> Schema {
     .extension(graphql_orm::graphql::input_validation::GeneratedInputValidation)
     .data(db)
     .data(AuthSubject::builder("reader").build());
-    #[cfg(any(feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "postgres", feature = "_mssql"))]
     let builder = builder.data(owned);
     builder.finish()
 }
@@ -314,7 +314,7 @@ async fn list(schema: &Schema, filter: Value, limit: i32) -> Value {
 }
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn filter_precedes_paging_and_counts() {
@@ -325,7 +325,7 @@ async fn filter_precedes_paging_and_counts() {
 }
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn denied_target_is_indistinguishable_from_absent_even_under_negation() {
@@ -345,7 +345,7 @@ async fn denied_target_is_indistinguishable_from_absent_even_under_negation() {
 }
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn empty_match_list_matches_no_rows() {
@@ -356,7 +356,7 @@ async fn empty_match_list_matches_no_rows() {
 }
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn link_row_policy_is_inside_exists() {
@@ -374,7 +374,7 @@ async fn link_row_policy_is_inside_exists() {
 }
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn keyset_continues_with_same_filter_and_rejects_changed_filter() {
@@ -416,7 +416,7 @@ async fn keyset_continues_with_same_filter_and_rejects_changed_filter() {
 }
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn aggregate_count_root_honors_related_filter() {
@@ -487,7 +487,7 @@ fn exists_sql_is_quoted_and_parameterized_for_the_selected_backend() {
     // form is rendered only where a negation reaches it).
     assert!(!sql.contains("CASE") && !sql.contains("IS NULL"), "{sql}");
     assert!(!sql.contains(value), "{sql}");
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     assert!(
         sql.contains("[filter_targets]") && sql.contains("@P1"),
         "{sql}"
@@ -506,7 +506,7 @@ fn exists_sql_is_quoted_and_parameterized_for_the_selected_backend() {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn callback_only_target_authority_fails_closed() {
@@ -527,7 +527,7 @@ async fn callback_only_target_authority_fails_closed() {
 }
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn filter_budget_refuses_excess_depth() {
@@ -552,7 +552,7 @@ async fn filter_budget_refuses_excess_depth() {
 }
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned database"
 )]
 async fn untrusted_filter_values_are_bound() {

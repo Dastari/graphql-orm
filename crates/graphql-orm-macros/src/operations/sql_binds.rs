@@ -97,7 +97,7 @@ pub(super) fn scalar_null_bind_tokens(meta: &FieldMetadata) -> proc_macro2::Toke
     }
 }
 
-pub(super) fn push_field_sql_value_tokens(
+pub(crate) fn push_field_sql_value_tokens(
     backend: BackendKind,
     struct_name: &syn::Ident,
     field_access: proc_macro2::TokenStream,

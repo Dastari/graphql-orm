@@ -1,8 +1,13 @@
+use super::field_attrs::parse_field_metadata;
 use super::metadata::{FieldMetadata, LifetimeMetadata, ParsedField};
 use super::sql_types::{
-    is_byte_vec_type, is_option_type, is_uuid_type, option_inner_type, type_path_last_ident,
+    is_byte_vec_type, is_option_type, is_string_type, is_uuid_type, option_inner_type,
+    type_path_last_ident,
 };
-use crate::backend::{BackendKind, backend_render_identifier_path};
+use crate::backend::{
+    BackendKind, backend_current_epoch_expr, backend_current_offset_datetime_expr,
+    backend_current_timestamp_expr, backend_render_identifier_path,
+};
 use crate::{Case, Casing};
 use quote::quote;
 use syn::Field;
@@ -569,6 +574,13 @@ pub(super) fn render_default_sort(
         )
     };
     let raw = literal.value();
+    if raw.len() > 4096
+        || raw
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+    {
+        return Err(malformed());
+    }
     let mut rest = raw.trim_start();
     let mut sql = Vec::new();
     let mut terms = Vec::new();
@@ -698,9 +710,44 @@ pub(super) fn lifetime_tokens(
     };
     let encoding = syn::Ident::new(encoding, lifetime.span);
     Ok(quote! {
-        Some(::graphql_orm::graphql::orm::GraphqlEntityLifetimeMetadata::new(
+        ::core::option::Option::Some(::graphql_orm::graphql::orm::GraphqlEntityLifetimeMetadata::new(
             #graphql_name,
             ::graphql_orm::graphql::orm::GraphqlLifetimeEncoding::#encoding,
         ))
     })
+}
+
+/// Compile-time SQL expression for updating an entity's `updated_at` column.
+pub(crate) fn current_updated_at_expr(
+    backend: BackendKind,
+    fields: &syn::punctuated::Punctuated<Field, syn::token::Comma>,
+) -> syn::Result<&'static str> {
+    for field in fields {
+        let Some(ident) = field.ident.as_ref() else {
+            continue;
+        };
+        let meta = parse_field_metadata(field)?;
+        if !meta
+            .timestamp_behavior(&ident.to_string())
+            .update_updated_at
+        {
+            continue;
+        }
+        if meta.time_offset_datetime {
+            return Ok(backend_current_offset_datetime_expr(backend));
+        } else if is_string_type(&field.ty)
+            || meta
+                .mssql_type
+                .as_deref()
+                .is_some_and(super::sql_types::is_mssql_string_type)
+        {
+            return Ok(backend_current_timestamp_expr(
+                backend,
+                super::sql_types::native_timestamp_column(&meta),
+            ));
+        } else {
+            break;
+        }
+    }
+    Ok(backend_current_epoch_expr(backend))
 }

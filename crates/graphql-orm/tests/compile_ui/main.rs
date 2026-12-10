@@ -7,6 +7,7 @@
 mod ui;
 
 mod append_only_ui;
+mod backend_selected_entity_ui;
 mod backend_selection_ui;
 mod composite_relations_ui;
 mod composite_write_unavailable_ui;
@@ -55,6 +56,7 @@ mod semantic_catalogue_ui;
 mod server_only_keys_ui;
 mod simple_object_hidden_ui;
 mod skip_false_compat_ui;
+mod sort_normalizer_ui;
 mod spatial_field_ui;
 mod stable_type_id_ui;
 mod transform_write_ui;

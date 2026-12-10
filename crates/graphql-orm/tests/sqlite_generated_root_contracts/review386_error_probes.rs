@@ -1,6 +1,6 @@
 //! Missing-table failures on additional generated roots must remain sanitized.
 #![cfg(feature = "sqlite")]
-#![cfg(not(any(feature = "postgres", feature = "mssql")))]
+#![cfg(not(any(feature = "postgres", feature = "_mssql")))]
 
 use graphql_orm::async_graphql::{Request, SimpleObject};
 use graphql_orm::prelude::*;

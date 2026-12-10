@@ -1,0 +1,5 @@
+error: sort_normalizer on an external_read_only or external_writable entity requires an explicit sort_column = "..." naming the externally provisioned binary column
+  --> tests/ui/sort_normalizer/external_missing_sort_column.rs:14:19
+   |
+14 |     #[graphql_orm(sort_normalizer = IpAddrSortNormalizer)]
+   |                   ^^^^^^^^^^^^^^^

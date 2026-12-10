@@ -21,7 +21,10 @@ workspace = true
 default = ["sqlite"]
 sqlite = ["graphql-orm-ai/sqlite"]
 postgres = ["graphql-orm-ai/postgres"]
-mssql = ["graphql-orm-ai/mssql"]
+mssql = ["_mssql", "graphql-orm-ai/mssql"]
+mssql-rustls = ["_mssql", "graphql-orm-ai/mssql-rustls"]
+# Internal feature for the SQL Server backend shared by both TLS selections.
+_mssql = []
 # Deferred opt-in local JSONL transcript usage scanner (ADR-0016 Phase 3).
 # Off by default so deployments that do not opt into vendor-specific local
 # transcript files compile zero transcript-scanning code.

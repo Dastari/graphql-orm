@@ -1,0 +1,5 @@
+error: compose_schema_roots!: root set `erp` requires `schema_policy: "..."`
+  --> tests/ui_composed/missing_schema_policy.rs:21:9
+   |
+21 |         erp: {
+   |         ^^^

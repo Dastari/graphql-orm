@@ -74,18 +74,72 @@ if [[ "${public_changed}" == true ]]; then
   fi
 fi
 
-if grep -Eq '^src/persistence\.rs$' <<<"${changed}"; then
+extract_schema_version() {
+  local matches count value
+  matches=$(sed -n 's/^[[:space:]]*pub const AI_SCHEMA_MODULE_VERSION: &str = "\([^"]*\)";[[:space:]]*$/\1/p')
+  if [[ -z "${matches}" ]]; then
+    return 1
+  fi
+  count=$(printf '%s\n' "${matches}" | wc -l)
+  if [[ "${count}" -ne 1 ]]; then
+    return 1
+  fi
+  value=${matches}
+  if [[ -z "${value}" ]]; then
+    return 1
+  fi
+  printf '%s\n' "${value}"
+  return 0
+}
+
+read_worktree_schema_version() {
+  local candidate value
+  for candidate in \
+    "${crate_dir}/src/persistence/schema_module.rs" \
+    "${crate_dir}/src/persistence.rs"; do
+    if [[ -f "${candidate}" ]]; then
+      if value=$(extract_schema_version <"${candidate}"); then
+        printf '%s\n' "${value}"
+        return 0
+      fi
+    fi
+  done
+  return 0
+}
+
+read_baseline_schema_version() {
+  local rel_path value
+  for rel_path in \
+    "src/persistence/schema_module.rs" \
+    "src/persistence.rs"; do
+    if [[ "$(git -C "${repository_root}" cat-file -t \
+      "${base}:${crate_prefix}/${rel_path}" 2>/dev/null || true)" == "blob" ]]; then
+      if value=$(git -C "${repository_root}" show \
+        "${base}:${crate_prefix}/${rel_path}" | extract_schema_version); then
+        printf '%s\n' "${value}"
+        return 0
+      fi
+    fi
+  done
+  return 0
+}
+
+if grep -Eq '^src/persistence(\.rs|/.+\.rs)$' <<<"${changed}"; then
   has_change MIGRATION.md || {
     echo "release-policy: persistence changes require MIGRATION.md" >&2
     exit 1
   }
-  current_schema=$(sed -n \
-    's/.*AI_SCHEMA_MODULE_VERSION: &str = "\([^"]*\)".*/\1/p' \
-    "${crate_dir}/src/persistence.rs")
-  baseline_schema=$(git -C "${repository_root}" show \
-    "${base}:${crate_prefix}/src/persistence.rs" |
-    sed -n 's/.*AI_SCHEMA_MODULE_VERSION: &str = "\([^"]*\)".*/\1/p')
-  if [[ -n "${baseline_schema}" && "${current_schema}" == "${baseline_schema}" ]]; then
+  current_schema=$(read_worktree_schema_version)
+  if [[ -z "${current_schema}" ]]; then
+    echo "release-policy: current AI_SCHEMA_MODULE_VERSION unreadable" >&2
+    exit 1
+  fi
+  baseline_schema=$(read_baseline_schema_version)
+  if [[ -z "${baseline_schema}" ]]; then
+    echo "release-policy: baseline AI_SCHEMA_MODULE_VERSION unreadable" >&2
+    exit 1
+  fi
+  if [[ "${current_schema}" == "${baseline_schema}" ]]; then
     echo "release-policy: persistence changes require a new schema-module version" >&2
     exit 1
   fi

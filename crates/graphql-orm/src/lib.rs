@@ -309,7 +309,7 @@
         feature = "owned-planning-replay",
         feature = "sqlite",
         feature = "postgres",
-        feature = "mssql"
+        feature = "_mssql"
     )
 ))]
 extern crate self as graphql_orm;
@@ -325,11 +325,11 @@ pub use rust_decimal;
 pub use serde;
 pub use serde_json;
 pub use sqlx;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub use tiberius;
 pub use tokio;
 pub use tokio_stream;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub use tokio_util;
 pub use uuid;
 
@@ -345,8 +345,19 @@ pub type Error = sqlx::Error;
 /// Public ORM result alias used by generated repository helpers and runtime APIs.
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
+#[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "_mssql")))]
 compile_error!("Enable at least one backend feature for graphql-orm.");
+
+#[cfg(all(
+    feature = "_mssql",
+    not(any(feature = "mssql", feature = "mssql-rustls"))
+))]
+compile_error!("Enable `mssql` or `mssql-rustls` to select the SQL Server TLS implementation.");
+
+#[cfg(all(feature = "mssql", feature = "mssql-rustls"))]
+compile_error!(
+    "Enable only one SQL Server TLS feature: either `mssql` (native TLS) or `mssql-rustls` (rustls)."
+);
 
 pub use crate::graphql::orm::{
     DefaultBackend, DefaultWriteBackend, IntrospectionBackend, MigrationBackend, MssqlBackend,
@@ -355,9 +366,9 @@ pub use crate::graphql::orm::{
 };
 
 #[cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres")))
 ))]
 /// Compatibility pool alias exported only when exactly one backend feature is enabled.
 ///
@@ -366,9 +377,9 @@ pub use crate::graphql::orm::{
 pub type DbPool = <DefaultBackend as OrmBackend>::Pool;
 
 #[cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres")))
 ))]
 /// Compatibility row alias exported only when exactly one backend feature is enabled.
 ///
@@ -403,37 +414,40 @@ pub mod types;
 ///   or row policies on their own.
 #[doc(hidden)]
 pub mod __private {
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub use crate::graphql::orm::repository_write::GeneratedCallToken;
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub mod repository_write {
         pub use crate::graphql::orm::repository_write::{
-            __append_only_fetch_by_id_locking, __append_only_insert_in_context, __compare_and_swap,
-            __compare_and_swap_in_context, __composite_delete_by_key_in_context,
-            __composite_delete_where_bounded_in_context, __composite_fetch_by_key_locking,
-            __composite_find_by_key_in_context, __composite_insert_if_absent_in_context,
-            __composite_insert_in_context, __composite_update_by_key_in_context,
-            __composite_update_if_in_context, __composite_update_where_bounded_in_context,
-            __delete_all, __delete_by_id, __delete_by_id_in_context, __delete_where,
-            __delete_where_bounded_in_context, __delete_where_in_context, __fetch_by_bound_id,
+            __append_only_fetch_by_id_locking, __append_only_fetch_created_by_key,
+            __append_only_insert_in_context, __compare_and_swap, __compare_and_swap_in_context,
+            __composite_delete_by_key_in_context, __composite_delete_where_bounded_in_context,
+            __composite_fetch_by_key_locking, __composite_find_by_key_in_context,
+            __composite_insert_if_absent_in_context, __composite_insert_in_context,
+            __composite_update_by_key_in_context, __composite_update_if_in_context,
+            __composite_update_where_bounded_in_context, __delete_all, __delete_by_id,
+            __delete_by_id_in_context, __delete_where, __delete_where_bounded_in_context,
+            __delete_where_in_context, __fetch_by_bound_id, __fetch_by_upsert,
             __fetch_by_upsert_key, __find_by_key, __insert, __insert_in_context, __insert_many,
+            __maintain_search_document_on, __origin_propagation_visited,
+            __queue_direct_changed_event, __rebuild_search_document, __rebuild_search_index,
             __replace_all, __run_mutation_context_delete_by_key,
             __run_mutation_context_delete_where_bounded, __run_mutation_context_insert,
             __run_mutation_context_insert_if_absent, __run_mutation_context_update_by_key,
             __run_mutation_context_update_if, __run_mutation_context_update_where_bounded,
             __search_similar, __update_by_id, __update_by_id_in_context, __update_where,
             __update_where_bounded_in_context, __update_where_in_context, __upsert,
-            __upsert_in_context, __upsert_in_mutation_context, __upsert_many,
+            __upsert_in_context, __upsert_in_mutation_context, __upsert_lookup, __upsert_many,
             GeneratedAppendOnlyRepository, GeneratedCompareAndSwapRepository,
             GeneratedCompositeKeyRepository, GeneratedSingleKeyRepository,
             GeneratedUpsertRepository, RowLockMode,
         };
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub mod write_pipeline {
         #[cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -445,7 +459,7 @@ pub mod __private {
         pub use crate::graphql::orm::write_pipeline::graphql_upsert::{
             __run_generated_upsert, GeneratedUpsert, GeneratedUpsertOutcome, GeneratedUpsertState,
         };
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         pub use crate::graphql::orm::write_pipeline::nested_create::__mssql_temporal_identity_mismatch;
         pub use crate::graphql::orm::write_pipeline::nested_create::{
             __run_generated_nested_create, __run_generated_nested_create_with_transient,
@@ -608,7 +622,7 @@ mod temporal;
 ///     name: String,
 /// }
 /// ```
-#[cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#[cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 pub mod generated_api_absence_probes {}
 
 /// Compile-time probes proving that MSSQL entities remain read-only by default.
@@ -653,5 +667,5 @@ pub mod generated_api_absence_probes {}
 ///
 /// let _ = LegacyJob::create;
 /// ```
-#[cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+#[cfg(all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))))]
 pub mod mssql_generated_api_absence_probes {}

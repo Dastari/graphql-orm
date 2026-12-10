@@ -14,7 +14,6 @@ pub(in crate::operations) struct ResolverInput<'a> {
     pub(in crate::operations) backend_marker: &'a TokenStream,
     pub(in crate::operations) struct_name: &'a syn::Ident,
     pub(in crate::operations) create_input: &'a syn::Ident,
-    pub(in crate::operations) upsert_key_columns: &'a [String],
     pub(in crate::operations) create_client_supplied: &'a TokenStream,
     pub(in crate::operations) pre_transform_checks: &'a TokenStream,
     pub(in crate::operations) notify_on_created: &'a TokenStream,
@@ -51,7 +50,6 @@ pub(in crate::operations) fn resolver(input: ResolverInput<'_>) -> (TokenStream,
         backend_marker,
         struct_name,
         create_input,
-        upsert_key_columns,
         create_client_supplied,
         pre_transform_checks,
         notify_on_created,
@@ -79,15 +77,13 @@ pub(in crate::operations) fn resolver(input: ResolverInput<'_>) -> (TokenStream,
                 ::std::option::Option<Self>,
                 ::std::vec::Vec<(&'static str, ::graphql_orm::graphql::orm::SqlValue)>,
             )>> {
-                ::std::boxed::Box::pin(async move {
-                    let bind_values = Self::__gom_upsert_key_values(input)?;
-                    let row = Self::__gom_fetch_by_upsert_key_on(hook_ctx, &bind_values).await?;
-                    let key = ::std::iter::Iterator::collect(::std::iter::Iterator::zip(
-                        ::std::iter::IntoIterator::into_iter([#(#upsert_key_columns),*]),
-                        bind_values,
-                    ));
-                    ::std::result::Result::Ok((row, key))
-                })
+                ::std::boxed::Box::pin(
+                    ::graphql_orm::__private::repository_write::__upsert_lookup::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        input,
+                    ),
+                )
             }
         }
     };
@@ -230,66 +226,67 @@ pub(in crate::operations) fn resolver(input: ResolverInput<'_>) -> (TokenStream,
         ) -> ::graphql_orm::async_graphql::Result<#upsert_result_type> {
             // The root's error reports what its write did (opt-in).
             let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
-            let __gom_result: ::graphql_orm::async_graphql::Result<#upsert_result_type> = async {
-                // Keep the state binding first so it drops after notification and output release.
-                let (__gom_write, __gom_upsert) = {
-                    enum #adapter_name {}
+            // Keep the state binding first so it drops after notification and output release.
+            let (__gom_write, __gom_upsert) = match {
+                enum #adapter_name {}
 
-                    #[allow(unused_imports)]
-                    use ::std::convert::identity as __gom_tx;
-                    #bound_key_guards
+                #[allow(unused_imports)]
+                use ::std::convert::identity as __gom_tx;
+                #bound_key_guards
 
-                    impl ::graphql_orm::__private::write_pipeline::GeneratedUpsert<#backend_marker> for #adapter_name {
-                        type Row = #struct_name;
-                        type BoundKeys = #bound_keys_type;
+                impl ::graphql_orm::__private::write_pipeline::GeneratedUpsert<#backend_marker> for #adapter_name {
+                    type Row = #struct_name;
+                    type BoundKeys = #bound_keys_type;
 
-                        #acknowledge_const
-                        #has_bound_keys_const
-                        #transient_arg_const
+                    #acknowledge_const
+                    #has_bound_keys_const
+                    #transient_arg_const
 
-                        #[allow(unused_variables)]
-                        fn __gom_upsert_client_supplied(
-                            input: &#create_input,
-                        ) -> ::graphql_orm::async_graphql::Result<::std::collections::HashSet<&'static str>> {
-                            #pre_transform_checks
-                            #create_client_supplied
-                            ::std::result::Result::Ok(__gom_client_supplied)
-                        }
-
-                        #bound_key_methods
+                    #[allow(unused_variables)]
+                    fn __gom_upsert_client_supplied(
+                        input: &#create_input,
+                    ) -> ::graphql_orm::async_graphql::Result<::std::collections::HashSet<&'static str>> {
+                        #pre_transform_checks
+                        #create_client_supplied
+                        ::std::result::Result::Ok(__gom_client_supplied)
                     }
 
-                    ::graphql_orm::__private::write_pipeline::__run_generated_upsert::<
-                        #adapter_name,
-                        #backend_marker,
-                    >(
-                        ctx,
-                        #upsert_scope_arguments,
-                        || input.into(),
-                        #transient_closure,
-                        &__gom_outcome,
-                    )
-                    .await?
-                };
-                let (mut result, db) = match __gom_upsert {
-                    ::graphql_orm::__private::write_pipeline::GeneratedUpsertOutcome::Unchanged {
-                        row: existing,
-                        db,
-                    } => (#upsert_result_type::unchanged(existing), db),
-                    ::graphql_orm::__private::write_pipeline::GeneratedUpsertOutcome::Written {
-                        action,
-                        row: entity,
-                        db,
-                    } => {
-                        #notify_written
-                        (#upsert_result_type::ok(action, entity), db)
-                    }
-                };
-                #mutation_output_release
-                ::std::result::Result::Ok(result)
+                    #bound_key_methods
+                }
+
+                ::graphql_orm::__private::write_pipeline::__run_generated_upsert::<
+                    #adapter_name,
+                    #backend_marker,
+                >(
+                    ctx,
+                    #upsert_scope_arguments,
+                    || input.into(),
+                    #transient_closure,
+                    &__gom_outcome,
+                )
             }
-            .await;
-            __gom_outcome.finish::<_, #backend_marker>(ctx, __gom_result)
+            .await {
+                ::std::result::Result::Ok(__gom_ok) => __gom_ok,
+                ::std::result::Result::Err(__gom_err) => {
+                    return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+                }
+            };
+            let (mut result, db) = match __gom_upsert {
+                ::graphql_orm::__private::write_pipeline::GeneratedUpsertOutcome::Unchanged {
+                    row: existing,
+                    db,
+                } => (#upsert_result_type::unchanged(existing), db),
+                ::graphql_orm::__private::write_pipeline::GeneratedUpsertOutcome::Written {
+                    action,
+                    row: entity,
+                    db,
+                } => {
+                    #notify_written
+                    (#upsert_result_type::ok(action, entity), db)
+                }
+            };
+            #mutation_output_release
+            ::std::result::Result::Ok(result)
         }
     };
     (method, lookup)

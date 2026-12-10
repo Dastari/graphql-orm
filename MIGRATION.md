@@ -3,12 +3,38 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-10
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.324.0: promote `next/breaking` with `agql-auth` `v0.28.1` and breaking batch (#1119)
+
+**Action needed** when upgrading from `workspace-2026.12.10.4` (`graphql-orm`
+`0.323.0`, `graphql-orm-ai` `0.397.0`, `graphql-orm-backup` `0.40.0`,
+`graphql-orm-storage` `0.33.0`, `graphql-orm-router` `0.31.0`).
+
+This promotion merges `main` (`48cec4b4d753`) into `next/breaking`
+(`6cc1f1dba76e`) and ships all accumulated breaking changes at:
+`graphql-orm` / `graphql-orm-macros` `0.324.0`, `graphql-orm-operation-catalog`
+`0.24.0`, `graphql-orm-storage` `0.34.0`, `graphql-orm-backup` `0.44.0`,
+`graphql-orm-ai-tool-profiles` `0.53.0`, `graphql-orm-ai` `0.398.0`,
+`graphql-orm-ai-harnesses` `0.7.0`, `graphql-orm-router-protocol` `0.7.0`, and
+`graphql-orm-router` `0.34.0`.
+
+- Align direct `agql-auth` dependencies on `tag = "v0.28.1", version = "0.28.1"`
+  (commit `1ea36861b9d0e553524dbfde36fb170d181d4045`, `jsonwebtoken 12`) and
+  follow every **Action needed** section below in the breaking release batch.
+- Apply `graphql-orm-ai` schema module version **`0.92.0`** (advancing from
+  `main` `0.91.0` to add nullable `provider_tool_id` and
+  `provider_tool_fingerprint` columns on `graphql_orm_ai_tool_calls`).
+- All non-breaking `main` features through `workspace-2026.12.10.4` remain
+  intact, including `compose_schema_roots!`, `SortNormalizer` /
+  `IpAddrSortNormalizer`, opt-in `mssql-rustls`, SQLite rebuild
+  `foreign_key_check` scoping, static SQL templates, hoisted write pipelines,
+  and `serde >= 1.0.230`.
 
 ## Breaking release (unreleased)
 
@@ -1537,6 +1563,299 @@ No schema or data migration is needed.
 
 This batch also adds [typed Changed filters for eligible brokered waits](#refresh-changed-subscription-schema-pins-1004).
 Direct GraphQL clients can continue using the opt-in scalar Changed `where` filter.
+
+## 0.323.0: Custom SQL Server feature selection in backend_selected_graphql_entity
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Existing
+`#[backend_selected_graphql_entity(...)]` call sites that omit `mssql_feature`
+continue to emit `#[cfg(feature = "mssql")]` byte-identically, and runtime
+APIs, GraphQL SDL, catalogues, and migration plans are unchanged.
+
+- **Optional `mssql_feature` for multi-TLS companion crates (fixes #1307):**
+  companion crates that expose a single `mssql` feature forwarded to either
+  `graphql-orm/mssql` or `graphql-orm/mssql-rustls` need no change. Companion
+  crates that expose both `mssql` and `mssql-rustls` backed by a shared
+  internal feature (for example `_mssql`) can now pass
+  `mssql_feature = "_mssql"` on `#[backend_selected_graphql_entity(...)]` so
+  the SQL Server entity branch is gated on `#[cfg(feature = "_mssql")]` instead
+  of `#[cfg(feature = "mssql")]`.
+- **Compile-time validation:** `mssql_feature` must be a single valid non-empty
+  Cargo feature name string literal (and cannot collide with `"sqlite"` or
+  `"postgres"`). Invalid, empty, or duplicate `mssql_feature` arguments fail at
+  compile time with a spanned `syn::Error`, and `mssql_feature` is stripped
+  before emitting `#[graphql_entity(...)]`.
+
+## 0.322.0: Macro hygiene, attribute validation, and sanitized relation database lookups
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Existing
+valid entities, public Rust APIs, GraphQL SDL, catalogues, and migration-plan
+formats are unchanged.
+
+- **Sanitized missing-database errors in relation preparation (refs #542):**
+  generated `#[relation(filter)]` and `#[relation(order_aggregate(...))]`
+  `__gom_prepare_read` helpers now call
+  `graphql_orm::db::request_database::<B>(ctx)?` instead of raw
+  `ctx.data::<Database<B>>()?`, returning the sanitized `INTERNAL_ERROR` when a
+  schema omits `Database<B>`.
+- **Stricter nested attribute and `default_sort` validation:** unknown options
+  inside `#[graphql_orm(spatial(...))]` and malformed `default_sort` clauses
+  (empty/whitespace-only, non-whitespace control characters, or raw `;`, `--`,
+  `/*`, `*/` sequences, including inside quoted names or string literals) now
+  fail at compile time with a spanned `syn::Error` (standard SQL whitespace
+  `\t`, `\n`, and `\r` in multi-line clauses remains accepted); previously
+  discarded field-attribute parse errors now propagate instead of being ignored.
+- **Prelude hygiene and panic avoidance:** emitted `String`, `Into`, `Some`,
+  `vec!`, and `format!` references are fully qualified against user-crate
+  shadowing, and remaining proc-macro `panic!` / bare `.unwrap()` paths are
+  replaced with spanned `syn::Error` / guarded checks.
+
+## 0.321.0: SQL Server TLS selection
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. The
+existing `mssql` feature continues to select `tiberius/native-tls` with no
+behavior or public API change.
+
+- **Opt-in `rustls` for SQL Server (fixes #1037):** to use `rustls` with `ring`
+  (honoring any process-installed `CryptoProvider::install_default()`) without
+  linking `aws-lc-sys`, `native-tls`, `async-native-tls`, or `openssl-sys`,
+  replace `"mssql"` with `"mssql-rustls"` in the `graphql-orm` dependency's
+  feature list and keep `default-features = false` for a SQL Server-only build.
+  Select exactly one SQL Server TLS feature (`mssql` or `mssql-rustls`) across
+  the dependency graph; enabling both fails at compile time. Under
+  `mssql-rustls`, default certificate trust caches system CA certificates once
+  and returns a TLS error (without panicking) if no OS CA certificates are
+  installed (or pass `TrustServerCertificateCA` / `trust_cert_ca(..)`).
+- **Retained Tiberius fork revision:** pinned at `Dastari/tiberius`
+  (`feature/query-notifications-rustls`, rev
+  `461d6b0d3146b7ba4d3ac9d698fbcb33b6a33c67`, moved from
+  `first-assist/tiberius`), based on upstream `prisma/tiberius` `main` commit
+  `c1d2e74` (rustls 0.23 upgrade) plus the two rebased SQL batch
+  query-notification commits and the `ring` / cached-roots / mutual-exclusion
+  TLS hardening commit.
+- **Macro backend naming unchanged:** entity attributes, `schema_roots!`, and
+  `compose_schema_roots!` continue to declare `backend = "mssql"` with either
+  `mssql` or `mssql-rustls`.
+
+## 0.320.0: Deduplicated, affected-table-scoped SQLite rebuild foreign_key_check
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Public Rust APIs, GraphQL SDL, catalogues, and
+migration-plan formats are unchanged.
+
+- **Eliminated redundant full-database SQLite FK scans during table rebuilds
+  (fixes #1248):** `sqlite_unique_rebuild` no longer runs an unscoped
+  `PRAGMA main.foreign_key_check` per rebuilt table inside `prepare_all()` /
+  `preflight()`. Instead, `apply_sqlite_migration_statements_transactionally()`
+  performs one authoritative transactional verification pass before `COMMIT`,
+  running `PRAGMA main.foreign_key_check(<quoted_table>)` strictly on affected
+  tables (`mutated_tables ∪ incoming_fk_child_tables`, including tables touched
+  by `CREATE UNIQUE INDEX` / `DROP INDEX`, unioned across pre- and post-DDL
+  catalogs, deduplicated case-insensitively, and properly double-quote escaped).
+  Any unrecognized or multi-statement raw SQL executed while
+  `PRAGMA foreign_keys = OFF` is active fails closed to an unscoped
+  `PRAGMA main.foreign_key_check`.
+- **Behavioral notes:**
+  - Migrations that previously failed preflight due to pre-existing FK
+    violations on **unrelated** tables (tables with no foreign-key relationship
+    to any mutated table), or repair migrations that themselves remove a broken
+    FK constraint (e.g., rebuilding to drop a broken FK or `DROP TABLE` on a
+    broken child), now succeed as long as all affected tables pass post-DDL
+    verification.
+  - Pre-existing and rebuild-induced outgoing or incoming FK violations on
+    affected tables are now reported inside `apply()` (`SQLite foreign_key_check
+    failed after controlled rebuild during migration ...`) rather than during
+    `preflight()` (`UnsupportedCapability`), rolling back schema, data, and
+    migration history atomically (leaving at most an empty
+    `__graphql_orm_migrations` table if the very first migration aborts).
+
+## 0.319.0: Live cross-backend canonical sort-key parity acceptance and MSSQL schema-validation fixes
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Existing
+entities without `sort_normalizer` and unqualified sort-keyed tables have zero
+generated code, SQL, index-name, GraphQL SDL, catalogue, or fingerprint changes.
+
+- **Live cross-backend canonical sort-key parity acceptance (fixes #1237):**
+  added `tests/sort_normalizer_parity.rs` and wired it into
+  `scripts/run-owned-database-lanes.sh` (`sort-normalizer-parity`, `sqlite`,
+  `postgres`, `mssql`) and CI's owned PostgreSQL and SQL Server lanes, verifying
+  ordering, keyset pagination, every write path (including SQL Server temp-table
+  `UPSERT` with `VARBINARY(64)`), additive migration, locking
+  `rebuild_sort_keys` / `verify_sort_keys`, `ExternalReadOnly` refusal, and
+  live SQL Server `VARBINARY` `0x00` right-padding parity. See
+  [docs/reference/graphql-orm/canonical-sort-keys.md](docs/reference/graphql-orm/canonical-sort-keys.md).
+- **Schema-qualified sort-key shadow index naming and SQL Server primary-key
+  validation:** `graphql-orm-macros` now sanitizes schema separators and quote
+  delimiters in generated sort-key shadow index names (for example
+  `dbo.devices` emits `idx_dbo_devices_ip_address__sort` instead of containing
+  a literal `.`), and `graphql-orm`'s `validate_schema_models` normalizes SQL
+  Server bracket-quoted `PRIMARY_KEYS` against declared-form introspected
+  primary keys so post-apply validation and diff report zero drift.
+
+## 0.318.0: Canonical cross-backend sort keys with SortNormalizer and IpAddrSortNormalizer
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Entities
+that do not declare `#[graphql_orm(sort_normalizer = ...)]` have zero generated
+code, SQL, GraphQL SDL, catalogue, or fingerprint changes.
+
+- **Optional adoption of `SortNormalizer` / `IpAddrSortNormalizer` (refs #1237):**
+  add `#[sortable]` and `#[graphql_orm(sort_normalizer = IpAddrSortNormalizer)]`
+  (or a custom `SortNormalizer<str>`) to a `String` or `Option<String>` field
+  to sort and paginate canonically across SQLite, PostgreSQL, and SQL Server via
+  a hidden binary shadow column (`BLOB` / `BYTEA` / bucketed
+  `VARBINARY(16 | 32 | 64 | 128 | 256)`, `VARBINARY(64)` for
+  `IpAddrSortNormalizer`). For existing populated tables, apply the additive
+  schema migration and then run
+  `Database::rebuild_sort_keys::<Entity>(SortKeyRebuildOptions::default())`
+  followed by `Database::verify_sort_keys::<Entity>()`. See
+  [docs/reference/graphql-orm/canonical-sort-keys.md](docs/reference/graphql-orm/canonical-sort-keys.md)
+  and
+  [docs/how-to/add-canonical-sort-key.md](docs/how-to/add-canonical-sort-key.md).
+- **Cursor invalidation when opting an existing field in:** enabling
+  `sort_normalizer` on an existing sortable field switches keyset cursor values
+  for that field from raw strings to normalized binary bytes; previously issued
+  cursors for that sort field are rejected with `CURSOR_INVALID`.
+- **Backup schema hash and restore when opting in:** enabling `sort_normalizer`
+  adds the shadow column to `EntityBackupDescriptor.columns`, which changes
+  `stable_schema_hash`. Backups taken before opt-in will fail schema comparison
+  against the post-opt-in schema unless restored under the pre-opt-in schema
+  first and then migrated forward. When a normalized field uses
+  `#[backup(exclude)]`, `#[backup(redact)]`, or an adapter-level
+  `OrmBackupAdapter::with_column_backup_policy` `Exclude` / `Redact` override
+  (`graphql-orm-backup` `0.40.0+`), its shadow column is excluded from backups
+  so normalized bytes are never leaked into backup artifacts; run
+  `Database::rebuild_sort_keys` after restoring a backup to repopulate the
+  shadow column.
+
+## 0.317.0: Composed root-set owned-helper tightening and live MSSQL+SQLite acceptance
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Existing
+`schema_roots!` invocations, generated GraphQL SDL, catalogues, and fingerprints
+are unchanged.
+
+- **Owned-schema helper emission tightened for `compose_schema_roots!` (fixes #247):**
+  per-set `graphql_orm_schema_target()` and `graphql_orm_backup_entities()` are
+  now emitted strictly for owned non-MSSQL root sets (`managed`, `plan_only`,
+  and `validate_only`) and omitted for externally owned sets
+  (`external_writable` and `external_read_only`) as well as all SQL Server sets.
+  See
+  [docs/reference/graphql-orm/composed-root-sets.md](docs/reference/graphql-orm/composed-root-sets.md).
+
+## 0.316.0: Additive multi-backend root-set composition (`compose_schema_roots!`)
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Existing
+`schema_roots!` invocations, generated GraphQL SDL, catalogues, and
+fingerprints are 100% unchanged.
+
+- **Optional adoption of `compose_schema_roots!` (refs #247):** services that
+  compose entities across two or more distinct backends and ownership policies
+  (for example, an `external_read_only` SQL Server root set alongside a
+  `managed` SQLite projection cache with allowlisted `Changed` subscriptions and
+  no public mutations) can adopt `compose_schema_roots!` directly instead of
+  handwritten `MergedObject`/`MergedSubscription` wrappers. See
+  [docs/reference/graphql-orm/composed-root-sets.md](docs/reference/graphql-orm/composed-root-sets.md).
+- **Cursor / interpretation fingerprint note:** `compose_schema_roots!` computes
+  `graphql_orm_interpretation_fingerprint(salt)` through
+  `interpretation_fingerprint_for_root_sets`
+  (`graphql-orm-composed-interpretation-sha256-v1`), which intentionally differs
+  from single-set `schema_roots!` (`interpretation_fingerprint`). Moving an
+  entity from a single-set schema to a composed schema changes the cursor
+  interpretation fingerprint, while reordering or renaming root sets inside a
+  composed schema preserves all catalogue and interpretation fingerprints.
+
+## 0.315.0: Static SQL templates, schema-only trait deduplication, and backend-gated internals
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(`0.314.0` is folded into this release). There are zero public Rust API,
+SemVer, GraphQL SDL, SQL semantics, placeholder ordering, or
+authorization/policy/hook/CAS/journal behavior changes compared with
+`0.313.0`, except for the two notes below. Every unconditional public Rust
+type, function, constant, and trait method is preserved across all feature
+combinations (`cargo semver-checks` passes on `sqlite`, `postgres`, and
+`mssql`).
+
+- **Static `&'static str` SQL templates across SQLite, PostgreSQL, and SQL Server (refs #1030, #677):**
+  `graphql-orm-macros` now pre-renders static `SELECT`, `DELETE`, `INSERT`,
+  `INSERT IF ABSENT`, `UPSERT`, key-predicate, `UPDATE` prefix/where,
+  managed-version, and CAS SQL templates with dialect-native placeholders
+  (`?`, `$1..$N`, `@P1..@PN`) and identifier quoting at macro expansion time.
+  `graphql_orm::__private::{repository_write, write_pipeline}` consume these
+  constants directly instead of performing runtime identifier re-quoting,
+  `.join(", ")`, `format!`, and `normalize_sql` lexing on static statements.
+  Per-field `UPDATE` `SET` clauses and implicit `updated_at` assignments are
+  likewise emitted as static string literals without per-field `format!`
+  expansions, and dead `__gom_rebind_sql` emission is removed.
+- **Composite-key inserts use the declared backend dialect (refs #1030):**
+  composite-key `INSERT` and `INSERT IF ABSENT` statements in multi-backend
+  builds now render with the entity's declared backend dialect rather than
+  falling back to SQLite `ON CONFLICT ... DO NOTHING` syntax.
+- **Deduplicated `schema_only` vs full entity trait emission (refs #1030):**
+  `graphql-orm-macros` now emits `DatabaseEntity`, `DatabaseSchema`,
+  `EntityRelations`, `Entity`, and `GraphqlSemanticResultTypeMetadata` through
+  one shared helper in `entity/codegen_traits.rs` for both `schema_only` and
+  full entity derives.
+- **PostgreSQL RLS and change-journal internal gating (refs #1030):** split
+  `crates/graphql-orm/src/graphql/orm/rls.rs` (3,056 lines) into an
+  unconditional 917-line root plus a `#[cfg(feature = "postgres")]` submodule
+  `rls/postgres.rs` (2,190 lines) for PostgreSQL search-table RLS DDL,
+  change-journal recorder DDL, live probe/validation logic, and PostgreSQL RLS
+  unit tests. Also gated `journal_key.rs` (303 lines), PostgreSQL recorder
+  verification/diagnosis in `backup/journal.rs` (~336 lines), PostgreSQL RLS
+  validation paths in `schema_manager.rs` (~65 lines), and
+  `dialect::identifier_path_is_bare` (7 lines) behind
+  `#[cfg(feature = "postgres")]` (~2,901 lines excluded from non-Postgres
+  builds).
+- **Offline PostgreSQL RLS plans without `feature = "postgres"`:** in builds
+  without `feature = "postgres"`, offline
+  `build_schema_target_rls_plan(DatabaseBackend::Postgres, Managed | PlanOnly, target)`
+  returns only the base `build_rls_policy_plan` statements. Search-table RLS,
+  change-log lockdown, and journal recorder DDL are omitted because they
+  require `feature = "postgres"`; enable it when generating complete offline
+  PostgreSQL plans.
+- **SQL Server identifier-table gating (refs #1030):** gated
+  `crates/graphql-orm/src/graphql/orm/mssql_identifier_tables.rs` (422 lines)
+  and its binary-search lookup helper in `dialect.rs` (17 lines) behind
+  `#[cfg(feature = "mssql")]` (439 lines excluded from non-MSSQL builds). When
+  `feature = "mssql"` is disabled, `DatabaseBackend::Mssql::render_identifier`
+  conservatively bracket-delimits non-ASCII identifiers; with
+  `feature = "mssql"` enabled, Unicode 3.2 BMP regular-identifier rendering is
+  unchanged.
+
+## 0.313.0: Hoist remaining repository write and write-pipeline async state machines
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.312.0`, reserved on `next/breaking`). There are zero public Rust
+API, SemVer, GraphQL SDL, operation catalogue, authorization, policy, hook,
+CAS, or change-journal behavior changes compared with `0.311.0`.
+
+- **Repository write and mutation-context delegation (refs #1030, #677):**
+  removed dead generated helpers
+  (`__gom_authorize_repository_update_field_writes`, `__gom_emit_changed_event`)
+  and redundant per-entity async wrappers (`__gom_fetch_by_*`,
+  `__gom_*_with_mutation_context` across single-key, append-only, composite,
+  CAS, and bounded writes). Generated `MutationContext*`, `RetentionPurge`,
+  `SetDeleteModel`, and `GeneratedUpsertLookup` trait impls now return
+  `Box::pin(...)` of the shared `graphql_orm::__private::repository_write`
+  futures directly without extra `async move` state machines.
+- **Search rebuild, changed-event queueing, and propagation hoisting (refs #1030, #677):**
+  hoisted `rebuild_search_index`, `rebuild_search_document`, search write
+  maintenance, direct changed-event queueing, and propagation visited-set
+  seeding into `graphql_orm::__private::repository_write`. Entities without
+  search maintenance or outgoing subscription propagation now emit a
+  synchronous `__gom_queue_changed_event` and `std::future::ready(Ok(()))`
+  propagation stub.
+- **Write-pipeline trait and resolver trimming (refs #1030, #677):**
+  consolidated create/update/delete row preparation, post-write readback, and
+  change-event queueing inside `graphql_orm::__private::write_pipeline`,
+  removing seven per-entity async trait methods on `GeneratedCreate`,
+  `GeneratedUpdate`, and `GeneratedDelete` and removing nested
+  `async { ... }.await` blocks from generated GraphQL mutation resolvers while
+  keeping every error routed through `MutationOutcomeTracker::finish`.
+  Generated creates now derive the new primary key after field-write
+  authorization checks rather than before, keeping the inserted row and its
+  readback consistent.
+- **Measured macro-expansion reduction:** `-302` expanded lines (`-2.23%`) and
+  `-34` async state machines (`-21.38%`) on `ordinary_write_pipeline` (1
+  entity); `-3,966` expanded lines (`-3.22%`) and `-393` async state machines
+  (`-23.79%`) on `write_pipeline_contracts` (12 entities).
 
 ## 0.311.0: Decompose authorized-pagination, core, entity, and operations modules and consolidate SQLite test harnesses (Slice 4)
 

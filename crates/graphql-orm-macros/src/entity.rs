@@ -30,10 +30,11 @@ pub(crate) use field_attrs::{
     validate_host_timestamp_fields,
 };
 pub(crate) use helpers::{
-    humanize_identifier, order_field_variant, relation_change_propagation_tokens,
-    relation_delete_policy_tokens, relation_target_ident, rust_ident_from_graphql_name,
-    semantic_classification_rank, semantic_classification_tokens, semantic_doc_description,
-    spatial_geometry_type_tokens, validate_semantic_classification, validate_semantic_description,
+    current_updated_at_expr, humanize_identifier, order_field_variant,
+    relation_change_propagation_tokens, relation_delete_policy_tokens, relation_target_ident,
+    rust_ident_from_graphql_name, semantic_classification_rank, semantic_classification_tokens,
+    semantic_doc_description, spatial_geometry_type_tokens, validate_semantic_classification,
+    validate_semantic_description,
 };
 pub(crate) use metadata::{
     EntityMetadata, FieldMetadata, ParsedField, RelationConditionMetadata, RelationConditionValue,

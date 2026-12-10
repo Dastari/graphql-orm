@@ -3105,6 +3105,14 @@ impl RuntimeSchema {
                     None,
                 ));
             }
+            if super::is_sort_keyed_table(entity.table_name) {
+                diagnostics.push(RuntimeSchemaDiagnostic::scoped(
+                    RuntimeSchemaDiagnosticCode::UnsupportedCapability,
+                    "sort_normalizer columns are not represented in the runtime IR".to_string(),
+                    &cid,
+                    None,
+                ));
+            }
             if entity.read_policy.is_some() || entity.write_policy.is_some() {
                 diagnostics.push(RuntimeSchemaDiagnostic::scoped(
                     RuntimeSchemaDiagnosticCode::UnsupportedCapability,

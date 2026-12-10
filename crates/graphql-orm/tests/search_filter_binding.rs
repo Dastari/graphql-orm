@@ -4,11 +4,11 @@
 #![cfg(any(feature = "sqlite", feature = "postgres"))]
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -36,7 +36,7 @@ use graphql_orm::prelude::*;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         table = "s",
         auth = "none",
@@ -45,14 +45,14 @@ use graphql_orm::prelude::*;
     )
 )]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_orm(search(index = true, fallback = "disabled"))
 )]
 struct SearchFilterRecord {
     #[primary_key]
     #[graphql_orm(auto_generated = false)]
     #[cfg_attr(feature = "postgres", graphql_orm(db_column = r#""a"",""category""#))]
-    #[cfg_attr(feature = "mssql", graphql_orm(db_column = "[a]],[category]"))]
+    #[cfg_attr(feature = "_mssql", graphql_orm(db_column = "[a]],[category]"))]
     #[sortable]
     id: i64,
     #[graphql_orm(db_column = "__gom_search_pk")]
@@ -66,9 +66,9 @@ struct SearchFilterRecord {
     title: String,
 }
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 schema_roots! { query_custom_ops: [], entities: [SearchFilterRecord] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [SearchFilterRecord] }
 
 #[test]
@@ -101,7 +101,7 @@ async fn root_search_filters_bind_to_entity_columns() -> Result<(), Box<dyn std:
     let db = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:").await?;
     #[cfg(feature = "postgres")]
     let db = Database::new(owned_postgres::OwnedPostgres::pool("search-filter-binding", 1).await?);
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, mut owner) = {
         let owner = owned_mssql::OwnedSqlServer::start().await?;
         owned_mssql::execute_batch(
@@ -123,7 +123,7 @@ async fn root_search_filters_bind_to_entity_columns() -> Result<(), Box<dyn std:
         )
     };
 
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     {
         let plan = db
             .schema()
@@ -237,9 +237,9 @@ async fn root_search_filters_bind_to_entity_columns() -> Result<(), Box<dyn std:
     let score = edges[0]["score"].as_f64().unwrap();
     assert!(score > 0.0 && score != 13.0, "{score}");
     drop(schema);
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     db.pool().close().await;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         drop(db);
         owner.cleanup()?;
@@ -247,7 +247,7 @@ async fn root_search_filters_bind_to_entity_columns() -> Result<(), Box<dyn std:
     Ok(())
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 mod mssql_collation_search {
     use super::owned_mssql;
     use graphql_orm::futures::future::BoxFuture;

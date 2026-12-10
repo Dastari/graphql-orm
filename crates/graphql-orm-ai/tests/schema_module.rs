@@ -10,7 +10,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
 
     assert_eq!(catalog.modules().len(), 1);
     assert_eq!(catalog.modules()[0].version, AI_SCHEMA_MODULE_VERSION);
-    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.91.0");
+    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.92.0");
     assert_eq!(catalog.entities().len(), 53);
     // The stored-response ledger keeps its identifiers in backups so a
     // restored deletion debt is not lost.
@@ -57,7 +57,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
         .iter()
         .filter(|entity| entity.retention_policy.is_some())
         .collect::<Vec<_>>();
-    if cfg!(feature = "mssql") {
+    if cfg!(feature = "_mssql") {
         assert!(retention_entities.is_empty());
     } else {
         assert_eq!(retention_entities.len(), 1);
@@ -481,7 +481,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
         .iter()
         .find(|table| table.table_name == "graphql_orm_ai_run_checkpoints")
         .expect("run checkpoint table should exist");
-    assert_eq!(checkpoint.retention_purge, !cfg!(feature = "mssql"));
+    assert_eq!(checkpoint.retention_purge, !cfg!(feature = "_mssql"));
     assert!(
         checkpoint
             .columns
@@ -809,7 +809,7 @@ mod unique_constraint_upgrade {
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[test]
 fn sql_server_run_state_has_an_ordered_candidate_index() {
     let catalog = SchemaModuleCatalog::compose(&[&AiSchemaModule]).unwrap();
@@ -993,7 +993,7 @@ fn schema_module_0_89_0_advertises_new_version_and_refuses_downgrade_by_fingerpr
     let current = &current_catalog.modules()[0];
     let legacy = &legacy_catalog.modules()[0];
 
-    assert_eq!(current.version, "0.91.0");
+    assert_eq!(current.version, "0.92.0");
     assert_eq!(legacy.version, "0.86.0");
     assert_ne!(
         current.fingerprint, legacy.fingerprint,

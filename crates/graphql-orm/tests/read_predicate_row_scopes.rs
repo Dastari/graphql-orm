@@ -1,10 +1,10 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 //! Read predicates bind each row through an alias no other scope uses (#796).
 //!
 //! A table qualifier is not enough on SQLite: when a qualified column is
@@ -20,7 +20,7 @@
 //! given, so a column called `__gom_self` is still that column, and
 //! hand-written policy SQL is read with the backend's own lexical rules.
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -45,7 +45,7 @@ use graphql_orm::prelude::*;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -74,7 +74,7 @@ struct ShadowSource {
     graphql_entity(backend = "postgres", table = "shadow_rows", plural = "ShadowTargets")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -106,7 +106,7 @@ struct ShadowTarget {
     graphql_entity(backend = "postgres", table = "named_nodes", plural = "NamedNodes")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -135,7 +135,7 @@ struct NamedNode {
     graphql_entity(backend = "postgres", table = "marked_rows", plural = "MarkedRows")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -168,7 +168,7 @@ struct MarkedRow {
     graphql_entity(backend = "postgres", table = "listed_nodes", plural = "ListedNodes")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -194,7 +194,7 @@ struct ListedNode {
     graphql_entity(backend = "postgres", table = "oid_rows", plural = "OidRows")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -237,7 +237,7 @@ struct CaseRow {
     graphql_entity(backend = "postgres", table = "word_rows", plural = "WordRows")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -407,25 +407,25 @@ type B = DefaultBackend;
 type Owned = ();
 #[cfg(feature = "postgres")]
 type Owned = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Owned = owned_mssql::OwnedSqlServer;
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const TEXT: &str = "NVARCHAR(64)";
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const TEXT: &str = "TEXT";
 #[cfg(feature = "sqlite")]
 const SCHEMA: &str = "aux";
 #[cfg(not(feature = "sqlite"))]
 const SCHEMA: &str = "other";
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const ADD_FLAG: &str = "ALTER TABLE shadow_rows ADD flag INT NULL";
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const ADD_FLAG: &str = "ALTER TABLE shadow_rows ADD COLUMN flag INT NULL";
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const ADD_LINK: &str = "ALTER TABLE shadow_rows ADD link NVARCHAR(64) NULL";
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const ADD_LINK: &str = "ALTER TABLE shadow_rows ADD COLUMN link TEXT NULL";
 
 const KEYS: &[(&str, &str)] = &[("id", "source_id")];
@@ -440,7 +440,7 @@ fn missing_column(error: &str, column: &str) -> bool {
     #[cfg(feature = "postgres")]
     let refused =
         (error.contains("42703") || error.contains("does not exist")) && error.contains(column);
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let refused = error.contains("Invalid column name") && error.contains(column);
     refused
 }
@@ -466,7 +466,7 @@ async fn database() -> (Database<B>, Owned) {
         let db = Database::<B>::connect_postgres(&owned.url).await.unwrap();
         (db, owned)
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, owned) = {
         let owned = Owned::start().await.unwrap();
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
@@ -600,7 +600,7 @@ async fn a_same_named_outer_table_never_supplies_a_policy_column() {
     #[cfg(feature = "postgres")]
     execute(&db, "CREATE SCHEMA other").await;
     // SQL Server runs CREATE SCHEMA only as the first statement of a batch.
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     execute(&db, "EXEC('CREATE SCHEMA other')").await;
     for statement in [
         format!(
@@ -675,7 +675,7 @@ async fn a_same_named_outer_table_never_supplies_a_policy_column() {
         assert_eq!(list.unwrap(), expected, "{name}");
         assert_eq!(count.unwrap(), expected.len() as i64, "{name}");
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     db.pool().close().await;
 }
 
@@ -833,7 +833,7 @@ async fn policies_over_another_table_use_the_structured_builders() {
         assert_eq!(list.unwrap(), expected, "{name}");
         assert_eq!(count.unwrap(), expected.len() as i64, "{name}");
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     db.pool().close().await;
 }
 
@@ -870,7 +870,7 @@ async fn sibling_closures_are_not_nested_closures() {
         assert_eq!(list.unwrap(), expected, "{name}");
         assert_eq!(count.unwrap(), expected.len() as i64, "{name}");
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     db.pool().close().await;
 }
 
@@ -880,9 +880,9 @@ async fn sibling_closures_are_not_nested_closures() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_column_named_like_the_row_qualifier_is_still_that_column() {
     let (db, _owned) = nodes().await;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let columns = "[__gom_self] INT NULL, [__gom_row_1] INT NULL";
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     let columns = "__gom_self INT NULL, __gom_row_1 INT NULL";
     execute(
         &db,
@@ -931,7 +931,7 @@ async fn a_column_named_like_the_row_qualifier_is_still_that_column() {
         assert_eq!(list.unwrap(), expected, "{name}");
         assert_eq!(count.unwrap(), expected.len() as i64, "{name}");
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     db.pool().close().await;
 }
 
@@ -1214,7 +1214,7 @@ async fn hand_written_filters_are_single_row_expressions() {
             misconfigured(predicate);
         }
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     db.pool().close().await;
 }
 
@@ -1288,7 +1288,7 @@ async fn sqlite_implicit_row_ids_are_not_policy_columns() {
     }
     let (list, _) = reads::<OidRow>(&db, &keyed().unwrap(), |row| row.id).await;
     assert_eq!(list.unwrap(), ["r1", "r2"]);
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     db.pool().close().await;
 }
 
@@ -1552,7 +1552,7 @@ async fn a_miscounted_caller_filter_never_shifts_the_policy_binds() {
         );
         assert_eq!(query.count(&db).await.unwrap(), 1);
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     db.pool().close().await;
 }
 
@@ -1594,7 +1594,7 @@ async fn a_filter_is_read_once() {
         misconfigured(ReadPredicate::from_filter::<B, _>(&filter));
         assert_eq!(calls(&filter), 1);
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     db.pool().close().await;
 }
 
@@ -1604,9 +1604,9 @@ async fn a_filter_is_read_once() {
 async fn columns_named_like_operators_are_read_as_columns() {
     let (db, _owned) = database().await;
     // SQL Server reads a reserved word as a name only in brackets.
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (like, liked) = ("[like]", "__gom_self.[like] = ?");
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     let (like, liked) = ("\"like\"", "__gom_self.like = ?");
     execute(
         &db,
@@ -1646,7 +1646,7 @@ async fn columns_named_like_operators_are_read_as_columns() {
             assert_eq!(count.unwrap(), 1, "{}", filter.0);
         }
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     db.pool().close().await;
 }
 
@@ -1722,6 +1722,6 @@ async fn handwritten_closure_targets_keep_physical_column_names() {
             assert_eq!(count.unwrap(), expected.len() as i64, "{filter}");
         }
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     db.pool().close().await;
 }

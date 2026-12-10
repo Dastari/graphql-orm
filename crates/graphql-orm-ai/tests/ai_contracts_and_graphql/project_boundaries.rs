@@ -43,10 +43,7 @@ fn crate_source_has_no_direct_database_dependency() {
 fn current_principal_resolution_is_owned_by_the_guarded_handle() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     for path in rust_files(&root) {
-        if path
-            .file_name()
-            .is_some_and(|name| name == "principal_projection.rs")
-        {
+        if path == root.join("principal_projection.rs") {
             continue;
         }
         let source = fs::read_to_string(&path).unwrap();

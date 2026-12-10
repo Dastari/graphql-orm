@@ -7,7 +7,7 @@ fn rls_backend_and_attribute_validation() {
     #[cfg(feature = "sqlite")]
     t.compile_fail("tests/ui/rls_sqlite_backend.rs");
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     t.compile_fail("tests/ui/rls_mssql_backend.rs");
 
     #[cfg(feature = "postgres")]

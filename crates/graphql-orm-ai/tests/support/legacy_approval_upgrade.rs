@@ -7,27 +7,27 @@ use graphql_orm::prelude::Database;
 use graphql_orm_ai::{AiOrmBackend, AiSchemaModule};
 use uuid::Uuid;
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const TABLE: &str = "graphql_orm_ai_approvals";
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const TABLE: &str = "[graphql_orm_ai_approvals]";
 const LEGACY_NAME: &str = "idx_graphql_orm_ai_approvals_tool_call_id";
 const KEY: &[&str] = &["tool_call_id"];
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const WEBHOOK_TABLE: &str = "graphql_orm_ai_provider_webhook_receipts";
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const LEGACY_WEBHOOK: &str = "idx_graphql_orm_ai_provider_webhook_receipts_provider_kind";
 
 // Module 0.83.0 replaced the approval lookup index and added two other
 // unique keys. The SQL Server fixture covers the approvals table only.
 const UNIQUE_KEYS_ADDED_IN_083: &[(&str, &[&str])] = &[
     (TABLE, KEY),
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     (
         "graphql_orm_ai_run_attempts",
         &["run_id", "lease_generation"],
     ),
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     (
         "graphql_orm_ai_context_checkpoints",
         &["session_id", "through_sequence"],
@@ -52,7 +52,7 @@ fn legacy_module(target: &SchemaModel) -> SchemaModel {
             table.indexes.push(IndexDef::new(LEGACY_NAME, KEY));
         }
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     {
         let webhook = model
             .tables
@@ -89,7 +89,7 @@ async fn apply(database: &Database<AiOrmBackend>, plan: &PlannedMigration, optio
         .await
         .expect("apply schema migration");
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         assert!(
             options.allow_destructive
@@ -161,10 +161,10 @@ pub(crate) async fn legacy_approval_upgrade(database: &Database<AiOrmBackend>) {
     let mut entities = module.entities().to_vec();
     // SQL Server's pre-0.83 schema-only profile had the same approval index.
     // Other tables also need independently reviewed SQL Server upgrades.
-    if cfg!(feature = "mssql") {
+    if cfg!(feature = "_mssql") {
         entities.retain(|entity| entity.table_name == TABLE);
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     database
         .pool()
         .install_restore_marker()
@@ -183,7 +183,7 @@ pub(crate) async fn legacy_approval_upgrade(database: &Database<AiOrmBackend>) {
 
     // An approvals-only plan still hashes the rest of the live catalog.
     // Ensure admission uses the same SQL Server name normalization as planning.
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     AiOrmBackend::execute_with_binds(
         database.pool(),
         "CREATE TABLE dbo.graphql_orm_ai_provider_webhook_receipts (id BIGINT NOT NULL PRIMARY KEY)",
@@ -207,7 +207,7 @@ pub(crate) async fn legacy_approval_upgrade(database: &Database<AiOrmBackend>) {
         MigrationStep::DropIndex { table_name, index_name }
             if table_name == TABLE && index_name == LEGACY_NAME
     )));
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     assert!(upgrade.steps.iter().any(|step| matches!(
         &step.step,
         MigrationStep::DropIndex { table_name, index_name }
@@ -423,12 +423,12 @@ pub(crate) async fn legacy_approval_upgrade(database: &Database<AiOrmBackend>) {
     )
     .await;
 
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     let (drop_legacy, index_suffix) = (
         format!("DROP INDEX {LEGACY_NAME}"),
         "WHERE lower(state) = 'pending'",
     );
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (drop_legacy, index_suffix) = (
         format!("DROP INDEX {LEGACY_NAME} ON {TABLE}"),
         "INCLUDE (state)",
@@ -457,7 +457,7 @@ pub(crate) async fn legacy_approval_upgrade(database: &Database<AiOrmBackend>) {
                 .expect("verify plain legacy approval lookup index");
             assert!(options.allow_destructive);
         } else {
-            #[cfg(not(feature = "mssql"))]
+            #[cfg(not(feature = "_mssql"))]
             {
                 let error = plan.expect_err("planning must refuse the same-named opaque index");
                 assert!(
@@ -473,7 +473,7 @@ pub(crate) async fn legacy_approval_upgrade(database: &Database<AiOrmBackend>) {
                     catalog_fixture.stable_hash()
                 );
             }
-            #[cfg(feature = "mssql")]
+            #[cfg(feature = "_mssql")]
             {
                 let plan = plan.expect("covering approval index plans a destructive replacement");
                 assert_eq!(plan.source_schema_hash, Some(catalog_fixture.stable_hash()));

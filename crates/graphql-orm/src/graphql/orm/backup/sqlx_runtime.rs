@@ -12,7 +12,7 @@ fn require_change_journal(feature_error: &str) -> crate::Result<()> {
         return Err(sqlx::Error::Protocol(feature_error.to_owned()));
     }
     if cfg!(any(
-        feature = "mssql",
+        feature = "_mssql",
         all(feature = "sqlite", feature = "postgres")
     )) {
         return Err(sqlx::Error::Protocol(

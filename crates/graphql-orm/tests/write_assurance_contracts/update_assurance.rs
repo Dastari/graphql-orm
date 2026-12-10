@@ -1,10 +1,10 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 //! #851: a required `ExpectedVersion` and conditional update assurance.
 //!
 //! `update_expected_version = "required"` makes the generated update's
@@ -38,7 +38,7 @@ use graphql_orm::prelude::*;
 use super::graphql_case;
 use graphql_case::{argument_name, field_name, resolver_name};
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use super::owned_mssql;
 #[cfg(feature = "postgres")]
 use super::owned_postgres;
@@ -74,7 +74,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -125,7 +125,7 @@ struct ReviewRecord {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -208,18 +208,18 @@ impl ReviewRecord {
 
 // The original update resolver imported the ORM's SqlValue locally, which
 // takes precedence over a same-named item in the host module.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 struct SqlValue;
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 trait SqlValueAssuranceSelector {
     fn select_review_assurance(
         input: UpdateAssuranceInput<'_, ReviewRecord, UpdateReviewRecordInput>,
     ) -> async_graphql::Result<&'static str>;
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl SqlValueAssuranceSelector for graphql_orm::graphql::orm::SqlValue {
     fn select_review_assurance(
         input: UpdateAssuranceInput<'_, ReviewRecord, UpdateReviewRecordInput>,
@@ -232,7 +232,7 @@ impl SqlValueAssuranceSelector for graphql_orm::graphql::orm::SqlValue {
 schema_roots! { backend: "sqlite", query_custom_ops: [], entities: [ReviewRecord, ReviewAudit], }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [ReviewRecord, ReviewAudit], }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [ReviewRecord, ReviewAudit], }
 
 struct AllowEntityPolicy;
@@ -363,13 +363,13 @@ const TABLES: [&str; 2] = ["review_audits", "review_records"];
 
 struct Fixture {
     db: Database,
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     owner: owned_mssql::OwnedSqlServer,
 }
 
 impl Fixture {
     fn finish(self) -> TestResult {
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             let Self { db, mut owner } = self;
             drop(db);
@@ -399,7 +399,7 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
             .apply_migration(&plan, ApplyOptions::default())
             .await?;
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, owner) = {
         let owner = owned_mssql::OwnedSqlServer::start().await?;
         owned_mssql::execute_batch(
@@ -422,7 +422,7 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     };
     Ok(Fixture {
         db,
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         owner,
     })
 }

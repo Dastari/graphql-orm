@@ -1,8 +1,8 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 #![cfg(any(feature = "sqlite", feature = "postgres"))]
 
@@ -636,4 +636,89 @@ async fn postgres_composite_mutations_honor_transaction_auth_and_rls()
         .execute(&owner)
         .await?;
     Ok(())
+}
+
+#[test]
+fn static_sql_templates_match_runtime_dialect_rendering() {
+    use graphql_orm::__private::repository_write::{
+        GeneratedCompositeKeyRepository, GeneratedUpsertRepository,
+    };
+    use graphql_orm::graphql::orm::{
+        DatabaseBackend, DatabaseEntity, SqlDialect, render_insert_if_absent_sql,
+        render_insert_sql, render_upsert_sql_with_clock,
+    };
+
+    let dialect = if cfg!(feature = "postgres") {
+        DatabaseBackend::Postgres
+    } else {
+        DatabaseBackend::Sqlite
+    };
+    assert_eq!(
+        <TypedGrant as GeneratedCompositeKeyRepository>::__GOM_COMPOSITE_INSERT_SQL,
+        dialect.normalize_sql(
+            &render_insert_sql(
+                dialect,
+                TypedGrant::TABLE_NAME,
+                <TypedGrant as GeneratedCompositeKeyRepository>::__GOM_INSERT_COLUMNS,
+                <TypedGrant as GeneratedCompositeKeyRepository>::__GOM_INSERT_VALUES,
+            ),
+            1,
+        )
+    );
+    assert_eq!(
+        <TypedGrant as GeneratedCompositeKeyRepository>::__GOM_INSERT_IF_ABSENT_SQL,
+        dialect.normalize_sql(
+            &render_insert_if_absent_sql(
+                dialect,
+                TypedGrant::TABLE_NAME,
+                <TypedGrant as GeneratedCompositeKeyRepository>::__GOM_INSERT_COLUMNS,
+                <TypedGrant as GeneratedCompositeKeyRepository>::__GOM_INSERT_VALUES,
+                <TypedGrant as GeneratedCompositeKeyRepository>::__GOM_INSERT_IF_ABSENT_CONFLICTS,
+            ),
+            1,
+        )
+    );
+    assert_eq!(
+        <TypedGrant as GeneratedUpsertRepository>::__GOM_UPSERT_SQL,
+        dialect.normalize_sql(
+            &render_upsert_sql_with_clock(
+                dialect,
+                TypedGrant::TABLE_NAME,
+                <TypedGrant as GeneratedUpsertRepository>::__GOM_UPSERT_INSERT_COLUMNS,
+                <TypedGrant as GeneratedUpsertRepository>::__GOM_UPSERT_INSERT_VALUES,
+                <TypedGrant as GeneratedUpsertRepository>::__GOM_UPSERT_CONFLICT_COLUMNS,
+                <TypedGrant as GeneratedUpsertRepository>::__GOM_UPSERT_UPDATE_COLUMNS,
+                <TypedGrant as GeneratedUpsertRepository>::__gom_upsert_clock(),
+                <TypedGrant as GeneratedUpsertRepository>::__GOM_UPSERT_MANAGED_VERSION_COLUMN,
+            ),
+            1,
+        )
+    );
+    if dialect == DatabaseBackend::Postgres {
+        assert_eq!(
+            TypedGrant::__gom_key_where_clause(),
+            "\"subject_id\" = $1 AND \"grant_name\" = $2"
+        );
+        assert_eq!(
+            <TypedGrant as GeneratedCompositeKeyRepository>::__GOM_DELETE_BY_KEY_SQL,
+            "DELETE FROM \"typed_grants\" WHERE \"subject_id\" = $1 AND \"grant_name\" = $2"
+        );
+        assert_eq!(
+            <TypedGrant as GeneratedCompositeKeyRepository>::__GOM_SELECT_BY_KEY_FOR_UPDATE_SQL,
+            "SELECT \"subject_id\", \"grant_name\", \"value\", \"consumed_at\" FROM \"typed_grants\" WHERE \"subject_id\" = $1 AND \"grant_name\" = $2 FOR UPDATE"
+        );
+    } else {
+        assert_eq!(
+            TypedGrant::__gom_key_where_clause(),
+            "\"subject_id\" = ? AND \"grant_name\" = ?"
+        );
+        assert_eq!(
+            <TypedGrant as GeneratedCompositeKeyRepository>::__GOM_DELETE_BY_KEY_SQL,
+            "DELETE FROM \"typed_grants\" WHERE \"subject_id\" = ? AND \"grant_name\" = ?"
+        );
+        assert_eq!(
+            <TypedGrant as GeneratedCompositeKeyRepository>::__GOM_SELECT_BY_KEY_FOR_UPDATE_SQL,
+            "SELECT \"subject_id\", \"grant_name\", \"value\", \"consumed_at\" FROM \"typed_grants\" WHERE \"subject_id\" = ? AND \"grant_name\" = ?"
+        );
+    }
 }

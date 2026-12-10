@@ -2,6 +2,7 @@ use super::codegen::{EntityCodegenAccum, EntityCodegenContext};
 use super::codegen_relations::collect_relation_or_skipped_field;
 use super::entity_attrs::{
     RECORD_VERSION_FIELD, bounded_generated_identifier, has_repository_entity_attribute,
+    sanitize_generated_identifier_part,
 };
 use super::filters::generate_filter_field;
 use super::helpers::{
@@ -44,8 +45,10 @@ pub(super) fn collect_entity_fields(
         let subscription_field_policy_arms = &mut accum.subscription_field_policy_arms;
         let managed_version_api_name = &mut accum.managed_version_api_name;
         let field = &parsed_field.field;
-        // generate_entity_tokens rejects tuple and unit structs before this loop.
-        let field_name = field.ident.as_ref().unwrap();
+        let field_name = field
+            .ident
+            .as_ref()
+            .ok_or_else(|| syn::Error::new_spanned(field, "GraphQLEntity requires named fields"))?;
         let field_type = &field.ty;
         let field_meta = parsed_field.meta.clone();
 
@@ -214,6 +217,10 @@ fn collect_persisted_field(
         semantic_lifetime,
         aggregate_field_variants,
         aggregate_field_match_arms,
+        sort_key_columns,
+        sort_key_binds,
+        sort_key_const_asserts,
+        sort_key_pk_binds,
         ..
     } = accum;
 
@@ -301,20 +308,20 @@ fn collect_persisted_field(
             && !is_byte_vec_type(field_type);
         let is_boolean = type_name == "bool" || field_meta.is_boolean_field;
         let aggregate_operators = if is_numeric {
-            quote! { vec![
+            quote! { ::std::vec![
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Count,
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Min,
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Max,
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Sum,
             ] }
         } else if groupable && !is_boolean {
-            quote! { vec![
+            quote! { ::std::vec![
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Count,
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Min,
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Max,
             ] }
         } else {
-            quote! { vec![::graphql_orm::graphql::orm::GraphqlAggregateOperator::Count] }
+            quote! { ::std::vec![::graphql_orm::graphql::orm::GraphqlAggregateOperator::Count] }
         };
         let aggregate_value_kind = if is_numeric {
             if is_float {
@@ -1105,6 +1112,118 @@ fn collect_persisted_field(
         }
     });
 
+    let has_explicit_pk = parsed_fields.iter().any(|parsed| {
+        !parsed.meta.is_relation && !parsed.meta.skip_db && parsed.meta.is_primary_key
+    });
+    let is_effective_pk = field_meta.is_primary_key || (!has_explicit_pk && rust_name == "id");
+    if is_effective_pk {
+        sort_key_pk_binds.push(crate::operations::sql_binds::push_field_sql_value_tokens(
+            backend,
+            struct_name,
+            quote! { self.#field_name.clone() },
+            field_type,
+            &field_meta,
+            quote! { ::graphql_orm::sqlx::Error },
+        ));
+    }
+
+    let mut sort_key_order_col_sql: Option<String> = None;
+    if let Some(normalizer) = &field_meta.sort_normalizer {
+        let shadow_col = field_meta
+            .resolved_sort_column(&db_col)
+            .expect("sort_normalizer present");
+        let shadow_col_sql = backend_render_identifier_path(backend, &shadow_col);
+        sort_key_order_col_sql = Some(shadow_col_sql);
+        let backend_enum_tokens = match backend {
+            BackendKind::Sqlite => quote! { ::graphql_orm::graphql::orm::DatabaseBackend::Sqlite },
+            BackendKind::Postgres => {
+                quote! { ::graphql_orm::graphql::orm::DatabaseBackend::Postgres }
+            }
+            BackendKind::Mssql => quote! { ::graphql_orm::graphql::orm::DatabaseBackend::Mssql },
+        };
+        let shadow_backup_policy = match field_meta.backup_policy.as_deref() {
+            Some("exclude" | "redact") => {
+                quote! { ::graphql_orm::graphql::orm::ColumnBackupPolicy::Exclude }
+            }
+            _ => quote! { ::graphql_orm::graphql::orm::ColumnBackupPolicy::Include },
+        };
+        // Ordering invariant: the source `ColumnDef` above MUST precede this
+        // shadow `ColumnDef` in `columns()`. Both entries share `rust_name` so
+        // `sensitive` redaction and backup override propagation can pair them,
+        // while `find(|c| c.rust_name == ...)` consumers expect the source column
+        // first.
+        column_defs.push(quote! {
+            ::graphql_orm::graphql::orm::ColumnDef {
+                name: #shadow_col,
+                rust_name: #rust_name,
+                api_name: "",
+                sql_type: ::graphql_orm::graphql::orm::__sort_key_sql_type(
+                    #backend_enum_tokens,
+                    <#normalizer as ::graphql_orm::graphql::orm::SortNormalizer<str>>::MAX_LEN,
+                ),
+                decimal: ::core::option::Option::None,
+                spatial: ::core::option::Option::None,
+                search: ::core::option::Option::None,
+                logical_type: ::graphql_orm::graphql::orm::BackupValueKind::Bytes,
+                nullable: true,
+                is_primary_key: false,
+                is_unique: false,
+                is_generated: false,
+                is_readable: false,
+                is_filterable: false,
+                is_sortable: false,
+                is_date_time: false,
+                backup_policy: #shadow_backup_policy,
+                default: ::core::option::Option::None,
+                references: ::core::option::Option::None,
+            }
+        });
+        let shadow_idx_name = bounded_generated_identifier(format!(
+            "idx_{}_{}",
+            sanitize_generated_identifier_part(&ctx.raw_table_name, "table"),
+            sanitize_generated_identifier_part(&shadow_col, "column"),
+        ));
+        index_defs.push(quote! {
+            ::graphql_orm::graphql::orm::IndexDef::new(#shadow_idx_name, &[#shadow_col])
+        });
+        sort_key_const_asserts.push(quote! {
+            const _: () = {
+                assert!(
+                    <#normalizer as ::graphql_orm::graphql::orm::SortNormalizer<str>>::MAX_LEN >= 1
+                        && <#normalizer as ::graphql_orm::graphql::orm::SortNormalizer<str>>::MAX_LEN <= 256,
+                    "SortNormalizer::MAX_LEN must be between 1 and 256 bytes",
+                );
+            };
+        });
+        sort_key_columns.push(quote! {
+            ::graphql_orm::graphql::orm::SortKeyColumn {
+                source: #db_col,
+                shadow: #shadow_col,
+                normalizer_id: <#normalizer as ::graphql_orm::graphql::orm::SortNormalizer<str>>::ID,
+                max_len: <#normalizer as ::graphql_orm::graphql::orm::SortNormalizer<str>>::MAX_LEN,
+            }
+        });
+        if is_option_type(field_type) {
+            sort_key_binds.push(quote! {
+                (
+                    #shadow_col,
+                    ::graphql_orm::graphql::orm::__sort_key_sql_value::<#normalizer>(
+                        self.#field_name.as_deref(),
+                    ),
+                )
+            });
+        } else {
+            sort_key_binds.push(quote! {
+                (
+                    #shadow_col,
+                    ::graphql_orm::graphql::orm::__sort_key_sql_value_non_null::<#normalizer>(
+                        self.#field_name.as_str(),
+                    ),
+                )
+            });
+        }
+    }
+
     if field_meta.is_primary_key {
         primary_key_cols.push(db_col_identity.clone());
         primary_key_declarations.push(db_col.clone());
@@ -1212,7 +1331,8 @@ fn collect_persisted_field(
                 ),
             ));
         }
-        sortable_columns.push((order_field_name.clone(), db_col_sql.clone()));
+        let order_col_sql = sort_key_order_col_sql.unwrap_or_else(|| db_col_sql.clone());
+        sortable_columns.push((order_field_name.clone(), order_col_sql));
         order_referenced_field_checks.push(quote! {
             if self.#order_field_name.is_some() {
                 fields.push(#graphql_name);
@@ -1238,7 +1358,7 @@ fn collect_persisted_field(
                 if ctx.query_env.operation.node.ty
                     == ::graphql_orm::async_graphql::parser::types::OperationType::Subscription
                 {
-                    return ::core::result::Result::Err(::graphql_orm::async_graphql::Error::new(format!(
+                    return ::core::result::Result::Err(::graphql_orm::async_graphql::Error::new(::std::format!(
                         "Field {}.{} is not available in subscriptions",
                         #entity_name_lit,
                         #graphql_name,
@@ -1534,7 +1654,7 @@ pub(super) fn collect_derived_scalars(
                         ::graphql_orm::graphql::orm::parse_graphql_type(
                             &<#out_ty as ::graphql_orm::async_graphql::OutputType>::qualified_type_name(),
                         ).expect("derived scalar output type must be valid"),
-                        vec![
+                        ::std::vec![
                             ::graphql_orm::graphql::orm::GraphqlSemanticFilterInputOperator {
                                 graphql_name: ::std::string::String::from(#op_eq),
                                 operator: ::graphql_orm::graphql::orm::GraphqlSemanticFilterOperator::Equal,
@@ -1747,7 +1867,7 @@ pub(super) fn collect_derived_scalars(
                             ::core::option::Option::None,
                             _gom_clock,
                         );
-                        parts.push(format!("{} {}", __gom_expr, dir.to_sql()));
+                        parts.push(::std::format!("{} {}", __gom_expr, dir.to_sql()));
                         values.extend(__gom_binds);
                     }
                 }

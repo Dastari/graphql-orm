@@ -5,8 +5,8 @@
 #![cfg(all(
     feature = "runtime-graphql",
     any(
-        all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-        all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+        all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+        all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
     )
 ))]
 use futures::future::BoxFuture;

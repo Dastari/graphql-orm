@@ -1,0 +1,5 @@
+error: sort_normalizer cannot be used on a skip_db field
+  --> tests/ui/sort_normalizer/skip_db_field.rs:11:19
+   |
+11 |     #[graphql_orm(sort_normalizer = IpAddrSortNormalizer)]
+   |                   ^^^^^^^^^^^^^^^

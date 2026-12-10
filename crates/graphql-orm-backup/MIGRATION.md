@@ -3,7 +3,7 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-10
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -368,6 +368,24 @@ and adapters share a single `BlobStore` trait identity. Hosts that construct S3
 configs also need to wrap their keys in `secrecy::SecretString`. See the
 [storage migration](../graphql-orm-storage/MIGRATION.md#0300-zeroizing-s3-secret-access-keys).
 Existing backup snapshots require no data migration.
+
+## 0.39.0 to 0.40.0: propagate column backup policy overrides to sort-key shadow columns
+
+**No action** for entities that do not declare `#[graphql_orm(sort_normalizer = ...)]`.
+Manifest formats, repository layout, and public signatures are unchanged.
+
+- **Sort-key shadow exclusion under adapter overrides (No action for existing
+  entities; run `rebuild_sort_keys` after restoring redacted/excluded sort-keyed
+  columns).** When `OrmBackupAdapter::with_column_backup_policy(table, column, ...)`
+  overrides a sort-keyed source column to `ColumnBackupPolicy::Exclude` or
+  `ColumnBackupPolicy::Redact`, the adapter now automatically applies
+  `ColumnBackupPolicy::Exclude` to its companion hidden sort-key shadow column
+  so normalized bytes (such as reversible IP encodings or truncated fallback
+  bytes) are never exported into backups. This participates in the adapter's
+  `stable_schema_hash`. After restoring a backup where a sort-keyed source
+  column was redacted or excluded, run `Database::rebuild_sort_keys` so shadow
+  keys converge with the restored rows. See
+  [Canonical cross-backend sort keys](../../docs/reference/graphql-orm/canonical-sort-keys.md#security-privacy-and-backup-behavior).
 
 ## 0.38.0 to 0.39.0: reject trailing bytes beyond authenticated object sizes
 

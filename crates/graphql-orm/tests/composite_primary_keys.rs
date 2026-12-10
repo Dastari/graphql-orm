@@ -227,7 +227,7 @@ mod postgres_fixture {
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 mod mssql_fixture {
     use super::*;
     use graphql_orm::graphql::orm::{DatabaseBackend, DatabaseEntity, SqlDialect, SqlValue};

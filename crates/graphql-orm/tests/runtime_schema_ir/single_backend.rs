@@ -1,8 +1,8 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
 //! Acceptance tests for the owned runtime schema IR.
@@ -13,7 +13,7 @@
 //! graph and one hand-built catalog-style runtime graph must agree on the ID-free structural
 //! fingerprint.
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use graphql_orm::graphql::orm::DatabaseBackend;
 use graphql_orm::graphql::orm::{
     CollectionId, DatabaseSchema, DeletePolicy, Entity, FieldId, IndexId, RelationCardinality,
@@ -63,7 +63,7 @@ pub struct Customer {
     pub avatar: Option<Vec<u8>>,
 
     #[date_field]
-    #[cfg_attr(feature = "mssql", graphql_orm(mssql_type = "DATETIME2"))]
+    #[cfg_attr(feature = "_mssql", graphql_orm(mssql_type = "DATETIME2"))]
     #[sortable]
     // A representable datetime declaration has no legacy integer epoch default.
     #[graphql_orm(default = false)]
@@ -606,7 +606,7 @@ fn static_conversion_is_deterministic() {
     );
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[test]
 fn static_conversion_respects_the_metadata_backend() {
     let metadata = static_metadata();

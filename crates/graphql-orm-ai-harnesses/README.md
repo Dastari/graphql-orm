@@ -3,16 +3,19 @@ title: "graphql-orm-ai-harnesses"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-09
-review_by: 2027-06-06
+last_reviewed: 2026-12-10
+review_by: 2027-06-10
 supersedes: []
 ---
 
 # `graphql-orm-ai-harnesses`
 
 Version 0.7.0 uses published `agql-auth` `v0.28.1` (commit
-`1ea36861b9d0e553524dbfde36fb170d181d4045`) alongside `graphql-orm-ai` 0.209.0
-(#1119). Hosts that pass Auth types must adopt the same `agql-auth` Git tag.
+`1ea36861b9d0e553524dbfde36fb170d181d4045`) alongside `graphql-orm-ai` 0.398.0
+(#1119), while preserving 0.5.0's opt-in `mssql-rustls` SQL Server TLS
+pass-through feature (#1306), 0.4.0's selective harness discovery resolution
+(#1137), and 0.3.0's explicit environment allowlist (#1063). Hosts that pass
+Auth types must adopt the same `agql-auth` Git tag.
 [Migration guide](MIGRATION.md#070-adopt-agql-auth-v0281-1119).
 
 Version 0.6.0 combines 0.5.0's `agql-auth` `v0.28.0` adoption and 0.3.0's
@@ -103,7 +106,8 @@ feature required by `graphql-orm-ai`:
 
 - `sqlite` (default)
 - `postgres`
-- `mssql`
+- `mssql` (forwards `graphql-orm-ai/mssql`, using `tiberius/native-tls`)
+- `mssql-rustls` (opt-in; forwards `graphql-orm-ai/mssql-rustls`, using `tiberius/rustls` with `ring` and without `native-tls`, OpenSSL, or `aws-lc-sys`; mutually exclusive with `mssql`)
 
 Enable `local-transcript-scan` explicitly only when a deployment opts into
 reading local CLI transcript JSONL files. Never run `--all-features`.

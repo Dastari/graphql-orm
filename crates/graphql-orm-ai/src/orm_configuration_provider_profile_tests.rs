@@ -1,18 +1,34 @@
 //! Provider-profile endpoint identity and credential authority tests.
 
-use crate::AiOrmBackend;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use agql_auth::{
-    AccessTokenMetadata, AssuranceMatchMode, AuthUser, FixedClock, MfaAcceptance, SessionAssurance,
-    SessionContext,
+    AccessTokenMetadata, AssuranceMatchMode, AuthPrincipal, AuthUser, FixedClock, MfaAcceptance,
+    RecentMfaPolicy, SessionAssurance, SessionContext,
 };
-use graphql_orm::graphql::orm::{ApplyOptions, OrmSchemaModule};
+use async_trait::async_trait;
+use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
+use graphql_orm::graphql::orm::{
+    ApplyOptions, ConditionalUpdateOutcome, OrmSchemaModule, TransactionMode,
+};
 use graphql_orm::prelude::{Database, SqliteBackend};
+use secrecy::SecretString;
 use time::Duration;
+use uuid::Uuid;
 
-use super::*;
-use crate::AiScopeInput;
+use super::{AiProviderProfileEndpointIssue, OrmAiConfigurationService, update_reason_code};
+use crate::AiOrmBackend;
+use crate::orm_support::map_orm;
+use crate::persistence::{
+    AiAuditEventRecord, AiProviderProfileRecord, AiProviderProfileRecordWhereInput,
+    UpdateAiProviderProfileRecordInput,
+};
+use crate::{
+    AiConfigurationAccessPolicy, AiConfigurationAction, AiConfigurationService, AiError,
+    AiOpenAiCompatibleProfileInput, AiProviderEndpointPathError, AiProviderEndpointPolicy,
+    AiProviderKindInput, AiProviderProfileView, AiScope, AiScopeInput, AiSecretStore,
+    RemoveAiProviderCredentialInput, SecretRef, UpsertAiProviderProfileInput,
+};
 
 const TENANT: &str = "tenant-profiles";
 const ORIGINAL_ENDPOINT: &str = "https://provider.example/v1";

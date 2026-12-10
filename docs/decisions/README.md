@@ -36,5 +36,7 @@ unchanged and discoverable.
 
 - [ADR-0016: AI harness control plane and usage rollups](ADR-0016-ai-harness-control-plane-and-usage-rollups.md)
 
+- [ADR-0017: Stored canonical sort keys via `SortNormalizer`](ADR-0017-stored-canonical-sort-keys.md)
+
 Use the [ADR template](../templates/adr.md) for a genuinely durable decision,
 not for feature chronology or implementation status.

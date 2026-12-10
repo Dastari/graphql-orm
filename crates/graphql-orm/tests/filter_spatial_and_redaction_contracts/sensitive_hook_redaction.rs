@@ -4,12 +4,12 @@
 //! for both repository-only and GraphQL-generated entities, on SQLite,
 //! PostgreSQL, and SQL Server.
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres")))
 ))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use super::owned_mssql;
 #[cfg(feature = "postgres")]
 use super::owned_postgres;
@@ -22,7 +22,7 @@ use graphql_orm::prelude::*;
 #[derive(RepositoryEntity, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     repository_entity(
         table = "repo_sensitive_pk_records",
         plural = "RepoSensitivePkRecords",
@@ -31,7 +31,7 @@ use graphql_orm::prelude::*;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     repository_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -60,7 +60,7 @@ struct RepoSensitivePkRecord {
 #[derive(RepositoryEntity, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     repository_entity(
         table = "repo_sensitive_field_records",
         plural = "RepoSensitiveFieldRecords",
@@ -69,7 +69,7 @@ struct RepoSensitivePkRecord {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     repository_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -98,7 +98,7 @@ struct RepoSensitiveFieldRecord {
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_entity(
         table = "gql_sensitive_pk_records",
         plural = "GqlSensitivePkRecords",
@@ -107,7 +107,7 @@ struct RepoSensitiveFieldRecord {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -136,7 +136,7 @@ struct GqlSensitivePkRecord {
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_entity(
         table = "gql_sensitive_field_records",
         plural = "GqlSensitiveFieldRecords",
@@ -145,7 +145,7 @@ struct GqlSensitivePkRecord {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -170,13 +170,13 @@ struct GqlSensitiveFieldRecord {
     note: String,
 }
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 schema_roots! {
     query_custom_ops: [],
     entities: [GqlSensitivePkRecord, GqlSensitiveFieldRecord],
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! {
     backend: "mssql",
     schema_policy: "external_writable",
@@ -210,7 +210,7 @@ struct Harness {
     hook: RecordingHook,
     #[cfg(feature = "postgres")]
     _pg: owned_postgres::OwnedPostgres,
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     _mssql: owned_mssql::OwnedSqlServer,
 }
 
@@ -232,7 +232,7 @@ impl Harness {
                 .expect("connect owned postgres");
             (pg, db)
         };
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         let (_mssql, mut db) = {
             let _ = label;
             let server = owned_mssql::OwnedSqlServer::start()
@@ -260,7 +260,7 @@ impl Harness {
             hook,
             #[cfg(feature = "postgres")]
             _pg,
-            #[cfg(feature = "mssql")]
+            #[cfg(feature = "_mssql")]
             _mssql,
         }
     }
@@ -271,7 +271,7 @@ impl Harness {
 }
 
 fn create_table_statements() -> &'static [&'static str] {
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         &[
             "CREATE TABLE repo_sensitive_pk_records (id NVARCHAR(255) PRIMARY KEY, slug NVARCHAR(255) NOT NULL UNIQUE, cohort NVARCHAR(255) NOT NULL, secret_col NVARCHAR(255) NOT NULL, note NVARCHAR(255) NOT NULL)",
@@ -280,7 +280,7 @@ fn create_table_statements() -> &'static [&'static str] {
             "CREATE TABLE gql_sensitive_field_records (id NVARCHAR(255) PRIMARY KEY, secret_col NVARCHAR(255) NOT NULL UNIQUE, cohort NVARCHAR(255) NOT NULL, note NVARCHAR(255) NOT NULL)",
         ]
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     {
         &[
             "CREATE TABLE repo_sensitive_pk_records (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, cohort TEXT NOT NULL, secret_col TEXT NOT NULL, note TEXT NOT NULL)",
@@ -1523,7 +1523,7 @@ async fn sensitive_fields_are_redacted_in_hook_changes_postgres() {
     run_graphql_generated_redaction_suite(&harness).await;
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test]
 #[ignore = "requires Docker for test-owned SQL Server"]
 async fn sensitive_fields_are_redacted_in_hook_changes_mssql() {

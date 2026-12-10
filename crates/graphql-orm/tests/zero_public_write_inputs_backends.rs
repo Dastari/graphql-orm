@@ -1,8 +1,8 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
 //! A minimal external-style read surface (generated key, server-owned
@@ -69,9 +69,9 @@ macro_rules! entities {
     };
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 entities!(, schema_policy = "external_writable");
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 entities!();
 
 macro_rules! batch_by_id {
@@ -82,7 +82,7 @@ macro_rules! batch_by_id {
             }
             fn batch_key_from_row(row: &graphql_orm::DbRow) -> graphql_orm::Result<String> {
                 // SQL Server rows expose `try_get` without the sqlx trait.
-                #[cfg_attr(feature = "mssql", allow(unused_imports))]
+                #[cfg_attr(feature = "_mssql", allow(unused_imports))]
                 use graphql_orm::sqlx::Row;
                 row.try_get("id")
             }

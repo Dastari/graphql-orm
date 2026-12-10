@@ -1,14 +1,29 @@
+pub(crate) mod compose;
+mod plan;
+
 use super::*;
 use crate::backend::{BackendKind, backend_dialect_expr, backend_marker_tokens, resolve_backend};
 use crate::entity::{
     resolver_auth_mode_value_tokens, schema_policy_tokens, validate_resolver_auth_mode,
     validate_schema_policy,
 };
+use plan::{
+    GeneratedRootExposure, async_graphql_merged_object_derive, client_entity_source_tokens,
+    described_result_type_tokens, emit_chunked_merged, handwritten_root_field_source_tokens,
+    interpretation_entity_tokens, is_generated_exposed, operation_metadata_group_tokens,
+    parse_ident_list, parse_max_page_limit, reject_duplicate, resolver_entity_source_tokens,
+    root_field_source_tokens, schema_loader_tokens, select_schema_root,
+    semantic_custom_operation_tokens, semantic_entity_source_tokens, semantic_type_source_tokens,
+};
 
 pub(crate) fn expand(input: TokenStream) -> TokenStream {
-    let args = match syn::parse::<SchemaRootsArgs>(input) {
+    expand_tokens(input.into()).into()
+}
+
+fn expand_tokens(input: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    let args = match syn::parse2::<SchemaRootsArgs>(input) {
         Ok(args) => args,
-        Err(err) => return err.to_compile_error().into(),
+        Err(err) => return err.to_compile_error(),
     };
 
     let query_custom_ops = &args.query_custom_ops;
@@ -19,7 +34,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
         "schema_roots!",
     ) {
         Ok(backend) => backend,
-        Err(err) => return err.to_compile_error().into(),
+        Err(err) => return err.to_compile_error(),
     };
     let backend_marker = backend_marker_tokens(backend);
     let backend_dialect = backend_dialect_expr(backend);
@@ -32,8 +47,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
     {
         return quote! {
             compile_error!("schema_roots! requires `schema_policy: \"...\"` when multiple graphql-orm backend features are enabled");
-        }
-        .into();
+        };
     }
     // Opt-in review gate: every listed entity must record a policy decision
     // in its declaration. A const assertion names the entity that has none.
@@ -61,7 +75,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
                     #schema_auth_mode
                 ));
             },
-            Err(err) => return err.to_compile_error().into(),
+            Err(err) => return err.to_compile_error(),
         },
         None => quote! {},
     };
@@ -129,16 +143,12 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
         if !backend_writable || schema_policy_read_only {
             return false;
         }
-        match args.generated_mutations {
-            GeneratedRootExposure::All => true,
-            GeneratedRootExposure::None => false,
-            GeneratedRootExposure::Allowlist => {
-                generated_mutation_allowlist.contains(&entity.to_string())
-            }
-            GeneratedRootExposure::Denylist => {
-                !generated_mutation_denylist.contains(&entity.to_string())
-            }
-        }
+        is_generated_exposed(
+            args.generated_mutations,
+            entity,
+            &generated_mutation_allowlist,
+            &generated_mutation_denylist,
+        )
     };
     let generated_subscription_allowlist: std::collections::BTreeSet<String> = args
         .generated_subscription_allowlist
@@ -150,15 +160,13 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
         .iter()
         .map(ToString::to_string)
         .collect();
-    let generated_subscription_is_exposed = |entity: &Ident| match args.generated_subscriptions {
-        GeneratedRootExposure::All => true,
-        GeneratedRootExposure::None => false,
-        GeneratedRootExposure::Allowlist => {
-            generated_subscription_allowlist.contains(&entity.to_string())
-        }
-        GeneratedRootExposure::Denylist => {
-            !generated_subscription_denylist.contains(&entity.to_string())
-        }
+    let generated_subscription_is_exposed = |entity: &Ident| {
+        is_generated_exposed(
+            args.generated_subscriptions,
+            entity,
+            &generated_subscription_allowlist,
+            &generated_subscription_denylist,
+        )
     };
     let subscription_allowlist_checks = args.generated_subscription_allowlist.iter().map(|entity| {
         let message = format!(
@@ -183,16 +191,11 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
     let operation_metadata_groups = entities
         .iter()
         .map(|entity| {
-            let mutations_exposed = generated_mutation_is_exposed(entity);
-            let subscriptions_exposed = generated_subscription_is_exposed(entity);
-            quote! {
-                (
-                    <#entity as ::graphql_orm::graphql::orm::GraphqlOperationMetadata>
-                        ::generated_graphql_operations(),
-                    #mutations_exposed,
-                    #subscriptions_exposed,
-                )
-            }
+            operation_metadata_group_tokens(
+                entity,
+                generated_mutation_is_exposed(entity),
+                generated_subscription_is_exposed(entity),
+            )
         })
         .collect::<Vec<_>>();
     // The schema's maximum page limit is fixed at compile time: the declared
@@ -217,27 +220,12 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
     };
     let semantic_entity_items = entities
         .iter()
-        .map(|entity| {
-            quote! {
-                ::graphql_orm::graphql::orm::GraphqlSemanticEntitySource::of::<#entity>(
-                    <#entity as ::graphql_orm::graphql::orm::Entity>
-                        ::graphql_semantic_metadata()
-                        .expect("GraphQLEntity must emit semantic metadata"),
-                )
-            }
-        })
+        .map(semantic_entity_source_tokens)
         .collect::<Vec<_>>();
     let semantic_type_items = args
         .semantic_types
         .iter()
-        .map(|semantic_type| {
-            quote! {
-                ::graphql_orm::graphql::orm::GraphqlSemanticEntitySource::of::<#semantic_type>(
-                    <#semantic_type as ::graphql_orm::graphql::orm::GraphqlSemanticObjectMetadata>
-                        ::graphql_semantic_object(),
-                )
-            }
-        })
+        .map(semantic_type_source_tokens)
         .collect::<Vec<_>>();
     let semantic_custom_operation_items = args
         .semantic_custom_operations
@@ -245,47 +233,24 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
         .chain(&args.described_query_types)
         .chain(&args.described_mutation_types)
         .chain(&args.described_subscription_types)
-        .map(|root| {
-            quote! {
-                <#root as ::graphql_orm::graphql::orm::GraphqlCustomOperationMetadata>
-                    ::graphql_custom_operations()
-                    .iter()
-                    .cloned()
-            }
-        })
+        .map(semantic_custom_operation_tokens)
         .collect::<Vec<_>>();
     let described_result_type_items = args
         .described_query_types
         .iter()
         .chain(&args.described_mutation_types)
         .chain(&args.described_subscription_types)
-        .map(|root| {
-            quote! {
-                <#root as ::graphql_orm::graphql::orm::GraphqlCustomOperationMetadata>
-                    ::graphql_custom_result_type_sources()
-            }
-        })
+        .map(described_result_type_tokens)
         .collect::<Vec<_>>();
     let backend_name = backend.name();
     let interpretation_entities = entities
         .iter()
-        .map(|entity| {
-            quote! {
-                ::graphql_orm::graphql::orm::InterpretationEntity::of::<#entity, #backend_marker>(
-                    #entity::__GOM_INTERPRETATION_SOURCE,
-                ).with_changed_replay(#entity::__GOM_CHANGED_REPLAY)
-            }
-        })
+        .map(|entity| interpretation_entity_tokens(entity, &backend_marker))
         .collect::<Vec<_>>();
     let client_metadata_helper = if args.client_metadata {
-        let sources = entities.iter().map(|entity| {
-            quote! {
-                ::graphql_orm::graphql::orm::ClientEntitySource::of::<#entity, #backend_marker>(
-                    #entity::__GOM_CHANGED_ROOT_NAME,
-                    #entity::__GOM_CHANGED_STARTED_SIGNAL,
-                ).with_changed_replay(#entity::__GOM_CHANGED_REPLAY)
-            }
-        });
+        let sources = entities
+            .iter()
+            .map(|entity| client_entity_source_tokens(entity, &backend_marker));
         quote! {
             /// Returns the client-facing companion metadata of
             /// [`graphql_orm_semantic_catalog`]: the fields each generated
@@ -314,21 +279,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
     // The generated-output witness: an inherent function that only a
     // mounted generated relation object defines. Without it the local
     // fallback applies, and the entity has no generated relation resolver.
-    let resolver_sources = entities.iter().map(|entity| {
-        quote! {
-            ::graphql_orm::graphql::orm::ResolverEntitySource::of::<#entity>(
-                #entity::__GOM_RESOLVER_FACTS,
-                {
-                    #[allow(dead_code)]
-                    trait OutputFallback {
-                        fn __gom_mounted_relation_fields() -> &'static [&'static str] { &[] }
-                    }
-                    impl<T> OutputFallback for T {}
-                    #entity::__gom_mounted_relation_fields()
-                },
-            )
-        }
-    });
+    let resolver_sources = entities.iter().map(resolver_entity_source_tokens);
     let operation_catalog_helper = quote! {
         #client_metadata_helper
 
@@ -509,32 +460,16 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
     // generated operation or of another handwritten root's field: a merged
     // root would serve only one of them.
     let root_field_sources = |constant: &str, exposed: &dyn Fn(&Ident) -> bool| {
-        let constant = syn::Ident::new(constant, span);
         entities
             .iter()
             .filter(|entity| exposed(entity))
-            .map(|entity| {
-                quote! {
-                    ::graphql_orm::graphql::orm::RootFieldSource {
-                        owner: stringify!(#entity),
-                        fields: #entity::#constant,
-                    }
-                }
-            })
+            .map(|entity| root_field_source_tokens(entity, constant))
             .collect::<Vec<_>>()
     };
     let handwritten_sources = |roots: &[&proc_macro2::TokenStream]| {
         roots
             .iter()
-            .map(|root| {
-                quote! {
-                    ::graphql_orm::graphql::orm::RootFieldSource {
-                        owner: stringify!(#root),
-                        fields: <#root as ::graphql_orm::graphql::orm::GraphqlRootFieldNames>
-                            ::ROOT_FIELD_NAMES,
-                    }
-                }
-            })
+            .map(|root| handwritten_root_field_source_tokens(root))
             .collect::<Vec<_>>()
     };
     let generated_queries = root_field_sources("__GOM_QUERY_ROOT_FIELDS", &|_| true);
@@ -662,37 +597,18 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
         if !args.extra_mutation_types.is_empty() {
             return quote! {
                 compile_error!("graphql-orm schema policy is read-only; extra mutation root types are not supported");
-            }
-            .into();
+            };
         }
         if !args.extra_subscription_types.is_empty() {
             return quote! {
                 compile_error!("graphql-orm schema policy is read-only; extra subscription root types are not supported");
-            }
-            .into();
+            };
         }
 
+        let database_expr = quote! { database };
         let schema_loader_data: Vec<proc_macro2::TokenStream> = entities
             .iter()
-            .map(|entity| {
-                quote! {
-                    let builder = builder.data(
-                        ::graphql_orm::async_graphql::dataloader::DataLoader::new(
-                            ::graphql_orm::graphql::loaders::RelationLoader::<#entity, #backend_marker>::__generated(database.clone()),
-                            ::graphql_orm::tokio::spawn,
-                        )
-                    );
-                    // Federation entity resolvers batch their representations
-                    // here. The loader is registered for every entity so that
-                    // adding a key never changes the schema wiring.
-                    let builder = builder.data(
-                        ::graphql_orm::async_graphql::dataloader::DataLoader::new(
-                            ::graphql_orm::graphql::loaders::FederationKeyLoader::<#entity, #backend_marker>::new(database.clone()),
-                            ::graphql_orm::tokio::spawn,
-                        )
-                    );
-                }
-            })
+            .map(|entity| schema_loader_tokens(entity, &backend_marker, &database_expr))
             .collect();
         let entity_metadata_items: Vec<proc_macro2::TokenStream> = entities
             .iter()
@@ -836,7 +752,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
 
             pub fn graphql_orm_entity_metadata(
             ) -> ::std::vec::Vec<&'static ::graphql_orm::graphql::orm::EntityMetadata> {
-                vec![
+                ::std::vec![
                     #(#entity_metadata_items),*
                 ]
             }
@@ -849,7 +765,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
             }
 
             pub fn graphql_orm_schema_snapshot(
-                migration_version: impl Into<String>,
+                migration_version: impl ::core::convert::Into<::std::string::String>,
             ) -> ::graphql_orm::graphql::orm::GraphqlOrmSchemaSnapshot {
                 ::graphql_orm::graphql::orm::schema_snapshot_from_entities(
                     #backend_dialect,
@@ -867,8 +783,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
                     ],
                 )
             }
-        }
-        .into();
+        };
     }
 
     let mutation_root = if mutation_custom_ops.is_none() && mutation_types.is_empty() {
@@ -905,27 +820,10 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
         &subscription_opt_outs,
         subscription_custom_ops.is_some(),
     );
+    let database_expr = quote! { database };
     let schema_loader_data: Vec<proc_macro2::TokenStream> = entities
         .iter()
-        .map(|entity| {
-            quote! {
-                let builder = builder.data(
-                    ::graphql_orm::async_graphql::dataloader::DataLoader::new(
-                    ::graphql_orm::graphql::loaders::RelationLoader::<#entity, #backend_marker>::__generated(database.clone()),
-                        ::graphql_orm::tokio::spawn,
-                    )
-                );
-                // Federation entity resolvers batch their representations here.
-                // The loader is registered for every entity so that adding a
-                // key never changes the schema wiring.
-                let builder = builder.data(
-                    ::graphql_orm::async_graphql::dataloader::DataLoader::new(
-                        ::graphql_orm::graphql::loaders::FederationKeyLoader::<#entity, #backend_marker>::new(database.clone()),
-                        ::graphql_orm::tokio::spawn,
-                    )
-                );
-            }
-        })
+        .map(|entity| schema_loader_tokens(entity, &backend_marker, &database_expr))
         .collect();
     let entity_metadata_items: Vec<proc_macro2::TokenStream> = entities
         .iter()
@@ -1053,7 +951,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
 
         pub fn graphql_orm_entity_metadata(
         ) -> ::std::vec::Vec<&'static ::graphql_orm::graphql::orm::EntityMetadata> {
-            vec![
+            ::std::vec![
                 #(#entity_metadata_items),*
             ]
         }
@@ -1066,7 +964,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
         }
 
         pub fn graphql_orm_schema_snapshot(
-            migration_version: impl Into<String>,
+            migration_version: impl ::core::convert::Into<::std::string::String>,
         ) -> ::graphql_orm::graphql::orm::GraphqlOrmSchemaSnapshot {
             ::graphql_orm::graphql::orm::schema_snapshot_from_entities(
                 #backend_dialect,
@@ -1085,123 +983,6 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
             )
         }
     }
-    .into()
-}
-
-fn async_graphql_merged_object_derive() -> proc_macro2::TokenStream {
-    quote! { ::graphql_orm::async_graphql::MergedObject }
-}
-
-fn emit_chunked_merged(
-    name: &str,
-    custom_ops: Option<&[proc_macro2::TokenStream]>,
-    types: &[proc_macro2::TokenStream],
-    derive_macro: proc_macro2::TokenStream,
-) -> proc_macro2::TokenStream {
-    const CHUNK_SIZE: usize = 12;
-    let span = proc_macro2::Span::mixed_site();
-    let mut chunk_defs = Vec::new();
-    let mut root_chunk_idents = Vec::new();
-
-    // Custom operation root chunks (Query, Mutation, and Subscription)
-    if let Some(ops) = custom_ops
-        && !ops.is_empty()
-    {
-        if ops.len() <= CHUNK_SIZE {
-            let chunk_name = syn::Ident::new(&format!("{}RootCustomOpsChunk", name), span);
-            chunk_defs.push(quote! {
-                #[derive(#derive_macro, Default)]
-                pub struct #chunk_name(
-                    #(#ops),*
-                );
-            });
-            root_chunk_idents.push(chunk_name);
-        } else {
-            for (i, chunk_ops) in ops.chunks(CHUNK_SIZE).enumerate() {
-                let chunk_name = syn::Ident::new(&format!("{}RootCustomOpsChunk{}", name, i), span);
-                chunk_defs.push(quote! {
-                    #[derive(#derive_macro, Default)]
-                    pub struct #chunk_name(
-                        #(#chunk_ops),*
-                    );
-                });
-                root_chunk_idents.push(chunk_name);
-            }
-        }
-    }
-
-    // Entity type chunks
-    for (i, chunk_types) in types.chunks(CHUNK_SIZE).enumerate() {
-        let chunk_name = syn::Ident::new(&format!("{}RootChunk{}", name, i), span);
-        chunk_defs.push(quote! {
-            #[derive(#derive_macro, Default)]
-            pub struct #chunk_name(
-                #(#chunk_types),*
-            );
-        });
-        root_chunk_idents.push(chunk_name);
-    }
-
-    // Group chunks hierarchically when more than CHUNK_SIZE chunks exist so
-    // no MergedObject/MergedSubscription tuple ever exceeds CHUNK_SIZE fields.
-    let mut level = 0usize;
-    while root_chunk_idents.len() > CHUNK_SIZE {
-        let mut next_level = Vec::new();
-        for (i, group) in root_chunk_idents.chunks(CHUNK_SIZE).enumerate() {
-            let group_name = syn::Ident::new(&format!("{}RootGroup{}_{}", name, level, i), span);
-            chunk_defs.push(quote! {
-                #[derive(#derive_macro, Default)]
-                pub struct #group_name(
-                    #(#group),*
-                );
-            });
-            next_level.push(group_name);
-        }
-        root_chunk_idents = next_level;
-        level += 1;
-    }
-
-    let root_name = syn::Ident::new(&format!("{}Root", name), span);
-    let graphql_name = name;
-    quote! {
-        #(#chunk_defs)*
-        #[derive(#derive_macro, Default)]
-        #[graphql(name = #graphql_name)]
-        pub struct #root_name(
-            #(#root_chunk_idents),*
-        );
-    }
-}
-
-// Keep the emitted tuple structs intact. Rust evaluates the contributing
-// entities' associated constants, including for derives in other crates. The
-// schema uses the original struct when any field remains, or async-graphql's
-// empty root when the derives removed every generated field.
-fn select_schema_root(
-    name: &str,
-    empty: proc_macro2::TokenStream,
-    sources: &[proc_macro2::TokenStream],
-    opt_outs: &[proc_macro2::TokenStream],
-    has_custom_ops: bool,
-) -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
-    let root = quote::format_ident!("{name}Root", span = proc_macro2::Span::mixed_site());
-    if has_custom_ops || sources.is_empty() {
-        return (quote! {}, quote! { #root });
-    }
-
-    let selected = quote::format_ident!(
-        "__GomSchema{name}Root",
-        span = proc_macro2::Span::mixed_site()
-    );
-    let definition = quote! {
-        type #selected = <::graphql_orm::graphql::orm::GeneratedRootSelection<
-            {
-                !(#(#opt_outs)||*)
-                    || ::graphql_orm::graphql::orm::has_generated_root_fields(&[#(#sources),*])
-            },
-        > as ::graphql_orm::graphql::orm::SelectGeneratedRoot<#root, #empty>>::Root;
-    };
-    (definition, quote! { #selected })
 }
 
 struct SchemaRootsArgs {
@@ -1234,46 +1015,9 @@ struct SchemaRootsArgs {
     generated_subscription_denylist: Vec<Ident>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum GeneratedRootExposure {
-    All,
-    None,
-    Allowlist,
-    Denylist,
-}
-
-impl GeneratedRootExposure {
-    fn parse(label: &str, lit: syn::LitStr) -> syn::Result<Self> {
-        let span = lit.span();
-        match lit.value().as_str() {
-            "all" => Ok(Self::All),
-            "none" => Ok(Self::None),
-            "allowlist" => Ok(Self::Allowlist),
-            "denylist" => Ok(Self::Denylist),
-            _ => Err(syn::Error::new(
-                span,
-                format!("{label} must be one of \"all\", \"none\", \"allowlist\", or \"denylist\""),
-            )),
-        }
-    }
-}
-
 impl Parse for SchemaRootsArgs {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        fn parse_list(content: ParseStream) -> syn::Result<Vec<Ident>> {
-            let list = Punctuated::<Ident, Token![,]>::parse_terminated(content)?;
-            Ok(list.into_iter().collect())
-        }
-
-        fn reject_duplicate<T>(value: &Option<T>, label: &Ident) -> syn::Result<()> {
-            if value.is_some() {
-                return Err(syn::Error::new(
-                    label.span(),
-                    format!("duplicate `{}`", label),
-                ));
-            }
-            Ok(())
-        }
+        let parse_list = parse_ident_list;
 
         let mut backend = None;
         let mut federation = None;
@@ -1335,15 +1079,7 @@ impl Parse for SchemaRootsArgs {
                 client_metadata = Some(lit.value);
             } else if label == "max_page_limit" {
                 reject_duplicate(&max_page_limit, &label)?;
-                let lit: syn::LitInt = input.parse()?;
-                let maximum = lit.base10_parse::<u32>()?;
-                if maximum == 0 || i32::try_from(maximum).is_err() {
-                    return Err(syn::Error::new(
-                        lit.span(),
-                        "`max_page_limit` must be a positive integer that fits a GraphQL Int",
-                    ));
-                }
-                max_page_limit = Some(maximum);
+                max_page_limit = Some(parse_max_page_limit(input)?);
             } else if label == "generated_mutations" {
                 reject_duplicate(&generated_mutations, &label)?;
                 let lit: syn::LitStr = input.parse()?;
@@ -1746,5 +1482,55 @@ mod tests {
         assert!(names.contains(&"QueryRootGroup0_0".to_string()));
         assert!(names.contains(&"QueryRootGroup0_1".to_string()));
         assert!(names.contains(&"QueryRoot".to_string()));
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn schema_roots_expansion_is_invariant() {
+        fn fnv1a64(bytes: &[u8]) -> u64 {
+            let mut hash = 0xcbf29ce484222325u64;
+            for byte in bytes {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+            hash
+        }
+
+        let writable = expand_tokens(quote! {
+            backend: "sqlite",
+            schema_policy: "managed",
+            auth: "required",
+            require_policies: true,
+            max_page_limit: 200,
+            client_metadata: true,
+            federation: true,
+            generated_mutations: "allowlist",
+            generated_mutation_allowlist: [Item],
+            generated_subscriptions: "denylist",
+            generated_subscription_denylist: [Customer],
+            query_custom_ops: [Item],
+            extra_query_types: [ExtraQ],
+            described_query_types: [DescQ],
+            extra_mutation_types: [ExtraM],
+            described_mutation_types: [DescM],
+            extra_subscription_types: [ExtraS],
+            described_subscription_types: [DescS],
+            semantic_types: [CustomType],
+            entities: [Customer, Item],
+        })
+        .to_string();
+        let readonly = expand_tokens(quote! {
+            backend: "sqlite",
+            schema_policy: "external_read_only",
+            auth: "optional",
+            generated_mutations: "none",
+            generated_subscriptions: "none",
+            entities: [Customer, Item],
+        })
+        .to_string();
+        assert_eq!(writable.len(), 23955);
+        assert_eq!(fnv1a64(writable.as_bytes()), 0x34494b4787ea5573);
+        assert_eq!(readonly.len(), 17245);
+        assert_eq!(fnv1a64(readonly.as_bytes()), 0xf8e70c9994999ba0);
     }
 }

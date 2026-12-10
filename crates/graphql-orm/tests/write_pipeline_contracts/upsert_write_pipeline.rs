@@ -4,12 +4,12 @@
 //! `upsert_acknowledge`, DB-error and cancellation rollback, and multi-backend
 //! parity across SQLite, PostgreSQL, and SQL Server.
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres")))
 ))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use super::owned_mssql;
 #[cfg(feature = "postgres")]
 use super::owned_postgres;
@@ -41,7 +41,7 @@ impl Drop for InputLease {
 
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_entity(
         table = "upsert_pipeline_records",
         plural = "UpsertPipelineRecords",
@@ -55,7 +55,7 @@ impl Drop for InputLease {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         schema_policy = "external_writable",
         table = "upsert_pipeline_records",
@@ -90,9 +90,9 @@ struct UpsertPipelineRecord {
     version: i64,
 }
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 schema_roots! { query_custom_ops: [], entities: [UpsertPipelineRecord] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! {
     backend: "mssql",
     schema_policy: "external_writable",
@@ -499,7 +499,7 @@ async fn notify_upsert(
     Ok(())
 }
 
-#[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+#[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
 async fn journal(db: &Database) -> Vec<graphql_orm::graphql::orm::BackupChange> {
     db.export_changes(graphql_orm::graphql::orm::ChangeWindow {
         after_sequence: None,
@@ -523,7 +523,7 @@ fn assert_error(response: async_graphql::Response, code: &str) {
 
 struct Fixture {
     db: Database,
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     _server: owned_mssql::OwnedSqlServer,
     #[cfg(feature = "sqlite")]
     _file: SqliteFile,
@@ -576,9 +576,9 @@ async fn database_with_connections(connections: u32) -> Fixture {
     let pool = owned_postgres::OwnedPostgres::pool("upsert-pipeline", connections)
         .await
         .unwrap();
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let owned = owned_mssql::OwnedSqlServer::start().await.unwrap();
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable_with(
         &owned.connection_string,
         graphql_orm::db::mssql::MssqlPoolOptions::new()
@@ -614,27 +614,27 @@ async fn database_with_connections(connections: u32) -> Fixture {
             .unwrap();
     }
 
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     let db = Database::new(pool);
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let db = Database::builder(pool)
         .schema_policy(SchemaPolicy::ExternalWritable)
         .build();
-    #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+    #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
     let db = db.with_change_journal();
     let mut db = db.with_request_authority_propagated_to_hooks(true);
     db.set_entity_policy(Policy);
     db.set_field_policy(Policy);
     db.set_write_input_transform(Policy);
     db.set_mutation_hook(Policy);
-    #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+    #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
     db.ensure_change_journal_recorder(&graphql_orm_entity_metadata())
         .await
         .unwrap();
 
     Fixture {
         db,
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         _server: owned,
         #[cfg(feature = "sqlite")]
         _file: file,
@@ -643,7 +643,7 @@ async fn database_with_connections(connections: u32) -> Fixture {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires a test-owned backend container"
 )]
 async fn upsert_create_and_update_authorization_hooks_and_rollback() {
@@ -852,7 +852,7 @@ async fn upsert_create_and_update_authorization_hooks_and_rollback() {
         assert!(!probe.input_lease_held.load(Ordering::SeqCst));
         assert!(events.try_recv().is_err());
         assert_eq!(probe.take_calls(), expected_calls);
-        #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+        #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
         assert!(journal(&db).await.is_empty());
     }
 
@@ -971,7 +971,7 @@ async fn upsert_create_and_update_authorization_hooks_and_rollback() {
         assert!(!probe.input_lease_held.load(Ordering::SeqCst));
         assert!(events.try_recv().is_err());
         assert_eq!(probe.take_calls(), expected_calls);
-        #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+        #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
         assert!(journal(&db).await.is_empty());
     }
 
@@ -1064,7 +1064,7 @@ async fn upsert_create_and_update_authorization_hooks_and_rollback() {
             .any(|f| f == "note")
     );
 
-    #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+    #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
     {
         let entries = journal(&db).await;
         assert_eq!(entries.len(), 2);
@@ -1083,7 +1083,7 @@ async fn upsert_create_and_update_authorization_hooks_and_rollback() {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires a test-owned backend container"
 )]
 async fn upsert_acknowledge_commits_unchanged_without_dml_after_hook_or_notification() {
@@ -1145,13 +1145,13 @@ async fn upsert_acknowledge_commits_unchanged_without_dml_after_hook_or_notifica
         DefaultBackend::try_get_i64(&persisted[0], "version").unwrap(),
         7
     );
-    #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+    #[cfg(all(feature = "change-journal", not(feature = "_mssql")))]
     assert!(journal(&db).await.is_empty());
 }
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires a test-owned backend container"
 )]
 async fn upsert_post_image_policy_can_read_its_uncommitted_write() {
@@ -1378,7 +1378,7 @@ async fn failed_upsert_commit_after_cancellation_dispatches_nothing_and_is_logge
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires a test-owned backend container"
 )]
 async fn cancelling_upsert_after_commit_keeps_in_flight_deferred_work() {

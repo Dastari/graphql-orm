@@ -70,7 +70,7 @@ pub(super) fn generate_filter_field(
                             match ::graphql_orm::graphql::orm::DecimalValue::new(value, definition) {
                                 ::core::result::Result::Ok(value) => {
                                     let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
-                                    conditions.push(format!("{} {} {}", #db_col, operator, placeholder));
+                                    conditions.push(::std::format!("{} {} {}", #db_col, operator, placeholder));
                                     values.push(::graphql_orm::graphql::orm::SqlValue::Decimal(value));
                                 }
                                 ::core::result::Result::Err(_) => conditions.push("1 = 0".to_owned()),
@@ -78,7 +78,7 @@ pub(super) fn generate_filter_field(
                         }
                     }
                     if let ::core::option::Option::Some(is_null) = f.is_null {
-                        conditions.push(format!(
+                        conditions.push(::std::format!(
                             "{} IS {}NULL",
                             #db_col,
                             if is_null { "" } else { "NOT " }
@@ -186,9 +186,9 @@ pub(super) fn generate_filter_field(
                     }
                     if let ::core::option::Option::Some(is_null) = f.is_null {
                         if is_null {
-                            conditions.push(format!("{} IS NULL", #db_col));
+                            conditions.push(::std::format!("{} IS NULL", #db_col));
                         } else {
-                            conditions.push(format!("{} IS NOT NULL", #db_col));
+                            conditions.push(::std::format!("{} IS NOT NULL", #db_col));
                         }
                     }
                 }
@@ -237,12 +237,12 @@ pub(super) fn generate_filter_field(
                 if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                     if let ::core::option::Option::Some(ref value) = f.eq {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
-                        conditions.push(format!("{} = {}", #db_col, placeholder));
+                        conditions.push(::std::format!("{} = {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Bytes(value.clone()));
                     }
                     if let ::core::option::Option::Some(ref value) = f.ne {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
-                        conditions.push(format!("{} != {}", #db_col, placeholder));
+                        conditions.push(::std::format!("{} != {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Bytes(value.clone()));
                     }
                     for (list, negated) in [(&f.in_list, false), (&f.not_in, true)] {
@@ -254,7 +254,7 @@ pub(super) fn generate_filter_field(
                                 let placeholders = (0..list.len())
                                     .map(|offset| #struct_name::__gom_placeholder(base + offset))
                                     .collect::<::std::vec::Vec<_>>();
-                                conditions.push(format!(
+                                conditions.push(::std::format!(
                                     "{} {}IN ({})",
                                     #db_col,
                                     if negated { "NOT " } else { "" },
@@ -267,7 +267,7 @@ pub(super) fn generate_filter_field(
                         }
                     }
                     if let ::core::option::Option::Some(is_null) = f.is_null {
-                        conditions.push(format!(
+                        conditions.push(::std::format!(
                             "{} IS {}NULL",
                             #db_col,
                             if is_null { "" } else { "NOT " }
@@ -414,32 +414,32 @@ pub(super) fn generate_filter_field(
                 if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                     if let ::core::option::Option::Some(v) = f.eq {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
-                        conditions.push(format!("{} = {}", #db_col, placeholder));
+                        conditions.push(::std::format!("{} = {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Int(v));
                     }
                     if let ::core::option::Option::Some(v) = f.ne {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
-                        conditions.push(format!("{} != {}", #db_col, placeholder));
+                        conditions.push(::std::format!("{} != {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Int(v));
                     }
                     if let ::core::option::Option::Some(v) = f.lt {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
-                        conditions.push(format!("{} < {}", #db_col, placeholder));
+                        conditions.push(::std::format!("{} < {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Int(v));
                     }
                     if let ::core::option::Option::Some(v) = f.lte {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
-                        conditions.push(format!("{} <= {}", #db_col, placeholder));
+                        conditions.push(::std::format!("{} <= {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Int(v));
                     }
                     if let ::core::option::Option::Some(v) = f.gt {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
-                        conditions.push(format!("{} > {}", #db_col, placeholder));
+                        conditions.push(::std::format!("{} > {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Int(v));
                     }
                     if let ::core::option::Option::Some(v) = f.gte {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
-                        conditions.push(format!("{} >= {}", #db_col, placeholder));
+                        conditions.push(::std::format!("{} >= {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Int(v));
                     }
                     if let ::core::option::Option::Some(ref list) = f.in_list {
@@ -447,10 +447,10 @@ pub(super) fn generate_filter_field(
                             conditions.push("1 = 0".to_owned());
                         } else {
                             let base_index = values.len() + 1;
-                            let placeholders: ::std::vec::Vec<String> = (0..list.len())
+                            let placeholders: ::std::vec::Vec<::std::string::String> = (0..list.len())
                                 .map(|offset| #struct_name::__gom_placeholder(base_index + offset))
                                 .collect();
-                            conditions.push(format!("{} IN ({})", #db_col, placeholders.join(", ")));
+                            conditions.push(::std::format!("{} IN ({})", #db_col, placeholders.join(", ")));
                             for v in list {
                                 values.push(::graphql_orm::graphql::orm::SqlValue::Int(*v));
                             }
@@ -459,10 +459,10 @@ pub(super) fn generate_filter_field(
                     if let ::core::option::Option::Some(ref list) = f.not_in {
                         if !list.is_empty() {
                             let base_index = values.len() + 1;
-                            let placeholders: ::std::vec::Vec<String> = (0..list.len())
+                            let placeholders: ::std::vec::Vec<::std::string::String> = (0..list.len())
                                 .map(|offset| #struct_name::__gom_placeholder(base_index + offset))
                                 .collect();
-                            conditions.push(format!("{} NOT IN ({})", #db_col, placeholders.join(", ")));
+                            conditions.push(::std::format!("{} NOT IN ({})", #db_col, placeholders.join(", ")));
                             for v in list {
                                 values.push(::graphql_orm::graphql::orm::SqlValue::Int(*v));
                             }
@@ -471,9 +471,9 @@ pub(super) fn generate_filter_field(
                     // IsNull / IsNotNull
                     if let ::core::option::Option::Some(is_null) = f.is_null {
                         if is_null {
-                            conditions.push(format!("{} IS NULL", #db_col));
+                            conditions.push(::std::format!("{} IS NULL", #db_col));
                         } else {
-                            conditions.push(format!("{} IS NOT NULL", #db_col));
+                            conditions.push(::std::format!("{} IS NOT NULL", #db_col));
                         }
                     }
                 }
@@ -515,12 +515,12 @@ pub(super) fn generate_filter_field(
                 if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                     if let ::core::option::Option::Some(v) = f.eq {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
-                        conditions.push(format!("{} = {}", #db_col, placeholder));
+                        conditions.push(::std::format!("{} = {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Uuid(v));
                     }
                     if let ::core::option::Option::Some(v) = f.ne {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
-                        conditions.push(format!("{} != {}", #db_col, placeholder));
+                        conditions.push(::std::format!("{} != {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Uuid(v));
                     }
                     if let ::core::option::Option::Some(ref list) = f.in_list {
@@ -528,10 +528,10 @@ pub(super) fn generate_filter_field(
                             conditions.push("1 = 0".to_owned());
                         } else {
                             let base_index = values.len() + 1;
-                            let placeholders: ::std::vec::Vec<String> = (0..list.len())
+                            let placeholders: ::std::vec::Vec<::std::string::String> = (0..list.len())
                                 .map(|offset| #struct_name::__gom_placeholder(base_index + offset))
                                 .collect();
-                            conditions.push(format!("{} IN ({})", #db_col, placeholders.join(", ")));
+                            conditions.push(::std::format!("{} IN ({})", #db_col, placeholders.join(", ")));
                             for v in list {
                                 values.push(::graphql_orm::graphql::orm::SqlValue::Uuid(*v));
                             }
@@ -540,10 +540,10 @@ pub(super) fn generate_filter_field(
                     if let ::core::option::Option::Some(ref list) = f.not_in {
                         if !list.is_empty() {
                             let base_index = values.len() + 1;
-                            let placeholders: ::std::vec::Vec<String> = (0..list.len())
+                            let placeholders: ::std::vec::Vec<::std::string::String> = (0..list.len())
                                 .map(|offset| #struct_name::__gom_placeholder(base_index + offset))
                                 .collect();
-                            conditions.push(format!("{} NOT IN ({})", #db_col, placeholders.join(", ")));
+                            conditions.push(::std::format!("{} NOT IN ({})", #db_col, placeholders.join(", ")));
                             for v in list {
                                 values.push(::graphql_orm::graphql::orm::SqlValue::Uuid(*v));
                             }
@@ -551,9 +551,9 @@ pub(super) fn generate_filter_field(
                     }
                     if let ::core::option::Option::Some(is_null) = f.is_null {
                         if is_null {
-                            conditions.push(format!("{} IS NULL", #db_col));
+                            conditions.push(::std::format!("{} IS NULL", #db_col));
                         } else {
-                            conditions.push(format!("{} IS NOT NULL", #db_col));
+                            conditions.push(::std::format!("{} IS NOT NULL", #db_col));
                         }
                     }
                 }

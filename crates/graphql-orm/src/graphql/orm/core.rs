@@ -3,16 +3,16 @@ mod decimal;
 mod helpers;
 mod metadata;
 mod migration_types;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod mutation_context;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod mutation_ops;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod mutation_query;
 mod mutation_types;
 mod policies;
 mod policy_handle;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod retention;
 mod schema_model;
 mod schema_snapshot;
@@ -22,9 +22,9 @@ mod transient_input;
 #[cfg(test)]
 mod tests;
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::query::ChangeAction;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::{DefaultWriteBackend, WriteBackend};
 
 pub use auth_context::DbAuthContext;
@@ -59,15 +59,15 @@ pub use migration_types::{
     SchemaDiff, SchemaPolicy, SchemaValidationReport,
 };
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use mutation_context::MutationContext;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub(super) use mutation_context::WriteTransaction;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[doc(hidden)]
 pub use mutation_context::{__WriteAcknowledgementScope, WriteTracker};
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use mutation_ops::{
     MutationContextBoundedDeleteWhere, MutationContextBoundedUpdateWhere,
     MutationContextCompareAndSwap, MutationContextDeleteById, MutationContextDeleteByKey,
@@ -78,7 +78,7 @@ pub use mutation_ops::{
     RetentionPurge,
 };
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use mutation_query::{MutationQuery, WriteInputContext, WriteQuery};
 
 pub use mutation_types::{
@@ -92,14 +92,14 @@ pub use policies::{
     EntityAccessKind, EntityAccessSurface, EntityPolicy, FieldPolicy, NotificationError,
     PostCommitErrorHandler, RowPolicy, ScopeEntityPolicy, ScopeRequirement,
 };
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use policies::{PostImageReader, WriteInputTransform};
 
 pub(crate) use policy_handle::PolicyView;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[doc(hidden)]
 pub use policy_handle::TransactionPolicyHandle;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(super) use policy_handle::ensure_transaction_entity_write_access;
 
 pub(super) use schema_model::generated_index_name;
@@ -122,9 +122,9 @@ pub(super) use schema_snapshot::{
 };
 
 pub(crate) use sql_value::encode_hex_lower;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(crate) use sql_value::push_hex_lower;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub(crate) use sql_value::{MssqlParameterType, MssqlTemporalType, TemporalParameter};
 #[doc(hidden)]
 pub use sql_value::{MssqlTypedValue, binary_key_id, composite_key_id};
@@ -153,7 +153,7 @@ pub fn __bind_principal_key<K: PrincipalKeyBinding>(
     })
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<'tx, B> MutationContext<'tx, B>
 where
     B: WriteBackend,
@@ -263,13 +263,13 @@ where
 /// or its auth-aware counterpart. It intentionally exposes append/query
 /// operations and generated bounded purge, but no raw executor or ordinary
 /// update/delete surface.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub struct RetentionContext<'tx, B: WriteBackend = DefaultWriteBackend> {
     mutation: MutationContext<'tx, B>,
     poisoned: bool,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<'tx, B> RetentionContext<'tx, B>
 where
     B: super::TransactionBackend,

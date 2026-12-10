@@ -3,9 +3,9 @@
 #[path = "runtime_schema_ir/single_backend.rs"]
 mod single_backend;
 
-#[cfg(any(feature = "postgres", all(feature = "sqlite", feature = "mssql")))]
+#[cfg(any(feature = "postgres", all(feature = "sqlite", feature = "_mssql")))]
 use graphql_orm::graphql::orm::{DatabaseBackend, Entity, RuntimeSchema};
-#[cfg(any(feature = "postgres", all(feature = "sqlite", feature = "mssql")))]
+#[cfg(any(feature = "postgres", all(feature = "sqlite", feature = "_mssql")))]
 use graphql_orm_macros::GraphQLSchemaEntity;
 
 #[cfg(feature = "postgres")]
@@ -103,7 +103,7 @@ fn postgres_quoted_search_sources_use_decoded_field_ids() {
     );
 }
 
-#[cfg(all(feature = "sqlite", feature = "mssql"))]
+#[cfg(all(feature = "sqlite", feature = "_mssql"))]
 #[derive(GraphQLSchemaEntity, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 #[graphql_entity(backend = "sqlite", table = "records", plural = "Records")]
 struct SqliteRecord {
@@ -111,7 +111,7 @@ struct SqliteRecord {
     id: i64,
 }
 
-#[cfg(all(feature = "sqlite", feature = "mssql"))]
+#[cfg(all(feature = "sqlite", feature = "_mssql"))]
 #[derive(GraphQLSchemaEntity, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 #[graphql_entity(backend = "mssql", table = "records", plural = "Records")]
 struct MssqlRecord {
@@ -119,7 +119,7 @@ struct MssqlRecord {
     id: i64,
 }
 
-#[cfg(all(feature = "sqlite", feature = "mssql"))]
+#[cfg(all(feature = "sqlite", feature = "_mssql"))]
 #[test]
 fn mixed_build_converts_both_metadata_backends() {
     let mut mssql = MssqlRecord::metadata().clone();

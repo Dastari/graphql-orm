@@ -1,8 +1,8 @@
 //! A generated write that fails makes the caller's transaction uncommittable only
 //! when it changed rows first. PostgreSQL execution uses only test-owned containers.
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
 ))]
 use graphql_orm::{async_graphql, prelude::*};
 

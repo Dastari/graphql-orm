@@ -1,6 +1,6 @@
 //! Mutation lifecycle hooks, related writes, and deferred cleanup.
 
-#[cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))))]
+#[cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))))]
 #[allow(dead_code)]
 #[path = "../support/owned_postgres.rs"]
 mod owned_postgres;

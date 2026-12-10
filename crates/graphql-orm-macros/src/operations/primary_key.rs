@@ -1,6 +1,6 @@
 use super::queries;
 use super::sql_binds::push_field_sql_value_tokens;
-use crate::backend::BackendKind;
+use crate::backend::{BackendKind, backend_render_key_where_clause};
 use crate::entity::{
     FieldMetadata, decimal_definition_tokens, is_bool_type, is_byte_vec_type, is_string_type,
     is_uuid_type, option_inner_type, parse_field_metadata,
@@ -18,7 +18,13 @@ pub(crate) fn runtime_keyset_value(
         .map(|inner| (inner, true))
         .unwrap_or((ty, false));
     let type_name = quote! { #inner }.to_string().replace(' ', "");
-    let value = if meta.decimal.is_some() && !meta.mssql_money {
+    let value = if let Some(normalizer) = &meta.sort_normalizer {
+        quote! {
+            ::graphql_orm::graphql::pagination::KeysetValue::Bytes(
+                ::graphql_orm::graphql::orm::__compute_sort_key::<#normalizer>(value.as_str())
+            )
+        }
+    } else if meta.decimal.is_some() && !meta.mssql_money {
         let definition = decimal_definition_tokens(meta);
         quote! {
             ::graphql_orm::graphql::pagination::KeysetValue::String(
@@ -129,7 +135,7 @@ pub(crate) fn collect_primary_key_fields(
         } else {
             primary_keys.push(PrimaryKeyField {
                 field_name: syn::Ident::new("id", struct_name.span()),
-                field_type: syn::parse_quote!(String),
+                field_type: syn::parse_quote!(::std::string::String),
                 meta: FieldMetadata::default(),
                 rust_name: "id".to_string(),
                 graphql_name: "id".to_string(),
@@ -231,12 +237,15 @@ pub(super) fn parse_keyset_parts(
                         "keyset fields must be persisted scalar fields",
                     ));
                 }
+                let db_col = meta
+                    .db_column
+                    .clone()
+                    .unwrap_or_else(|| tokens[0].to_string());
+                let keyset_col = meta.resolved_sort_column(&db_col).unwrap_or(db_col);
                 parts.push((
                     ident.clone(),
                     field.ty.clone(),
-                    meta.db_column
-                        .clone()
-                        .unwrap_or_else(|| tokens[0].to_string()),
+                    keyset_col,
                     tokens[1].eq_ignore_ascii_case("asc"),
                     nulls_first,
                 ));
@@ -394,7 +403,6 @@ pub(super) fn emit_key_type_and_single_query_args(
 pub(super) fn emit_key_condition_method(
     backend: BackendKind,
     struct_name: &syn::Ident,
-    backend_marker: &proc_macro2::TokenStream,
     key_type: &syn::Ident,
     primary_key_fields: &[PrimaryKeyField],
     first_primary_key: &PrimaryKeyField,
@@ -426,23 +434,21 @@ pub(super) fn emit_key_condition_method(
             quote! { ::graphql_orm::sqlx::Error },
         )]
     };
+    let key_columns: Vec<&str> = primary_key_fields
+        .iter()
+        .map(|field| {
+            field
+                .meta
+                .db_column
+                .as_deref()
+                .unwrap_or(field.rust_name.as_str())
+        })
+        .collect();
+    let key_where_clause = backend_render_key_where_clause(backend, &key_columns);
     let key_condition_method = quote! {
         #[doc(hidden)]
-        pub fn __gom_key_where_clause() -> ::std::string::String {
-            use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect};
-            let dialect = <#backend_marker as OrmBackend>::DIALECT;
-            <Self as ::graphql_orm::graphql::orm::DatabaseEntity>::PRIMARY_KEYS
-                .iter()
-                .enumerate()
-                .map(|(index, column)| {
-                    ::std::format!(
-                        "{} = {}",
-                        dialect.quote_identifier_path(column),
-                        dialect.placeholder(index + 1),
-                    )
-                })
-                .collect::<::std::vec::Vec<_>>()
-                .join(" AND ")
+        pub fn __gom_key_where_clause() -> &'static str {
+            #key_where_clause
         }
 
         #[doc(hidden)]

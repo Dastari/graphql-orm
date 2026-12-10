@@ -1,13 +1,13 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use graphql_orm::async_graphql::Request;
 use graphql_orm::prelude::*;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 #[cfg(feature = "postgres")]
@@ -33,7 +33,7 @@ mod owned_postgres;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -41,7 +41,7 @@ mod owned_postgres;
         plural = "BoundedRows"
     )
 )]
-#[cfg_attr(not(feature = "mssql"), graphql_orm(search(index = false)))]
+#[cfg_attr(not(feature = "_mssql"), graphql_orm(search(index = false)))]
 struct BoundedRow {
     #[primary_key]
     #[graphql_orm(auto_generated = false)]
@@ -50,7 +50,7 @@ struct BoundedRow {
     id: String,
     #[filterable(type = "string")]
     owner: String,
-    #[cfg_attr(not(feature = "mssql"), graphql_orm(searchable(weight = "A")))]
+    #[cfg_attr(not(feature = "_mssql"), graphql_orm(searchable(weight = "A")))]
     title: String,
 }
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -89,7 +89,7 @@ struct NativeBoundedRow {
 schema_roots! { backend: "sqlite", query_custom_ops: [], entities: [BoundedRow, NativeBoundedRow], }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [BoundedRow, NativeBoundedRow], }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [BoundedRow], }
 #[cfg(feature = "sqlite")]
 struct FixtureOwner;
@@ -101,12 +101,12 @@ impl FixtureOwner {
 }
 #[cfg(feature = "postgres")]
 type FixtureOwner = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type FixtureOwner = owned_mssql::OwnedSqlServer;
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 struct AllowEntityPolicy;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl EntityPolicy for AllowEntityPolicy {
     fn can_access_entity<'a>(
         &'a self,
@@ -138,7 +138,7 @@ async fn fixture() -> Result<(Database, FixtureOwner), Box<dyn std::error::Error
             .await?;
         Ok((Database::new(pool), owner))
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         let owner = FixtureOwner::start().await?;
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
@@ -275,7 +275,7 @@ fn assert_budget_denial(response: async_graphql::Response) {
     assert_eq!(response.data, async_graphql::Value::Null);
 }
 const LIST: &str = "{ boundedRows(page: {limit: 1, offset: 2}) { edges {node {id owner}} pageInfo {totalCount hasNextPage hasPreviousPage} } }";
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const SEARCH: &str = "{ boundedRowsSearch(search: {query: \"needle\"}, page: {limit: 1, offset: 2}) { edges {node {id owner} score} pageInfo {totalCount hasNextPage hasPreviousPage} } }";
 #[tokio::test]
 async fn protected_list_and_fallback_search_enforce_actual_candidate_budgets()
@@ -293,7 +293,7 @@ async fn protected_list_and_fallback_search_enforce_actual_candidate_budgets()
         .await?;
     }
     let capture = Capture::default();
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     {
         // Database-side RLS is not discoverable through the RowPolicy registry.
         // Every generated fallback therefore requires the same explicit budget.
@@ -330,9 +330,9 @@ async fn protected_list_and_fallback_search_enforce_actual_candidate_budgets()
         calls: calls.clone(),
     });
     let db = db.with_read_query_observer(capture.clone());
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     let queries = [LIST, SEARCH];
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let queries = [LIST];
     for query in queries {
         assert_budget_denial(request(&db, query).await);
@@ -366,7 +366,7 @@ async fn protected_list_and_fallback_search_enforce_actual_candidate_budgets()
         assert_eq!(reads.iter().map(|(_, count)| *count).sum::<usize>(), 40);
         assert!(reads.iter().all(|(_, count)| *count <= 7));
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     {
         execute(
             &db,
@@ -398,7 +398,7 @@ async fn protected_list_and_fallback_search_enforce_actual_candidate_budgets()
     );
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     capture.take();
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     {
         let complete =
             complete.with_authorized_scan_config(AuthorizedScanConfig::new([11; 32], 4, 64));

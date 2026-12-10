@@ -29,14 +29,27 @@ Upstream `src/tds/codec/batch_request.rs` gives `BatchRequest` only a query
 and transaction descriptor and writes only transaction-descriptor AllHeaders;
 there is no notification-header input or replacement registration API to use.
 
-The existing 0.12.4 fork remains pinned at
-`4d67cd1ad873dba0f42a838925f15fcfd40c2c67`. Its two-commit patch provides the
-TDS query-notification AllHeaders encoder, the public `QueryNotification`
-constructor, and `simple_query_with_notification` for registering a SELECT
-with a Service Broker destination, correlation ID and timeout. The ORM uses
-these to register externally provisioned query notifications. Removing the
-patch would remove an existing public capability; a version update alone
-cannot preserve it. No fork rebase or upstream contact was performed.
+The existing 0.12.4 fork is pinned at `Dastari/tiberius`
+`461d6b0d3146b7ba4d3ac9d698fbcb33b6a33c67` (`feature/query-notifications-rustls`,
+moved from `first-assist/tiberius`). It is based on upstream `prisma/tiberius`
+`main` commit `c1d2e74` (which upgrades the rustls stack to `rustls` 0.23.x /
+`tokio-rustls` 0.26.x / `rustls-webpki` 0.103.x so `mssql-rustls` shares the
+workspace's current rustls dependencies), plus:
+
+- the two rebased SQL batch query-notification commits providing the TDS
+  query-notification AllHeaders encoder, the public `QueryNotification`
+  constructor, and `simple_query_with_notification` for registering a SELECT
+  with a Service Broker destination, correlation ID and timeout; and
+- the TLS hardening commit (`ring`-only `tokio-rustls` without `aws-lc-rs` /
+  `aws-lc-sys`, honoring any process-installed `CryptoProvider::install_default()`
+  with a `ring` fallback, caching the native `RootCertStore` and returning
+  `Error::Tls` instead of panicking when no OS CA bundle is installed, and
+  emitting a compile-time error when multiple Tiberius TLS features are enabled
+  together).
+
+The ORM uses the query-notification patch to register externally provisioned
+query notifications. Removing the patch would remove an existing public
+capability; a version update alone cannot preserve it.
 
 This is a retained compatibility dependency, not a claim that 0.12.4 has the
 0.13.0 hardening. Re-check when upstream ships the required notification API;
@@ -52,7 +65,18 @@ For a service that only uses SQL Server, select the `mssql` backend feature:
 graphql-orm = { git = "https://github.com/Dastari/graphql-orm.git", rev = "<reviewed-full-40-character-commit-sha>", version = "0.143.0", default-features = false, features = ["mssql"] }
 ```
 
-When exactly one of `sqlite`, `postgres`, or `mssql` is enabled, the legacy implicit backend remains
+The `mssql` feature selects native TLS. For rustls, use `features = ["mssql-rustls"]`
+in the dependency declaration. `mssql-rustls` uses `rustls` with `ring`
+(honoring any process-installed `CryptoProvider::install_default()`), pulls no
+`aws-lc-rs`, `aws-lc-sys`, `async-native-tls`, `native-tls`, or `openssl-sys`,
+and coexists cleanly with `postgres` on a single `rustls` + `ring` provider
+stack. Choose one SQL Server TLS feature across the dependency graph; enabling
+both fails at compile time. `_mssql` is an internal shared feature used to gate
+SQL Server backend code (`cfg(feature = "_mssql")`) and cannot be enabled
+without `mssql` or `mssql-rustls`. Both public features select the SQL Server
+backend (`backend = "mssql"` in macros).
+
+When exactly one database backend is enabled, the legacy implicit backend remains
 available. Existing derives without a backend attribute, existing `schema_roots!` calls, and
 `graphql_orm::DbPool` / `graphql_orm::DbRow` continue to work.
 
@@ -90,12 +114,11 @@ Server does not. Attempting to apply migrations through MSSQL fails at compile t
 `MigrationBackend` bound is required, including for an `ExternalWritable` database.
 
 The SQL Server driver dependencies are also feature-gated. `tiberius`, `tokio-util`, and the Tokio
-TCP support required by Tiberius are optional dependencies and are activated only by the `mssql`
-feature. SQLite and Postgres projects do not build the SQL Server runtime path.
+TCP support required by Tiberius are activated by either SQL Server feature.
 
 ## Capability Contract
 
-Under `mssql`, generated GraphQL schemas contain:
+With either SQL Server TLS feature, generated GraphQL schemas contain:
 
 - query root fields for list queries
 - query root fields for single-by-primary-key queries
@@ -283,11 +306,15 @@ instance's TCP port and connects there. The host and any firewall between must a
 connection string that names a port (`server=host\INSTANCE,1500`) connects to that port directly
 and never contacts the browser, and so does the connection that follows a routing redirect.
 
-SQL Server uses the platform native TLS transport. Linux builds need OpenSSL
-headers and `pkg-config`; runtime images need OpenSSL and CA certificates.
-Windows uses Schannel and macOS uses Security Framework. Cross-compilation and
-static images need an appropriate target OpenSSL configuration. See the
+With the `mssql` feature, SQL Server uses the platform native TLS transport.
+Linux builds need OpenSSL headers and `pkg-config`; runtime images need OpenSSL
+and CA certificates. Windows uses Schannel and macOS uses Security Framework.
+Cross-compilation and static images need an appropriate target OpenSSL
+configuration. See the
 [0.48 migration](../../../MIGRATION.md#0470-to-0480-sql-server-platform-tls).
+With the `mssql-rustls` feature, SQL Server uses `rustls` with `ring` (honoring
+any process-installed `CryptoProvider::install_default()`), pulling no
+`aws-lc-sys`, `openssl-sys`, or `native-tls`.
 
 ### Transport security
 
@@ -299,8 +326,13 @@ clear. The ORM treats an omitted `Encrypt` as `Encrypt=true`.
 
 Use the server's real DNS name. To trust a private root, install it in the
 platform store, or add `TrustServerCertificateCA=/absolute/path/ca.pem` to the
-connection string. PEM, CRT and DER are supported, hostname validation stays
-on, and the file adds to platform trust rather than pinning an exclusive root.
+connection string. PEM, CRT and DER are supported and hostname validation stays
+on (`mssql` adds the file to platform trust; `mssql-rustls` uses the configured
+CA via `trust_cert_ca(..)`). Under `mssql-rustls`, default certificate trust
+loads and caches system CA certificates once and returns a TLS error (without
+panicking) if no OS CA certificates are installed—for example in minimal or
+distroless containers without `ca-certificates`—unless an explicit CA is
+supplied via `TrustServerCertificateCA` / `trust_cert_ca(..)`.
 
 Before connecting, the ADO constructors (`MssqlPool::connect_ado*`,
 `Database::connect_ado*` and `MssqlQueryNotificationConnection::connect_ado*`)

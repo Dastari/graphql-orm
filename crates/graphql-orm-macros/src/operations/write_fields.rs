@@ -6,7 +6,9 @@ use super::sql_binds::{
 };
 use super::subscriptions::changed_where_field;
 use super::upsert::{ResolvedUpsertBoundKey, ResolvedUpsertConfig};
-use crate::backend::{BackendKind, backend_render_identifier_path};
+use crate::backend::{
+    BackendKind, backend_delimit_identifier, backend_placeholder, backend_render_identifier_path,
+};
 use crate::entity::{
     decimal_definition_tokens, is_bool_type, is_byte_vec_type, is_option_type,
     is_serde_json_value_or_option, is_uuid_type, is_vec_type, option_inner_type,
@@ -18,13 +20,83 @@ use quote::quote;
 use syn::spanned::Spanned;
 use syn::{DeriveInput, Field};
 
+/// Single write-path helper for fields declaring `sort_normalizer = Path`.
+///
+/// Every generated INSERT, UPSERT (insert and update branches), and UPDATE
+/// assignment emits the shadow column immediately after the source column from
+/// the same post-`WriteInputTransform` input value.
+struct SortKeyWriteSpec<'a> {
+    shadow_col: String,
+    shadow_col_sql: String,
+    normalizer: &'a syn::Path,
+    is_option: bool,
+}
+
+impl<'a> SortKeyWriteSpec<'a> {
+    fn from_field(
+        backend: BackendKind,
+        db_col: &str,
+        field_type: &syn::Type,
+        meta: &'a crate::entity::FieldMetadata,
+    ) -> Option<Self> {
+        let normalizer = meta.sort_normalizer.as_ref()?;
+        let shadow_col = meta.resolved_sort_column(db_col)?;
+        let shadow_col_sql = backend_render_identifier_path(backend, &shadow_col);
+        Some(Self {
+            shadow_col,
+            shadow_col_sql,
+            normalizer,
+            is_option: is_option_type(field_type),
+        })
+    }
+
+    fn push_insert_bind(&self, field_name: &syn::Ident) -> proc_macro2::TokenStream {
+        let normalizer = self.normalizer;
+        if self.is_option {
+            quote! {
+                bind_values.push(::graphql_orm::graphql::orm::__sort_key_sql_value::<#normalizer>(
+                    input.#field_name.as_deref(),
+                ));
+            }
+        } else {
+            quote! {
+                bind_values.push(
+                    ::graphql_orm::graphql::orm::__sort_key_sql_value_non_null::<#normalizer>(
+                        input.#field_name.as_str(),
+                    ),
+                );
+            }
+        }
+    }
+
+    fn push_update_assignment(&self) -> proc_macro2::TokenStream {
+        let shadow_col = &self.shadow_col;
+        let shadow_set_clause_lit = format!("{} = ?", self.shadow_col_sql);
+        let normalizer = self.normalizer;
+        let bind_expr = if self.is_option {
+            quote! {
+                ::graphql_orm::graphql::orm::__sort_key_sql_value::<#normalizer>(val.as_deref())
+            }
+        } else {
+            quote! {
+                ::graphql_orm::graphql::orm::__sort_key_sql_value_non_null::<#normalizer>(
+                    val.as_str(),
+                )
+            }
+        };
+        quote! {
+            changed_fields.push(#shadow_col);
+            set_clauses.push(::std::string::String::from(#shadow_set_clause_lit));
+            values.push(#bind_expr);
+        }
+    }
+}
+
 pub(super) struct WriteFieldsInput<'a> {
     pub(super) input: &'a DeriveInput,
     pub(super) fields: &'a syn::punctuated::Punctuated<Field, syn::token::Comma>,
     pub(super) backend: BackendKind,
     pub(super) struct_name: &'a syn::Ident,
-    pub(super) entity_name_lit: &'a str,
-    pub(super) backend_marker: &'a proc_macro2::TokenStream,
     pub(super) update_input: &'a syn::Ident,
     pub(super) sql_table_name: &'a str,
     pub(super) graphql_rename_fields: Option<&'a str>,
@@ -64,13 +136,17 @@ pub(super) struct WriteFieldsPlan {
     pub(super) nested_input_conversion: Vec<proc_macro2::TokenStream>,
     pub(super) nested_context_bindings: Vec<proc_macro2::TokenStream>,
     pub(super) update_assignment_helpers: proc_macro2::TokenStream,
+    pub(super) update_assignments_shared_with_graphql: bool,
     pub(super) update_assignments_repo_call: proc_macro2::TokenStream,
     pub(super) update_assignments_graphql_call: proc_macro2::TokenStream,
-    pub(super) has_updated_at_column: bool,
+    pub(super) upsert_clock_expr: Option<&'static str>,
     pub(super) upsert_clock: proc_macro2::TokenStream,
     pub(super) repository_updated_at: proc_macro2::TokenStream,
     pub(super) graphql_updated_at: proc_macro2::TokenStream,
     pub(super) insert_sql: String,
+    pub(super) upsert_insert_columns: Vec<String>,
+    pub(super) upsert_insert_values_numbered: Vec<String>,
+    pub(super) upsert_update_columns: Vec<String>,
     pub(super) create_mutation_field_literals: Vec<syn::LitStr>,
     pub(super) created_pk_init: proc_macro2::TokenStream,
     pub(super) prepend_pk_bind: proc_macro2::TokenStream,
@@ -88,8 +164,6 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         fields,
         backend,
         struct_name,
-        entity_name_lit,
-        backend_marker,
         update_input,
         sql_table_name,
         graphql_rename_fields,
@@ -158,8 +232,9 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
 
     let mut changed_where_fields = Vec::new();
     for field in fields {
-        // The operations derive reaches this loop only for syn::Fields::Named.
-        let field_name = field.ident.as_ref().unwrap();
+        let field_name = field.ident.as_ref().ok_or_else(|| {
+            syn::Error::new_spanned(field, "GraphQLOperations requires named fields")
+        })?;
         let field_type = &field.ty;
         let meta = parse_field_metadata(field)?;
         let rust_name = field_name.to_string();
@@ -198,6 +273,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
 
         let db_col = meta.db_column.clone().unwrap_or_else(|| rust_name.clone());
         let db_col_sql = backend_render_identifier_path(backend, &db_col);
+        let sort_key_spec = SortKeyWriteSpec::from_field(backend, &db_col, field_type, &meta);
         let is_json_like_field = meta.is_json_field || meta.spatial.is_some();
         // One rule on every generated write path: the field write decision is
         // asked for each field written, with its declared key or `None`.
@@ -434,6 +510,11 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                         &meta,
                         quote! { ::graphql_orm::sqlx::Error },
                     ));
+                    if let Some(ref sort_key) = sort_key_spec {
+                        upsert_update_columns.push(sort_key.shadow_col.clone());
+                        upsert_change_fields.push(sort_key.shadow_col.clone());
+                        upsert_change_binds_repo.push(sort_key.push_insert_bind(field_name));
+                    }
                 }
             }
 
@@ -627,6 +708,13 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 insert_binds_graphql.push(bind_tokens.clone());
                 insert_binds_repo.push(bind_tokens);
             }
+            if let Some(ref sort_key) = sort_key_spec {
+                insert_columns.push(sort_key.shadow_col.clone());
+                insert_value_exprs.push("?".to_string());
+                let key_bind = sort_key.push_insert_bind(field_name);
+                insert_binds_graphql.push(key_bind.clone());
+                insert_binds_repo.push(key_bind);
+            }
         } else if include_generated_default_in_create {
             insert_default_columns.push(db_col.clone());
             insert_default_exprs.push(
@@ -750,12 +838,14 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 });
             }
 
+            let set_clause_lit = format!("{db_col_sql} = ?");
             if let Some(spatial) = &meta.spatial {
                 let spatial_value_expr = if backend == BackendKind::Postgres {
                     format!("ST_SetSRID(ST_GeomFromGeoJSON(?::jsonb), {})", spatial.srid)
                 } else {
                     "?".to_string()
                 };
+                let spatial_set_clause_lit = format!("{db_col_sql} = {spatial_value_expr}");
                 let geometry_type = spatial_geometry_type_tokens(
                     &spatial.geometry_type,
                     proc_macro2::Span::call_site(),
@@ -765,7 +855,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     update_field_checks_graphql.push(quote! {
                         if let ::std::option::Option::Some(ref val) = input.#field_name {
                             changed_fields.push(#db_col);
-                            set_clauses.push(::std::format!("{} = {}", #db_col_sql, #spatial_value_expr));
+                            set_clauses.push(::std::string::String::from(#spatial_set_clause_lit));
                             match val {
                                 ::std::option::Option::Some(value) => values.push(
                                     #struct_name::__gom_spatial_sql_value::<::graphql_orm::async_graphql::Error>(
@@ -780,7 +870,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     update_field_checks_repo.push(quote! {
                         if let ::std::option::Option::Some(ref val) = input.#field_name {
                             changed_fields.push(#db_col);
-                            set_clauses.push(::std::format!("{} = {}", #db_col_sql, #spatial_value_expr));
+                            set_clauses.push(::std::string::String::from(#spatial_set_clause_lit));
                             match val {
                                 ::std::option::Option::Some(value) => values.push(
                                     #struct_name::__gom_spatial_sql_value::<::graphql_orm::sqlx::Error>(
@@ -796,7 +886,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     update_field_checks_graphql.push(quote! {
                         if let ::std::option::Option::Some(ref val) = input.#field_name {
                             changed_fields.push(#db_col);
-                            set_clauses.push(::std::format!("{} = {}", #db_col_sql, #spatial_value_expr));
+                            set_clauses.push(::std::string::String::from(#spatial_set_clause_lit));
                             values.push(
                                 #struct_name::__gom_spatial_sql_value::<::graphql_orm::async_graphql::Error>(
                                     val,
@@ -808,7 +898,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     update_field_checks_repo.push(quote! {
                         if let ::std::option::Option::Some(ref val) = input.#field_name {
                             changed_fields.push(#db_col);
-                            set_clauses.push(::std::format!("{} = {}", #db_col_sql, #spatial_value_expr));
+                            set_clauses.push(::std::string::String::from(#spatial_set_clause_lit));
                             values.push(
                                 #struct_name::__gom_spatial_sql_value::<::graphql_orm::sqlx::Error>(
                                     val,
@@ -824,7 +914,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     let update_tokens = quote! {
                         if let ::std::option::Option::Some(ref val) = input.#field_name {
                             changed_fields.push(#db_col);
-                            set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                            set_clauses.push(::std::string::String::from(#set_clause_lit));
                             match val {
                                 ::std::option::Option::Some(b) => values.push(#struct_name::__gom_bool_sql_value(*b)),
                                 ::std::option::Option::None => values.push(::graphql_orm::graphql::orm::SqlValue::BoolNull),
@@ -838,7 +928,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     let update_tokens = quote! {
                         if let ::std::option::Option::Some(ref val) = input.#field_name {
                             changed_fields.push(#db_col);
-                            set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                            set_clauses.push(::std::string::String::from(#set_clause_lit));
                             values.push(#struct_name::__gom_bool_sql_value(*val));
                         }
                     };
@@ -852,7 +942,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     update_field_checks_graphql.push(quote! {
                         if let ::std::option::Option::Some(ref val) = input.#field_name {
                             changed_fields.push(#db_col);
-                            set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                            set_clauses.push(::std::string::String::from(#set_clause_lit));
                             match val {
                                 ::std::option::Option::Some(value) => values.push(::graphql_orm::graphql::orm::json_sql_value::<_, ::graphql_orm::async_graphql::Error>(value)?),
                                 ::std::option::Option::None => values.push(::graphql_orm::graphql::orm::SqlValue::JsonNull),
@@ -862,7 +952,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     update_field_checks_repo.push(quote! {
                         if let ::std::option::Option::Some(ref val) = input.#field_name {
                             changed_fields.push(#db_col);
-                            set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                            set_clauses.push(::std::string::String::from(#set_clause_lit));
                             match val {
                                 ::std::option::Option::Some(value) => values.push(::graphql_orm::graphql::orm::json_sql_value::<_, ::graphql_orm::sqlx::Error>(value)?),
                                 ::std::option::Option::None => values.push(::graphql_orm::graphql::orm::SqlValue::JsonNull),
@@ -873,14 +963,14 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     update_field_checks_graphql.push(quote! {
                         if let ::std::option::Option::Some(ref val) = input.#field_name {
                             changed_fields.push(#db_col);
-                            set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                            set_clauses.push(::std::string::String::from(#set_clause_lit));
                             values.push(::graphql_orm::graphql::orm::json_sql_value::<_, ::graphql_orm::async_graphql::Error>(val)?);
                         }
                     });
                     update_field_checks_repo.push(quote! {
                         if let ::std::option::Option::Some(ref val) = input.#field_name {
                             changed_fields.push(#db_col);
-                            set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                            set_clauses.push(::std::string::String::from(#set_clause_lit));
                             values.push(::graphql_orm::graphql::orm::json_sql_value::<_, ::graphql_orm::sqlx::Error>(val)?);
                         }
                     });
@@ -890,7 +980,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     let update_tokens = quote! {
                         if let ::std::option::Option::Some(ref val) = input.#field_name {
                             changed_fields.push(#db_col);
-                            set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                            set_clauses.push(::std::string::String::from(#set_clause_lit));
                             match val {
                                 ::std::option::Option::Some(v) => values.push(::graphql_orm::graphql::orm::SqlValue::Uuid(*v)),
                                 ::std::option::Option::None => values.push(::graphql_orm::graphql::orm::SqlValue::UuidNull),
@@ -903,7 +993,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     let update_tokens = quote! {
                         if let ::std::option::Option::Some(ref val) = input.#field_name {
                             changed_fields.push(#db_col);
-                            set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                            set_clauses.push(::std::string::String::from(#set_clause_lit));
                             values.push(::graphql_orm::graphql::orm::SqlValue::Uuid(*val));
                         }
                     };
@@ -916,7 +1006,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     quote! {
                         if let ::std::option::Option::Some(ref value) = input.#field_name {
                             changed_fields.push(#db_col);
-                            set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                            set_clauses.push(::std::string::String::from(#set_clause_lit));
                             match value {
                                 ::std::option::Option::Some(value) => values.push(
                                     ::graphql_orm::graphql::orm::decimal_sql_value::<::graphql_orm::async_graphql::Error>(*value, #definition)?
@@ -929,7 +1019,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     quote! {
                         if let ::std::option::Option::Some(value) = input.#field_name {
                             changed_fields.push(#db_col);
-                            set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                            set_clauses.push(::std::string::String::from(#set_clause_lit));
                             values.push(
                                 ::graphql_orm::graphql::orm::decimal_sql_value::<::graphql_orm::async_graphql::Error>(value, #definition)?
                             );
@@ -940,7 +1030,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     quote! {
                         if let ::std::option::Option::Some(ref value) = input.#field_name {
                             changed_fields.push(#db_col);
-                            set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                            set_clauses.push(::std::string::String::from(#set_clause_lit));
                             match value {
                                 ::std::option::Option::Some(value) => values.push(
                                     ::graphql_orm::graphql::orm::decimal_sql_value::<::graphql_orm::sqlx::Error>(*value, #definition)?
@@ -953,7 +1043,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     quote! {
                         if let ::std::option::Option::Some(value) = input.#field_name {
                             changed_fields.push(#db_col);
-                            set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                            set_clauses.push(::std::string::String::from(#set_clause_lit));
                             values.push(
                                 ::graphql_orm::graphql::orm::decimal_sql_value::<::graphql_orm::sqlx::Error>(value, #definition)?
                             );
@@ -984,7 +1074,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 let update_tokens = quote! {
                     if let ::std::option::Option::Some(ref val) = input.#field_name {
                         changed_fields.push(#db_col);
-                        set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                        set_clauses.push(::std::string::String::from(#set_clause_lit));
                         match val {
                             ::std::option::Option::Some(v) => values.push(#integer_bind),
                             ::std::option::Option::None => values.push(::graphql_orm::graphql::orm::SqlValue::IntNull),
@@ -1001,7 +1091,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 let update_tokens = quote! {
                     if let ::std::option::Option::Some(ref val) = input.#field_name {
                         changed_fields.push(#db_col);
-                        set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                        set_clauses.push(::std::string::String::from(#set_clause_lit));
                         match val {
                             ::std::option::Option::Some(v) => values.push(::graphql_orm::graphql::orm::SqlValue::Float((*v).into())),
                             ::std::option::Option::None => values.push(::graphql_orm::graphql::orm::SqlValue::FloatNull),
@@ -1016,7 +1106,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 let update_tokens = quote! {
                     if let ::std::option::Option::Some(ref val) = input.#field_name {
                         changed_fields.push(#db_col);
-                        set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                        set_clauses.push(::std::string::String::from(#set_clause_lit));
                         match val {
                             ::std::option::Option::Some(v) => values.push(::graphql_orm::graphql::orm::SqlValue::Bytes(v.clone())),
                             ::std::option::Option::None => values.push(::graphql_orm::graphql::orm::SqlValue::BytesNull),
@@ -1029,15 +1119,20 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 // Field type is already Option<T>, update type is Option<Option<T>>
                 let value_expr = scalar_text_bind_tokens(field_type, &meta, quote! { v });
                 let null_expr = scalar_null_bind_tokens(&meta);
+                let sort_key_update = sort_key_spec
+                    .as_ref()
+                    .map(SortKeyWriteSpec::push_update_assignment)
+                    .unwrap_or_default();
 
                 let update_tokens = quote! {
                     if let ::std::option::Option::Some(ref val) = input.#field_name {
                         changed_fields.push(#db_col);
-                        set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                        set_clauses.push(::std::string::String::from(#set_clause_lit));
                         match val {
                             ::std::option::Option::Some(v) => values.push(#value_expr),
                             ::std::option::Option::None => values.push(#null_expr),
                         }
+                        #sort_key_update
                     }
                 };
                 update_field_checks_graphql.push(update_tokens.clone());
@@ -1052,7 +1147,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 let update_tokens = quote! {
                     if let ::std::option::Option::Some(ref val) = input.#field_name {
                         changed_fields.push(#db_col);
-                        set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                        set_clauses.push(::std::string::String::from(#set_clause_lit));
                         values.push(#integer_bind);
                     }
                 };
@@ -1064,7 +1159,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 let update_tokens = quote! {
                     if let ::std::option::Option::Some(ref val) = input.#field_name {
                         changed_fields.push(#db_col);
-                        set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                        set_clauses.push(::std::string::String::from(#set_clause_lit));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Float((*val).into()));
                     }
                 };
@@ -1074,7 +1169,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 let update_tokens = quote! {
                     if let ::std::option::Option::Some(ref val) = input.#field_name {
                         changed_fields.push(#db_col);
-                        set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                        set_clauses.push(::std::string::String::from(#set_clause_lit));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Bytes(val.clone()));
                     }
                 };
@@ -1083,12 +1178,17 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
             } else {
                 // Field type is T, update type is Option<T>
                 let value_expr = scalar_text_bind_tokens(field_type, &meta, quote! { val });
+                let sort_key_update = sort_key_spec
+                    .as_ref()
+                    .map(SortKeyWriteSpec::push_update_assignment)
+                    .unwrap_or_default();
 
                 let update_tokens = quote! {
                     if let ::std::option::Option::Some(ref val) = input.#field_name {
                         changed_fields.push(#db_col);
-                        set_clauses.push(::std::format!("{} = ?", #db_col_sql));
+                        set_clauses.push(::std::string::String::from(#set_clause_lit));
                         values.push(#value_expr);
+                        #sort_key_update
                     }
                 };
                 update_field_checks_graphql.push(update_tokens.clone());
@@ -1194,25 +1294,6 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
             const __GOM_UPDATE_FIELDS: &'static [
                 ::graphql_orm::graphql::orm::GeneratedUpdateField<#update_input>
             ] = &[#(#shared_update_fields),*];
-
-            /// Asks the repository field write decision for every field a
-            /// repository update supplies. Emitted once per entity and called
-            /// by every repository update path, before the assignments.
-            #[doc(hidden)]
-            #[allow(dead_code, unused_variables)]
-            async fn __gom_authorize_repository_update_field_writes(
-                db: &::graphql_orm::db::Database<#backend_marker>,
-                __gom_existing: ::std::option::Option<&(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)>,
-                input: &#update_input,
-            ) -> ::graphql_orm::Result<()> {
-                ::graphql_orm::graphql::orm::__apply_repository_update_fields::<#backend_marker, #update_input>(
-                    db,
-                    #entity_name_lit,
-                    __gom_existing,
-                    input,
-                    Self::__GOM_UPDATE_FIELDS,
-                ).await
-            }
         }
     };
     let update_assignments_repo_call = quote! {
@@ -1247,44 +1328,46 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         }
     };
 
-    let updated_at_assignment = match backend {
-        BackendKind::Mssql => "[updated_at] = {}",
-        BackendKind::Sqlite | BackendKind::Postgres => r#""updated_at" = {}"#,
-    };
-    let updated_at_meta = fields.iter().find_map(|field| {
-        let ident = field.ident.as_ref()?;
-        let meta = parse_field_metadata(field).ok()?;
-        meta.timestamp_behavior(&ident.to_string())
+    let current_updated_at_expr = crate::entity::current_updated_at_expr(backend, fields)?;
+    let updated_at_col_quoted = backend_delimit_identifier(backend, "updated_at");
+    let mut updated_at_meta = None;
+    for field in fields {
+        let Some(ident) = field.ident.as_ref() else {
+            continue;
+        };
+        let meta = parse_field_metadata(field)?;
+        if meta
+            .timestamp_behavior(&ident.to_string())
             .update_updated_at
-            .then_some(meta)
-    });
+        {
+            updated_at_meta = Some(meta);
+            break;
+        }
+    }
     let has_updated_at_column = updated_at_meta.is_some();
-    let upsert_clock = match updated_at_meta {
+    let upsert_clock_expr = match updated_at_meta {
         Some(meta) if meta.time_offset_datetime || meta.mssql_type.is_some() => {
-            quote! { ::std::option::Option::Some(#struct_name::__gom_current_updated_at_expr()) }
+            Some(current_updated_at_expr)
         }
         // Unmapped fields retain the historical upsert clock.
-        Some(_) => {
-            let epoch = crate::backend::backend_current_epoch_expr(backend);
-            quote! { ::std::option::Option::Some(#epoch) }
-        }
+        Some(_) => Some(crate::backend::backend_current_epoch_expr(backend)),
+        None => None,
+    };
+    let upsert_clock = match upsert_clock_expr {
+        Some(expr) => quote! { ::std::option::Option::Some(#expr) },
         None => quote! { ::std::option::Option::None },
     };
 
-    let implicit_updated_at = |target: proc_macro2::TokenStream| {
-        if has_updated_at_column {
-            quote! {
-                set_clauses.push(::std::format!(
-                    #updated_at_assignment,
-                    #target::__gom_current_updated_at_expr(),
-                ));
-            }
-        } else {
-            quote! {}
+    let updated_at_set_lit = format!("{updated_at_col_quoted} = {current_updated_at_expr}");
+    let implicit_updated_at = if has_updated_at_column {
+        quote! {
+            set_clauses.push(::std::string::String::from(#updated_at_set_lit));
         }
+    } else {
+        quote! {}
     };
-    let repository_updated_at = implicit_updated_at(quote! { Self });
-    let graphql_updated_at = implicit_updated_at(quote! { #struct_name });
+    let repository_updated_at = implicit_updated_at.clone();
+    let graphql_updated_at = implicit_updated_at;
 
     if upsert_config.is_some() && upsert_update_columns.is_empty() && !has_updated_at_column {
         return Err(syn::Error::new(
@@ -1293,40 +1376,40 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         ));
     }
 
-    // Build INSERT SQL template
-    let insert_sql = if auto_generated_pk {
-        let mut columns = vec![pk_column.to_string()];
-        columns.extend(insert_default_columns.iter().cloned());
-        columns.extend(insert_columns.iter().cloned());
-        let mut placeholders = vec!["?".to_string()];
-        placeholders.extend(insert_default_exprs.iter().cloned());
-        placeholders.extend(insert_value_exprs.iter().cloned());
-        format!(
-            "INSERT INTO {} ({}) VALUES ({})",
-            sql_table_name,
-            columns
-                .iter()
-                .map(|column| backend_render_identifier_path(backend, column))
-                .collect::<Vec<_>>()
-                .join(", "),
-            placeholders.join(", ")
-        )
-    } else {
-        let mut columns = insert_default_columns.clone();
-        columns.extend(insert_columns.iter().cloned());
-        let mut placeholders = insert_default_exprs.clone();
-        placeholders.extend(insert_value_exprs.iter().cloned());
-        format!(
-            "INSERT INTO {} ({}) VALUES ({})",
-            sql_table_name,
-            columns
-                .iter()
-                .map(|column| backend_render_identifier_path(backend, column))
-                .collect::<Vec<_>>()
-                .join(", "),
-            placeholders.join(", ")
-        )
+    // Build INSERT SQL template with backend-native placeholders (`?`, `$1..$N`, `@P1..@PN`).
+    let mut placeholder_index = 1usize;
+    let mut next_placeholder = || {
+        let current = placeholder_index;
+        placeholder_index += 1;
+        backend_placeholder(backend, current)
     };
+    let mut upsert_insert_columns: Vec<String> = Vec::new();
+    let mut upsert_insert_values: Vec<String> = Vec::new();
+    let mut upsert_insert_values_numbered: Vec<String> = Vec::new();
+    if auto_generated_pk {
+        upsert_insert_columns.push(pk_column.to_string());
+        upsert_insert_values.push("?".to_string());
+        upsert_insert_values_numbered.push(next_placeholder());
+    }
+    upsert_insert_columns.extend(insert_default_columns.iter().cloned());
+    upsert_insert_values.extend(insert_default_exprs.iter().cloned());
+    upsert_insert_values_numbered.extend(insert_default_exprs.iter().cloned());
+    upsert_insert_columns.extend(insert_columns.iter().cloned());
+    upsert_insert_values.extend(insert_value_exprs.iter().cloned());
+    for expr in &insert_value_exprs {
+        let placeholder = next_placeholder();
+        upsert_insert_values_numbered.push(expr.replacen('?', &placeholder, 1));
+    }
+    let insert_sql = format!(
+        "INSERT INTO {} ({}) VALUES ({})",
+        sql_table_name,
+        upsert_insert_columns
+            .iter()
+            .map(|column| backend_render_identifier_path(backend, column))
+            .collect::<Vec<_>>()
+            .join(", "),
+        upsert_insert_values_numbered.join(", ")
+    );
     let create_mutation_fields = if auto_generated_pk {
         let mut fields = vec![pk_column.to_string()];
         fields.extend(insert_columns.iter().cloned());
@@ -1373,22 +1456,6 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
             )
         })
         .collect();
-    let (upsert_insert_columns, upsert_insert_values): (Vec<String>, Vec<String>) =
-        if auto_generated_pk {
-            let mut columns = vec![pk_column.to_string()];
-            columns.extend(insert_default_columns.iter().cloned());
-            columns.extend(insert_columns.iter().cloned());
-            let mut values = vec!["?".to_string()];
-            values.extend(insert_default_exprs.iter().cloned());
-            values.extend(insert_value_exprs.iter().cloned());
-            (columns, values)
-        } else {
-            let mut columns = insert_default_columns.clone();
-            columns.extend(insert_columns.iter().cloned());
-            let mut values = insert_default_exprs.clone();
-            values.extend(insert_value_exprs.iter().cloned());
-            (columns, values)
-        };
     let upsert_insert_column_literals: Vec<syn::LitStr> = upsert_insert_columns
         .iter()
         .map(|field| {
@@ -1464,13 +1531,17 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         nested_input_conversion,
         nested_context_bindings,
         update_assignment_helpers,
+        update_assignments_shared_with_graphql,
         update_assignments_repo_call,
         update_assignments_graphql_call,
-        has_updated_at_column,
+        upsert_clock_expr,
         upsert_clock,
         repository_updated_at,
         graphql_updated_at,
         insert_sql,
+        upsert_insert_columns,
+        upsert_insert_values_numbered,
+        upsert_update_columns,
         create_mutation_field_literals,
         created_pk_init,
         prepend_pk_bind,

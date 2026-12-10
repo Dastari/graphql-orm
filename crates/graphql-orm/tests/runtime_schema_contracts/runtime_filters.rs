@@ -1,6 +1,6 @@
 //! Checked intent, offline selection, and real SQL conformance on owned databases.
 use graphql_orm::graphql::orm::*;
-#[cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))))]
+#[cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))))]
 #[path = "../support/owned_postgres.rs"]
 mod owned_postgres;
 fn id(s: &str) -> FieldId {
@@ -460,8 +460,8 @@ fn implicit_and_grouping_is_preserved_without_inventing_flat_permissions() {
 }
 
 #[cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
 ))]
 mod sql_parity {
     use super::*;

@@ -1,11 +1,11 @@
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
 ))]
 use crate::ui;
 
-#[cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#[cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 #[test]
 fn host_timestamps_accept_public_and_string_fields_but_keep_schema_and_input_checks() {
     let cases = ui::test_cases();

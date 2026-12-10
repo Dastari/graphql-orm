@@ -90,7 +90,7 @@ def parse_contracts(commit: str) -> list[dict[str, str]]:
     contracts = (
         (
             "graphql-orm-ai-schema-module",
-            "crates/graphql-orm-ai/src/persistence.rs",
+            "crates/graphql-orm-ai/src/persistence/schema_module.rs",
             r'AI_SCHEMA_MODULE_VERSION:\s*&str\s*=\s*"([^"]+)"',
         ),
         (

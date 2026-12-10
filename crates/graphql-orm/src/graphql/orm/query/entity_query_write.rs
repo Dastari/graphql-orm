@@ -1,7 +1,7 @@
 use super::super::OrmBackend;
 use super::super::core::{DbAuthContext, SqlValue};
 use super::super::dialect::{DatabaseBackend, SqlDialect};
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::super::{MutationContext, MutationLimit, WriteBackend};
 use super::entity_query::EntityQuery;
 use super::expressions::{FilterExpression, SelectQuery};
@@ -97,7 +97,7 @@ where
     }
 
     /// [`Self::fetch_candidates_with_auth`] on a pinned transaction.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn fetch_candidates_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -130,7 +130,7 @@ where
     /// Preflight the whole candidate range a residual page can inspect before
     /// any payload or row callback. A callback may deny any row, so the range
     /// extends to the scan ceiling and its look-ahead row, or to exhaustion.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn preflight_candidate_scan(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -159,14 +159,14 @@ where
         Ok(())
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     fn payload_budget_error() -> sqlx::Error {
         use crate::graphql::errors::{OrmErrorCode, OrmPublicError, sqlx_error_from_public};
 
         sqlx_error_from_public(OrmPublicError::new(OrmErrorCode::InternalError))
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     async fn preflight_candidate_window(
         context: &mut MutationContext<'_, B>,
         mut selection: SelectQuery,
@@ -215,7 +215,7 @@ where
     }
 
     /// Execute a generated keyset window using the entity's configured order.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub async fn __fetch_keyset_window_in_transaction(
         context: &mut MutationContext<'_, B>,
@@ -313,7 +313,7 @@ where
         Ok((rows, total_count))
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub async fn fetch_all_in_transaction(
         &self,
@@ -326,7 +326,7 @@ where
         self.fetch_read_query_in_transaction(context).await
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn fetch_read_query_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -345,9 +345,27 @@ where
         self.apply_in_memory_filtering(rows, pagination, false)
     }
 
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+    pub(crate) async fn fetch_one_in_write_transaction(
+        &self,
+        transaction: &mut B::Transaction<'_>,
+    ) -> crate::Result<Option<T>>
+    where
+        B: WriteBackend,
+    {
+        let pagination = PaginationConfig::unbounded();
+        let rendered = self.render_select_with_config(pagination, false)?;
+        let rows =
+            B::fetch_rows_in_transaction(transaction, &rendered.sql, &rendered.values).await?;
+        Ok(self
+            .apply_in_memory_filtering(rows, pagination, false)?
+            .into_iter()
+            .next())
+    }
+
     /// Fetch rows used to authorize a subsequent mutation while acquiring the
     /// backend's portable write-decision lock on the same pinned transaction.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub async fn fetch_all_for_write_in_transaction(
         &self,
@@ -366,7 +384,7 @@ where
     }
 
     /// Fetch at most one write-decision row on the pinned transaction.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub async fn fetch_one_for_write_in_transaction(
         &self,
@@ -391,7 +409,7 @@ where
     /// caller never materializes more candidates than it asked for, and the
     /// primary-key order makes the limit portable and the lock order
     /// deterministic.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn fetch_write_candidates_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -444,7 +462,7 @@ where
     ///   per-row writes) may become scans.
     ///
     /// A table the session cannot see in the catalog keeps the single read.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn snapshot_write_candidates_key_index(
         context: &mut MutationContext<'_, B>,
     ) -> crate::Result<Option<String>>
@@ -517,7 +535,7 @@ where
     /// Returns the keys of the rows that also satisfy the residual in-memory
     /// predicates, and the number of rows read. Only for an entity with a
     /// single-column key.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn fetch_write_candidate_keys_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -574,7 +592,7 @@ where
     ///    locks only, and anything else the filter reads (a related table, a
     ///    policy table) is read and locked as the transaction's isolation
     ///    requires, as in the single locking read.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn lock_write_candidates_by_key_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -658,7 +676,7 @@ where
         Ok(locked)
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub async fn fetch_bounded_mutation_sentinel_in_transaction(
         &self,
@@ -675,7 +693,7 @@ where
     /// Read a bounded set-delete selection at the transaction's state-machine
     /// isolation. PostgreSQL serializability detects concurrent changes to
     /// deleted rows without requiring the caller to pass an UPDATE RLS policy.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn fetch_set_delete_sentinel_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -702,7 +720,7 @@ where
     /// purge can delete it, a retention transaction is serializable on
     /// PostgreSQL, and the purge refuses when the number of deleted rows
     /// differs from the number selected.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn fetch_retention_sentinel_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -715,7 +733,7 @@ where
             .await
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     async fn fetch_bounded_sentinel_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -769,7 +787,7 @@ where
         query.apply_in_memory_filtering(rows, pagination, false)
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub async fn fetch_one_in_transaction(
         &self,
@@ -785,7 +803,7 @@ where
             .next())
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub async fn count_in_transaction(
         &self,
@@ -799,7 +817,7 @@ where
             .await
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn count_with_visibility_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,

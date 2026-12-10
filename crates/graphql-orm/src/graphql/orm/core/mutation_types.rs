@@ -36,7 +36,7 @@ pub enum TransactionMode {
 }
 
 impl TransactionMode {
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) fn require_write(self) -> crate::Result<()> {
         super::super::ensure_sql_write_allowed()?;
         if self == Self::ReadSnapshot {
@@ -80,7 +80,7 @@ pub enum ReadSnapshotError {
 }
 
 impl ReadSnapshotError {
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) fn into_transaction_error(self) -> TransactionError {
         use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
         if let Self::Transaction(error) = self {

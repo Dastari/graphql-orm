@@ -1,0 +1,5 @@
+error: default_sort expects comma-separated columns with optional ASC or DESC
+ --> tests/ui/macro_hygiene_bad_default_sort.rs:7:20
+  |
+7 |     default_sort = "id ASC; DROP TABLE records"
+  |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^

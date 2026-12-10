@@ -1,0 +1,5 @@
+error: expected a single mssql_feature = "..." argument
+ --> tests/ui/backend_selected_duplicate_mssql_feature.rs:5:5
+  |
+5 |     mssql_feature = "mssql",
+  |     ^^^^^^^^^^^^^^^^^^^^^^^

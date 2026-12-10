@@ -824,6 +824,69 @@ mod default_sort_tests {
 
     #[cfg(feature = "sqlite")]
     #[test]
+    fn default_sort_rejects_empty_comments_separators_and_control_chars() {
+        for bad in [
+            "",
+            "   ",
+            "id ASC; DROP TABLE records",
+            "id ASC -- comment",
+            "id ASC /* comment */",
+            "id ASC */",
+            "id\0ASC",
+        ] {
+            let input: DeriveInput = parse_quote! {
+                #[graphql_entity(backend = "sqlite", table = "records", default_sort = #bad)]
+                struct Record {
+                    #[primary_key]
+                    id: String,
+                }
+            };
+            let err = generate_graphql_entity(&input)
+                .expect_err(&format!("expected default_sort `{bad:?}` to fail"))
+                .to_string();
+            assert!(
+                err.contains("default_sort expects comma-separated columns"),
+                "{bad:?}: {err}"
+            );
+        }
+
+        for ok in ["id\nASC", "id\tDESC,\r\n  id ASC"] {
+            let input: DeriveInput = parse_quote! {
+                #[graphql_entity(backend = "sqlite", table = "records", default_sort = #ok)]
+                struct Record {
+                    #[primary_key]
+                    id: String,
+                }
+            };
+            generate_graphql_entity(&input).unwrap_or_else(|err| {
+                panic!("expected multi-line default_sort `{ok:?}` to succeed: {err}")
+            });
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn spatial_rejects_unknown_nested_option() {
+        let input: DeriveInput = syn::parse_quote! {
+            #[graphql_entity(backend = "postgres", table = "places")]
+            struct Place {
+                #[primary_key]
+                id: String,
+                #[graphql_orm(spatial(kind = "geometry", unknown_flag))]
+                location: serde_json::Value,
+            }
+        };
+        let err = generate_graphql_entity(&input)
+            .expect_err("unknown spatial option must fail")
+            .to_string();
+        assert!(
+            err.contains("unsupported spatial option; expected kind, geometry_type, srid, index, or index_method"),
+            "{err}"
+        );
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
     fn implicit_id_key_uses_its_physical_column() {
         let input: DeriveInput = parse_quote! {
             #[graphql_entity(backend = "sqlite", table = "records")]
@@ -2041,6 +2104,214 @@ mod scalar_object_tests {
                     .unwrap()
                     .starts_with("false &&"),
                 "relations RelationMetadata must be unreadable for {struct_attr} / {field_attr}: {rel_meta}"
+            );
+        }
+    }
+
+    #[test]
+    fn schema_only_and_full_share_identical_metadata_trait_impls() {
+        let make = |extra: &str| {
+            let input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(table = "shared_records", plural = "SharedRecords"{extra})]
+                struct SharedRecord {{
+                    #[primary_key]
+                    #[sortable]
+                    id: String,
+                    title: String,
+                }}
+                "#
+            ))
+            .unwrap();
+            generate_graphql_entity(&input).unwrap().to_string()
+        };
+        let full = make("");
+        let schema_only = make(", schema_only = true");
+
+        for trait_header in [
+            "impl :: graphql_orm :: graphql :: orm :: DatabaseEntity for SharedRecord",
+            "impl :: graphql_orm :: graphql :: orm :: DatabaseSchema for SharedRecord",
+            "impl :: graphql_orm :: graphql :: orm :: EntityRelations for SharedRecord",
+            "impl :: graphql_orm :: graphql :: orm :: Entity for SharedRecord",
+            "impl :: graphql_orm :: graphql :: orm :: GraphqlSemanticResultTypeMetadata for SharedRecord",
+        ] {
+            assert!(
+                full.contains(trait_header),
+                "full output missing `{trait_header}`"
+            );
+            assert!(
+                schema_only.contains(trait_header),
+                "schema_only output missing `{trait_header}`"
+            );
+        }
+
+        // schema_only omits query/filter/row-decode and full-entity-only Entity methods.
+        assert!(!schema_only.contains("SharedRecordWhereInput"));
+        assert!(!schema_only.contains("FromSqlRow"));
+        assert!(!schema_only.contains("fn repository_policy_record"));
+        assert!(full.contains("SharedRecordWhereInput"));
+        assert!(full.contains("FromSqlRow"));
+        assert!(full.contains("fn repository_policy_record"));
+
+        // Dead __gom_rebind_sql helper is no longer emitted on entities.
+        assert!(!full.contains("__gom_rebind_sql"));
+        assert!(!schema_only.contains("__gom_rebind_sql"));
+    }
+
+    #[test]
+    fn plain_entity_has_zero_sort_key_overhead() {
+        let input: DeriveInput = syn::parse_str(
+            r#"
+            #[graphql_entity(table = "plain_devices", plural = "PlainDevices", backend = "sqlite")]
+            struct PlainDevice {
+                #[primary_key]
+                #[sortable]
+                id: String,
+                #[sortable]
+                ip_address: Option<String>,
+            }
+            "#,
+        )
+        .unwrap();
+        let generated = generate_graphql_entity(&input).unwrap().to_string();
+        assert!(
+            !generated.contains("SortKeyedEntity"),
+            "plain entity must not emit SortKeyedEntity: {generated}"
+        );
+        assert!(
+            !generated.contains("__sort"),
+            "plain entity must not emit shadow __sort column: {generated}"
+        );
+        assert!(
+            !generated.contains("__gom_has_sort_keys"),
+            "plain entity must not emit __gom_has_sort_keys: {generated}"
+        );
+    }
+
+    #[test]
+    fn sort_normalizer_emits_shadow_metadata_and_routes_ordering_across_backends() {
+        let lanes: &[(&str, &str, &str)] = &[
+            #[cfg(feature = "sqlite")]
+            ("sqlite", "DatabaseBackend :: Sqlite", "ip_address__sort"),
+            #[cfg(feature = "postgres")]
+            (
+                "postgres",
+                "DatabaseBackend :: Postgres",
+                "ip_address__sort",
+            ),
+            #[cfg(feature = "mssql")]
+            ("mssql", "DatabaseBackend :: Mssql", "[ip_address__sort]"),
+        ];
+        assert!(!lanes.is_empty());
+
+        for &(backend, expected_backend_token, expected_order_col) in lanes {
+            let input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(table = "devices", plural = "Devices", backend = "{backend}")]
+                struct Device {{
+                    #[primary_key]
+                    #[sortable]
+                    id: String,
+                    #[sortable]
+                    #[backup(redact)]
+                    #[graphql_orm(sort_normalizer = graphql_orm::graphql::orm::IpAddrSortNormalizer)]
+                    ip_address: Option<String>,
+                }}
+                "#
+            ))
+            .unwrap();
+            let generated = generate_graphql_entity(&input).unwrap().to_string();
+            assert!(
+                generated.contains(
+                    "impl :: graphql_orm :: graphql :: orm :: SortKeyedEntity for Device"
+                ),
+                "missing SortKeyedEntity for {backend}"
+            );
+            assert!(
+                generated.contains("fn __gom_has_sort_keys () -> bool { true }"),
+                "missing __gom_has_sort_keys for {backend}"
+            );
+            assert!(
+                generated.contains(expected_backend_token),
+                "missing {expected_backend_token} in __sort_key_sql_type for {backend}"
+            );
+            // Shadow column is absent from SELECT column_names().
+            let col_names_start = generated
+                .find("fn column_names")
+                .expect("column_names emitted");
+            let col_names_end = generated[col_names_start..].find('}').unwrap() + col_names_start;
+            let col_names_fn = &generated[col_names_start..col_names_end];
+            assert!(
+                !col_names_fn.contains("ip_address__sort"),
+                "shadow column leaked into column_names for {backend}: {col_names_fn}"
+            );
+            // GeneratedRelationReadability::COLUMNS lists shadow as unreadable.
+            assert!(
+                generated.contains("(\"ip_address__sort\" , false)"),
+                "missing unreadable shadow entry in GeneratedRelationReadability for {backend}"
+            );
+            // Backup policy for redact source becomes Exclude on shadow.
+            assert!(
+                generated.contains("ColumnBackupPolicy :: Exclude"),
+                "shadow column must exclude redacted source from backups for {backend}"
+            );
+            // OrderBy routes to shadow column.
+            let order_start = generated
+                .find("fn to_sql_order")
+                .expect("to_sql_order emitted");
+            let order_end = generated[order_start..]
+                .find("fn referenced_fields")
+                .unwrap()
+                + order_start;
+            let order_fn = &generated[order_start..order_end];
+            assert!(
+                order_fn.contains(expected_order_col),
+                "to_sql_order must route to {expected_order_col} for {backend}: {order_fn}"
+            );
+        }
+    }
+
+    #[test]
+    fn sort_normalizer_sanitizes_schema_qualified_table_in_shadow_index_name() {
+        let lanes: &[(&str, &str, &str)] = &[
+            #[cfg(feature = "sqlite")]
+            ("sqlite", "devices", "idx_devices_ip_address__sort"),
+            #[cfg(feature = "postgres")]
+            (
+                "postgres",
+                "app.devices",
+                "idx_app_devices_ip_address__sort",
+            ),
+            #[cfg(feature = "mssql")]
+            ("mssql", "dbo.devices", "idx_dbo_devices_ip_address__sort"),
+        ];
+        assert!(!lanes.is_empty());
+
+        for &(backend, table, expected_index) in lanes {
+            let input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(table = "{table}", plural = "Devices", backend = "{backend}")]
+                struct Device {{
+                    #[primary_key]
+                    #[sortable]
+                    id: String,
+                    #[sortable]
+                    #[graphql_orm(sort_normalizer = graphql_orm::graphql::orm::IpAddrSortNormalizer)]
+                    ip_address: Option<String>,
+                }}
+                "#
+            ))
+            .unwrap();
+            let generated = generate_graphql_entity(&input).unwrap().to_string();
+            let expected_literal = format!("\"{expected_index}\"");
+            assert!(
+                generated.contains(&expected_literal),
+                "expected sanitized shadow index {expected_literal} for {backend} ({table}): {generated}"
+            );
+            assert!(
+                !generated.contains(&format!("\"idx_{table}_ip_address__sort\""))
+                    || !table.contains('.'),
+                "shadow index must not retain literal dots for {backend} ({table})"
             );
         }
     }

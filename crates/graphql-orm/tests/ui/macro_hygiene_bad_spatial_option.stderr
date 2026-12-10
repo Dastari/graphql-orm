@@ -1,0 +1,5 @@
+error: unsupported spatial option; expected kind, geometry_type, srid, index, or index_method
+ --> tests/ui/macro_hygiene_bad_spatial_option.rs:8:46
+  |
+8 |     #[graphql_orm(spatial(kind = "geometry", unknown_flag))]
+  |                                              ^^^^^^^^^^^^

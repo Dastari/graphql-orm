@@ -1,3 +1,7 @@
+use crate::backend::{
+    BackendKind, StaticRowLockMode, backend_delimit_identifier_path, backend_placeholder,
+    backend_render_identifier_path, backend_row_lock_clauses,
+};
 use quote::quote;
 
 pub(super) struct NonFullWriteSurfaceInput<'a> {
@@ -409,6 +413,11 @@ pub(super) fn emit_standard_mutation_objects(
 }
 
 pub(super) struct StandardWriteSurfaceInput<'a> {
+    pub(super) backend: BackendKind,
+    pub(super) sql_table_name: &'a str,
+    pub(super) pk_column: &'a str,
+    pub(super) select_columns_sql: &'a str,
+    pub(super) managed_version_column: Option<&'a str>,
     pub(super) operation_metadata_impl: &'a proc_macro2::TokenStream,
     pub(super) key_type_definition: &'a proc_macro2::TokenStream,
     pub(super) query_connection: &'a proc_macro2::TokenStream,
@@ -440,20 +449,19 @@ pub(super) struct StandardWriteSurfaceInput<'a> {
     pub(super) backend_marker: &'a proc_macro2::TokenStream,
     pub(super) changed_event: &'a syn::Ident,
     pub(super) pk_field: &'a syn::Ident,
-    pub(super) emit_subscription_witness: &'a proc_macro2::TokenStream,
     pub(super) subscription_key_method: &'a proc_macro2::TokenStream,
     pub(super) propagated_subscription_emitter: &'a proc_macro2::TokenStream,
     pub(super) generated_propagation_driver: &'a proc_macro2::TokenStream,
-    pub(super) search_write_maintenance: &'a proc_macro2::TokenStream,
+    pub(super) has_search_write_maintenance: bool,
+    pub(super) has_propagation: bool,
+    pub(super) is_repository_entity: bool,
+    pub(super) changed_replay: bool,
     pub(super) pk_id_for_entity: &'a proc_macro2::TokenStream,
-    pub(super) queue_subscription_witness: &'a proc_macro2::TokenStream,
-    pub(super) propagation_visited_seed: &'a proc_macro2::TokenStream,
     pub(super) entity_name_lit: &'a str,
     pub(super) pk_type_ty: &'a syn::Type,
     pub(super) pk_bind_value_ref: &'a proc_macro2::TokenStream,
     pub(super) upsert_helper_methods: &'a proc_macro2::TokenStream,
     pub(super) cas_helper_methods: &'a proc_macro2::TokenStream,
-    pub(super) single_bounded_helper_methods: &'a proc_macro2::TokenStream,
     pub(super) where_input: &'a syn::Ident,
     pub(super) upsert_repository_method: &'a proc_macro2::TokenStream,
     pub(super) single_bounded_repository_methods: &'a proc_macro2::TokenStream,
@@ -493,6 +501,11 @@ pub(super) fn emit_standard_write_surface(
     args: StandardWriteSurfaceInput<'_>,
 ) -> proc_macro2::TokenStream {
     let StandardWriteSurfaceInput {
+        backend,
+        sql_table_name,
+        pk_column,
+        select_columns_sql,
+        managed_version_column,
         operation_metadata_impl,
         key_type_definition,
         query_connection,
@@ -524,20 +537,19 @@ pub(super) fn emit_standard_write_surface(
         backend_marker,
         changed_event,
         pk_field,
-        emit_subscription_witness,
         subscription_key_method,
         propagated_subscription_emitter,
         generated_propagation_driver,
-        search_write_maintenance,
+        has_search_write_maintenance,
+        has_propagation,
+        is_repository_entity,
+        changed_replay,
         pk_id_for_entity,
-        queue_subscription_witness,
-        propagation_visited_seed,
         entity_name_lit,
         pk_type_ty,
         pk_bind_value_ref,
         upsert_helper_methods,
         cas_helper_methods,
-        single_bounded_helper_methods,
         where_input,
         upsert_repository_method,
         single_bounded_repository_methods,
@@ -572,6 +584,58 @@ pub(super) fn emit_standard_write_surface(
         managed_version_helper_methods,
         dependent_deletes_impl,
     } = args;
+    let queue_changed_event_is_async = has_search_write_maintenance || has_propagation;
+    let queue_changed_event_method = super::repository_extensions::emit_queue_changed_event_method(
+        backend_marker,
+        changed_event,
+        entity_name_lit,
+        quote! {
+            #changed_event {
+                action,
+                change_kind: ::graphql_orm::graphql::orm::ChangeKind::Direct,
+                id: entity.#pk_field.clone(),
+                source_entity: ::std::option::Option::None,
+                source_id: ::std::option::Option::None,
+                path: ::std::vec::Vec::new(),
+                entity: ::std::option::Option::Some(entity.clone()),
+            }
+        },
+        pk_id_for_entity.clone(),
+        has_search_write_maintenance,
+        has_propagation,
+        is_repository_entity,
+        changed_replay,
+    );
+    let queue_change_future = super::repository_extensions::queue_changed_event_future_expr(
+        queue_changed_event_is_async,
+        quote! { hook_ctx },
+        quote! { action },
+        quote! { entity },
+    );
+    let pk_sql = backend_render_identifier_path(backend, pk_column);
+    let pk_placeholder = backend_placeholder(backend, 1);
+    let pk_predicate_sql = format!("{pk_sql} = {pk_placeholder}");
+    let select_by_id_for_mode = |mode| {
+        let (hint, suffix) = backend_row_lock_clauses(backend, mode);
+        format!(
+            "SELECT {select_columns_sql} FROM {sql_table_name}{hint} WHERE {pk_predicate_sql}{suffix}"
+        )
+    };
+    let select_by_id_sql = select_by_id_for_mode(StaticRowLockMode::None);
+    let select_by_id_created_sql = select_by_id_for_mode(StaticRowLockMode::CreatedRowReadback);
+    let select_by_id_for_update_sql = select_by_id_for_mode(StaticRowLockMode::ForUpdate);
+    let delete_by_id_sql = format!("DELETE FROM {sql_table_name} WHERE {pk_predicate_sql}");
+    let update_prefix_sql = format!("UPDATE {sql_table_name} SET ");
+    let update_where_base_sql = format!(" WHERE {pk_sql} = ?");
+    let managed_version_guard = match managed_version_column {
+        Some(column) => format!(
+            " AND {} < {}",
+            backend_delimit_identifier_path(backend, column),
+            i64::MAX
+        ),
+        None => String::new(),
+    };
+    let update_where_sql = format!("{update_where_base_sql}{managed_version_guard}");
     quote! {
         #operation_metadata_impl
 
@@ -660,66 +724,12 @@ pub(super) fn emit_standard_write_surface(
 
             #key_condition_method
 
-            #[doc(hidden)]
-            fn __gom_emit_changed_event(
-                db: &::graphql_orm::db::Database<#backend_marker>,
-                action: ::graphql_orm::graphql::orm::ChangeAction,
-                entity: ::std::option::Option<&Self>,
-            ) {
-                if let ::std::option::Option::Some(entity) = entity {
-                    let event = #changed_event {
-                        action,
-                        change_kind: ::graphql_orm::graphql::orm::ChangeKind::Direct,
-                        id: entity.#pk_field.clone(),
-                        source_entity: ::std::option::Option::None,
-                        source_id: ::std::option::Option::None,
-                        path: ::std::vec::Vec::new(),
-                        entity: ::std::option::Option::Some(entity.clone()),
-                    };
-                    db.emit_event(event.clone());
-                    #emit_subscription_witness
-                }
-            }
-
             #subscription_key_method
             #propagated_subscription_emitter
 
             #generated_propagation_driver
 
-            #[doc(hidden)]
-            async fn __gom_queue_changed_event(
-                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                action: ::graphql_orm::graphql::orm::ChangeAction,
-                entity: ::std::option::Option<&Self>,
-            ) -> ::graphql_orm::Result<()> {
-                if let ::std::option::Option::Some(entity) = entity {
-                    #search_write_maintenance
-                    let source_id = #pk_id_for_entity;
-                    let event = #changed_event {
-                        action,
-                        change_kind: ::graphql_orm::graphql::orm::ChangeKind::Direct,
-                        id: entity.#pk_field.clone(),
-                        source_entity: ::std::option::Option::None,
-                        source_id: ::std::option::Option::None,
-                        path: ::std::vec::Vec::new(),
-                        entity: ::std::option::Option::Some(entity.clone()),
-                    };
-                    hook_ctx.queue_event(event.clone());
-                    #queue_subscription_witness
-                    #propagation_visited_seed
-                    Self::__gom_propagate_changed_event(
-                        hook_ctx,
-                        action,
-                        entity,
-                        #entity_name_lit,
-                        &source_id,
-                        ::std::vec::Vec::new(),
-                        &mut visited,
-                        &[],
-                    ).await?;
-                }
-                ::std::result::Result::Ok(())
-            }
+            #queue_changed_event_method
 
             #[doc(hidden)]
             fn __gom_capture_entity_state(
@@ -728,138 +738,8 @@ pub(super) fn emit_standard_write_surface(
                 ::graphql_orm::graphql::orm::entity_state_for_entity(entity)
             }
 
-            #[doc(hidden)]
-            #[allow(clippy::ptr_arg)]
-            pub(crate) async fn __gom_fetch_by_id_on(
-                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                id: &#pk_type_ty,
-            ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                if hook_ctx.transaction_mode() == ::graphql_orm::graphql::orm::TransactionMode::ReadSnapshot {
-                    return hook_ctx.__gom_read_snapshot_key::<Self>(&Self::__gom_key_values(id)).await;
-                }
-                Self::__gom_fetch_by_id_locking(
-                    hook_ctx,
-                    id,
-                    ::graphql_orm::__private::repository_write::RowLockMode::ForUpdate,
-                )
-                .await
-            }
-
-            // PostgreSQL `SELECT ... FOR UPDATE` returns a row only when it also passes the
-            // table's UPDATE policy. A transaction already holds the lock on a row it has just
-            // inserted, so the read-back of a created row takes no lock: it then needs the
-            // SELECT policy alone, as an append-only entity declares.
-            #[doc(hidden)]
-            #[allow(clippy::ptr_arg)]
-            pub(crate) async fn __gom_fetch_created_by_id_on(
-                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                id: &#pk_type_ty,
-            ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                Self::__gom_fetch_by_id_locking(
-                    hook_ctx,
-                    id,
-                    ::graphql_orm::__private::repository_write::RowLockMode::CreatedRowReadback,
-                )
-                .await
-            }
-
-            #[doc(hidden)]
-            #[allow(clippy::ptr_arg)]
-            async fn __gom_fetch_by_id_locking(
-                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                id: &#pk_type_ty,
-                lock_mode: ::graphql_orm::__private::repository_write::RowLockMode,
-            ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                Self::__gom_fetch_by_bound_id(hook_ctx, #pk_bind_value_ref, lock_mode).await
-            }
-
-            #[doc(hidden)]
-            async fn __gom_fetch_by_bound_id(
-                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                key: ::graphql_orm::graphql::orm::SqlValue,
-                lock_mode: ::graphql_orm::__private::repository_write::RowLockMode,
-            ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                ::graphql_orm::__private::repository_write::__fetch_by_bound_id::<Self, #backend_marker>(
-                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
-                    hook_ctx,
-                    key,
-                    lock_mode,
-                )
-                .await
-            }
-
-            #[doc(hidden)]
-            async fn __gom_insert_with_mutation_context<'a>(
-                hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                input: #create_input,
-            ) -> ::graphql_orm::Result<Self> {
-                ::graphql_orm::__private::repository_write::__insert_in_context::<Self, #backend_marker>(
-                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
-                    hook_ctx,
-                    input,
-                )
-                .await
-            }
-
             #upsert_helper_methods
             #cas_helper_methods
-            #single_bounded_helper_methods
-
-            #[doc(hidden)]
-            async fn __gom_update_by_id_with_mutation_context<'a>(
-                hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                id: &#pk_type_ty,
-                input: #update_input,
-            ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                ::graphql_orm::__private::repository_write::__update_by_id_in_context::<Self, #backend_marker>(
-                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
-                    hook_ctx,
-                    id,
-                    input,
-                )
-                .await
-            }
-
-            #[doc(hidden)]
-            async fn __gom_update_where_with_mutation_context<'a>(
-                hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                where_input: #where_input,
-                input: #update_input,
-            ) -> ::graphql_orm::Result<i64> {
-                ::graphql_orm::__private::repository_write::__update_where_in_context::<Self, #backend_marker>(
-                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
-                    hook_ctx,
-                    where_input,
-                    input,
-                )
-                .await
-            }
-
-            #[doc(hidden)]
-            async fn __gom_delete_by_id_with_mutation_context<'a>(
-                hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                id: &#pk_type_ty,
-            ) -> ::graphql_orm::Result<bool> {
-                ::graphql_orm::__private::repository_write::__delete_by_id_in_context::<Self, #backend_marker>(
-                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
-                    hook_ctx,
-                    id,
-                )
-                .await
-            }
-
-            #[doc(hidden)]
-            async fn __gom_delete_where_with_mutation_context<'a>(
-                hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                where_input: #where_input,
-            ) -> ::graphql_orm::Result<i64> {
-                ::graphql_orm::__private::repository_write::__delete_where_in_context::<Self, #backend_marker>(
-                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
-                    hook_ctx,
-                    where_input,
-                )
-                .await
-            }
 
             /// Insert a new entity record using the generated create input.
             pub async fn insert<P>(
@@ -1122,6 +1002,14 @@ pub(super) fn emit_standard_write_surface(
             type WhereInput = #where_input;
 
             const __GOM_INSERT_SQL: &'static str = #insert_sql;
+            const __GOM_SELECT_BY_ID_SQL: &'static str = #select_by_id_sql;
+            const __GOM_SELECT_BY_ID_CREATED_SQL: &'static str = #select_by_id_created_sql;
+            const __GOM_SELECT_BY_ID_FOR_UPDATE_SQL: &'static str = #select_by_id_for_update_sql;
+            const __GOM_DELETE_BY_ID_SQL: &'static str = #delete_by_id_sql;
+            const __GOM_PK_PREDICATE_SQL: &'static str = #pk_predicate_sql;
+            const __GOM_UPDATE_PREFIX_SQL: &'static str = #update_prefix_sql;
+            const __GOM_UPDATE_WHERE_BASE_SQL: &'static str = #update_where_base_sql;
+            const __GOM_UPDATE_WHERE_SQL: &'static str = #update_where_sql;
             const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &[#(#create_mutation_field_literals),*];
             const __GOM_MANAGED_VERSION_COLUMN: ::std::option::Option<&'static str> = #managed_version_column_option;
             const __GOM_HAS_NOTIFY_HANDLER: bool = #has_notify_handler;
@@ -1211,7 +1099,7 @@ pub(super) fn emit_standard_write_surface(
                 action: ::graphql_orm::graphql::orm::ChangeAction,
                 entity: &'a Self,
             ) -> impl ::std::future::Future<Output = ::graphql_orm::Result<()>> + ::std::marker::Send + 'a {
-                Self::__gom_queue_changed_event(hook_ctx, action, ::std::option::Option::Some(entity))
+                #queue_change_future
             }
         }
 
@@ -1222,7 +1110,13 @@ pub(super) fn emit_standard_write_surface(
                 hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                 input: Self::CreateInput,
             ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<Self>> {
-                ::std::boxed::Box::pin(async move { Self::__gom_insert_with_mutation_context(hook_ctx, input).await })
+                ::std::boxed::Box::pin(
+                    ::graphql_orm::__private::repository_write::__insert_in_context::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        input,
+                    ),
+                )
             }
         }
 
@@ -1246,7 +1140,14 @@ pub(super) fn emit_standard_write_surface(
                 id: &'a Self::Id,
                 input: Self::UpdateInput,
             ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<::std::option::Option<Self>>> {
-                ::std::boxed::Box::pin(async move { Self::__gom_update_by_id_with_mutation_context(hook_ctx, id, input).await })
+                ::std::boxed::Box::pin(
+                    ::graphql_orm::__private::repository_write::__update_by_id_in_context::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        id,
+                        input,
+                    ),
+                )
             }
         }
 
@@ -1259,7 +1160,14 @@ pub(super) fn emit_standard_write_surface(
                 where_input: Self::WhereInput,
                 input: Self::UpdateInput,
             ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<i64>> {
-                ::std::boxed::Box::pin(async move { Self::__gom_update_where_with_mutation_context(hook_ctx, where_input, input).await })
+                ::std::boxed::Box::pin(
+                    ::graphql_orm::__private::repository_write::__update_where_in_context::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        where_input,
+                        input,
+                    ),
+                )
             }
         }
 
@@ -1270,7 +1178,13 @@ pub(super) fn emit_standard_write_surface(
                 hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                 id: &'a Self::Id,
             ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<bool>> {
-                ::std::boxed::Box::pin(async move { Self::__gom_delete_by_id_with_mutation_context(hook_ctx, id).await })
+                ::std::boxed::Box::pin(
+                    ::graphql_orm::__private::repository_write::__delete_by_id_in_context::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        id,
+                    ),
+                )
             }
         }
 
@@ -1281,7 +1195,13 @@ pub(super) fn emit_standard_write_surface(
                 hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                 where_input: Self::WhereInput,
             ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<i64>> {
-                ::std::boxed::Box::pin(async move { Self::__gom_delete_where_with_mutation_context(hook_ctx, where_input).await })
+                ::std::boxed::Box::pin(
+                    ::graphql_orm::__private::repository_write::__delete_where_in_context::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        where_input,
+                    ),
+                )
             }
         }
 
@@ -1292,7 +1212,14 @@ pub(super) fn emit_standard_write_surface(
                 hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                 id: &'a Self::Id,
             ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<::std::option::Option<Self>>> {
-                ::std::boxed::Box::pin(async move { Self::__gom_fetch_by_id_on(hook_ctx, id).await })
+                ::std::boxed::Box::pin(
+                    ::graphql_orm::__private::repository_write::__fetch_by_bound_id::<Self, #backend_marker>(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        <Self as ::graphql_orm::__private::repository_write::GeneratedSingleKeyRepository>::__gom_bind_id(id),
+                        ::graphql_orm::__private::repository_write::RowLockMode::ForUpdate,
+                    ),
+                )
             }
         }
 

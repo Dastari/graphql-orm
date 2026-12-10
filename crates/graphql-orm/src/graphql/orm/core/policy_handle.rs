@@ -1,11 +1,11 @@
 use super::super::OrmBackend;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::super::query::Entity;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::super::{DefaultWriteBackend, WriteBackend};
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::mutation_query::ReadScope;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::policies::{EntityAccessKind, EntityAccessSurface};
 
 /// An explicit authority and the handle its policy decisions run on.
@@ -41,7 +41,7 @@ impl<'a, B: OrmBackend> PolicyView<'a, B> {
 /// transaction's authority. Everything else, including repository field
 /// decisions and anything that takes a `&Database`, goes through `Deref` to
 /// the transaction's plain handle and presents no originating request.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[doc(hidden)]
 pub struct TransactionPolicyHandle<'tx, B: WriteBackend = DefaultWriteBackend> {
     pub(super) db: crate::db::Database<B>,
@@ -50,7 +50,7 @@ pub struct TransactionPolicyHandle<'tx, B: WriteBackend = DefaultWriteBackend> {
     pub(super) _transaction: std::marker::PhantomData<&'tx ()>,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<B: WriteBackend> std::ops::Deref for TransactionPolicyHandle<'_, B> {
     type Target = crate::db::Database<B>;
 
@@ -59,7 +59,7 @@ impl<B: WriteBackend> std::ops::Deref for TransactionPolicyHandle<'_, B> {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<B: WriteBackend> TransactionPolicyHandle<'_, B> {
     pub(crate) fn view(&self) -> PolicyView<'_, B> {
         PolicyView {
@@ -178,7 +178,7 @@ impl<B: WriteBackend> TransactionPolicyHandle<'_, B> {
 
 /// Compiles only while [`TransactionPolicyHandle`] is not `Clone`: a second
 /// impl would make the trait selection below ambiguous.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[allow(dead_code)]
 mod transaction_policy_handle_is_not_clone {
     trait AmbiguousIfClone<A> {
@@ -191,7 +191,7 @@ mod transaction_policy_handle_is_not_clone {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(super) async fn authorize_repository_row<T, B>(
     view: PolicyView<'_, B>,
     row: &T,
@@ -209,7 +209,7 @@ where
 
 /// The row half of [`authorize_repository_row`]: whether the row policy lets
 /// `scope` read `row`.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(super) async fn repository_row_readable<T, B>(
     view: PolicyView<'_, B>,
     scope: ReadScope<'_>,
@@ -254,7 +254,7 @@ where
 /// The field half of [`authorize_repository_row`], for a row already readable.
 /// A read made for a GraphQL request asks the field policy's GraphQL read
 /// decision with that request; otherwise the repository field decision.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(super) async fn ensure_repository_row_fields<T, B>(
     db: &crate::db::Database<B>,
     scope: ReadScope<'_>,
@@ -294,7 +294,7 @@ where
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(in super::super) async fn ensure_transaction_entity_write_access<T: Entity, B: WriteBackend>(
     view: PolicyView<'_, B>,
 ) -> crate::Result<()> {

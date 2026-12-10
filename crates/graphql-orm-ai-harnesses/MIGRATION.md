@@ -3,8 +3,8 @@ title: "graphql-orm-ai-harnesses migration guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-09
-review_by: 2027-06-06
+last_reviewed: 2026-12-10
+review_by: 2027-06-10
 supersedes: []
 ---
 
@@ -15,7 +15,7 @@ supersedes: []
 **Action needed** in `graphql-orm-ai-harnesses` 0.7.0 for hosts with direct
 `agql-auth` dependencies. Align direct `agql-auth` dependencies on
 `tag = "v0.28.1", version = "0.28.1"` (commit
-`1ea36861b9d0e553524dbfde36fb170d181d4045`) alongside `graphql-orm-ai` 0.209.0.
+`1ea36861b9d0e553524dbfde36fb170d181d4045`) alongside `graphql-orm-ai` 0.398.0.
 Zero breaking API changes relative to `v0.28.0`; no database or configuration
 migration is needed.
 
@@ -94,6 +94,24 @@ let config = AiHarnessInstanceConfig::new(
 .with_profile_dir("/var/lib/app/codex-primary")
 .with_environment_allowlist(["LANG", "TZ", "SSL_CERT_FILE"])?;
 ```
+
+## 0.4.0 to 0.5.0: opt-in mssql-rustls SQL Server TLS pass-through feature
+
+**No action** for existing hosts.
+
+- **New opt-in feature (`#1306`):** `graphql-orm-ai-harnesses` now exposes
+  `mssql-rustls`, mirroring `graphql-orm` (`#1037`) and `graphql-orm-ai`
+  (`#1295`).
+  - Keep `features = ["mssql"]` (with `default-features = false`) to stay on
+    `tiberius/native-tls`.
+  - Switch to `features = ["mssql-rustls"]` (with `default-features = false`)
+    to forward `graphql-orm-ai/mssql-rustls` and build with `tiberius/rustls`
+    and `ring` without `async-native-tls`, `native-tls`, `openssl-sys`,
+    `aws-lc-rs`, or `aws-lc-sys`.
+  - Enabling both `mssql` and `mssql-rustls` together, enabling the internal
+    `_mssql` feature without one of the two public SQL Server TLS features, or
+    combining either SQL Server feature with `sqlite` or `postgres` fails
+    closed at compile time.
 
 ## 0.2.0 to 0.4.0: Selective harness discovery resolution
 

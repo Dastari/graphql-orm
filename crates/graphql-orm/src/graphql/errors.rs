@@ -232,7 +232,7 @@ pub struct OrmPublicError {
 #[derive(Clone)]
 enum ErrorDetail {
     Application(ApplicationRefusal),
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     ReadSnapshot(super::orm::ReadSnapshotError),
 }
 
@@ -297,7 +297,7 @@ impl OrmPublicError {
         }
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) fn with_read_snapshot_error(mut self, error: super::orm::ReadSnapshotError) -> Self {
         self.detail = Some(Box::new(ErrorDetail::ReadSnapshot(error)));
         self
@@ -305,7 +305,7 @@ impl OrmPublicError {
 
     pub(crate) fn read_snapshot_error(&self) -> Option<&super::orm::ReadSnapshotError> {
         match self.detail.as_deref() {
-            #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+            #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
             Some(ErrorDetail::ReadSnapshot(error)) => Some(error),
             _ => None,
         }
@@ -468,7 +468,7 @@ impl OrmPublicError {
 }
 
 /// `Some(retryable)` when `error` is an error SQL Server reported.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 fn mssql_server_error(error: &sqlx::Error) -> Option<bool> {
     error
         .as_database_error()
@@ -476,7 +476,7 @@ fn mssql_server_error(error: &sqlx::Error) -> Option<bool> {
         .map(crate::db::mssql::MssqlServerError::is_retryable)
 }
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 fn mssql_server_error(_error: &sqlx::Error) -> Option<bool> {
     None
 }

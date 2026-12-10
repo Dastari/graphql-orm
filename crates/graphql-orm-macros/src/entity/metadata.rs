@@ -392,6 +392,10 @@ pub(crate) struct FieldMetadata {
     pub(crate) subscribe: bool,
     pub(crate) read_policy: Option<String>,
     pub(crate) write_policy: Option<String>,
+    pub(crate) sort_normalizer: Option<syn::Path>,
+    pub(crate) sort_normalizer_span: Option<proc_macro2::Span>,
+    pub(crate) sort_column: Option<String>,
+    pub(crate) sort_column_span: Option<proc_macro2::Span>,
 }
 
 #[derive(Clone)]
@@ -599,6 +603,10 @@ impl Default for FieldMetadata {
             subscribe: true,
             read_policy: None,
             write_policy: None,
+            sort_normalizer: None,
+            sort_normalizer_span: None,
+            sort_column: None,
+            sort_column_span: None,
         }
     }
 }
@@ -622,6 +630,16 @@ impl FieldMetadata {
     /// filter/sort capabilities and additional surface-specific restrictions.
     pub(crate) fn graphql_readable(&self) -> bool {
         self.read && !self.is_private && !self.input_only
+    }
+
+    /// Physical shadow column name for a field declaring `sort_normalizer`.
+    pub(crate) fn resolved_sort_column(&self, db_col: &str) -> Option<String> {
+        self.sort_normalizer.as_ref()?;
+        Some(
+            self.sort_column
+                .clone()
+                .unwrap_or_else(|| format!("{db_col}__sort")),
+        )
     }
 
     /// A persisted scalar column with no generated GraphQL surface: not

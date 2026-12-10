@@ -1,0 +1,5 @@
+error: sort_normalizer cannot be used on field `parent_id` referenced by relation `parent` with on_delete = "set_null": database-level ON DELETE SET NULL clears the source column without clearing the sort-key shadow column
+  --> tests/ui/sort_normalizer/set_null_fk.rs:18:19
+   |
+18 |     #[graphql_orm(sort_normalizer = IpAddrSortNormalizer)]
+   |                   ^^^^^^^^^^^^^^^

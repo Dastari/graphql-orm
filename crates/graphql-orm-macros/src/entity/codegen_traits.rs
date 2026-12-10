@@ -4,11 +4,294 @@ use super::entity_attrs::has_repository_entity_attribute;
 use proc_macro2::TokenStream;
 use quote::quote;
 
+struct SharedEntityTraits {
+    preamble: TokenStream,
+    database_entity_impl: TokenStream,
+    schema_and_entity_impls: TokenStream,
+}
+
+fn emit_shared_entity_traits(
+    ctx: &EntityCodegenContext<'_>,
+    accum: &EntityCodegenAccum,
+    parts: &EntityEmitParts,
+    schema_only: bool,
+) -> SharedEntityTraits {
+    let struct_name = ctx.struct_name;
+    let backup_enabled = ctx.backup_enabled;
+    let append_only = ctx.append_only;
+    let retention_policy = &ctx.retention_policy;
+    let backup_export_order = &ctx.backup_export_order;
+    let backup_restore_order = &ctx.backup_restore_order;
+    let entity_description = &ctx.entity_description;
+    let entity_classification_tokens = &ctx.entity_classification_tokens;
+    let read_policy = &ctx.read_policy;
+    let write_policy = &ctx.write_policy;
+    let policy_decision_declared = ctx.policy_decision_declared;
+    let table_name = &ctx.table_name;
+    let rls_impl = &ctx.rls_impl;
+    let plural_name = &ctx.plural_name;
+    let composite_unique_indexes = &ctx.composite_unique_indexes;
+    let hidden_input_member_defs = &ctx.hidden_input_member_defs;
+    let relation_readability_impl = &ctx.relation_readability_impl;
+    let guarded_update_schema_method = &ctx.guarded_update_schema_method;
+    let policy_object_witness = &ctx.policy_object_witness;
+    let mssql_resolved_type_checks = &ctx.mssql_resolved_type_checks;
+
+    let index_defs = &accum.index_defs;
+    let columns_array: Vec<&str> = accum.column_names.iter().map(String::as_str).collect();
+    let column_defs = &accum.column_defs;
+    let constraint_defs = &accum.constraint_defs;
+    let relation_metadata_defs = &accum.relation_metadata_defs;
+    let repository_field_policy_defs = &accum.repository_field_policy_defs;
+    let search_relation_field_checks = &accum.search_relation_field_checks;
+    let subscription_field_policy_arms = &accum.subscription_field_policy_arms;
+    let relation_target_checks = &accum.relation_target_checks;
+    let sort_key_const_asserts = &accum.sort_key_const_asserts;
+
+    let default_sort = &parts.default_sort;
+    let default_sort_terms = &parts.default_sort_terms;
+    let primary_key = &parts.primary_key;
+    let primary_key_literals = &parts.primary_key_literals;
+    let schema_policy_const = &parts.schema_policy_const;
+    let search_schema_impl = &parts.search_schema_impl;
+    let searchable_entity_impl = &parts.searchable_entity_impl;
+    let struct_name_str = &parts.struct_name_str;
+    let semantic_fields = &parts.semantic_fields;
+    let persisted_field_names_impl = &parts.persisted_field_names_impl;
+    let parameter_types_impl = &parts.parameter_types_impl;
+    let sensitive_json_keys_impl = &parts.sensitive_json_keys_impl;
+
+    let (
+        managed_version_method,
+        graphql_lifetime_method,
+        semantic_record_version,
+        computed_object_fields_impl,
+        repository_policy_record_method,
+    ) = if schema_only {
+        (
+            quote! {},
+            quote! {},
+            quote! { ::core::option::Option::None },
+            quote! {},
+            quote! {},
+        )
+    } else {
+        let managed_version_field_tokens = &parts.managed_version_field_tokens;
+        let semantic_lifetime_value = &parts.semantic_lifetime_value;
+        let computed = &parts.computed_object_fields_impl;
+        (
+            quote! {
+                fn managed_version_field() -> ::core::option::Option<&'static str> {
+                    #managed_version_field_tokens
+                }
+            },
+            quote! {
+                fn graphql_lifetime() -> ::core::option::Option<::graphql_orm::graphql::orm::GraphqlEntityLifetimeMetadata> {
+                    #semantic_lifetime_value
+                }
+            },
+            accum.semantic_record_version.clone(),
+            computed.clone(),
+            quote! {
+                fn repository_policy_record(
+                    &self,
+                ) -> ::core::option::Option<&(dyn ::std::any::Any + Send + Sync)> {
+                    ::core::option::Option::Some(self)
+                }
+            },
+        )
+    };
+
+    let preamble = quote! {
+        #(#mssql_resolved_type_checks)*
+        #relation_readability_impl
+        #(#relation_target_checks)*
+        #persisted_field_names_impl
+        #(#search_relation_field_checks)*
+        #rls_impl
+        #policy_object_witness
+        #search_schema_impl
+        #searchable_entity_impl
+        #(#sort_key_const_asserts)*
+    };
+
+    let database_entity_impl = quote! {
+        impl ::graphql_orm::graphql::orm::DatabaseEntity for #struct_name {
+            const TABLE_NAME: &'static str = #table_name;
+            const PLURAL_NAME: &'static str = #plural_name;
+            const PRIMARY_KEY: &'static str = #primary_key;
+            const PRIMARY_KEYS: &'static [&'static str] = &[#(#primary_key_literals),*];
+            const SCHEMA_POLICY: ::core::option::Option<::graphql_orm::graphql::orm::SchemaPolicy> = #schema_policy_const;
+            const DEFAULT_SORT: &'static str = #default_sort;
+            const DEFAULT_SORT_TERMS: &'static [::graphql_orm::graphql::orm::DefaultSortTerm] =
+                &[#(#default_sort_terms),*];
+            #parameter_types_impl
+
+            fn column_names() -> &'static [&'static str] {
+                &[#(#columns_array),*]
+            }
+        }
+    };
+
+    let schema_and_entity_impls = quote! {
+        impl ::graphql_orm::graphql::orm::DatabaseSchema for #struct_name {
+            #guarded_update_schema_method
+            fn columns() -> &'static [::graphql_orm::graphql::orm::ColumnDef] {
+                static COLUMNS: &[::graphql_orm::graphql::orm::ColumnDef] = &[
+                    #(#column_defs),*
+                ];
+                COLUMNS
+            }
+
+            fn indexes() -> &'static [::graphql_orm::graphql::orm::IndexDef] {
+                static INDEXES: &[::graphql_orm::graphql::orm::IndexDef] = &[
+                    #(#index_defs),*
+                ];
+                INDEXES
+            }
+
+            fn composite_unique_indexes() -> &'static [&'static [&'static str]] {
+                static UNIQUE_INDEXES: &[&[&str]] = &[
+                    #(#composite_unique_indexes),*
+                ];
+                UNIQUE_INDEXES
+            }
+
+            fn check_constraints() -> &'static [::graphql_orm::graphql::orm::CheckConstraintDef] {
+                static CONSTRAINTS: &[::graphql_orm::graphql::orm::CheckConstraintDef] = &[
+                    #(#constraint_defs),*
+                ];
+                CONSTRAINTS
+            }
+        }
+
+        impl ::graphql_orm::graphql::orm::EntityRelations for #struct_name {
+            fn relation_metadata() -> &'static [::graphql_orm::graphql::orm::RelationMetadata] {
+                // Inherent methods win over this local blanket fallback.
+                // No witness means no generated getter ownership.
+                #[allow(dead_code)]
+                trait OutputFallback {
+                    fn __gom_exposed_relation_fields() -> &'static [&'static str] { &[] }
+                }
+                impl<T> OutputFallback for T {}
+                static RELATIONS: ::std::sync::OnceLock<::std::boxed::Box<[::graphql_orm::graphql::orm::RelationMetadata]>> =
+                    ::std::sync::OnceLock::new();
+                RELATIONS.get_or_init(|| {
+                    let _generated_output = #struct_name::__gom_exposed_relation_fields();
+                    ::std::vec![#(#relation_metadata_defs),*].into_boxed_slice()
+                })
+            }
+        }
+
+        impl ::graphql_orm::graphql::orm::Entity for #struct_name {
+            const POLICY_DECISION_DECLARED: bool = #policy_decision_declared;
+
+            fn entity_name() -> &'static str {
+                #struct_name_str
+            }
+
+            #managed_version_method
+
+            fn metadata() -> &'static ::graphql_orm::graphql::orm::EntityMetadata {
+                static METADATA: ::std::sync::OnceLock<::graphql_orm::graphql::orm::EntityMetadata> =
+                    ::std::sync::OnceLock::new();
+                METADATA.get_or_init(|| {
+                    ::graphql_orm::graphql::orm::EntityMetadata::from_schema_with_retention::<Self>(
+                        #struct_name_str,
+                        #backup_enabled,
+                        #backup_export_order,
+                        #backup_restore_order,
+                        #read_policy,
+                        #write_policy,
+                        #append_only,
+                        #retention_policy,
+                    )
+                })
+            }
+
+            #graphql_lifetime_method
+
+            fn graphql_semantic_metadata() -> ::core::option::Option<&'static ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata> {
+                static METADATA: ::std::sync::OnceLock<
+                    ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata
+                > = ::std::sync::OnceLock::new();
+                ::core::option::Option::Some(METADATA.get_or_init(|| {
+                    ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata {
+                        generated_input_members: ::std::vec![#(#hidden_input_member_defs),*],
+                        entity_name: ::std::string::ToString::to_string(#struct_name_str),
+                        description: ::std::string::ToString::to_string(#entity_description),
+                        default_classification: #entity_classification_tokens,
+                        fields: #semantic_fields.into_boxed_slice(),
+                        label_fields: ::std::vec::Vec::new(),
+                        record_version: #semantic_record_version,
+                    }
+                }))
+            }
+
+            fn subscription_field_policy(field: &str) -> ::core::option::Option<(&'static str, bool, ::core::option::Option<&'static str>)> {
+                match field { #(#subscription_field_policy_arms)* _ => ::core::option::Option::None }
+            }
+            #computed_object_fields_impl
+
+            fn repository_field_policies() -> &'static [::graphql_orm::graphql::orm::RepositoryFieldPolicyDef] {
+                static FIELDS: &[::graphql_orm::graphql::orm::RepositoryFieldPolicyDef] = &[
+                    #(#repository_field_policy_defs),*
+                ];
+                FIELDS
+            }
+            #sensitive_json_keys_impl
+            #repository_policy_record_method
+        }
+
+        impl ::graphql_orm::graphql::orm::GraphqlSemanticResultTypeMetadata for #struct_name {
+            fn graphql_semantic_result_type(
+            ) -> &'static ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata {
+                <Self as ::graphql_orm::graphql::orm::Entity>
+                    ::graphql_semantic_metadata()
+                    .expect("GraphQLEntity must emit semantic metadata")
+            }
+        }
+    };
+
+    SharedEntityTraits {
+        preamble,
+        database_entity_impl,
+        schema_and_entity_impls,
+    }
+}
+
+pub(super) fn emit_schema_only_entity_traits(
+    ctx: &EntityCodegenContext<'_>,
+    accum: EntityCodegenAccum,
+    parts: EntityEmitParts,
+) -> syn::Result<TokenStream> {
+    let SharedEntityTraits {
+        preamble,
+        database_entity_impl,
+        schema_and_entity_impls,
+    } = emit_shared_entity_traits(ctx, &accum, &parts, true);
+    let schema_entity_composed = &parts.schema_entity_composed;
+    let identity_field_error = &parts.identity_field_error;
+    Ok(quote! {
+        #schema_entity_composed
+        #identity_field_error
+        #preamble
+        #database_entity_impl
+        #schema_and_entity_impls
+    })
+}
+
 pub(super) fn emit_full_entity_traits(
     ctx: &EntityCodegenContext<'_>,
     accum: EntityCodegenAccum,
     parts: EntityEmitParts,
 ) -> syn::Result<TokenStream> {
+    let SharedEntityTraits {
+        preamble: shared_preamble,
+        database_entity_impl,
+        schema_and_entity_impls,
+    } = emit_shared_entity_traits(ctx, &accum, &parts, false);
+
     let input = ctx.input;
     let struct_name = ctx.struct_name;
     let backend_marker = &ctx.backend_marker;
@@ -19,33 +302,10 @@ pub(super) fn emit_full_entity_traits(
     let bool_sql_value_body = &ctx.bool_sql_value_body;
     let spatial_sql_value_body = &ctx.spatial_sql_value_body;
     let current_updated_at_runtime = &ctx.current_updated_at_runtime;
-    let backup_enabled = ctx.backup_enabled;
-    let append_only = ctx.append_only;
-    let retention_policy = &ctx.retention_policy;
-    let backup_export_order = &ctx.backup_export_order;
-    let backup_restore_order = &ctx.backup_restore_order;
-    let entity_description = &ctx.entity_description;
-    let entity_classification_tokens = &ctx.entity_classification_tokens;
     let field_case_rule = ctx.field_case_rule;
-    let read_policy = &ctx.read_policy;
-    let write_policy = &ctx.write_policy;
-    let policy_decision_declared = ctx.policy_decision_declared;
-    let table_name = &ctx.table_name;
-    let rls_impl = &ctx.rls_impl;
-    let plural_name = &ctx.plural_name;
-    let composite_unique_indexes = &ctx.composite_unique_indexes;
-    let hidden_input_member_defs = &ctx.hidden_input_member_defs;
     let has_clock_derived_scalars = ctx.has_clock_derived_scalars;
-    let relation_readability_impl = &ctx.relation_readability_impl;
-    let guarded_update_schema_method = &ctx.guarded_update_schema_method;
-    let policy_object_witness = &ctx.policy_object_witness;
-    let mssql_resolved_type_checks = &ctx.mssql_resolved_type_checks;
 
     let EntityCodegenAccum {
-        index_defs,
-        column_names,
-        column_defs,
-        constraint_defs,
         where_input_fields,
         mut order_by_fields,
         filter_to_sql,
@@ -63,7 +323,6 @@ pub(super) fn emit_full_entity_traits(
         filter_validation_checks,
         filter_referenced_field_checks,
         from_row_fields,
-        relation_metadata_defs,
         order_expression_parameter_arms,
         order_referenced_field_checks,
         order_expression_context_checks,
@@ -72,10 +331,6 @@ pub(super) fn emit_full_entity_traits(
         relation_order_validate,
         relation_order_present,
         relation_order_prepare,
-        repository_field_policy_defs,
-        search_relation_field_checks,
-        subscription_field_policy_arms,
-        semantic_record_version,
         derived_scalar_definitions,
         derived_scalar_entity_methods,
         derived_filter_present_checks,
@@ -83,47 +338,61 @@ pub(super) fn emit_full_entity_traits(
         derived_order_present_checks,
         derived_order_clock_checks,
         derived_order_sort_arms,
-        relation_target_checks,
+        sort_key_columns,
+        sort_key_binds,
+        sort_key_pk_binds,
         ..
     } = accum;
 
-    let columns_array: Vec<&str> = column_names.iter().map(|s| s.as_str()).collect();
-
     let EntityEmitParts {
-        default_sort,
-        default_sort_terms,
         has_spatial_fields,
-        primary_key,
-        primary_key_literals,
-        schema_policy_const,
-        search_schema_impl,
-        searchable_entity_impl,
         where_input_name,
         order_by_name,
         where_input_name_str,
         order_by_name_str,
-        struct_name_str,
         is_repository_entity,
         aggregate_field_definition,
         projection_definitions,
         order_field_definition,
         order_by_match_arms,
-        semantic_lifetime_value,
-        managed_version_field_tokens,
         identity_field_error,
         object_impl,
-        semantic_fields,
-        computed_object_fields_impl,
-        persisted_field_names_impl,
-        parameter_types_impl,
-        sensitive_json_keys_impl,
+        ..
     } = parts;
+
+    let sort_keyed_entity_impl = if sort_key_columns.is_empty() {
+        quote! {}
+    } else {
+        quote! {
+            impl ::graphql_orm::graphql::orm::SortKeyedEntity for #struct_name {
+                const SORT_KEYS: &'static [::graphql_orm::graphql::orm::SortKeyColumn] = &[
+                    #(#sort_key_columns),*
+                ];
+
+                fn __gom_sort_key_binds(
+                    &self,
+                ) -> ::std::vec::Vec<(&'static str, ::graphql_orm::graphql::orm::SqlValue)> {
+                    ::std::vec![#(#sort_key_binds),*]
+                }
+
+                #[allow(unused_mut)]
+                fn __gom_sort_key_primary_key_values(
+                    &self,
+                ) -> ::graphql_orm::Result<::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>> {
+                    let mut bind_values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> =
+                        ::std::vec::Vec::new();
+                    #(#sort_key_pk_binds)*
+                    ::core::result::Result::Ok(bind_values)
+                }
+            }
+        }
+    };
 
     let keyset_filter_identity_impl = if has_repository_entity_attribute(&input.attrs) {
         quote! {}
     } else {
         quote! {
-            fn keyset_filter_identity(&self) -> ::core::option::Option<String> {
+            fn keyset_filter_identity(&self) -> ::core::option::Option<::std::string::String> {
                 if ::graphql_orm::graphql::orm::DatabaseFilter::is_empty(self) { return ::core::option::Option::None; }
                 ::core::option::Option::Some(::graphql_orm::async_graphql::InputType::to_value(self).to_string())
             }
@@ -136,11 +405,11 @@ pub(super) fn emit_full_entity_traits(
             /// Request-authorized relation predicates. Internal to generated resolvers.
             #[doc(hidden)]
             #[graphql(skip)]
-            pub __gom_related: ::std::collections::BTreeMap<String, (::std::vec::Vec<::graphql_orm::graphql::orm::RowBoundSql>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>)>,
+            pub __gom_related: ::std::collections::BTreeMap<::std::string::String, (::std::vec::Vec<::graphql_orm::graphql::orm::RowBoundSql>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>)>,
             /// Clock-rebindable renderers for prepared relation predicates. Internal to generated resolvers.
             #[doc(hidden)]
             #[graphql(skip)]
-            pub __gom_related_clock: ::std::collections::BTreeMap<String, ::graphql_orm::graphql::orm::PreparedRelationClock>,
+            pub __gom_related_clock: ::std::collections::BTreeMap<::std::string::String, ::graphql_orm::graphql::orm::PreparedRelationClock>,
         }
     };
     let related_clear = if related_prepare.is_empty() {
@@ -158,7 +427,7 @@ pub(super) fn emit_full_entity_traits(
             /// Request-authorized relation count expressions. Internal to generated resolvers.
             #[doc(hidden)]
             #[graphql(skip)]
-            pub __gom_relation_counts: ::std::collections::BTreeMap<String, (String, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>)>,
+            pub __gom_relation_counts: ::std::collections::BTreeMap<::std::string::String, (::std::string::String, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>)>,
         }
     };
     let relation_order_clear = if relation_order_prepare.is_empty() {
@@ -610,16 +879,8 @@ pub(super) fn emit_full_entity_traits(
         quote! {}
     };
     Ok(quote! {
-        #(#mssql_resolved_type_checks)*
         #empty_order_diagnostic
-        #relation_readability_impl
-        #(#relation_target_checks)*
-        #persisted_field_names_impl
-        #(#search_relation_field_checks)*
-        #rls_impl
-        #policy_object_witness
-        #search_schema_impl
-        #searchable_entity_impl
+        #shared_preamble
         #projection_definitions
         #aggregate_field_definition
         #(#derived_scalar_definitions)*
@@ -654,8 +915,8 @@ pub(super) fn emit_full_entity_traits(
         #identity_field_error
 
         impl ::graphql_orm::graphql::orm::DatabaseOrderBy for #order_by_name {
-            fn to_sql_order(&self) -> ::core::option::Option<String> {
-                let mut parts: ::std::vec::Vec<String> = ::std::vec::Vec::new();
+            fn to_sql_order(&self) -> ::core::option::Option<::std::string::String> {
+                let mut parts: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
                 #[allow(unused_mut, unused_variables)]
                 let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
                 let _gom_clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock> = ::core::option::Option::None;
@@ -694,7 +955,7 @@ pub(super) fn emit_full_entity_traits(
             }
 
             fn to_sort_expression(&self) -> ::core::option::Option<::graphql_orm::graphql::orm::SortExpression> {
-                let mut parts: ::std::vec::Vec<String> = ::std::vec::Vec::new();
+                let mut parts: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
                 #[allow(unused_mut)]
                 let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
                 let _gom_clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock> = ::core::option::Option::None;
@@ -716,7 +977,7 @@ pub(super) fn emit_full_entity_traits(
                 &self,
                 clock: ::graphql_orm::graphql::orm::PolicyClock,
             ) -> ::core::option::Option<::graphql_orm::graphql::orm::SortExpression> {
-                let mut parts: ::std::vec::Vec<String> = ::std::vec::Vec::new();
+                let mut parts: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
                 #[allow(unused_mut)]
                 let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
                 let _gom_clock = ::core::option::Option::Some(clock);
@@ -747,7 +1008,7 @@ pub(super) fn emit_full_entity_traits(
                 } else {
                     ::graphql_orm::graphql::orm::policy_clock_from_context(ctx)
                 };
-                let mut parts: ::std::vec::Vec<String> = ::std::vec::Vec::new();
+                let mut parts: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
                 #[allow(unused_mut)]
                 let mut values = ::std::vec::Vec::new();
                 #(#order_by_match_arms)*
@@ -817,14 +1078,14 @@ pub(super) fn emit_full_entity_traits(
                 self.__gom_find_policy_clock()
             }
 
-            fn to_sql_conditions(&self) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            fn to_sql_conditions(&self) -> (::std::vec::Vec<::std::string::String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 self.__gom_sql_conditions(false, ::core::option::Option::None, self.__gom_find_policy_clock())
             }
 
             fn to_sql_conditions_at_clock(
                 &self,
                 clock: ::graphql_orm::graphql::orm::PolicyClock,
-            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            ) -> (::std::vec::Vec<::std::string::String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 self.__gom_sql_conditions(false, ::core::option::Option::None, ::core::option::Option::Some(clock))
             }
 
@@ -832,7 +1093,7 @@ pub(super) fn emit_full_entity_traits(
                 &self,
                 backend: ::graphql_orm::graphql::orm::DatabaseBackend,
                 table: &str,
-            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            ) -> (::std::vec::Vec<::std::string::String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 self.__gom_sql_conditions(self.requires_in_memory_filtering(backend), ::core::option::Option::Some(table), self.__gom_find_policy_clock())
             }
 
@@ -841,7 +1102,7 @@ pub(super) fn emit_full_entity_traits(
                 backend: ::graphql_orm::graphql::orm::DatabaseBackend,
                 table: &str,
                 clock: ::graphql_orm::graphql::orm::PolicyClock,
-            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            ) -> (::std::vec::Vec<::std::string::String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 self.__gom_sql_conditions(self.requires_in_memory_filtering(backend), ::core::option::Option::Some(table), ::core::option::Option::Some(clock))
             }
 
@@ -893,7 +1154,7 @@ pub(super) fn emit_full_entity_traits(
             fn to_sql_prefilter_conditions(
                 &self,
                 backend: ::graphql_orm::graphql::orm::DatabaseBackend,
-            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            ) -> (::std::vec::Vec<::std::string::String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 if !self.requires_in_memory_filtering(backend) {
                     return self.to_sql_conditions();
                 }
@@ -904,7 +1165,7 @@ pub(super) fn emit_full_entity_traits(
                 &self,
                 backend: ::graphql_orm::graphql::orm::DatabaseBackend,
                 clock: ::graphql_orm::graphql::orm::PolicyClock,
-            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            ) -> (::std::vec::Vec<::std::string::String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 if !self.requires_in_memory_filtering(backend) {
                     return self.to_sql_conditions_at_clock(clock);
                 }
@@ -990,7 +1251,7 @@ pub(super) fn emit_full_entity_traits(
             fn __gom_to_sql_prefilter_conditions(
                 &self,
                 _gom_clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock>,
-            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            ) -> (::std::vec::Vec<::std::string::String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 self.__gom_sql_conditions(true, ::core::option::Option::None, _gom_clock)
             }
 
@@ -1001,12 +1262,12 @@ pub(super) fn emit_full_entity_traits(
                 _gom_spatial_prefilter: bool,
                 _gom_table: ::core::option::Option<&str>,
                 _gom_clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock>,
-            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            ) -> (::std::vec::Vec<::std::string::String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 let _ = &_gom_clock;
                 if self.__gom_validate_without_clock().is_err()
                     || (self.__gom_requires_policy_clock() && _gom_clock.is_none())
                 {
-                    return (vec!["1 = 0".to_owned()], ::std::vec::Vec::new());
+                    return (::std::vec!["1 = 0".to_owned()], ::std::vec::Vec::new());
                 }
                 let mut conditions = ::std::vec::Vec::new();
                 let mut values = ::std::vec::Vec::new();
@@ -1043,7 +1304,7 @@ pub(super) fn emit_full_entity_traits(
                         conditions.push(if or_parts.is_empty() {
                             "1 = 0".to_owned()
                         } else {
-                            format!("({})", ::graphql_orm::graphql::orm::join_conditions_balanced(&or_parts, " OR "))
+                            ::std::format!("({})", ::graphql_orm::graphql::orm::join_conditions_balanced(&or_parts, " OR "))
                         });
                     }
 
@@ -1051,7 +1312,7 @@ pub(super) fn emit_full_entity_traits(
                     if let ::core::option::Option::Some(ref not_filter) = self.not {
                         let (sub_conds, sub_vals) = not_filter.__gom_sql_conditions(_gom_spatial_prefilter, _gom_table, _gom_clock);
                         if !sub_conds.is_empty() {
-                            conditions.push(format!(
+                            conditions.push(::std::format!(
                                 "NOT ({})",
                                 ::graphql_orm::graphql::orm::join_conditions_balanced(&sub_conds, " AND ")
                             ));
@@ -1148,36 +1409,14 @@ pub(super) fn emit_full_entity_traits(
             }
         }
 
-        impl ::graphql_orm::graphql::orm::DatabaseEntity for #struct_name {
-            const TABLE_NAME: &'static str = #table_name;
-            const PLURAL_NAME: &'static str = #plural_name;
-            const PRIMARY_KEY: &'static str = #primary_key;
-            const PRIMARY_KEYS: &'static [&'static str] = &[#(#primary_key_literals),*];
-            const SCHEMA_POLICY: ::core::option::Option<::graphql_orm::graphql::orm::SchemaPolicy> = #schema_policy_const;
-            const DEFAULT_SORT: &'static str = #default_sort;
-            const DEFAULT_SORT_TERMS: &'static [::graphql_orm::graphql::orm::DefaultSortTerm] =
-                &[#(#default_sort_terms),*];
-            #parameter_types_impl
-
-            fn column_names() -> &'static [&'static str] {
-                &[#(#columns_array),*]
-            }
-        }
+        #database_entity_impl
 
         impl #struct_name {
-            pub(crate) fn __gom_placeholder(index: usize) -> String {
+            pub(crate) fn __gom_placeholder(index: usize) -> ::std::string::String {
                 #placeholder_body
             }
 
-            pub(crate) fn __gom_rebind_sql(sql: &str, start_index: usize) -> String {
-                ::graphql_orm::graphql::orm::SqlDialect::normalize_sql(
-                    &<#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT,
-                    sql,
-                    start_index,
-                )
-            }
-
-            pub(crate) fn __gom_ci_like(column: &str, placeholder: &str) -> String {
+            pub(crate) fn __gom_ci_like(column: &str, placeholder: &str) -> ::std::string::String {
                 #ci_like_body
             }
 
@@ -1193,133 +1432,9 @@ pub(super) fn emit_full_entity_traits(
 
         }
 
-        impl ::graphql_orm::graphql::orm::DatabaseSchema for #struct_name {
-                #guarded_update_schema_method
-            fn columns() -> &'static [::graphql_orm::graphql::orm::ColumnDef] {
-                static COLUMNS: &[::graphql_orm::graphql::orm::ColumnDef] = &[
-                    #(#column_defs),*
-                ];
-                COLUMNS
-            }
+        #schema_and_entity_impls
 
-            fn indexes() -> &'static [::graphql_orm::graphql::orm::IndexDef] {
-                static INDEXES: &[::graphql_orm::graphql::orm::IndexDef] = &[
-                    #(#index_defs),*
-                ];
-                INDEXES
-            }
-
-            fn composite_unique_indexes() -> &'static [&'static [&'static str]] {
-                static UNIQUE_INDEXES: &[&[&str]] = &[
-                    #(#composite_unique_indexes),*
-                ];
-                UNIQUE_INDEXES
-            }
-
-            fn check_constraints() -> &'static [::graphql_orm::graphql::orm::CheckConstraintDef] {
-                static CONSTRAINTS: &[::graphql_orm::graphql::orm::CheckConstraintDef] = &[
-                    #(#constraint_defs),*
-                ];
-                CONSTRAINTS
-            }
-        }
-
-        impl ::graphql_orm::graphql::orm::EntityRelations for #struct_name {
-            fn relation_metadata() -> &'static [::graphql_orm::graphql::orm::RelationMetadata] {
-                // Inherent methods win over this local blanket fallback.
-                    // No witness means no generated getter ownership.
-                    #[allow(dead_code)]
-                    trait OutputFallback {
-                        fn __gom_exposed_relation_fields() -> &'static [&'static str] { &[] }
-                    }
-                    impl<T> OutputFallback for T {}
-                    static RELATIONS: ::std::sync::OnceLock<::std::boxed::Box<[::graphql_orm::graphql::orm::RelationMetadata]>> =
-                        ::std::sync::OnceLock::new();
-                    RELATIONS.get_or_init(|| {
-                        let _generated_output = #struct_name::__gom_exposed_relation_fields();
-                        vec![#(#relation_metadata_defs),*].into_boxed_slice()
-                    })
-            }
-        }
-
-        impl ::graphql_orm::graphql::orm::Entity for #struct_name {
-            const POLICY_DECISION_DECLARED: bool = #policy_decision_declared;
-
-            fn entity_name() -> &'static str {
-                #struct_name_str
-            }
-
-            fn managed_version_field() -> ::core::option::Option<&'static str> {
-                #managed_version_field_tokens
-            }
-
-            fn metadata() -> &'static ::graphql_orm::graphql::orm::EntityMetadata {
-                static METADATA: ::std::sync::OnceLock<::graphql_orm::graphql::orm::EntityMetadata> =
-                    ::std::sync::OnceLock::new();
-                METADATA.get_or_init(|| {
-                    ::graphql_orm::graphql::orm::EntityMetadata::from_schema_with_retention::<Self>(
-                        #struct_name_str,
-                        #backup_enabled,
-                        #backup_export_order,
-                        #backup_restore_order,
-                        #read_policy,
-                        #write_policy,
-                        #append_only,
-                        #retention_policy,
-                    )
-                })
-            }
-
-            fn graphql_lifetime() -> ::core::option::Option<::graphql_orm::graphql::orm::GraphqlEntityLifetimeMetadata> {
-                #semantic_lifetime_value
-            }
-
-            fn graphql_semantic_metadata() -> ::core::option::Option<&'static ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata> {
-                static METADATA: ::std::sync::OnceLock<
-                    ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata
-                > = ::std::sync::OnceLock::new();
-                ::core::option::Option::Some(METADATA.get_or_init(|| {
-                    ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata {
-                        generated_input_members: vec![#(#hidden_input_member_defs),*],
-                        entity_name: ::std::string::ToString::to_string(#struct_name_str),
-                        description: ::std::string::ToString::to_string(#entity_description),
-                        default_classification: #entity_classification_tokens,
-                        fields: #semantic_fields.into_boxed_slice(),
-                        label_fields: ::std::vec::Vec::new(),
-                        record_version: #semantic_record_version,
-                    }
-                }))
-            }
-
-
-            fn subscription_field_policy(field: &str) -> ::core::option::Option<(&'static str, bool, ::core::option::Option<&'static str>)> {
-                match field { #(#subscription_field_policy_arms)* _ => ::core::option::Option::None }
-            }
-            #computed_object_fields_impl
-
-            fn repository_field_policies() -> &'static [::graphql_orm::graphql::orm::RepositoryFieldPolicyDef] {
-                static FIELDS: &[::graphql_orm::graphql::orm::RepositoryFieldPolicyDef] = &[
-                    #(#repository_field_policy_defs),*
-                ];
-                FIELDS
-            }
-            #sensitive_json_keys_impl
-
-            fn repository_policy_record(
-                &self,
-            ) -> ::core::option::Option<&(dyn ::std::any::Any + Send + Sync)> {
-                ::core::option::Option::Some(self)
-            }
-        }
-
-        impl ::graphql_orm::graphql::orm::GraphqlSemanticResultTypeMetadata for #struct_name {
-            fn graphql_semantic_result_type(
-            ) -> &'static ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata {
-                <Self as ::graphql_orm::graphql::orm::Entity>
-                    ::graphql_semantic_metadata()
-                    .expect("GraphQLEntity must emit semantic metadata")
-            }
-        }
+        #sort_keyed_entity_impl
 
         impl ::graphql_orm::graphql::orm::FromSqlRow<#backend_marker> for #struct_name {
             fn from_row(row: &#row_type) -> ::graphql_orm::Result<Self> {

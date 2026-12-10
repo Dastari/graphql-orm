@@ -1,0 +1,5 @@
+error: mssql_feature must be a valid non-empty Cargo feature name (starting with an ASCII alphanumeric character or `_`, followed by ASCII alphanumerics, `_`, `-`, `+`, or `.`)
+ --> tests/ui/backend_selected_empty_mssql_feature.rs:4:21
+  |
+4 |     mssql_feature = " ",
+  |                     ^^^

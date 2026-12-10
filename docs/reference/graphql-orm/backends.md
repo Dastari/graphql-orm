@@ -28,8 +28,11 @@ Available backend features:
   PostgreSQL driver, Tokio runtime, and Rustls; it does not activate
   `sqlx-sqlite`
 - `mssql` - Microsoft SQL Server reads and deliberate external-schema DML
-  through Tiberius; compatibility constructors remain physically read-only,
-  and the feature activates neither SQLx SQLite nor SQLx PostgreSQL
+  through Tiberius with native TLS; compatibility constructors remain physically
+  read-only, and the feature activates neither SQLx SQLite nor SQLx PostgreSQL
+- `mssql-rustls` - Microsoft SQL Server reads and deliberate external-schema
+  DML through Tiberius with `rustls` + `ring` (without `aws-lc-sys`,
+  `native-tls`, or `openssl-sys`); same capabilities and limits as `mssql`
 
 SQLite and PostgreSQL also implement equivalent owned runtime-schema row
 decoding with exact backend types. MSSQL static generated reads remain
@@ -54,8 +57,8 @@ Optional non-backend features:
   [generated dependency inventory](../workspace-packages.md) and
   [accepted-request workflow](agql-auth-bridge.md#accepted-request-and-current-authority).
 
-The `mssql` feature activates optional `tiberius`, `tokio-util`, and Tokio TCP support. Projects that
-do not select `mssql` do not build the SQL Server driver path.
+The `mssql` and `mssql-rustls` features each activate optional `tiberius`,
+`tokio-util`, and Tokio TCP support. See [SQL Server feature selection](mssql.md#feature-selection).
 
 Generated calendar-date filters use the selected database's date clock:
 PostgreSQL session `CURRENT_DATE`, SQL Server's server-local `GETDATE()`, and
@@ -225,6 +228,11 @@ graphql_orm::db::Database::<graphql_orm::MssqlBackend>
 graphql_orm::db::Database::<graphql_orm::SqliteBackend>
 graphql_orm::db::Database::<graphql_orm::PostgresBackend>
 ```
+
+When a single GraphQL service needs to compose entities from two or more distinct backends and
+ownership policies (such as an `external_read_only` SQL Server root set paired with a `managed`
+SQLite projection cache) into one unified GraphQL schema and catalogue, use
+[`compose_schema_roots!`](composed-root-sets.md).
 
 ## Naming configuration
 

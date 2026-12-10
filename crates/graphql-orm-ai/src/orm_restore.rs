@@ -3706,7 +3706,7 @@ mod tests {
             .expect("legacy 0.86.0 module catalog");
         let current_module = &current_catalog.modules()[0];
         let legacy_module = &legacy_catalog.modules()[0];
-        assert_eq!(current_module.version, "0.91.0");
+        assert_eq!(current_module.version, "0.92.0");
         assert_eq!(current_module.version, crate::AI_SCHEMA_MODULE_VERSION);
         assert_ne!(current_module.fingerprint, legacy_module.fingerprint);
 
@@ -3779,7 +3779,7 @@ mod tests {
         .await
         .expect("epoch lookup")
         .expect("live epoch row");
-        assert_eq!(epoch_row.module_version, "0.91.0");
+        assert_eq!(epoch_row.module_version, "0.92.0");
         assert_eq!(epoch_row.module_fingerprint, current_module.fingerprint);
 
         // 2. An older 0.86.0 backup (with 0.86.0 epoch row and all previously
@@ -3892,7 +3892,7 @@ mod tests {
         .await
         .expect("epoch lookup")
         .expect("reopened epoch");
-        assert_eq!(reopened_row.module_version, "0.91.0");
+        assert_eq!(reopened_row.module_version, "0.92.0");
         assert_eq!(reopened_row.module_fingerprint, current_module.fingerprint);
         assert_eq!(reopened_row.state, "live");
         assert!(reopened_row.start_gate_open);

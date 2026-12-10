@@ -3,12 +3,32 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-09
-review_by: 2027-06-06
+last_reviewed: 2026-12-10
+review_by: 2027-06-10
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.398.0 (breaking release promotion)
+
+- **Breaking (Action needed, #1119):** Promotes `next/breaking` into `main` on
+  top of `0.397.0` (`workspace-2026.12.10.4`), adopting `agql-auth` `v0.28.1`
+  (`1ea36861b9d0e553524dbfde36fb170d181d4045`), opt-in `tool-media-image` with
+  startup fail-fast validation (`#1035`), `#1063` private disclosure schemas /
+  default-off HTTP entity references / local harness environment allowlist,
+  backup schema-module identity preflight and per-table streaming restore
+  (`#1097`, `#1130`), capability broker v3 (`#551`), and Codex consuming turn
+  dispatch (`#828`), while preserving `main` `0.209.0`–`0.397.0` including
+  opt-in `mssql-rustls` (`#1295`), explicit crate-root facade (`#506`), and
+  persistence/provider/session-retention/provider-session decompositions.
+- **Persistence (`AI_SCHEMA_MODULE_VERSION` `"0.92.0"`):** Advances
+  `AI_SCHEMA_MODULE_VERSION` from `main` `"0.91.0"` to **`"0.92.0"`** because
+  `AiToolCallRecord` (`graphql_orm_ai_tool_calls`) adds two additive nullable
+  columns (`provider_tool_id` and `provider_tool_fingerprint`) for capability
+  broker v3 provider-facing tool identity (`main` already released `"0.91.0"`
+  in `0.278.0` without those columns).
+  [Migration](MIGRATION.md#03980-promote-nextbreaking-with-agql-auth-v0281-and-schema-module-0920-1119)
 
 ## Unreleased - 0.209.0 (breaking release)
 
@@ -519,6 +539,1408 @@ supersedes: []
   triggers a forced tree kill, and attempted writes retire their request IDs.
   The protocol actor still allowlists lifecycle metadata in thread and turn
   snapshots and user-message echoes. No data migration is needed.
+
+## Unreleased - 0.397.0
+
+- **Internal structure (#506):**
+  - Decomposed the 408-line `src/orm_checkpoints/persist.rs` monolith into a
+    7-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive private submodules under `src/orm_checkpoints/persist/`
+    (`authority`, `commit`, `evidence`, `validation`, and `writer`).
+  - No effective visibility widened: all internal checkpoint persistence types
+    and helpers remain scoped `pub(super)` within `orm_checkpoints::persist`
+    (with `rules_reject_completed_class` private to `authority`), and only the
+    existing `AiAgentCheckpointWriter` trait implementation on
+    `OrmAiCoordinatorCheckpointService` is exposed externally.
+  - No public Rust API, SemVer, GraphQL SDL, fencing, checkpoint-hash/CAS,
+    transaction-boundary, reauthorization, egress validation, error-mapping,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.396.0
+
+- **Internal structure (#506):**
+  - Decomposed the 411-line `src/ui_intents.rs` monolith into a 12-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`) and 4 cohesive submodules under
+    `src/ui_intents/` (`catalog`, `delivery`, `descriptor`, and `schema`).
+  - No effective visibility widened: all 8 public types/traits and their public
+    methods remain `pub`, `AiPersistedUiIntent::new` remains `pub(crate)`,
+    `AiUiIntentTypeDescriptor::validate_integrity` and shared schema/fingerprint
+    helpers stay scoped `pub(super)` within `ui_intents`, and
+    `AiUiIntentTypeDescriptor::refresh_fingerprint`, `JSON_SCHEMA_2020_12`,
+    `MAXIMUM_INTENT_SCHEMA_BYTES`, and `canonical_json` remain private.
+  - No public Rust API, SemVer, GraphQL SDL, UI-intent descriptor/schema
+    validation, canonical SHA-256 fingerprinting, payload bounds, serde
+    serialization, error-mapping, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.395.0
+
+- **Internal structure (#506):**
+  - Decomposed the 416-line `src/orm_runs/recovery/classification.rs` monolith
+    into a 10-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 5 cohesive submodules
+    under `src/orm_runs/recovery/classification/` (`assistant_output`,
+    `authorization`, `entry`, `tool_batch`, and `transition`).
+  - No effective visibility widened: `ExpiredLeaseTransition` (with all fields)
+    and `classify_expired_lease` remain scoped to `crate::orm_runs::recovery`,
+    and all decomposition helpers stay `pub(super)` within
+    `orm_runs::recovery::classification`.
+  - No public Rust API, SemVer, GraphQL SDL, recovery classification,
+    lease/fencing, checkpoint validation, error mapping, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
+## Unreleased - 0.394.0
+
+- **Internal structure (#506):**
+  - Decomposed the 424-line `src/orm_supervised_coordinator/mutations.rs`
+    monolith into a 6-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) and 4 cohesive production submodules under
+    `src/orm_supervised_coordinator/mutations/` (`approval`, `automatic`,
+    `dispatch`, and `native_approval`).
+  - No effective visibility widened; `finalize_native_pending_approval` and
+    `handle_tool_call_turn` remain `pub(in crate::orm_supervised_coordinator)`
+    and internal dispatch helpers stay `pub(super)` within `mutations`. No
+    public Rust API, SemVer, GraphQL SDL, authorization, approval-staging,
+    fencing, error-mapping, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.393.0
+
+- **Internal structure (#506):**
+  - Decomposed the 424-line `src/providers/anthropic/provider.rs` monolith into
+    a 9-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 4
+    cohesive private submodules under `src/providers/anthropic/provider/`
+    (`types`, `builder`, `options`, and `dispatch`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    header/request-building, `Debug` redaction, endpoint-policy,
+    secret-handling, error-mapping, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.392.0
+
+- **Internal structure (#506):**
+  - Migrated the 728-line `src/harness_control_plane/mod.rs` monolith to a thin
+    124-line Rust 2018+ module root (`src/harness_control_plane.rs`, no glob
+    re-exports, no `mod.rs`) and extracted 6 cohesive private submodules under
+    `src/harness_control_plane/` (`access_policy`, `identity`, `limits`,
+    `locking`, `urls`, and `validation`), leaving existing sibling modules
+    (`account`, `catalog`, `discovery`, `graphql`, `maintenance`, and `quota`)
+    untouched.
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    validation, serialization, error-mapping, doc-comment, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
+## Unreleased - 0.391.0
+
+- **Internal structure (#506):**
+  - Decomposed the 441-line `src/orm_session_retention/prune/tool_payloads.rs`
+    monolith into an 8-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) and 4 cohesive production submodules under
+    `src/orm_session_retention/prune/tool_payloads/` (`apply`, `collect`,
+    `graph`, and `purge`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    retention pruning, redaction/sentinel replacement, batching/limits,
+    CAS/transaction boundaries, error mapping, ordering, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
+## Unreleased - 0.390.0
+
+- **Internal structure (#506):**
+  - Decomposed the 444-line `src/orm_live_delta.rs` monolith into a 10-line
+    Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5 cohesive
+    production submodules under `src/orm_live_delta/` (`activity`, `batch`,
+    `limits`, `service`, and `validation`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    live-delta persistence limits, principal reauthorization, content
+    protection, session-binding validation, activity/batch payload formatting,
+    error mapping, ordering, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.389.0
+
+- **Internal structure (#506):**
+  - Decomposed the 445-line `src/orm_session_triage/hooks.rs` monolith into an
+    11-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 4
+    cohesive production submodules under `src/orm_session_triage/hooks/`
+    (`active_runs`, `run_terminal`, `session_lifecycle`, and `user_attention`).
+  - No effective visibility widened (`SessionActiveRunStatus` and
+    `session_active_run_status` stay scoped to `crate::orm_session_triage`, and
+    the four hook functions remain `pub(crate)`); no public Rust API, SemVer,
+    GraphQL SDL, triage hook registration/firing/authorization/snooze/wakeup
+    logic, error mapping, ordering, transaction-boundary, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
+## Unreleased - 0.388.0
+
+- **Internal structure (#506):**
+  - Decomposed the 447-line `src/rules/constraints.rs` monolith into an
+    11-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 4 cohesive submodules
+    under `src/rules/constraints/` (`budget`, `enums`, `limits`, and `set`).
+  - No effective visibility widened: all 5 public types and their public
+    methods remain `pub`, `AiRuleBudgetCeilings::validate`,
+    `AiRuleBudgetCeilings::narrow`, and `budget_is_no_broader` stay scoped
+    `pub(super)` within `rules::constraints`, and `minimum_optional`,
+    `intersect_optional_sets`, and `optional_set_is_subset` remain private.
+  - No public Rust API, SemVer, GraphQL SDL, rule constraint validation,
+    narrowing, bounds, serde/GraphQL attribute, error mapping, ordering,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.387.0
+
+- **Internal structure (#506):**
+  - Decomposed the 448-line `src/orm_sessions/service.rs` monolith into an
+    11-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 6
+    cohesive production submodules under `src/orm_sessions/service/`
+    (`access`, `builders`, `inbox`, `protection`, `session_service`, and
+    `types`).
+  - No effective visibility widened; `OrmAiSessionService` struct fields and
+    builders, session lifecycle/creation/rename/archive/event/message trait
+    delegations, authorization/scoping, content protection, inbox watermark
+    reads, error mappings, ordering, transaction boundaries, GraphQL SDL,
+    feature gates, persistence, and runtime behavior are unchanged.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.386.0
+
+- **Internal structure (#506):**
+  - Decomposed the 514-line `src/providers/mock.rs` monolith into a 10-line
+    Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 4 cohesive
+    submodules under `src/providers/mock/` (`types`, `wire_capture`,
+    `builders`, and `provider`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    `MockProvider` builder/turn/stream/background/session behavior, redacting
+    `WireCapture` `Debug` output, feature-gate, error-mapping, ordering,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
+## Unreleased - 0.385.0
+
+- **Internal structure (#506):**
+  - Decomposed the 449-line `src/orm_tools/application.rs` monolith into a
+    9-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 5 cohesive submodules under
+    `src/orm_tools/application/` (`access`, `classification`, `native_blocked`,
+    `protection`, and `service`).
+  - Preserved exact effective visibility (`OrmAiApplicationToolCallService`,
+    `new`, and `classify_tool_call` remain `pub`; previously `pub(super)` fields
+    and methods remain scoped to `crate::orm_tools`; `pub(crate)` methods remain
+    `pub(crate)`). No public Rust API, SemVer, GraphQL SDL, tool
+    classification, approval/policy gating, access rehydration, content
+    protection, error-mapping, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.384.0
+
+- **Internal structure (#506):**
+  - Decomposed the 453-line `src/orm_background/receipts.rs` monolith into a
+    13-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive submodules under `src/orm_background/receipts/` (`matching`,
+    `query`, `recovery`, `terminal`, and `validation`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    webhook receipt matching, terminal commitment, duplicate closure, recovery
+    closure, CAS/fencing, audit emission, error mapping, transaction-boundary,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.383.0
+
+- **Internal structure (#506):**
+  - Decomposed the 456-line `src/orm_coordinator/boundaries.rs` monolith into a
+    13-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 5 cohesive submodules under
+    `src/orm_coordinator/boundaries/` (`output_writer`, `provider_turn`,
+    `rule_resolver`, `run_control`, and `tool_executor`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    authorization, fencing, boundary enforcement, transaction/CAS check, error
+    mapping, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.382.0
+
+- **Internal structure (#506):**
+  - Decomposed the 457-line `src/control_plane.rs` monolith into a 20-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`), 3 cohesive production submodules under
+    `src/control_plane/` (`roots`, `derivation`, and `admission`), and a
+    `tests` submodule (`src/control_plane/tests.rs`).
+  - No effective visibility widened; `ai_control_plane_root_fields` remains
+    `pub`, crate-internal control-plane helpers and `AI_CONTROL_PLANE_ROOT_TYPES`
+    keep `pub(crate)` visibility, and SDL root-field derivation helpers stay
+    scoped to `control_plane` via `pub(super)`.
+  - No public Rust API, SemVer, GraphQL SDL (camelCase or PascalCase),
+    control-plane root derivation, tool-document admission, exact operation
+    matching, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.381.0
+
+- **Internal structure (#506):**
+  - Decomposed the 458-line `src/providers/codex_app_server/provider.rs`
+    monolith into an 8-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) with explicit visibility-preserving re-exports delegating to 6
+    cohesive submodules under `src/providers/codex_app_server/provider/`
+    (`adapter`, `ai_provider`, `capabilities`, `deletion`, `sessions`, and
+    `stream`).
+  - Preserved `AiCodexAppServerProvider`,
+    `AiCodexAppServerProviderSessionDeletionService`, the redacting `Debug`
+    implementation, `AiProvider` and `AiProviderSessionDeletionService`
+    implementations, capability and tool-result image/source checks, turn and
+    dynamic-tool streaming dispatch, empty provider-session creation and
+    discarding, `provider-codex-app-server` feature gating, and exact effective
+    visibility (nothing widened; `pool` remains scoped to
+    `providers::codex_app_server`). No public Rust API, SemVer, GraphQL SDL,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.380.0
+
+- **Internal structure (#506):**
+  - Decomposed the 525-line `src/provider/background.rs` monolith into an
+    11-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 3
+    cohesive production submodules under `src/provider/background/`
+    (`observation`, `retrieval`, and `submission`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    background binding/submission/observation/retrieval validation, redacting
+    `Debug` implementations, serde attributes, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.379.0
+
+`0.371.0`–`0.378.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine more internal monoliths are decomposed
+  into thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and
+  cohesive submodules, with no effective visibility widened.
+  - `src/orm_subscriptions.rs` (447 lines, #1417): 11-line root, 4 production
+    submodules under `orm_subscriptions/` (`reauthorization`, `replay`,
+    `service`, and `stream`), and a SQLite unit-test submodule (`tests`).
+    Subscription bounds validation, principal admission, catch-up-to-watermark
+    replay, fallback head-check, wakeup handling, periodic reauthorization,
+    and grace-window jittered backoff are preserved.
+  - `src/orm_tools/broker/dispatch.rs` (425 lines, #1415): 8-line root and 6
+    submodules under `dispatch/` (`admission`, `start`, `outcome`, `egress`,
+    `finish`, and `entry`). `execute_capability_broker_call` remains `pub` on
+    `OrmAiApplicationToolCallService`, `dispatch_capability_broker` remains
+    private to `entry`, and the lifecycle stage helpers and transfer structs
+    stay `pub(super)` within `orm_tools::broker::dispatch`.
+  - `src/orm_provider_session/static_offering.rs` (416 lines, #1414): 7-line
+    root and 3 submodules under `static_offering/` (`validation`, `prepare`,
+    and `rebind`). `validate_static_reset_graph` is explicitly re-exported as
+    `pub(super)`, and the other helpers and `OrmAiProviderSessionService`
+    methods stay scoped to `crate::orm_provider_session`.
+  - `src/skills.rs` (496 lines, #1420): 21-line root with explicit
+    visibility-preserving re-exports and 5 submodules under `skills/`
+    (`graphql`, `inputs`, `schema_bounds`, `service`, and `views`). The public
+    types, GraphQL and serde attributes, and schema publication bounds are
+    preserved; `MAXIMUM_PUBLISHED_SCHEMA_DEPTH`,
+    `MAXIMUM_PUBLISHED_SCHEMA_PATTERN_BYTES`, and
+    `schema_exceeds_publication_bounds` remain `pub(crate)`.
+  - `src/capability_delivery/contracts.rs` (476 lines, #1418): 11-line root
+    and 4 submodules under `contracts/` (`builders`, `description`,
+    `execution`, and `type_request`). All public contract types and methods
+    remain `pub`, their struct fields plus `candidate_value` and
+    `planning_contract` stay scoped to `crate::capability_delivery`, and
+    `DESCRIBE_USAGE` stays private to `builders`.
+  - `src/providers/anthropic/normalizer.rs` (473 lines, #1419): 10-line root
+    and 5 submodules under `normalizer/` (`types`, `dispatch`, `blocks`,
+    `lifecycle`, and `helpers`). `AnthropicEventNormalizer` and its methods
+    stay scoped to `crate::providers::anthropic`, and the `provider-anthropic`
+    and `provider-anthropic-core` feature gates are unchanged.
+  - `src/orm_sessions/reads.rs` (466 lines, #1421): 6-line root and 4
+    submodules under `reads/` (`sessions`, `messages`, `message_blocks`, and
+    `events`). `OrmAiSessionService::session_stream_head` remains `pub`, and
+    the read implementations stay `pub(in crate::orm_sessions)`. Owner and
+    principal scoping, pagination bounds, retention-purged message checks, and
+    event sequence watermark/gap detection are preserved.
+  - `src/orm_budget_provisioning.rs` (420 lines, #1423): 23-line root with
+    explicit visibility-preserving re-exports, 4 production submodules under
+    `orm_budget_provisioning/` (`actor`, `ensure`, `identity`, and `types`),
+    and a unit-test submodule (`tests`). The public types and constants remain
+    `pub`, `DEPLOYMENT_BUDGET_POLICY_REASON`, `valid_deployment_actor`, and
+    `deployment_budget_policy_id` remain `pub(crate)`, and the
+    `OrmAiBudgetPolicyProvisioner` fields are scoped to `pub(super)` within
+    `orm_budget_provisioning`, preserving the same module boundary.
+  - `src/orm_approvals/decisions.rs` (420 lines, #1422): 6-line root and 4
+    submodules under `decisions/` (`commit`, `prepare`, `queries`, and
+    `service`). Approval decision authorization, MFA/fencing/CAS/expiration
+    checks, and parked-wait and session-wakeup queueing are preserved.
+
+## Unreleased - 0.370.0
+
+`0.362.0`–`0.369.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine more internal monoliths are decomposed
+  into thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and
+  cohesive submodules, with no effective visibility widened.
+  - `src/session_triage.rs` (465 lines, #1406): 24-line root and 4 submodules
+    under `session_triage/` (`inputs`, `service`, `views`, and `wakeup`).
+    `AiSessionTriageService`, `AiSessionSnoozeWakeupService`, the
+    `graphql_case_pascal` attributes, and the GraphQL SDL are preserved.
+  - `src/orm_subscription_waits/adoption.rs` (460 lines, #1405): 7-line root
+    and 4 submodules under `adoption/` (`adopt`, `validate`, `claim`, and
+    `consume`). `adopt_wait` and `consume_wait_adoption` stay visible only
+    within `orm_subscription_waits`.
+  - `src/orm_skills/mutations.rs` (455 lines, #1404): 7-line root and 5
+    submodules under `mutations/` (`helpers`, `prepare`, `publish`,
+    `set_enabled`, and `upsert`).
+  - `src/orm_session_retention/native_checkpoints.rs` (500 lines, #1409):
+    11-line root with explicit visibility-preserving re-exports and 6
+    submodules under `native_checkpoints/` (`group`, `records`, `lifecycle`,
+    `cohort`, `binding`, and `validate`).
+  - `src/providers/openai/deletion.rs` (488 lines, #1410): 11-line root and 4
+    submodules under `deletion/` (`files_config`, `files_ops`,
+    `stored_responses_config`, and `stored_responses_ops`). The redacting
+    `Debug` implementations, SSRF/DNS/proxy/TLS configuration, and loopback
+    test constructors are preserved, and the `provider-openai-core` feature
+    gate is unchanged.
+  - `src/orm_approvals/request.rs` (479 lines, #1408): 7-line root and 5
+    submodules under `request/` (`binding`, `entry`, `parked_wait`, `prepare`,
+    and `submit`). `request_approval` remains `pub`, and the existing
+    `pub(crate)` entry points keep their visibility. `prepare_approval_request`
+    is introduced as a private (`pub(super)` within `request`) helper and is
+    not exposed outside `request`.
+  - `src/providers/codex_app_server/process.rs` (470 lines, #1412): 9-line root
+    with explicit visibility-preserving re-exports and 3 submodules under
+    `process/` (`run_process`, `launched`, and `factory`). The public
+    `AiCodexAppServerRunProcess`, `AiCodexAppServerLaunchedProcess`, and
+    `AiCodexAppServerRunProcessFactory` types, the redacting `Debug`
+    implementation, and both force-kill `Drop` implementations are preserved.
+  - `src/orm_session_retention/service.rs` (448 lines, #1413): 10-line root
+    with explicit visibility-preserving re-exports and 6 submodules under
+    `service/` (`candidates`, `entity_policy`, `prune`, `prune_session`,
+    `report`, and `types`). `OrmAiSessionRetentionService` remains `pub`.
+  - `src/orm_configuration/budget_reclamation.rs` (435 lines, #1411): 5-line
+    root and 3 production submodules under `budget_reclamation/` (`capacity`,
+    `reclaim`, and `views`).
+- No public Rust API, SemVer, GraphQL SDL (camelCase or PascalCase),
+  feature-gate (including `provider-openai-core`, `provider-openai`, and
+  `provider-codex-app-server`), persistence, session-triage and snooze wake-up,
+  subscription-wait adoption fencing and reauthorization, skill mutation
+  publication, native-checkpoint retention grouping and hash validation,
+  OpenAI file and stored-response deletion, approval request binding and
+  parked-provider-wait preparation, Codex app-server process launch and
+  teardown, retention entity-policy authorization and pruning stages, budget
+  reservation reclamation, authorization, transaction-boundary, error-mapping,
+  or behavioral changes.
+
+## Unreleased - 0.361.0
+
+`0.353.0`–`0.360.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine more internal monoliths are decomposed
+  into thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and
+  cohesive submodules, with no effective visibility widened.
+  - `src/orm_runs/dependents.rs` (543 lines, #1395): 17-line root and 5
+    submodules under `dependents/` (`approvals`, `candidates`, `close`,
+    `dispatch`, and `quarantine`).
+  - `src/providers/openai/background.rs` (532 lines, #1396): 9-line root with
+    explicit visibility-preserving re-exports and 4 submodules under
+    `background/` (`submit`, `retrieve`, `normalize`, and `output`).
+  - `src/orm_configuration/policies.rs` (469 lines, #1394): 6-line root and 4
+    submodules under `policies/` (`content`, `resolver`, `retention`, and
+    `support`).
+  - `src/proposals.rs` (607 lines, #1400): 24-line root, 5 submodules under
+    `proposals/` (`catalog`, `descriptor`, `graphql`, `service`, and `types`)
+    plus `tests.rs`.
+  - `src/orm_tool_result_preview.rs` (543 lines, #1399): 11-line root, 4
+    production submodules (`admission`, `helpers`, `preview`, and `service`)
+    and a `tests` submodule under `orm_tool_result_preview/`.
+  - `src/orm_coordinator/execution.rs` (468 lines, #1398): 7-line root and 5
+    submodules under `execution/` (`handoff`, `observe`, `prepare`,
+    `provider_turn`, and `run_loop`).
+  - `src/subscription_waits.rs` (567 lines, #1403): 23-line root with explicit
+    visibility-preserving re-exports, 5 submodules under `subscription_waits/`
+    (`descriptor`, `event`, `registry`, `source`, and `validation`) plus a
+    `tests` submodule. `registry.rs` uses the existing public descriptor
+    accessors rather than widening any field visibility, and
+    `AiResolvedReplaySource` remains `pub(crate)`.
+  - `src/orm_session_retention/validation.rs` (532 lines, #1402): 26-line root
+    with explicit visibility-preserving re-exports and 5 submodules under
+    `validation/` (`attachment_artifacts`, `attachments`, `execution`,
+    `policy`, and `session`).
+  - `src/runtime/tools.rs` (479 lines, #1401): 7-line root and 5 submodules
+    under `tools/` (`registered`, `approved`, `query_capability`,
+    `subscription`, and `finalization`).
+- No public Rust API, SemVer, GraphQL SDL (camelCase or PascalCase), JSON
+  Schema 2020-12 validation, feature-gate (including `provider-openai` and
+  `provider-openai-core`), persistence, run-dependent closure, approval
+  expiration, quarantine, OpenAI background submission/retrieval, policy
+  read/write, proposal catalog, tool-result preview, size-cap, coordinator
+  turn, subscription replay fingerprint, retention validation, tool execution,
+  approval binding, authorization, transaction-boundary, fencing, error-mapping,
+  or behavioral changes.
+
+## Unreleased - 0.352.0
+
+`0.344.0`–`0.351.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine more internal monoliths are decomposed
+  into thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and
+  cohesive submodules, with no effective visibility widened.
+  - `src/run_state.rs` (578 lines, #1384): 14-line root and 4 submodules under
+    `run_state/` (`failure`, `lease`, `retry`, and `state`).
+  - `src/orm_configuration/provider_profiles.rs` (509 lines, #1386): 6-line
+    root and 4 submodules under `provider_profiles/` (`read`, `upsert`,
+    `set_credential`, and `remove_credential`).
+  - `src/orm_tools/types.rs` (613 lines, #1385): 23-line root and 5 submodules
+    under `types/` (`consequential`, `context`, `egress_route`, `internal`, and
+    `outcomes`).
+  - `src/orm_restore/attachment_audit.rs` (525 lines, #1389): 10-line root and
+    5 submodules under `attachment_audit/` (`types`, `audit`,
+    `attachment_validation`, `artifact_validation`, and `helpers`).
+  - `src/orm_attachments/artifact_cleanup.rs` (480 lines, #1388): 9-line root
+    and 5 submodules under `artifact_cleanup/` (`candidates`, `claim`,
+    `eligibility`, `external`, and `finish`).
+  - `src/orm_checkpoints/supervised_batch.rs` (476 lines, #1390): 8-line root
+    and 6 submodules under `supervised_batch/` (`entry`, `envelope`,
+    `continuation`, `records`, `evidence`, and `authority`).
+  - `src/provider/dynamic_tools.rs` (567 lines, #1391): 17-line root and 5
+    submodules under `dynamic_tools/` (`call`, `failure`, `invalid_call`,
+    `responder`, and `result`).
+  - `src/providers/codex_app_server/turn_input.rs` (554 lines, #1393): 13-line
+    root with explicit visibility-preserving re-exports and 5 submodules under
+    `turn_input/` (`conversion`, `dispatch`, `reference_delivery`, `types`, and
+    `validation`).
+  - `src/custody_field_policy.rs` (549 lines, #1392): 22-line root, a
+    production submodule (`policy`), and split SQLite unit-test submodules
+    (`tests` and `tests_support`) under `custody_field_policy/`.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate (including
+  `provider-codex-app-server`), persistence, run-state transition, lease and
+  fencing, retry admission, provider-profile authorization, recent-MFA,
+  credential-secret cleanup, ORM tool outcome, restore attachment audit,
+  artifact cleanup, supervised batch adoption, dynamic-tool redaction, turn
+  input validation, custody field-policy decision, transaction-boundary,
+  error-mapping, or behavioral changes.
+
+## Unreleased - 0.343.0
+
+`0.335.0`–`0.342.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine more internal monoliths are decomposed
+  into thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and
+  cohesive submodules, with no effective visibility widened.
+  - `src/orm_attachments/upload.rs` (564 lines, #1374): 7-line root and 5
+    submodules under `upload/` (`body`, `claim`, `outcomes`, `quarantine`, and
+    `service`).
+  - `src/providers/openai/normalizer.rs` (592 lines, #1375): 16-line root and
+    5 submodules under `normalizer/` (`dispatch`, `helpers`, `items`,
+    `lifecycle`, and `types`).
+  - `src/capability_delivery/broker_dispatch.rs` (520 lines, #1373): 6-line
+    root and 4 submodules under `broker_dispatch/` (`describe`,
+    `describe_type`, `discover`, and `execute`).
+  - `src/orm_attachments/cleanup.rs` (500 lines, #1378): 9-line root and 5
+    submodules under `cleanup/` (`candidates`, `claim`, `eligibility`,
+    `finish`, and `service`).
+  - `src/providers/codex_app_server/schema_projection.rs` (625 lines, #1380):
+    13-line root and 6 submodules under `schema_projection/` (`constraints`,
+    `fingerprint`, `node`, `nullable_union`, `object`, and `tools`).
+  - `src/orm_background/retrieval.rs` (540 lines, #1379): 9-line root and 5
+    submodules under `retrieval/` (`authority`, `binding`, `classification`,
+    `egress`, and `service`).
+  - `src/capability_delivery/surface.rs` (537 lines, #1381): 14-line root and
+    4 submodules under `surface/` (`definitions`, `planning`, `prepare`, and
+    `types`).
+  - `src/orm_sessions/messages.rs` (510 lines, #1383): 7-line root and 5
+    submodules under `messages/` (`admission`, `content`, `prepare`,
+    `records`, and `submit`).
+  - `src/orm_session_triage/reads.rs` (563 lines, #1382): 10-line root and 5
+    submodules under `reads/` (`batch`, `list`, `scans`, `single`, and
+    `triage_maps`).
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence,
+  attachment upload/cleanup, OpenAI normalization, broker dispatch, Codex
+  schema projection, background retrieval, capability surface, session
+  message, session triage read, transaction-boundary, fencing, authorization,
+  error-mapping, or behavioral changes.
+
+## Unreleased - 0.334.0
+
+`0.326.0`–`0.333.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine more internal monoliths are decomposed
+  into thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and
+  cohesive submodules, with no effective visibility widened.
+  - `src/orm_attachments/lifecycle.rs` (582 lines, #1363): 7-line root and 5
+    submodules under `lifecycle/` (`service`, `list`, `create_upload`,
+    `finalize_upload`, and `remove`), using `pub(super)` helpers scoped to
+    `orm_attachments::lifecycle`.
+  - `src/provider_calls/dynamic_tools.rs` (584 lines, #1365): 9-line root with
+    explicit visibility-preserving re-exports and 4 submodules under
+    `dynamic_tools/` (`delivery`, `execution`, `respond`, and `responder`).
+  - `src/orm_session_retention/checkpoints.rs` (499 lines, #1364): 8-line root
+    with an explicit visibility-preserving re-export and 4 submodules under
+    `checkpoints/` (`context`, `prerequisites`, `purge`, and `run_graph`).
+  - `src/budget.rs` (661 lines, #1367): 17-line root with explicit
+    visibility-preserving re-exports, 4 production submodules under `budget/`
+    (`reconciliation`, `reservation`, `service`, and `types`), and 1 unit-test
+    submodule (`tests`).
+  - `src/providers/openai_webhooks.rs` (656 lines, #1369): 17-line root with
+    explicit visibility-preserving re-exports, 6 production submodules under
+    `openai_webhooks/` (`event`, `headers`, `limits`, `payload`, `signature`,
+    and `verifier`), and 1 unit-test submodule (`tests`).
+  - `src/orm_checkpoints/supervised_turn.rs` (516 lines, #1368): 6-line root
+    and 4 submodules under `supervised_turn/` (`adopt`, `envelope`, `persist`,
+    and `validation`).
+  - `src/orm_checkpoints/native/source_validation.rs` (488 lines, #1371):
+    7-line root and 5 submodules under `source_validation/` (`entrypoint`,
+    `envelope`, `candidate`, `outcomes`, and `control_receipt`).
+  - `src/orm_session_retention/finalize.rs` (481 lines, #1370): 7-line root and
+    5 submodules under `finalize/` (`cleanup`, `context`, `dependencies`,
+    `records`, and `session`).
+  - `src/orm_runs/tool_calls/start.rs` (402 lines, #1372): 9-line root and 5
+    submodules under `start/` (`events`, `records`, `service`, `types`, and
+    `validation`).
+- No public Rust API, SemVer, GraphQL SDL, feature-gate
+  (`provider-openai-core` / `provider-openai`), persistence, attachment
+  lifecycle, dynamic-tool authorization, checkpoint retention/finalization,
+  budget accounting, webhook signature verification, supervised-turn adoption,
+  native-checkpoint source validation, tool-call start, transaction-boundary,
+  fencing, authorization, error-mapping, or behavioral changes.
+
+## Unreleased - 0.325.0
+
+`0.317.0`–`0.324.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine more internal monoliths are decomposed
+  into thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and
+  cohesive submodules, with no effective visibility widened.
+  - `src/providers/codex_app_server/protocol_wire.rs` (722 lines, #1355):
+    29-line root and 6 submodules under `protocol_wire/` (`envelopes`,
+    `inbound`, `lifecycle`, `outbound`, `projection`, and `validation`).
+  - `src/provider_calls/plan.rs` (681 lines, #1354): 14-line root and 6
+    submodules under `plan/` (`accessors`, `construction`,
+    `frozen_tool_surface_budget_tests`, `predicates`, `test_support`, and
+    `types`).
+  - `src/capability_delivery/broker.rs` (623 lines, #1353): 9-line root and 5
+    submodules under `broker/` (`cache`, `discovery`, `execution`, `loading`,
+    and `service`).
+  - `src/orm_tools/consequential.rs` (627 lines, #1357): 8-line root and 4
+    submodules under `consequential/` (`prepare`, `recovery`, `service`, and
+    `staging`).
+  - `src/orm_run_disposition.rs` (609 lines, #1358): 10-line root and 5
+    submodules under `orm_run_disposition/` (`limits`, `mapping`, `retry`,
+    `service`, and `transaction`).
+  - `src/provider_calls/static_offering.rs` (599 lines, #1359): 8-line root
+    and 4 submodules under `static_offering/` (`cleanup`, `replan`, `reset`,
+    and `withheld_context`).
+  - `src/providers/openai/provider.rs` (634 lines, #1362): 9-line root and 5
+    submodules under `provider/` (`types`, `builder`, `options`, `dispatch`,
+    and `streaming`).
+  - `src/providers/xai.rs` (608 lines, #1361): 12-line root, 2 production
+    submodules under `xai/` (`config` and `provider`), and 2 unit-test
+    submodules (`tests` and `tests_support`).
+  - `src/provider_calls/retained_turn.rs` (587 lines, #1360): 7-line root and
+    5 submodules under `retained_turn/` (`active`, `disposition`, `finish`,
+    `lifecycle`, and `prepare`).
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence,
+  wire-protocol, plan-binding, authorization, approval, run-disposition,
+  static-offering fingerprint, provider-transport, egress/retention/redaction,
+  retained-turn, error-mapping, or behavioral changes.
+
+## Unreleased - 0.316.0
+
+`0.308.0`–`0.315.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine internal monoliths are decomposed into
+  thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and cohesive
+  submodules, with no effective visibility widened.
+  - `src/orm_supervised_coordinator/execution.rs` (749 lines, #1345): 6-line
+    root and 4 submodules under `execution/` (`runner`, `preflight`,
+    `provider`, and `observation`). The turn-step lifecycle is extracted into
+    staged `pub(super)` helpers and a shared post-consume rule-fencing helper
+    while preserving `pub(in crate::orm_supervised_coordinator)` visibility on
+    `AiSupervisedAgentCoordinator::execute_turn` and exact `heap_future`
+    framing, lease/budget/approval fencing, and drop ordering before unstarted
+    replanning.
+  - `src/orm_provider_output.rs` (865 lines, #1346): 18-line root, 5
+    production submodules under `orm_provider_output/` (`types`, `blocks`,
+    `protection`, `background`, and `service`), and an extracted `tests`
+    submodule. `OrmAiProviderOutputService::protect` delegates to the shared
+    `protect_value`. All `provider-openai-core` feature gates,
+    content-protection checks, session-binding validation, and error contracts
+    are preserved verbatim.
+  - `src/orm_session_retention/stored_responses.rs` (679 lines, #1343): 22-line
+    root and 6 submodules under `stored_responses/` (`claim`, `cleanup`,
+    `ledger`, `release`, `settle`, and `state`).
+  - `src/provider/context.rs` (713 lines, #1348): 10-line root and 5 submodules
+    under `context/` (`bindings`, `dispatch`, `permissions`, `types`, and
+    `validation`).
+  - `src/principal_projection.rs` (702 lines, #1349): 28-line root and 4
+    submodules under `principal_projection/` (`projection`, `resolution`,
+    `admission`, and `#[cfg(test)] tests`). The `project_boundaries`
+    architectural guard test in
+    `tests/ai_contracts_and_graphql/project_boundaries.rs` is narrowed so raw
+    `CurrentPrincipalResolver` ownership is allowed only in
+    `src/principal_projection/resolution.rs`.
+  - `src/restore.rs` (695 lines, #1347): 19-line root and 4 submodules under
+    `restore/` (`audits`, `facts`, `plan`, and `reconciler`).
+  - `src/approvals.rs` (750 lines, #1351): 25-line root, 6 production
+    submodules under `approvals/` (`access`, `binding`, `grant`, `roots`,
+    `service`, and `types`), and 1 unit-test submodule (`preview_bound_tests`).
+  - `src/orm_background/types.rs` (746 lines, #1352): 26-line root and 5
+    submodules under `types/` (`claim`, `limits`, `outcomes`,
+    `retrieval_route`, and `submission`).
+  - `src/orm_inbox.rs` (697 lines, #1350): 12-line root and 5 new submodules
+    under `orm_inbox/` (`append`, `page`, `pruning_service`, `service`, and
+    `stream`) alongside the existing `pruning` submodule.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence, turn
+  execution, provider-output, session-retention, provider-context, principal
+  projection, restore, approval, background, inbox, authorization, or
+  behavioral changes.
+
+## Unreleased - 0.307.0
+
+`0.299.0`–`0.306.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine internal monoliths are decomposed into
+  thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and cohesive
+  submodules, with no effective visibility widened.
+  - `src/orm_tools/media.rs` (759 lines, #1333): 9-line root and 5 submodules
+    under `media/` (`images`, `references`, `reopen`, `retention`, and
+    `session_sources`).
+  - `src/harness_control_plane/quota.rs` (780 lines, #1335): 22-line root and 4
+    submodules under `quota/` (`pooling`, `service`, `snapshot`, and
+    `update`).
+  - `src/attachments.rs` (905 lines, #1334): 29-line root and 7 submodules
+    under `attachments/` (`cleanup`, `provider`, `roots`, `scanning`,
+    `service`, `types`, and `validation`).
+  - `src/harness_control_plane/account.rs` (769 lines, #1339): 20-line root and
+    5 submodules under `account/` (`flow_state`, `interaction`, `service`,
+    `status`, and `submissions`).
+  - `src/orm_session_activity.rs` (803 lines, #1338): 12-line root and 5
+    submodules under `orm_session_activity/` (`metadata`, `query`, `schema`,
+    `state`, and `tests`).
+  - `src/orm_checkpoints/adopt.rs` (659 lines, #1337): 6-line root and 4
+    submodules under `adopt/` (`current_tools`, `entrypoints`, `envelope`, and
+    `historical_replay`).
+  - `src/orm_subscription_waits/processing.rs` (695 lines, #1341): 10-line root
+    and 5 submodules under `processing/` (`entry`, `event`, `open_claim`,
+    `stream`, and `types`).
+  - `src/orm_native_approvals.rs` (735 lines, #1340): 16-line root and 6
+    submodules under `orm_native_approvals/` (`continuation`, `pause`,
+    `preparation`, `preparation_limit_tests`, `prepare_receipt`, and `types`).
+  - `src/orm_runs/native_checkpoints.rs` (736 lines, #1342): 16-line root and 6
+    submodules under `native_checkpoints/` (`approved_budget`, `cohort`,
+    `outcome`, `source`, `types`, and `waiting`).
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence, run
+  lifecycle, provider-call, tool-media, harness control plane, attachment,
+  session-activity, checkpoint, subscription-wait, native-approval, or
+  behavioral changes.
+
+## Unreleased - 0.298.0
+
+`0.290.0`–`0.297.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine internal monoliths are decomposed into
+  thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and cohesive
+  submodules, with no effective visibility widened.
+  - `src/orm_runs/lifecycle.rs` (856 lines, #1323): 9-line root and 7
+    submodules under `lifecycle/` (`cancellation`, `candidates`, `claim`,
+    `claim_attempt`, `completion`, `lease`, and `service`).
+  - `src/provider_calls/result.rs` (842 lines, #1324): 10-line root and 5
+    submodules under `result/` (`checkpoint`, `continuation`,
+    `provider_session`, `test_support`, and `types`).
+  - `src/dependent_effects.rs` (876 lines, #1325): 26-line root and 3
+    production submodules under `dependent_effects/` (`evaluation`, `policy`,
+    and `types`), plus a `tests` submodule with a `registered_capabilities`
+    child.
+  - `src/providers/codex_app_server/registration.rs` (845 lines, #1327):
+    10-line root and 5 submodules under `registration/` (`bootstrap`,
+    `definition`, `identity`, `launch_profile`, and `run_limits`).
+  - `src/orm_background/terminal.rs` (792 lines, #1328): 12-line root and 4
+    submodules under `terminal/` (`commit`, `output`, `service`, and
+    `validation`).
+  - `src/harness_control_plane/graphql.rs` (875 lines, #1329): 21-line root
+    and 5 submodules under `graphql/` (`context`, `inputs`, `mutation_root`,
+    `query_root`, and `quota_validation`).
+  - `src/orm_subscription_waits/outcomes.rs` (711 lines, #1331): 7-line root
+    and 4 submodules under `outcomes/` (`close`, `persist`, `queue`, and
+    `release`).
+  - `src/provider/request.rs` (789 lines, #1330): 14-line root and 4
+    submodules under `request/` (`egress`, `stateless`, `types`, and
+    `validation`).
+  - `src/orm_approvals/wait_reconciliation.rs` (671 lines, #1332): 8-line root
+    and 4 submodules under `wait_reconciliation/` (`protection`, `reconcile`,
+    `service`, and `snapshot`).
+- No public Rust API, SemVer, GraphQL SDL, feature-gate (including
+  `provider-codex-app-server`), persistence, run lifecycle, provider-call
+  result, dependent-effect, background terminal, harness control plane,
+  subscription-wait outcome, provider request, approval wait-reconciliation,
+  or behavioral changes.
+
+## Unreleased - 0.289.0
+
+`0.284.0`–`0.288.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** six internal monoliths are decomposed into
+  thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and cohesive
+  submodules, with no effective visibility widened.
+  - `src/orm_provider_session/cleanup.rs` (755 lines, #1315): 9-line root and 5
+    submodules under `cleanup/` (`require`, `claim`, `quarantine`, `complete`,
+    and `retry`).
+  - `src/orm_session_retention/expired_checkpoints.rs` (695 lines, #1316):
+    8-line root and 6 submodules under `expired_checkpoints/` (`context`,
+    `final_output`, `purge`, `selection`, `tool_graph`, and `validation`).
+  - `src/orm_tools/execution.rs` (845 lines, #1317): 7-line root and 5
+    submodules under `execution/` (`entry`, `prepare`, `start`, `dispatch`, and
+    `finalization`).
+  - `src/orm_tools/broker.rs` (800 lines, #1318): 6-line root and 4 submodules
+    under `broker/` (`dispatch`, `operations`, `projection`, and
+    `static_tool`).
+  - `src/providers/grok_acp.rs` (914 lines, #1319): 19-line root, 3 production
+    submodules under `grok_acp/` (`protocol`, `sdk_broker`, and `usage`), and 2
+    unit-test submodules (`tests_sdk_broker` and `tests_usage`).
+  - `src/orm_background/graph.rs` (848 lines, #1321): 21-line root and 4
+    submodules under `graph/` (`claim_graph`, `identity`, `recovery`, and
+    `validation`).
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence, retention,
+  provider-session cleanup, tool broker or execution, `provider-grok-acp`
+  protocol, background claim-graph, or behavioral changes.
+
+## Unreleased - 0.283.0
+
+- **SQL Server TLS selection (#1295):** `0.277.0`–`0.282.0` are folded into
+  this release.
+  - Added the opt-in `mssql-rustls` feature mirroring `graphql-orm`'s `#1037`
+    split (`mssql = ["_mssql", "graphql-orm/mssql"]`,
+    `mssql-rustls = ["_mssql", "graphql-orm/mssql-rustls"]`, and internal
+    `_mssql = []`). SQL Server consumers can now select `mssql-rustls` to use
+    `tiberius/rustls` with `ring` without pulling `async-native-tls`,
+    `native-tls`, `openssl-sys`, `aws-lc-rs`, or `aws-lc-sys`, while existing
+    `mssql` builds continue using `native-tls`.
+  - Added fail-closed compile-time guards in `src/lib.rs` rejecting `_mssql`
+    without either `mssql` or `mssql-rustls`, rejecting `mssql` and
+    `mssql-rustls` enabled together, and preserving single-backend mutual
+    exclusion between `_mssql` and `sqlite` or `postgres`.
+  - Broadened internal SQL Server backend gates across `src/` and `tests/`
+    (including persistence entity backend `#[cfg_attr]` gates) from `mssql` to
+    `_mssql`.
+  - Bumped `AI_SCHEMA_MODULE_VERSION` from `0.90.0` to `0.91.0` to satisfy the
+    persistence release-policy gate; the generated SQL Server, PostgreSQL, and
+    SQLite DDL/schema, tables, columns, indexes, backup policies, and restore
+    hooks are unchanged (no DDL or data migration needed). Because
+    `AI_SCHEMA_MODULE_VERSION` is included in the schema-module fingerprint,
+    the first open records a `module_upgrade` successor epoch that invalidates
+    previous-epoch leases — stop or drain AI workers before upgrading and do
+    not run mixed versions against one store.
+  - Extended `scripts/check-dependency-stacks.py` and CI `alternate-features`
+    coverage for `graphql-orm-ai --no-default-features --features mssql-rustls`.
+- **Internal structure (#506):** decomposed six monoliths into Rust 2018+
+  module roots with explicit visibility-preserving re-exports (no glob
+  re-exports, no `mod.rs`) and cohesive submodules; no effective visibility
+  widened:
+  - `src/orm_webhooks.rs` (901 lines; #1304) into an 18-line root, 3
+    production submodules (`policy`, `service`, and `types`), and 3 SQLite
+    unit-test submodules (`tests_intake`, `tests_policy_and_schema`, and
+    `tests_support`).
+  - `src/orm_runs/approvals.rs` (743 lines; #1309) into a 6-line root and 4
+    production submodules (`request`, `request_validation`, `request_commit`,
+    and `consume`).
+  - `src/orm_run_cancellation.rs` (882 lines; #1310) into a 9-line root and 4
+    production submodules (`dependents`, `limits`, `service`, and
+    `transaction`).
+  - `src/orm_subscription_waits/claiming.rs` (895 lines; #1311) into an
+    11-line root and 6 production submodules (`attempt`, `candidates`,
+    `claim_next`, `failure_episodes`, `failure_rotation`, and `quarantine`),
+    preserving exact `pub(in crate::orm_subscription_waits)` visibility for
+    failure-episode tracking helpers and `WaiterFailureState`.
+  - `src/orm_subscription_waits/registration.rs` (784 lines; #1313) into a
+    7-line root and 5 production submodules (`persist`, `preauthorize`,
+    `prepare`, `register`, and `types`).
+  - `src/orm_tools/consequential_execution.rs` (903 lines; #1312) into a
+    7-line root and 5 production submodules (`dispatch`, `egress`, `execute`,
+    `finish`, and `prepare`).
+  - No public Rust API, SemVer, GraphQL SDL, webhook intake idempotency,
+    approval policy, cancellation state transitions, claim fencing,
+    subscription registration, consequential-execution approval consumption,
+    policy or authorization fencing, feature-gate, persistence, or behavioral
+    changes from these decompositions.
+
+## Unreleased - 0.276.0
+
+- **Internal structure (#506):** `0.257.0`–`0.275.0` are folded into this
+  release.
+  - Decomposed 20 monoliths into Rust 2018+ module roots with explicit
+    re-exports (no glob re-exports, no `mod.rs`) and cohesive submodules; no
+    effective visibility widened:
+    - `src/orm_checkpoints/native.rs` (1,707 lines; #1281) into a 16-line root,
+      9 production submodules (`types`, `completed_turn`, `source_persist`,
+      `source_validation`, `adopt_turn`, `outcome_persist`,
+      `outcome_validation`, `adopt_outcome`, and `support`), and 1 unit-test
+      submodule (`tests`).
+    - `src/orm_session_retention/prune.rs` (1,644 lines; #1279) into a 10-line
+      root and 8 production submodules (`context`, `session`, `messages`,
+      `events`, `attachments`, `proposals`, `run_checkpoints`, and
+      `tool_payloads`).
+    - `src/orm_runs/approval_handoff.rs` (1,146 lines; #1280) into a 9-line
+      root and 7 production submodules (`claim`, `claim_validation`,
+      `claim_commit`, `cancellation`, `cancellation_validation`, `reconcile`,
+      and `support`).
+    - `src/providers/codex_app_server/protocol_inbound.rs` (1,260 lines; #1284)
+      into an 8-line root and 6 production submodules (`dispatch`, `binding`,
+      `responses`, `dynamic_tools`, `item_lifecycle`, and
+      `control_notifications`).
+    - `src/providers/codex_app_server/run_pool.rs` (1,356 lines; #1283) into a
+      15-line root and 7 production submodules (`pool`,
+      `dynamic_tool_counter`, `stream_guard`, `lifecycle`, `threads`,
+      `bound_turns`, and `turns`). The byte-identical `guard_turn_stream`
+      helper shared by `bound_turns` and `turns` is deduplicated into a single
+      definition in `stream_guard` rather than copied into each submodule; its
+      body is unchanged and its effective visibility remains the
+      `codex_app_server` module (`pub(super)` before, `pub(in super::super)`
+      after), so no effective visibility widened.
+    - `src/orm_provider_session/lifecycle.rs` (962 lines; #1282) into a 6-line
+      root and 4 production submodules (`claim`, `bind`, `rebind`, and
+      `disposition`), preserving exact `pub(in crate::orm_provider_session)`
+      method visibility.
+    - `src/orm_runs/events.rs` (1,079 lines; #1287) into a 16-line root and 5
+      production submodules (`metadata`, `stream_events`, `proposal`,
+      `ui_intent`, and `terminal`).
+    - `src/orm_provider_session/parked_wait.rs` (1,102 lines; #1286) into a
+      9-line root and 5 production submodules (`park`, `confirm`, `reclaim`,
+      `cleanup`, and `validation`).
+    - `src/provider_calls/dispatch.rs` (1,166 lines; #1288) into a 15-line root
+      and 7 production submodules (`preflight`, `turn`, `transport`, `live`,
+      `stream`, `settlement`, and `retention`).
+    - `src/orm_background/reconciliation.rs` (984 lines; #1289) into a 10-line
+      root and 6 production submodules (`service`, `claim`, `heartbeat`,
+      `release`, `expiry`, and `retrieval_failure`).
+    - `src/orm_runs/checkpoints.rs` (973 lines; #1290) into an 8-line root and
+      6 production submodules (`context`, `coordinator`,
+      `coordinator_validation`, `adoption`, `provider_output`, and
+      `retained_response`).
+    - `src/provider_calls/plan_tools.rs` (1,145 lines; #1291) into a 10-line
+      root and 5 production submodules (`read_plans`, `classified_plans`,
+      `supervised_plans`, `capability_surface`, and `rule_usage`).
+    - `src/orm_runs/recovery.rs` (1,179 lines; #1297) into a 14-line root and 5
+      production submodules (`budget_settlement`, `classification`,
+      `filtering`, `lease_recovery`, and `progress`).
+    - `src/orm_runs/tool_calls.rs` (868 lines; #1294) into a 7-line root and 3
+      production submodules (`start`, `native_approvals`, and `finish`).
+    - `src/providers/codex_app_server/protocol_actor.rs` (1,010 lines; #1298)
+      into a 10-line root and 6 production submodules (`absence_scan`,
+      `dynamic_tools`, `initialization`, `state`, `thread_lifecycle`, and
+      `turn_dispatch`).
+    - `src/providers/http.rs` (1,156 lines; #1301) into an 80-line root, 6
+      production submodules (`body`, `client`, `dns`, `headers`, `model_echo`,
+      and `tls`), and 4 unit-test submodules (`connect_timeout_tests`,
+      `model_echo_tests`, `proxy_environment_tests`, and `tests`).
+    - `src/orm_pricing.rs` (1,097 lines; #1299) into a 14-line root, 4
+      production submodules (`accounting`, `limits`, `service`, and
+      `validation`), and 1 SQLite unit-test submodule (`tests`).
+    - `src/orm_background/submission.rs` (980 lines; #1300) into a 9-line root
+      and 5 production submodules (`accept`, `ambiguity`, `prepare`,
+      `service`, and `validation`).
+    - `src/sessions.rs` (1,143 lines; #1303) into a 26-line root and 7
+      production submodules (`bootstrap`, `context`, `inputs`,
+      `mutation_root`, `query_root`, `service`, and `views`).
+    - `src/orm_ui_intents.rs` (1,026 lines; #1302) into a 12-line root, 4
+      production submodules (`envelope`, `limits`, `service`, and `support`),
+      and 1 unit-test submodule (`tests`).
+  - No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
+## Unreleased - 0.256.0
+
+- **Release policy (#506):**
+  - Hardened `scripts/check-release-policy.sh` so the `AI_SCHEMA_MODULE_VERSION`
+    gate matches `src/persistence.rs` and all `src/persistence/*.rs`
+    submodules, reads `AI_SCHEMA_MODULE_VERSION` from
+    `src/persistence/schema_module.rs` with fallback to `src/persistence.rs`
+    for pre-split baselines, requires an exact single un-commented
+    `pub const AI_SCHEMA_MODULE_VERSION: &str = "...";` match, and fails closed
+    when either version is unreadable.
+  - Added `scripts/test-ai-release-policy.py` regression coverage wired into CI
+    `workspace-integrity`.
+  - No public Rust API, GraphQL SDL, persistence, or behavioral changes;
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
+## Unreleased - 0.255.0
+
+- **Internal structure (#506):** `0.250.0`–`0.254.0` are folded into this
+  release.
+  - Decomposed the 2,887-line `src/persistence.rs` monolith into a Rust 2018+
+    module root (`src/persistence.rs`, 481 lines of module declarations and
+    explicit visibility-preserving re-exports with zero glob re-exports and no
+    `mod.rs`) and 12 cohesive submodules under `src/persistence/` (11 new:
+    `audit_and_recovery`, `budget_and_usage`, `messages`, `policies`,
+    `proposals_and_skills`, `provider_lifecycle`, `runs`, `schema_module`,
+    `sessions`, `subscription_waiters`, and `tools_and_approvals`; plus the
+    existing `tool_media` submodule updated to explicit imports).
+    `scripts/generate-release-manifest.py` now reads
+    `AI_SCHEMA_MODULE_VERSION` from `src/persistence/schema_module.rs`.
+  - Decomposed the 1,253-line `src/local_harness.rs` monolith into a 20-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports and 8
+    production submodules under `src/local_harness/` (`limits`,
+    `registration`, `registry`, `process`, `protocol`, `driver`, `provider`,
+    and `validation`).
+  - Decomposed the 1,216-line `src/configuration.rs` monolith into a 37-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports and 6
+    production submodules under `src/configuration/` (`access`, `endpoints`,
+    `inputs`, `roots`, `service`, and `views`).
+  - Decomposed the 1,153-line `src/agent_loop.rs` monolith into a 14-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 5
+    production submodules under `src/agent_loop/` (`checkpoint`,
+    `continuation`, `guard`, `stateless`, and `task_context`), and 1 unit-test
+    submodule (`tests`).
+  - Decomposed the 1,164-line `src/orm_rules.rs` monolith into a 14-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 4
+    production submodules under `src/orm_rules/` (`current_resolver`,
+    `service`, `storage`, and `support`), and 1 unit-test submodule (`tests`).
+  - Decomposed the 1,139-line `src/execution.rs` monolith into a 19-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports and 6
+    production submodules under `src/execution/` (`binding`, `bridge`,
+    `executor`, `provenance`, `request`, and `targets`).
+  - No public Rust API, SemVer, GraphQL SDL, table, column, index, relation,
+    default value, backup-policy, local-harness registration, launcher/process
+    contract, JSON-lines v2 framing, endpoint-validation, DNS-resolver,
+    secret-redaction, budget-policy, pricing-catalog, loop fencing, turn/tool
+    limit, checkpoint serialization/validation, stateless conversation
+    evidence, prepared task-context binding, egress manifest propagation,
+    current-principal rule rehydration, deployment-only rule ceiling
+    enforcement, rule integrity checksum, tenant/scope lineage validation,
+    target registration/validation, execution provenance, registered tool
+    binding, pre-execution rejection attestation, host policy authorization,
+    effect-guard verification, authorization, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
+## Unreleased - 0.249.0
+
+- **Internal structure (#506):** `0.244.0`–`0.248.0` are folded into this
+  release.
+  - Decomposed the 1,420-line `src/orm_session_title_work.rs` monolith into a
+    15-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 7 production submodules under
+    `src/orm_session_title_work/` (`limits`, `service`, `claim`,
+    `open_message`, `complete`, `lease`, and `records`), and 1 SQLite unit-test
+    submodule (`delegated_reference_tests`).
+  - Decomposed the 1,558-line `src/rules.rs` monolith into a 24-line Rust 2018+
+    module root with explicit visibility-preserving re-exports, 5 production
+    submodules under `src/rules/` (`policy`, `constraints`, `resolution`,
+    `usage`, and `graphql`), and 1 unit-test submodule (`tests`).
+  - Decomposed the 1,511-line `src/orm_skills.rs` monolith into an 18-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 8
+    production submodules under `src/orm_skills/` (`types`, `service`,
+    `mutations`, `resolution`, `legacy_schemas`, `views`, `validation`, and
+    `support`), and 2 unit-test submodules (`schema_bound_tests` and
+    `protection_diagnostic_tests`).
+  - Decomposed the 1,387-line `src/orm_usage_rollup.rs` monolith into a
+    16-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports and 9 production submodules under `src/orm_usage_rollup/`
+    (`aggregation`, `details`, `external_record`, `ingestion`, `limits`,
+    `normalization`, `rollup`, `service`, and `validation`).
+  - Decomposed the 1,491-line `src/usage_rollup.rs` monolith into a 54-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 9
+    production submodules under `src/usage_rollup/` (`constants`, `types`,
+    `query`, `detail_filter`, `views`, `external_ingestion`, `service`,
+    `graphql`, and `time_bucket`), and 1 unit-test submodule (`tests`).
+  - Decomposed the 1,303-line `src/providers/openai_compatible.rs` monolith
+    into a 14-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 2 production submodules under
+    `src/providers/openai_compatible/` (`config` and `provider`), and 3
+    unit-test submodules (`tests_support`, `tests_profile_and_continuation`,
+    and `tests_dns`).
+  - No public Rust API, SemVer, GraphQL SDL, title-work leasing, first-message
+    opening, principal reauthorization, hierarchical rule narrowing, lineage
+    validation, rule fingerprinting, cumulative run-usage enforcement, skill
+    publication/versioning, schema bound validation, legacy schema scan,
+    content protection, 5-channel usage detail reporting, IANA-timezone rollup
+    aggregation, external usage consent verification or ingestion, egress,
+    TLS, header, auth, streaming/SSE, tool-call/stateless-replay,
+    endpoint-authorization, DNS pinning, proxy-ordering, secret-validation,
+    authorization, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
+## Unreleased - 0.243.0
+
+- **Internal structure (#506):** `0.238.0`–`0.242.0` are folded into this
+  release.
+  - Decomposed the 1,957-line `src/provider_session.rs` monolith into a
+    52-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 8 production submodules under
+    `src/provider_session/` (`identity`, `limits`, `binding`, `rebind`,
+    `claim`, `wait`, `cleanup`, and `service`), and 1 unit-test submodule
+    (`tests`).
+  - Decomposed the 1,823-line `src/tools.rs` monolith into a 21-line Rust
+    2018+ module root with explicit visibility-preserving re-exports, 7
+    production submodules under `src/tools/` (`authorization`, `catalog`,
+    `policy`, `projection`, `registration`, `target_policy`, and
+    `validation`), and 1 unit-test submodule (`tests`).
+  - Decomposed the 1,779-line `src/entity_references.rs` monolith into a
+    67-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 6 production submodules under `src/entity_references/`
+    (`types`, `registry`, `handles`, `envelopes`, `dispatch`, and `delivery`),
+    and 1 unit-test submodule (`tests`).
+  - Decomposed the 1,771-line `src/providers/ollama.rs` monolith into a 19-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 5
+    production submodules under `src/providers/ollama/` (`constants`,
+    `config`, `provider`, `request`, and `normalizer`), and 4 unit-test
+    submodules (`tests_support`, `tests_request_mapping`, `tests_normalizer`,
+    and `tests_streaming_and_transport`).
+  - Decomposed the 1,674-line `src/providers/grok_acp_provider.rs` monolith
+    into a 17-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 6 production submodules under
+    `src/providers/grok_acp_provider/` (`registration`, `prompt_input`,
+    `process`, `provider`, `dispatch`, and `deletion`), and 1 unit-test
+    submodule (`tests`), preserving `grok_acp_provider::tests::registration`
+    and all unit tests verbatim.
+  - Decomposed the 1,510-line `src/orm_proposals.rs` monolith into a 14-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 6
+    production submodules under `src/orm_proposals/` (`types`, `service`,
+    `persist`, `review`, `outcome`, and `support`), and 1 SQLite unit-test
+    submodule (`tests`).
+  - No public Rust API, SemVer, GraphQL SDL, provider-session binding,
+    wait-parking, static-offering reset, cleanup, tool registration,
+    projection, validation, target policy, entity-reference resolution,
+    redaction, egress-reservation, freshness-deadline delivery, endpoint
+    authorization, request mapping, NDJSON stream normalization, output-limit
+    handling, DNS pinning, registration/capability-binding fencing, single-use
+    prompt-input handling, process-slot capacity, cancellation/deletion
+    lifecycle, proposal staging/fencing, content protection, provenance/expiry
+    validation, human review, applied outcome recording, tenant/principal
+    authorization, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
+## Unreleased - 0.237.0
+
+- **Internal structure (#506):** `0.232.0`–`0.236.0` are folded into this
+  release.
+  - Decomposed the 2,630-line `src/providers/anthropic.rs` monolith into a
+    20-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 6 production submodules under
+    `src/providers/anthropic/` (`config`, `constants`, `normalizer`,
+    `provider`, `request`, and `transport`), and 4 unit-test submodules
+    (`tests_support`, `tests_request_and_config`, `tests_normalizer`, and
+    `tests_transport`).
+  - Decomposed the 2,523-line `src/runtime.rs` monolith into a 35-line Rust
+    2018+ module root with explicit visibility-preserving re-exports, 11
+    production submodules under `src/runtime/` (`approval_binding`, `builder`,
+    `compaction`, `core`, `egress`, `mutations`, `provider_dispatch`,
+    `provider_lifecycle`, `readiness`, `tools`, and `types`), and 2 unit-test
+    submodules (extracted `mutation_binding_tests` and existing SQLite-gated
+    `dependent_effect_guard_tests`).
+  - Decomposed the 2,436-line `src/remote_execution.rs` monolith into a
+    25-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 6 production submodules under `src/remote_execution/`
+    (`policy`, `capability`, `delegation`, `authority`, `adapter`, and
+    `validation`), and 4 unit-test submodules (`tests_support`,
+    `tests_delegation`, `tests_mutations`, and `tests_authority`).
+  - Decomposed the 2,251-line `src/orm_session_triage.rs` monolith into a
+    22-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports and 9 production submodules under `src/orm_session_triage/`
+    (`limits`, `service`, `reads`, `mutations`, `visits`, `snooze_wakeup`,
+    `hooks`, `events`, and `views`).
+  - Decomposed the 2,140-line `src/providers/chat_completions.rs` monolith into
+    a 25-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 5 production submodules under
+    `src/providers/chat_completions/` (`constants`, `config`, `request`,
+    `normalizer`, and `provider`), and 4 unit-test submodules (`tests_support`,
+    `tests_normalizer`, `tests_streaming`, and `tests_security`).
+  - Decomposed the 2,063-line `src/orm_context_compaction.rs` monolith into a
+    24-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 8 production submodules under `src/orm_context_compaction/`
+    (`types`, `payloads`, `service`, `prepare`, `persist`, `load`, `store`, and
+    `validation`), and 2 unit-test submodules (`tests_support` and `tests`).
+  - No public Rust API, SemVer, GraphQL SDL, egress, TLS, header, auth,
+    streaming/SSE, tool-call/tool-replay, readiness/start-gate,
+    approval-binding, dependent-effect guard, provider dispatch/lifecycle,
+    delegated-authority issuance, capability-binding, mutation-policy,
+    endpoint-authorization, secret-validation, session triage, visit/unread
+    tracking, snooze-wakeup, inbox-event metadata, context-compaction,
+    checkpoint-chain loading, entity-reference handle redaction,
+    authorization, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
+## Unreleased - 0.231.0
+
+- **Internal structure (#506):** `0.229.0`–`0.230.0` are folded into this
+  release.
+  - Decomposed the 2,807-line `src/providers/grok_acp_wire.rs` monolith into a
+    27-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 5 production submodules under
+    `src/providers/grok_acp_wire/` (`transport`, `process`, `notifications`,
+    `prompt`, and `session`), and 5 unit-test submodules (`tests_support`,
+    `tests_resolved_writes`, `tests_protocol`,
+    `tests_notifications_and_retries`, and Unix-gated `tests_live`). The
+    `#[cfg(test)]` `grok_acp_wire::tests` module keeps re-exporting
+    `ExecutorWireFactory` and `ReferenceWireFactory` under
+    `#[cfg(feature = "sqlite")]`.
+  - Decomposed the 2,670-line `src/orm_checkpoints.rs` monolith into a 21-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 8
+    new production submodules under `src/orm_checkpoints/` (`types`,
+    `payloads`, `service`, `support`, `supervised_turn`, `supervised_batch`,
+    `persist`, and `adopt`) alongside the 2 existing production submodules
+    (`native` and `tool_media`, now using explicit imports instead of
+    `use super::*;`), and 1 unit-test submodule (`canonical_argument_tests`).
+  - Decomposed the 2,598-line `src/orm_attachments.rs` monolith into a 16-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports and 8
+    production submodules under `src/orm_attachments/` (`limits`, `service`,
+    `lifecycle`, `upload`, `cleanup`, `artifact_cleanup`,
+    `provider_resolution`, and `support`). The crate-private `map_protection`
+    helper is re-exported from the root only under `#[cfg(test)]`.
+  - No public Rust API, SemVer, GraphQL SDL, wire framing, process lifecycle,
+    resolved-write fence, timeout/EOF, notification/retry, checkpoint
+    adoption/protection, native checkpointing, tool-media handling, attachment
+    upload/validation/scan, quarantine promotion, cleanup, provider-file
+    deletion, provider attachment resolution, storage authorization,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
+## Unreleased - 0.228.0
+
+- **Internal structure (#506):** `0.226.0`–`0.227.0` are folded into this
+  release.
+  - Decomposed the 3,166-line `src/orm_runtime_recovery.rs` monolith into a
+    41-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 8 production submodules under
+    `src/orm_runtime_recovery/` (`types`, `anchor`, `fencing`, `ledger`,
+    `readiness`, `closure`, `restore`, and `acknowledgement`), 1 crate-internal
+    test helper submodule (`test_epochs`), and 4 SQLite unit-test submodules
+    (`tests_support`, `tests_upgrades`, `tests_restore_and_ledger`, and
+    `tests_anchor`).
+  - Decomposed the 2,904-line `src/orm_sessions.rs` monolith into a 20-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 9
+    production submodules under `src/orm_sessions/` (`types`, `service`,
+    `bootstrap`, `reads`, `lifecycle`, `mutations`, `messages`,
+    `entity_references`, and `support`), and 2 unit-test submodules
+    (`bootstrap_snapshot_tests` and `bootstrap_window_tests`).
+  - Decomposed the 2,909-line `src/orm_budget.rs` monolith into a 26-line Rust
+    2018+ module root with explicit visibility-preserving re-exports, 9
+    production submodules under `src/orm_budget/` (`types`, `service`,
+    `reserve`, `reconcile`, `settlement`, `validation`, `usage`, `periods`, and
+    `records`), and 3 SQLite unit-test submodules (`tests_support`,
+    `tests_reservation`, and `tests_reconciliation`).
+  - No public Rust API, SemVer, GraphQL SDL, runtime-epoch anchor,
+    restore-application, closure-count, session lifecycle, budget reservation,
+    settlement, reclamation, authorization, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
+## Unreleased - 0.225.0
+
+- **Internal structure (#506):** `0.223.0`–`0.224.0` are folded into this
+  release.
+  - Decomposed the 4,300-line `src/provider.rs` monolith into a 51-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`), 9 production submodules under `src/provider/`
+    (`adapter`, `background`, `capabilities`, `context`, `dynamic_tools`,
+    `errors`, `events`, `request`, and `tools`), and 2 unit-test submodules
+    (`safe_failure_tests` and SQLite-gated `tool_offer_tests`).
+  - Decomposed the 3,588-line `src/orm_restore.rs` monolith into a 23-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports, 6
+    production submodules under `src/orm_restore/` (`limits`, `collector`,
+    `facts`, `attachment_audit`, `policy_audit`, and `support`), and 4 SQLite
+    test submodules (`tests_support`, `tests_attachments`, `tests_policies`,
+    and `tests_collector`).
+  - Decomposed the 3,311-line `src/orm_configuration.rs` monolith into a
+    26-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 9 production submodules under `src/orm_configuration/`
+    (`types`, `audit`, `service`, `secret_cleanup`, `provider_profile_policy`,
+    `provider_profiles`, `policies`, `budget_policies`, and
+    `budget_reclamation`), and an extracted SQLite unit-test submodule
+    (`src/orm_configuration/tests.rs`) alongside
+    `src/orm_configuration_provider_profile_tests.rs` (updated to explicit
+    imports).
+  - No public Rust API, SemVer, GraphQL SDL, error-sanitization,
+    restore-fact collection, attachment-metadata audit, policy-audit,
+    authorization, recent-MFA, provider-profile endpoint validation,
+    secret-cleanup, budget-policy, budget-reclamation, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.90.0`.
+
+## Unreleased - 0.222.0
+
+- **Internal structure (#506):** `0.220.0`–`0.221.0` are folded into this
+  release.
+  - Decomposed the 5,682-line `src/providers/openai.rs` monolith into a 34-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`), 8 production submodules under
+    `src/providers/openai/` (`constants`, `config`, `transport`, `deletion`,
+    `request`, `background`, `normalizer`, and `provider`), and 6 unit-test
+    submodules (`tests_support`, `tests_background`, `tests_deletion`,
+    `tests_normalizer`, `tests_request_mapping`, and
+    `tests_streaming_and_transport`).
+  - Decomposed the 5,163-line `src/orm_tools.rs` monolith into a 34-line Rust
+    2018+ module root with explicit visibility-preserving re-exports, 10 new
+    production submodules under `src/orm_tools/` (`types`, `support`,
+    `application`, `unexecuted_failure`, `broker_support`, `broker`,
+    `execution`, `consequential`, `consequential_native`, and
+    `consequential_execution`) alongside the 3 existing production submodules
+    (`media`, `native_preflight`, and `task_context`), and 1 unit-test
+    submodule (`broker_correction_tests`).
+  - Decomposed the 5,010-line `src/orm_supervised_coordinator.rs` monolith into
+    a 33-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 10 new production submodules under
+    `src/orm_supervised_coordinator/` (`types`, `plan`, `boundaries`,
+    `coordinator`, `lifecycle`, `execution`, `mutations`, `replan`,
+    `heartbeat`, and `completion`) alongside the 1 existing production
+    submodule (`native`, updated to explicit imports), and 4 unit-test
+    submodules (`tests_support`, `tests_lifecycle`,
+    `tests_guards_and_refusals`, and `tests_heartbeats_and_planning`).
+  - No public Rust API, SemVer, GraphQL SDL, egress, TLS, header, auth,
+    authorization, tenant/session scoping, tool-call, streaming,
+    background-response, deletion, consequential-tool-call, approval-preview,
+    idempotency, supervised approval, automatic-mutation, resume, checkpoint,
+    lease, native-control, unstarted-replan, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
+## Unreleased - 0.219.0
+
+- **Internal structure (#506):** `0.217.0`–`0.218.0` are folded into this
+  release.
+  - Decomposed the 6,122-line `src/orm_approvals.rs` monolith into a 35-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`), 9 production submodules under
+    `src/orm_approvals/` (`types`, `service`, `request`, `consume`, `views`,
+    `decisions`, `wait_reconciliation`, `wait_linkage`, and `support`), and 5
+    SQLite test submodules (`tests_support`, `tests_access`,
+    `tests_lifecycle`, `tests_restore`, and `tests_wait_reconciliation`).
+  - Decomposed the 5,452-line `src/orm_background.rs` monolith into a 24-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`) and 8 production submodules under
+    `src/orm_background/` (`types`, `submission`, `reconciliation`,
+    `retrieval`, `terminal`, `terminal_replay`, `receipts`, and `graph`),
+    preserving every `#[cfg(...)]` gate.
+  - Decomposed the 5,920-line `src/orm_coordinator.rs` monolith into a 38-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`), 11 production submodules under
+    `src/orm_coordinator/` (`types`, `plan`, `boundaries`, `checkpoints`,
+    `dynamic_tools`, `coordinator`, `adoption`, `execution`, `tool_batch`,
+    `heartbeat`, and `completion`), and 4 SQLite test submodules
+    (`tests_support`, `tests_chat_and_refusals`, `tests_retained_sessions`,
+    and `tests_tools_and_checkpoints`). The coordinator turn loop now calls
+    two extracted private helpers, `prepare_initial_turn` and
+    `execute_tool_batch`, with identical behavior.
+  - No public Rust API, SemVer, GraphQL SDL, authorization, tenant/session
+    scoping, approval-consumption, restore replay guard, wait-reconciliation,
+    lifetime-ceiling, background-submission, fencing, reconciliation,
+    retrieval, webhook receipt, terminal-outcome, checkpoint, recovery,
+    turn-planning, provider-session deferral, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
+## Unreleased - 0.216.0
+
+- **Internal structure (#506):** `0.215.0` is folded into this release.
+  - Decomposed the 6,039-line `src/orm_provider_session.rs` monolith into a
+    32-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 10 production submodules
+    under `src/orm_provider_session/` (`record`, `service`, `cursor`,
+    `lifecycle`, `turns`, `parked_wait`, `cleanup`, `static_offering`,
+    `validation`, and `audit`), and 3 SQLite test submodules
+    (`tests_support`, `tests_parked_wait`, and `tests_cleanup_and_binding`).
+  - Decomposed the 7,355-line `src/capability_delivery.rs` monolith into a
+    56-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`), 10 production submodules
+    under `src/capability_delivery/` (`arguments`, `authority`, `binding`,
+    `broker`, `broker_dispatch`, `contracts`, `limits`, `session`, `surface`,
+    and `turn`), and 5 unit-test submodules (`tests_support`,
+    `tests_delivery_surface`, `tests_discovery_authority`,
+    `tests_cache_and_drift`, and `tests_broker_v2_and_static`).
+  - No public Rust API, SemVer, GraphQL SDL, authorization, tenant,
+    session-binding, fingerprint, rebind, deletion, capability-filtering,
+    manifest-pinning, disclosure, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
+## Unreleased - 0.214.0
+
+- **Internal structure and facade hygiene (#506):** `0.211.0`–`0.213.0` are
+  folded into this release.
+  - Decomposed the 18,694-line `src/provider_calls.rs` monolith into a 33-line
+    Rust 2018+ module root with explicit visibility-preserving re-exports (no
+    glob re-exports, no `mod.rs`), 10 new production submodules under
+    `src/provider_calls/` (`limits`, `plan`, `plan_tools`, `usage`, `result`,
+    `dynamic_tools`, `executor`, `retained_turn`, `dispatch`, `egress`,
+    alongside the existing `static_offering`, `tool_media`,
+    `tool_source_delivery`, and `maintenance`), and a 77-line SQLite test
+    harness root (`src/provider_calls/tests.rs`) with 12 new cohesive test
+    submodules under `src/provider_calls/tests/` (`mocks`, `fixtures`,
+    `classified_mutations_tests`, `background_reconciliation_tests`,
+    `background_submission_tests`, `read_capabilities_tests`,
+    `execution_lifecycle_tests`, `broker_tests`, `native_approval_tests`,
+    `dynamic_tool_wire_tests`, `continuation_tests`,
+    `supervised_mutation_tests`).
+  - Decomposed the 18,624-line `src/providers/codex_app_server.rs` monolith
+    into a 62-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 11 production submodules under
+    `src/providers/codex_app_server/` (`constants`, `registration`,
+    `turn_input`, `provider`, `process`, `run_pool`, `web_search`,
+    `protocol_wire`, `protocol_actor`, `protocol_inbound`,
+    `schema_projection`), and 7 test submodules (`tests`, `tests_support`,
+    `tests_version_readiness`, `tests_registration_and_projection`,
+    `tests_lifecycle_and_pool`, `tests_protocol_web_search_and_timing`,
+    `tests_protocol_actor`, alongside the existing `codex_tool_media.rs`),
+    preserving documented live-CLI `--exact` test paths.
+  - Decomposed the 7,477-line `src/orm_subscription_waits.rs` monolith into a
+    28-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports, 10 production submodules under `src/orm_subscription_waits/`
+    (`types`, `service`, `adapters`, `auth`, `support`, `registration`,
+    `claiming`, `processing`, `outcomes`, `adoption`), and 4 test submodules
+    (`tests_support`, `tests_lifecycle`, `tests_conditions`,
+    `tests_claim_quarantine`).
+  - Replaced all 35 remaining crate-root `pub use ...::*;` glob re-exports in
+    `crates/graphql-orm-ai/src/lib.rs` (34 internal modules, including all
+    provider-feature-gated `providers` re-exports, plus the unconditional
+    `graphql_orm_ai_tool_profiles` workspace crate re-export) with explicit
+    visibility-preserving `pub use <module>::{...};` lists, reducing crate-root
+    globs from 35 to 0 while preserving every `#[cfg(...)]` gate.
+  - No public Rust API, SemVer, GraphQL SDL, authorization, tenant, egress,
+    budget, fencing, protocol, persistence, or behavioral changes.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
+## Unreleased - 0.210.0
+
+- **Internal facade hygiene (explicit crate-root re-exports, #506):**
+  - Replaced 45 crate-root `pub use <module>::*;` glob re-exports in
+    `crates/graphql-orm-ai/src/lib.rs` (32 `orm_*` modules including
+    `provider-openai-core`-gated `orm_background` and `orm_webhooks`, plus 13
+    non-ORM modules including `local-harness`-gated `local_harness`) with
+    explicit visibility-preserving `pub use <module>::{...};` lists, reducing
+    crate-root globs from 80 to 35 while preserving every `#[cfg(...)]` gate.
+  - Zero public Rust API, GraphQL SDL, authorization, or persistence changes
+    (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`).
+
+## Unreleased - 0.209.0
+
+- **Internal structure (`orm_runs` and `orm_session_retention` module
+  decompositions, #506):** `0.208.0` is folded into this release; versions
+  `0.205.0`–`0.207.0` are reserved on `next/breaking`.
+  - Decomposed the 12,344-line `src/orm_runs.rs` monolith into a 58-line module
+    root with explicit visibility-preserving re-exports (no glob re-exports),
+    11 production submodules under `src/orm_runs/` (`types`, `prepared`,
+    `lifecycle`, `checkpoints`, `events`, `tool_calls`, `approvals`,
+    `approval_handoff`, `recovery`, `dependents`, `fencing`, alongside the
+    existing `native_checkpoints` and `tool_media`), and 4 test submodules
+    (`checkpoint_parity`, `tests`, `tests_recovery_policy`,
+    `tests_native_approvals`).
+  - Decomposed the 10,766-line `src/orm_session_retention.rs` monolith into a
+    36-line module root with explicit visibility-preserving re-exports, 10
+    production submodules under `src/orm_session_retention/` (`support`,
+    `limits`, `service`, `prune`, `tool_cleanup`, `provider_session`,
+    `finalize`, `checkpoints`, `expired_checkpoints`, `validation`, alongside
+    the existing `native_checkpoints` and `stored_responses`), and 6 SQLite test
+    submodules (`tests_support`, `tests_session_pruning`, `tests_attachments`,
+    `tests_native_checkpoints`, `tests_stored_responses`,
+    `tests_tool_and_raw`).
+  - No public Rust API, SemVer, GraphQL SDL, authorization, fencing,
+    retention, persistence, or behavioral changes.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
 
 ## Unreleased - 0.204.0
 

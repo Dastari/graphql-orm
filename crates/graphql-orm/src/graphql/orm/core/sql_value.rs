@@ -70,13 +70,13 @@ pub(crate) enum MssqlParameterType {
     SmallInt,
     TinyInt,
     UnsignedOverflow,
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     Temporal(MssqlTemporalType),
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     TemporalText,
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum MssqlTemporalType {
     Date,
@@ -87,7 +87,7 @@ pub(crate) enum MssqlTemporalType {
     SmallDateTime,
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl MssqlTemporalType {
     pub(crate) fn from_column_type(sql_type: &str) -> Option<Self> {
         let (base, scale) = sql_type
@@ -118,7 +118,7 @@ impl MssqlTypedValue {
         &self.value
     }
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     pub(crate) fn parameter_type(&self) -> MssqlParameterType {
         self.parameter_type
     }
@@ -126,7 +126,7 @@ impl MssqlTypedValue {
 
 impl SqlValue {
     /// Check generated temporal inputs before a statement or mutation hook runs.
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     #[doc(hidden)]
     pub fn validate_mssql_temporal(text: &str, sql_type: &str, field: &str) -> crate::Result<()> {
         crate::db::mssql::validate_temporal_write(text, sql_type, field)
@@ -154,7 +154,7 @@ impl SqlValue {
     }
 
     /// Apply a physical SQL Server column declaration to a write or row identity.
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     #[doc(hidden)]
     pub fn with_mssql_write_type(self, sql_type: &str) -> Self {
         use MssqlParameterType::{Temporal, TemporalText};
@@ -324,12 +324,12 @@ impl TemporalValue {
         self.text().capacity()
     }
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     pub(crate) fn is_typed(&self) -> bool {
         !matches!(self.text, TemporalText::Input(_))
     }
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     pub(crate) fn parameter(&self) -> TemporalParameter {
         self.parameter
     }

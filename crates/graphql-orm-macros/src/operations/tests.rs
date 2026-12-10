@@ -257,7 +257,9 @@ mod update_assignment_tests {
             0,
             "an infallible list needs no GraphQL-typed copy"
         );
-        // Shared by all repository update paths through GeneratedSingleKeyRepository.
+        // Shared by all repository and GraphQL update paths through
+        // GeneratedSingleKeyRepository (GeneratedUpdate inherits the default
+        // adapter that maps sqlx errors with graphql_error_from_sqlx).
         assert_eq!(
             count(
                 &generated,
@@ -265,13 +267,10 @@ mod update_assignment_tests {
             ),
             1
         );
-        // The GraphQL update adapter sanitizes an error from the shared helper.
         assert_eq!(
-            count(
-                &generated,
-                ":: __gom_push_update_assignments (& input , & mut set_clauses , & mut changed_fields , & mut values ,) . map_err (:: graphql_orm :: graphql :: errors :: graphql_error_from_sqlx) ?"
-            ),
-            1
+            count(&generated, "fn __gom_build_graphql_update_assignments ("),
+            0,
+            "an infallible list inherits GeneratedUpdate's default assignment builder"
         );
     }
 
@@ -342,18 +341,15 @@ mod update_assignment_tests {
                 && generated.contains("\"fixture.title.write\""),
             "generated update field descriptors carry the field write policy"
         );
-        let adapter = body_of("async fn __gom_prepare_update <");
-        let field_check = adapter
-            .find("__apply_generated_update_fields ::")
-            .expect("the GraphQL update adapter checks the field write policies");
-        let assignments = adapter
-            .find(helper_call)
-            .expect("the GraphQL update adapter calls the assignment helper");
         assert!(
-            field_check < assignments,
-            "the field write check precedes the assignments in the GraphQL update adapter"
+            !generated.contains("async fn __gom_prepare_update"),
+            "field write checks and assignments run in the runtime update pipeline"
         );
-        assert_eq!(count(adapter, helper_call), 1);
+        assert!(
+            !generated.contains("async fn __gom_authorize_repository_update_field_writes"),
+            "dead repository field-write helper is no longer emitted"
+        );
+        assert_eq!(count(&generated, helper_call), 1);
 
         let repository = body_of("pub async fn update_by_id (");
         assert!(
@@ -530,20 +526,23 @@ fn generated_updates_quote_the_implicit_timestamp_column() {
         }
     };
     let backend = resolve_backend(None, proc_macro2::Span::call_site(), "test").unwrap();
+    let epoch = crate::backend::backend_current_epoch_expr(backend);
     let expected = if backend == BackendKind::Mssql {
-        "[updated_at] = {}"
+        format!("[updated_at] = {epoch}")
     } else {
-        r#""updated_at" = {}"#
+        format!(r#""updated_at" = {epoch}"#)
     };
-    let quoted = syn::LitStr::new(expected, proc_macro2::Span::call_site())
+    let quoted = syn::LitStr::new(&expected, proc_macro2::Span::call_site())
         .to_token_stream()
         .to_string();
     let generated = generate_graphql_operations(&input).unwrap().to_string();
     assert!(
         generated.contains(&quoted),
-        "missing quoted timestamp assignment"
+        "missing static quoted timestamp assignment `{quoted}`"
     );
     assert!(!generated.contains(r#""updated_at = {}""#));
+    assert!(!generated.contains(r#""\"updated_at\" = {}""#));
+    assert!(!generated.contains(r#""[updated_at] = {}""#));
 }
 
 mod changed_resolver_tests {
@@ -641,21 +640,29 @@ mod hoisted_write_modes_tests {
         assert!(body_of(&upsert_cas, "pub async fn upsert_many <").contains("__upsert_many ::"));
         assert!(!upsert_cas.contains("__gom_upsert_with_mutation_context"));
         assert!(upsert_cas.contains("__upsert_in_mutation_context ::"));
-        assert!(
-            body_of(&upsert_cas, "async fn __gom_fetch_by_upsert_key_on (")
-                .contains("__fetch_by_upsert_key ::")
-        );
+        assert!(upsert_cas.contains("__upsert_lookup ::"));
+        assert!(!upsert_cas.contains("__gom_fetch_by_upsert_key_on"));
+        assert!(!upsert_cas.contains("__gom_fetch_by_upsert_on"));
         assert!(
             body_of(&upsert_cas, "pub async fn compare_and_swap (")
                 .contains("__compare_and_swap ::")
         );
-        assert!(
-            body_of(
-                &upsert_cas,
-                "async fn __gom_compare_and_swap_with_mutation_context <"
-            )
-            .contains("__compare_and_swap_in_context ::")
-        );
+        assert!(!upsert_cas.contains("__gom_compare_and_swap_with_mutation_context"));
+        assert!(upsert_cas.contains("__compare_and_swap_in_context ::"));
+        assert!(!upsert_cas.contains("__gom_insert_with_mutation_context"));
+        assert!(!upsert_cas.contains("__gom_update_by_id_with_mutation_context"));
+        assert!(!upsert_cas.contains("__gom_delete_by_id_with_mutation_context"));
+        assert!(!upsert_cas.contains("__gom_update_where_with_mutation_context"));
+        assert!(!upsert_cas.contains("__gom_delete_where_with_mutation_context"));
+        assert!(!upsert_cas.contains("__gom_update_where_bounded_with_mutation_context"));
+        assert!(!upsert_cas.contains("__gom_delete_where_bounded_with_mutation_context"));
+        assert!(!upsert_cas.contains("__gom_fetch_by_id_on"));
+        assert!(!upsert_cas.contains("__gom_fetch_created_by_id_on"));
+        assert!(!upsert_cas.contains("__gom_fetch_by_id_locking"));
+        assert!(!upsert_cas.contains("__gom_fetch_by_bound_id"));
+        assert!(!upsert_cas.contains("__gom_emit_changed_event"));
+        assert!(upsert_cas.contains("fn __gom_queue_changed_event ("));
+        assert!(!upsert_cas.contains("async fn __gom_queue_changed_event"));
         assert!(upsert_cas.contains("GeneratedUpsertRepository for UpsertCasItem"));
         assert!(upsert_cas.contains("GeneratedCompareAndSwapRepository for UpsertCasItem"));
 
@@ -674,18 +681,14 @@ mod hoisted_write_modes_tests {
             body_of(&append_only, "pub async fn insert (")
                 .contains("__run_mutation_context_insert ::")
         );
-        assert!(
-            body_of(
-                &append_only,
-                "async fn __gom_insert_with_mutation_context <"
-            )
-            .contains("__append_only_insert_in_context ::")
-        );
-        assert!(
-            body_of(&append_only, "async fn __gom_fetch_by_id_locking (")
-                .contains("__append_only_fetch_by_id_locking ::")
-        );
+        assert!(!append_only.contains("__gom_insert_with_mutation_context"));
+        assert!(append_only.contains("__append_only_insert_in_context ::"));
+        assert!(!append_only.contains("__gom_fetch_by_id_locking"));
+        assert!(!append_only.contains("__gom_fetch_created_by_id_on"));
         assert!(!append_only.contains("async fn __gom_fetch_by_id_on ("));
+        assert!(append_only.contains("__append_only_fetch_created_by_key ::"));
+        assert!(append_only.contains("fn __gom_queue_changed_event ("));
+        assert!(!append_only.contains("async fn __gom_queue_changed_event"));
         assert!(append_only.contains("GeneratedAppendOnlyRepository for AppendEvent"));
 
         let composite = generate_graphql_operations(&syn::parse_quote! {
@@ -707,63 +710,58 @@ mod hoisted_write_modes_tests {
         })
         .unwrap()
         .to_string();
-        assert!(
-            body_of(&composite, "async fn __gom_fetch_by_key_locking (")
-                .contains("__composite_fetch_by_key_locking ::")
-        );
+        assert!(!composite.contains("__gom_fetch_by_key_locking"));
+        assert!(!composite.contains("__gom_fetch_by_key_on"));
         assert!(!composite.contains("__gom_fetch_created_by_key_on"));
-        assert!(
-            body_of(&composite, "async fn __gom_insert_with_mutation_context (")
-                .contains("__composite_insert_in_context ::")
-        );
-        assert!(
-            body_of(
-                &composite,
-                "async fn __gom_insert_if_absent_with_mutation_context ("
-            )
-            .contains("__composite_insert_if_absent_in_context ::")
-        );
-        assert!(
-            body_of(
-                &composite,
-                "async fn __gom_update_by_key_with_mutation_context ("
-            )
-            .contains("__composite_update_by_key_in_context ::")
-        );
-        assert!(
-            body_of(
-                &composite,
-                "async fn __gom_delete_by_key_with_mutation_context ("
-            )
-            .contains("__composite_delete_by_key_in_context ::")
-        );
-        assert!(
-            body_of(
-                &composite,
-                "async fn __gom_update_where_bounded_with_mutation_context ("
-            )
-            .contains("__composite_update_where_bounded_in_context ::")
-        );
-        assert!(
-            body_of(
-                &composite,
-                "async fn __gom_delete_where_bounded_with_mutation_context ("
-            )
-            .contains("__composite_delete_where_bounded_in_context ::")
-        );
-        assert!(
-            body_of(
-                &composite,
-                "async fn __gom_update_if_with_mutation_context ("
-            )
-            .contains("__composite_update_if_in_context ::")
-        );
+        assert!(!composite.contains("__gom_insert_with_mutation_context"));
+        assert!(composite.contains("__composite_insert_in_context ::"));
+        assert!(!composite.contains("__gom_insert_if_absent_with_mutation_context"));
+        assert!(composite.contains("__composite_insert_if_absent_in_context ::"));
+        assert!(!composite.contains("__gom_update_by_key_with_mutation_context"));
+        assert!(composite.contains("__composite_update_by_key_in_context ::"));
+        assert!(!composite.contains("__gom_delete_by_key_with_mutation_context"));
+        assert!(composite.contains("__composite_delete_by_key_in_context ::"));
+        assert!(!composite.contains("__gom_update_where_bounded_with_mutation_context"));
+        assert!(composite.contains("__composite_update_where_bounded_in_context ::"));
+        assert!(!composite.contains("__gom_delete_where_bounded_with_mutation_context"));
+        assert!(composite.contains("__composite_delete_where_bounded_in_context ::"));
+        assert!(!composite.contains("__gom_update_if_with_mutation_context"));
+        assert!(composite.contains("__composite_update_if_in_context ::"));
+        assert!(composite.contains("__fetch_by_upsert ::"));
         assert!(
             body_of(&composite, "pub async fn update_by_key (")
                 .contains("__run_mutation_context_update_by_key ::")
         );
+        assert!(composite.contains("fn __gom_queue_changed_event ("));
+        assert!(!composite.contains("async fn __gom_queue_changed_event"));
         assert!(composite.contains("GeneratedCompositeKeyRepository for CompositeRow"));
         assert!(composite.contains("GeneratedUpsertRepository for CompositeRow"));
+
+        let searchable = generate_graphql_operations(&syn::parse_quote! {
+            #[graphql_entity(backend = "sqlite", table = "searchable_rows")]
+            #[graphql_orm(search(index = true))]
+            struct SearchableRow {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                id: String,
+                #[graphql_orm(searchable(weight = "A"))]
+                title: String,
+            }
+        })
+        .unwrap()
+        .to_string();
+        assert!(
+            body_of(&searchable, "pub async fn rebuild_search_index (")
+                .contains("__rebuild_search_index ::")
+        );
+        assert!(
+            body_of(&searchable, "pub async fn rebuild_search_document (")
+                .contains("__rebuild_search_document ::")
+        );
+        assert!(
+            body_of(&searchable, "async fn __gom_queue_changed_event (")
+                .contains("__maintain_search_document_on ::")
+        );
     }
 
     #[test]
@@ -859,5 +857,432 @@ mod hoisted_write_modes_tests {
         assert!(!child.contains("__admit_generated_write_request"));
         assert!(!child.contains("__gom_dependent_write_boundary"));
         assert!(!child.contains("__gom_prepare_graphql_"));
+    }
+}
+
+mod static_sql_template_tests {
+    use super::generate_graphql_operations;
+    use crate::backend::{BackendKind, resolve_backend};
+
+    fn extract_const_str(generated: &str, const_name: &str) -> String {
+        let needle = format!("const {const_name} : & 'static str = ");
+        let start = generated
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing `{needle}` in generated output"))
+            + needle.len();
+        let rest = &generated[start..];
+        let end = rest
+            .find(" ;")
+            .unwrap_or_else(|| panic!("unterminated literal for `{const_name}`"));
+        let lit: syn::LitStr = syn::parse_str(&rest[..end])
+            .unwrap_or_else(|err| panic!("failed to parse `{const_name}` literal: {err}"));
+        lit.value()
+    }
+
+    #[test]
+    fn single_key_entity_emits_exact_static_sql_templates_for_active_backend() {
+        let backend = resolve_backend(None, proc_macro2::Span::call_site(), "test").unwrap();
+        let policy = super::writable_fixture_arguments();
+        let table = if backend == BackendKind::Mssql {
+            "dbo.widgets"
+        } else {
+            "app.widgets"
+        };
+        let generated = generate_graphql_operations(&syn::parse_quote! {
+            #[graphql_entity(table = #table #policy)]
+            struct StaticWidget {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                id: String,
+                #[graphql_orm(db_column = "order")]
+                order_num: i64,
+                title: String,
+                #[graphql_orm(version = "managed")]
+                version: i64,
+                updated_at: i64,
+            }
+        })
+        .expect("operations generate")
+        .to_string();
+
+        match backend {
+            BackendKind::Sqlite => {
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_INSERT_SQL"),
+                    "INSERT INTO app.widgets (id, \"order\", title) VALUES (?, ?, ?)"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_SQL"),
+                    "SELECT id, \"order\", title, version, updated_at FROM app.widgets WHERE id = ?"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_CREATED_SQL"),
+                    "SELECT id, \"order\", title, version, updated_at FROM app.widgets WHERE id = ?"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_FOR_UPDATE_SQL"),
+                    "SELECT id, \"order\", title, version, updated_at FROM app.widgets WHERE id = ?"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_DELETE_BY_ID_SQL"),
+                    "DELETE FROM app.widgets WHERE id = ?"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_PK_PREDICATE_SQL"),
+                    "id = ?"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPDATE_PREFIX_SQL"),
+                    "UPDATE app.widgets SET "
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPDATE_WHERE_SQL"),
+                    format!(" WHERE id = ? AND \"version\" < {}", i64::MAX)
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_CAS_TABLE_SQL"),
+                    "\"app\".\"widgets\""
+                );
+            }
+            BackendKind::Postgres => {
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_INSERT_SQL"),
+                    "INSERT INTO app.widgets (id, \"order\", title) VALUES ($1, $2, $3)"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_SQL"),
+                    "SELECT id, \"order\", title, version, updated_at FROM app.widgets WHERE id = $1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_CREATED_SQL"),
+                    "SELECT id, \"order\", title, version, updated_at FROM app.widgets WHERE id = $1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_FOR_UPDATE_SQL"),
+                    "SELECT id, \"order\", title, version, updated_at FROM app.widgets WHERE id = $1 FOR UPDATE"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_DELETE_BY_ID_SQL"),
+                    "DELETE FROM app.widgets WHERE id = $1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_PK_PREDICATE_SQL"),
+                    "id = $1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPDATE_PREFIX_SQL"),
+                    "UPDATE app.widgets SET "
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPDATE_WHERE_SQL"),
+                    format!(" WHERE id = ? AND \"version\" < {}", i64::MAX)
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_CAS_TABLE_SQL"),
+                    "\"app\".\"widgets\""
+                );
+            }
+            BackendKind::Mssql => {
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_INSERT_SQL"),
+                    "INSERT INTO [dbo].[widgets] ([id], [order], [title]) VALUES (@P1, @P2, @P3)"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_SQL"),
+                    "SELECT [id], [order], [title], [version], [updated_at] FROM [dbo].[widgets] WHERE [id] = @P1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_CREATED_SQL"),
+                    "SELECT [id], [order], [title], [version], [updated_at] FROM [dbo].[widgets] WITH (UPDLOCK, HOLDLOCK) WHERE [id] = @P1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_ID_FOR_UPDATE_SQL"),
+                    "SELECT [id], [order], [title], [version], [updated_at] FROM [dbo].[widgets] WITH (UPDLOCK, HOLDLOCK) WHERE [id] = @P1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_DELETE_BY_ID_SQL"),
+                    "DELETE FROM [dbo].[widgets] WHERE [id] = @P1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_PK_PREDICATE_SQL"),
+                    "[id] = @P1"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPDATE_PREFIX_SQL"),
+                    "UPDATE [dbo].[widgets] SET "
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPDATE_WHERE_SQL"),
+                    format!(" WHERE [id] = ? AND [version] < {}", i64::MAX)
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_CAS_TABLE_SQL"),
+                    "[dbo].[widgets]"
+                );
+            }
+        }
+
+        // Static key WHERE clause and static update assignments emit no runtime dialect quoting or format!
+        assert!(generated.contains("pub fn __gom_key_where_clause () -> & 'static str"));
+        assert!(!generated.contains("dialect . quote_identifier_path"));
+        assert!(!generated.contains("set_clauses . push (:: std :: format !"));
+    }
+
+    #[test]
+    fn composite_key_and_upsert_emit_exact_static_sql_templates() {
+        let backend = resolve_backend(None, proc_macro2::Span::call_site(), "test").unwrap();
+        let policy = super::writable_fixture_arguments();
+        let table = if backend == BackendKind::Mssql {
+            "dbo.composite_items"
+        } else {
+            "app.composite_items"
+        };
+        let generated = generate_graphql_operations(&syn::parse_quote! {
+            #[graphql_entity(
+                table = #table,
+                repository_mutations = true,
+                upsert = "tenant_id, code"
+                #policy
+            )]
+            struct CompositeStaticItem {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                tenant_id: String,
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                code: String,
+                label: String,
+            }
+        })
+        .expect("operations generate")
+        .to_string();
+
+        match backend {
+            BackendKind::Sqlite => {
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_COMPOSITE_INSERT_SQL"),
+                    "INSERT INTO \"app\".\"composite_items\" (\"tenant_id\", \"code\", \"label\") VALUES (?, ?, ?)"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_INSERT_IF_ABSENT_SQL"),
+                    "INSERT INTO \"app\".\"composite_items\" (\"tenant_id\", \"code\", \"label\") VALUES (?, ?, ?) ON CONFLICT (\"tenant_id\", \"code\") DO NOTHING"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_KEY_FOR_UPDATE_SQL"),
+                    "SELECT \"tenant_id\", \"code\", \"label\" FROM \"app\".\"composite_items\" WHERE \"tenant_id\" = ? AND \"code\" = ?"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_DELETE_BY_KEY_SQL"),
+                    "DELETE FROM \"app\".\"composite_items\" WHERE \"tenant_id\" = ? AND \"code\" = ?"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPSERT_SELECT_SQL"),
+                    "SELECT tenant_id, code, label FROM app.composite_items WHERE \"tenant_id\" = ? AND \"code\" = ?"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPSERT_SQL"),
+                    "INSERT INTO \"app\".\"composite_items\" (\"tenant_id\", \"code\", \"label\") VALUES (?, ?, ?) ON CONFLICT (\"tenant_id\", \"code\") DO UPDATE SET \"label\" = EXCLUDED.\"label\""
+                );
+            }
+            BackendKind::Postgres => {
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_COMPOSITE_INSERT_SQL"),
+                    "INSERT INTO \"app\".\"composite_items\" (\"tenant_id\", \"code\", \"label\") VALUES ($1, $2, $3)"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_INSERT_IF_ABSENT_SQL"),
+                    "INSERT INTO \"app\".\"composite_items\" (\"tenant_id\", \"code\", \"label\") VALUES ($1, $2, $3) ON CONFLICT (\"tenant_id\", \"code\") DO NOTHING"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_KEY_FOR_UPDATE_SQL"),
+                    "SELECT \"tenant_id\", \"code\", \"label\" FROM \"app\".\"composite_items\" WHERE \"tenant_id\" = $1 AND \"code\" = $2 FOR UPDATE"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_DELETE_BY_KEY_SQL"),
+                    "DELETE FROM \"app\".\"composite_items\" WHERE \"tenant_id\" = $1 AND \"code\" = $2"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPSERT_SELECT_SQL"),
+                    "SELECT tenant_id, code, label FROM app.composite_items WHERE \"tenant_id\" = $1 AND \"code\" = $2 FOR UPDATE"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPSERT_SQL"),
+                    "INSERT INTO \"app\".\"composite_items\" (\"tenant_id\", \"code\", \"label\") VALUES ($1, $2, $3) ON CONFLICT (\"tenant_id\", \"code\") DO UPDATE SET \"label\" = EXCLUDED.\"label\""
+                );
+            }
+            BackendKind::Mssql => {
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_COMPOSITE_INSERT_SQL"),
+                    "INSERT INTO [dbo].[composite_items] ([tenant_id], [code], [label]) VALUES (@P1, @P2, @P3)"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_SELECT_BY_KEY_FOR_UPDATE_SQL"),
+                    "SELECT [tenant_id], [code], [label] FROM [dbo].[composite_items] WITH (UPDLOCK, HOLDLOCK) WHERE [tenant_id] = @P1 AND [code] = @P2"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_DELETE_BY_KEY_SQL"),
+                    "DELETE FROM [dbo].[composite_items] WHERE [tenant_id] = @P1 AND [code] = @P2"
+                );
+                assert_eq!(
+                    extract_const_str(&generated, "__GOM_UPSERT_SELECT_SQL"),
+                    "SELECT [tenant_id], [code], [label] FROM [dbo].[composite_items] WITH (UPDLOCK, HOLDLOCK) WHERE [tenant_id] = @P1 AND [code] = @P2"
+                );
+                assert!(
+                    extract_const_str(&generated, "__GOM_INSERT_IF_ABSENT_SQL")
+                        .contains("VALUES (@P1, @P2, @P3)")
+                );
+                assert!(
+                    extract_const_str(&generated, "__GOM_UPSERT_SQL")
+                        .starts_with("SELECT @P1 AS [tenant_id], @P2 AS [code], @P3 AS [label],")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sort_normalizer_write_sql_keeps_source_and_shadow_in_lockstep_across_backends() {
+        let lanes: &[(&str, &str)] = &[
+            #[cfg(feature = "sqlite")]
+            ("sqlite", ""),
+            #[cfg(feature = "postgres")]
+            ("postgres", ""),
+            #[cfg(feature = "mssql")]
+            ("mssql", r#", schema_policy = "external_writable""#),
+        ];
+        assert!(!lanes.is_empty());
+
+        for &(backend, policy_attr) in lanes {
+            let single_input: syn::DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(
+                    table = "devices",
+                    plural = "Devices",
+                    backend = "{backend}",
+                    upsert = "hostname",
+                    keyset = "ip_address asc, id asc"
+                    {policy_attr}
+                )]
+                struct Device {{
+                    #[primary_key]
+                    #[sortable]
+                    id: String,
+                    #[unique]
+                    hostname: String,
+                    #[sortable]
+                    #[graphql_orm(
+                        sort_normalizer = graphql_orm::graphql::orm::IpAddrSortNormalizer,
+                        sort_column = "ip_address__sort"
+                    )]
+                    ip_address: Option<String>,
+                }}
+                "#
+            ))
+            .unwrap();
+            let generated = generate_graphql_operations(&single_input)
+                .expect("single-key sort-keyed operations generate")
+                .to_string();
+
+            let insert_sql = extract_const_str(&generated, "__GOM_INSERT_SQL");
+            assert_eq!(
+                insert_sql.contains("ip_address"),
+                insert_sql.contains("ip_address__sort"),
+                "INSERT SQL parity failed for {backend}: {insert_sql}"
+            );
+            assert!(
+                insert_sql.contains("ip_address__sort"),
+                "INSERT SQL missing shadow for {backend}: {insert_sql}"
+            );
+
+            let upsert_sql = extract_const_str(&generated, "__GOM_UPSERT_SQL");
+            assert_eq!(
+                upsert_sql.contains("ip_address"),
+                upsert_sql.contains("ip_address__sort"),
+                "UPSERT SQL parity failed for {backend}: {upsert_sql}"
+            );
+            match backend {
+                "sqlite" | "postgres" => {
+                    assert!(
+                        upsert_sql.contains("\"ip_address\" = EXCLUDED.\"ip_address\", \"ip_address__sort\" = EXCLUDED.\"ip_address__sort\""),
+                        "UPSERT DO UPDATE SET missing shadow for {backend}: {upsert_sql}"
+                    );
+                }
+                "mssql" => {
+                    assert!(
+                        upsert_sql.contains("target.[ip_address] = source.[ip_address], target.[ip_address__sort] = source.[ip_address__sort]"),
+                        "MSSQL temp-table UPSERT missing shadow for {backend}: {upsert_sql}"
+                    );
+                }
+                _ => unreachable!(),
+            }
+
+            // UPDATE assignments emit both source and shadow set clauses.
+            let update_start = generated
+                .find("fn __gom_push_update_assignments")
+                .expect("update helper emitted");
+            let update_end = generated[update_start..]
+                .find("const __GOM_UPDATE_FIELDS")
+                .unwrap()
+                + update_start;
+            let update_body = &generated[update_start..update_end];
+            assert!(
+                update_body.contains("changed_fields . push (\"ip_address\")"),
+                "UPDATE missing source for {backend}: {update_body}"
+            );
+            assert!(
+                update_body.contains("changed_fields . push (\"ip_address__sort\")"),
+                "UPDATE missing shadow for {backend}: {update_body}"
+            );
+
+            // Keyset fingerprint and order route to shadow column.
+            assert!(
+                generated.contains("v1:ip_address__sort:asc:nulls_last,id:asc:nulls_last"),
+                "configured keyset fingerprint must name shadow column for {backend}"
+            );
+
+            // Composite-key entity: insert, insert_if_absent, upsert, update.
+            let composite_input: syn::DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(
+                    table = "tenant_devices",
+                    plural = "TenantDevices",
+                    backend = "{backend}",
+                    repository_mutations = true,
+                    upsert = "tenant_id, code"
+                    {policy_attr}
+                )]
+                struct TenantDevice {{
+                    #[primary_key]
+                    #[sortable]
+                    #[graphql_orm(auto_generated = false)]
+                    tenant_id: String,
+                    #[primary_key]
+                    #[sortable]
+                    #[graphql_orm(auto_generated = false)]
+                    code: String,
+                    #[sortable]
+                    #[graphql_orm(
+                        sort_normalizer = graphql_orm::graphql::orm::IpAddrSortNormalizer,
+                        sort_column = "ip_address__sort"
+                    )]
+                    ip_address: String,
+                }}
+                "#
+            ))
+            .unwrap();
+            let comp_generated = generate_graphql_operations(&composite_input)
+                .expect("composite-key sort-keyed operations generate")
+                .to_string();
+            for const_name in [
+                "__GOM_COMPOSITE_INSERT_SQL",
+                "__GOM_INSERT_IF_ABSENT_SQL",
+                "__GOM_UPSERT_SQL",
+            ] {
+                let sql = extract_const_str(&comp_generated, const_name);
+                assert!(
+                    sql.contains("ip_address") && sql.contains("ip_address__sort"),
+                    "{const_name} parity failed for {backend}: {sql}"
+                );
+            }
+        }
     }
 }

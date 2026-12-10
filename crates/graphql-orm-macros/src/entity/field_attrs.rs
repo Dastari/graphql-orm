@@ -583,6 +583,25 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             meta.spatial = Some(spatial);
                             meta.is_json_field = true;
                             meta.order = false;
+                        } else if nested.path.is_ident("sort_normalizer") {
+                            let value = nested.value()?;
+                            let path: syn::Path = value.parse().map_err(|_| {
+                                syn::Error::new(
+                                    nested.path.span(),
+                                    "sort_normalizer expects a Rust type path implementing SortNormalizer (for example, graphql_orm::graphql::orm::IpAddrSortNormalizer)",
+                                )
+                            })?;
+                            if meta.sort_normalizer.replace(path).is_some() {
+                                return Err(nested.error("duplicate sort_normalizer option"));
+                            }
+                            meta.sort_normalizer_span = Some(nested.path.span());
+                        } else if nested.path.is_ident("sort_column") {
+                            let value = nested.value()?;
+                            let lit: syn::LitStr = value.parse()?;
+                            if meta.sort_column.replace(lit.value()).is_some() {
+                                return Err(nested.error("duplicate sort_column option"));
+                            }
+                            meta.sort_column_span = Some(lit.span());
                         } else {
                             return Err(nested.error("unsupported field graphql_orm option"));
                         }
@@ -1009,6 +1028,12 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
         }
     }
 
+    if meta.sort_column.is_some() && meta.sort_normalizer.is_none() {
+        return Err(syn::Error::new(
+            meta.sort_column_span.unwrap_or_else(|| field.span()),
+            "sort_column requires sort_normalizer = <Path> on the same field",
+        ));
+    }
     if meta.description.is_none() {
         meta.description = semantic_doc_description(&field.attrs)?.or_else(|| {
             field
@@ -1360,9 +1385,13 @@ pub(crate) fn validate_host_timestamp_fields(
     fields: &syn::punctuated::Punctuated<Field, syn::token::Comma>,
     repository: bool,
 ) -> syn::Result<()> {
-    let explicit_primary_key = fields
-        .iter()
-        .any(|field| parse_field_metadata(field).is_ok_and(|meta| meta.is_primary_key));
+    let mut explicit_primary_key = false;
+    for field in fields {
+        if parse_field_metadata(field)?.is_primary_key {
+            explicit_primary_key = true;
+            break;
+        }
+    }
     for field in fields {
         let inferred_primary_key =
             !explicit_primary_key && field.ident.as_ref().is_some_and(|ident| ident == "id");

@@ -1098,6 +1098,20 @@ where
         let mut unique_rebuilds =
             super::migrations::sqlite_unique_rebuild::prepare_all(&mut tx, statements, owned.is_some()).await?;
 
+        let fk_check_plan = if suspend_foreign_keys {
+            Some(
+                super::migrations::sqlite_unique_rebuild::plan_foreign_key_check_scope(
+                    &mut tx,
+                    statements,
+                    &unique_rebuilds,
+                    owned.and_then(OwnedPlannedMigration::sqlite_column_drop).map(|(table, _)| table),
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+
         // A legacy rebuild must retain host triggers as well as modeled indexes.
         // Owned plans continue to reject unmodeled triggers before this point.
         let mut preserved_triggers = Vec::new();
@@ -1156,15 +1170,14 @@ where
         if text_key_plan.is_some() && record_history {
             insert_sqlite_history_row(&mut tx, version, description, metadata, true).await?;
         }
-        if suspend_foreign_keys {
-            let violations: Vec<sqlx::sqlite::SqliteRow> = sqlx::query("PRAGMA foreign_key_check")
-                .fetch_all(&mut *tx)
-                .await?;
-            if !violations.is_empty() {
-                return Err(sqlx::Error::Protocol(format!(
-                    "SQLite foreign_key_check failed after controlled rebuild during migration {version}"
-                )).into());
-            }
+        if let Some((ref fk_scope, ref pre_incoming)) = fk_check_plan {
+            super::migrations::sqlite_unique_rebuild::verify_foreign_keys(
+                &mut tx,
+                fk_scope,
+                pre_incoming,
+                version,
+            )
+            .await?;
         }
 
         if let Some(plan) = text_key_plan {

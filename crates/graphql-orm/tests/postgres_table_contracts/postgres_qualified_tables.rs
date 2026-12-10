@@ -7,7 +7,7 @@
 //!
 //! Container-backed tests are ignored by default and run only against the
 //! test-owned disposable PostgreSQL container.
-#![cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))))]
+#![cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))))]
 
 use super::owned_postgres;
 

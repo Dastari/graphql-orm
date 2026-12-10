@@ -525,8 +525,12 @@ pub(crate) fn relation_certified_columns(
     // refused at compile time), so an alias that reaches the same column
     // through other spelling is found.
     let physical = |parsed: &ParsedField| {
-        // These fields were collected from syn::Fields::Named.
-        let rust_name = parsed.field.ident.as_ref().unwrap().to_string();
+        let rust_name = parsed
+            .field
+            .ident
+            .as_ref()
+            .expect("named struct field")
+            .to_string();
         relation_column_identity(
             backend,
             parsed.meta.db_column.as_deref().unwrap_or(&rust_name),
@@ -718,7 +722,12 @@ pub(crate) fn validate_graphql_relation_keys(
                     .is_some_and(|name| name == column)
             })
             .map(|parsed| {
-                let rust_name = parsed.field.ident.as_ref().unwrap().to_string();
+                let rust_name = parsed
+                    .field
+                    .ident
+                    .as_ref()
+                    .expect("named struct field")
+                    .to_string();
                 relation_column_identity(
                     backend,
                     parsed.meta.db_column.as_deref().unwrap_or(&rust_name),
@@ -869,8 +878,11 @@ pub(crate) fn graphql_relation_target_checks(
             format!("relation target must be a valid Rust type: {error}"),
         )
     })?;
-    // The entity and relations derives both require named fields.
-    let relation = field.ident.as_ref().unwrap().to_string();
+    let relation = field
+        .ident
+        .as_ref()
+        .ok_or_else(|| syn::Error::new_spanned(field, "relation requires a named field"))?
+        .to_string();
     let case_sensitive = backend == BackendKind::Postgres;
     let non_public_assertions = target_columns
         .iter()

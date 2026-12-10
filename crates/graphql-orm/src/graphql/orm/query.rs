@@ -109,6 +109,7 @@ pub(crate) use filter_sql::{
     filter_chain_levels, filter_expression_from_raw_parts,
 };
 
+pub(super) use render::{SelectLock, render_select_query_parts};
 pub use render::{
     backend_placeholder, build_insert_if_absent_sql, build_insert_sql, build_upsert_sql,
     build_upsert_sql_with_managed_version, normalize_sql, render_aggregate_query,
@@ -117,7 +118,7 @@ pub use render::{
 };
 
 pub use projection::ProjectionQuery;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use projection::TransactionProjectionQuery;
 
 pub use entity_query::EntityQuery;
