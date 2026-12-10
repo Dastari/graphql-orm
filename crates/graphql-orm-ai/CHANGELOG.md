@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.405.0
+
+- **Internal structure (#506):**
+  - Decomposed the 417-line `src/harness_control_plane/catalog.rs` monolith
+    into a 13-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 4 cohesive private
+    submodules under `src/harness_control_plane/catalog/` (`entry`,
+    `option_descriptor`, `option_types`, and `service`).
+  - No effective visibility widened: all 9 catalog types and traits retain
+    their exact re-export path through `harness_control_plane::catalog` and
+    `harness_control_plane`, and `reasoning_effort_label` remains private to
+    `option_descriptor`.
+  - No public Rust API, SemVer, GraphQL SDL, serde, option/model validation,
+    error-mapping, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.397.0
 
 - **Internal structure (#506):**

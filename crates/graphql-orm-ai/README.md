@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.405.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `harness_control_plane/catalog` monolith into a thin Rust 2018+
+module root and 4 cohesive private submodules (`entry`, `option_descriptor`,
+`option_types`, and `service`) with no effective visibility widened and no
+public Rust API, GraphQL SDL, persistence, or behavioral changes (#506). See
+the
+[migration guide](MIGRATION.md#03970-to-04050-internal-harness_control_planecatalog-module-decomposition).
+
 AI 0.397.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
 the internal `orm_checkpoints/persist` monolith into a thin Rust 2018+ module
 root and 5 cohesive private submodules (`authority`, `commit`, `evidence`,
