@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.397.0 to 0.409.0: internal `entity_references/types` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, entity-reference constants,
+input/notice/use types, limits, resolver trait, `Debug` redaction, validation,
+serialization, error mappings, feature-gate invariants, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`). No schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/entity_references/types.rs` is now a 25-line Rust 2018+ module root
+    with explicit visibility-preserving re-exports and 5 cohesive private
+    submodules (`constants`, `input`, `limits`, `outcomes`, and `resolver`)
+    under `src/entity_references/types/`. No glob re-exports or `mod.rs` are
+    used, and no effective visibility widened.
+
 ## 0.388.0 to 0.397.0: internal `orm_checkpoints/persist` module decomposition
 
 **No action.** Public Rust APIs, GraphQL SDL, `AiAgentCheckpointWriter`

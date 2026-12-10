@@ -10,6 +10,25 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.409.0
+
+- **Internal structure (#506):**
+  - Decomposed the 382-line `src/entity_references/types.rs` monolith into a
+    25-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 5 cohesive private
+    submodules under `src/entity_references/types/` (`constants`, `input`,
+    `limits`, `outcomes`, and `resolver`).
+  - No effective visibility widened: public constants, types, and the
+    `AiEntityReferenceResolver` trait preserve identical paths,
+    `MAXIMUM_ENTITY_REFERENCES`, `MAXIMUM_USER_MESSAGE_BLOCKS`,
+    `AiEntityReferenceOutcome`, and `AiEntityReferenceUse::unavailable` remain
+    `pub(crate)`, and `MAXIMUM_BLOCK_RESERVED_BYTES`, `MAXIMUM_KIND_BYTES`,
+    `MAXIMUM_REGISTERED_KINDS`, `AiResolvedEntityReference::into_data`, and
+    `AiEntityReferenceUse::new` stay scoped `pub(in crate::entity_references)`.
+  - No public Rust API, SemVer, GraphQL SDL, `Debug` redaction, validation,
+    serialization, error-mapping, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.397.0
 
 - **Internal structure (#506):**
