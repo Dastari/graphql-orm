@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.375.0
+
+- **Internal structure (#506):**
+  - Decomposed the 476-line `src/capability_delivery/contracts.rs` monolith into
+    an 11-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) with 4
+    cohesive submodules under `src/capability_delivery/contracts/` (`builders`,
+    `description`, `execution`, and `type_request`).
+  - Preserved exact effective visibility (all public contract types and methods
+    remain `pub`, their struct fields and `candidate_value` /
+    `planning_contract` remain scoped to `crate::capability_delivery`, and
+    `DESCRIBE_USAGE` remains private to `builders`). No public Rust API,
+    SemVer, GraphQL SDL, broker contract payload, validation, error-mapping,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
 ## Unreleased - 0.361.0
 
 `0.353.0`–`0.360.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

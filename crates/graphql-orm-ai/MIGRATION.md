@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.361.0 to 0.375.0: internal capability_delivery/contracts module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):** `src/capability_delivery/contracts.rs` is now
+  an 11-line Rust 2018+ module root delegating to 4 cohesive submodules under
+  `src/capability_delivery/contracts/` (`builders`, `description`, `execution`,
+  and `type_request`). No glob re-exports or `mod.rs` are used, and no
+  effective visibility is widened.
+- No public Rust API, SemVer, GraphQL SDL, broker contract payload, validation,
+  error-mapping, persistence, or behavioral changes.
+
 ## 0.352.0 to 0.361.0: internal module decompositions
 
 **No action.** `0.353.0`–`0.360.0` are folded into this release.
