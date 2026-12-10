@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.334.0 to 0.348.0: internal `orm_attachments/artifact_cleanup` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, artifact cleanup eligibility,
+lease claim / CAS transitions, two-phase external object deletion,
+failure/retry/tombstone transitions, transaction boundaries, error mappings,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data migration is
+needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_attachments/artifact_cleanup.rs` is now a 9-line Rust 2018+ module
+    root with 5 cohesive production submodules (`candidates`, `claim`,
+    `eligibility`, `external`, and `finish`) under
+    `src/orm_attachments/artifact_cleanup/`. No glob re-exports or `mod.rs` are
+    used, and no effective visibility widened.
+
 ## 0.325.0 to 0.334.0: internal module decompositions
 
 **No action.** `0.326.0`–`0.333.0` are folded into this release.

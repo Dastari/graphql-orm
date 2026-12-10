@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.348.0
+
+- **Internal structure (#506):**
+  - Decomposed the 480-line `src/orm_attachments/artifact_cleanup.rs` monolith
+    into a 9-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and
+    5 cohesive production submodules under
+    `src/orm_attachments/artifact_cleanup/` (`candidates`, `claim`,
+    `eligibility`, `external`, and `finish`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    artifact cleanup eligibility, lease claim / CAS, two-phase external
+    deletion, failure/retry/tombstone transition, transaction boundary,
+    error-mapping, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.334.0
 
 `0.326.0`–`0.333.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
