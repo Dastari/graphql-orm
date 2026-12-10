@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.325.0 to 0.342.0: internal `orm_sessions/messages` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, message persistence, content-hash
+and preview prefix semantics, authorization/owner checks, error mappings,
+transaction boundaries, feature-gate invariants, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_sessions/messages.rs` is now a 7-line Rust 2018+ module root with
+    5 cohesive production submodules (`admission`, `content`, `prepare`,
+    `records`, and `submit`) under `src/orm_sessions/messages/`. No glob
+    re-exports or `mod.rs` are used, and no effective visibility widened.
+
 ## 0.316.0 to 0.325.0: Internal Module Decompositions
 
 **No action.** `0.317.0`–`0.324.0` are folded into this release.

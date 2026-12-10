@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.342.0
+
+- **Internal structure (#506):**
+  - Decomposed the 510-line `src/orm_sessions/messages.rs` monolith into a
+    7-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive production submodules under `src/orm_sessions/messages/`
+    (`admission`, `content`, `prepare`, `records`, and `submit`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    message persistence/append/read/content-hash/prefix semantics,
+    authorization/owner check, error mapping, transaction boundary,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.325.0
 
 `0.317.0`–`0.324.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
