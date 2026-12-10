@@ -10,6 +10,18 @@ supersedes: []
 
 # Migration Guide
 
+## 0.352.0 to 0.364.0: internal `orm_skills/mutations` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, feature-gate invariants, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_skills/mutations.rs` is now a 7-line Rust 2018+ module root with
+    5 cohesive production submodules (`helpers`, `prepare`, `publish`,
+    `set_enabled`, and `upsert`) under `src/orm_skills/mutations/`. No glob
+    re-exports or `mod.rs` are used, and no effective visibility is widened.
+
 ## 0.343.0 to 0.352.0: internal module decompositions
 
 **No action.** `0.344.0`–`0.351.0` are folded into this release.

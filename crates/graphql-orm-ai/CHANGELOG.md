@@ -10,6 +10,17 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.364.0
+
+- **Internal structure (#506):**
+  - Decomposed the 455-line `src/orm_skills/mutations.rs` monolith into a
+    7-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive production submodules under `src/orm_skills/mutations/`
+    (`helpers`, `prepare`, `publish`, `set_enabled`, and `upsert`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.352.0
 
 `0.344.0`–`0.351.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

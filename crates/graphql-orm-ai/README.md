@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.364.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_skills/mutations` monolith into a thin Rust 2018+ module root
+and 5 cohesive production submodules (`helpers`, `prepare`, `publish`,
+`set_enabled`, and `upsert`) with no effective visibility widened and no public
+Rust API, GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03520-to-03640-internal-orm_skillsmutations-module-decomposition).
+
 AI 0.352.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.344.0`–`0.351.0` are folded into this release) splits nine more internal
 monoliths (`run_state`, `orm_configuration/provider_profiles`,
