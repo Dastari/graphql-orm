@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.397.0 to 0.407.0: internal `orm_runs/recovery/lease_recovery` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL,
+`OrmAiRunService::recover_expired_leases` behavior, lease-recovery scanning,
+fencing, CAS/transaction boundaries, quarantine auditing, error mappings,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or
+API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_runs/recovery/lease_recovery.rs` is now a 6-line Rust 2018+ module
+    root with 4 cohesive private submodules (`candidates`, `commit`, `pass`,
+    and `reconcile`) under `src/orm_runs/recovery/lease_recovery/`. No glob
+    re-exports or `mod.rs` are used, and no effective visibility widened.
+
 ## 0.388.0 to 0.397.0: internal `orm_checkpoints/persist` module decomposition
 
 **No action.** Public Rust APIs, GraphQL SDL, `AiAgentCheckpointWriter`

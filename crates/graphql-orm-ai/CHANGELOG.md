@@ -10,6 +10,24 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.407.0
+
+- **Internal structure (#506):**
+  - Decomposed the 385-line `src/orm_runs/recovery/lease_recovery.rs` monolith
+    into a 6-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and
+    4 cohesive private submodules under `src/orm_runs/recovery/lease_recovery/`
+    (`candidates`, `commit`, `pass`, and `reconcile`).
+  - No effective visibility widened: all internal expired-lease recovery
+    helpers and types remain scoped `pub(super)` within
+    `orm_runs::recovery::lease_recovery` (with `EXPIRED_LEASE_RECOVERY_STATES`,
+    `expired_lease_states`, `stamp_skipped_run`, and `record_recovered_outcome`
+    private to their owning submodules), and only the existing
+    `OrmAiRunService::recover_expired_leases` method is exposed externally.
+  - No public Rust API, SemVer, GraphQL SDL, expired-lease recovery, fencing,
+    CAS/transaction-boundary, quarantine, error-mapping, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
 ## Unreleased - 0.397.0
 
 - **Internal structure (#506):**
