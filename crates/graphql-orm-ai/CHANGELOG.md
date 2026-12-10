@@ -10,23 +10,64 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.368.0
+## Unreleased - 0.370.0
 
-- **Internal structure (#506):**
-  - Decomposed the 470-line `src/providers/codex_app_server/process.rs`
-    monolith into a 9-line Rust 2018+ module root (no glob re-exports, no
-    `mod.rs`) with explicit visibility-preserving re-exports delegating to 3
-    cohesive submodules under `src/providers/codex_app_server/process/`
-    (`run_process`, `launched`, and `factory`).
-  - Preserved all public traits and structs (`AiCodexAppServerRunProcess`,
-    `AiCodexAppServerLaunchedProcess`, and `AiCodexAppServerRunProcessFactory`),
-    `#[cfg(doc)]` doc-link imports, the redacting `Debug` implementation, both
-    `Drop` implementations (`IncompleteCodexDispatch` and
-    `AiCodexAppServerLaunchedProcess` force-kill on drop), and exact effective
-    visibility (nothing widened; crate-internal `codex_app_server` items remain
-    scoped to `providers::codex_app_server`). No public Rust API, SemVer,
-    GraphQL SDL, feature-gate, persistence, or behavioral changes.
-    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+`0.362.0`–`0.369.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine more internal monoliths are decomposed
+  into thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and
+  cohesive submodules, with no effective visibility widened.
+  - `src/session_triage.rs` (465 lines, #1406): 24-line root and 4 submodules
+    under `session_triage/` (`inputs`, `service`, `views`, and `wakeup`).
+    `AiSessionTriageService`, `AiSessionSnoozeWakeupService`, the
+    `graphql_case_pascal` attributes, and the GraphQL SDL are preserved.
+  - `src/orm_subscription_waits/adoption.rs` (460 lines, #1405): 7-line root
+    and 4 submodules under `adoption/` (`adopt`, `validate`, `claim`, and
+    `consume`). `adopt_wait` and `consume_wait_adoption` stay visible only
+    within `orm_subscription_waits`.
+  - `src/orm_skills/mutations.rs` (455 lines, #1404): 7-line root and 5
+    submodules under `mutations/` (`helpers`, `prepare`, `publish`,
+    `set_enabled`, and `upsert`).
+  - `src/orm_session_retention/native_checkpoints.rs` (500 lines, #1409):
+    11-line root with explicit visibility-preserving re-exports and 6
+    submodules under `native_checkpoints/` (`group`, `records`, `lifecycle`,
+    `cohort`, `binding`, and `validate`).
+  - `src/providers/openai/deletion.rs` (488 lines, #1410): 11-line root and 4
+    submodules under `deletion/` (`files_config`, `files_ops`,
+    `stored_responses_config`, and `stored_responses_ops`). The redacting
+    `Debug` implementations, SSRF/DNS/proxy/TLS configuration, and loopback
+    test constructors are preserved, and the `provider-openai-core` feature
+    gate is unchanged.
+  - `src/orm_approvals/request.rs` (479 lines, #1408): 7-line root and 5
+    submodules under `request/` (`binding`, `entry`, `parked_wait`, `prepare`,
+    and `submit`). `request_approval` remains `pub`, and the existing
+    `pub(crate)` entry points keep their visibility. `prepare_approval_request`
+    is introduced as a private (`pub(super)` within `request`) helper and is
+    not exposed outside `request`.
+  - `src/providers/codex_app_server/process.rs` (470 lines, #1412): 9-line root
+    with explicit visibility-preserving re-exports and 3 submodules under
+    `process/` (`run_process`, `launched`, and `factory`). The public
+    `AiCodexAppServerRunProcess`, `AiCodexAppServerLaunchedProcess`, and
+    `AiCodexAppServerRunProcessFactory` types, the redacting `Debug`
+    implementation, and both force-kill `Drop` implementations are preserved.
+  - `src/orm_session_retention/service.rs` (448 lines, #1413): 10-line root
+    with explicit visibility-preserving re-exports and 6 submodules under
+    `service/` (`candidates`, `entity_policy`, `prune`, `prune_session`,
+    `report`, and `types`). `OrmAiSessionRetentionService` remains `pub`.
+  - `src/orm_configuration/budget_reclamation.rs` (435 lines, #1411): 5-line
+    root and 3 production submodules under `budget_reclamation/` (`capacity`,
+    `reclaim`, and `views`).
+- No public Rust API, SemVer, GraphQL SDL (camelCase or PascalCase),
+  feature-gate (including `provider-openai-core`, `provider-openai`, and
+  `provider-codex-app-server`), persistence, session-triage and snooze wake-up,
+  subscription-wait adoption fencing and reauthorization, skill mutation
+  publication, native-checkpoint retention grouping and hash validation,
+  OpenAI file and stored-response deletion, approval request binding and
+  parked-provider-wait preparation, Codex app-server process launch and
+  teardown, retention entity-policy authorization and pruning stages, budget
+  reservation reclamation, authorization, transaction-boundary, error-mapping,
+  or behavioral changes.
 
 ## Unreleased - 0.361.0
 

@@ -10,12 +10,16 @@ supersedes: []
 
 # graphql-orm-ai
 
-AI 0.368.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
-`src/providers/codex_app_server/process.rs` into a thin Rust 2018+ module root
-and 3 cohesive submodules (`run_process`, `launched`, and `factory`) with no
-effective visibility widened and no public Rust API, GraphQL SDL, persistence,
-or behavioral changes (#506). See the
-[migration guide](MIGRATION.md#03610-to-03680-internal-codex-app-server-process-module-decomposition).
+AI 0.370.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
+`0.362.0`–`0.369.0` are folded into this release) splits nine more internal
+monoliths (`session_triage`, `orm_subscription_waits/adoption`,
+`orm_skills/mutations`, `orm_session_retention/native_checkpoints`,
+`providers/openai/deletion`, `orm_approvals/request`,
+`providers/codex_app_server/process`, `orm_session_retention/service`, and
+`orm_configuration/budget_reclamation`) into Rust 2018+ module roots and
+cohesive submodules with no effective visibility widened and no public Rust
+API, GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03610-to-03700).
 
 AI 0.361.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.353.0`–`0.360.0` are folded into this release) splits nine more internal
