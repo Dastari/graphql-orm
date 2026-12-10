@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.355.0
+
+- **Internal structure (#506):**
+  - Decomposed the 469-line `src/orm_configuration/policies.rs` monolith into a
+    6-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 4
+    cohesive production submodules under `src/orm_configuration/policies/`
+    (`content`, `resolver`, `retention`, and `support`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    content-protection or retention policy read/write, authorization, MFA,
+    validation, audit, view-mapping, transaction-boundary, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
 ## Unreleased - 0.343.0
 
 `0.335.0`–`0.342.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
