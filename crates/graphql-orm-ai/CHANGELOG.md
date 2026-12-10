@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.379.0
+
+- **Internal structure (#506):**
+  - Decomposed the 420-line `src/orm_approvals/decisions.rs` monolith into a
+    6-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 4
+    cohesive production submodules under `src/orm_approvals/decisions/`
+    (`commit`, `prepare`, `queries`, and `service`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    approval decision authorization, MFA/fencing/CAS/expiration checks,
+    parked-wait or session-wakeup queueing, error mapping, ordering,
+    transaction-boundary, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.370.0
 
 `0.362.0`–`0.369.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

@@ -2619,7 +2619,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.370.0"
+version = "0.379.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
