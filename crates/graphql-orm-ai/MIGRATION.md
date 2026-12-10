@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.334.0 to 0.346.0: internal `orm_tools/types` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, application and consequential
+tool-call validation, egress route matching, error mappings, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_tools/types.rs` is now a 23-line Rust 2018+ module root with 5
+    cohesive production submodules (`consequential`, `context`,
+    `egress_route`, `internal`, and `outcomes`) under `src/orm_tools/types/`.
+    No glob re-exports or `mod.rs` are used, and no effective visibility
+    widened.
+
 ## 0.325.0 to 0.334.0: internal module decompositions
 
 **No action.** `0.326.0`–`0.333.0` are folded into this release.

@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.346.0
+
+- **Internal structure (#506):**
+  - Decomposed the 613-line `src/orm_tools/types.rs` monolith into a 23-line
+    Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5 cohesive
+    production submodules under `src/orm_tools/types/` (`consequential`,
+    `context`, `egress_route`, `internal`, and `outcomes`).
+  - No effective visibility widened; `#[cfg(test)]` gating on
+    `AutomaticMutationTestFault`, all derives, doc comments, error mappings,
+    and method signatures are preserved verbatim. No public Rust API, SemVer,
+    GraphQL SDL, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.334.0
 
 `0.326.0`–`0.333.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
