@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.372.0
+
+- **Internal structure (#506):**
+  - Decomposed the 425-line `src/orm_tools/broker/dispatch.rs` monolith into an
+    8-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) with 6
+    cohesive submodules under `src/orm_tools/broker/dispatch/` (`admission`,
+    `start`, `outcome`, `egress`, `finish`, and `entry`).
+  - Preserved exact effective visibility (`execute_capability_broker_call`
+    remains `pub` on `OrmAiApplicationToolCallService`,
+    `dispatch_capability_broker` remains private to `entry`, and all lifecycle
+    stage helpers and transfer structs remain `pub(super)` within
+    `orm_tools::broker::dispatch`). No public Rust API, SemVer, GraphQL SDL,
+    broker binding validation, principal rehydration, content protection,
+    output budgeting, result egress authorization/audit, fencing, persistence,
+    or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.361.0
 
 `0.353.0`–`0.360.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

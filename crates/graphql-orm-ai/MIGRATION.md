@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.361.0 to 0.372.0: internal orm_tools/broker/dispatch module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):** `src/orm_tools/broker/dispatch.rs` is now an
+  8-line Rust 2018+ module root delegating to 6 cohesive submodules under
+  `src/orm_tools/broker/dispatch/` (`admission`, `start`, `outcome`, `egress`,
+  `finish`, and `entry`). No glob re-exports or `mod.rs` are used, and no
+  effective visibility is widened.
+- No public Rust API, SemVer, GraphQL SDL, broker binding validation, principal
+  rehydration, content protection, output budgeting, result egress
+  authorization/audit, fencing, persistence, or behavioral changes.
+
 ## 0.352.0 to 0.361.0: internal module decompositions
 
 **No action.** `0.353.0`–`0.360.0` are folded into this release.
