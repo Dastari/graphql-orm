@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.370.0 to 0.385.0: internal orm_tools/application module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged. No schema, data, or API migration is needed, and no worker drain is
+needed beyond the `0.283.0` notes below.
+
+- **Internal structure (#506):**
+  `src/orm_tools/application.rs` is split into a 9-line Rust 2018+ module root
+  with explicit visibility-preserving re-exports (no glob re-exports, no
+  `mod.rs`) and 5 cohesive submodules under `src/orm_tools/application/`
+  (`access`, `classification`, `native_blocked`, `protection`, and `service`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, tool classification, approval/policy gating, access rehydration,
+  content protection, error-mapping, feature-gate, persistence, or behavioral
+  changes.
+
 ## 0.361.0 to 0.370.0
 
 **No action.** `0.362.0`–`0.369.0` are folded into this release.

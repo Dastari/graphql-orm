@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.385.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+`src/orm_tools/application.rs` into a thin Rust 2018+ module root with explicit
+visibility-preserving re-exports and 5 cohesive submodules (`access`,
+`classification`, `native_blocked`, `protection`, and `service`) with no
+effective visibility widened and no public Rust API, GraphQL SDL, persistence,
+or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03700-to-03850-internal-orm_toolsapplication-module-decomposition).
+
 AI 0.370.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.362.0`–`0.369.0` are folded into this release) splits nine more internal
 monoliths (`session_triage`, `orm_subscription_waits/adoption`,
