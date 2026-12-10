@@ -10,6 +10,25 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.408.0
+
+- **Internal structure (#506):**
+  - Decomposed the 384-line `src/orm_provider_session/service.rs` monolith into
+    a 7-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 3
+    cohesive private submodules under `src/orm_provider_session/service/`
+    (`access`, `provider_session_service`, and `types`).
+  - No effective visibility widened: `OrmAiProviderSessionService` and its
+    public methods (`new`, `database`) and `AiProviderSessionService` trait
+    implementation remain unchanged, cross-module fields and authorization
+    helpers stay scoped `pub(in crate::orm_provider_session)`, service-local
+    fields (`access_policy`, `protection_policy`, `principal_resolver`,
+    `maximum_principal_age`) stay scoped `pub(super)` within
+    `orm_provider_session::service`, and `host_database` stays private to
+    `types`.
+  - No public Rust API, SemVer, GraphQL SDL, authorization, provider-session
+    binding, custody, error-mapping, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.397.0
 
 - **Internal structure (#506):**

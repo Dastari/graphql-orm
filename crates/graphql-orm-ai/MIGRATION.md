@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.397.0 to 0.408.0: internal `orm_provider_session/service` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, `OrmAiProviderSessionService`
+constructors/accessors, `AiProviderSessionService` trait entrypoints,
+principal freshness and session authorization checks, content-protection
+readiness, custody database wrapping, provider-session binding lifecycle,
+error mappings, feature-gate invariants, runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No
+schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_provider_session/service.rs` is now a 7-line Rust 2018+ module
+    root with explicit visibility-preserving re-export and 3 cohesive private
+    submodules (`access`, `provider_session_service`, and `types`) under
+    `src/orm_provider_session/service/`. No glob re-exports or `mod.rs` are
+    used, and no effective visibility widened.
+
 ## 0.388.0 to 0.397.0: internal `orm_checkpoints/persist` module decomposition
 
 **No action.** Public Rust APIs, GraphQL SDL, `AiAgentCheckpointWriter`
