@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.358.0
+
+- **Internal structure (#506):**
+  - Decomposed the 468-line `src/orm_coordinator/execution.rs` monolith into a
+    7-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive production submodules under `src/orm_coordinator/execution/`
+    (`handoff`, `observe`, `prepare`, `provider_turn`, and `run_loop`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    coordinator turn/budget/checkpoint/egress/tool-loop, authorization, error
+    mapping, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.343.0
 
 `0.335.0`–`0.342.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
