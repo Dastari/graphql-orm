@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.349.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+`src/orm_checkpoints/supervised_batch.rs` into an 8-line Rust 2018+ module root
+(no glob re-exports, no `mod.rs`) and 6 cohesive submodules (`entry`,
+`envelope`, `continuation`, `records`, `evidence`, and `authority`) with no
+effective visibility widened and no public Rust API, GraphQL SDL, persistence,
+or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03340-to-03490-internal-orm_checkpointssupervised_batch-module-decomposition).
+
 AI 0.334.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.326.0`–`0.333.0` are folded into this release) splits nine more internal
 monoliths (`orm_attachments/lifecycle`, `provider_calls/dynamic_tools`,

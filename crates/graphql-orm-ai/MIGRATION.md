@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.334.0 to 0.349.0: internal orm_checkpoints/supervised_batch module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):** `src/orm_checkpoints/supervised_batch.rs` is
+  split into an 8-line Rust 2018+ module root (no glob re-exports, no `mod.rs`)
+  and 6 cohesive production submodules under
+  `src/orm_checkpoints/supervised_batch/` (`entry`, `envelope`,
+  `continuation`, `records`, `evidence`, and `authority`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, feature-gate, persistence, checkpoint fencing/authorization,
+  replay/adoption invariant, error mapping, or behavioral changes.
+
 ## 0.325.0 to 0.334.0: internal module decompositions
 
 **No action.** `0.326.0`–`0.333.0` are folded into this release.

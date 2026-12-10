@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.349.0
+
+- **Internal structure (#506):**
+  - Decomposed the 476-line `src/orm_checkpoints/supervised_batch.rs` monolith
+    into an 8-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and
+    6 cohesive production submodules under
+    `src/orm_checkpoints/supervised_batch/` (`entry`, `envelope`,
+    `continuation`, `records`, `evidence`, and `authority`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    supervised tool-batch adoption, pre-provider consumption,
+    fencing/authorization, replay/adoption invariant, error mapping,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.334.0
 
 `0.326.0`–`0.333.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
