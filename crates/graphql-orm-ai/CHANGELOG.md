@@ -10,6 +10,47 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.343.0
+
+`0.335.0`–`0.342.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine more internal monoliths are decomposed
+  into thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and
+  cohesive submodules, with no effective visibility widened.
+  - `src/orm_attachments/upload.rs` (564 lines, #1374): 7-line root and 5
+    submodules under `upload/` (`body`, `claim`, `outcomes`, `quarantine`, and
+    `service`).
+  - `src/providers/openai/normalizer.rs` (592 lines, #1375): 16-line root and
+    5 submodules under `normalizer/` (`dispatch`, `helpers`, `items`,
+    `lifecycle`, and `types`).
+  - `src/capability_delivery/broker_dispatch.rs` (520 lines, #1373): 6-line
+    root and 4 submodules under `broker_dispatch/` (`describe`,
+    `describe_type`, `discover`, and `execute`).
+  - `src/orm_attachments/cleanup.rs` (500 lines, #1378): 9-line root and 5
+    submodules under `cleanup/` (`candidates`, `claim`, `eligibility`,
+    `finish`, and `service`).
+  - `src/providers/codex_app_server/schema_projection.rs` (625 lines, #1380):
+    13-line root and 6 submodules under `schema_projection/` (`constraints`,
+    `fingerprint`, `node`, `nullable_union`, `object`, and `tools`).
+  - `src/orm_background/retrieval.rs` (540 lines, #1379): 9-line root and 5
+    submodules under `retrieval/` (`authority`, `binding`, `classification`,
+    `egress`, and `service`).
+  - `src/capability_delivery/surface.rs` (537 lines, #1381): 14-line root and
+    4 submodules under `surface/` (`definitions`, `planning`, `prepare`, and
+    `types`).
+  - `src/orm_sessions/messages.rs` (510 lines, #1383): 7-line root and 5
+    submodules under `messages/` (`admission`, `content`, `prepare`,
+    `records`, and `submit`).
+  - `src/orm_session_triage/reads.rs` (563 lines, #1382): 10-line root and 5
+    submodules under `reads/` (`batch`, `list`, `scans`, `single`, and
+    `triage_maps`).
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence,
+  attachment upload/cleanup, OpenAI normalization, broker dispatch, Codex
+  schema projection, background retrieval, capability surface, session
+  message, session triage read, transaction-boundary, fencing, authorization,
+  error-mapping, or behavioral changes.
+
 ## Unreleased - 0.334.0
 
 `0.326.0`–`0.333.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

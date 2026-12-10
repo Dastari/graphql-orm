@@ -70,8 +70,19 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.334.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.343.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.343.0 (`0.335.0`–`0.342.0` folded into this release;
+  `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 more internal
+  monoliths (`orm_attachments/upload.rs`, `providers/openai/normalizer.rs`,
+  `capability_delivery/broker_dispatch.rs`, `orm_attachments/cleanup.rs`,
+  `providers/codex_app_server/schema_projection.rs`,
+  `orm_background/retrieval.rs`, `capability_delivery/surface.rs`,
+  `orm_sessions/messages.rs`, and `orm_session_triage/reads.rs`) into Rust
+  2018+ module roots and cohesive submodules with no effective visibility
+  widened and no public Rust API, GraphQL SDL, persistence, or behavioral
+  changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03340-to-03430-internal-module-decompositions)
 - **No action** — AI 0.334.0 (`0.326.0`–`0.333.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 more internal
   monoliths (`orm_attachments/lifecycle.rs`, `provider_calls/dynamic_tools.rs`,
@@ -89,78 +100,6 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
 Commit `a2640c9d0f38` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.09.4)
 
 Packages (changed in bold): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.325.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
-
-- **No action** — AI 0.335.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes the internal `orm_attachments/upload.rs` monolith into a 7-line
-  Rust 2018+ module root and 5 production submodules (`body`, `claim`,
-  `outcomes`, `quarantine`, and `service`) with no glob re-exports, no
-  `mod.rs`, and no effective visibility widened, with no public Rust API,
-  GraphQL SDL, persistence, or behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03250-to-03350-internal-attachment-upload-module-decomposition)
-
-- **No action** — AI 0.336.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes the internal `providers/openai/normalizer.rs` monolith into a thin
-  Rust 2018+ module root and 5 production submodules (`types`, `dispatch`,
-  `lifecycle`, `items`, and `helpers`) with explicit visibility-preserving
-  re-exports and no effective visibility widened, with no public Rust API,
-  GraphQL SDL, persistence, or behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03250-to-03360-internal-openai-normalizer-module-decomposition)
-
-- **No action** — AI 0.337.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes the internal `capability_delivery/broker_dispatch.rs` monolith
-  into a thin Rust 2018+ module root and 4 production submodules (`discover`,
-  `describe`, `describe_type`, and `execute`) with no effective visibility
-  widened and no public Rust API, GraphQL SDL, persistence, or behavioral
-  changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03250-to-03370-internal-capability_deliverybroker_dispatch-module-decomposition)
-
-- **No action** — AI 0.338.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes the internal `orm_attachments/cleanup.rs` monolith into a thin
-  Rust 2018+ module root and 5 production submodules (`candidates`, `claim`,
-  `eligibility`, `finish`, and `service`) with explicit visibility-preserving
-  re-exports and no effective visibility widened, with no public Rust API,
-  GraphQL SDL, persistence, or behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03250-to-03380-internal-attachment-cleanup-module-decomposition)
-
-- **No action** — AI 0.339.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes `src/providers/codex_app_server/schema_projection.rs` into a thin
-  Rust 2018+ module root with explicit visibility-preserving re-exports and 6
-  cohesive submodules (`constraints`, `fingerprint`, `node`, `nullable_union`,
-  `object`, and `tools`) with no effective visibility widened and no public
-  Rust API, GraphQL SDL, feature-gate (including `provider-codex-app-server`),
-  persistence, or behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03250-to-03390-internal-providerscodex_app_serverschema_projection-module-decomposition)
-
-- **No action** — AI 0.340.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes the internal `orm_background/retrieval.rs` monolith into a thin
-  Rust 2018+ module root and 5 production submodules (`authority`, `binding`,
-  `classification`, `egress`, and `service`) with no effective visibility
-  widened and no public Rust API, GraphQL SDL, persistence, or behavioral
-  changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03250-to-03400-internal-orm_backgroundretrieval-module-decomposition)
-
-- **No action** — AI 0.341.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes the internal `capability_delivery/surface.rs` monolith into a thin
-  Rust 2018+ module root and 4 cohesive submodules (`types`, `prepare`,
-  `definitions`, and `planning`) with explicit visibility-preserving re-exports
-  and no effective visibility widened, with no public Rust API, GraphQL SDL,
-  persistence, or behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03250-to-03410-internal-capability-delivery-surface-module-decomposition)
-
-- **No action** — AI 0.342.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes the internal `orm_sessions/messages.rs` monolith into a thin Rust
-  2018+ module root and 5 production submodules (`admission`, `content`,
-  `prepare`, `records`, and `submit`) with no effective visibility widened and
-  no public Rust API, GraphQL SDL, persistence, or behavioral changes (refs
-  #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03250-to-03420-internal-orm_sessionsmessages-module-decomposition)
-
-- **No action** — AI 0.343.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
-  decomposes the internal `orm_session_triage/reads.rs` monolith into a thin
-  Rust 2018+ module root and 5 production submodules (`batch`, `list`, `scans`,
-  `single`, and `triage_maps`) with no effective visibility widened and no
-  public Rust API, GraphQL SDL, persistence, or behavioral changes (refs #506).
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03250-to-03430-internal-orm_session_triagereads-module-decomposition)
 
 - **No action** — AI 0.325.0 (`0.317.0`–`0.324.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 more internal
