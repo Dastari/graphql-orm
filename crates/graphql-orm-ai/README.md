@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.345.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the `src/orm_configuration/provider_profiles.rs` monolith into a 6-line Rust
+2018+ module root (no globs, no `mod.rs`) and 4 production submodules (`read`,
+`upsert`, `set_credential`, and `remove_credential`). Public Rust API, GraphQL
+SDL, persistence, and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#03340-to-03450-internal-orm_configurationprovider_profiles-module-decomposition).
+
 AI 0.334.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.326.0`–`0.333.0` are folded into this release) splits nine more internal
 monoliths (`orm_attachments/lifecycle`, `provider_calls/dynamic_tools`,

@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.345.0
+
+- **Internal structure (#506):**
+  - Decomposed the 509-line `src/orm_configuration/provider_profiles.rs`
+    monolith into a 6-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) and 4 cohesive production submodules under
+    `src/orm_configuration/provider_profiles/` (`read`, `upsert`,
+    `set_credential`, and `remove_credential`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    provider-profile authorization, recent-MFA, credentialed-endpoint move,
+    secret-reference/cleanup, egress/validation, transaction-boundary,
+    error-mapping, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.334.0
 
 `0.326.0`–`0.333.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

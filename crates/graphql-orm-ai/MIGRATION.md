@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.334.0 to 0.345.0: internal `orm_configuration/provider_profiles` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, provider-profile reads,
+upserts, credential writes/removals, authorization/MFA/secret-ref/egress and
+endpoint-move checks, transaction boundaries, error mappings, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_configuration/provider_profiles.rs` is now a 6-line Rust 2018+
+    module root with 4 cohesive production submodules (`read`, `upsert`,
+    `set_credential`, and `remove_credential`) under
+    `src/orm_configuration/provider_profiles/`. No glob re-exports or `mod.rs`
+    are used, and no effective visibility is widened.
+
 ## 0.325.0 to 0.334.0: internal module decompositions
 
 **No action.** `0.326.0`–`0.333.0` are folded into this release.
