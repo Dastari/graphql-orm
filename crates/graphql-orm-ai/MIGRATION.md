@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.352.0 to 0.363.0: internal orm_subscription_waits/adoption module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):**
+  `src/orm_subscription_waits/adoption.rs` is split into a 7-line Rust 2018+
+  module root (no glob re-exports, no `mod.rs`) and 4 cohesive submodules under
+  `src/orm_subscription_waits/adoption/` (`adopt`, `validate`, `claim`, and
+  `consume`).
+- No effective visibility is widened, and there are no public Rust API, SemVer,
+  GraphQL SDL, persistence, subscription-wait adoption, fencing,
+  reauthorization, CAS claim, consumption, transaction-boundary, error-mapping,
+  or behavioral changes.
+
 ## 0.343.0 to 0.352.0: internal module decompositions
 
 **No action.** `0.344.0`–`0.351.0` are folded into this release.

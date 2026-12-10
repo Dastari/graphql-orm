@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.363.0
+
+- **Internal structure (#506):**
+  - Decomposed the 460-line `src/orm_subscription_waits/adoption.rs` monolith
+    into a 7-line Rust 2018+ module root (no glob re-exports, no `mod.rs`)
+    delegating to 4 cohesive submodules under
+    `src/orm_subscription_waits/adoption/` (`adopt`, `validate`, `claim`, and
+    `consume`).
+  - Preserved exact effective visibility (`adopt_wait` and
+    `consume_wait_adoption` remain visible only within
+    `orm_subscription_waits`; `claim_adoption` and stage helpers remain
+    private/`pub(super)` within `adoption` only). No public Rust API, SemVer,
+    GraphQL SDL, subscription-wait adoption, fencing, reauthorization, CAS
+    claim, consumption, transaction-boundary, error-mapping, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.352.0
 
 `0.344.0`–`0.351.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
