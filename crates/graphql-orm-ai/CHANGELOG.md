@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.397.0
+
+- **Internal structure (#506):**
+  - Decomposed the 408-line `src/orm_checkpoints/persist.rs` monolith into a
+    7-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive private submodules under `src/orm_checkpoints/persist/`
+    (`authority`, `commit`, `evidence`, `validation`, and `writer`).
+  - No effective visibility widened: all internal checkpoint persistence types
+    and helpers remain scoped `pub(super)` within `orm_checkpoints::persist`
+    (with `rules_reject_completed_class` private to `authority`), and only the
+    existing `AiAgentCheckpointWriter` trait implementation on
+    `OrmAiCoordinatorCheckpointService` is exposed externally.
+  - No public Rust API, SemVer, GraphQL SDL, fencing, checkpoint-hash/CAS,
+    transaction-boundary, reauthorization, egress validation, error-mapping,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.388.0
 
 - **Internal structure (#506):**

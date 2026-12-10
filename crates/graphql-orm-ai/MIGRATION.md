@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.388.0 to 0.397.0: internal `orm_checkpoints/persist` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, `AiAgentCheckpointWriter`
+entrypoints, fencing, checkpoint-hash/CAS, transaction boundaries,
+reauthorization, egress validation, error mappings, feature-gate invariants,
+runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or API
+migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_checkpoints/persist.rs` is now a 7-line Rust 2018+ module root
+    with 5 cohesive private submodules (`authority`, `commit`, `evidence`,
+    `validation`, and `writer`) under `src/orm_checkpoints/persist/`. No glob
+    re-exports or `mod.rs` are used, and no effective visibility widened.
+
 ## 0.379.0 to 0.388.0: internal `rules/constraints` module decomposition
 
 **No action.** Public Rust APIs, GraphQL SDL, rule constraint types, bounds,
