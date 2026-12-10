@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.401.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_provider_session/validation` monolith into a thin Rust 2018+
+module root and 4 cohesive submodules (`claims`, `projections`, `query`, and
+`record`) with no effective visibility widened and no public Rust API, GraphQL
+SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03880-to-04010-internal-orm_provider_sessionvalidation-module-decomposition).
+
 AI 0.388.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
 the internal `rules/constraints` monolith into a thin Rust 2018+ module root
 and 4 cohesive submodules (`budget`, `enums`, `limits`, and `set`) with no

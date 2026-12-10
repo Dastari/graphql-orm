@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.388.0 to 0.401.0: internal `orm_provider_session/validation` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, provider-session binding
+validation, claim fencing, fingerprint/policy checks, view projections, error
+mappings, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or API
+migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_provider_session/validation.rs` is now a 16-line Rust 2018+ module
+    root with explicit visibility-preserving re-exports and 4 cohesive
+    submodules (`claims`, `projections`, `query`, and `record`) under
+    `src/orm_provider_session/validation/`. No glob re-exports or `mod.rs` are
+    used, and no effective visibility widened.
+
 ## 0.379.0 to 0.388.0: internal `rules/constraints` module decomposition
 
 **No action.** Public Rust APIs, GraphQL SDL, rule constraint types, bounds,

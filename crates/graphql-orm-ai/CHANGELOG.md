@@ -10,6 +10,24 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.401.0
+
+- **Internal structure (#506):**
+  - Decomposed the 399-line `src/orm_provider_session/validation.rs` monolith
+    into a 16-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 4 cohesive submodules
+    under `src/orm_provider_session/validation/` (`claims`, `projections`,
+    `query`, and `record`).
+  - No effective visibility widened: all cross-module validation, lookup, and
+    projection helpers stay scoped to `orm_provider_session` via
+    `pub(in crate::orm_provider_session)` definitions and `pub(super)`
+    re-exports, `MAXIMUM_SAFE_REASON_CODE_BYTES` remains private, and
+    `parse_time`/`parse_required_time` are narrowed to private helpers within
+    `projections`.
+  - No public Rust API, SemVer, GraphQL SDL, binding validation, claim fencing,
+    fingerprint/policy, error mapping, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.388.0
 
 - **Internal structure (#506):**
