@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.344.0
+
+- **Internal structure (#506):**
+  - Decomposed the 578-line `src/run_state.rs` monolith into a 14-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`, no effective visibility widened) and 4 cohesive
+    submodules under `src/run_state/` (`failure`, `lease`, `retry`, and
+    `state`).
+  - No public Rust API, SemVer, GraphQL SDL (camelCase or PascalCase), state
+    transition rule, lease/fencing validation, retry admission or failure
+    classification, error mapping, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.334.0
 
 `0.326.0`–`0.333.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

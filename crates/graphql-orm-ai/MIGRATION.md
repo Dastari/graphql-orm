@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## 0.334.0 to 0.344.0: internal `run_state` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL (both camelCase and PascalCase),
+durable run state transitions, fenced lease validation, retry admission and
+failure classification codes, error mappings, runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+- **Internal decomposition (#506):**
+  - `src/run_state.rs` is now a 14-line Rust 2018+ module root with 4 cohesive
+    submodules (`failure`, `lease`, `retry`, and `state`) under
+    `src/run_state/`.
+  - The module root explicitly re-exports all 10 public items and the
+    crate-internal `planner_failure_code` helper without glob re-exports or
+    widened visibility, while `AiRunState::from_persisted` and private helper
+    functions (`is_retryable_failure_code`, `valid_error_classification`)
+    retain their exact prior visibility.
+- All public types, constants, functions, methods, error contracts, and
+  security invariants remain unchanged. No public Rust API, GraphQL SDL,
+  schema, or data migration is needed.
+
 ## 0.325.0 to 0.334.0: internal module decompositions
 
 **No action.** `0.326.0`–`0.333.0` are folded into this release.

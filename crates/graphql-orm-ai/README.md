@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.344.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+decomposes the 578-line `src/run_state.rs` monolith into a 14-line Rust 2018+
+module root with 4 cohesive submodules (`failure`, `lease`, `retry`, and
+`state`) under `src/run_state/`. The module root explicitly re-exports all 10
+public items and `pub(crate) fn planner_failure_code` with no glob re-exports
+and no effective visibility widened; public Rust API, GraphQL SDL, persistence,
+and behavior are unchanged (#506). See the
+[migration guide](MIGRATION.md#03340-to-03440-internal-run_state-module-decomposition).
+
 AI 0.334.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.326.0`–`0.333.0` are folded into this release) splits nine more internal
 monoliths (`orm_attachments/lifecycle`, `provider_calls/dynamic_tools`,
