@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.373.0
+
+- **Internal structure (#506):**
+  - Decomposed the 416-line `src/orm_provider_session/static_offering.rs`
+    monolith into a 7-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) with 3 cohesive submodules under
+    `src/orm_provider_session/static_offering/` (`validation`, `prepare`, and
+    `rebind`).
+  - Preserved exact effective visibility (`validate_static_reset_graph` is
+    explicitly re-exported as `pub(super)` from `static_offering.rs`, and all
+    static-offering helpers and `OrmAiProviderSessionService` methods remain
+    scoped to `crate::orm_provider_session`). No public Rust API, SemVer,
+    GraphQL SDL, static-offering reset validation, cleanup preparation, rebind
+    authorization, budget-denial rebind, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.361.0
 
 `0.353.0`–`0.360.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

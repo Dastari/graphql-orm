@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.373.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+`src/orm_provider_session/static_offering.rs` into a thin Rust 2018+ module
+root and 3 cohesive submodules (`validation`, `prepare`, and `rebind`) with no
+effective visibility widened and no public Rust API, GraphQL SDL, persistence,
+or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03610-to-03730-internal-orm_provider_sessionstatic_offering-module-decomposition).
+
 AI 0.361.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.353.0`–`0.360.0` are folded into this release) splits nine more internal
 monoliths (`orm_runs/dependents`, `providers/openai/background`,
