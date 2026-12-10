@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.379.0 to 0.386.0: internal `providers/mock` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, `MockProvider` builder, turn,
+stream, background, and session behaviors, redacting `WireCapture` `Debug`
+formatting, error mappings, ordering, feature gates, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`). No schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/providers/mock.rs` is now a 10-line Rust 2018+ module root with 4
+    cohesive submodules (`types`, `wire_capture`, `builders`, and `provider`)
+    under `src/providers/mock/`. No glob re-exports or `mod.rs` are used, and
+    no effective visibility is widened.
+
 ## 0.370.0 to 0.379.0
 
 **No action.** `0.371.0`–`0.378.0` are folded into this release.
