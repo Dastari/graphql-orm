@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.388.0 to 0.402.0: internal `orm_budget/validation` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, budget reservation and
+reconciliation validation, fencing, policy capacity checks, overflow/checked
+arithmetic, error mappings, feature-gate invariants, runtime behavior, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`). No schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_budget/validation.rs` is now a 15-line Rust 2018+ module root with
+    explicit visibility-preserving re-exports and 4 cohesive private submodules
+    (`fencing`, `policy`, `reconciliation`, and `request`) under
+    `src/orm_budget/validation/`. No glob re-exports or `mod.rs` are used, and
+    no effective visibility widened.
+
 ## 0.379.0 to 0.388.0: internal `rules/constraints` module decomposition
 
 **No action.** Public Rust APIs, GraphQL SDL, rule constraint types, bounds,
