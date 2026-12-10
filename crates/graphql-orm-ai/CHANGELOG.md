@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.389.0
+
+- **Internal structure (#506):**
+  - Decomposed the 445-line `src/orm_session_triage/hooks.rs` monolith into an
+    11-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 4
+    cohesive production submodules under `src/orm_session_triage/hooks/`
+    (`active_runs`, `run_terminal`, `session_lifecycle`, and `user_attention`).
+  - No effective visibility widened (`SessionActiveRunStatus` and
+    `session_active_run_status` stay scoped to `crate::orm_session_triage`, and
+    the four hook functions remain `pub(crate)`); no public Rust API, SemVer,
+    GraphQL SDL, triage hook registration/firing/authorization/snooze/wakeup
+    logic, error mapping, ordering, transaction-boundary, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
 ## Unreleased - 0.379.0
 
 `0.371.0`–`0.378.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.379.0 to 0.389.0: internal `orm_session_triage/hooks` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, triage hook
+registration/firing/authorization/snooze/wakeup behavior, error mappings,
+ordering, transaction boundaries, feature-gate invariants, runtime behavior,
+and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`). No schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_session_triage/hooks.rs` is now an 11-line Rust 2018+ module root
+    with 4 cohesive production submodules (`active_runs`, `run_terminal`,
+    `session_lifecycle`, and `user_attention`) under
+    `src/orm_session_triage/hooks/`. No glob re-exports or `mod.rs` are used,
+    and no effective visibility widened.
+
 ## 0.370.0 to 0.379.0
 
 **No action.** `0.371.0`–`0.378.0` are folded into this release.
