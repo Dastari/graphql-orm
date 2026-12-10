@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.370.0
+
+- **Internal structure (#506):**
+  - Decomposed the 435-line `src/orm_configuration/budget_reclamation.rs`
+    monolith into a 5-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) and 3 cohesive production submodules under
+    `src/orm_configuration/budget_reclamation/` (`capacity`, `reclaim`, and
+    `views`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    budget capacity scanning, reservation reclamation, terminal-run or
+    unresolved-state checking, authorization, MFA, audit logging,
+    transaction-boundary, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.361.0
 
 `0.353.0`–`0.360.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

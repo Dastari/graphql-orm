@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.361.0 to 0.370.0: internal `orm_configuration/budget_reclamation` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, budget capacity scanning,
+reservation reclamation, terminal-run and unresolved-state checks,
+authorization, MFA, audit logging, transaction boundaries, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_configuration/budget_reclamation.rs` is now a 5-line Rust 2018+
+    module root with 3 cohesive production submodules (`capacity`, `reclaim`,
+    and `views`) under `src/orm_configuration/budget_reclamation/`. No glob
+    re-exports or `mod.rs` are used, and no effective visibility widened.
+
 ## 0.352.0 to 0.361.0: internal module decompositions
 
 **No action.** `0.353.0`–`0.360.0` are folded into this release.
