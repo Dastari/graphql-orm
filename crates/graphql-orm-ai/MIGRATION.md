@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.397.0 to 0.404.0: internal `harness_control_plane/maintenance` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, install-origin classification,
+fixed-argv update plan validation, shell/launcher/interpreter denylist policy,
+advisory and post-update SHA-256 verification, `AiHarnessMaintenanceService`,
+serde attributes, error mappings, feature-gate invariants, runtime behavior,
+and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`). No schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/harness_control_plane/maintenance.rs` is now a 17-line Rust 2018+
+    module root with explicit visibility-preserving re-exports and 6 cohesive
+    private submodules (`advisory`, `executable_policy`, `origin`, `outcome`,
+    `plan`, and `service`) under `src/harness_control_plane/maintenance/`. No
+    glob re-exports or `mod.rs` are used, and no effective visibility is
+    widened.
+
 ## 0.388.0 to 0.397.0: internal `orm_checkpoints/persist` module decomposition
 
 **No action.** Public Rust APIs, GraphQL SDL, `AiAgentCheckpointWriter`
