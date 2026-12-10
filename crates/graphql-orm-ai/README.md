@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.392.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+migrates `harness_control_plane/mod.rs` to a thin Rust 2018+ module root
+(`harness_control_plane.rs`) and 6 cohesive private submodules
+(`access_policy`, `identity`, `limits`, `locking`, `urls`, and `validation`)
+with no effective visibility widened and no public Rust API, GraphQL SDL,
+persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03790-to-03920-internal-harness_control_plane-root-module-decomposition).
+
 AI 0.379.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.371.0`–`0.378.0` are folded into this release) splits nine more internal
 monoliths (`orm_subscriptions`, `orm_tools/broker/dispatch`,

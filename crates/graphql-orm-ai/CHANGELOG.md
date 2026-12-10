@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.392.0
+
+- **Internal structure (#506):**
+  - Migrated the 728-line `src/harness_control_plane/mod.rs` monolith to a thin
+    124-line Rust 2018+ module root (`src/harness_control_plane.rs`, no glob
+    re-exports, no `mod.rs`) and extracted 6 cohesive private submodules under
+    `src/harness_control_plane/` (`access_policy`, `identity`, `limits`,
+    `locking`, `urls`, and `validation`), leaving existing sibling modules
+    (`account`, `catalog`, `discovery`, `graphql`, `maintenance`, and `quota`)
+    untouched.
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    validation, serialization, error-mapping, doc-comment, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
 ## Unreleased - 0.379.0
 
 `0.371.0`–`0.378.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

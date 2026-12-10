@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.379.0 to 0.392.0: internal `harness_control_plane` root module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, validation, serialization,
+error mappings, feature-gate invariants, runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No
+schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/harness_control_plane/mod.rs` is migrated to a thin Rust 2018+ module
+    root (`src/harness_control_plane.rs`) with 6 cohesive private submodules
+    (`access_policy`, `identity`, `limits`, `locking`, `urls`, and `validation`)
+    under `src/harness_control_plane/`. No glob re-exports or `mod.rs` are
+    used, existing sibling modules are unchanged, and no effective visibility
+    is widened.
+
 ## 0.370.0 to 0.379.0
 
 **No action.** `0.371.0`–`0.378.0` are folded into this release.
