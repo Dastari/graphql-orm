@@ -86,7 +86,7 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
 
 ### workspace-2026.12.10.2
 
-Commit `d49c341555fb` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.10.2)
+Commit `d49c341555ff` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.10.2)
 
 Packages (changed in bold): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.361.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
