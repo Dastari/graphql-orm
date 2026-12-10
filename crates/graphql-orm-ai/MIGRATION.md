@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.325.0 to 0.341.0: internal capability delivery surface module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, capability delivery mode
+selection, initial surface preparation, client-deferred continuation filtering,
+fixed-broker tool definitions, offering plan-freeze guard `Drop` semantics,
+error mappings, feature/doc gates, runtime behavior, and persistence schemas
+are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data migration
+is needed.
+
+- **Internal decomposition (#506):**
+  - `src/capability_delivery/surface.rs` is now a 14-line Rust 2018+ module
+    root with 4 cohesive submodules (`types`, `prepare`, `definitions`, and
+    `planning`) under `src/capability_delivery/surface/`. The root explicitly
+    re-exports all public, crate-internal, and capability-delivery-internal
+    items with no glob re-exports, no `mod.rs`, and no effective visibility
+    widened.
+
 ## 0.316.0 to 0.325.0: Internal Module Decompositions
 
 **No action.** `0.317.0`–`0.324.0` are folded into this release.
