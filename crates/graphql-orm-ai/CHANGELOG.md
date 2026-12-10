@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.412.0
+
+- **Internal structure (#506):**
+  - Decomposed the 377-line `src/providers/openai/request.rs` monolith into a
+    10-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive private submodules under `src/providers/openai/request/`
+    (`body`, `builtins`, `input`, `replay`, and `tools`).
+  - No effective visibility widened: `OpenAiProvider::request_body`,
+    `OpenAiProvider::dispatch_body`, and `request::model_builtin_kind` remain
+    scoped to `providers::openai`, while all internal encoding, tool-projection,
+    built-in projection, and stateless-replay helpers stay scoped `pub(super)`
+    within `providers::openai::request` (with `validate_dispatch_preconditions`
+    private to `body`).
+  - No public Rust API, SemVer, GraphQL SDL, wire-JSON, tool-schema/attachment
+    encoding, error-mapping, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.397.0
 
 - **Internal structure (#506):**

@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.397.0 to 0.412.0: internal `providers/openai/request` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, OpenAI Responses wire-JSON
+payloads, attachment and tool-schema encoding, built-in tool projections,
+stateless conversation replay, error mappings, feature-gate invariants, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`). No schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/providers/openai/request.rs` is now a 10-line Rust 2018+ module root
+    with 5 cohesive private submodules (`body`, `builtins`, `input`, `replay`,
+    and `tools`) under `src/providers/openai/request/`. No glob re-exports or
+    `mod.rs` are used, and no effective visibility widened.
+
 ## 0.388.0 to 0.397.0: internal `orm_checkpoints/persist` module decomposition
 
 **No action.** Public Rust APIs, GraphQL SDL, `AiAgentCheckpointWriter`
