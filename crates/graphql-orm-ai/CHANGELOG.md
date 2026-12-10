@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.374.0
+
+- **Internal structure (#506):**
+  - Decomposed the 496-line `src/skills.rs` monolith into a 21-line Rust 2018+
+    module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`) and 5 cohesive submodules (`graphql`, `inputs`,
+    `schema_bounds`, `service`, and `views`) under `src/skills/`.
+  - Preserved all public types, traits, GraphQL and serde attributes, schema
+    publication bounds, doc comments, and exact effective visibility
+    (`MAXIMUM_PUBLISHED_SCHEMA_DEPTH`,
+    `MAXIMUM_PUBLISHED_SCHEMA_PATTERN_BYTES`, and
+    `schema_exceeds_publication_bounds` remain `pub(crate)`; internal helpers
+    remain private within their owning submodules). No public Rust API, SemVer,
+    GraphQL SDL, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.361.0
 
 `0.353.0`–`0.360.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

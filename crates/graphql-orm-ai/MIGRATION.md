@@ -10,6 +10,19 @@ supersedes: []
 
 # Migration Guide
 
+## 0.361.0 to 0.374.0: internal `skills` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL (including PascalCase variants),
+skill schema publication bounds, authorization and service traits, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/skills.rs` is now a 21-line Rust 2018+ module root delegating to
+    `graphql`, `inputs`, `schema_bounds`, `service`, and `views` submodules
+    under `src/skills/`. No glob re-exports or `mod.rs` are used, and no
+    effective visibility widened.
+
 ## 0.352.0 to 0.361.0: internal module decompositions
 
 **No action.** `0.353.0`–`0.360.0` are folded into this release.
