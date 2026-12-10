@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.366.0
+
+- **Internal structure (#506):**
+  - Decomposed the 488-line `src/providers/openai/deletion.rs` monolith into an
+    11-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) with four
+    cohesive submodules under `src/providers/openai/deletion/` (`files_config`,
+    `files_ops`, `stored_responses_config`, and `stored_responses_ops`).
+  - Preserved exact effective visibility, redacting `Debug` implementations,
+    SSRF/DNS/proxy/TLS configuration, loopback test constructors, and
+    `AiProviderFileDeletionService` / `AiStoredProviderResponseDeletionService`
+    behavior. No public Rust API, SemVer, GraphQL SDL, feature-gate (including
+    `provider-openai-core`), persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.352.0
 
 `0.344.0`–`0.351.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

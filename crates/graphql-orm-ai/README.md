@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.366.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `providers/openai/deletion` monolith into a thin Rust 2018+ module
+root with four cohesive submodules (`files_config`, `files_ops`,
+`stored_responses_config`, and `stored_responses_ops`) with no effective
+visibility widened and no public Rust API, GraphQL SDL, persistence, or
+behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03520-to-03660-internal-providersopenaideletion-module-decomposition).
+
 AI 0.352.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.344.0`–`0.351.0` are folded into this release) splits nine more internal
 monoliths (`run_state`, `orm_configuration/provider_profiles`,

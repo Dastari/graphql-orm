@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.352.0 to 0.366.0: internal `providers/openai/deletion` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, OpenAI exact-reference file and
+stored-response deletion behavior, redacting `Debug` implementations,
+SSRF/DNS/proxy/TLS configuration, feature-gate invariants, runtime behavior,
+and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/providers/openai/deletion.rs` is now an 11-line Rust 2018+ module root
+    delegating to `files_config`, `files_ops`, `stored_responses_config`, and
+    `stored_responses_ops` submodules under `src/providers/openai/deletion/`.
+    No glob re-exports or `mod.rs` are used, and no effective visibility
+    widened.
+
 ## 0.343.0 to 0.352.0: internal module decompositions
 
 **No action.** `0.344.0`–`0.351.0` are folded into this release.
