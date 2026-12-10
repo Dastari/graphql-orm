@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.359.0
+
+- **Internal structure (#506):**
+  - Decomposed the 567-line `src/subscription_waits.rs` monolith into a
+    23-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 5 cohesive production
+    submodules (`descriptor`, `event`, `registry`, `source`, and `validation`)
+    plus a `tests` submodule under `src/subscription_waits/`.
+  - Preserved all public types, traits, type aliases, size bounds,
+    fingerprint hashing, feature gates, and exact effective visibility
+    (`AiResolvedReplaySource` remains `pub(crate)`; internal helpers remain
+    private/`pub(super)` within `subscription_waits`). No public Rust API,
+    SemVer, GraphQL SDL, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.352.0
 
 `0.344.0`–`0.351.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
