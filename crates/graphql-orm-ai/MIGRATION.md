@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.370.0 to 0.377.0: internal session reads module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged. No schema, data, or API migration is needed, and no worker drain is
+needed beyond the `0.283.0` notes below.
+
+- **Internal structure (#506):** `src/orm_sessions/reads.rs` is now a 6-line
+  Rust 2018+ module root delegating to 4 cohesive submodules under
+  `src/orm_sessions/reads/` (`sessions`, `messages`, `message_blocks`, and
+  `events`). No glob re-exports or `mod.rs` are used, and no effective
+  visibility is widened.
+- No public Rust API, SemVer, GraphQL SDL, feature-gate, session/message/event
+  read authorization or pagination, persistence, or behavioral changes.
+
 ## 0.361.0 to 0.370.0
 
 **No action.** `0.362.0`–`0.369.0` are folded into this release.

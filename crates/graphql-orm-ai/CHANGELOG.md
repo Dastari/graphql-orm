@@ -10,6 +10,24 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.377.0
+
+- **Internal structure (#506):**
+  - Decomposed the 466-line `src/orm_sessions/reads.rs` monolith into a 6-line
+    Rust 2018+ module root (no glob re-exports, no `mod.rs`) delegating to 4
+    cohesive submodules under `src/orm_sessions/reads/` (`sessions`, `messages`,
+    `message_blocks`, and `events`).
+  - Preserved `OrmAiSessionService::session_stream_head` (`pub`) and exact
+    effective visibility for all `orm_sessions`-internal read implementations
+    (`sessions_impl`, `session_for_run_impl`, `session_impl`, `messages_impl`,
+    `message_blocks_impl`, and `session_event_page_impl`, scoped to
+    `pub(in crate::orm_sessions)`). Preserved all owner/principal scoping,
+    keyset and window pagination bounds, retention-purged message checks,
+    reader-scoped entity-reference resolution, event sequence watermark/gap
+    detection, transaction boundaries, error mappings, and doc comments.
+  - No public Rust API, SemVer, GraphQL SDL, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.370.0
 
 `0.362.0`–`0.369.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
