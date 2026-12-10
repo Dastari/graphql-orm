@@ -10,6 +10,142 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.397.0
+
+- **Internal structure (#506):**
+  - Decomposed the 408-line `src/orm_checkpoints/persist.rs` monolith into a
+    7-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive private submodules under `src/orm_checkpoints/persist/`
+    (`authority`, `commit`, `evidence`, `validation`, and `writer`).
+  - No effective visibility widened: all internal checkpoint persistence types
+    and helpers remain scoped `pub(super)` within `orm_checkpoints::persist`
+    (with `rules_reject_completed_class` private to `authority`), and only the
+    existing `AiAgentCheckpointWriter` trait implementation on
+    `OrmAiCoordinatorCheckpointService` is exposed externally.
+  - No public Rust API, SemVer, GraphQL SDL, fencing, checkpoint-hash/CAS,
+    transaction-boundary, reauthorization, egress validation, error-mapping,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.396.0
+
+- **Internal structure (#506):**
+  - Decomposed the 411-line `src/ui_intents.rs` monolith into a 12-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`) and 4 cohesive submodules under
+    `src/ui_intents/` (`catalog`, `delivery`, `descriptor`, and `schema`).
+  - No effective visibility widened: all 8 public types/traits and their public
+    methods remain `pub`, `AiPersistedUiIntent::new` remains `pub(crate)`,
+    `AiUiIntentTypeDescriptor::validate_integrity` and shared schema/fingerprint
+    helpers stay scoped `pub(super)` within `ui_intents`, and
+    `AiUiIntentTypeDescriptor::refresh_fingerprint`, `JSON_SCHEMA_2020_12`,
+    `MAXIMUM_INTENT_SCHEMA_BYTES`, and `canonical_json` remain private.
+  - No public Rust API, SemVer, GraphQL SDL, UI-intent descriptor/schema
+    validation, canonical SHA-256 fingerprinting, payload bounds, serde
+    serialization, error-mapping, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.395.0
+
+- **Internal structure (#506):**
+  - Decomposed the 416-line `src/orm_runs/recovery/classification.rs` monolith
+    into a 10-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 5 cohesive submodules
+    under `src/orm_runs/recovery/classification/` (`assistant_output`,
+    `authorization`, `entry`, `tool_batch`, and `transition`).
+  - No effective visibility widened: `ExpiredLeaseTransition` (with all fields)
+    and `classify_expired_lease` remain scoped to `crate::orm_runs::recovery`,
+    and all decomposition helpers stay `pub(super)` within
+    `orm_runs::recovery::classification`.
+  - No public Rust API, SemVer, GraphQL SDL, recovery classification,
+    lease/fencing, checkpoint validation, error mapping, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
+## Unreleased - 0.394.0
+
+- **Internal structure (#506):**
+  - Decomposed the 424-line `src/orm_supervised_coordinator/mutations.rs`
+    monolith into a 6-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) and 4 cohesive production submodules under
+    `src/orm_supervised_coordinator/mutations/` (`approval`, `automatic`,
+    `dispatch`, and `native_approval`).
+  - No effective visibility widened; `finalize_native_pending_approval` and
+    `handle_tool_call_turn` remain `pub(in crate::orm_supervised_coordinator)`
+    and internal dispatch helpers stay `pub(super)` within `mutations`. No
+    public Rust API, SemVer, GraphQL SDL, authorization, approval-staging,
+    fencing, error-mapping, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.393.0
+
+- **Internal structure (#506):**
+  - Decomposed the 424-line `src/providers/anthropic/provider.rs` monolith into
+    a 9-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 4
+    cohesive private submodules under `src/providers/anthropic/provider/`
+    (`types`, `builder`, `options`, and `dispatch`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    header/request-building, `Debug` redaction, endpoint-policy,
+    secret-handling, error-mapping, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.392.0
+
+- **Internal structure (#506):**
+  - Migrated the 728-line `src/harness_control_plane/mod.rs` monolith to a thin
+    124-line Rust 2018+ module root (`src/harness_control_plane.rs`, no glob
+    re-exports, no `mod.rs`) and extracted 6 cohesive private submodules under
+    `src/harness_control_plane/` (`access_policy`, `identity`, `limits`,
+    `locking`, `urls`, and `validation`), leaving existing sibling modules
+    (`account`, `catalog`, `discovery`, `graphql`, `maintenance`, and `quota`)
+    untouched.
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    validation, serialization, error-mapping, doc-comment, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
+## Unreleased - 0.391.0
+
+- **Internal structure (#506):**
+  - Decomposed the 441-line `src/orm_session_retention/prune/tool_payloads.rs`
+    monolith into an 8-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) and 4 cohesive production submodules under
+    `src/orm_session_retention/prune/tool_payloads/` (`apply`, `collect`,
+    `graph`, and `purge`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    retention pruning, redaction/sentinel replacement, batching/limits,
+    CAS/transaction boundaries, error mapping, ordering, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
+## Unreleased - 0.390.0
+
+- **Internal structure (#506):**
+  - Decomposed the 444-line `src/orm_live_delta.rs` monolith into a 10-line
+    Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5 cohesive
+    production submodules under `src/orm_live_delta/` (`activity`, `batch`,
+    `limits`, `service`, and `validation`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    live-delta persistence limits, principal reauthorization, content
+    protection, session-binding validation, activity/batch payload formatting,
+    error mapping, ordering, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.389.0
+
+- **Internal structure (#506):**
+  - Decomposed the 445-line `src/orm_session_triage/hooks.rs` monolith into an
+    11-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 4
+    cohesive production submodules under `src/orm_session_triage/hooks/`
+    (`active_runs`, `run_terminal`, `session_lifecycle`, and `user_attention`).
+  - No effective visibility widened (`SessionActiveRunStatus` and
+    `session_active_run_status` stay scoped to `crate::orm_session_triage`, and
+    the four hook functions remain `pub(crate)`); no public Rust API, SemVer,
+    GraphQL SDL, triage hook registration/firing/authorization/snooze/wakeup
+    logic, error mapping, ordering, transaction-boundary, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
 ## Unreleased - 0.388.0
 
 - **Internal structure (#506):**

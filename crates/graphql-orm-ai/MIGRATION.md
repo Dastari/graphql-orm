@@ -10,6 +10,140 @@ supersedes: []
 
 # Migration Guide
 
+## 0.388.0 to 0.397.0: internal `orm_checkpoints/persist` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, `AiAgentCheckpointWriter`
+entrypoints, fencing, checkpoint-hash/CAS, transaction boundaries,
+reauthorization, egress validation, error mappings, feature-gate invariants,
+runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or API
+migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_checkpoints/persist.rs` is now a 7-line Rust 2018+ module root
+    with 5 cohesive private submodules (`authority`, `commit`, `evidence`,
+    `validation`, and `writer`) under `src/orm_checkpoints/persist/`. No glob
+    re-exports or `mod.rs` are used, and no effective visibility widened.
+
+## 0.388.0 to 0.396.0: internal `ui_intents` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, UI-intent type IDs, descriptors,
+bindings, JSON Schema 2020-12 validation, canonical SHA-256 fingerprinting,
+payload and metadata bounds, delivery types/traits, serde attributes, error
+mappings, feature-gate invariants, runtime behavior, and persistence schemas
+are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data,
+or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/ui_intents.rs` is now a 12-line Rust 2018+ module root with explicit
+    visibility-preserving re-exports and 4 cohesive submodules (`catalog`,
+    `delivery`, `descriptor`, and `schema`) under `src/ui_intents/`. No glob
+    re-exports or `mod.rs` are used, and no effective visibility widened.
+
+## 0.388.0 to 0.395.0: internal `orm_runs/recovery/classification` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, expired-lease recovery
+classification, checkpoint validation, lease/fencing checks, error mappings,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or
+API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_runs/recovery/classification.rs` is now a 10-line Rust 2018+
+    module root with explicit visibility-preserving re-exports and 5 cohesive
+    submodules (`assistant_output`, `authorization`, `entry`, `tool_batch`, and
+    `transition`) under `src/orm_runs/recovery/classification/`. No glob
+    re-exports or `mod.rs` are used, and no effective visibility widened.
+
+## 0.379.0 to 0.394.0: internal `orm_supervised_coordinator/mutations` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization, approval staging,
+native approval finalization, rule fencing, automatic mutation checkpointing,
+error mappings, feature-gate invariants, runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema,
+data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_supervised_coordinator/mutations.rs` is now a 6-line Rust 2018+
+    module root with 4 cohesive production submodules (`approval`, `automatic`,
+    `dispatch`, and `native_approval`) under
+    `src/orm_supervised_coordinator/mutations/`. No glob re-exports or `mod.rs`
+    are used, and no effective visibility widened.
+
+## 0.379.0 to 0.393.0: internal `providers/anthropic/provider` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, header/request construction,
+`Debug` redaction, endpoint-policy enforcement, secret handling, error
+mappings, feature-gate invariants, runtime behavior, and persistence schemas
+are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data,
+or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/providers/anthropic/provider.rs` is now a 9-line Rust 2018+ module
+    root with 4 cohesive private submodules (`types`, `builder`, `options`, and
+    `dispatch`) under `src/providers/anthropic/provider/`. No glob re-exports
+    or `mod.rs` are used, and no effective visibility is widened.
+
+## 0.379.0 to 0.392.0: internal `harness_control_plane` root module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, validation, serialization,
+error mappings, feature-gate invariants, runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No
+schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/harness_control_plane/mod.rs` is migrated to a thin Rust 2018+ module
+    root (`src/harness_control_plane.rs`) with 6 cohesive private submodules
+    (`access_policy`, `identity`, `limits`, `locking`, `urls`, and `validation`)
+    under `src/harness_control_plane/`. No glob re-exports or `mod.rs` are
+    used, existing sibling modules are unchanged, and no effective visibility
+    is widened.
+
+## 0.379.0 to 0.391.0: internal `orm_session_retention/prune/tool_payloads` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, retention pruning,
+redaction/sentinel replacement, batching and limits, CAS and transaction
+boundaries, error mappings, ordering, feature-gate invariants, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`). No schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_session_retention/prune/tool_payloads.rs` is now an 8-line Rust
+    2018+ module root with 4 cohesive production submodules (`apply`,
+    `collect`, `graph`, and `purge`) under
+    `src/orm_session_retention/prune/tool_payloads/`. No glob re-exports or
+    `mod.rs` are used, and no effective visibility widened.
+
+## 0.379.0 to 0.390.0: internal `orm_live_delta` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, live-delta persistence bounds,
+principal freshness and reauthorization checks, content protection and policy
+drift checks, session-binding validation, batch and provider-activity payload
+shapes, error mappings, ordering, feature-gate invariants, runtime behavior,
+and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`). No schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_live_delta.rs` is now a 10-line Rust 2018+ module root with 5
+    cohesive production submodules (`activity`, `batch`, `limits`, `service`,
+    and `validation`) under `src/orm_live_delta/`. No glob re-exports or
+    `mod.rs` are used, and no effective visibility widened.
+
+## 0.379.0 to 0.389.0: internal `orm_session_triage/hooks` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, triage hook
+registration/firing/authorization/snooze/wakeup behavior, error mappings,
+ordering, transaction boundaries, feature-gate invariants, runtime behavior,
+and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`). No schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_session_triage/hooks.rs` is now an 11-line Rust 2018+ module root
+    with 4 cohesive production submodules (`active_runs`, `run_terminal`,
+    `session_lifecycle`, and `user_attention`) under
+    `src/orm_session_triage/hooks/`. No glob re-exports or `mod.rs` are used,
+    and no effective visibility widened.
+
 ## 0.379.0 to 0.388.0: internal `rules/constraints` module decomposition
 
 **No action.** Public Rust APIs, GraphQL SDL, rule constraint types, bounds,
