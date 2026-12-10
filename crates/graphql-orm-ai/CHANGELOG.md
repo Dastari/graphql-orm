@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.352.0
+
+- **Internal structure (#506):**
+  - Decomposed the 549-line `src/custody_field_policy.rs` monolith into a
+    22-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) with a
+    production submodule (`policy`) and split SQLite unit-test submodules
+    (`tests` and `tests_support`) under `src/custody_field_policy/`.
+  - Preserved exact effective visibility (`custody_database` remains
+    `pub(crate)` and `custody_field_policy::tests::DenyEverything` remains
+    `pub(crate)` under `#[cfg(all(test, feature = "sqlite"))]`). No public
+    Rust API, SemVer, GraphQL SDL, entity-matching, custody field-policy
+    decision/delegation, error-mapping, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.343.0
 
 `0.335.0`–`0.342.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

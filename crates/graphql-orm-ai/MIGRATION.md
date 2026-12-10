@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.343.0 to 0.352.0: internal `custody_field_policy` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, custody entity matching,
+repository/GraphQL field-policy custody and delegation rules, error mappings,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data migration is
+needed.
+
+- **Internal decomposition (#506):**
+  - `src/custody_field_policy.rs` is now a 22-line Rust 2018+ module root
+    delegating to `policy`, `tests`, and `tests_support` submodules under
+    `src/custody_field_policy/`. No glob re-exports or `mod.rs` are used, and
+    no effective visibility widened.
+
 ## 0.334.0 to 0.343.0: internal module decompositions
 
 **No action.** `0.335.0`–`0.342.0` are folded into this release.
