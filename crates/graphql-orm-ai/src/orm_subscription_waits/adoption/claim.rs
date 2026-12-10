@@ -1,0 +1,60 @@
+use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
+use graphql_orm::graphql::filters::StringFilter;
+use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionMode};
+
+use super::super::service::OrmAiSubscriptionWaitService;
+use crate::orm_runs::{canonical_second, load_and_validate_active_lease, retry_transaction};
+use crate::orm_support::map_transaction;
+use crate::persistence::{
+    AiSubscriptionWaitAdoptionRecord, AiSubscriptionWaitAdoptionRecordWhereInput,
+    UpdateAiSubscriptionWaitAdoptionRecordInput,
+};
+use crate::{AiError, AiRunLease};
+
+impl OrmAiSubscriptionWaitService {
+    pub(super) async fn claim_adoption(
+        &self,
+        lease: &AiRunLease,
+        adoption: &AiSubscriptionWaitAdoptionRecord,
+    ) -> Result<(), AiError> {
+        let lease = lease.clone();
+        let adoption = adoption.clone();
+        let now = canonical_second(self.clock.now());
+        retry_transaction(self.limits.maximum_transaction_retries, || {
+            let lease = lease.clone();
+            self.custody_database()
+                .transaction(TransactionMode::StateMachine, move |tx| {
+                    Box::pin(async move {
+                        load_and_validate_active_lease(tx, &lease, now).await?;
+                        if !matches!(
+                            tx.compare_and_swap::<AiSubscriptionWaitAdoptionRecord>(
+                                &adoption.id,
+                                adoption.row_version,
+                                AiSubscriptionWaitAdoptionRecordWhereInput {
+                                    state: Some(StringFilter {
+                                        eq: Some("queued".to_owned()),
+                                        ..Default::default()
+                                    }),
+                                    ..Default::default()
+                                },
+                                UpdateAiSubscriptionWaitAdoptionRecordInput {
+                                    state: Some("claimed".to_owned()),
+                                    claimed_attempt_id: Some(Some(lease.attempt_id())),
+                                    claimed_lease_generation: Some(Some(lease.lease_generation())),
+                                    ..Default::default()
+                                },
+                            )
+                            .await
+                            .map_err(OrmPublicError::from)?,
+                            ConditionalUpdateOutcome::Updated(_)
+                        ) {
+                            return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+                        }
+                        Ok(())
+                    })
+                })
+        })
+        .await
+        .map_err(map_transaction)
+    }
+}
