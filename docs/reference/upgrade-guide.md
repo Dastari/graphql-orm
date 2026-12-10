@@ -70,7 +70,25 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.361.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.370.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
+- **No action** — AI 0.370.0 (`0.362.0`–`0.369.0` folded into this release;
+  `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 more internal
+  monoliths (`session_triage.rs`, `orm_subscription_waits/adoption.rs`,
+  `orm_skills/mutations.rs`, `orm_session_retention/native_checkpoints.rs`,
+  `providers/openai/deletion.rs`, `orm_approvals/request.rs`,
+  `providers/codex_app_server/process.rs`, `orm_session_retention/service.rs`,
+  and `orm_configuration/budget_reclamation.rs`) into Rust 2018+ module roots
+  and cohesive submodules with no effective visibility widened and no public
+  Rust API, GraphQL SDL, persistence, or behavioral changes (refs #506; PRs
+  #1404, #1405, #1406, #1408, #1409, #1410, #1411, #1412, #1413).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03610-to-03700)
+
+### workspace-2026.12.10.2
+
+Commit `d49c341555ff` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.10.2)
+
+Packages (changed in bold): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.361.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
 - **No action** — AI 0.361.0 (`0.353.0`–`0.360.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 more internal
