@@ -10,6 +10,25 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.399.0
+
+- **Internal structure (#506):**
+  - Decomposed the 405-line `src/tools/registration.rs` monolith into a
+    6-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 4
+    cohesive submodules under `src/tools/registration/` (`capabilities`,
+    `descriptors`, `manifest`, and `validation`).
+  - No effective visibility widened: all public `AiToolCatalog` registration
+    methods and the `AiGraphqlToolManifestCatalog` implementation remain
+    unchanged, `register_compiled_manifest_entry` stays `pub(crate)`,
+    `JSON_SCHEMA_2020_12` stays `pub(super)` in `tools::registration`,
+    `register_validated` stays scoped `pub(super)` within
+    `tools::registration`, and helper functions
+    (`warn_excluded_capabilities`, `reject_control_plane_capabilities`,
+    `register_disclosed`) remain private.
+  - No public Rust API, SemVer, GraphQL SDL, authorization, disclosure,
+    schema-bound, error-mapping, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.388.0
 
 - **Internal structure (#506):**

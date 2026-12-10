@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.388.0 to 0.399.0: internal `tools/registration` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, tool and capability catalog
+registration, authorization, disclosure, schema-bound checks, error mappings,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or
+API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/tools/registration.rs` is now a 6-line Rust 2018+ module root and 4
+    cohesive submodules (`capabilities`, `descriptors`, `manifest`, and
+    `validation`) under `src/tools/registration/`. No glob re-exports or
+    `mod.rs` are used, and no effective visibility widened.
+
 ## 0.379.0 to 0.388.0: internal `rules/constraints` module decomposition
 
 **No action.** Public Rust APIs, GraphQL SDL, rule constraint types, bounds,
