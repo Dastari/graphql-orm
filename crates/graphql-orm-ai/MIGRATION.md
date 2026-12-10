@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.334.0 to 0.347.0: internal `orm_restore/attachment_audit` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, restore attachment-metadata audit
+invariants, redaction sentinel, audit limits, uniqueness checks, cleanup-shape
+and attachment/artifact validation order, error mappings, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_restore/attachment_audit.rs` is now a 10-line Rust 2018+ module
+    root with 5 cohesive production submodules (`types`, `audit`,
+    `attachment_validation`, `artifact_validation`, and `helpers`) under
+    `src/orm_restore/attachment_audit/`. No glob re-exports or `mod.rs` are
+    used, and no effective visibility widened.
+
 ## 0.325.0 to 0.334.0: internal module decompositions
 
 **No action.** `0.326.0`–`0.333.0` are folded into this release.

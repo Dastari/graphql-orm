@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.347.0
+
+- **Internal structure (#506):**
+  - Decomposed the 525-line `src/orm_restore/attachment_audit.rs` monolith into
+    a 10-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive production submodules under `src/orm_restore/attachment_audit/`
+    (`types`, `audit`, `attachment_validation`, `artifact_validation`, and
+    `helpers`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    restore attachment-metadata audit invariant, redaction sentinel, validation
+    order, error-mapping, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.334.0
 
 `0.326.0`–`0.333.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
