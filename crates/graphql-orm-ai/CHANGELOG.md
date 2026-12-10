@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.382.0
+
+- **Internal structure (#506):**
+  - Decomposed the 457-line `src/control_plane.rs` monolith into a 20-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`), 3 cohesive production submodules under
+    `src/control_plane/` (`roots`, `derivation`, and `admission`), and a
+    `tests` submodule (`src/control_plane/tests.rs`).
+  - No effective visibility widened; `ai_control_plane_root_fields` remains
+    `pub`, crate-internal control-plane helpers and `AI_CONTROL_PLANE_ROOT_TYPES`
+    keep `pub(crate)` visibility, and SDL root-field derivation helpers stay
+    scoped to `control_plane` via `pub(super)`.
+  - No public Rust API, SemVer, GraphQL SDL (camelCase or PascalCase),
+    control-plane root derivation, tool-document admission, exact operation
+    matching, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.370.0
 
 `0.362.0`–`0.369.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

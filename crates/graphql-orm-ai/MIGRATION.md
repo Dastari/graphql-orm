@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.370.0 to 0.382.0: internal `control_plane` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, control-plane root derivation,
+static tool document admission, exact operation matching, feature-gate
+invariants, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or API
+migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/control_plane.rs` is now a 20-line Rust 2018+ module root with 3
+    cohesive production submodules (`roots`, `derivation`, and `admission`) and
+    a `tests` submodule under `src/control_plane/`. Explicit
+    visibility-preserving re-exports are used (no glob re-exports, no `mod.rs`),
+    and no effective visibility is widened.
+
 ## 0.361.0 to 0.370.0
 
 **No action.** `0.362.0`–`0.369.0` are folded into this release.
