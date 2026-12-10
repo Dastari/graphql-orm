@@ -29,6 +29,9 @@ supersedes: []
   broker v3 provider-facing tool identity (`main` already released `"0.91.0"`
   in `0.278.0` without those columns).
   [Migration](MIGRATION.md#03980-promote-nextbreaking-with-agql-auth-v0281-and-schema-module-0920-1119)
+- **Internal layout (`#506`):** 44 high-conflict `next/breaking` modules remain
+  in their audited pre-split layout to preserve breaking behavior verbatim
+  without public API changes (`#506` remains open for follow-up decomposition).
 
 ## Unreleased - 0.209.0 (breaking release)
 

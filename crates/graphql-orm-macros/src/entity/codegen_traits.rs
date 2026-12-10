@@ -839,7 +839,10 @@ pub(super) fn emit_full_entity_traits(
     };
     let spatial_helpers = if has_spatial_fields {
         quote! {
-            pub(crate) fn __gom_spatial_geojson_expr(placeholder: &str, srid: i32) -> String {
+            pub(crate) fn __gom_spatial_geojson_expr(
+                placeholder: &str,
+                srid: i32,
+            ) -> ::std::string::String {
                 ::graphql_orm::graphql::orm::SqlDialect::spatial_geojson_expr(
                     &<#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT,
                     placeholder,
@@ -851,7 +854,7 @@ pub(super) fn emit_full_entity_traits(
                 predicate: ::graphql_orm::graphql::orm::SpatialPredicate,
                 column: &str,
                 geometry_expr: &str,
-            ) -> String {
+            ) -> ::std::string::String {
                 ::graphql_orm::graphql::orm::SqlDialect::spatial_predicate(
                     &<#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT,
                     predicate,
