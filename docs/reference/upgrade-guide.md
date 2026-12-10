@@ -98,6 +98,14 @@ Packages (changed in bold): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0;
   GraphQL SDL, persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03250-to-03350-internal-attachment-upload-module-decomposition)
 
+- **No action** — AI 0.336.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes the internal `providers/openai/normalizer.rs` monolith into a thin
+  Rust 2018+ module root and 5 production submodules (`types`, `dispatch`,
+  `lifecycle`, `items`, and `helpers`) with explicit visibility-preserving
+  re-exports and no effective visibility widened, with no public Rust API,
+  GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03250-to-03360-internal-openai-normalizer-module-decomposition)
+
 - **No action** — AI 0.325.0 (`0.317.0`–`0.324.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 more internal
   monoliths (`providers/codex_app_server/protocol_wire.rs`,
