@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.388.0 to 0.396.0: internal `ui_intents` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, UI-intent type IDs, descriptors,
+bindings, JSON Schema 2020-12 validation, canonical SHA-256 fingerprinting,
+payload and metadata bounds, delivery types/traits, serde attributes, error
+mappings, feature-gate invariants, runtime behavior, and persistence schemas
+are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data,
+or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/ui_intents.rs` is now a 12-line Rust 2018+ module root with explicit
+    visibility-preserving re-exports and 4 cohesive submodules (`catalog`,
+    `delivery`, `descriptor`, and `schema`) under `src/ui_intents/`. No glob
+    re-exports or `mod.rs` are used, and no effective visibility widened.
+
 ## 0.379.0 to 0.388.0: internal `rules/constraints` module decomposition
 
 **No action.** Public Rust APIs, GraphQL SDL, rule constraint types, bounds,

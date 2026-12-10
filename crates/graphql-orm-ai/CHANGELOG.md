@@ -10,6 +10,24 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.396.0
+
+- **Internal structure (#506):**
+  - Decomposed the 411-line `src/ui_intents.rs` monolith into a 12-line Rust
+    2018+ module root with explicit visibility-preserving re-exports (no glob
+    re-exports, no `mod.rs`) and 4 cohesive submodules under
+    `src/ui_intents/` (`catalog`, `delivery`, `descriptor`, and `schema`).
+  - No effective visibility widened: all 8 public types/traits and their public
+    methods remain `pub`, `AiPersistedUiIntent::new` remains `pub(crate)`,
+    `AiUiIntentTypeDescriptor::validate_integrity` and shared schema/fingerprint
+    helpers stay scoped `pub(super)` within `ui_intents`, and
+    `AiUiIntentTypeDescriptor::refresh_fingerprint`, `JSON_SCHEMA_2020_12`,
+    `MAXIMUM_INTENT_SCHEMA_BYTES`, and `canonical_json` remain private.
+  - No public Rust API, SemVer, GraphQL SDL, UI-intent descriptor/schema
+    validation, canonical SHA-256 fingerprinting, payload bounds, serde
+    serialization, error-mapping, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.388.0
 
 - **Internal structure (#506):**
