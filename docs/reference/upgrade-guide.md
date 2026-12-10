@@ -70,8 +70,19 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.334.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.343.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.343.0 (`0.335.0`–`0.342.0` folded into this release;
+  `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 more internal
+  monoliths (`orm_attachments/upload.rs`, `providers/openai/normalizer.rs`,
+  `capability_delivery/broker_dispatch.rs`, `orm_attachments/cleanup.rs`,
+  `providers/codex_app_server/schema_projection.rs`,
+  `orm_background/retrieval.rs`, `capability_delivery/surface.rs`,
+  `orm_sessions/messages.rs`, and `orm_session_triage/reads.rs`) into Rust
+  2018+ module roots and cohesive submodules with no effective visibility
+  widened and no public Rust API, GraphQL SDL, persistence, or behavioral
+  changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03340-to-03430-internal-module-decompositions)
 - **No action** — AI 0.334.0 (`0.326.0`–`0.333.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 more internal
   monoliths (`orm_attachments/lifecycle.rs`, `provider_calls/dynamic_tools.rs`,
