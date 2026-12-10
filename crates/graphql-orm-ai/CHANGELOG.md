@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.393.0
+
+- **Internal structure (#506):**
+  - Decomposed the 424-line `src/providers/anthropic/provider.rs` monolith into
+    a 9-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 4
+    cohesive private submodules under `src/providers/anthropic/provider/`
+    (`types`, `builder`, `options`, and `dispatch`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    header/request-building, `Debug` redaction, endpoint-policy,
+    secret-handling, error-mapping, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.379.0
 
 `0.371.0`–`0.378.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
