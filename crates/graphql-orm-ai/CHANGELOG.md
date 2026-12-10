@@ -10,6 +10,51 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.334.0
+
+`0.326.0`–`0.333.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine more internal monoliths are decomposed
+  into thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and
+  cohesive submodules, with no effective visibility widened.
+  - `src/orm_attachments/lifecycle.rs` (582 lines, #1363): 7-line root and 5
+    submodules under `lifecycle/` (`service`, `list`, `create_upload`,
+    `finalize_upload`, and `remove`), using `pub(super)` helpers scoped to
+    `orm_attachments::lifecycle`.
+  - `src/provider_calls/dynamic_tools.rs` (584 lines, #1365): 9-line root with
+    explicit visibility-preserving re-exports and 4 submodules under
+    `dynamic_tools/` (`delivery`, `execution`, `respond`, and `responder`).
+  - `src/orm_session_retention/checkpoints.rs` (499 lines, #1364): 8-line root
+    with an explicit visibility-preserving re-export and 4 submodules under
+    `checkpoints/` (`context`, `prerequisites`, `purge`, and `run_graph`).
+  - `src/budget.rs` (661 lines, #1367): 17-line root with explicit
+    visibility-preserving re-exports, 4 production submodules under `budget/`
+    (`reconciliation`, `reservation`, `service`, and `types`), and 1 unit-test
+    submodule (`tests`).
+  - `src/providers/openai_webhooks.rs` (656 lines, #1369): 17-line root with
+    explicit visibility-preserving re-exports, 6 production submodules under
+    `openai_webhooks/` (`event`, `headers`, `limits`, `payload`, `signature`,
+    and `verifier`), and 1 unit-test submodule (`tests`).
+  - `src/orm_checkpoints/supervised_turn.rs` (516 lines, #1368): 6-line root
+    and 4 submodules under `supervised_turn/` (`adopt`, `envelope`, `persist`,
+    and `validation`).
+  - `src/orm_checkpoints/native/source_validation.rs` (488 lines, #1371):
+    7-line root and 5 submodules under `source_validation/` (`entrypoint`,
+    `envelope`, `candidate`, `outcomes`, and `control_receipt`).
+  - `src/orm_session_retention/finalize.rs` (481 lines, #1370): 7-line root and
+    5 submodules under `finalize/` (`cleanup`, `context`, `dependencies`,
+    `records`, and `session`).
+  - `src/orm_runs/tool_calls/start.rs` (402 lines, #1372): 9-line root and 5
+    submodules under `start/` (`events`, `records`, `service`, `types`, and
+    `validation`).
+- No public Rust API, SemVer, GraphQL SDL, feature-gate
+  (`provider-openai-core` / `provider-openai`), persistence, attachment
+  lifecycle, dynamic-tool authorization, checkpoint retention/finalization,
+  budget accounting, webhook signature verification, supervised-turn adoption,
+  native-checkpoint source validation, tool-call start, transaction-boundary,
+  fencing, authorization, error-mapping, or behavioral changes.
+
 ## Unreleased - 0.325.0
 
 `0.317.0`–`0.324.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
