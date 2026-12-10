@@ -72,6 +72,13 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.379.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.387.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes the internal `orm_sessions/service.rs` monolith into a thin Rust
+  2018+ module root and 6 production submodules (`access`, `builders`,
+  `inbox`, `protection`, `session_service`, and `types`) with no effective
+  visibility widened and no public Rust API, GraphQL SDL, persistence, or
+  behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03790-to-03870-internal-orm_sessionsservice-module-decomposition)
 - **No action** — AI 0.379.0 (`0.371.0`–`0.378.0` folded into this release;
   `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) decomposes 9 more internal
   monoliths (`orm_subscriptions.rs`, `orm_tools/broker/dispatch.rs`,

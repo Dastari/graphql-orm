@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.387.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_sessions/service` monolith into a thin Rust 2018+ module
+root and 6 cohesive production submodules (`access`, `builders`, `inbox`,
+`protection`, `session_service`, and `types`) with no effective visibility
+widened and no public Rust API, GraphQL SDL, persistence, or behavioral
+changes (#506). See the
+[migration guide](MIGRATION.md#03790-to-03870-internal-orm_sessionsservice-module-decomposition).
+
 AI 0.379.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.371.0`–`0.378.0` are folded into this release) splits nine more internal
 monoliths (`orm_subscriptions`, `orm_tools/broker/dispatch`,

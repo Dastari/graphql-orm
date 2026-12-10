@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.387.0
+
+- **Internal structure (#506):**
+  - Decomposed the 448-line `src/orm_sessions/service.rs` monolith into an
+    11-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 6
+    cohesive production submodules under `src/orm_sessions/service/`
+    (`access`, `builders`, `inbox`, `protection`, `session_service`, and
+    `types`).
+  - No effective visibility widened; `OrmAiSessionService` struct fields and
+    builders, session lifecycle/creation/rename/archive/event/message trait
+    delegations, authorization/scoping, content protection, inbox watermark
+    reads, error mappings, ordering, transaction boundaries, GraphQL SDL,
+    feature gates, persistence, and runtime behavior are unchanged.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.379.0
 
 `0.371.0`–`0.378.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
