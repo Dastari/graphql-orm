@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.361.0
+
+- **Internal structure (#506):**
+  - Decomposed the 479-line `src/runtime/tools.rs` monolith into a 7-line Rust
+    2018+ module root (no glob re-exports, no `mod.rs`) with 5 cohesive
+    submodules under `src/runtime/tools/` (`registered`, `approved`,
+    `query_capability`, `subscription`, and `finalization`).
+  - Preserved exact effective visibility (all public `AiRuntime` methods remain
+    `pub`, crate-private helpers remain `pub(crate)`, `finish_tool_execution`
+    and `map_tool_execution_error` remain scoped to `crate::runtime`, and
+    `map_disclosure_error` remains scoped to `crate::runtime::tools`). No
+    public Rust API, SemVer, GraphQL SDL, tool execution, authorization,
+    approval binding, query capability, compiled subscription, result budget,
+    disclosure evaluation, error-mapping, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.352.0
 
 `0.344.0`–`0.351.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

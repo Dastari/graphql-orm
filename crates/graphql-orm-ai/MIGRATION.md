@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.352.0 to 0.361.0: internal runtime/tools module decomposition
+
+**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
+schema-module fingerprint, generated DDL/schema, and persisted data are
+unchanged and no worker drain or data migration is needed.
+
+- **Internal structure (#506):** `src/runtime/tools.rs` is now a 7-line Rust
+  2018+ module root delegating to 5 cohesive submodules under
+  `src/runtime/tools/` (`registered`, `approved`, `query_capability`,
+  `subscription`, and `finalization`). No glob re-exports or `mod.rs` are used,
+  and no effective visibility is widened.
+- No public Rust API, SemVer, GraphQL SDL, tool execution, authorization,
+  approval binding, generated query capability, compiled subscription, result
+  budget, disclosure evaluation, error-mapping, persistence, or behavioral
+  changes.
+
 ## 0.343.0 to 0.352.0: internal module decompositions
 
 **No action.** `0.344.0`–`0.351.0` are folded into this release.
