@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.343.0 to 0.356.0: internal `proposals` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL (camelCase and PascalCase), JSON
+Schema 2020-12 validation, redacting/safe `Debug` implementations, access
+policy semantics, feature-gate invariants, runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data
+migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/proposals.rs` is now a 24-line Rust 2018+ module root with 5 cohesive
+    production submodules (`catalog`, `descriptor`, `graphql`, `service`, and
+    `types`) plus `tests.rs` under `src/proposals/`. No glob re-exports or
+    `mod.rs` are used, and no effective visibility is widened.
+
 ## 0.334.0 to 0.343.0: internal module decompositions
 
 **No action.** `0.335.0`–`0.342.0` are folded into this release.

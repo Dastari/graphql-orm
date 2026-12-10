@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.356.0
+
+- **Internal structure (#506):**
+  - Decomposed the 607-line `src/proposals.rs` monolith into a 24-line Rust
+    2018+ module root (no glob re-exports, no `mod.rs`) and 5 cohesive
+    production submodules under `src/proposals/` (`catalog`, `descriptor`,
+    `graphql`, `service`, and `types`) plus `tests.rs`.
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL
+    (camelCase or PascalCase), JSON Schema 2020-12 validation, redacting/safe
+    `Debug`, access policy, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.343.0
 
 `0.335.0`–`0.342.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
