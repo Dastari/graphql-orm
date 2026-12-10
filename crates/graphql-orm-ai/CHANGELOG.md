@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.386.0
+
+- **Internal structure (#506):**
+  - Decomposed the 514-line `src/providers/mock.rs` monolith into a 10-line
+    Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 4 cohesive
+    submodules under `src/providers/mock/` (`types`, `wire_capture`,
+    `builders`, and `provider`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    `MockProvider` builder/turn/stream/background/session behavior, redacting
+    `WireCapture` `Debug` output, feature-gate, error-mapping, ordering,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
 ## Unreleased - 0.379.0
 
 `0.371.0`–`0.378.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
