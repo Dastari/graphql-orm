@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.384.0
+
+- **Internal structure (#506):**
+  - Decomposed the 453-line `src/orm_background/receipts.rs` monolith into a
+    13-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 5
+    cohesive submodules under `src/orm_background/receipts/` (`matching`,
+    `query`, `recovery`, `terminal`, and `validation`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    webhook receipt matching, terminal commitment, duplicate closure, recovery
+    closure, CAS/fencing, audit emission, error mapping, transaction-boundary,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.370.0
 
 `0.362.0`–`0.369.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
