@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.391.0
+
+- **Internal structure (#506):**
+  - Decomposed the 441-line `src/orm_session_retention/prune/tool_payloads.rs`
+    monolith into an 8-line Rust 2018+ module root (no glob re-exports, no
+    `mod.rs`) and 4 cohesive production submodules under
+    `src/orm_session_retention/prune/tool_payloads/` (`apply`, `collect`,
+    `graph`, and `purge`).
+  - No effective visibility widened; no public Rust API, SemVer, GraphQL SDL,
+    retention pruning, redaction/sentinel replacement, batching/limits,
+    CAS/transaction boundaries, error mapping, ordering, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
 ## Unreleased - 0.379.0
 
 `0.371.0`–`0.378.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`

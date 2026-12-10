@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.391.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_session_retention/prune/tool_payloads` monolith into a thin
+Rust 2018+ module root and 4 cohesive production submodules (`apply`,
+`collect`, `graph`, and `purge`) with no effective visibility widened and no
+public Rust API, GraphQL SDL, persistence, or behavioral changes (#506). See
+the
+[migration guide](MIGRATION.md#03790-to-03910-internal-orm_session_retentionprunetool_payloads-module-decomposition).
+
 AI 0.379.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.371.0`–`0.378.0` are folded into this release) splits nine more internal
 monoliths (`orm_subscriptions`, `orm_tools/broker/dispatch`,

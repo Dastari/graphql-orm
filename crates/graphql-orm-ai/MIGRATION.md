@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.379.0 to 0.391.0: internal `orm_session_retention/prune/tool_payloads` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, retention pruning,
+redaction/sentinel replacement, batching and limits, CAS and transaction
+boundaries, error mappings, ordering, feature-gate invariants, runtime
+behavior, and persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`). No schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/orm_session_retention/prune/tool_payloads.rs` is now an 8-line Rust
+    2018+ module root with 4 cohesive production submodules (`apply`,
+    `collect`, `graph`, and `purge`) under
+    `src/orm_session_retention/prune/tool_payloads/`. No glob re-exports or
+    `mod.rs` are used, and no effective visibility widened.
+
 ## 0.370.0 to 0.379.0
 
 **No action.** `0.371.0`–`0.378.0` are folded into this release.
