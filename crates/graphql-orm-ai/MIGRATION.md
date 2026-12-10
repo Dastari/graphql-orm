@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.352.0 to 0.361.0: internal module decompositions
+
+**No action.** `0.353.0`–`0.360.0` are folded into this release.
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the schema-module fingerprint,
+generated DDL/schema, and persisted data are unchanged and no worker drain or
+data migration is needed beyond the `0.283.0` notes below.
+
+- **Internal structure (#506):** nine internal monoliths are split into thin
+  Rust 2018+ module roots with cohesive submodules: `orm_runs/dependents.rs`,
+  `providers/openai/background.rs`, `orm_configuration/policies.rs`,
+  `proposals.rs`, `orm_tool_result_preview.rs`, `orm_coordinator/execution.rs`,
+  `subscription_waits.rs`, `orm_session_retention/validation.rs`, and
+  `runtime/tools.rs`. No effective visibility is widened, and there are no
+  public Rust API, GraphQL SDL, feature-gate, persistence, or behavioral
+  changes.
+
 ## 0.343.0 to 0.352.0: internal module decompositions
 
 **No action.** `0.344.0`–`0.351.0` are folded into this release.

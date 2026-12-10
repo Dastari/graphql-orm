@@ -10,6 +10,54 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.361.0
+
+`0.353.0`–`0.360.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`.
+
+- **Internal structure (#506):** nine more internal monoliths are decomposed
+  into thin Rust 2018+ module roots (no glob re-exports, no `mod.rs`) and
+  cohesive submodules, with no effective visibility widened.
+  - `src/orm_runs/dependents.rs` (543 lines, #1395): 17-line root and 5
+    submodules under `dependents/` (`approvals`, `candidates`, `close`,
+    `dispatch`, and `quarantine`).
+  - `src/providers/openai/background.rs` (532 lines, #1396): 9-line root with
+    explicit visibility-preserving re-exports and 4 submodules under
+    `background/` (`submit`, `retrieve`, `normalize`, and `output`).
+  - `src/orm_configuration/policies.rs` (469 lines, #1394): 6-line root and 4
+    submodules under `policies/` (`content`, `resolver`, `retention`, and
+    `support`).
+  - `src/proposals.rs` (607 lines, #1400): 24-line root, 5 submodules under
+    `proposals/` (`catalog`, `descriptor`, `graphql`, `service`, and `types`)
+    plus `tests.rs`.
+  - `src/orm_tool_result_preview.rs` (543 lines, #1399): 11-line root, 4
+    production submodules (`admission`, `helpers`, `preview`, and `service`)
+    and a `tests` submodule under `orm_tool_result_preview/`.
+  - `src/orm_coordinator/execution.rs` (468 lines, #1398): 7-line root and 5
+    submodules under `execution/` (`handoff`, `observe`, `prepare`,
+    `provider_turn`, and `run_loop`).
+  - `src/subscription_waits.rs` (567 lines, #1403): 23-line root with explicit
+    visibility-preserving re-exports, 5 submodules under `subscription_waits/`
+    (`descriptor`, `event`, `registry`, `source`, and `validation`) plus a
+    `tests` submodule. `registry.rs` uses the existing public descriptor
+    accessors rather than widening any field visibility, and
+    `AiResolvedReplaySource` remains `pub(crate)`.
+  - `src/orm_session_retention/validation.rs` (532 lines, #1402): 26-line root
+    with explicit visibility-preserving re-exports and 5 submodules under
+    `validation/` (`attachment_artifacts`, `attachments`, `execution`,
+    `policy`, and `session`).
+  - `src/runtime/tools.rs` (479 lines, #1401): 7-line root and 5 submodules
+    under `tools/` (`registered`, `approved`, `query_capability`,
+    `subscription`, and `finalization`).
+- No public Rust API, SemVer, GraphQL SDL (camelCase or PascalCase), JSON
+  Schema 2020-12 validation, feature-gate (including `provider-openai` and
+  `provider-openai-core`), persistence, run-dependent closure, approval
+  expiration, quarantine, OpenAI background submission/retrieval, policy
+  read/write, proposal catalog, tool-result preview, size-cap, coordinator
+  turn, subscription replay fingerprint, retention validation, tool execution,
+  approval binding, authorization, transaction-boundary, fencing, error-mapping,
+  or behavioral changes.
+
 ## Unreleased - 0.352.0
 
 `0.344.0`–`0.351.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
