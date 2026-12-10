@@ -10,6 +10,39 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.406.0
+
+- **Internal structure (#506):**
+  - Decomposed the 387-line `src/orm_sessions/mutations.rs` monolith into a
+    5-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 3
+    cohesive private submodules under `src/orm_sessions/mutations/`
+    (`events`, `execution_selection`, and `rename`).
+  - No effective visibility widened: `OrmAiSessionService::pin_execution_selection_impl`
+    and `OrmAiSessionService::rename_session_impl` remain scoped to
+    `crate::orm_sessions`, `ProtectedMutationEvents` and
+    `OrmAiSessionService::protect_mutation_events` remain `pub(super)` within
+    `orm_sessions::mutations`, and `find_owned_session` remains private to
+    `rename`.
+  - No public Rust API, SemVer, GraphQL SDL, authorization, CAS/transaction-boundary,
+    event-ordering, error-mapping, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.405.0
+
+- **Internal structure (#506):**
+  - Decomposed the 417-line `src/harness_control_plane/catalog.rs` monolith
+    into a 13-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 4 cohesive private
+    submodules under `src/harness_control_plane/catalog/` (`entry`,
+    `option_descriptor`, `option_types`, and `service`).
+  - No effective visibility widened: all 9 catalog types and traits retain
+    their exact re-export path through `harness_control_plane::catalog` and
+    `harness_control_plane`, and `reasoning_effort_label` remains private to
+    `option_descriptor`.
+  - No public Rust API, SemVer, GraphQL SDL, serde, option/model validation,
+    error-mapping, feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.404.0
 
 - **Internal structure (#506):**
@@ -29,6 +62,112 @@ supersedes: []
   - No public Rust API, SemVer, GraphQL SDL, argv/command validation,
     executable denylist, SHA-256 verification, serde serialization,
     error-mapping, doc-comment, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.403.0
+
+- **Internal structure (#506):**
+  - Decomposed the 393-line `src/orm_restore/collector.rs` monolith into a
+    9-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 5 cohesive submodules
+    under `src/orm_restore/collector/` (`attachments`, `collect`, `core_rows`,
+    `policies`, and `types`).
+  - No effective visibility widened: `OrmAiRestoreFactCollector` and its public
+    builders, accessors, and `collect` method remain `pub`, `rebind` remains
+    `pub(crate)`, `host_database` remains private to `types`, and internal
+    fields and query helpers stay scoped `pub(super)` within
+    `orm_restore::collector`.
+  - No public Rust API, SemVer, GraphQL SDL, restore-invariant, row-collection,
+    bounded-scan, row-budget, ordering, error-mapping, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
+## Unreleased - 0.402.0
+
+- **Internal structure (#506):**
+  - Decomposed the 397-line `src/orm_budget/validation.rs` monolith into a
+    15-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 4 cohesive private
+    submodules under `src/orm_budget/validation/` (`fencing`, `policy`,
+    `reconciliation`, and `request`).
+  - No effective visibility widened: all 11 validation helpers remain scoped to
+    `crate::orm_budget`, and `validate_scope` remains private to `request`.
+  - No public Rust API, SemVer, GraphQL SDL, budget/pricing validation,
+    checked-arithmetic, fencing, error-mapping, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.401.0
+
+- **Internal structure (#506):**
+  - Decomposed the 399-line `src/orm_provider_session/validation.rs` monolith
+    into a 16-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 4 cohesive submodules
+    under `src/orm_provider_session/validation/` (`claims`, `projections`,
+    `query`, and `record`).
+  - No effective visibility widened: all cross-module validation, lookup, and
+    projection helpers stay scoped to `orm_provider_session` via
+    `pub(in crate::orm_provider_session)` definitions and `pub(super)`
+    re-exports, `MAXIMUM_SAFE_REASON_CODE_BYTES` remains private, and
+    `parse_time`/`parse_required_time` are narrowed to private helpers within
+    `projections`.
+  - No public Rust API, SemVer, GraphQL SDL, binding validation, claim fencing,
+    fingerprint/policy, error mapping, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.400.0
+
+- **Internal structure (#506):**
+  - Decomposed the 403-line `src/providers/grok_acp_provider/registration.rs`
+    monolith into an 8-line Rust 2018+ module root with explicit
+    visibility-preserving re-exports (no glob re-exports, no `mod.rs`) and 4
+    cohesive submodules under
+    `src/providers/grok_acp_provider/registration/` (`accessors`, `builders`,
+    `types`, and `validation`).
+  - No effective visibility widened: `AiGrokAcpRegistration` and its public
+    methods remain `pub`, `model`, `effort`, `tools`, `effort_profile`,
+    `matches`, and `validate_request` remain scoped to
+    `providers::grok_acp_provider`, internal fields and `PROTOCOL` remain
+    scoped within `registration`, and `refresh_identity` remains private.
+  - No public Rust API, SemVer, GraphQL SDL, harness/process-registration,
+    capability/profile, error-mapping, feature-gate, persistence, or
+    behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.399.0
+
+- **Internal structure (#506):**
+  - Decomposed the 405-line `src/tools/registration.rs` monolith into a
+    6-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 4
+    cohesive submodules under `src/tools/registration/` (`capabilities`,
+    `descriptors`, `manifest`, and `validation`).
+  - No effective visibility widened: all public `AiToolCatalog` registration
+    methods and the `AiGraphqlToolManifestCatalog` implementation remain
+    unchanged, `register_compiled_manifest_entry` stays `pub(crate)`,
+    `JSON_SCHEMA_2020_12` stays `pub(super)` in `tools::registration`,
+    `register_validated` stays scoped `pub(super)` within
+    `tools::registration`, and helper functions
+    (`warn_excluded_capabilities`, `reject_control_plane_capabilities`,
+    `register_disclosed`) remain private.
+  - No public Rust API, SemVer, GraphQL SDL, authorization, disclosure,
+    schema-bound, error-mapping, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
+## Unreleased - 0.398.0
+
+- **Internal structure (#506):**
+  - Decomposed the 406-line `src/entity_references/dispatch.rs` monolith into
+    an 18-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 4 cohesive submodules
+    under `src/entity_references/dispatch/` (`references`, `request`,
+    `resolution`, and `#[cfg(test)]`-gated `test_support`).
+  - No effective visibility widened: `ModelDispatchReferences`,
+    `ModelDispatchRequest`, and their public methods remain `pub`;
+    `withheld`, `resolve`, `into_unavailable_parts`, `expire_for_test`, and
+    `resolved_for_test` retain their exact `pub(crate)` visibility and
+    `#[cfg]` gates; `DispatchSlot`, `dispatch_slots`, and `assemble` remain
+    private to `resolution`; and struct fields remain private to their owning
+    submodules.
+  - No public Rust API, SemVer, GraphQL SDL, authorization, redaction,
+    delivery-age, error-mapping, feature-gate, persistence, or behavioral
     changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
 
 ## Unreleased - 0.397.0

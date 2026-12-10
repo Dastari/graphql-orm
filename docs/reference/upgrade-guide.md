@@ -70,8 +70,22 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.397.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.406.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
+- **No action** — AI 0.406.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes the internal `orm_sessions/mutations.rs` monolith into a thin
+  Rust 2018+ module root and 3 private submodules (`events`,
+  `execution_selection`, and `rename`) with no effective visibility widened
+  and no public Rust API, GraphQL SDL, persistence, or behavioral changes
+  (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03970-to-04060-internal-orm_sessionsmutations-module-decomposition)
+- **No action** — AI 0.405.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes the internal `harness_control_plane/catalog.rs` monolith into a
+  thin Rust 2018+ module root and 4 private submodules (`entry`,
+  `option_descriptor`, `option_types`, and `service`) with no effective
+  visibility widened and no public Rust API, GraphQL SDL, persistence, or
+  behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03970-to-04050-internal-harness_control_planecatalog-module-decomposition)
 - **No action** — AI 0.404.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
   decomposes the internal `harness_control_plane/maintenance.rs` monolith into
   a thin Rust 2018+ module root and 6 private submodules (`advisory`,
@@ -79,6 +93,50 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   effective visibility widened and no public Rust API, GraphQL SDL,
   persistence, or behavioral changes (refs #506).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03970-to-04040-internal-harness_control_planemaintenance-module-decomposition)
+- **No action** — AI 0.403.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes the internal `orm_restore/collector.rs` monolith into a thin Rust
+  2018+ module root and 5 submodules (`attachments`, `collect`, `core_rows`,
+  `policies`, and `types`) with no effective visibility widened and no public
+  Rust API, GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03880-to-04030-internal-orm_restorecollector-module-decomposition)
+- **No action** — AI 0.402.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes the internal `orm_budget/validation.rs` monolith into a thin Rust
+  2018+ module root and 4 submodules (`fencing`, `policy`, `reconciliation`,
+  and `request`) with no effective visibility widened and no public Rust API,
+  GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03880-to-04020-internal-orm_budgetvalidation-module-decomposition)
+- **No action** — AI 0.401.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes the internal `orm_provider_session/validation.rs` monolith into a
+  thin Rust 2018+ module root and 4 submodules (`claims`, `projections`,
+  `query`, and `record`) with no effective visibility widened and no public
+  Rust API, GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03880-to-04010-internal-orm_provider_sessionvalidation-module-decomposition)
+- **No action** — AI 0.400.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes the internal `providers/grok_acp_provider/registration.rs`
+  monolith into a thin Rust 2018+ module root and 4 submodules (`accessors`,
+  `builders`, `types`, and `validation`) with no effective visibility widened
+  and no public Rust API, GraphQL SDL, persistence, or behavioral changes
+  (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03880-to-04000-internal-providersgrok_acp_providerregistration-module-decomposition)
+- **No action** — AI 0.399.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes the internal `tools/registration.rs` monolith into a thin Rust
+  2018+ module root and 4 submodules (`capabilities`, `descriptors`,
+  `manifest`, and `validation`) with no effective visibility widened and no
+  public Rust API, GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03880-to-03990-internal-toolsregistration-module-decomposition)
+- **No action** — AI 0.398.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
+  decomposes the internal `entity_references/dispatch.rs` monolith into a thin
+  Rust 2018+ module root and 4 submodules (`references`, `request`,
+  `resolution`, and `test_support`) with no effective visibility widened and no
+  public Rust API, GraphQL SDL, persistence, or behavioral changes (refs #506).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03880-to-03980-internal-entity_referencesdispatch-module-decomposition)
+
+### workspace-2026.12.10.4
+
+Commit `48cec4b4d753` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.10.4)
+
+Packages (changed in bold): `graphql-orm` 0.323.0; `graphql-orm-macros` 0.323.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.33.0; `graphql-orm-backup` 0.40.0; `graphql-orm-ai-tool-profiles` 0.52.0; **`graphql-orm-ai` 0.397.0**; `graphql-orm-ai-harnesses` 0.5.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
+
 - **No action** — AI 0.397.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`)
   decomposes the internal `orm_checkpoints/persist.rs` monolith into a thin
   Rust 2018+ module root and 5 private submodules (`authority`, `commit`,

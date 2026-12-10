@@ -10,6 +10,21 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.406.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_sessions/mutations` monolith into a thin Rust 2018+ module
+root and 3 cohesive private submodules (`events`, `execution_selection`, and
+`rename`) with no effective visibility widened and no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03970-to-04060-internal-orm_sessionsmutations-module-decomposition).
+
+AI 0.405.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `harness_control_plane/catalog` monolith into a thin Rust 2018+
+module root and 4 cohesive private submodules (`entry`, `option_descriptor`,
+`option_types`, and `service`) with no effective visibility widened and no
+public Rust API, GraphQL SDL, persistence, or behavioral changes (#506). See
+the
+[migration guide](MIGRATION.md#03970-to-04050-internal-harness_control_planecatalog-module-decomposition).
+
 AI 0.404.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
 the internal `harness_control_plane/maintenance` monolith into a thin Rust
 2018+ module root and 6 cohesive private submodules (`advisory`,
@@ -17,6 +32,49 @@ the internal `harness_control_plane/maintenance` monolith into a thin Rust
 effective visibility widened and no public Rust API, GraphQL SDL, persistence,
 or behavioral changes (#506). See the
 [migration guide](MIGRATION.md#03970-to-04040-internal-harness_control_planemaintenance-module-decomposition).
+
+AI 0.403.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_restore/collector` monolith into a thin Rust 2018+ module
+root and 5 cohesive submodules (`attachments`, `collect`, `core_rows`,
+`policies`, and `types`) with no effective visibility widened and no public
+Rust API, GraphQL SDL, restore-invariant, persistence, or behavioral changes
+(#506). See the
+[migration guide](MIGRATION.md#03880-to-04030-internal-orm_restorecollector-module-decomposition).
+
+AI 0.402.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_budget/validation` monolith into a thin Rust 2018+ module
+root and 4 cohesive submodules (`fencing`, `policy`, `reconciliation`, and
+`request`) with no effective visibility widened and no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03880-to-04020-internal-orm_budgetvalidation-module-decomposition).
+
+AI 0.401.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `orm_provider_session/validation` monolith into a thin Rust 2018+
+module root and 4 cohesive submodules (`claims`, `projections`, `query`, and
+`record`) with no effective visibility widened and no public Rust API, GraphQL
+SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03880-to-04010-internal-orm_provider_sessionvalidation-module-decomposition).
+
+AI 0.400.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `providers/grok_acp_provider/registration` monolith into a thin
+Rust 2018+ module root and 4 cohesive submodules (`accessors`, `builders`,
+`types`, and `validation`) with no effective visibility widened and no public
+Rust API, GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03880-to-04000-internal-providersgrok_acp_providerregistration-module-decomposition).
+
+AI 0.399.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `tools/registration` monolith into a thin Rust 2018+ module root
+and 4 cohesive submodules (`capabilities`, `descriptors`, `manifest`, and
+`validation`) with no effective visibility widened and no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03880-to-03990-internal-toolsregistration-module-decomposition).
+
+AI 0.398.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the internal `entity_references/dispatch` monolith into a thin Rust 2018+
+module root and 4 cohesive submodules (`references`, `request`, `resolution`,
+and `test_support`) with no effective visibility widened and no public Rust
+API, GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#03880-to-03980-internal-entity_referencesdispatch-module-decomposition).
 
 AI 0.397.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
 the internal `orm_checkpoints/persist` monolith into a thin Rust 2018+ module
