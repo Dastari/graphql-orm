@@ -10,20 +10,22 @@ supersedes: []
 
 # Migration Guide
 
-## 0.370.0 to 0.377.0: internal session reads module decomposition
+## 0.370.0 to 0.379.0
 
-**No action.** `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the
-schema-module fingerprint, generated DDL/schema, and persisted data are
-unchanged. No schema, data, or API migration is needed, and no worker drain is
-needed beyond the `0.283.0` notes below.
+**No action.** `0.371.0`–`0.378.0` are folded into this release.
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, so the schema-module fingerprint,
+generated DDL/schema, and persisted data are unchanged. No schema, data, or
+API migration is needed, and no worker drain is needed beyond the `0.283.0`
+notes below.
 
-- **Internal structure (#506):** `src/orm_sessions/reads.rs` is now a 6-line
-  Rust 2018+ module root delegating to 4 cohesive submodules under
-  `src/orm_sessions/reads/` (`sessions`, `messages`, `message_blocks`, and
-  `events`). No glob re-exports or `mod.rs` are used, and no effective
-  visibility is widened.
-- No public Rust API, SemVer, GraphQL SDL, feature-gate, session/message/event
-  read authorization or pagination, persistence, or behavioral changes.
+- **Internal structure (#506):** nine internal monoliths are split into thin
+  Rust 2018+ module roots with cohesive submodules: `orm_subscriptions.rs`,
+  `orm_tools/broker/dispatch.rs`, `orm_provider_session/static_offering.rs`,
+  `skills.rs`, `capability_delivery/contracts.rs`,
+  `providers/anthropic/normalizer.rs`, `orm_sessions/reads.rs`,
+  `orm_budget_provisioning.rs`, and `orm_approvals/decisions.rs`. No effective
+  visibility is widened, and there are no public Rust API, GraphQL SDL,
+  feature-gate, persistence, or behavioral changes.
 
 ## 0.361.0 to 0.370.0
 
