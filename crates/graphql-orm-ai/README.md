@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.354.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
+the `src/providers/openai/background.rs` monolith into a 9-line Rust 2018+
+module root with explicit visibility-preserving re-exports (no globs, no
+`mod.rs`) and 4 production submodules (`submit`, `retrieve`, `normalize`, and
+`output`). Public Rust API, GraphQL SDL, persistence, and behavior are
+unchanged (#506). See the
+[migration guide](MIGRATION.md#03430-to-03540-internal-openai-background-module-decomposition).
+
 AI 0.343.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`;
 `0.335.0`–`0.342.0` are folded into this release) splits nine more internal
 monoliths (`orm_attachments/upload`, `providers/openai/normalizer`,

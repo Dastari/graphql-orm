@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.343.0 to 0.354.0: internal OpenAI background module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, OpenAI Responses API background
+submission, bounded retrieval, response/usage/output/content normalization,
+visible-byte accounting, error mappings, feature-gate invariants
+(`provider-openai`, `provider-openai-core`), runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No data
+migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/providers/openai/background.rs` is now a 9-line Rust 2018+ module
+    root with 4 cohesive production submodules (`submit`, `retrieve`,
+    `normalize`, and `output`) under `src/providers/openai/background/`. The
+    root explicitly re-exports only `normalize_background_response` for
+    `providers::openai` without glob re-exports or widening effective
+    visibility.
+
 ## 0.334.0 to 0.343.0: internal module decompositions
 
 **No action.** `0.335.0`–`0.342.0` are folded into this release.
