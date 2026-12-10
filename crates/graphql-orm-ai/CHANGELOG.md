@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.395.0
+
+- **Internal structure (#506):**
+  - Decomposed the 416-line `src/orm_runs/recovery/classification.rs` monolith
+    into a 10-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 5 cohesive submodules
+    under `src/orm_runs/recovery/classification/` (`assistant_output`,
+    `authorization`, `entry`, `tool_batch`, and `transition`).
+  - No effective visibility widened: `ExpiredLeaseTransition` (with all fields)
+    and `classify_expired_lease` remain scoped to `crate::orm_runs::recovery`,
+    and all decomposition helpers stay `pub(super)` within
+    `orm_runs::recovery::classification`.
+  - No public Rust API, SemVer, GraphQL SDL, recovery classification,
+    lease/fencing, checkpoint validation, error mapping, feature-gate,
+    persistence, or behavioral changes. `AI_SCHEMA_MODULE_VERSION` remains
+    `0.91.0`.
+
 ## Unreleased - 0.388.0
 
 - **Internal structure (#506):**
