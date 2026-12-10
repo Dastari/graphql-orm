@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.379.0 to 0.388.0: internal `rules/constraints` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, rule constraint types, bounds,
+validation, narrowing, serde and GraphQL attributes, error mappings, ordering,
+feature-gate invariants, runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`). No schema, data, or
+API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/rules/constraints.rs` is now an 11-line Rust 2018+ module root with
+    explicit visibility-preserving re-exports and 4 cohesive submodules
+    (`budget`, `enums`, `limits`, and `set`) under `src/rules/constraints/`.
+    No glob re-exports or `mod.rs` are used, and no effective visibility
+    widened.
+
 ## 0.370.0 to 0.379.0
 
 **No action.** `0.371.0`–`0.378.0` are folded into this release.

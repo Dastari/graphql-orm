@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.388.0
+
+- **Internal structure (#506):**
+  - Decomposed the 447-line `src/rules/constraints.rs` monolith into an
+    11-line Rust 2018+ module root with explicit visibility-preserving
+    re-exports (no glob re-exports, no `mod.rs`) and 4 cohesive submodules
+    under `src/rules/constraints/` (`budget`, `enums`, `limits`, and `set`).
+  - No effective visibility widened: all 5 public types and their public
+    methods remain `pub`, `AiRuleBudgetCeilings::validate`,
+    `AiRuleBudgetCeilings::narrow`, and `budget_is_no_broader` stay scoped
+    `pub(super)` within `rules::constraints`, and `minimum_optional`,
+    `intersect_optional_sets`, and `optional_set_is_subset` remain private.
+  - No public Rust API, SemVer, GraphQL SDL, rule constraint validation,
+    narrowing, bounds, serde/GraphQL attribute, error mapping, ordering,
+    feature-gate, persistence, or behavioral changes.
+    `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.379.0
 
 `0.371.0`–`0.378.0` are folded into this release. `AI_SCHEMA_MODULE_VERSION`
