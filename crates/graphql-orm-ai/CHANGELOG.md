@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.406.0
+
+- **Internal structure (#506):**
+  - Decomposed the 387-line `src/orm_sessions/mutations.rs` monolith into a
+    5-line Rust 2018+ module root (no glob re-exports, no `mod.rs`) and 3
+    cohesive private submodules under `src/orm_sessions/mutations/`
+    (`events`, `execution_selection`, and `rename`).
+  - No effective visibility widened: `OrmAiSessionService::pin_execution_selection_impl`
+    and `OrmAiSessionService::rename_session_impl` remain scoped to
+    `crate::orm_sessions`, `ProtectedMutationEvents` and
+    `OrmAiSessionService::protect_mutation_events` remain `pub(super)` within
+    `orm_sessions::mutations`, and `find_owned_session` remains private to
+    `rename`.
+  - No public Rust API, SemVer, GraphQL SDL, authorization, CAS/transaction-boundary,
+    event-ordering, error-mapping, feature-gate, persistence, or behavioral
+    changes. `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`.
+
 ## Unreleased - 0.397.0
 
 - **Internal structure (#506):**
