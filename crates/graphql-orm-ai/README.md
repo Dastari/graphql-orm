@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.401.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
+splits six oversized internal modules (`grok_acp_provider/registration`,
+`orm_provider_session/validation`, `orm_provider_session/service`,
+`harness_control_plane/catalog`, `harness_control_plane/maintenance`, and
+`telemetry/lifecycle`) into thin Rust 2018+ module roots and cohesive private
+submodules with no effective visibility widened and no public Rust API, GraphQL
+SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#04000-to-04010-internal-module-decomposition-506).
+
 AI 0.400.0 (**Action needed** for direct `agql-auth` consumers;
 `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`) adopts published `agql-auth`
 `v0.29.0` (commit `b2083ad02642e9b338e85f71cb56ae620e4d716d`, with `pqc` off by
