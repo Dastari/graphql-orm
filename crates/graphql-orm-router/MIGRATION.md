@@ -36,6 +36,11 @@ supersedes: []
      the `pqc` feature is required; ML-DSA bearer tokens are refused; mixed
      RS256 + AKP JWKS documents keep RS256 usable; AKP-only JWKS documents fail
      closed.
+   - **Claim requirements for ML-DSA bearer tokens:** ML-DSA bearer
+     verification delegates to `agql_auth::AccessTokenValidator`, which enforces
+     `agql-auth` access-token claims (`iat`, UUID `sid`, access `typ`/`purpose`,
+     and no `cnf`) in addition to `iss`/`sub`/`aud`/`exp` (failing closed for
+     non-`agql-auth` issuers that omit those claims; tracked in `#1470`).
    - **Unaudited backend notice:** `pqc` uses `agql-auth/pqc`'s RustCrypto
      `ml-dsa` 0.1.3 backend, which is pure Rust and constant-time by design but
      **not independently audited and not FIPS 140-validated**. Keep `pqc` off

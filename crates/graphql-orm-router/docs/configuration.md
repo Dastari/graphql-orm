@@ -406,7 +406,10 @@ closed. With `--features pqc` (`pqc = ["auth-agql", "agql-auth/pqc"]`, backed by
 RustCrypto `ml-dsa` 0.1.3 — **not independently audited and not FIPS
 140-validated**), allowed ML-DSA `kty: "AKP"` keys are validated strictly
 (exact FIPS 204 public-key length, per-key algorithm pinning) and verify both
-bearer tokens and signed role-scope catalogues alongside classical keys.
+bearer tokens and signed role-scope catalogues alongside classical keys (ML-DSA
+bearer verification delegates to `agql_auth::AccessTokenValidator`, requiring
+`agql-auth`'s access-token claims `iat`, UUID `sid`, access `typ`/`purpose`,
+and no `cnf`).
 Symmetric `kty: "oct"`, private key material (`"priv"`, `"d"`), and malformed
 classical or allowed AKP keys always fail closed. Deployments running router
 artifacts built before `#486` must upgrade before any issuer adds a

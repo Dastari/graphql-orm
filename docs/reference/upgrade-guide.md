@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.325.0**; **`graphql-orm-macros` 0.325.0**; `graphql-orm-operation-catalog` 0.24.0; **`graphql-orm-storage` 0.35.0**; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.400.0**; **`graphql-orm-ai-harnesses` 0.8.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.36.0**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.325.0**; **`graphql-orm-macros` 0.325.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.400.0**; **`graphql-orm-ai-harnesses` 0.8.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.36.0**.
 
 - **Action needed** (ORM/macros 0.325.0, AI 0.400.0, AI harnesses 0.8.0, router
   0.36.0, #1462). Adopts published `agql-auth` `v0.29.0` (commit
@@ -85,6 +85,12 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`).
   [Workspace migration](../../MIGRATION.md#03250-adopt-agql-auth-v0290-and-opt-in-router-pqc-ml-dsa-1462)
   · [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0350-to-0360-adopt-agql-auth-v0290-and-opt-in-pqc-ml-dsa-verification-1462)
+
+### workspace-2026.12.11.2
+
+Commit `3ca6713551f9` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.11.2)
+
+Packages (changed in bold): `graphql-orm` 0.324.0; `graphql-orm-macros` 0.324.0; `graphql-orm-operation-catalog` 0.24.0; **`graphql-orm-storage` 0.35.0**; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.399.0**; `graphql-orm-ai-harnesses` 0.7.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.35.0**.
 
 - **No action** (AI 0.399.0, storage 0.35.0, router 0.35.0, #1463). Enables
   `rustls/prefer-post-quantum` across the workspace's `aws-lc-rs` TLS client
