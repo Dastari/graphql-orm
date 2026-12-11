@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.408.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes the 2,443-line `src/remote_execution.rs` monolith
+  into a 25-line Rust 2018+ module root with explicit visibility-preserving
+  re-exports (no glob re-exports, no `mod.rs`), 6 cohesive private production
+  submodules under `src/remote_execution/` (`policy`, `capability`,
+  `delegation`, `authority`, `adapter`, and `validation`), and 4 unit-test
+  submodules (`tests_support`, `tests_delegation`, `tests_mutations`, and
+  `tests_authority`). No effective visibility widened, and no public Rust API,
+  SemVer, GraphQL SDL, serde, feature-gate, persistence, or behavioral changes.
+  [Migration](MIGRATION.md#04010-to-04080-internal-remote_execution-module-decomposition-506)
+
 ## Unreleased - 0.401.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

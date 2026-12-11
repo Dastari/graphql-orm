@@ -10,6 +10,16 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.408.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
+splits the 2,443-line `src/remote_execution.rs` monolith into a 25-line Rust
+2018+ module root with explicit visibility-preserving re-exports, 6 private
+production submodules (`policy`, `capability`, `delegation`, `authority`,
+`adapter`, and `validation`), and 4 unit-test submodules (`tests_support`,
+`tests_delegation`, `tests_mutations`, and `tests_authority`) under
+`src/remote_execution/`, with no effective visibility widened and no public Rust
+API, GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#04010-to-04080-internal-remote_execution-module-decomposition-506).
+
 AI 0.401.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
 splits six oversized internal modules (`grok_acp_provider/registration`,
 `orm_provider_session/validation`, `orm_provider_session/service`,

@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.401.0 to 0.408.0: internal `remote_execution` module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- `src/remote_execution.rs` (2,443 -> 25 lines) is now a thin Rust 2018+ module
+  root with explicit visibility-preserving re-exports (no glob re-exports, no
+  `mod.rs`, no effective visibility widened), 6 private production submodules
+  (`policy`, `capability`, `delegation`, `authority`, `adapter`, and
+  `validation`), and 4 unit-test submodules (`tests_support`,
+  `tests_delegation`, `tests_mutations`, and `tests_authority`) under
+  `src/remote_execution/`.
+
 ## 0.400.0 to 0.401.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
