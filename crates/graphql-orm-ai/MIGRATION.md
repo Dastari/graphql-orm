@@ -10,6 +10,25 @@ supersedes: []
 
 # Migration Guide
 
+## 0.402.0 to 0.421.0: internal `orm_coordinator` module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- `src/orm_coordinator.rs` (6,420 -> 32 lines) is now a thin Rust 2018+ module
+  root with explicit visibility-preserving re-exports (no glob re-exports, no
+  `mod.rs`, no effective visibility widened):
+  - Production submodules under `src/orm_coordinator/`: `admission`,
+    `boundaries`, `checkpoints`, `coordinator`, `dynamic_tools`, `execution`,
+    `heartbeat`, `lifecycle`, `plan`, and `types`.
+  - An SQLite-gated `tests` submodule holding the plan and refusal tests, with
+    further submodules under `src/orm_coordinator/tests/`: `fixtures`,
+    `planners`, `providers`, and `services` (support), and `adoption`, `chat`,
+    `dynamic_tools`, `retained_sessions`, and `tool_loop` (tests).
+- Every item is a pure move. No function body was split or rewritten.
+
 ## 0.401.0 to 0.402.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature

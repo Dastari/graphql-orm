@@ -10,6 +10,25 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.421.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes the 6,420-line `src/orm_coordinator.rs` monolith
+  into a 32-line Rust 2018+ module root with explicit visibility-preserving
+  re-exports (no glob re-exports, no `mod.rs`) and cohesive private submodules
+  under `src/orm_coordinator/`: 10 production submodules (`admission`,
+  `boundaries`, `checkpoints`, `coordinator`, `dynamic_tools`, `execution`,
+  `heartbeat`, `lifecycle`, `plan`, `types`) and an SQLite-gated `tests`
+  submodule with 4 support and 5 test submodules. Every item is a pure move: no
+  function was split and no helper was extracted, so lease, fence, heartbeat,
+  and cancellation ordering is unchanged. The existing
+  `src/orm_coordinator_heartbeat_tests.rs` regression file is untouched. This
+  restores the module tree first introduced in 0.219.0 and replaced by the
+  single file in 0.398.0. No effective visibility widened, and no public Rust
+  API, SemVer, GraphQL SDL, serde, feature-gate, persistence, or behavioral
+  changes.
+  [Migration](MIGRATION.md#04020-to-04210-internal-orm_coordinator-module-decomposition-506)
+
 ## Unreleased - 0.402.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

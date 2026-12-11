@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.421.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
+decomposes `src/orm_coordinator.rs` into a thin Rust 2018+ module root, 10
+cohesive private production submodules (`admission`, `boundaries`,
+`checkpoints`, `coordinator`, `dynamic_tools`, `execution`, `heartbeat`,
+`lifecycle`, `plan`, and `types`), and SQLite-gated unit-test submodules, using
+pure moves only, with no effective visibility widened and no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#04020-to-04210-internal-orm_coordinator-module-decomposition-506).
+
 AI 0.402.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
 splits six more oversized internal modules (`orm_proposals`,
 `providers/ollama`, `entity_references`, `tools`, `providers/chat_completions`,
