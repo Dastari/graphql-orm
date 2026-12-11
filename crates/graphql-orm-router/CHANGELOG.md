@@ -38,8 +38,9 @@ supersedes: []
     keys, HMAC algorithms, classical private key components, malformed RSA keys
     (including moduli under 2048 bits), blank `kid`s, and duplicate signing
     `kid`s (including collisions between RSA and AKP keys).
-    `validate_jwks` now also fails closed on non-object JWKS entries and on
-    entries missing `kty`, matching `agql-auth` `0.28.1`.
+    `validate_jwks` now also fails closed on non-object JWKS entries, entries
+    missing `kty`, and unknown `kty` entries declaring a classical, encryption,
+    or `none` `alg`, matching `agql-auth` `0.28.1`.
   - **Algorithm agility & `agql-auth` delegation:** Adds router-owned
     `#[non_exhaustive]` `JwsAlgorithm`, `JwksAuthenticationConfig::with_allowed_algorithms`
     (default `[JwsAlgorithm::Rs256]`), and file-config

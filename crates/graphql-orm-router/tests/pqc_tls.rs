@@ -2,7 +2,7 @@
 //! key exchange and fall back cleanly to classical `X25519`.
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -131,7 +131,7 @@ fn prepare_server(
     if http1_alpn {
         server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
     }
-    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).expect("listener");
     let port = listener.local_addr().expect("address").port();
     (port, cert_der, Arc::new(server_config), listener)
 }
@@ -204,7 +204,7 @@ async fn router_schema_and_jwks_clients_prefer_x25519mlkem768_and_fall_back_to_x
         ),
     ] {
         let server = LocalTlsServer::spawn_handshake_only(server_groups);
-        let result = RouterConfig::new("127.0.0.1:0".parse().unwrap())
+        let result = RouterConfig::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
             .allow_anonymous_development(true)
             .with_schema_fetch_timeout(Duration::from_secs(5))
             .with_subgraph(StaticSubgraph::new(
