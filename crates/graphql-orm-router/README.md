@@ -3,12 +3,28 @@ title: graphql-orm-router
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-11
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router
+
+Version 0.36.0 (non-breaking; `0.35.0` is reserved for concurrent TLS work)
+prepares the router for post-quantum ML-DSA (RFC 9964 `kty: "AKP"`) tokens and
+mixed JWKS rotations (#1462): hardens `JwksAuthenticationProvider` JWKS parsing
+to cleanly skip valid public `kty: "AKP"` keys alongside usable signing keys
+while failing closed on AKP-only sets, `"priv"` leaks, `kty: "oct"`, malformed
+RSA keys, and blank or colliding `kid`s; warns operators that router artifacts
+built before `#486` fail closed on any mixed JWKS containing `kty: "AKP"` and
+must be upgraded before an issuer publishes an AKP rotation key; adds
+router-owned `JwsAlgorithm` / `JwksAuthenticationConfig::with_allowed_algorithms`
+(`authentication.allowedAlgorithms`, default `["RS256"]`) and delegates
+`auth-agql` signed role-scope catalogue verification to
+`agql_auth::SignedRoleScopeCatalogue::verify_with_key_resolver`; and verifies
+>= 16 KiB PQ token / WebSocket `connection_init` / mixed-JWKS sizing alongside
+a 32 KiB direct bearer-token ceiling. See
+[MIGRATION.md](MIGRATION.md#0340-to-0360-mixed-jwks-akp-hardening-algorithm-agility-prep-and-pq-size-bounds-1462).
 
 Version 0.34.0 updates the optional `auth-agql` feature to published `agql-auth`
 `v0.28.1` (commit `1ea36861b9d0e553524dbfde36fb170d181d4045`, zero breaking API

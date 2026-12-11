@@ -100,9 +100,10 @@ impl AuthenticationProvider for AgqlAuthenticationProvider {
         token: &str,
     ) -> Result<AuthenticatedPrincipal, AuthenticationError> {
         // The pinned validator does not check `crit` (RFC 7515 4.1.11) or
-        // bound the header, so the adapter refuses an oversized header or any
-        // critical extension before calling it.
-        if crate::jwt::refuse_protected_header(token) {
+        // bound total token/header size, so the adapter refuses an oversized
+        // bearer token, oversized header, or any critical extension before
+        // calling it.
+        if crate::jwt::refuse_bearer_token(token) {
             return Err(AuthenticationError::invalid_credential(
                 "invalid bearer credential",
             ));
@@ -822,9 +823,180 @@ mod tests {
     }
 
     fn signed_token(key: &EncodingKey, claims: serde_json::Value) -> String {
-        let mut header = Header::new(Algorithm::RS256);
-        header.kid = Some("agql-key".to_owned());
+        signed_token_with_alg_and_kid(key, Algorithm::RS256, "agql-key", claims)
+    }
+
+    fn signed_token_with_alg_and_kid(
+        key: &EncodingKey,
+        alg: Algorithm,
+        kid: &str,
+        claims: serde_json::Value,
+    ) -> String {
+        let mut header = Header::new(alg);
+        header.kid = Some(kid.to_owned());
         encode(&header, &claims, key).unwrap()
+    }
+
+    #[test]
+    fn rotating_jwks_validator_handles_mixed_akp_rotation_and_configured_algorithms() {
+        let signing_key = EncodingKey::from_rsa_pem(RSA_PRIVATE_KEY.as_bytes()).unwrap();
+        let mut rs256_jwk = Jwk::from_encoding_key(&signing_key, Algorithm::RS256).unwrap();
+        rs256_jwk.common.key_id = Some("rsa-1".to_owned());
+        let akp_jwk = json!({
+            "kty": "AKP",
+            "alg": "ML-DSA-65",
+            "use": "sig",
+            "kid": "mldsa-1",
+            "pub": "A".repeat(2_603),
+        });
+        let initial_mixed = serde_json::to_string(&json!({
+            "keys": [rs256_jwk, akp_jwk],
+        }))
+        .unwrap();
+        let clock = Arc::new(agql_auth::FixedClock::new(
+            time::OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap(),
+        ));
+        let rotating = Arc::new(
+            agql_auth::RotatingJwksKeySet::with_clock(
+                &initial_mixed,
+                agql_auth::KeyRefreshPolicy::default(),
+                clock.clone(),
+            )
+            .unwrap(),
+        );
+        let validator = Arc::new(
+            AccessTokenValidator::builder()
+                .issuer("https://issuer.test")
+                .audience("graphql-router")
+                .key_resolver(rotating.clone())
+                .allowed_algorithms([Algorithm::RS256, Algorithm::RS384])
+                .clock(clock)
+                .build()
+                .unwrap(),
+        );
+        let provider = AgqlAuthenticationProvider::new(validator);
+        let rs256_claims = json!({
+            "sub": "agql-user",
+            "sid": "67e55044-10b1-426f-9247-bb680e5fe0c8",
+            "typ": "access",
+            "purpose": "access_token",
+            "roles": [],
+            "iss": "https://issuer.test",
+            "aud": "graphql-router",
+            "iat": 1_700_000_000,
+            "exp": 1_700_000_060,
+            "scope": "products.read",
+        });
+        let rs256_token = signed_token_with_alg_and_kid(
+            &signing_key,
+            Algorithm::RS256,
+            "rsa-1",
+            rs256_claims.clone(),
+        );
+        assert_eq!(
+            provider
+                .authenticate_bearer(&rs256_token)
+                .unwrap()
+                .subject(),
+            "agql-user"
+        );
+
+        // Rotate atomically to an RS384 key beside an AKP rotation key.
+        let mut rs384_jwk = Jwk::from_encoding_key(&signing_key, Algorithm::RS384).unwrap();
+        rs384_jwk.common.key_id = Some("rsa-2".to_owned());
+        let rotated_mixed = serde_json::to_string(&json!({
+            "keys": [rs384_jwk, akp_jwk],
+        }))
+        .unwrap();
+        rotating.replace_jwks(&rotated_mixed).unwrap();
+
+        // The retired RS256 key is refused and the rotated RS384 key verifies.
+        assert_eq!(
+            provider
+                .authenticate_bearer(&rs256_token)
+                .unwrap_err()
+                .kind(),
+            crate::AuthenticationErrorKind::InvalidCredential
+        );
+        let rs384_token =
+            signed_token_with_alg_and_kid(&signing_key, Algorithm::RS384, "rsa-2", rs256_claims);
+        assert_eq!(
+            provider
+                .authenticate_bearer(&rs384_token)
+                .unwrap()
+                .subject(),
+            "agql-user"
+        );
+    }
+
+    #[test]
+    fn adapter_accepts_16kb_bearer_token_and_rejects_tokens_over_ceiling() {
+        let signing_key = EncodingKey::from_rsa_pem(RSA_PRIVATE_KEY.as_bytes()).unwrap();
+        let mut jwk = Jwk::from_encoding_key(&signing_key, Algorithm::RS256).unwrap();
+        jwk.common.key_id = Some("agql-key".to_owned());
+        let validator = Arc::new(
+            AccessTokenValidator::builder()
+                .issuer("https://issuer.test")
+                .audience("graphql-router")
+                .jwks_json(serde_json::to_string(&json!({"keys": [jwk]})).unwrap())
+                .build()
+                .unwrap(),
+        );
+        let provider = AgqlAuthenticationProvider::new(validator);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+
+        // Build a valid ~16 KiB JWT (representing PQ-sized bearer tokens + claims).
+        let token_16k = signed_token(
+            &signing_key,
+            json!({
+                "sub": "agql-user",
+                "sid": "67e55044-10b1-426f-9247-bb680e5fe0c8",
+                "typ": "access",
+                "purpose": "access_token",
+                "roles": [],
+                "iss": "https://issuer.test",
+                "aud": "graphql-router",
+                "iat": now,
+                "exp": now + 60,
+                "scope": "products.read",
+                "pq_pad": "x".repeat(11_500),
+            }),
+        );
+        assert!(
+            token_16k.len() >= 15 * 1024 && token_16k.len() <= crate::jwt::MAX_BEARER_TOKEN_BYTES,
+            "expected ~16 KiB token, got {} bytes",
+            token_16k.len()
+        );
+        assert_eq!(
+            provider.authenticate_bearer(&token_16k).unwrap().subject(),
+            "agql-user"
+        );
+
+        // A token exceeding MAX_BEARER_TOKEN_BYTES fails closed before verification.
+        let oversized = signed_token(
+            &signing_key,
+            json!({
+                "sub": "agql-user",
+                "sid": "67e55044-10b1-426f-9247-bb680e5fe0c8",
+                "typ": "access",
+                "purpose": "access_token",
+                "roles": [],
+                "iss": "https://issuer.test",
+                "aud": "graphql-router",
+                "iat": now,
+                "exp": now + 60,
+                "scope": "products.read",
+                "pq_pad": "x".repeat(crate::jwt::MAX_BEARER_TOKEN_BYTES),
+            }),
+        );
+        assert!(oversized.len() > crate::jwt::MAX_BEARER_TOKEN_BYTES);
+        assert_eq!(
+            provider.authenticate_bearer(&oversized).unwrap_err().kind(),
+            crate::AuthenticationErrorKind::InvalidCredential
+        );
     }
 
     /// Bounded adapter properties (#725, #726). The pinned `agql-auth`

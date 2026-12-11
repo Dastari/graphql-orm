@@ -3,12 +3,53 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-11
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.34.0 to 0.36.0: mixed-JWKS AKP hardening, algorithm agility prep, and PQ size bounds (#1462)
+
+**No action** for existing `0.34.0` deployments; this release is strictly
+additive and non-breaking (version `0.35.0` is reserved for concurrent TLS
+updates). Default allowed algorithms remain `[JwsAlgorithm::Rs256]`.
+
+1. **Older-artifact mixed-JWKS hazard (upgrade before issuers publish AKP keys):**
+   Router artifacts built before the `#486` JWKS fix reject the entire JWKS
+   document whenever any key is not an RS256 RSA key. If an issuer adds an
+   RFC 9964 `kty: "AKP"` (ML-DSA) rotation key to its JWKS alongside its
+   existing RS256 key, pre-`#486` router binaries will fail authentication on
+   every request. Upgrade to `0.36.0` (or later) before any issuer publishes
+   an AKP rotation key.
+2. **Hardened mixed-JWKS fail-closed rules (No action for compliant issuers):**
+   `JwksAuthenticationProvider` now inspects raw JWK entries before
+   deserialization: valid public RFC 9964 `kty: "AKP"` keys are skipped while
+   usable signing keys remain active, and AKP-only documents still fail closed
+   preserving the previous key set. Documents carrying symmetric `kty: "oct"`
+   keys, HMAC `alg` values, private key fields (such as `"priv"` on `kty: "AKP"`
+   or `"d"`/`"p"`/`"q"` on RSA/EC/OKP keys), malformed RSA keys (including
+   moduli under 2048 bits), blank `kid`s, or duplicate signing `kid`s fail
+   closed.
+3. **Configurable allowed JWS algorithms & `agql-auth` catalogue delegation (No action):**
+   Callers may configure asymmetric algorithms via
+   `JwksAuthenticationConfig::with_allowed_algorithms` using the router-owned
+   `JwsAlgorithm` enum (or `authentication.allowedAlgorithms` in JSON file
+   configuration). Each JWKS key remains bound to its declared or implied
+   algorithm. With `auth-agql` enabled, signed role-scope catalogues now verify
+   through `agql_auth::SignedRoleScopeCatalogue::verify_with_key_resolver`
+   after router `crit` and protected-header bounds checks. ML-DSA verification
+   itself will follow once `agql-auth` `0.29.0` is released.
+4. **Post-quantum bearer and JWKS sizing (No action for default limits):**
+   Default `RequestLimits::max_request_header_bytes` (64 KiB),
+   `SubscriptionConfig::max_client_message_bytes` (64 KiB), and JWKS bounds
+   (1 MiB / 128 keys) already accommodate ML-DSA-65 (~4.9 KB) and ML-DSA-87
+   (~6.7 KB) bearer tokens and mixed RSA + AKP rotation sets. Both
+   `JwksAuthenticationProvider` and `AgqlAuthenticationProvider` also enforce a
+   32 KiB direct bearer-token ceiling before decoding. Deployments that lower
+   `maxRequestHeaderBytes` or `subscriptions.maxClientMessageBytes` should keep
+   at least 16 KiB before enabling ML-DSA tokens.
 
 ## 0.34.0: adopt `agql-auth` `v0.28.1` (#1119)
 

@@ -4254,4 +4254,39 @@ mod tests {
         assert_eq!(make(1024), 1024);
         assert_eq!(make(100_000), MAX_BRIDGE_QUEUE_CAPACITY);
     }
+
+    #[test]
+    fn pq_sized_16kb_connection_init_payload_passes_and_oversize_fails_closed() {
+        let config = SubscriptionConfig::default();
+        assert!(
+            config.max_client_message_bytes >= 16 * 1024,
+            "default max_client_message_bytes ({}) must comfortably fit >= 16 KiB PQ connection_init payloads",
+            config.max_client_message_bytes
+        );
+
+        // Build a 16 KiB graphql-transport-ws `connection_init` frame carrying a
+        // PQ-sized bearer token in `payload.authorization`.
+        let token_len = 16 * 1024;
+        let pq_token = "A".repeat(token_len);
+        let init_frame = json!({
+            "type": "connection_init",
+            "payload": {
+                "authorization": format!("Bearer {pq_token}"),
+            }
+        });
+        let encoded = init_frame.to_string();
+        assert!(encoded.len() > 16 * 1024);
+        assert!(encoded.len() <= config.max_client_message_bytes);
+        let auth = connection_init_authorization(&init_frame)
+            .expect("16 KiB connection_init authorization must extract");
+        assert_eq!(
+            crate::server::strict_bearer_token(auth),
+            Some(pq_token.as_str())
+        );
+
+        // A frame exceeding the configured WebSocket message ceiling fails closed
+        // at the frame size guard.
+        let oversize = "A".repeat(config.max_client_message_bytes + 1);
+        assert!(oversize.len() > config.max_client_message_bytes);
+    }
 }

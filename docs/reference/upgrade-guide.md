@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -71,6 +71,20 @@ changelog to decide.
 Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.324.0**; **`graphql-orm-macros` 0.324.0**; **`graphql-orm-operation-catalog` 0.24.0**; **`graphql-orm-storage` 0.34.0**; **`graphql-orm-backup` 0.44.0**; **`graphql-orm-ai-tool-profiles` 0.53.0**; **`graphql-orm-ai` 0.398.0**; **`graphql-orm-ai-harnesses` 0.7.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.34.0**.
+
+- **No action** (router 0.36.0, refs #1462; `0.35.0` reserved for concurrent TLS
+  work). Hardens `JwksAuthenticationProvider` mixed-JWKS parsing for RFC 9964
+  `kty: "AKP"` rotation keys (cleanly skipping valid public AKP keys alongside
+  usable signing keys while failing closed on AKP-only sets, `"priv"` leaks,
+  `kty: "oct"`, malformed RSA keys, and blank or colliding `kid`s), documents
+  the upgrade hazard for pre-`#486` router artifacts before any issuer
+  publishes an AKP key, adds configurable asymmetric `JwsAlgorithm` /
+  `authentication.allowedAlgorithms` (default `RS256`) and delegates `auth-agql`
+  signed role-scope catalogue verification to
+  `agql_auth::SignedRoleScopeCatalogue::verify_with_key_resolver`, and enforces
+  a 32 KiB direct bearer-token ceiling while verifying >= 16 KiB PQ token,
+  WebSocket `connection_init`, and mixed-JWKS sizing.
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0340-to-0360-mixed-jwks-akp-hardening-algorithm-agility-prep-and-pq-size-bounds-1462)
 
 - **Action needed** (ORM/macros 0.324.0, operation catalog 0.24.0, storage
   0.34.0, backup 0.44.0, AI tool profiles 0.53.0, AI 0.398.0, AI harnesses

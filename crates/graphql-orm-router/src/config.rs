@@ -922,8 +922,11 @@ impl SubscriptionConfig {
 
     /// Sets the maximum accepted client WebSocket message size.
     ///
-    /// Enforced by the WebSocket frame codec before buffering the frame payload,
-    /// up to the 64 KiB ceiling.
+    /// Defaults to 64 KiB and is enforced by the WebSocket frame codec before
+    /// buffering the frame payload, up to the 64 KiB ceiling. Deployments
+    /// lowering this value should leave at least 16 KiB so `connection_init`
+    /// payloads carrying post-quantum ML-DSA bearer tokens (ML-DSA-65 ~4.9 KB,
+    /// ML-DSA-87 ~6.7 KB) are not rejected.
     #[must_use]
     pub fn with_max_client_message_bytes(mut self, value: usize) -> Self {
         self.max_client_message_bytes = value;
@@ -1090,6 +1093,10 @@ impl RequestLimits {
     }
 
     /// Sets the maximum aggregate HTTP request-header size.
+    ///
+    /// Defaults to 64 KiB (comfortably above the 16 KiB minimum recommended
+    /// for post-quantum ML-DSA bearer tokens: ML-DSA-65 ~4.9 KB, ML-DSA-87
+    /// ~6.7 KB) and accepts values up to 1 MiB.
     #[must_use]
     pub fn with_max_request_header_bytes(mut self, value: usize) -> Self {
         self.max_request_header_bytes = value;

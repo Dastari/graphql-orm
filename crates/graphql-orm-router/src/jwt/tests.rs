@@ -1532,6 +1532,131 @@ fn jwks_document_with_unusable_keys_keeps_its_usable_rs256_keys() {
     );
 }
 
+fn rfc9964_akp_jwk(kid: &str) -> JsonValue {
+    // Representative RFC 9964 ML-DSA-65 public AKP key (~2.6 KiB base64url `pub`).
+    json!({
+        "kty": "AKP",
+        "alg": "ML-DSA-65",
+        "use": "sig",
+        "kid": kid,
+        "pub": "A".repeat(2_603),
+    })
+}
+
+#[test]
+fn mixed_jwks_with_rfc9964_akp_keeps_rs256_usable_and_akp_only_fails_closed() {
+    let mixed = json!({
+        "keys": [
+            rsa_jwk("rsa-key-1"),
+            rfc9964_akp_jwk("mldsa-key-1"),
+        ]
+    });
+    let fixture = JwksFixture::start(mixed.to_string());
+    let clock = Arc::new(TestClock::at(1_000));
+    let provider = provider(&fixture, clock, LegacyScopeClaims::Reject);
+    initialize(&provider).unwrap();
+
+    // RS256 bearer verification keeps working when an AKP rotation key is present.
+    let principal = provider
+        .authenticate_bearer(&token("rsa-key-1", claims(1_100)))
+        .unwrap();
+    assert_eq!(principal.subject(), "user-7");
+
+    // An AKP-only JWKS fails closed and preserves the previous key set.
+    fixture.replace(json!({"keys": [rfc9964_akp_jwk("mldsa-key-1")]}).to_string());
+    assert_eq!(
+        refresh(&provider).unwrap_err().kind(),
+        AuthenticationErrorKind::Unavailable
+    );
+    assert_eq!(
+        provider
+            .authenticate_bearer(&token("rsa-key-1", claims(1_100)))
+            .unwrap()
+            .subject(),
+        "user-7"
+    );
+}
+
+#[test]
+fn mixed_jwks_fails_closed_on_akp_priv_leak_oct_malformed_rsa_and_blank_or_colliding_kid() {
+    let fixture = JwksFixture::start(jwks("rsa-key-1"));
+    let clock = Arc::new(TestClock::at(1_000));
+    let provider = provider(&fixture, clock, LegacyScopeClaims::Reject);
+    initialize(&provider).unwrap();
+
+    let mut akp_with_priv = rfc9964_akp_jwk("mldsa-priv");
+    akp_with_priv["priv"] = json!("B".repeat(64));
+
+    let mut akp_with_null_priv = rfc9964_akp_jwk("mldsa-null-priv");
+    akp_with_null_priv["priv"] = JsonValue::Null;
+
+    let mut akp_without_pub = rfc9964_akp_jwk("mldsa-no-pub");
+    akp_without_pub.as_object_mut().unwrap().remove("pub");
+
+    let mut rsa_with_private_d = rsa_jwk("rsa-priv");
+    rsa_with_private_d["d"] = json!("secret-exponent");
+
+    let mut rsa_blank_kid = rsa_jwk("rsa-blank");
+    rsa_blank_kid["kid"] = json!("   ");
+
+    let invalid_documents = [
+        (
+            "AKP key carrying priv",
+            json!({"keys": [rsa_jwk("rsa-key-1"), akp_with_priv]}),
+        ),
+        (
+            "AKP key carrying null priv",
+            json!({"keys": [rsa_jwk("rsa-key-1"), akp_with_null_priv]}),
+        ),
+        (
+            "AKP key missing pub",
+            json!({"keys": [rsa_jwk("rsa-key-1"), akp_without_pub]}),
+        ),
+        (
+            "symmetric oct key beside RSA",
+            json!({"keys": [rsa_jwk("rsa-key-1"), {"kty": "oct", "kid": "sym-1", "k": "c2VjcmV0"}]}),
+        ),
+        (
+            "malformed RSA key missing modulus",
+            json!({"keys": [rsa_jwk("rsa-key-1"), {"kty": "RSA", "kid": "bad-rsa", "e": "AQAB"}]}),
+        ),
+        (
+            "malformed RSA key with short modulus",
+            json!({"keys": [rsa_jwk("rsa-key-1"), {"kty": "RSA", "kid": "tiny-rsa", "n": "sXch", "e": "AQAB"}]}),
+        ),
+        (
+            "RSA key carrying private component d",
+            json!({"keys": [rsa_jwk("rsa-key-1"), rsa_with_private_d]}),
+        ),
+        (
+            "blank whitespace kid",
+            json!({"keys": [rsa_jwk("rsa-key-1"), rsa_blank_kid]}),
+        ),
+        (
+            "AKP key colliding on kid with RSA key",
+            json!({"keys": [rsa_jwk("rsa-key-1"), rfc9964_akp_jwk("rsa-key-1")]}),
+        ),
+    ];
+
+    for (label, document) in invalid_documents {
+        fixture.replace(document.to_string());
+        assert_eq!(
+            refresh(&provider).unwrap_err().kind(),
+            AuthenticationErrorKind::Unavailable,
+            "expected fail-closed refresh for {label}"
+        );
+    }
+
+    // The previous verified key set remains intact after every failed refresh.
+    assert_eq!(
+        provider
+            .authenticate_bearer(&token("rsa-key-1", claims(1_100)))
+            .unwrap()
+            .subject(),
+        "user-7"
+    );
+}
+
 #[test]
 fn unknown_key_id_requests_a_rate_limited_jwks_refresh() {
     let fixture = JwksFixture::start(jwks("key-a"));
@@ -1889,6 +2014,11 @@ fn single_pass_protected_header_validation_rejects_crit_duplicates_and_oversized
     let oversized = format!("{}.payload.sig", "A".repeat(MAX_PROTECTED_HEADER_BYTES + 1));
     assert!(parse_protected_header(&oversized).is_err());
     assert!(refuse_protected_header(&oversized));
+    assert!(refuse_bearer_token(&oversized));
+    assert!(refuse_bearer_token(&format!(
+        "{}.payload.sig",
+        "A".repeat(MAX_BEARER_TOKEN_BYTES)
+    )));
 }
 
 #[test]
@@ -1997,5 +2127,245 @@ fn concurrent_role_scope_commits_preserve_generation_and_snapshot_agreement() {
     assert_eq!(
         principal.authority_generation(),
         provider.authority_generation()
+    );
+}
+
+fn rsa_jwk_with_alg(kid: &str, alg: Algorithm) -> JsonValue {
+    let key = EncodingKey::from_rsa_pem(RSA_PRIVATE_KEY.as_bytes()).unwrap();
+    let mut jwk = Jwk::from_encoding_key(&key, alg).unwrap();
+    jwk.common.key_id = Some(kid.to_owned());
+    jwk.common.public_key_use = Some(PublicKeyUse::Signature);
+    serde_json::to_value(jwk).unwrap()
+}
+
+fn token_with_alg(kid: &str, alg: Algorithm, claims: JsonValue) -> String {
+    let mut header = Header::new(alg);
+    header.kid = Some(kid.to_owned());
+    encode(
+        &header,
+        &claims,
+        &EncodingKey::from_rsa_pem(RSA_PRIVATE_KEY.as_bytes()).unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn configured_allowed_algorithms_enforce_per_key_algorithm_binding() {
+    // Empty allowed_algorithms fails configuration validation.
+    let empty = JwksAuthenticationConfig::new(
+        "https://issuer.test/jwks",
+        "https://issuer.test",
+        ["graphql-router"],
+    )
+    .unwrap()
+    .with_allowed_algorithms([]);
+    assert_eq!(
+        JwksAuthenticationProvider::new(empty).unwrap_err().kind(),
+        RouterErrorKind::InvalidConfiguration
+    );
+
+    let fixture = JwksFixture::start(
+        json!({
+            "keys": [
+                rsa_jwk_with_alg("rsa-256", Algorithm::RS256),
+                rsa_jwk_with_alg("rsa-384", Algorithm::RS384),
+                rsa_jwk_with_alg("rsa-512", Algorithm::RS512),
+                rfc9964_akp_jwk("mldsa-rot-1"),
+            ]
+        })
+        .to_string(),
+    );
+    let clock = Arc::new(TestClock::at(1_000));
+    let config =
+        JwksAuthenticationConfig::new(fixture.url(), "https://issuer.test", ["graphql-router"])
+            .unwrap()
+            .with_allowed_algorithms([JwsAlgorithm::Rs256, JwsAlgorithm::Rs384])
+            .with_cache_ttl(Duration::from_secs(60))
+            .with_refresh_interval(Duration::from_secs(5))
+            .with_clock(clock)
+            .allow_insecure_loopback_http_for_development(true);
+    assert_eq!(
+        config.allowed_algorithms(),
+        &[JwsAlgorithm::Rs256, JwsAlgorithm::Rs384]
+    );
+    let provider = JwksAuthenticationProvider::new(config).unwrap();
+    initialize(&provider).unwrap();
+
+    // Both configured algorithms verify under their own keys.
+    assert_eq!(
+        provider
+            .authenticate_bearer(&token_with_alg("rsa-256", Algorithm::RS256, claims(1_100)))
+            .unwrap()
+            .subject(),
+        "user-7"
+    );
+    assert_eq!(
+        provider
+            .authenticate_bearer(&token_with_alg("rsa-384", Algorithm::RS384, claims(1_100)))
+            .unwrap()
+            .subject(),
+        "user-7"
+    );
+
+    // Algorithm confusion across allowed algorithms is refused: rsa-256 cannot
+    // verify an RS384 token, and rsa-384 cannot verify an RS256 token.
+    assert_eq!(
+        provider
+            .authenticate_bearer(&token_with_alg("rsa-256", Algorithm::RS384, claims(1_100)))
+            .unwrap_err()
+            .kind(),
+        AuthenticationErrorKind::InvalidCredential
+    );
+    assert_eq!(
+        provider
+            .authenticate_bearer(&token_with_alg("rsa-384", Algorithm::RS256, claims(1_100)))
+            .unwrap_err()
+            .kind(),
+        AuthenticationErrorKind::InvalidCredential
+    );
+
+    // An unconfigured algorithm (RS512) is refused even though the JWKS carried it.
+    assert_eq!(
+        provider
+            .authenticate_bearer(&token_with_alg("rsa-512", Algorithm::RS512, claims(1_100)))
+            .unwrap_err()
+            .kind(),
+        AuthenticationErrorKind::InvalidCredential
+    );
+}
+
+#[cfg(feature = "auth-agql")]
+#[test]
+fn signed_role_scope_catalogue_verifies_under_configured_non_rs256_algorithm() {
+    let keys = JwksFixture::start(
+        json!({
+            "keys": [
+                rsa_jwk_with_alg("rsa-384", Algorithm::RS384),
+                rfc9964_akp_jwk("mldsa-rot-1"),
+            ]
+        })
+        .to_string(),
+    );
+    let raw_catalogue = RoleScopeCatalogue::new(
+        "revision-agility",
+        [RoleScopeDefinition::new("inventory.read")],
+        [RoleScopeGrant::new(
+            "inventory-operator",
+            "Inventory operator",
+            ["inventory.read"],
+        )],
+    );
+    let cat_claims = RoleScopeCatalogueClaims::new(
+        raw_catalogue.clone(),
+        "https://issuer.test",
+        "role-catalogue-clients",
+        1_000,
+        1_100,
+    );
+    let signature = token_with_alg(
+        "rsa-384",
+        Algorithm::RS384,
+        serde_json::to_value(cat_claims).unwrap(),
+    );
+    let catalogue = JwksFixture::start(
+        serde_json::to_string(&SignedRoleScopeCatalogue::new(raw_catalogue, signature)).unwrap(),
+    );
+    let role_scope = RoleScopeCatalogueConfig::new(catalogue.url(), "role-catalogue-clients")
+        .unwrap()
+        .with_cache_ttl(Duration::from_secs(10))
+        .allow_insecure_loopback_http_for_development(true);
+    let config =
+        JwksAuthenticationConfig::new(keys.url(), "https://issuer.test", ["graphql-router"])
+            .unwrap()
+            .with_allowed_algorithms([JwsAlgorithm::Rs256, JwsAlgorithm::Rs384])
+            .with_cache_ttl(Duration::from_secs(100))
+            .with_refresh_interval(Duration::from_secs(5))
+            .with_clock(Arc::new(TestClock::at(1_000)))
+            .allow_insecure_loopback_http_for_development(true)
+            .with_role_scope_catalogue(role_scope);
+    let provider = JwksAuthenticationProvider::new(config).unwrap();
+    initialize(&provider).unwrap();
+    refresh_catalogue(&provider).unwrap();
+
+    let bearer = token_with_alg(
+        "rsa-384",
+        Algorithm::RS384,
+        json!({
+            "sub": "user-7",
+            "iss": "https://issuer.test",
+            "aud": "graphql-router",
+            "exp": 1_100,
+            "authorization_roles": ["inventory-operator"],
+        }),
+    );
+    assert_eq!(
+        provider.authenticate_bearer(&bearer).unwrap().scopes(),
+        &["inventory.read"]
+    );
+}
+
+#[test]
+fn pq_sized_16kb_authorization_header_and_mixed_rotation_jwks_pass_size_guards() {
+    // Default HTTP request header limit and bearer token ceiling both comfortably
+    // accommodate >= 16 KiB headers/tokens (ML-DSA-65 ~4.9 KB, ML-DSA-87 ~6.7 KB).
+    let limits = crate::RequestLimits::default();
+    assert!(limits.max_request_header_bytes >= 16 * 1024);
+    const { assert!(MAX_BEARER_TOKEN_BYTES >= 16 * 1024) };
+
+    // A mixed rotation JWKS with RSA keys and multiple ~3.5 KiB ML-DSA-87 AKP keys
+    // fits comfortably within MAX_JWKS_KEYS (128) and DEFAULT_MAX_JWKS_BYTES (1 MiB).
+    let mut mixed_keys = vec![rsa_jwk("rsa-old"), rsa_jwk("rsa-new")];
+    for idx in 0..8 {
+        mixed_keys.push(json!({
+            "kty": "AKP",
+            "alg": "ML-DSA-87",
+            "use": "sig",
+            "kid": format!("mldsa87-{idx}"),
+            "pub": "A".repeat(3_456),
+        }));
+    }
+    let mixed_document = json!({"keys": mixed_keys}).to_string();
+    assert!(mixed_document.len() > 28 * 1024);
+    assert!(mixed_document.len() < DEFAULT_MAX_JWKS_BYTES);
+
+    let fixture = JwksFixture::start(mixed_document);
+    let clock = Arc::new(TestClock::at(1_000));
+    let provider = provider(&fixture, clock, LegacyScopeClaims::Reject);
+    initialize(&provider).unwrap();
+
+    // Build an exactly 16 KiB `Authorization: Bearer <token>` header value.
+    let mut padded_claims = claims(1_100);
+    padded_claims["pq_pad"] = json!("p".repeat(11_900));
+    let mut bearer_token = token("rsa-new", padded_claims.clone());
+    while "Bearer ".len() + bearer_token.len() < 16 * 1024 {
+        let current = padded_claims["pq_pad"].as_str().unwrap().len();
+        padded_claims["pq_pad"] = json!("p".repeat(current + 12));
+        bearer_token = token("rsa-new", padded_claims.clone());
+    }
+    let authorization_header = format!("Bearer {bearer_token}");
+    assert!(
+        authorization_header.len() >= 16 * 1024
+            && authorization_header.len() <= limits.max_request_header_bytes,
+        "header length {}",
+        authorization_header.len()
+    );
+    let extracted = crate::server::strict_bearer_token(&authorization_header)
+        .expect("16 KiB Authorization: Bearer header must pass strict bearer parser");
+    assert_eq!(
+        provider.authenticate_bearer(extracted).unwrap().subject(),
+        "user-7"
+    );
+
+    // Oversized bearer token exceeding MAX_BEARER_TOKEN_BYTES fails closed.
+    let mut oversize_claims = claims(1_100);
+    oversize_claims["pq_pad"] = json!("p".repeat(MAX_BEARER_TOKEN_BYTES));
+    let oversize_token = token("rsa-new", oversize_claims);
+    assert!(oversize_token.len() > MAX_BEARER_TOKEN_BYTES);
+    assert_eq!(
+        provider
+            .authenticate_bearer(&oversize_token)
+            .unwrap_err()
+            .kind(),
+        AuthenticationErrorKind::InvalidCredential
     );
 }
