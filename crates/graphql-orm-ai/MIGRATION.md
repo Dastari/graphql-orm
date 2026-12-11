@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.401.0 to 0.413.0: internal module decomposition of `orm_checkpoints` (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- `src/orm_checkpoints.rs` (2,917 -> 51 lines) is now a thin Rust 2018+ module
+  root with explicit visibility-preserving re-exports and 11 new cohesive
+  private submodules (`adoption`, `payloads`, `persist`, `service`,
+  `stateless_replay`, `supervised_adopt`, `supervised_persist`,
+  `supervised_turn`, `tool_batch_adopt`, `types`, `validation`) alongside the
+  existing untouched `native` and `tool_media` submodules under
+  `src/orm_checkpoints/` (no glob re-exports, no `mod.rs`, no effective
+  visibility widened).
+
 ## 0.400.0 to 0.401.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature

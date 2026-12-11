@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.413.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes `src/orm_checkpoints.rs` (2,917 -> 51 lines) into
+  a thin Rust 2018+ module root with explicit visibility-preserving re-exports
+  (no glob re-exports, no `mod.rs`) and 11 cohesive private submodules
+  (`adoption`, `payloads`, `persist`, `service`, `stateless_replay`,
+  `supervised_adopt`, `supervised_persist`, `supervised_turn`,
+  `tool_batch_adopt`, `types`, `validation`) alongside the existing untouched
+  `native` and `tool_media` submodules under `src/orm_checkpoints/`. No
+  effective visibility widened, and no public Rust API, SemVer, GraphQL SDL,
+  serde, feature-gate, persistence, or behavioral changes.
+  [Migration](MIGRATION.md#04010-to-04130-internal-module-decomposition-of-orm_checkpoints-506)
+
 ## Unreleased - 0.401.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
