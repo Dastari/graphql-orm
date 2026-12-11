@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.401.0 to 0.415.0: internal `orm_configuration` module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- `src/orm_configuration.rs` (3,313 -> 31 lines) is now a thin Rust 2018+ module
+  root with explicit visibility-preserving re-exports (no glob re-exports, no
+  `mod.rs`, no effective visibility widened) and 12 cohesive private production
+  submodules under `src/orm_configuration/` (`audit`, `budget_capacity`,
+  `budget_policies`, `budget_reclamation`, `content_protection`, `credentials`,
+  `provider_profile_policy`, `provider_profiles`, `retention`, `secret_cleanup`,
+  `service`, and `types`), plus `tests` and `tests/fixtures`, while keeping
+  `src/orm_configuration_provider_profile_tests.rs` intact.
+
 ## 0.400.0 to 0.401.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature

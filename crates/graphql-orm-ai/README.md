@@ -10,6 +10,16 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.415.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
+decomposes the internal `orm_configuration.rs` monolith into a thin Rust 2018+
+module root and cohesive private submodules under `src/orm_configuration/`
+(`audit`, `budget_capacity`, `budget_policies`, `budget_reclamation`,
+`content_protection`, `credentials`, `provider_profile_policy`,
+`provider_profiles`, `retention`, `secret_cleanup`, `service`, and `types`)
+with no effective visibility widened and no public Rust API, GraphQL SDL,
+persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#04010-to-04150-internal-orm_configuration-module-decomposition-506).
+
 AI 0.401.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
 splits six oversized internal modules (`grok_acp_provider/registration`,
 `orm_provider_session/validation`, `orm_provider_session/service`,

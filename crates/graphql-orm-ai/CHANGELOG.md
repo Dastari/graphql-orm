@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.415.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes `src/orm_configuration.rs` (3,313 -> 31 lines) into
+  a thin Rust 2018+ module root with explicit visibility-preserving re-exports
+  (no glob re-exports, no `mod.rs`) and cohesive private submodules under
+  `src/orm_configuration/` (`audit`, `budget_capacity`, `budget_policies`,
+  `budget_reclamation`, `content_protection`, `credentials`,
+  `provider_profile_policy`, `provider_profiles`, `retention`, `secret_cleanup`,
+  `service`, `types`, plus unit-test submodules `tests` and `tests/fixtures`),
+  keeping `src/orm_configuration_provider_profile_tests.rs` intact. No effective
+  visibility widened, and no public Rust API, SemVer, GraphQL SDL, serde,
+  feature-gate, persistence, or behavioral changes.
+  [Migration](MIGRATION.md#04010-to-04150-internal-orm_configuration-module-decomposition-506)
+
 ## Unreleased - 0.401.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
