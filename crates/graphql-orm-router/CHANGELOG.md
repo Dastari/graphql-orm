@@ -10,6 +10,36 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.37.0
+
+- **No action (#1470, refs #1462).** Aligns `JwksAuthenticationProvider`
+  ML-DSA (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`) bearer-token validation under
+  the opt-in `pqc` feature with the classical JWKS path so standard
+  non-`agql-auth` OIDC/JWT issuers work alongside `agql-auth` issuers:
+  - **Claim parity:** Verifies RFC 9964 ML-DSA compact JWS signatures directly
+    using the same locked RustCrypto `ml-dsa` 0.1.3 crate (still strictly behind
+    opt-in `pqc`, with zero `ml-dsa` crates in default or `auth-agql` builds),
+    enforcing exact FIPS 204 public-key and signature lengths before lattice
+    arithmetic, the empty RFC 9964 §5 JOSE context string, strict per-key
+    algorithm pinning, and single-pass `crit`/`b64`/`typ` header checks (now
+    also refusing non-boolean/`false` `b64` and duplicate `typ`/`b64` across
+    all algorithms), then
+    runs the shared classical claim validation (`iss`, `sub`, `aud`, `exp`,
+    optional `nbf` with `leeway`, `scope`/`scopes`, and optional
+    `authorization_roles` expansion). `AgqlAuthenticationProvider` and
+    `SignedRoleScopeCatalogue` verification retain `agql-auth`'s strict
+    validation.
+  - **Explicit expiry classification:** Expired ML-DSA bearer tokens now report
+    `"bearer credential is expired"` (matching expired RS256/classical tokens)
+    instead of the generic `"invalid bearer credential"` detail.
+  - **Regression coverage and hygiene:** Adds `pqc` tests for standard
+    non-`agql-auth` ML-DSA-65 bearer tokens alongside `agql-auth` and RS256
+    tokens, explicit expired classification and leeway boundaries, allowlist
+    mismatches failing closed, and RSA↔AKP / AKP↔AKP duplicate-`kid` collisions
+    failing closed; removes the unused `pqc_config` parameter and
+    `#[allow(unused_variables)]` on `validate_jwks`.
+  [Migration](MIGRATION.md#0360-to-0370-align-ml-dsa-jwks-bearer-claim-and-expiry-validation-with-classical-path-1470)
+
 ## Unreleased - 0.36.0 (breaking release)
 
 - **Action needed for direct `agql-auth` consumers (#1462, Stages 3 and 4).**

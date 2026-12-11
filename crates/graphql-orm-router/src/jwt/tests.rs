@@ -2192,6 +2192,12 @@ fn single_pass_protected_header_validation_rejects_crit_duplicates_and_oversized
         r#"{"alg":"RS256","kid":"k1","crit":null}"#,
         r#"{"alg":"RS256","kid":"k1","crit":[]}"#,
         r#"{"alg":"RS256","kid":"k1","crit":["exp"]}"#,
+        r#"{"alg":"RS256","kid":"k1","b64":false}"#,
+        r#"{"alg":"RS256","kid":"k1","b64":null}"#,
+        r#"{"alg":"RS256","kid":"k1","b64":"false"}"#,
+        r#"{"alg":"RS256","kid":"k1","b64":true,"b64":true}"#,
+        r#"{"alg":"RS256","kid":"k1","typ":123}"#,
+        r#"{"alg":"RS256","kid":"k1","typ":"JWT","typ":"JWT"}"#,
         r#"{"alg":"RS256","alg":"RS256","kid":"k1"}"#,
         r#"{"alg":"RS256","kid":"k1","kid":"k2"}"#,
         r#"{"kid":"k1"}"#,
@@ -3149,6 +3155,464 @@ gcbP8qiO\n\
         initialize(&rs256_only_provider).unwrap();
         assert_eq!(
             refresh_catalogue(&rs256_only_provider).unwrap_err().kind(),
+            AuthenticationErrorKind::Unavailable
+        );
+    }
+
+    /// Deterministic test-only RFC 9964 ML-DSA-65 signer for constructing
+    /// standard non-`agql-auth` OIDC/JWT bearer tokens with arbitrary headers
+    /// and claims. Protects nothing.
+    fn standard_ml_dsa_65_signer(seed_byte: u8) -> (ml_dsa::SigningKey<ml_dsa::MlDsa65>, String) {
+        use ml_dsa::{Keypair as _, MlDsa65, Seed, SigningKey};
+
+        let seed = Seed::from([seed_byte; 32]);
+        let signing = SigningKey::<MlDsa65>::from_seed(&seed);
+        let pub_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(signing.verifying_key().encode());
+        (signing, pub_b64)
+    }
+
+    fn sign_standard_ml_dsa_65_with_header(
+        signing: &ml_dsa::SigningKey<ml_dsa::MlDsa65>,
+        header: JsonValue,
+        payload: JsonValue,
+    ) -> String {
+        let header_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&header).unwrap());
+        let payload_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&payload).unwrap());
+        let signing_input = format!("{header_b64}.{payload_b64}");
+        let signature = signing
+            .expanded_key()
+            .sign_deterministic(signing_input.as_bytes(), &[])
+            .unwrap();
+        let sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signature.encode());
+        format!("{signing_input}.{sig_b64}")
+    }
+
+    fn sign_standard_ml_dsa_65(
+        signing: &ml_dsa::SigningKey<ml_dsa::MlDsa65>,
+        kid: &str,
+        payload: JsonValue,
+    ) -> String {
+        sign_standard_ml_dsa_65_with_header(
+            signing,
+            json!({ "alg": "ML-DSA-65", "typ": "JWT", "kid": kid }),
+            payload,
+        )
+    }
+
+    #[test]
+    fn pqc_standard_non_agql_ml_dsa_jwt_matches_classical_claim_and_expiry_contract() {
+        let now_unix = 1_700_000_000_u64;
+        let (signing_65, pub_65_b64) = standard_ml_dsa_65_signer(0x42);
+        let akp_jwk = json!({
+            "kty": "AKP",
+            "use": "sig",
+            "alg": "ML-DSA-65",
+            "kid": "oidc-mldsa-65",
+            "pub": pub_65_b64,
+        });
+        let agql_issuer = ml_dsa_issuer(
+            JwtSigningConfig::generate_ml_dsa(MlDsaParameterSet::MlDsa65, "agql-mldsa-65").unwrap(),
+            now_unix as i64,
+        );
+        let agql_jwk = first_jwk(&agql_issuer);
+
+        let fixture = JwksFixture::start(
+            json!({
+                "keys": [
+                    rsa_jwk("rsa-k1"),
+                    akp_jwk,
+                    agql_jwk,
+                ]
+            })
+            .to_string(),
+        );
+        let clock = Arc::new(TestClock::at(now_unix));
+        let config =
+            JwksAuthenticationConfig::new(fixture.url(), "https://issuer.test", ["graphql-router"])
+                .unwrap()
+                .with_allowed_algorithms([JwsAlgorithm::Rs256, JwsAlgorithm::MlDsa65])
+                .with_leeway(Duration::from_secs(10))
+                .with_cache_ttl(Duration::from_secs(60))
+                .with_refresh_interval(Duration::from_secs(5))
+                .with_clock(clock.clone())
+                .allow_insecure_loopback_http_for_development(true);
+        let provider = JwksAuthenticationProvider::new(config).unwrap();
+        initialize(&provider).unwrap();
+
+        // Standard non-agql-auth RFC 9964 ML-DSA-65 JWT carrying only standard
+        // RFC 7519 claims (`iss`, `sub`, `aud`, `exp`, `scope`) — no `iat`,
+        // `sid`, `roles`, `typ`, or `purpose`.
+        let standard_token = sign_standard_ml_dsa_65(
+            &signing_65,
+            "oidc-mldsa-65",
+            json!({
+                "iss": "https://issuer.test",
+                "sub": "oidc-user-1",
+                "aud": "graphql-router",
+                "exp": now_unix + 120,
+                "scope": "orders.read orders.write",
+            }),
+        );
+        let principal = provider.authenticate_bearer(&standard_token).unwrap();
+        assert_eq!(principal.subject(), "oidc-user-1");
+        assert_eq!(principal.scopes(), &["orders.read", "orders.write"]);
+        assert_eq!(
+            principal.expires_at(),
+            Some(UNIX_EPOCH + Duration::from_secs(now_unix + 120))
+        );
+
+        // Multi-audience array `aud` matches classical behavior.
+        let multi_aud_token = sign_standard_ml_dsa_65(
+            &signing_65,
+            "oidc-mldsa-65",
+            json!({
+                "iss": "https://issuer.test",
+                "sub": "oidc-user-2",
+                "aud": ["other-api", "graphql-router"],
+                "exp": now_unix + 120,
+            }),
+        );
+        let multi_aud = provider.authenticate_bearer(&multi_aud_token).unwrap();
+        assert_eq!(multi_aud.subject(), "oidc-user-2");
+        assert!(multi_aud.scopes().is_empty());
+
+        // `agql-auth`-issued ML-DSA-65 tokens continue to authenticate cleanly
+        // alongside standard non-`agql-auth` ML-DSA-65 and RS256 tokens.
+        let agql_token = issue_ml_dsa_token(&agql_issuer, "agql-user-1", &["orders.admin"]);
+        let agql_principal = provider.authenticate_bearer(&agql_token).unwrap();
+        assert_eq!(agql_principal.subject(), "agql-user-1");
+        assert_eq!(agql_principal.scopes(), &["orders.admin"]);
+
+        let rs256_token = token("rsa-k1", claims(now_unix + 120));
+        assert_eq!(
+            provider
+                .authenticate_bearer(&rs256_token)
+                .unwrap()
+                .subject(),
+            "user-7"
+        );
+
+        // Expired ML-DSA-65 tokens report the same explicit `"expired"`
+        // classification as expired RS256 tokens (respecting configured leeway).
+        let rs256_expired = provider
+            .authenticate_bearer(&token("rsa-k1", claims(now_unix - 10)))
+            .unwrap_err();
+        let ml_dsa_expired_standard = provider
+            .authenticate_bearer(&sign_standard_ml_dsa_65(
+                &signing_65,
+                "oidc-mldsa-65",
+                json!({
+                    "iss": "https://issuer.test",
+                    "sub": "oidc-user-1",
+                    "aud": "graphql-router",
+                    "exp": now_unix - 10,
+                }),
+            ))
+            .unwrap_err();
+        assert_eq!(
+            ml_dsa_expired_standard.kind(),
+            AuthenticationErrorKind::InvalidCredential
+        );
+        assert_eq!(
+            ml_dsa_expired_standard.detail(),
+            "bearer credential is expired"
+        );
+        assert_eq!(ml_dsa_expired_standard.detail(), rs256_expired.detail());
+
+        // Within leeway (`exp + 10 > now`), token is still accepted.
+        let within_leeway = sign_standard_ml_dsa_65(
+            &signing_65,
+            "oidc-mldsa-65",
+            json!({
+                "iss": "https://issuer.test",
+                "sub": "oidc-user-1",
+                "aud": "graphql-router",
+                "exp": now_unix - 9,
+                "nbf": now_unix + 10,
+            }),
+        );
+        assert_eq!(
+            provider
+                .authenticate_bearer(&within_leeway)
+                .unwrap()
+                .subject(),
+            "oidc-user-1"
+        );
+
+        // Expired `agql-auth`-issued ML-DSA-65 token also reports explicit `"expired"`.
+        let expired_agql_issuer = ml_dsa_issuer(
+            JwtSigningConfig::generate_ml_dsa(MlDsaParameterSet::MlDsa65, "agql-mldsa-65").unwrap(),
+            (now_unix - 1_000) as i64,
+        );
+        let expired_agql_jwk = first_jwk(&expired_agql_issuer);
+        let expired_agql_token =
+            issue_ml_dsa_token(&expired_agql_issuer, "agql-expired", &["orders.read"]);
+        fixture.replace(json!({ "keys": [rsa_jwk("rsa-k1"), expired_agql_jwk] }).to_string());
+        refresh(&provider).unwrap();
+        let ml_dsa_expired_agql = provider
+            .authenticate_bearer(&expired_agql_token)
+            .unwrap_err();
+        assert_eq!(
+            ml_dsa_expired_agql.kind(),
+            AuthenticationErrorKind::InvalidCredential
+        );
+        assert_eq!(ml_dsa_expired_agql.detail(), "bearer credential is expired");
+
+        // Re-install the standard AKP key for claim/header refusal checks.
+        let akp_jwk_again = json!({
+            "kty": "AKP",
+            "use": "sig",
+            "alg": "ML-DSA-65",
+            "kid": "oidc-mldsa-65",
+            "pub": pub_65_b64,
+        });
+        fixture.replace(json!({ "keys": [rsa_jwk("rsa-k1"), akp_jwk_again] }).to_string());
+        refresh(&provider).unwrap();
+
+        // Standard claim and header invariants fail closed identically to classical JWKS.
+        for bad_token in [
+            // Wrong issuer
+            sign_standard_ml_dsa_65(
+                &signing_65,
+                "oidc-mldsa-65",
+                json!({
+                    "iss": "https://other.test",
+                    "sub": "oidc-user-1",
+                    "aud": "graphql-router",
+                    "exp": now_unix + 120,
+                }),
+            ),
+            // Array issuer (RFC 7519 requires single string)
+            sign_standard_ml_dsa_65(
+                &signing_65,
+                "oidc-mldsa-65",
+                json!({
+                    "iss": ["https://issuer.test"],
+                    "sub": "oidc-user-1",
+                    "aud": "graphql-router",
+                    "exp": now_unix + 120,
+                }),
+            ),
+            // Wrong audience
+            sign_standard_ml_dsa_65(
+                &signing_65,
+                "oidc-mldsa-65",
+                json!({
+                    "iss": "https://issuer.test",
+                    "sub": "oidc-user-1",
+                    "aud": "wrong-audience",
+                    "exp": now_unix + 120,
+                }),
+            ),
+            // Missing audience
+            sign_standard_ml_dsa_65(
+                &signing_65,
+                "oidc-mldsa-65",
+                json!({
+                    "iss": "https://issuer.test",
+                    "sub": "oidc-user-1",
+                    "exp": now_unix + 120,
+                }),
+            ),
+            // Immature `nbf` beyond leeway
+            sign_standard_ml_dsa_65(
+                &signing_65,
+                "oidc-mldsa-65",
+                json!({
+                    "iss": "https://issuer.test",
+                    "sub": "oidc-user-1",
+                    "aud": "graphql-router",
+                    "exp": now_unix + 120,
+                    "nbf": now_unix + 11,
+                }),
+            ),
+            // Legacy `scopes` rejected by default
+            sign_standard_ml_dsa_65(
+                &signing_65,
+                "oidc-mldsa-65",
+                json!({
+                    "iss": "https://issuer.test",
+                    "sub": "oidc-user-1",
+                    "aud": "graphql-router",
+                    "exp": now_unix + 120,
+                    "scopes": ["orders.read"],
+                }),
+            ),
+            // RFC 7515 `crit` header extension refused
+            sign_standard_ml_dsa_65_with_header(
+                &signing_65,
+                json!({ "alg": "ML-DSA-65", "typ": "JWT", "kid": "oidc-mldsa-65", "crit": ["exp"] }),
+                json!({
+                    "iss": "https://issuer.test",
+                    "sub": "oidc-user-1",
+                    "aud": "graphql-router",
+                    "exp": now_unix + 120,
+                }),
+            ),
+            // RFC 7797 `b64: false` refused even without `crit`
+            sign_standard_ml_dsa_65_with_header(
+                &signing_65,
+                json!({ "alg": "ML-DSA-65", "typ": "JWT", "kid": "oidc-mldsa-65", "b64": false }),
+                json!({
+                    "iss": "https://issuer.test",
+                    "sub": "oidc-user-1",
+                    "aud": "graphql-router",
+                    "exp": now_unix + 120,
+                }),
+            ),
+        ] {
+            assert_eq!(
+                provider.authenticate_bearer(&bad_token).unwrap_err().kind(),
+                AuthenticationErrorKind::InvalidCredential
+            );
+        }
+
+        // Legacy `scopes` array works when explicitly enabled.
+        let legacy_provider = JwksAuthenticationProvider::new(
+            JwksAuthenticationConfig::new(fixture.url(), "https://issuer.test", ["graphql-router"])
+                .unwrap()
+                .with_allowed_algorithms([JwsAlgorithm::MlDsa65])
+                .with_legacy_scope_claims(LegacyScopeClaims::Accept)
+                .with_cache_ttl(Duration::from_secs(60))
+                .with_refresh_interval(Duration::from_secs(5))
+                .with_clock(clock)
+                .allow_insecure_loopback_http_for_development(true),
+        )
+        .unwrap();
+        initialize(&legacy_provider).unwrap();
+        let legacy_token = sign_standard_ml_dsa_65(
+            &signing_65,
+            "oidc-mldsa-65",
+            json!({
+                "iss": "https://issuer.test",
+                "sub": "oidc-legacy-user",
+                "aud": "graphql-router",
+                "exp": now_unix + 120,
+                "scopes": ["orders.read"],
+            }),
+        );
+        assert_eq!(
+            legacy_provider
+                .authenticate_bearer(&legacy_token)
+                .unwrap()
+                .scopes(),
+            &["orders.read"]
+        );
+    }
+
+    #[test]
+    fn pqc_allowlist_mismatch_and_duplicate_kid_collisions_fail_closed() {
+        let now_unix = 1_700_000_000_u64;
+        let (_, pub_65_a) = standard_ml_dsa_65_signer(0x11);
+        let (_, pub_65_b) = standard_ml_dsa_65_signer(0x22);
+        let akp_jwk_a = json!({
+            "kty": "AKP",
+            "use": "sig",
+            "alg": "ML-DSA-65",
+            "kid": "shared-kid",
+            "pub": pub_65_a,
+        });
+        let akp_jwk_b = json!({
+            "kty": "AKP",
+            "use": "sig",
+            "alg": "ML-DSA-65",
+            "kid": "shared-kid",
+            "pub": pub_65_b,
+        });
+
+        let clock = Arc::new(TestClock::at(now_unix));
+
+        // 1. RS256-only JWKS with ML-DSA-65-only allowlist fails closed.
+        let rsa_only_fixture =
+            JwksFixture::start(json!({ "keys": [rsa_jwk("rsa-k1")] }).to_string());
+        let mldsa_only_provider = JwksAuthenticationProvider::new(
+            JwksAuthenticationConfig::new(
+                rsa_only_fixture.url(),
+                "https://issuer.test",
+                ["graphql-router"],
+            )
+            .unwrap()
+            .with_allowed_algorithms([JwsAlgorithm::MlDsa65])
+            .with_cache_ttl(Duration::from_secs(60))
+            .with_refresh_interval(Duration::from_secs(5))
+            .with_clock(clock.clone())
+            .allow_insecure_loopback_http_for_development(true),
+        )
+        .unwrap();
+        assert_eq!(
+            initialize(&mldsa_only_provider).unwrap_err().kind(),
+            AuthenticationErrorKind::Unavailable
+        );
+
+        // 2. AKP-only JWKS with RS256-only allowlist fails closed.
+        let akp_only_fixture =
+            JwksFixture::start(json!({ "keys": [akp_jwk_a.clone()] }).to_string());
+        let rs256_only_provider = JwksAuthenticationProvider::new(
+            JwksAuthenticationConfig::new(
+                akp_only_fixture.url(),
+                "https://issuer.test",
+                ["graphql-router"],
+            )
+            .unwrap()
+            .with_allowed_algorithms([JwsAlgorithm::Rs256])
+            .with_cache_ttl(Duration::from_secs(60))
+            .with_refresh_interval(Duration::from_secs(5))
+            .with_clock(clock.clone())
+            .allow_insecure_loopback_http_for_development(true),
+        )
+        .unwrap();
+        assert_eq!(
+            initialize(&rs256_only_provider).unwrap_err().kind(),
+            AuthenticationErrorKind::Unavailable
+        );
+
+        // 3. Duplicate `kid` collision between an RSA signing key and an AKP
+        // signing key while both algorithms are allowed fails closed.
+        let rsa_akp_collision_fixture = JwksFixture::start(
+            json!({ "keys": [rsa_jwk("shared-kid"), akp_jwk_a.clone()] }).to_string(),
+        );
+        let mixed_provider = JwksAuthenticationProvider::new(
+            JwksAuthenticationConfig::new(
+                rsa_akp_collision_fixture.url(),
+                "https://issuer.test",
+                ["graphql-router"],
+            )
+            .unwrap()
+            .with_allowed_algorithms([JwsAlgorithm::Rs256, JwsAlgorithm::MlDsa65])
+            .with_cache_ttl(Duration::from_secs(60))
+            .with_refresh_interval(Duration::from_secs(5))
+            .with_clock(clock.clone())
+            .allow_insecure_loopback_http_for_development(true),
+        )
+        .unwrap();
+        assert_eq!(
+            initialize(&mixed_provider).unwrap_err().kind(),
+            AuthenticationErrorKind::Unavailable
+        );
+
+        // 4. Duplicate `kid` collision between two AKP signing keys while
+        // ML-DSA is allowed fails closed.
+        let akp_akp_collision_fixture =
+            JwksFixture::start(json!({ "keys": [akp_jwk_a, akp_jwk_b] }).to_string());
+        let akp_provider = JwksAuthenticationProvider::new(
+            JwksAuthenticationConfig::new(
+                akp_akp_collision_fixture.url(),
+                "https://issuer.test",
+                ["graphql-router"],
+            )
+            .unwrap()
+            .with_allowed_algorithms([JwsAlgorithm::MlDsa65])
+            .with_cache_ttl(Duration::from_secs(60))
+            .with_refresh_interval(Duration::from_secs(5))
+            .with_clock(clock)
+            .allow_insecure_loopback_http_for_development(true),
+        )
+        .unwrap();
+        assert_eq!(
+            initialize(&akp_provider).unwrap_err().kind(),
             AuthenticationErrorKind::Unavailable
         );
     }
