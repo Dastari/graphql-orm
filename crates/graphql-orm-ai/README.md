@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.398.1 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.92.0`) fixes a
+`-D dead_code` Clippy error on deprecated
+`OpenAiProvider::with_entity_reference_delivery_age` in single-provider
+`provider-xai` and `provider-openai-compatible` builds without
+`provider-openai`. See the
+[migration guide](MIGRATION.md#03980-to-03981-single-provider-clippy-dead_code-fix).
+
 AI 0.398.0 (**Action needed**; `AI_SCHEMA_MODULE_VERSION` advances from
 `0.91.0` to `0.92.0`) promotes the `next/breaking` batch onto `main` `0.397.0`
 (`workspace-2026.12.10.4`), adopting `agql-auth` `v0.28.1`

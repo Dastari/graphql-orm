@@ -10,6 +10,15 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.398.1
+
+- **No action (`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Suppresses
+  `-D dead_code` on deprecated
+  `OpenAiProvider::with_entity_reference_delivery_age` when building
+  `provider-xai` or `provider-openai-compatible` without `provider-openai`
+  enabled.
+  [Migration](MIGRATION.md#03980-to-03981-single-provider-clippy-dead_code-fix)
+
 ## Unreleased - 0.398.0 (breaking release promotion)
 
 - **Breaking (Action needed, #1119):** Promotes `next/breaking` into `main` on

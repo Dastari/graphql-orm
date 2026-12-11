@@ -70,7 +70,13 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.324.0**; **`graphql-orm-macros` 0.324.0**; **`graphql-orm-operation-catalog` 0.24.0**; **`graphql-orm-storage` 0.34.0**; **`graphql-orm-backup` 0.44.0**; **`graphql-orm-ai-tool-profiles` 0.53.0**; **`graphql-orm-ai` 0.398.0**; **`graphql-orm-ai-harnesses` 0.7.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.34.0**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.324.0**; **`graphql-orm-macros` 0.324.0**; **`graphql-orm-operation-catalog` 0.24.0**; **`graphql-orm-storage` 0.34.0**; **`graphql-orm-backup` 0.44.0**; **`graphql-orm-ai-tool-profiles` 0.53.0**; **`graphql-orm-ai` 0.398.1**; **`graphql-orm-ai-harnesses` 0.7.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.34.0**.
+
+- **No action** — AI 0.398.1 (`AI_SCHEMA_MODULE_VERSION` remains `0.92.0`)
+  fixes a `-D dead_code` Clippy error on deprecated
+  `OpenAiProvider::with_entity_reference_delivery_age` when building
+  `provider-xai` or `provider-openai-compatible` without `provider-openai`.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#03980-to-03981-single-provider-clippy-dead_code-fix)
 
 - **Action needed** (ORM/macros 0.324.0, operation catalog 0.24.0, storage
   0.34.0, backup 0.44.0, AI tool profiles 0.53.0, AI 0.398.0, AI harnesses
