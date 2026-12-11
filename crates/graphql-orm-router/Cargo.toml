@@ -13,7 +13,7 @@ method = "git-full-revision"
 
 [features]
 default = []
-auth-agql = ["dep:agql-auth"]
+auth-agql = ["dep:agql-auth", "dep:time"]
 
 [dependencies]
 agql-auth = { workspace = true, optional = true }
@@ -37,6 +37,7 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 subtle = "2.6"
 thiserror = { workspace = true }
+time = { version = "0.3", optional = true }
 tracing = { workspace = true }
 url = { workspace = true }
 

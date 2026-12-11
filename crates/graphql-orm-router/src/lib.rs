@@ -98,8 +98,8 @@ pub use auth::{
     ExactScopeMatcher, ScopeMatcher,
 };
 pub use jwt::{
-    AuthenticationClock, JwksAuthenticationConfig, JwksAuthenticationProvider, LegacyScopeClaims,
-    RoleScopeCatalogueConfig, SystemAuthenticationClock,
+    AuthenticationClock, JwksAuthenticationConfig, JwksAuthenticationProvider, JwsAlgorithm,
+    LegacyScopeClaims, RoleScopeCatalogueConfig, SystemAuthenticationClock,
 };
 pub use lifecycle::{
     RouterHandle, RouterStatus, SchemaRefreshOutcome, SubgraphRuntimeState, SubgraphSourceKind,

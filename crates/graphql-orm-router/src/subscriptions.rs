@@ -4254,4 +4254,129 @@ mod tests {
         assert_eq!(make(1024), 1024);
         assert_eq!(make(100_000), MAX_BRIDGE_QUEUE_CAPACITY);
     }
+
+    #[ntex::test]
+    async fn pq_sized_16kb_connection_init_payload_passes_and_oversize_fails_closed() {
+        use hive_router::ntex::{
+            codec::{Decoder as _, Encoder as _},
+            util::{BytePageSize, BytePages, BytesMut},
+        };
+
+        let config = SubscriptionConfig::default();
+        assert!(
+            config.max_client_message_bytes >= 16 * 1024,
+            "default max_client_message_bytes ({}) must comfortably fit >= 16 KiB PQ connection_init payloads",
+            config.max_client_message_bytes
+        );
+
+        let client_codec = ntex_ws::Codec::new().client_mode();
+        let server_codec = ntex_ws::Codec::new().max_size(config.max_client_message_bytes);
+        let encode_client_frame = |text: String| {
+            let mut pages = BytePages::new(BytePageSize::default());
+            client_codec
+                .encodev(ws::Message::Text(text.into()), &mut pages)
+                .expect("client codec should encode test frame");
+            let mut wire = BytesMut::with_capacity(pages.len());
+            while let Some(page) = pages.take() {
+                wire.extend_from_slice(&page.freeze());
+            }
+            wire
+        };
+
+        // Build a 16 KiB graphql-transport-ws `connection_init` frame carrying a
+        // PQ-sized bearer token in `payload.authorization`, and verify it passes
+        // through the real bounded WebSocket server codec and auth extractor.
+        let token_len = 16 * 1024;
+        let pq_token = "A".repeat(token_len);
+        let init_frame = json!({
+            "type": "connection_init",
+            "payload": {
+                "authorization": format!("Bearer {pq_token}"),
+            }
+        });
+        let encoded = init_frame.to_string();
+        assert!(encoded.len() > 16 * 1024);
+        assert!(encoded.len() <= config.max_client_message_bytes);
+
+        let mut wire = encode_client_frame(encoded);
+        let decoded = server_codec
+            .decode(&mut wire)
+            .expect("server codec must accept 16 KiB PQ connection_init frame")
+            .expect("complete frame should decode");
+        let ws::Frame::Text(decoded_bytes) = decoded else {
+            panic!("expected decoded text frame, got {decoded:?}");
+        };
+        let decoded_json: Value = serde_json::from_slice(&decoded_bytes)
+            .expect("decoded connection_init payload should be valid JSON");
+        let auth = connection_init_authorization(&decoded_json)
+            .expect("16 KiB connection_init authorization must extract");
+        assert_eq!(
+            crate::server::strict_bearer_token(auth),
+            Some(pq_token.as_str())
+        );
+
+        // Drive both real oversize frame guards with a `connection_init` payload
+        // exceeding `max_client_message_bytes`:
+        // 1) the bounded `ntex_ws::Codec` rejects it with `ProtocolError::Overflow`,
+        // 2) `handle_frame` rejects it with close code 4400 ("Client message is too large").
+        let oversize_token = "A".repeat(config.max_client_message_bytes + 1);
+        let oversize_encoded = json!({
+            "type": "connection_init",
+            "payload": {
+                "authorization": format!("Bearer {oversize_token}"),
+            }
+        })
+        .to_string();
+        assert!(oversize_encoded.len() > config.max_client_message_bytes);
+
+        let mut oversize_wire = encode_client_frame(oversize_encoded.clone());
+        assert!(
+            matches!(
+                server_codec.decode(&mut oversize_wire),
+                Err(ntex_ws::error::ProtocolError::Overflow)
+            ),
+            "bounded WebSocket server codec must fail closed with ProtocolError::Overflow"
+        );
+
+        let gateway = test_gateway();
+        let state = Rc::new(RefCell::new(ConnectionState {
+            gateway,
+            phase: ConnectionPhase::WaitingForInit,
+            internal_sink: None,
+            connection_continuity: None,
+            internal_closed: None,
+            subscribe_gate: Arc::new(hive_router::tokio::sync::Mutex::new(())),
+            pending_early_reply: None,
+            pending_subscribes: BTreeMap::new(),
+            next_pending_subscribe: 0,
+            operations: BTreeMap::new(),
+            internal_to_public: HashMap::new(),
+            next_operation: 0,
+            permit: None,
+            authority: None,
+            public_sink: None,
+            local_loss: hive_router::tokio::sync::watch::channel(0).0,
+            last_activity: Instant::now(),
+        }));
+        let (client_io, _server_io) = hive_router::ntex::io::testing::IoTest::create();
+        let io = hive_router::ntex::io::Io::new(client_io, SharedCfg::default());
+        let sink = PublicWsSink::new(io.get_ref(), server_codec);
+
+        let reply = handle_frame(
+            ws::Frame::Text(oversize_encoded.into()),
+            sink,
+            state.clone(),
+        )
+        .await
+        .expect("handle_frame should return a protocol close message rather than an IO error");
+        let Some(ws::Message::Close(Some(reason))) = reply else {
+            panic!("oversize connection_init frame must close the connection, got {reply:?}");
+        };
+        assert_eq!(reason.code, 4400_u16.into());
+        assert_eq!(
+            reason.description.as_deref(),
+            Some("Client message is too large")
+        );
+        assert_eq!(state.borrow().phase, ConnectionPhase::Closed);
+    }
 }

@@ -17,9 +17,9 @@ use agql_auth::{HierarchicalScopeMatch, HierarchicalScopeOptions};
 use crate::AgqlScopeMatcher;
 use crate::{
     AdminConfig, AuthenticationProvider, ByteRoute, ExactScopeMatcher, JwksAuthenticationConfig,
-    JwksAuthenticationProvider, LegacyScopeClaims, NetworkCidr, NetworkPolicy, NodeLookupConfig,
-    RequestLimits, RoleScopeCatalogueConfig, RouterConfig, RouterError, RouterErrorKind,
-    RouterLogLevel, RouterTelemetryConfig, StaticSubgraph, SubgraphErrorLogConfig,
+    JwksAuthenticationProvider, JwsAlgorithm, LegacyScopeClaims, NetworkCidr, NetworkPolicy,
+    NodeLookupConfig, RequestLimits, RoleScopeCatalogueConfig, RouterConfig, RouterError,
+    RouterErrorKind, RouterLogLevel, RouterTelemetryConfig, StaticSubgraph, SubgraphErrorLogConfig,
     SubgraphErrorMasking, SubscriptionConfig, TrustedSubgraph,
 };
 
@@ -326,6 +326,7 @@ struct FileAuthentication {
     jwks_url: String,
     issuer: String,
     audiences: Vec<String>,
+    allowed_algorithms: Option<Vec<String>>,
     cache_ttl_seconds: Option<u64>,
     refresh_interval_seconds: Option<u64>,
     request_timeout_ms: Option<u64>,
@@ -352,6 +353,18 @@ impl FileAuthentication {
             authentication.issuer,
             authentication.audiences,
         )?;
+        if let Some(algorithms) = authentication.allowed_algorithms {
+            let mut parsed = Vec::with_capacity(algorithms.len());
+            for name in algorithms {
+                let algorithm = JwsAlgorithm::from_jws_name(&name).ok_or_else(|| {
+                    invalid(format!(
+                        "authentication allowedAlgorithms contains unsupported algorithm `{name}`"
+                    ))
+                })?;
+                parsed.push(algorithm);
+            }
+            jwks = jwks.with_allowed_algorithms(parsed);
+        }
         if let Some(seconds) = authentication.cache_ttl_seconds {
             jwks = jwks.with_cache_ttl(Duration::from_secs(seconds));
         }
@@ -1793,5 +1806,48 @@ mod tests {
             })
             .unwrap_err();
         assert!(error.to_string().contains("must not be the bare wildcard"));
+    }
+
+    #[test]
+    fn file_authentication_allowed_algorithms_accepts_asymmetric_and_refuses_symmetric_or_empty() {
+        let environment =
+            |name: &str| Ok((name == "PRODUCTS_SCHEMA_TOKEN").then(|| "Bearer secret".to_owned()));
+
+        let with_algs = |algs_json: &str| {
+            let replaced = FILE.replacen(
+                "\"audiences\": [\"router\"]",
+                &format!("\"audiences\": [\"router\"], \"allowedAlgorithms\": {algs_json}"),
+                1,
+            );
+            assert_ne!(replaced, FILE, "fixture must contain audiences field");
+            replaced
+        };
+
+        // Valid asymmetric algorithm list builds cleanly.
+        assert!(
+            RouterFileConfig::from_json(&with_algs(r#"["RS256", "RS384", "ES256", "EdDSA"]"#))
+                .unwrap()
+                .into_router_config_with(environment)
+                .is_ok()
+        );
+
+        // Empty list, symmetric HMAC, `none`, and unknown names fail closed.
+        for bad in [
+            r#"[]"#,
+            r#"["HS256"]"#,
+            r#"["RS256", "HS512"]"#,
+            r#"["none"]"#,
+            r#"["ML-DSA-65"]"#,
+        ] {
+            let error = RouterFileConfig::from_json(&with_algs(bad))
+                .unwrap()
+                .into_router_config_with(environment)
+                .unwrap_err();
+            assert_eq!(
+                error.kind(),
+                RouterErrorKind::InvalidConfiguration,
+                "expected InvalidConfiguration for {bad}"
+            );
+        }
     }
 }
