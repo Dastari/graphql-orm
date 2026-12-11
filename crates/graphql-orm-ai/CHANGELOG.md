@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.404.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes `src/providers/ollama.rs` (1,885 -> 10 lines) into
+  a thin Rust 2018+ module root with explicit visibility-preserving re-exports
+  (no glob re-exports, no `mod.rs`), 3 cohesive private submodules (`provider`,
+  `request`, `stream`), and dedicated test submodules (`tests.rs` +
+  `tests/{fixtures,provider,stream}.rs`) under `src/providers/ollama/`. No
+  effective visibility widened, and no public Rust API, SemVer, GraphQL SDL,
+  serde, feature-gate, persistence, or behavioral changes.
+  [Migration](MIGRATION.md#04010-to-04040-internal-module-decomposition-506)
+
 ## Unreleased - 0.401.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

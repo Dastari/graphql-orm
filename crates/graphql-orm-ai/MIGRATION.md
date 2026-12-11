@@ -10,6 +10,19 @@ supersedes: []
 
 # Migration Guide
 
+## 0.401.0 to 0.404.0: internal module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- `src/providers/ollama.rs` (1,885 -> 10 lines) is now a thin Rust 2018+ module
+  root with explicit visibility-preserving re-exports (no glob re-exports, no
+  `mod.rs`, no effective visibility widened), 3 cohesive private submodules
+  (`provider`, `request`, `stream`), and dedicated test submodules (`tests.rs`
+  + `tests/{fixtures,provider,stream}.rs`) under `src/providers/ollama/`.
+
 ## 0.400.0 to 0.401.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
