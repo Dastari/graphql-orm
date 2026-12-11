@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.406.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes `src/tools.rs` (2,163 -> 19 lines) into a thin
+  Rust 2018+ module root with explicit visibility-preserving re-exports (no
+  glob re-exports, no `mod.rs`), 6 cohesive private submodules
+  (`authorization`, `capabilities`, `catalog`, `registration`, `target_policy`,
+  and `validation`), and a dedicated `#[cfg(test)]` `tests` submodule under
+  `src/tools/`. No effective visibility widened, and no public Rust API,
+  SemVer, GraphQL SDL, serde, feature-gate, authorization, disclosure,
+  fingerprint, persistence, or behavioral changes.
+  [Migration](MIGRATION.md#04010-to-04060-internal-tools-module-decomposition)
+
 ## Unreleased - 0.401.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

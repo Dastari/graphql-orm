@@ -10,6 +10,24 @@ supersedes: []
 
 # Migration Guide
 
+## 0.401.0 to 0.406.0: internal `tools` module decomposition
+
+**No action.** Public Rust APIs, GraphQL SDL, tool catalog registration,
+disclosure and target-binding validation, capability projection and
+compilation, generated target policy, current-principal authorization policy
+and decision types, canonical argument hashing, serde representations, error
+variants and messages, feature gates, runtime behavior, and persistence
+schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No
+schema, data, or API migration is needed.
+
+- **Internal decomposition (#506):**
+  - `src/tools.rs` (2,163 -> 19 lines) is now a thin Rust 2018+ module root
+    with explicit visibility-preserving re-exports, 6 cohesive private
+    submodules (`authorization`, `capabilities`, `catalog`, `registration`,
+    `target_policy`, and `validation`), and a dedicated `#[cfg(test)]` `tests`
+    submodule under `src/tools/`. No glob re-exports or `mod.rs` are used, and
+    no effective visibility widened.
+
 ## 0.400.0 to 0.401.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
