@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -70,7 +70,43 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.324.0**; **`graphql-orm-macros` 0.324.0**; **`graphql-orm-operation-catalog` 0.24.0**; **`graphql-orm-storage` 0.34.0**; **`graphql-orm-backup` 0.44.0**; **`graphql-orm-ai-tool-profiles` 0.53.0**; **`graphql-orm-ai` 0.398.1**; **`graphql-orm-ai-harnesses` 0.7.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.34.0**.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.324.0; `graphql-orm-macros` 0.324.0; `graphql-orm-operation-catalog` 0.24.0; **`graphql-orm-storage` 0.35.0**; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.399.0**; `graphql-orm-ai-harnesses` 0.7.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.35.0**.
+
+- **No action** (AI 0.399.0, storage 0.35.0, router 0.35.0, #1463). Enables
+  `rustls/prefer-post-quantum` across the workspace's `aws-lc-rs` TLS client
+  paths (`graphql-orm-ai` `provider-tls-aws-lc`, `graphql-orm-storage` `s3`,
+  and `graphql-orm-router` outbound clients) so TLS 1.3 handshakes prefer
+  hybrid post-quantum `X25519MLKEM768` key exchange with classical `X25519`
+  fallback. Preserves `provider-tls-ring` (`aws-lc`-free) and
+  `provider-tls-native` (`rustls`-free) builds, documents that
+  `provider-tls-ring` cannot negotiate post-quantum key exchange (`ring` has no
+  ML-KEM; `provider-tls-aws-lc` is recommended), and adds in-process loopback
+  TLS regression tests. No database or AI schema-module migration is needed
+  (`AI_SCHEMA_MODULE_VERSION` remains `0.92.0`).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#03981-to-03990-prefer-hybrid-post-quantum-x25519mlkem768-tls-key-exchange-1463) ·
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0340-to-0350-prefer-hybrid-post-quantum-x25519mlkem768-tls-key-exchange-1463) ·
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0340-to-0350-prefer-hybrid-post-quantum-x25519mlkem768-tls-key-exchange-1463)
+
+- **No action** (router 0.35.0, refs #1462 Stages 1, 2 and 5). Hardens
+  `JwksAuthenticationProvider` mixed-JWKS parsing for RFC 9964
+  `kty: "AKP"` rotation keys (cleanly skipping valid public AKP keys alongside
+  usable signing keys while failing closed on AKP-only sets, `"priv"` leaks,
+  `kty: "oct"`, malformed RSA keys, and blank or colliding `kid`s), documents
+  the upgrade hazard for pre-`#486` router artifacts before any issuer
+  publishes an AKP key, adds configurable asymmetric `JwsAlgorithm` /
+  `authentication.allowedAlgorithms` (default `RS256`) and delegates `auth-agql`
+  signed role-scope catalogue verification to
+  `agql_auth::SignedRoleScopeCatalogue::verify_with_key_resolver`, and enforces
+  a 32 KiB direct bearer-token ceiling while verifying >= 16 KiB PQ token,
+  WebSocket `connection_init`, and mixed-JWKS sizing. `validate_jwks` also
+  fails closed on non-object entries and entries missing `kty`.
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0340-to-0350-mixed-jwks-akp-hardening-algorithm-agility-prep-and-pq-size-bounds-1462)
+
+### workspace-2026.12.11.1
+
+Commit `bde6f35325d3` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.11.1)
+
+Packages (changed in bold): **`graphql-orm` 0.324.0**; **`graphql-orm-macros` 0.324.0**; **`graphql-orm-operation-catalog` 0.24.0**; **`graphql-orm-storage` 0.34.0**; **`graphql-orm-backup` 0.44.0**; **`graphql-orm-ai-tool-profiles` 0.53.0**; **`graphql-orm-ai` 0.398.1**; **`graphql-orm-ai-harnesses` 0.7.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.34.0**.
 
 - **No action** — AI 0.398.1 (`AI_SCHEMA_MODULE_VERSION` remains `0.92.0`)
   fixes a `-D dead_code` Clippy error on deprecated

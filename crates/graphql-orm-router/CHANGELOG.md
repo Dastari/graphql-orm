@@ -3,12 +3,58 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-11
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.35.0
+
+- **No action (#1463).** Enables `rustls/prefer-post-quantum` alongside
+  `aws-lc-rs` so every outbound router TLS client (schema fetch, JWKS fetch,
+  network-pinned dynamic endpoint clients, byte-route upstream proxies, and
+  Hive subgraph HTTP/WebSocket clients initialized via
+  `hive_router::init_rustls_crypto_provider`) offers hybrid post-quantum
+  `X25519MLKEM768` key exchange first while retaining classical `X25519`
+  fallback. Adds in-process loopback TLS regression tests covering
+  `X25519MLKEM768` negotiation and `X25519` fallback. (The router's own public,
+  administrative, and Prometheus listeners remain plain HTTP; no TLS listener
+  is terminated in-process.)
+  [Migration](MIGRATION.md#0340-to-0350-prefer-hybrid-post-quantum-x25519mlkem768-tls-key-exchange-1463)
+
+- **No action** (refs #1462, Stages 1, 2 and 5). Prepares `graphql-orm-router` for post-quantum ML-DSA (`agql-auth` 0.29 /
+  RFC 9964 `kty: "AKP"`) tokens, mixed JWKS rotation, algorithm-agile
+  verification, and PQ token/JWKS size ceilings on top of `agql-auth` `v0.28.1`:
+  - **Older-artifact mixed-JWKS hazard:** Router artifacts built before the
+    `#486` JWKS fix reject the entire JWKS when an issuer publishes any
+    non-RS256 key (including an RFC 9964 `kty: "AKP"` rotation key). Upgrade
+    older router binaries before any issuer publishes an AKP key.
+  - **Hardened mixed-JWKS validation:** `JwksAuthenticationProvider` inspects
+    raw JWK JSON objects before deserialization, cleanly skipping valid public
+    RFC 9964 `kty: "AKP"` keys beside usable signing keys while failing closed
+    on AKP-only JWKS, `kty: "AKP"` carrying `"priv"`, `kty: "oct"` symmetric
+    keys, HMAC algorithms, classical private key components, malformed RSA keys
+    (including moduli under 2048 bits), blank `kid`s, and duplicate signing
+    `kid`s (including collisions between RSA and AKP keys).
+    `validate_jwks` now also fails closed on non-object JWKS entries, entries
+    missing `kty`, and unknown `kty` entries declaring a classical, encryption,
+    or `none` `alg`, matching `agql-auth` `0.28.1`.
+  - **Algorithm agility & `agql-auth` delegation:** Adds router-owned
+    `#[non_exhaustive]` `JwsAlgorithm`, `JwksAuthenticationConfig::with_allowed_algorithms`
+    (default `[JwsAlgorithm::Rs256]`), and file-config
+    `authentication.allowedAlgorithms`, pinning each JWKS key to its own
+    algorithm to prevent algorithm confusion. Under `auth-agql`, delegates
+    signed role-scope catalogue verification to
+    `agql_auth::SignedRoleScopeCatalogue::verify_with_key_resolver` while
+    retaining pre-verification `crit` and protected-header byte guards.
+  - **PQ token & JWKS size bounds:** Bounds direct bearer verification at
+    32 KiB (`MAX_BEARER_TOKEN_BYTES`) across `JwksAuthenticationProvider` and
+    `AgqlAuthenticationProvider` while confirming default HTTP header (64 KiB),
+    WebSocket `connection_init` (64 KiB), and JWKS (1 MiB / 128 keys) ceilings
+    comfortably accommodate >= 16 KiB PQ tokens and multi-key AKP rotations.
+  [Migration](MIGRATION.md#0340-to-0350-mixed-jwks-akp-hardening-algorithm-agility-prep-and-pq-size-bounds-1462)
 
 ## Unreleased - 0.34.0 (breaking release)
 

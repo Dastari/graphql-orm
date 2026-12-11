@@ -1512,3 +1512,125 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod pqc_tls_tests {
+    use std::io::Write;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use rustls::NamedGroup;
+    use rustls::crypto::{CryptoProvider, SupportedKxGroup};
+
+    use crate::{BlobStore, S3StorageBackend, S3StorageConfig};
+
+    async fn negotiate_s3_client_against_local_server(
+        server_kx_groups: Vec<&'static dyn SupportedKxGroup>,
+    ) -> NamedGroup {
+        let generated =
+            rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).expect("test cert");
+        let certificate = rustls::pki_types::CertificateDer::from(generated.cert.der().to_vec());
+        let key =
+            rustls::pki_types::PrivateKeyDer::Pkcs8(generated.key_pair.serialize_der().into());
+        let provider = CryptoProvider {
+            kx_groups: server_kx_groups,
+            ..rustls::crypto::aws_lc_rs::default_provider()
+        };
+        let server_config = Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+                .with_safe_default_protocol_versions()
+                .expect("server protocol versions")
+                .with_no_client_auth()
+                .with_single_cert(vec![certificate], key)
+                .expect("server certificate"),
+        );
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("S3 client connects");
+            // Drop the listener immediately so any SDK retry fails fast after
+            // this handshake completes.
+            drop(listener);
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("read timeout");
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .expect("write timeout");
+            let mut connection =
+                rustls::ServerConnection::new(server_config).expect("server connection");
+            // Drive the handshake until the client finishes key exchange and
+            // rejects the untrusted self-signed certificate.
+            let mut io_result = Ok((0, 0));
+            while connection.is_handshaking() {
+                io_result = connection.complete_io(&mut stream);
+                if io_result.is_err() {
+                    break;
+                }
+            }
+            let _ = stream.flush();
+            let negotiated = connection
+                .negotiated_key_exchange_group()
+                .expect("negotiated key exchange group")
+                .name();
+            if let Err(error) = io_result
+                && let Some(rustls::Error::AlertReceived(alert)) =
+                    error.get_ref().and_then(|inner| inner.downcast_ref())
+            {
+                assert!(
+                    matches!(
+                        alert,
+                        rustls::AlertDescription::BadCertificate
+                            | rustls::AlertDescription::UnknownCA
+                            | rustls::AlertDescription::CertificateUnknown
+                    ),
+                    "expected certificate verification alert after key exchange, got {alert:?}"
+                );
+            }
+            negotiated
+        });
+
+        let backend = S3StorageBackend::new(S3StorageConfig {
+            endpoint_url: format!("https://127.0.0.1:{port}"),
+            region: "us-east-1".to_string(),
+            bucket: "pqc-tls-test".to_string(),
+            key_prefix: None,
+            access_key_id: "test-access-key".to_string(),
+            secret_access_key: "test-secret-key".into(),
+            path_style: true,
+        })
+        .with_connect_timeout(Duration::from_secs(5))
+        .with_read_timeout(Duration::from_secs(5))
+        .with_operation_attempt_timeout(Duration::from_secs(5));
+
+        let result = backend.head_blob("probe").await;
+        assert!(
+            result.is_err(),
+            "S3 client must refuse an untrusted self-signed certificate"
+        );
+        server.join().expect("server thread")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn s3_client_prefers_x25519mlkem768_key_exchange() {
+        // Put classical X25519 first on the server with default client-order
+        // preference so X25519MLKEM768 is negotiated only when the client
+        // prefers it over X25519.
+        let negotiated = negotiate_s3_client_against_local_server(vec![
+            rustls::crypto::aws_lc_rs::kx_group::X25519,
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+        ])
+        .await;
+        assert_eq!(negotiated, NamedGroup::X25519MLKEM768);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn s3_client_falls_back_to_classical_x25519_key_exchange() {
+        let negotiated = negotiate_s3_client_against_local_server(vec![
+            rustls::crypto::aws_lc_rs::kx_group::X25519,
+        ])
+        .await;
+        assert_eq!(negotiated, NamedGroup::X25519);
+    }
+}

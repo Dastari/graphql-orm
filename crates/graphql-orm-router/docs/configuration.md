@@ -53,7 +53,7 @@ The public field-level source contracts are:
 | [`RouterTelemetryConfig`](../src/config.rs) | Log and optional Prometheus listener settings. |
 | [`AdminConfig`](../src/config.rs) | Separate authenticated administration listener and scopes. |
 | [`ByteRoute`](../src/byte_route.rs) | One opt-in streamed `GET`/`HEAD` path prefix mapped to one static upstream. |
-| [`JwksAuthenticationConfig`](../src/jwt.rs) | RS256 public-key verification, issuer/audience, cache, and bounded JWKS fetch. |
+| [`JwksAuthenticationConfig`](../src/jwt.rs) | Asymmetric JWS public-key verification (`RS256` default), allowed algorithms, issuer/audience, cache, and bounded JWKS fetch. |
 | [`RoleScopeCatalogueConfig`](../src/jwt.rs) | Optional signed role-to-scope catalogue retrieval and cache bounds. |
 | [`NetworkPolicy`](../src/network.rs) | Dynamic destination host/port/CIDR/DNS policy. |
 | [`RouterFileConfig`](../src/file_config.rs) | Strict file representation and environment-secret mapping. |
@@ -388,13 +388,22 @@ Federation's planner-owned `_entities` and `_service` are outside the
 descriptor contract.
 
 For programmatic setup, `JwksAuthenticationConfig::new` requires a JWKS URL,
-issuer, and non-empty audiences. It defaults to a 15-minute key cache,
-5-minute refresh interval, 5-second request timeout, 1 MiB JWKS body limit,
-zero clock leeway, rejected legacy scope arrays, HTTPS-only verification, no
-environment proxy, and a 30-second unknown-key refresh cooldown.
-Leeway may not exceed five minutes; insecure HTTP is an explicit loopback-only
-development setting. These fields are configured by the `with_*` methods in
-the [source type](../src/jwt.rs).
+issuer, and non-empty audiences. It defaults to allowed algorithm `RS256`
+(`with_allowed_algorithms` / file-config `authentication.allowedAlgorithms`
+select asymmetric [`JwsAlgorithm`](../src/jwt.rs) values), a 15-minute key
+cache, 5-minute refresh interval, 5-second request timeout, 1 MiB JWKS body
+limit (up to 128 keys), zero clock leeway, rejected legacy scope arrays,
+HTTPS-only verification, no environment proxy, and a 30-second unknown-key
+refresh cooldown. Leeway may not exceed five minutes; insecure HTTP is an
+explicit loopback-only development setting. Valid public RFC 9964 `kty: "AKP"`
+keys in a mixed JWKS are skipped while usable signing keys remain active, while
+AKP-only sets, symmetric `kty: "oct"`, private key material (`"priv"`, `"d"`),
+and malformed classical keys fail closed. Deployments running router artifacts
+built before `#486` must upgrade before any issuer adds a `kty: "AKP"` key to
+its JWKS. Deployments lowering `requestLimits.maxRequestHeaderBytes` (default
+64 KiB) or `subscriptions.maxClientMessageBytes` (default 64 KiB) should leave
+at least 16 KiB for post-quantum ML-DSA bearer tokens. These fields are
+configured by the `with_*` methods in the [source type](../src/jwt.rs).
 
 ### Nested directive authorization
 

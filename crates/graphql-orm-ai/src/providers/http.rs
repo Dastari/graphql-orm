@@ -1,9 +1,13 @@
 //! Shared HTTP client construction for provider adapters.
 //!
 //! The TLS stack is chosen at compile time by exactly one `provider-tls-*`
-//! feature. With `provider-tls-ring` the client is built from an explicit
-//! `ring` crypto provider and the platform certificate verifier, so the
-//! process-wide default rustls provider is neither read nor installed.
+//! feature. With `provider-tls-aws-lc`, `rustls` enables `prefer-post-quantum`
+//! so outbound handshakes prefer hybrid `X25519MLKEM768` key exchange with
+//! classical fallback. With `provider-tls-ring` the client is built from an
+//! explicit `ring` crypto provider and the platform certificate verifier, so
+//! the process-wide default rustls provider is neither read nor installed;
+//! because `ring` has no ML-KEM implementation, `provider-tls-ring` cannot
+//! negotiate post-quantum key exchange.
 
 use std::sync::Arc;
 
@@ -644,6 +648,105 @@ mod tests {
         let offered = server.join().expect("server thread");
         assert!(offered.contains(&b"h2".to_vec()), "{offered:?}");
         assert!(offered.contains(&b"http/1.1".to_vec()), "{offered:?}");
+    }
+}
+
+#[cfg(all(test, feature = "provider-tls-aws-lc"))]
+mod aws_lc_pqc_tests {
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use rustls::NamedGroup;
+    use rustls::crypto::{CryptoProvider, SupportedKxGroup};
+
+    async fn negotiate_against_local_server(
+        server_kx_groups: Vec<&'static dyn SupportedKxGroup>,
+    ) -> NamedGroup {
+        let generated =
+            rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).expect("test cert");
+        let cert_der = generated.cert.der().to_vec();
+        let certificate = rustls::pki_types::CertificateDer::from(cert_der.clone());
+        let key =
+            rustls::pki_types::PrivateKeyDer::Pkcs8(generated.key_pair.serialize_der().into());
+        let provider = CryptoProvider {
+            kx_groups: server_kx_groups,
+            ..rustls::crypto::aws_lc_rs::default_provider()
+        };
+        let mut server_config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .expect("server protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], key)
+            .expect("server certificate");
+        server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let server_config = Arc::new(server_config);
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("client connects");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("read timeout");
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .expect("write timeout");
+            let mut connection =
+                rustls::ServerConnection::new(server_config).expect("server connection");
+            let mut tls = rustls::Stream::new(&mut connection, &mut stream);
+            let mut request = Vec::new();
+            let mut buf = [0_u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let count = tls.read(&mut buf).expect("read HTTP request over TLS");
+                assert!(count > 0, "unexpected EOF before HTTP request headers");
+                request.extend_from_slice(&buf[..count]);
+            }
+            tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .expect("write HTTP response over TLS");
+            tls.flush().expect("flush HTTP response over TLS");
+            connection
+                .negotiated_key_exchange_group()
+                .expect("negotiated key exchange group")
+                .name()
+        });
+
+        let root_cert = reqwest::Certificate::from_der(&cert_der).expect("reqwest root cert");
+        let client = super::client_builder()
+            .expect("builder")
+            .add_root_certificate(root_cert)
+            .timeout(Duration::from_secs(5))
+            .build()
+            .expect("aws-lc client");
+        let response = client
+            .get(format!("https://127.0.0.1:{port}/"))
+            .send()
+            .await
+            .expect("HTTPS request against local rustls server");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(response.text().await.expect("response body"), "ok");
+
+        server.join().expect("server thread")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn aws_lc_client_prefers_x25519mlkem768_key_exchange() {
+        // Put classical X25519 first on the server with default client-order
+        // preference so X25519MLKEM768 is negotiated only when the client
+        // prefers it over X25519.
+        let negotiated = negotiate_against_local_server(vec![
+            rustls::crypto::aws_lc_rs::kx_group::X25519,
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+        ])
+        .await;
+        assert_eq!(negotiated, NamedGroup::X25519MLKEM768);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn aws_lc_client_falls_back_to_classical_x25519_key_exchange() {
+        let negotiated =
+            negotiate_against_local_server(vec![rustls::crypto::aws_lc_rs::kx_group::X25519]).await;
+        assert_eq!(negotiated, NamedGroup::X25519);
     }
 }
 
