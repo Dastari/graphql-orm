@@ -16,7 +16,10 @@ provider TLS clients prefer hybrid post-quantum `X25519MLKEM768` key exchange
 with classical `X25519` fallback (#1463). `provider-tls-ring` remains free of
 `aws-lc-rs`, but cannot negotiate post-quantum key exchange because `ring` has
 no ML-KEM implementation; prefer `provider-tls-aws-lc` when post-quantum TLS
-key exchange is required. See the
+key exchange is required. If the host process installs its own process-wide
+`rustls` crypto provider (such as `ring`), the AI provider clients inherit it
+instead of preferring `X25519MLKEM768` (the `graphql-orm-storage` `s3` client
+builds its own `aws-lc-rs` provider and is unaffected). See the
 [migration guide](MIGRATION.md#03981-to-03990-prefer-hybrid-post-quantum-x25519mlkem768-tls-key-exchange-1463)
 and [TLS stack configuration](docs/configuration.md#provider-tls-stack).
 

@@ -49,7 +49,11 @@ Each `provider-*` feature uses `provider-tls-aws-lc` (rustls with the
 hybrid post-quantum `X25519MLKEM768` key exchange group first and falls back to
 classical `X25519` when a server does not support it. This is the recommended
 TLS stack for provider egress (it builds `aws-lc-sys`, which needs C and
-cmake). A host that must ship a different stack selects `-core` adapters and
+cmake). If the host process installs its own process-wide `rustls` crypto
+provider (such as `ring`), the `provider-tls-aws-lc` clients inherit that
+process provider instead of preferring `X25519MLKEM768` (the
+`graphql-orm-storage` `s3` client builds its own `aws-lc-rs` provider and is
+unaffected). A host that must ship a different stack selects `-core` adapters and
 exactly one TLS feature instead:
 
 ```toml

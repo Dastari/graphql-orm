@@ -13,7 +13,11 @@ supersedes: []
 Version 0.35.0 enables `rustls/prefer-post-quantum` so all outbound router TLS
 clients (schema fetches, JWKS fetches, byte-route upstreams, pinned clients,
 and Hive subgraph clients) prefer hybrid post-quantum `X25519MLKEM768` key
-exchange with classical `X25519` fallback (#1463). See
+exchange with classical `X25519` fallback (#1463). If the host process installs
+its own process-wide `rustls` crypto provider (such as `ring`) before the
+router builds its clients, the router's outbound TLS clients inherit that
+process provider instead of preferring `X25519MLKEM768`; `graphql-orm-storage`'s
+`s3` client explicitly constructs an `aws-lc-rs` provider and is unaffected. See
 [MIGRATION.md](MIGRATION.md#0340-to-0350-prefer-hybrid-post-quantum-x25519mlkem768-tls-key-exchange-1463).
 
 Version 0.35.0 also prepares the router for post-quantum ML-DSA (RFC 9964
