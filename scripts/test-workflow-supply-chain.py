@@ -250,6 +250,87 @@ default = [
                     self.assertNotIn('cargo ', step)
         self.assertEqual(count, 5)
 
+    LANES = ["dependency-audit", "schema-export", "ai-postgres-parity", "s3-security", "sqlserver-security"]
+
+    def test_ci_and_release_call_the_same_shared_lanes(self):
+        for file, ci in [("ci.yml", "true"), ("release.yml", "false")]:
+            workflow = supply_chain.jobs((self.root / ".github/workflows" / file).read_text())
+            for name in self.LANES:
+                with self.subTest(file=file, lane=name):
+                    self.assertEqual(supply_chain.called_workflow(workflow[name]),
+                                     f"./.github/workflows/lane-{name}.yml")
+                    called = (self.root / f".github/workflows/lane-{name}.yml").read_text()
+                    # Swatinem/rust-cache keys its cache on the called job's id.
+                    self.assertEqual(list(supply_chain.jobs(called)), [name])
+                    if "      ci:\n" in called:
+                        self.assertIn(f"      ci: {ci}\n", workflow[name])
+
+    def test_release_lanes_run_the_release_commands(self):
+        release = supply_chain.effective_job(self.root, self.release_job("s3-security"))
+        self.assertIn("          ref: ${{ inputs.target_ref }}\n", release)
+        self.assertIn("run: bash scripts/run-owned-s3-security-tests.sh\n", release)
+        self.assertIn("cargo test -p graphql-orm-storage --locked --features local,s3 --lib", release)
+        self.assertNotIn("inputs.ci", release)
+        self.assertNotIn(supply_chain.CI_ONLY_STEP, release)
+        ci = supply_chain.jobs((self.root / ".github/workflows/ci.yml").read_text())["s3-security"]
+        ci = supply_chain.effective_job(self.root, ci)
+        self.assertIn("run: bash scripts/run-owned-s3-security-tests.sh --nextest\n", ci)
+        self.assertIn(f"      - uses: {supply_chain.CI_ONLY_STEP}\n", ci)
+
+    def test_release_validation_follows_the_schema_export_call(self):
+        self.edit(".github/workflows/lane-schema-export.yml", "run: scripts/check-schema-export.sh", "run: 'true'")
+        self.assertReported("full release validation does not run scripts/check-schema-export.sh")
+
+    def test_calling_jobs_pass_only_a_read_token_and_the_release_commit(self):
+        call = "    uses: ./.github/workflows/lane-s3-security.yml\n"
+        read = "    permissions:\n      contents: read\n" + call
+        ref = call + "    with:\n      ref: ${{ inputs.target_ref }}\n"
+        for old, new, message in [
+            (call, call + "    secrets: inherit\n", "s3-security: calling job must not pass secrets"),
+            (call, call + "    secrets:\n      TOKEN: ${{ secrets.TOKEN }}\n", "s3-security: calling job must not pass secrets"),
+            (read, call, "s3-security: calling job must pass an explicit read-only token"),
+            (read, read.replace("contents: read", "contents: write"),
+             "s3-security: calling job must pass an explicit read-only token"),
+            (read, read.replace(":\n      contents: read", ": write-all"),
+             "s3-security: calling job must pass an explicit read-only token"),
+            (ref, call + "    with:\n", "s3-security: release lane does not pass the release commit"),
+            (call, "    uses: example/shared/.github/workflows/lane.yml@" + "a" * 40 + " # v1\n",
+             "s3-security: calls a workflow outside this repository"),
+            (call, "    uses: ./.github/workflows/absent.yml\n", "s3-security: calls a missing workflow"),
+            (call, "    uses: ./.github/workflows/fuzz.yml\n", "s3-security: calls a workflow without a workflow_call trigger"),
+        ]:
+            with self.subTest(message=message, new=new):
+                path = self.root / ".github/workflows/release.yml"
+                original = path.read_text()
+                self.edit(".github/workflows/release.yml", old, new)
+                self.assertReported(message)
+                path.write_text(original)
+
+    def test_shared_lanes_cannot_be_dispatched_skipped_or_widened(self):
+        lane = ".github/workflows/lane-s3-security.yml"
+        job = "  s3-security:\n"
+        step = "      - name: Lint the supported storage target profile\n"
+        for old, new, message in [
+            ("  workflow_call:\n", "  workflow_dispatch:\n  workflow_call:\n", "must have workflow_call as its only trigger"),
+            ("\npermissions:\n", "    secrets:\n      TOKEN:\n        required: true\n\npermissions:\n", "must not declare secrets"),
+            ("  contents: read\n", "  contents: write\n", "workflow-level permissions must be explicit and read-only"),
+            (job, job + "    permissions:\n      id-token: write\n", "s3-security: shared lane must not hold write permissions"),
+            (job, job + "    if: inputs.ci\n", "s3-security: shared lane job must not be conditional"),
+            (step, step + "        continue-on-error: true\n", "must not tolerate a failed step"),
+            (step, step + "        if: inputs.ci\n", "s3-security: shared lane step may be skipped: if: inputs.ci"),
+            ("          ref: ${{ inputs.ref }}\n", "", "s3-security: shared lane must check out the commit it is given"),
+            ("    timeout-minutes: 45\n", "", "s3-security: job must have a positive timeout"),
+            (f"uses: {CACHE}", "uses: Swatinem/rust-cache@v2", "action is not pinned to a full commit SHA"),
+            (job, "  nested:\n    uses: ./.github/workflows/lane-schema-export.yml\n" + job,
+             "nested: shared lane must not call another workflow"),
+        ]:
+            with self.subTest(message=message):
+                path = self.root / lane
+                original = path.read_text()
+                self.edit(lane, old, new)
+                self.assertReported(message)
+                path.write_text(original)
+
     def test_workspace_integrity_runs_both_contract_suites(self):
         ci = supply_chain.jobs((self.root / '.github/workflows/ci.yml').read_text())
         for script in ['test-release-workflow-contract.py', 'test-reviewed-cargo-tool.py']:

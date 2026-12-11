@@ -70,6 +70,38 @@ for mixed test binaries running against an owned database. Use
 `--run-ignored ignored-only` for ignored tests alone, or `--run-ignored all` to
 include them with the regular suite. Automatic retries are disabled.
 
+### Lanes shared by CI and release validation
+
+CI and full release validation call the same reusable workflow for these lanes,
+so their steps, timeout and toolchain cannot drift apart:
+
+- [`lane-dependency-audit.yml`](../../.github/workflows/lane-dependency-audit.yml)
+- [`lane-schema-export.yml`](../../.github/workflows/lane-schema-export.yml)
+- [`lane-ai-postgres-parity.yml`](../../.github/workflows/lane-ai-postgres-parity.yml)
+- [`lane-s3-security.yml`](../../.github/workflows/lane-s3-security.yml)
+- [`lane-sqlserver-security.yml`](../../.github/workflows/lane-sqlserver-security.yml)
+
+`ci.yml` and `release.yml` keep each lane's trigger condition, dependencies and
+token permissions. The `ref` input selects the commit; release validation passes
+its `target_ref`. Where a lane has a `ci` input, `true` selects CI's tools from the
+section above (mold, plus nextest in the two security lanes) and CI's debug-info
+setting. `false` selects the default linker, `cargo test` and no debug info.
+
+When you change a shared lane:
+
+- Set every environment variable the lane reads in the lane file. A caller's
+  workflow-level `env` does not reach a called workflow.
+- Keep the called job's ID equal to the calling job's ID. `rust-cache` builds
+  its key from the called job's ID.
+- Expect GitHub to report the check as `<calling job> / <called job>`, for example
+  `dependency-audit / dependency-audit`. A branch rule that requires one of these
+  checks must use that name.
+- Keep lanes that differ in what they verify in `ci.yml` and `release.yml`.
+
+`scripts/check-workflow-supply-chain.py` enforces the security rules for shared
+lanes; see the
+[release process](../operations/release/process.md#publisher-permission-boundary).
+
 ## Baseline ORM lane
 
 ```sh

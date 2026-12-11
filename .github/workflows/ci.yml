@@ -45,26 +45,9 @@ jobs:
 
   dependency-audit:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
-      - name: Install the reviewed advisory scanner
-        run: python3 scripts/install-reviewed-cargo-tool.py cargo-audit
-      - run: python3 scripts/test-dependency-audit.py
-      - name: Audit all tracked root and fixture lockfiles
-        run: python3 scripts/check-dependency-audit.py
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: dependency-audit
-          path: target/dependency-audit/
-          if-no-files-found: error
+    uses: ./.github/workflows/lane-dependency-audit.yml
 
   workspace-integrity:
     if: github.event_name != 'schedule'
@@ -147,33 +130,11 @@ jobs:
   s3-security:
     name: Owned S3 transport and single-attempt deletion
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
     permissions:
       contents: read
-    env:
-      CARGO_BUILD_JOBS: "1"
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
-        with:
-          components: clippy
-      - uses: ./.github/actions/ci-rust-test-tools
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - name: Require owned lost-response and trusted/untrusted HTTPS regressions
-        run: bash scripts/run-owned-s3-security-tests.sh --nextest
-      - name: Run S3 storage unit, core integration, and doc tests
-        run: |
-          cargo nextest run -p graphql-orm-storage --locked --features local,s3 --lib --test storage_core
-          cargo test -p graphql-orm-storage --locked --features local,s3 --doc
-      - name: Lint the supported storage target profile
-        run: cargo clippy -p graphql-orm-storage --locked --no-default-features --features local,s3,azure --all-targets -- -D warnings
-      - name: Document local and S3 storage with warnings denied
-        run: RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm-storage --locked --no-default-features --features local,s3 --no-deps
-      - name: Compile the backup adapter with the storage S3 provider
-        run: cargo check -p graphql-orm-backup --locked --features graphql-orm-storage/s3
+    uses: ./.github/workflows/lane-s3-security.yml
+    with:
+      ci: true
 
   # The ORM lanes run as four parallel jobs: the default suite with Clippy and
   # Rustdoc, the fixture workspaces it drives, runtime GraphQL on owned
@@ -241,20 +202,11 @@ jobs:
   schema-export:
     name: Dedicated schema export
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
-        with:
-          components: rustfmt
-      - uses: ./.github/actions/ci-rust-test-tools
-        with:
-          nextest: 'false'
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - run: scripts/check-schema-export.sh
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-schema-export.yml
+    with:
+      ci: true
 
   orm-fixtures:
     name: ORM fixture workspaces
@@ -470,25 +422,11 @@ jobs:
   sqlserver-security:
     name: Owned SQL Server transport and transaction checks
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    env:
-      CARGO_BUILD_JOBS: "2"
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
-      - uses: ./.github/actions/ci-rust-test-tools
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - name: Execute the complete owned MSSQL lane
-        env:
-          GRAPHQL_ORM_TEST_MSSQL_PULL: missing
-        run: scripts/run-owned-database-lanes.sh mssql
-      - name: Verify TLS and retained query notifications on owned servers
-        env:
-          GRAPHQL_ORM_TEST_MSSQL_PULL: missing
-        run: cargo nextest run --profile ci-mssql -p graphql-orm --locked --no-default-features --features mssql --test mssql_owned_connections --run-ignored ignored-only
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-sqlserver-security.yml
+    with:
+      ci: true
 
   orm-text-group-pages:
     if: github.event_name != 'schedule'
@@ -832,23 +770,11 @@ jobs:
 
   ai-postgres-parity:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      CARGO_BUILD_JOBS: "1"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
-      - uses: ./.github/actions/ci-rust-test-tools
-        with:
-          nextest: 'false'
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - name: Run ORM parity against a test-owned disposable PostgreSQL container
-        run: scripts/run-owned-database-lanes.sh ai-postgres
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-ai-postgres-parity.yml
+    with:
+      ci: true
 
   ai-mssql-parity:
     if: github.event_name != 'schedule'
