@@ -1,8 +1,8 @@
 [
   {
     "finding": "RUSTSEC-2023-0071:rsa:0.9.10",
-    "review_by": "2026-12-23",
-    "reason": "Rechecked 2026-12-09: agql-auth 0.28.1, graphql-orm-router's direct JWT validation, and graphql-orm tests now use jsonwebtoken 12.0.0 with rsa 0.10.0. Remaining rsa 0.9.10 edges come from hive-router 0.2.19 (jsonwebtoken 11.0.0), optional SMB SSPI/picky, and lock-only SQLx MySQL 0.8.6. The fix is in rsa 0.10.0. The router verifies public-key JWTs and does not enable Hive JWT configuration; the ORM consumes verified principals. SMB uses username/password NTLM with symmetric crypto. Host private-key decryption, key reuse or new private operations require a fresh review."
+    "review_by": "2027-01-31",
+    "reason": "Rechecked 2026-12-11: fixed only in rsa 0.10.0; 0.9.10 is the last 0.9 release. agql-auth 0.29.0, graphql-orm-router's own JWT verification and graphql-orm tests use jsonwebtoken 12.0.0 with rsa 0.10.0. Two paths still build 0.9.10. (1) hive-router 0.2.19 -> jsonwebtoken 11.0.0: Hive JWT authentication is off by default, the router never configures it, and that Hive source has no signing or decryption call. (2) Optional SMB -> sspi 0.16.1/picky: the vendored client is built without Kerberos and selects ntlm,!kerberos,!pku2u, so sspi's private-key logon code is not reached; NTLM is symmetric. SQLx MySQL 0.8.6 is lock-only. No drop-in upgrade: Hive 0.3.24+ uses jsonwebtoken 12 but needs a source migration (ntex 3 to 4); smb 0.13.0 pins sspi 0.23.1 and rsa =0.10.0-rc.18, which cannot resolve beside rsa 0.10.0; no smb release accepts the fixed sspi 0.24.0. Host private-key decryption, key reuse or new private operations require a fresh review."
   },
   {
     "finding": "RUSTSEC-2023-0089:atomic-polyfill:1.0.3",
@@ -36,8 +36,8 @@
   },
   {
     "finding": "RUSTSEC-2026-0387:crypto-bigint:0.5.5",
-    "review_by": "2026-12-23",
-    "reason": "Rechecked 2026-12-09: agql-auth 0.28.1, graphql-orm-router's direct JWT validation, and graphql-orm tests now use jsonwebtoken 12.0.0 with elliptic-curve 0.14.3 and crypto-bigint 0.7.11. Remaining crypto-bigint 0.5.5 edges come from elliptic-curve 0.13.8 via hive-router 0.2.19 (jsonwebtoken 11.0.0 -> p256/p384 0.13) and optional SMB SSPI/picky. The router does not enable Hive JWT configuration; its own JWT verification uses public keys and workspace signing fixtures use RSA or HS256. SMB's selected username/password NTLM path uses symmetric signing. S3 SigV4a is on 0.7.11. Existing owner acceptance excludes private EC operations."
+    "review_by": "2027-01-31",
+    "reason": "Rechecked 2026-12-11: the fix starts at crypto-bigint 0.7.6 (0.7.9 is the first unyanked fixed release); 0.5.5 is the last 0.5 release. agql-auth 0.29.0, graphql-orm-router's own JWT verification and graphql-orm tests use jsonwebtoken 12.0.0 with elliptic-curve 0.14.3 and crypto-bigint 0.7.11. Both built 0.5.5 paths go through elliptic-curve 0.13.8: hive-router 0.2.19 -> jsonwebtoken 11.0.0 -> p256/p384, where the router never enables Hive JWT configuration and that Hive source has no signing call; and optional SMB -> sspi 0.16.1/picky -> p256/p384/p521, where the selected username/password NTLM path is symmetric. Workspace JWT signing fixtures use RSA, HS256 or ML-DSA, not EC. The S3 feature no longer resolves crypto-bigint. No drop-in upgrade: Hive 0.3.24+ needs a source migration, smb 0.13.0 cannot resolve beside rsa 0.10.0, and no smb release accepts sspi 0.24.0. Existing owner acceptance excludes private EC operations."
   },
   {
     "finding": "RUSTSEC-2026-0441:pin-utils:0.1.0",
@@ -201,7 +201,7 @@
   },
   {
     "finding": "RUSTSEC-2026-0620:curve25519-dalek:4.1.3",
-    "review_by": "2026-12-31",
-    "reason": "Rechecked 2026-12-09: patched only in curve25519-dalek >= 5.1.0. agql-auth 0.28.1, graphql-orm-router's direct JWT validation, and graphql-orm tests now use jsonwebtoken 12.0.0 -> ed25519-dalek 3.0.0 -> curve25519-dalek 5.1.0. Hive Router through 0.3.21 still requires jsonwebtoken ^11 with rust_crypto (ed25519-dalek 2 -> curve25519-dalek ^4), and optional SMB SSPI/picky also stays on 4.x. The only later 4.x release, 4.2.0, is yanked. Version 4.1.3 selects the affected AVX-512 backend only when built with a nightly compiler and run on a CPU with AVX-512 IFMA and VL. Repository CI and release builds use stable Rust 1.97.1. Router JWT verification uses configured public keys, and the advisory's worst case for Ed25519 is rejection of a valid signature. Nightly builds without --cfg curve25519_dalek_backend=\"serial\" fall outside this exception."
+    "review_by": "2027-01-31",
+    "reason": "Rechecked 2026-12-11: patched only in curve25519-dalek >= 5.1.0; the only later 4.x release, 4.2.0, is still yanked. agql-auth 0.29.0, graphql-orm-router's own JWT verification and graphql-orm tests use jsonwebtoken 12.0.0 -> ed25519-dalek 3.0.0 -> curve25519-dalek 5.1.0. Two paths still build 4.1.3: hive-router 0.2.19 -> jsonwebtoken 11.0.0 -> ed25519-dalek 2.2.0, used only by Hive JWT authentication, which the router never enables; and optional SMB -> sspi 0.16.1/picky, whose NTLM path does not use Curve25519. Version 4.1.3 selects the affected AVX-512 backend only when built with a nightly compiler and run on a CPU with AVX-512 IFMA and VL; repository CI and release builds use stable Rust. The advisory's worst case for Ed25519 is rejection of a valid signature. No drop-in upgrade: Hive 0.3.24+ uses jsonwebtoken 12 but needs a source migration, and no smb release both accepts a fixed sspi and resolves beside rsa 0.10.0. Nightly builds without --cfg curve25519_dalek_backend=\"serial\" fall outside this exception."
   }
 ]
