@@ -10,6 +10,28 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.419.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes one more oversized module into a thin Rust 2018+
+  module root and cohesive private submodules (no glob re-exports, no
+  `mod.rs`):
+  - `src/orm_tools.rs` (5,929 -> 187 lines): 16 private production submodules under `src/orm_tools/` beside the existing `brokered`, `media`, `native_preflight` and `task_context` submodules (unchanged): `call_context` (limits, audit context, egress route, call state), `call_outcomes` (persisted call handle, durable outcomes, consequential call types, disposition), `call_validation` (binding/descriptor/request validation helpers, `provider_call_key`, `canonical_json_hash`), `application_service` (service construction, native blocked-call preparation, classification, principal access), `read_only` (read-only execution and unexecuted-failure persistence), `capability_broker` (broker dispatch and brokered static tools), `unapproved_execution` and `unapproved_request` (unapproved read-only and automatic-mutation execution and request preparation), `consequential_service`, `native_approval`, `approval_request`, `approved_prepare` and `approved_execution` (the consequential service's construction, native approval, approval request, approved preparation and approved execution), and `broker_failure` (with its `broker_correction_tests`), `broker_metadata` and `broker_disclosure` (broker failure corrections, metadata dispatch, disclosure fingerprints). The module root keeps the two service structs, the private phase-data structs and the existing re-exports.
+  Every item is a pure move; no function was rewritten or extracted. Visibility
+  is widened only to `pub(super)` inside the `orm_tools` module tree where a
+  moved item or struct field is now used across sibling submodules (private
+  helper fns/consts, `BrokerCorrection`, and fields of
+  `AiApplicationToolCallLimits`, `AiToolResultEgressRoute`,
+  `AiRequestedConsequentialToolCall`, `AiPersistedApplicationToolCall`,
+  `BrokerCallFailure` and `BrokerCallOutput`); every `pub` and `pub(crate)`
+  item keeps its path and visibility, and no public Rust API changed. `rustfmt`
+  re-wrapped a few signatures that gained `pub(super)`. The `orm_tools`
+  filter now sees the four `broker_correction_tests` under
+  `orm_tools::broker_failure::broker_correction_tests`.
+  No GraphQL SDL, serde, feature-gate, authorization, persistence or
+  behavioral changes.
+  [Migration](MIGRATION.md#04020-to-04190-internal-module-decomposition-506)
+
 ## Unreleased - 0.402.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

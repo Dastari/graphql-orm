@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.402.0 to 0.419.0: internal module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- `src/orm_tools.rs` is now a thin module root with explicit
+  visibility-preserving re-exports and private submodules (no glob re-exports,
+  no `mod.rs`). Items moved verbatim; visibility is widened only to
+  `pub(super)` inside the `orm_tools` module tree, and every `pub` and
+  `pub(crate)` item keeps its path and visibility.
+  - `src/orm_tools.rs` (5,929 -> 187 lines): 16 private production submodules under `src/orm_tools/` beside the existing `brokered`, `media`, `native_preflight` and `task_context` submodules (unchanged): `call_context` (limits, audit context, egress route, call state), `call_outcomes` (persisted call handle, durable outcomes, consequential call types, disposition), `call_validation` (binding/descriptor/request validation helpers, `provider_call_key`, `canonical_json_hash`), `application_service` (service construction, native blocked-call preparation, classification, principal access), `read_only` (read-only execution and unexecuted-failure persistence), `capability_broker` (broker dispatch and brokered static tools), `unapproved_execution` and `unapproved_request` (unapproved read-only and automatic-mutation execution and request preparation), `consequential_service`, `native_approval`, `approval_request`, `approved_prepare` and `approved_execution` (the consequential service's construction, native approval, approval request, approved preparation and approved execution), and `broker_failure` (with its `broker_correction_tests`), `broker_metadata` and `broker_disclosure` (broker failure corrections, metadata dispatch, disclosure fingerprints). The module root keeps the two service structs, the private phase-data structs and the existing re-exports.
+
 ## 0.401.0 to 0.402.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
