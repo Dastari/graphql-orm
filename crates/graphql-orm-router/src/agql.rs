@@ -869,7 +869,10 @@ mod tests {
                 .issuer("https://issuer.test")
                 .audience("graphql-router")
                 .key_resolver(rotating.clone())
-                .allowed_algorithms([Algorithm::RS256, Algorithm::RS384])
+                .allowed_algorithms([
+                    agql_auth::JwsAlgorithm::Rs256,
+                    agql_auth::JwsAlgorithm::Rs384,
+                ])
                 .clock(clock)
                 .build()
                 .unwrap(),
@@ -927,6 +930,231 @@ mod tests {
                 .subject(),
             "agql-user"
         );
+    }
+
+    #[cfg(feature = "pqc")]
+    #[test]
+    fn rotating_jwks_validator_authenticates_ml_dsa_65_and_rs256_across_mixed_jwks() {
+        use std::future::Future;
+        use std::pin::Pin;
+
+        #[derive(Default)]
+        struct NoopStore;
+
+        impl agql_auth::UserStore for NoopStore {
+            fn find_user_by_principal<'life0, 'life1, 'async_trait>(
+                &'life0 self,
+                _principal: &'life1 str,
+            ) -> Pin<
+                Box<
+                    dyn Future<Output = agql_auth::AuthResult<Option<agql_auth::StoredUser>>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                Self: 'async_trait,
+            {
+                Box::pin(async { Ok(None) })
+            }
+
+            fn find_user_by_id<'life0, 'life1, 'async_trait>(
+                &'life0 self,
+                _user_id: &'life1 str,
+            ) -> Pin<
+                Box<
+                    dyn Future<Output = agql_auth::AuthResult<Option<agql_auth::StoredUser>>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                Self: 'async_trait,
+            {
+                Box::pin(async { Ok(None) })
+            }
+        }
+
+        impl agql_auth::RefreshTokenStore for NoopStore {
+            fn insert_refresh_token<'life0, 'async_trait>(
+                &'life0 self,
+                _token: agql_auth::StoredRefreshToken,
+            ) -> Pin<Box<dyn Future<Output = agql_auth::AuthResult<()>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                Self: 'async_trait,
+            {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn find_refresh_token_by_hash<'life0, 'life1, 'async_trait>(
+                &'life0 self,
+                _token_hash: &'life1 str,
+            ) -> Pin<
+                Box<
+                    dyn Future<
+                            Output = agql_auth::AuthResult<Option<agql_auth::StoredRefreshToken>>,
+                        > + Send
+                        + 'async_trait,
+                >,
+            >
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                Self: 'async_trait,
+            {
+                Box::pin(async { Ok(None) })
+            }
+
+            fn revoke_refresh_token<'life0, 'async_trait>(
+                &'life0 self,
+                _token_id: uuid::Uuid,
+                _revoked_at: time::OffsetDateTime,
+                _replaced_by_token_id: Option<uuid::Uuid>,
+                _reason: agql_auth::RefreshTokenRevocationReason,
+            ) -> Pin<Box<dyn Future<Output = agql_auth::AuthResult<()>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                Self: 'async_trait,
+            {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn revoke_refresh_token_family<'life0, 'async_trait>(
+                &'life0 self,
+                _session_family_id: uuid::Uuid,
+                _revoked_at: time::OffsetDateTime,
+                _reason: agql_auth::RefreshTokenRevocationReason,
+            ) -> Pin<Box<dyn Future<Output = agql_auth::AuthResult<()>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                Self: 'async_trait,
+            {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn revoke_refresh_tokens_for_user<'life0, 'life1, 'async_trait>(
+                &'life0 self,
+                _user_id: &'life1 str,
+                _revoked_at: time::OffsetDateTime,
+                _reason: agql_auth::RefreshTokenRevocationReason,
+            ) -> Pin<Box<dyn Future<Output = agql_auth::AuthResult<u64>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                Self: 'async_trait,
+            {
+                Box::pin(async { Ok(0) })
+            }
+
+            fn rotate_refresh_token<'life0, 'async_trait>(
+                &'life0 self,
+                _previous_token_id: uuid::Uuid,
+                _replacement: agql_auth::StoredRefreshToken,
+                _rotated_at: time::OffsetDateTime,
+                _replaced_by_ip: Option<String>,
+                _replaced_by_user_agent: Option<String>,
+            ) -> Pin<Box<dyn Future<Output = agql_auth::AuthResult<bool>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                Self: 'async_trait,
+            {
+                Box::pin(async { Ok(false) })
+            }
+        }
+
+        let now = time::OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        let clock = Arc::new(agql_auth::FixedClock::new(now));
+        let store = Arc::new(NoopStore);
+        let ml_dsa_service = agql_auth::AuthService::new(
+            agql_auth::AuthConfig::from_jwt_signing(
+                agql_auth::JwtSigningConfig::generate_ml_dsa(
+                    agql_auth::MlDsaParameterSet::MlDsa65,
+                    "mldsa-rot-1",
+                )
+                .unwrap(),
+            )
+            .with_issuer("https://issuer.test")
+            .with_audience("graphql-router"),
+            store.clone(),
+            store,
+        )
+        .unwrap()
+        .with_clock(clock.clone());
+        let akp_jwk = ml_dsa_service.jwks().unwrap()["keys"][0].clone();
+
+        let signing_key = EncodingKey::from_rsa_pem(RSA_PRIVATE_KEY.as_bytes()).unwrap();
+        let mut rs256_jwk = Jwk::from_encoding_key(&signing_key, Algorithm::RS256).unwrap();
+        rs256_jwk.common.key_id = Some("rsa-1".to_owned());
+
+        let mixed = serde_json::to_string(&json!({
+            "keys": [rs256_jwk, akp_jwk],
+        }))
+        .unwrap();
+        let rotating = Arc::new(
+            agql_auth::RotatingJwksKeySet::with_clock(
+                &mixed,
+                agql_auth::KeyRefreshPolicy::default(),
+                clock.clone(),
+            )
+            .unwrap(),
+        );
+        let validator = Arc::new(
+            AccessTokenValidator::builder()
+                .issuer("https://issuer.test")
+                .audience("graphql-router")
+                .key_resolver(rotating)
+                .allowed_algorithms([
+                    agql_auth::JwsAlgorithm::Rs256,
+                    agql_auth::JwsAlgorithm::MlDsa65,
+                ])
+                .clock(clock)
+                .build()
+                .unwrap(),
+        );
+        let provider = AgqlAuthenticationProvider::new(validator);
+
+        let rs256_token = signed_token_with_alg_and_kid(
+            &signing_key,
+            Algorithm::RS256,
+            "rsa-1",
+            json!({
+                "sub": "classical-user",
+                "sid": "67e55044-10b1-426f-9247-bb680e5fe0c8",
+                "typ": "access",
+                "purpose": "access_token",
+                "roles": [],
+                "iss": "https://issuer.test",
+                "aud": "graphql-router",
+                "iat": 1_700_000_000,
+                "exp": 1_700_000_060,
+                "scope": "products.read",
+            }),
+        );
+        let ml_dsa_token = ml_dsa_service
+            .issue_access_token_only(agql_auth::AccessTokenOnlyRequest::new(
+                "pq-user",
+                vec![],
+                vec!["products.write".to_owned()],
+                agql_auth::SessionContext::default(),
+            ))
+            .unwrap()
+            .access_token;
+
+        assert_eq!(
+            provider
+                .authenticate_bearer(&rs256_token)
+                .unwrap()
+                .subject(),
+            "classical-user"
+        );
+        let pq_principal = provider.authenticate_bearer(&ml_dsa_token).unwrap();
+        assert_eq!(pq_principal.subject(), "pq-user");
+        assert_eq!(pq_principal.scopes(), &["products.write"]);
     }
 
     #[test]

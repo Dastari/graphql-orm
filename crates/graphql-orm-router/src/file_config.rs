@@ -1831,13 +1831,14 @@ mod tests {
                 .is_ok()
         );
 
-        // Empty list, symmetric HMAC, `none`, and unknown names fail closed.
+        // Empty list, symmetric HMAC, `none`, wrong case, and unknown names fail closed.
         for bad in [
             r#"[]"#,
             r#"["HS256"]"#,
             r#"["RS256", "HS512"]"#,
             r#"["none"]"#,
-            r#"["ML-DSA-65"]"#,
+            r#"["ml-dsa-65"]"#,
+            r#"["UNKNOWN"]"#,
         ] {
             let error = RouterFileConfig::from_json(&with_algs(bad))
                 .unwrap()
@@ -1848,6 +1849,37 @@ mod tests {
                 RouterErrorKind::InvalidConfiguration,
                 "expected InvalidConfiguration for {bad}"
             );
+        }
+
+        // RFC 9964 ML-DSA names require the opt-in `pqc` feature.
+        for pq in [
+            r#"["ML-DSA-44"]"#,
+            r#"["ML-DSA-65"]"#,
+            r#"["ML-DSA-87"]"#,
+            r#"["RS256", "ML-DSA-65"]"#,
+        ] {
+            let result = RouterFileConfig::from_json(&with_algs(pq))
+                .unwrap()
+                .into_router_config_with(environment);
+            #[cfg(feature = "pqc")]
+            assert!(
+                result.is_ok(),
+                "expected `pqc` build to accept {pq}, got {:?}",
+                result.err()
+            );
+            #[cfg(not(feature = "pqc"))]
+            {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error.kind(),
+                    RouterErrorKind::InvalidConfiguration,
+                    "expected InvalidConfiguration without `pqc` for {pq}"
+                );
+                assert!(
+                    error.to_string().contains("pqc"),
+                    "error for {pq} must mention `pqc` feature, got: {error}"
+                );
+            }
         }
     }
 }

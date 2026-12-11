@@ -10,6 +10,40 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
+## 0.35.0 to 0.36.0: adopt `agql-auth` `v0.29.0` and opt-in `pqc` ML-DSA verification (#1462)
+
+**Action needed** in `graphql-orm-router` `0.36.0` for hosts enabling
+`auth-agql` or passing direct `agql-auth` types; **No action** for default
+(non-`auth-agql`) standalone deployments unless opting into ML-DSA verification.
+
+1. **Align direct `agql-auth` dependencies (`pqc` stays OFF by default):**
+   Align direct `agql-auth` dependencies on `tag = "v0.29.0", version = "0.29.0"`
+   (locked commit `b2083ad02642e9b338e85f71cb56ae620e4d716d`) and refresh all
+   lockfiles. `agql-auth` `0.29.0` removes `jsonwebtoken` types from its public
+   API (`agql_auth::JwsAlgorithm`, `VerificationKey`, `ResolvedKey::new`,
+   `AccessTokenValidatorBuilder::allowed_algorithms`,
+   `AccessTokenKeyResolver::known_algorithms`). Default and `auth-agql` builds
+   compile zero `ml-dsa` / `module-lattice` / `shake` / `sponge-cursor` crates.
+2. **Opt-in RFC 9964 ML-DSA verification (`pqc` Cargo feature, OFF by default):**
+   - Build `graphql-orm-router` with `--features pqc` (which activates
+     `auth-agql` and `agql-auth/pqc`) and include `"ML-DSA-44"`, `"ML-DSA-65"`,
+     or `"ML-DSA-87"` in `authentication.allowedAlgorithms` (or
+     `JwksAuthenticationConfig::with_allowed_algorithms`) to authenticate
+     ML-DSA bearer tokens and verify ML-DSA `SignedRoleScopeCatalogue`
+     envelopes alongside classical keys during cross-algorithm rotations.
+   - Without `--features pqc`, configuring an ML-DSA algorithm fails closed at
+     startup with `RouterErrorKind::InvalidConfiguration` telling operators that
+     the `pqc` feature is required; ML-DSA bearer tokens are refused; mixed
+     RS256 + AKP JWKS documents keep RS256 usable; AKP-only JWKS documents fail
+     closed.
+   - **Unaudited backend notice:** `pqc` uses `agql-auth/pqc`'s RustCrypto
+     `ml-dsa` 0.1.3 backend, which is pure Rust and constant-time by design but
+     **not independently audited and not FIPS 140-validated**. Keep `pqc` off
+     unless you explicitly opt in, and treat ML-DSA as defence in depth beside
+     your compliance boundary.
+
+[Workspace migration guide](../../MIGRATION.md#03250-adopt-agql-auth-v0290-and-opt-in-router-pqc-ml-dsa-1462)
+
 ## 0.34.0 to 0.35.0: prefer hybrid post-quantum `X25519MLKEM768` TLS key exchange (#1463)
 
 **No action.** No public API or configuration changes. Refresh the consumer

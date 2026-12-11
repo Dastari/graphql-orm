@@ -3,12 +3,16 @@ title: "graphql-orm-macros"
 kind: reference
 status: active
 owner: graphql-orm-macros-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm-macros`
+
+Version 0.325.0 stays aligned with
+[ORM 0.325.0](../../MIGRATION.md#03250-adopt-agql-auth-v0290-and-opt-in-router-pqc-ml-dsa-1462)
+for the workspace `agql-auth` `v0.29.0` upgrade (#1462).
 
 Version 0.324.0 aligns with `graphql-orm` 0.324.0, promoting the
 `next/breaking` batch onto `main` (`workspace-2026.12.10.4`) while preserving

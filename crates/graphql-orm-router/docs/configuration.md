@@ -3,7 +3,7 @@ title: graphql-orm-router configuration reference
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-11
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -348,8 +348,10 @@ socket stays open in both cases. Only role-bearing connections retain their
 bearer in memory, and it is never logged. Direct-scope connections are
 unaffected.
 
-The router validates RS256 public keys only. Configuration has no private-key,
-token-signing, session, refresh-token, or RSA-decryption field.
+The router validates asymmetric public keys only (default `RS256`, plus any
+configured classical or, with `--features pqc`, RFC 9964 ML-DSA algorithms).
+Configuration has no private-key, token-signing, session, refresh-token, or
+RSA-decryption field.
 
 Scope matching is a separate resource-server policy. Omission or
 `{"kind":"exact"}` preserves exact-string compatibility. With the
@@ -390,20 +392,29 @@ descriptor contract.
 For programmatic setup, `JwksAuthenticationConfig::new` requires a JWKS URL,
 issuer, and non-empty audiences. It defaults to allowed algorithm `RS256`
 (`with_allowed_algorithms` / file-config `authentication.allowedAlgorithms`
-select asymmetric [`JwsAlgorithm`](../src/jwt.rs) values), a 15-minute key
-cache, 5-minute refresh interval, 5-second request timeout, 1 MiB JWKS body
-limit (up to 128 keys), zero clock leeway, rejected legacy scope arrays,
-HTTPS-only verification, no environment proxy, and a 30-second unknown-key
-refresh cooldown. Leeway may not exceed five minutes; insecure HTTP is an
-explicit loopback-only development setting. Valid public RFC 9964 `kty: "AKP"`
-keys in a mixed JWKS are skipped while usable signing keys remain active, while
-AKP-only sets, symmetric `kty: "oct"`, private key material (`"priv"`, `"d"`),
-and malformed classical keys fail closed. Deployments running router artifacts
-built before `#486` must upgrade before any issuer adds a `kty: "AKP"` key to
-its JWKS. Deployments lowering `requestLimits.maxRequestHeaderBytes` (default
-64 KiB) or `subscriptions.maxClientMessageBytes` (default 64 KiB) should leave
-at least 16 KiB for post-quantum ML-DSA bearer tokens. These fields are
-configured by the `with_*` methods in the [source type](../src/jwt.rs).
+select asymmetric [`JwsAlgorithm`](../src/jwt.rs) values, including case-sensitive
+`"ML-DSA-44"`, `"ML-DSA-65"`, and `"ML-DSA-87"` when compiled with the opt-in
+`pqc` feature), a 15-minute key cache, 5-minute refresh interval, 5-second
+request timeout, 1 MiB JWKS body limit (up to 128 keys), zero clock leeway,
+rejected legacy scope arrays, HTTPS-only verification, no environment proxy,
+and a 30-second unknown-key refresh cooldown. Leeway may not exceed five
+minutes; insecure HTTP is an explicit loopback-only development setting.
+Without `--features pqc`, configuring an ML-DSA algorithm fails closed with
+`InvalidConfiguration`, valid public RFC 9964 `kty: "AKP"` keys in a mixed JWKS
+are skipped while usable signing keys remain active, and AKP-only sets fail
+closed. With `--features pqc` (`pqc = ["auth-agql", "agql-auth/pqc"]`, backed by
+RustCrypto `ml-dsa` 0.1.3 — **not independently audited and not FIPS
+140-validated**), allowed ML-DSA `kty: "AKP"` keys are validated strictly
+(exact FIPS 204 public-key length, per-key algorithm pinning) and verify both
+bearer tokens and signed role-scope catalogues alongside classical keys.
+Symmetric `kty: "oct"`, private key material (`"priv"`, `"d"`), and malformed
+classical or allowed AKP keys always fail closed. Deployments running router
+artifacts built before `#486` must upgrade before any issuer adds a
+`kty: "AKP"` key to its JWKS. Deployments lowering
+`requestLimits.maxRequestHeaderBytes` (default 64 KiB) or
+`subscriptions.maxClientMessageBytes` (default 64 KiB) should leave at least
+16 KiB for post-quantum ML-DSA bearer tokens. These fields are configured by
+the `with_*` methods in the [source type](../src/jwt.rs).
 
 ### Nested directive authorization
 

@@ -3,7 +3,7 @@ title: "GraphQL feature selection"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-11
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -38,8 +38,8 @@ not change to accommodate a regression. No schema/data migration is needed.
 The [locked host fixture](../../crates/graphql-orm/tests/fixtures/graphql-features/Cargo.toml)
 is outside the root workspace and has no dev dependency that can mask feature
 selection. Minimal and additive hosts share one lock and published Auth
-`v0.28.1`, locked to reviewed commit
-`1ea36861b9d0e553524dbfde36fb170d181d4045`. With `router-auth`, a host-owned
+`v0.29.0`, locked to reviewed commit
+`b2083ad02642e9b338e85f71cb56ae620e4d716d`. With `router-auth`, a host-owned
 `Arc<agql_auth::AccessTokenValidator>` and `Arc<dyn agql_auth::ScopeMatch>`
 compile through both public router constructors. Source assertions require
 one Auth identity across direct host, ORM, AI and router.

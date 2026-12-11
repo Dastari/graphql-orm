@@ -10,6 +10,14 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.400.0 (breaking release)
+
+- **Action needed for direct `agql-auth` consumers (#1462):** Adopts published
+  `agql-auth` `v0.29.0` (commit `b2083ad02642e9b338e85f71cb56ae620e4d716d`,
+  with `pqc` off by default) alongside `graphql-orm` `0.325.0`. No schema or
+  data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`).
+  [Migration](MIGRATION.md#03990-to-04000-adopt-agql-auth-v0290-1462)
+
 ## Unreleased - 0.399.0
 
 - **No action (#1463):** Enables `rustls/prefer-post-quantum` under

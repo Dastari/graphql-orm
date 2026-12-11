@@ -3,12 +3,18 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.325.0 updates the optional `auth-agql` bridge and tests to published
+`agql-auth` `v0.29.0` (commit `b2083ad02642e9b338e85f71cb56ae620e4d716d`, with
+`pqc` off by default) (#1462). Hosts that pass Auth types must adopt the same
+`agql-auth` Git tag and follow the `0.28.x -> 0.29.0` API migration.
+[Migration](../../MIGRATION.md#03250-adopt-agql-auth-v0290-and-opt-in-router-pqc-ml-dsa-1462).
 
 Version 0.324.0 promotes the `next/breaking` batch onto `main`
 (`workspace-2026.12.10.4`), adopting `agql-auth` `v0.28.1` / `jsonwebtoken 12`
