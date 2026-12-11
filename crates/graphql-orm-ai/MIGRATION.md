@@ -10,6 +10,18 @@ supersedes: []
 
 # Migration Guide
 
+## 0.402.0 to 0.418.0: internal module decomposition of `providers/openai` (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- The OpenAI Responses adapter is now a thin Rust 2018+ module root with
+  explicit visibility-preserving re-exports and private submodules (no glob
+  re-exports, no `mod.rs`, no effective visibility widened):
+  - `src/providers/openai.rs` (5,894 -> 38 lines): 8 private production submodules (`background`, `config`, `deletion`, `dispatch`, `normalizer`, `provider`, `request`, `transport`) and 8 `#[cfg(all(test, feature = "provider-openai-core"))]` test submodules (`tests_background`, `tests_deletion`, `tests_dns`, `tests_entity_references`, `tests_normalizer`, `tests_request`, `tests_streaming`, `tests_support`) under `src/providers/openai/`.
+
 ## 0.401.0 to 0.402.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature

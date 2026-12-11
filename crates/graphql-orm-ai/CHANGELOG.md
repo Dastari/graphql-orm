@@ -10,6 +10,24 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.418.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes the OpenAI Responses adapter into a thin Rust
+  2018+ module root with explicit visibility-preserving re-exports (no glob
+  re-exports, no `mod.rs`) and cohesive private submodules:
+  - `src/providers/openai.rs` (5,894 -> 38 lines): 8 private production submodules (`background`, `config`, `deletion`, `dispatch`, `normalizer`, `provider`, `request`, `transport`) and 8 `#[cfg(all(test, feature = "provider-openai-core"))]` test submodules (`tests_background`, `tests_deletion`, `tests_dns`, `tests_entity_references`, `tests_normalizer`, `tests_request`, `tests_streaming`, `tests_support`) under `src/providers/openai/`.
+  - No function was split, merged, or rewritten. `OpenAiProvider`'s inherent
+    `impl` is now two production blocks (`provider`, `request`), and its
+    test-only wire fixture moved to `tests_support`. The only text edits
+    beyond moves, module paths, and in-module visibility are one rustdoc link
+    target (`OpenAiFileDeletionService::new`) and the fixture's `context` call
+    path.
+  No effective visibility widened, and no public Rust API, SemVer, GraphQL SDL,
+  serde, feature-gate, credential, egress, TLS/SSRF, streaming, persistence, or
+  behavioral changes.
+  [Migration](MIGRATION.md#04020-to-04180-internal-module-decomposition-of-providersopenai-506)
+
 ## Unreleased - 0.402.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
