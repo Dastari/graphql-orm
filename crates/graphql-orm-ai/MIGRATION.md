@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.400.0 to 0.401.0: internal module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- Six modules are now thin Rust 2018+ module roots with explicit
+  visibility-preserving re-exports and private submodules (no glob re-exports,
+  no `mod.rs`, no effective visibility widened):
+  - `src/providers/grok_acp_provider/registration.rs` (403 -> 8 lines): 4 private submodules (`accessors`, `builders`, `types`, `validation`) under `src/providers/grok_acp_provider/registration/`.
+  - `src/orm_provider_session/validation.rs` (399 -> 16 lines): 4 private submodules (`claims`, `projections`, `query`, `record`) under `src/orm_provider_session/validation/`.
+  - `src/harness_control_plane/catalog.rs` (417 -> 13 lines): 4 private submodules (`entry`, `option_descriptor`, `option_types`, `service`) under `src/harness_control_plane/catalog/`.
+  - `src/harness_control_plane/maintenance.rs` (440 -> 17 lines): 6 private submodules (`advisory`, `executable_policy`, `origin`, `outcome`, `plan`, `service`) under `src/harness_control_plane/maintenance/`.
+  - `src/orm_provider_session/service.rs` (384 -> 7 lines): 3 private submodules (`access`, `provider_session_service`, `types`) under `src/orm_provider_session/service/`.
+  - `src/telemetry/lifecycle.rs` (377 -> 3 lines): 3 private submodules (`restore`, `retention`, `runs`) under `src/telemetry/lifecycle/`.
+
 ## 0.399.0 to 0.400.0: adopt `agql-auth` `v0.29.0` (#1462)
 
 **Action needed** in `graphql-orm-ai` `0.400.0` for hosts with direct
