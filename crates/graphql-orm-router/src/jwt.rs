@@ -25,7 +25,7 @@ use agql_auth::{
 use futures::future::BoxFuture;
 use jsonwebtoken::{
     Algorithm, DecodingKey, Validation, decode,
-    jwk::{AlgorithmParameters, EllipticCurve, Jwk, KeyAlgorithm, KeyOperations, PublicKeyUse},
+    jwk::{AlgorithmParameters, EllipticCurve, Jwk, KeyAlgorithm},
 };
 use reqwest::{
     Client,
@@ -1668,12 +1668,26 @@ pub(crate) fn key_set_from_document_for_harness(
 /// with a key ID and cleanly skips non-signing keys and valid public future
 /// key types (such as RFC 9964 `kty: "AKP"` for ML-DSA).
 ///
-/// Matches `agql-auth` 0.28.1/0.29.0 fail-closed semantics: refuses symmetric
-/// (`kty: "oct"` or HMAC `alg`) keys, any key carrying private material (such
-/// as `"priv"` on `kty: "AKP"` or `"d"`/`"p"`/`"q"` on classical keys),
-/// malformed RSA keys (including moduli shorter than 2048 bits), blank or
-/// non-string `kid` values, duplicate signing `kid`s (including collisions
-/// between RSA and skipped AKP keys), and documents with zero usable keys.
+/// Matches `agql-auth` 0.28.1 fail-closed semantics while preserving the #486
+/// mixed-JWKS availability guarantee:
+/// - Every entry must be a JSON object carrying a non-blank string `kty`
+///   (matching `agql-auth` 0.28.1 `JwkSet` parsing and RFC 7517 §4.1).
+/// - Hard fail-closed refusals run on every entry (including non-signing
+///   entries): symmetric `kty: "oct"`, HMAC `alg` (`HS256`/`HS384`/`HS512`),
+///   non-string `alg`, and any leaked private key material (`"priv"`, `"d"`,
+///   and RSA `"p"`/`"q"`/`"dp"`/`"dq"`/`"qi"`/`"oth"`).
+/// - Non-signing entries (`use` other than `"sig"`, `key_ops` without
+///   `"verify"`, both `use` and `key_ops` present, or classical `RSA`/`EC`/
+///   `OKP` entries declaring a JWE encryption `alg` with neither `use` nor
+///   `key_ops`) are skipped before strict structural, 2048-bit RSA modulus,
+///   and `kid` checks.
+/// - Every remaining signing candidate is validated strictly: non-blank string
+///   `kid`, duplicate signing `kid` refusal across all key types (including
+///   skipped `AKP` and other unknown `kty` keys), strict RSA/EC/OKP validation
+///   (including 2048-bit RSA minimum), required `pub` on `AKP`, refusal of
+///   known classical/non-PQ `alg` values (including encryption `alg`s and
+///   `"none"`) on `AKP` and other unknown `kty` keys, and refusal of documents
+///   with zero usable verification keys.
 fn validate_jwks(
     document: RawJwkSet,
     allowed_algorithms: &[JwsAlgorithm],
@@ -1692,6 +1706,9 @@ fn validate_jwks(
     let allow_okp = allowed_algorithms.contains(&JwsAlgorithm::EdDsa);
 
     for value in document.keys {
+        // Consistent with `agql-auth` 0.28.1 `JwkSet` deserialization and
+        // RFC 7517 §4.1: every entry must be a JSON object with a non-blank
+        // string `kty`.
         let Some(object) = value.as_object() else {
             return Err(AuthenticationError::unavailable(
                 "JWKS document contains a malformed key entry",
@@ -1706,23 +1723,50 @@ fn validate_jwks(
                 "JWKS document contains a key with a missing or invalid key type",
             ));
         };
+        // Hard fail-closed security refusals apply to every entry, including
+        // non-signing encryption keys.
         if kty.eq_ignore_ascii_case("oct") {
             return Err(AuthenticationError::unavailable(
                 "JWKS document must not contain symmetric keys",
             ));
         }
-        if let Some(alg_value) = object.get("alg") {
-            let Some(alg) = alg_value.as_str() else {
-                return Err(AuthenticationError::unavailable(
-                    "JWKS document contains a key with an invalid algorithm",
-                ));
-            };
-            if is_symmetric_alg_name(alg) {
-                return Err(AuthenticationError::unavailable(
-                    "JWKS document must not contain symmetric signing algorithms",
-                ));
-            }
+        if has_private_key_fields(kty, object) {
+            return Err(AuthenticationError::unavailable(
+                "JWKS document must not contain private key material",
+            ));
         }
+        let declared_alg = match object.get("alg") {
+            None => None,
+            Some(alg_value) => {
+                let Some(alg) = alg_value.as_str() else {
+                    return Err(AuthenticationError::unavailable(
+                        "JWKS document contains a key with an invalid algorithm",
+                    ));
+                };
+                if is_symmetric_alg_name(alg) {
+                    return Err(AuthenticationError::unavailable(
+                        "JWKS document must not contain symmetric signing algorithms",
+                    ));
+                }
+                Some(alg)
+            }
+        };
+
+        // Filter out non-signing entries before running strict structural,
+        // 2048-bit RSA modulus, and `kid` checks so encryption or other
+        // non-signing keys published alongside valid signing keys never break
+        // JWKS refresh (#486).
+        let is_classical_kty = kty.eq_ignore_ascii_case("rsa")
+            || kty.eq_ignore_ascii_case("ec")
+            || kty.eq_ignore_ascii_case("okp");
+        let is_implicit_classical_encryption_key = is_classical_kty
+            && !object.contains_key("use")
+            && !object.contains_key("key_ops")
+            && declared_alg.is_some_and(is_encryption_alg_name);
+        if !is_signing_key_object(object) || is_implicit_classical_encryption_key {
+            continue;
+        }
+
         let raw_kid = match object.get("kid") {
             None => None,
             Some(kid_value) => {
@@ -1736,11 +1780,6 @@ fn validate_jwks(
         };
 
         if kty.eq_ignore_ascii_case("akp") {
-            if object.contains_key("priv") {
-                return Err(AuthenticationError::unavailable(
-                    "JWKS document must not contain private key material",
-                ));
-            }
             let has_pub = object
                 .get("pub")
                 .and_then(JsonValue::as_str)
@@ -1750,15 +1789,12 @@ fn validate_jwks(
                     "JWKS document contains a malformed AKP key",
                 ));
             }
-            if let Some(alg) = object.get("alg").and_then(JsonValue::as_str)
-                && JwsAlgorithm::from_jws_name(alg).is_some()
-            {
+            if declared_alg.is_some_and(is_incompatible_unknown_kty_alg) {
                 return Err(AuthenticationError::unavailable(
                     "JWKS document contains an AKP key with an incompatible algorithm",
                 ));
             }
-            if is_signing_key_object(object)
-                && let Some(kid) = raw_kid
+            if let Some(kid) = raw_kid
                 && !seen_signing_kids.insert(kid)
             {
                 return Err(AuthenticationError::unavailable(
@@ -1769,11 +1805,6 @@ fn validate_jwks(
         }
 
         if kty.eq_ignore_ascii_case("rsa") {
-            if has_rsa_private_fields(object) {
-                return Err(AuthenticationError::unavailable(
-                    "JWKS document must not contain private key material",
-                ));
-            }
             let jwk = serde_json::from_value::<Jwk>(value).map_err(|_| {
                 AuthenticationError::unavailable("JWKS document contains a malformed RSA key")
             })?;
@@ -1786,9 +1817,6 @@ fn validate_jwks(
             let decoding_key = DecodingKey::from_jwk(&jwk).map_err(|_| {
                 AuthenticationError::unavailable("JWKS document contains a malformed RSA key")
             })?;
-            if !is_usable_signing_jwk(&jwk) {
-                continue;
-            }
             let algorithm = rsa_jwk_algorithm(jwk.common.key_algorithm)?;
             let Some(kid) = raw_kid else {
                 continue;
@@ -1813,14 +1841,8 @@ fn validate_jwks(
         }
 
         if kty.eq_ignore_ascii_case("ec") {
-            if object.contains_key("d") {
-                return Err(AuthenticationError::unavailable(
-                    "JWKS document must not contain private key material",
-                ));
-            }
             if !allow_ec {
-                if is_signing_key_object(object)
-                    && let Some(kid) = raw_kid
+                if let Some(kid) = raw_kid
                     && !seen_signing_kids.insert(kid)
                 {
                     return Err(AuthenticationError::unavailable(
@@ -1837,9 +1859,6 @@ fn validate_jwks(
                     "JWKS document contains a malformed EC key",
                 ));
             };
-            if !is_usable_signing_jwk(&jwk) {
-                continue;
-            }
             let Some(algorithm) = ec_jwk_algorithm(&ec.curve, jwk.common.key_algorithm)? else {
                 continue;
             };
@@ -1869,14 +1888,8 @@ fn validate_jwks(
         }
 
         if kty.eq_ignore_ascii_case("okp") {
-            if object.contains_key("d") {
-                return Err(AuthenticationError::unavailable(
-                    "JWKS document must not contain private key material",
-                ));
-            }
             if !allow_okp {
-                if is_signing_key_object(object)
-                    && let Some(kid) = raw_kid
+                if let Some(kid) = raw_kid
                     && !seen_signing_kids.insert(kid)
                 {
                     return Err(AuthenticationError::unavailable(
@@ -1893,9 +1906,6 @@ fn validate_jwks(
                     "JWKS document contains a malformed OKP key",
                 ));
             };
-            if !is_usable_signing_jwk(&jwk) {
-                continue;
-            }
             if okp.curve != EllipticCurve::Ed25519 {
                 continue;
             }
@@ -1925,10 +1935,19 @@ fn validate_jwks(
             continue;
         }
 
-        // Unrecognized future key types must still never carry private key fields.
-        if object.contains_key("priv") || object.contains_key("d") {
+        // Apply the same incompatible-algorithm refusal and signing `kid`
+        // collision tracking consistently across all unrecognized future key
+        // types (not only `AKP`), matching `agql-auth` 0.28.1.
+        if declared_alg.is_some_and(is_incompatible_unknown_kty_alg) {
             return Err(AuthenticationError::unavailable(
-                "JWKS document must not contain private key material",
+                "JWKS document contains a key with an incompatible algorithm",
+            ));
+        }
+        if let Some(kid) = raw_kid
+            && !seen_signing_kids.insert(kid)
+        {
+            return Err(AuthenticationError::unavailable(
+                "JWKS document contains duplicate key IDs",
             ));
         }
     }
@@ -1959,6 +1978,45 @@ fn is_symmetric_alg_name(alg: &str) -> bool {
         || alg.eq_ignore_ascii_case("hs512")
 }
 
+fn is_encryption_alg_name(alg: &str) -> bool {
+    matches!(
+        alg,
+        "RSA1_5"
+            | "RSA-OAEP"
+            | "RSA-OAEP-256"
+            | "RSA-OAEP-384"
+            | "RSA-OAEP-512"
+            | "dir"
+            | "A128KW"
+            | "A192KW"
+            | "A256KW"
+            | "A128GCMKW"
+            | "A192GCMKW"
+            | "A256GCMKW"
+            | "ECDH-ES"
+            | "ECDH-ES+A128KW"
+            | "ECDH-ES+A192KW"
+            | "ECDH-ES+A256KW"
+            | "PBES2-HS256+A128KW"
+            | "PBES2-HS384+A192KW"
+            | "PBES2-HS512+A256KW"
+    )
+}
+
+fn is_incompatible_unknown_kty_alg(alg: &str) -> bool {
+    JwsAlgorithm::from_jws_name(alg).is_some()
+        || is_symmetric_alg_name(alg)
+        || is_encryption_alg_name(alg)
+        || alg.eq_ignore_ascii_case("none")
+        || matches!(alg, "ES512" | "ES256K")
+}
+
+fn has_private_key_fields(kty: &str, object: &serde_json::Map<String, JsonValue>) -> bool {
+    object.contains_key("priv")
+        || object.contains_key("d")
+        || (kty.eq_ignore_ascii_case("rsa") && has_rsa_private_fields(object))
+}
+
 fn has_rsa_private_fields(object: &serde_json::Map<String, JsonValue>) -> bool {
     ["d", "p", "q", "dp", "dq", "qi", "oth"]
         .iter()
@@ -1985,18 +2043,6 @@ fn is_signing_key_object(object: &serde_json::Map<String, JsonValue>) -> bool {
         }
     }
     true
-}
-
-fn is_usable_signing_jwk(jwk: &Jwk) -> bool {
-    !matches!(
-        jwk.common.public_key_use,
-        Some(PublicKeyUse::Encryption | PublicKeyUse::Other(_))
-    ) && !jwk
-        .common
-        .key_operations
-        .as_ref()
-        .is_some_and(|operations| !operations.contains(&KeyOperations::Verify))
-        && !(jwk.common.public_key_use.is_some() && jwk.common.key_operations.is_some())
 }
 
 fn validate_rsa_public_parameters(

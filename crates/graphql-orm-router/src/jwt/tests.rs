@@ -13,7 +13,7 @@ use std::{
 use hive_router::ntex;
 use jsonwebtoken::{
     Algorithm, EncodingKey, Header, encode,
-    jwk::{Jwk, JwkSet},
+    jwk::{Jwk, JwkSet, PublicKeyUse},
 };
 use serde_json::{Value as JsonValue, json};
 
@@ -1648,6 +1648,193 @@ fn mixed_jwks_fails_closed_on_akp_priv_leak_oct_malformed_rsa_and_blank_or_colli
     }
 
     // The previous verified key set remains intact after every failed refresh.
+    assert_eq!(
+        provider
+            .authenticate_bearer(&token("rsa-key-1", claims(1_100)))
+            .unwrap()
+            .subject(),
+        "user-7"
+    );
+}
+
+#[test]
+fn mixed_jwks_skips_non_signing_keys_with_short_modulus_blank_kid_or_encryption_alg() {
+    let mut enc_blank_kid = rsa_jwk("enc-blank");
+    enc_blank_kid["use"] = json!("enc");
+    enc_blank_kid["kid"] = json!("   ");
+
+    let mut enc_oaep_no_use = rsa_jwk("enc-oaep");
+    enc_oaep_no_use.as_object_mut().unwrap().remove("use");
+    enc_oaep_no_use["alg"] = json!("RSA-OAEP-256");
+
+    let enc_short_modulus = json!({
+        "kty": "RSA",
+        "use": "enc",
+        "kid": "enc-short",
+        "n": "sXch",
+        "e": "AQAB",
+    });
+
+    // Each non-signing entry beside a valid RS256 signing key must be skipped
+    // rather than failing the whole JWKS document (#486 availability guarantee).
+    let accepted_documents = [
+        (
+            "RSA use:enc with short (<2048-bit) modulus",
+            json!({"keys": [rsa_jwk("rsa-key-1"), enc_short_modulus.clone()]}),
+        ),
+        (
+            "RSA use:enc with blank kid",
+            json!({"keys": [rsa_jwk("rsa-key-1"), enc_blank_kid.clone()]}),
+        ),
+        (
+            "RSA with alg:RSA-OAEP-256 and no use",
+            json!({"keys": [rsa_jwk("rsa-key-1"), enc_oaep_no_use.clone()]}),
+        ),
+        (
+            "all three non-signing encryption entries combined",
+            json!({
+                "keys": [
+                    enc_short_modulus,
+                    enc_blank_kid,
+                    enc_oaep_no_use,
+                    rsa_jwk("rsa-key-1"),
+                ]
+            }),
+        ),
+    ];
+
+    let fixture = JwksFixture::start(jwks("rsa-key-1"));
+    let clock = Arc::new(TestClock::at(1_000));
+    let provider = provider(&fixture, clock, LegacyScopeClaims::Reject);
+    initialize(&provider).unwrap();
+
+    for (label, document) in accepted_documents {
+        fixture.replace(document.to_string());
+        refresh(&provider)
+            .unwrap_or_else(|error| panic!("expected refresh to accept {label}, got {error:?}"));
+        assert_eq!(
+            provider
+                .authenticate_bearer(&token("rsa-key-1", claims(1_100)))
+                .unwrap()
+                .subject(),
+            "user-7",
+            "RS256 key must remain usable with {label}"
+        );
+    }
+
+    // Security invariants remain hard fail-closed even on non-signing entries,
+    // and explicit signing keys (`use: "sig"`) declaring an encryption `alg`
+    // are still refused.
+    let mut enc_with_private_d = rsa_jwk("enc-priv-d");
+    enc_with_private_d["use"] = json!("enc");
+    enc_with_private_d["d"] = json!("secret-exponent");
+
+    let mut enc_with_private_p = rsa_jwk("enc-priv-p");
+    enc_with_private_p["use"] = json!("enc");
+    enc_with_private_p["p"] = json!("secret-prime");
+
+    let mut sig_with_oaep = rsa_jwk("sig-oaep");
+    sig_with_oaep["use"] = json!("sig");
+    sig_with_oaep["alg"] = json!("RSA-OAEP-256");
+
+    let refused_documents = [
+        (
+            "RSA use:enc leaking private component d",
+            json!({"keys": [rsa_jwk("rsa-key-1"), enc_with_private_d]}),
+        ),
+        (
+            "RSA use:enc leaking private component p",
+            json!({"keys": [rsa_jwk("rsa-key-1"), enc_with_private_p]}),
+        ),
+        (
+            "symmetric oct key with use:enc",
+            json!({"keys": [rsa_jwk("rsa-key-1"), {"kty": "oct", "use": "enc", "kid": "sym-enc", "k": "c2VjcmV0"}]}),
+        ),
+        (
+            "HMAC alg on use:enc key",
+            json!({"keys": [rsa_jwk("rsa-key-1"), {"kty": "RSA", "use": "enc", "alg": "HS256", "kid": "hs-enc"}]}),
+        ),
+        (
+            "RSA use:sig declaring encryption alg RSA-OAEP-256",
+            json!({"keys": [rsa_jwk("rsa-key-1"), sig_with_oaep]}),
+        ),
+    ];
+
+    for (label, document) in refused_documents {
+        fixture.replace(document.to_string());
+        assert_eq!(
+            refresh(&provider).unwrap_err().kind(),
+            AuthenticationErrorKind::Unavailable,
+            "expected fail-closed refresh for {label}"
+        );
+    }
+
+    assert_eq!(
+        provider
+            .authenticate_bearer(&token("rsa-key-1", claims(1_100)))
+            .unwrap()
+            .subject(),
+        "user-7"
+    );
+}
+
+#[test]
+fn mixed_jwks_enforces_kid_collision_and_incompatible_alg_across_all_unknown_key_types() {
+    let fixture = JwksFixture::start(jwks("rsa-key-1"));
+    let clock = Arc::new(TestClock::at(1_000));
+    let provider = provider(&fixture, clock, LegacyScopeClaims::Reject);
+    initialize(&provider).unwrap();
+
+    let mut akp_with_rsa_oaep = rfc9964_akp_jwk("akp-oaep");
+    akp_with_rsa_oaep["alg"] = json!("RSA-OAEP");
+
+    let mut akp_no_use_with_rsa_oaep = rfc9964_akp_jwk("akp-oaep-no-use");
+    akp_no_use_with_rsa_oaep
+        .as_object_mut()
+        .unwrap()
+        .remove("use");
+    akp_no_use_with_rsa_oaep["alg"] = json!("RSA-OAEP");
+
+    let invalid_documents = [
+        (
+            "unknown kty FOO colliding on kid with RSA key (RSA first)",
+            json!({"keys": [rsa_jwk("rsa-key-1"), {"kty": "FOO", "kid": "rsa-key-1"}]}),
+        ),
+        (
+            "unknown kty FOO colliding on kid with RSA key (FOO first)",
+            json!({"keys": [{"kty": "FOO", "kid": "rsa-key-1"}, rsa_jwk("rsa-key-1")]}),
+        ),
+        (
+            "unknown kty FOO declaring classical alg RS256",
+            json!({"keys": [rsa_jwk("rsa-key-1"), {"kty": "FOO", "alg": "RS256"}]}),
+        ),
+        (
+            "AKP key with use:sig declaring encryption alg RSA-OAEP",
+            json!({"keys": [rsa_jwk("rsa-key-1"), akp_with_rsa_oaep]}),
+        ),
+        (
+            "AKP key without use declaring encryption alg RSA-OAEP",
+            json!({"keys": [rsa_jwk("rsa-key-1"), akp_no_use_with_rsa_oaep]}),
+        ),
+        (
+            "non-object entry in keys array",
+            json!({"keys": [rsa_jwk("rsa-key-1"), "junk"]}),
+        ),
+        (
+            "entry missing kty",
+            json!({"keys": [rsa_jwk("rsa-key-1"), {"kid": "missing-kty"}]}),
+        ),
+    ];
+
+    for (label, document) in invalid_documents {
+        fixture.replace(document.to_string());
+        assert_eq!(
+            refresh(&provider).unwrap_err().kind(),
+            AuthenticationErrorKind::Unavailable,
+            "expected fail-closed refresh for {label}"
+        );
+    }
+
     assert_eq!(
         provider
             .authenticate_bearer(&token("rsa-key-1", claims(1_100)))
