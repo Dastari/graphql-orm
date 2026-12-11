@@ -860,6 +860,7 @@ impl OpenAiProvider {
     ///
     /// Returns [`ProviderError::InvalidConfiguration`] when `maximum_age` is
     /// zero or exceeds [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`].
+    #[cfg_attr(not(feature = "provider-openai"), allow(dead_code))]
     #[deprecated(
         since = "0.199.0",
         note = "use `with_resolved_entity_reference_delivery` to opt this HTTP adapter into resolved entity-reference delivery with a freshness bound"

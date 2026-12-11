@@ -10,6 +10,15 @@ supersedes: []
 
 # Migration Guide
 
+## 0.398.0 to 0.398.1: single-provider Clippy `dead_code` fix
+
+**No action needed.** `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`, and no
+public Rust API, GraphQL SDL, persistence schema, or runtime behavior changes.
+This patch adds `#[cfg_attr(not(feature = "provider-openai"), allow(dead_code))]`
+to deprecated `OpenAiProvider::with_entity_reference_delivery_age` so
+single-provider builds (`provider-xai` or `provider-openai-compatible` without
+`provider-openai`) compile cleanly under `-D warnings`.
+
 ## 0.398.0: promote `next/breaking` with `agql-auth` `v0.28.1` and schema module `0.92.0` (#1119)
 
 **Action needed** when upgrading from `graphql-orm-ai` `0.397.0`
