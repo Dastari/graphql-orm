@@ -3,8 +3,8 @@ title: "Testing and verification"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-10-31
-review_by: 2027-02-01
+last_reviewed: 2026-12-11
+review_by: 2027-03-11
 supersedes: []
 ---
 
@@ -75,16 +75,28 @@ include them with the regular suite. Automatic retries are disabled.
 CI and full release validation call the same reusable workflow for these lanes,
 so their steps, timeout and toolchain cannot drift apart:
 
-- [`lane-dependency-audit.yml`](../../.github/workflows/lane-dependency-audit.yml)
-- [`lane-schema-export.yml`](../../.github/workflows/lane-schema-export.yml)
-- [`lane-ai-postgres-parity.yml`](../../.github/workflows/lane-ai-postgres-parity.yml)
-- [`lane-s3-security.yml`](../../.github/workflows/lane-s3-security.yml)
-- [`lane-sqlserver-security.yml`](../../.github/workflows/lane-sqlserver-security.yml)
+| Lane | What it checks |
+| --- | --- |
+| [`lane-dependency-audit.yml`](../../.github/workflows/lane-dependency-audit.yml) | Advisories for every tracked lockfile |
+| [`lane-schema-export.yml`](../../.github/workflows/lane-schema-export.yml) | Macros tests and schema-export equivalence |
+| [`lane-s3-security.yml`](../../.github/workflows/lane-s3-security.yml) | Owned S3 transport, deletion and storage tests |
+| [`lane-sqlserver-security.yml`](../../.github/workflows/lane-sqlserver-security.yml) | The owned SQL Server lane, TLS and query notifications |
+| [`lane-orm-security-sqlite.yml`](../../.github/workflows/lane-orm-security-sqlite.yml) | Current authority and subscription privacy on SQLite |
+| [`lane-orm-sqlite-features.yml`](../../.github/workflows/lane-orm-sqlite-features.yml) | SQLite with `chrono`, `time`, `spatial`, `change-journal`, `owned-planning-replay`, and `router-protocol` with PascalCase names |
+| [`lane-orm-backend-contracts.yml`](../../.github/workflows/lane-orm-backend-contracts.yml) | PostgreSQL and SQL Server contracts that need no owned server, the SQL Server suites with native TLS and Rustls, and PostgreSQL write, sort and hidden-key contracts on an owned container |
+| [`lane-orm-case-features.yml`](../../.github/workflows/lane-orm-case-features.yml) | The suites that spell names, with snake_case naming |
+| [`lane-ai-postgres-parity.yml`](../../.github/workflows/lane-ai-postgres-parity.yml) | Durable AI services on an owned PostgreSQL container |
+| [`lane-ai-mssql-parity.yml`](../../.github/workflows/lane-ai-mssql-parity.yml) | Durable AI services on an owned SQL Server container |
+| [`lane-ai-provider-tls.yml`](../../.github/workflows/lane-ai-provider-tls.yml) | AI provider TLS selection: the ring build's dependencies and the one-stack guard |
+| [`lane-fresh-consumers.yml`](../../.github/workflows/lane-fresh-consumers.yml) | Storage consumers resolved without a lockfile |
+
+The `fresh-consumers` lane resolves the newest allowed dependency versions, so a
+new third-party release can fail it without a change in this repository.
 
 `ci.yml` and `release.yml` keep each lane's trigger condition, dependencies and
 token permissions. The `ref` input selects the commit; release validation passes
 its `target_ref`. Where a lane has a `ci` input, `true` selects CI's tools from the
-section above (mold, plus nextest in the two security lanes) and CI's debug-info
+section above (mold, and nextest where the lane uses it) and CI's debug-info
 setting. `false` selects the default linker, `cargo test` and no debug info.
 
 When you change a shared lane:
@@ -97,10 +109,31 @@ When you change a shared lane:
   `dependency-audit / dependency-audit`. A branch rule that requires one of these
   checks must use that name.
 - Keep lanes that differ in what they verify in `ci.yml` and `release.yml`.
+- Add a new lane to `needs` of `validate` in `release.yml`, and to
+  `ADDED_FULL_JOBS` and `EXCLUDED_JOBS` in the two replay scripts. CI fails until
+  all three agree.
+- Write each command on its own line. A lane may not use `||`, `&&`, a pipe, a
+  redirect or a shell condition, because each can hide a failed command.
 
 `scripts/check-workflow-supply-chain.py` enforces the security rules for shared
-lanes; see the
-[release process](../operations/release/process.md#publisher-permission-boundary).
+lanes and for every release lane; see the
+[release process](../operations/release/process.md#release-validation-gate). It
+accepts one YAML spelling only: plain keys, two-column indentation and no flow
+mappings. `scripts/workflow_yaml.py` describes that subset.
+
+### What only CI runs
+
+Release validation leaves out these CI checks:
+
+- PostgreSQL, SQL Server and `sqlite,postgres` runs of selected `compile_ui`
+  modules, and their `spatial` and `chrono` variants. They compare compiler
+  diagnostics. The release `orm` job runs the complete default `compile_ui` suite.
+- `--lib` tests with only `sqlite` or only `postgres`. Release runs the same tests
+  with `runtime-graphql` enabled as well.
+- The AI backup preflight fixture, the backup adapter selection check and the skill
+  examples in `orm-fixtures`. The release `orm` job runs the other fixtures.
+- Some Clippy, Rustdoc and `cargo check` feature combinations.
+- The pull-request checks: package release policy, SemVer and documentation impact.
 
 ## Baseline ORM lane
 
@@ -209,15 +242,17 @@ the tests that acquire the shared `support/ui.rs` lock one at a time in the
 CI and release validation select security integration targets explicitly. The
 default SQLite package suite does not enable `auth-agql` and therefore cannot
 exercise the current-authority integration tests. The `orm-security-sqlite` job
-enables `sqlite,auth-agql` and runs `current_authority`, `authorization_mode`,
-`authorized_pagination`, `subscription_release_authorization`,
+enables `sqlite,auth-agql` and runs `current_authority`,
+`hook_request_authority_agql`, `authorization_mode`, `authorized_pagination`, `subscription_release_authorization`,
 `subscription_provenance_authorization` and `subscription_repository_provenance`.
 These cover accepted-request coherence and revocation, strict policy modes,
 bounded authorized pagination, event-time authority and private provenance.
 
 The `orm-security-portable` matrix runs `subscription_portable_authorization`,
 `bounded_protected_scans` and `authorized_page_context_binding` with exactly one backend selected: SQLite, PostgreSQL
-or MSSQL. SQLite uses temporary in-memory databases. The other profiles create
+or MSSQL. In release validation, the matrix runs `authorized_page_context_binding`
+on MSSQL only; the `orm` and `owned-postgres-complete` jobs run it on the other
+two backends. SQLite uses temporary in-memory databases. The other profiles create
 their own disposable loopback containers with random ownership identities and
 exact-identity cleanup; they do not take an application database URL. These
 portable tests are not ignored, so an `--ignored` invocation would skip them.
@@ -236,7 +271,7 @@ remain excluded. Run the same explicit targets locally through the applicable
 resource-controlled runner:
 
 ```sh
-bash scripts/run-security-test-targets.sh sqlite,auth-agql current_authority authorization_mode authorized_pagination subscription_release_authorization subscription_provenance_authorization subscription_repository_provenance
+bash scripts/run-security-test-targets.sh sqlite,auth-agql current_authority hook_request_authority_agql authorization_mode authorized_pagination subscription_release_authorization subscription_provenance_authorization subscription_repository_provenance
 bash scripts/run-security-test-targets.sh postgres subscription_portable_authorization bounded_protected_scans authorized_page_context_binding
 bash scripts/run-security-test-targets.sh mssql subscription_portable_authorization bounded_protected_scans authorized_page_context_binding
 ```
@@ -269,6 +304,9 @@ MSSQL and SQLite/MSSQL all-target check and warnings-denied Clippy coverage. The
 difference is that the SQLite migration API fixture now runs only through the
 default suite's `consumer_fixtures::migration_api_compatibility_fixture` module, which ran the
 same command.
+
+The shared `orm-sqlite-features` and `orm-backend-contracts` lanes run beside these
+jobs in both workflows.
 
 CI runs the same three jobs, and also moves the fixture runner tests into a
 fourth parallel job, `orm-fixtures`. The `orm` job excludes fixture tests with

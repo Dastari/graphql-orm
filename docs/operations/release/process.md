@@ -3,8 +3,8 @@ title: Workspace release process
 kind: runbook
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-11-12
-review_by: 2027-02-12
+last_reviewed: 2026-12-11
+review_by: 2027-03-11
 supersedes: []
 ---
 
@@ -219,7 +219,8 @@ workflow then:
 
 1. proves the requested commit is current `main` and the workspace tag is new;
 2. for `full`, reruns documentation, dependency, package, macros/schema-export,
-   backend, provider, Clippy, and Rustdoc release lanes with the lockfile fixed, as parallel jobs that each
+   backend, provider, provider TLS, Clippy, and Rustdoc release lanes with the lockfile fixed, and the
+   storage consumers without one, as parallel jobs that each
    own their `target/`, one per AI provider lane, all of which must succeed
    before anything is tagged or published; the explicitly scoped profile instead
    requires its own complete mandatory gates and attaches their evidence;
@@ -261,18 +262,44 @@ validation to run the macros crate tests and schema-export check
 (`scripts/check-schema-export.sh`) as CI does, and test container images and
 compose files to be digest-pinned with loopback-only ports.
 
-Five validation lanes run in
-[reusable workflows shared with CI](../../development/testing.md#lanes-shared-by-ci-and-release-validation).
-The script requires each calling job to pass an explicit read-only token, no
-secrets and, in a release, `target_ref`. The called workflow must be in this
-repository, with `workflow_call` as its only trigger. It must check out the
-commit it is given, and may not skip a verification step or tolerate its
-failure. The guard, the `release` environment, the bundle jobs and the
-publishers stay in `release.yml`.
-
 Enable GitHub immutable releases for the repository. Prepare every required
 asset before publication because neither a release tag nor an attached asset
 may be replaced after publication.
+
+### Release validation gate
+
+`scripts/check-workflow-supply-chain.py` also protects the path from approval to
+publication. In `release.yml` it requires:
+
+- `guard` to keep the protected `release` environment and the commands that prove
+  the reviewer, the branch and that the commit is current `main`;
+- every other job to need `guard` and to run for exactly one validation profile;
+- `validate`, or `replay-scoped-validate` for the scoped profile, to need every job
+  of its profile that does not publish. The script reads that set from the
+  workflow, so it reports a new lane that is missing from `needs`;
+- the bundle and publisher jobs to need that validator;
+- every checkout to use `target_ref` of this repository.
+
+Many lanes run in
+[reusable workflows shared with CI](../../development/testing.md#lanes-shared-by-ci-and-release-validation).
+Each calling job must pass an explicit read-only token, no secrets and, in a
+release, `target_ref` without the CI mode. The called workflow must be in this
+repository, with `workflow_call` as its only trigger. It may not set an
+environment, a concurrency group or any other unreviewed key, and may not read a
+secret. The guard, the bundle jobs and the publishers stay in `release.yml`.
+
+No lane, shared or inline, may skip a step, tolerate a failed step, change the
+shell, or run a command whose failure the shell would ignore, such as
+`cargo test || true`.
+
+The script rejects a workflow file that it cannot read exactly, for example one
+with a quoted key. It cannot judge whether a lane runs the right commands.
+`scripts/check-replay-release-positive.py` does that for the lanes that existed at
+the qualified release: it compares their commands with that release and lists each
+reviewed difference with its pull request. It also requires `validate` to need
+exactly the recorded lanes, so removing a lane is reported too. CI's
+`workspace-integrity` job runs both scripts. When a reviewed change alters one of
+those lanes, record the change there in the same pull request.
 
 ## replay-scoped-positive-v1
 

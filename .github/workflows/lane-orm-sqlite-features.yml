@@ -1,0 +1,68 @@
+# Called by ci.yml and release.yml. docs/development/testing.md describes the
+# rules for shared lanes; scripts/check-workflow-supply-chain.py enforces them.
+name: ORM opt-in SQLite features lane
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to check out; empty selects the calling event's commit
+        type: string
+        default: ''
+      ci:
+        description: Use mold, cargo-nextest and line tables, as CI does; release validation uses the default linker, cargo test and no debug info
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+# A caller's workflow-level env does not reach this file, so it repeats the
+# values ci.yml and release.yml set.
+env:
+  CARGO_PROFILE_DEV_DEBUG: ${{ inputs.ci && 'line-tables-only' || '0' }}
+  CARGO_PROFILE_TEST_DEBUG: ${{ inputs.ci && 'line-tables-only' || '0' }}
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  orm-sqlite-features:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
+        with:
+          components: clippy,rust-src
+      - if: inputs.ci
+        uses: ./.github/actions/ci-rust-test-tools
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Check explicit chrono host support on SQLite
+        run: |
+          cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --features chrono,time --test temporal_bind_compatibility
+          cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --features chrono,time --test sqlite_sql_and_metadata_contracts temporal_engine_compatibility::
+      # The default suite verifies the missing-feature diagnostic.
+      - run: cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --features chrono,time --test compile_ui chrono_fields_require_explicit_orm_support
+      - run: cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --features time --test time_host_fields --test implicit_timestamp_defaults
+      - name: Check opt-in spatial support on SQLite
+        run: |
+          cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --features sqlite,spatial --test filter_spatial_and_redaction_contracts --test sqlite_sql_and_metadata_contracts --test sqlite_query_inputs --test sqlite_schema_contracts --test sqlite_missing_database
+          cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --features sqlite,spatial --test compile_ui spatial_field_ui::
+          cargo clippy -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features sqlite,spatial --all-targets -- -D warnings
+          RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features sqlite,spatial --no-deps
+      - name: Check change-journal writes, backups and error sanitization on SQLite
+        run: cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --no-default-features --features sqlite,change-journal --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip --test generated_error_sanitization
+      - name: Check Changed catalogue and provenance with PascalCase arguments
+        env:
+          GRAPHQL_ORM_RESOLVER_CASE: PascalCase
+          GRAPHQL_ORM_ARGUMENT_CASE: PascalCase
+          GRAPHQL_ORM_FIELD_CASE: PascalCase
+        run: cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --features router-protocol --test keyed_changed_subscriptions --test subscription_path_order --test empty_filter_semantics --test composite_subscription_scopes --test node_id_version_relations --test link_relation_patterns --test operation_catalog_sdl_conformance --test sqlite_input_disclosure --test client_facing_metadata
+      # The opt-in replay feature reads cfgs that graphql-orm's build script sets.
+      - name: Lint and run owned-planning replay on the qualified toolchain
+        run: |
+          unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
+          cargo clippy -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib -- -D warnings
+          cargo test -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib replay_positive

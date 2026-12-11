@@ -2,7 +2,10 @@
 """Require the complete reviewed tag-hardening block, including all commands."""
 import importlib.util
 from pathlib import Path
+import shutil
+import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location('replay_check', Path(__file__).with_name('check-replay-release-positive.py'))
 contract = importlib.util.module_from_spec(spec)
@@ -49,6 +52,34 @@ class ContractTests(unittest.TestCase):
                          expected.replace('exit 1', 'exit 0')]:
             with self.assertRaises(SystemExit):
                 contract.check_tag_hardening(mutation + suffix, 'release-dist')
+
+    def test_a_qualified_lane_cannot_lose_or_replace_a_command(self):
+        # A changed lane stops the check before its slower manifest comparison.
+        for file, old, new, message in [
+            ('lane-s3-security.yml', '        run: bash scripts/run-owned-s3-security-tests.sh',
+             '        run: bash scripts/other.sh', 'full profile changed: s3-security'),
+            ('lane-s3-security.yml', ' --lib --test storage_core', ' --lib', 'reviewed lane change is missing: s3-security'),
+            ('lane-orm-security-sqlite.yml', 'current_authority hook_request_authority_agql', 'current_authority',
+             'reviewed lane change is missing: orm-security-sqlite'),
+            ('release.yml', 'bounded_protected_scans authorized_page_context_binding', 'bounded_protected_scans',
+             'reviewed lane change is missing: orm-security-portable'),
+            ('release.yml', ' --test runtime_graphql_formats', '', 'ORM lane commands changed by the split'),
+            ('release.yml', '      - fresh-consumers\n', '', 'validation must need every full lane'),
+            ('release.yml', 'select(.value.result != "success")', 'select(.value.result == "failure")',
+             'full profile changed: validate'),
+        ]:
+            with self.subTest(message=message, new=new), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                for name in ['scripts', 'docs', 'crates']:
+                    (root / name).symlink_to(contract.ROOT / name)
+                shutil.copytree(contract.ROOT / '.github', root / '.github')
+                path = root / '.github/workflows' / file
+                text = path.read_text()
+                self.assertIn(old, text)
+                path.write_text(text.replace(old, new, 1))
+                with mock.patch.object(contract, 'ROOT', root), self.assertRaises(SystemExit) as stopped:
+                    contract.main()
+                self.assertIn(message, str(stopped.exception))
 
 
 if __name__ == '__main__':
