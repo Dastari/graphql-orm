@@ -4,9 +4,9 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use graphql_orm_ai::{
-    AiError, AiHarnessCredentialOwner, AiHarnessDriverKind, AiHarnessInstallOrigin,
-    AiHarnessInstanceId, AiHarnessUsageAccess, MAX_AI_HARNESS_COMMAND_BYTES,
-    MAX_AI_HARNESS_DISPLAY_BYTES,
+    AiError, AiHarnessCredentialOwner, AiHarnessDriverKind, AiHarnessEnvironmentAllowlist,
+    AiHarnessInstallOrigin, AiHarnessInstanceId, AiHarnessUsageAccess,
+    MAX_AI_HARNESS_COMMAND_BYTES, MAX_AI_HARNESS_DISPLAY_BYTES,
 };
 
 use crate::process::is_control_or_format;
@@ -175,6 +175,13 @@ pub struct AiHarnessInstanceConfig {
     /// records (required when `transcript_root` is set so usage is attributed
     /// to the instance's owner rather than the admin triggering the scan).
     pub transcript_owner_subject: Option<String>,
+    /// Explicit allowlist of host environment-variable names permitted to be
+    /// forwarded from the host process into local harness subprocesses after
+    /// `Command::env_clear()`.
+    ///
+    /// Empty by default (deny-all): child processes never inherit the ambient
+    /// host environment unless variables are explicitly named here.
+    pub environment_allowlist: AiHarnessEnvironmentAllowlist,
 }
 
 impl AiHarnessInstanceConfig {
@@ -210,6 +217,7 @@ impl AiHarnessInstanceConfig {
             latest_known_version: None,
             transcript_root: None,
             transcript_owner_subject: None,
+            environment_allowlist: AiHarnessEnvironmentAllowlist::empty(),
         })
     }
 
@@ -290,6 +298,31 @@ impl AiHarnessInstanceConfig {
         self.transcript_root = Some(root.into());
         self.transcript_owner_subject = Some(owner_subject.into());
         self
+    }
+
+    /// Opts this instance in to forwarding only the explicitly named host
+    /// environment variables into local harness subprocesses after
+    /// `Command::env_clear()`.
+    ///
+    /// Empty by default (deny-all). Driver-owned isolation variables
+    /// (`NO_COLOR`, `CI`, the instance's profile-directory variable, and the
+    /// minimal `PATH` for `Mise` updaters) always take precedence over host
+    /// allowlist entries, and reviewed updater runs never forward `HOME` or
+    /// harness profile-directory variables.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AiError::InvalidConfiguration`] when any variable name fails
+    /// [`graphql_orm_ai::validate_harness_environment_variable_name`] or when
+    /// the allowlist exceeds
+    /// [`graphql_orm_ai::MAX_AI_HARNESS_ENVIRONMENT_ALLOWLIST_ENTRIES`].
+    pub fn with_environment_allowlist<I, S>(mut self, names: I) -> Result<Self, AiError>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.environment_allowlist = AiHarnessEnvironmentAllowlist::new(names)?;
+        Ok(self)
     }
 
     /// Validates all configured paths and display strings.

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use agql_auth::{AccessTokenMetadata, AuthPrincipal, AuthUser, SessionContext};
+use agql_auth::{AuthPrincipal, AuthUser};
 use async_trait::async_trait;
 use graphql_orm_ai::{
     AiError, AiHarnessAccountService, AiHarnessAuthCallbackSubmission,
@@ -39,14 +39,7 @@ use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 
 fn admin_principal() -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: "admin-user".to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec!["ai-admin".to_owned()],
-        scopes: Vec::new(),
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata::default(),
-    })
+    AuthPrincipal::from(AuthUser::new("admin-user", Uuid::new_v4()).with_roles(["ai-admin"]))
 }
 
 fn test_scope() -> AiScope {

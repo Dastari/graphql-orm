@@ -15,12 +15,15 @@ pub(in crate::operations) struct ResolverInput<'a> {
     pub(in crate::operations) struct_name: &'a syn::Ident,
     pub(in crate::operations) create_input: &'a syn::Ident,
     pub(in crate::operations) create_client_supplied: &'a TokenStream,
+    pub(in crate::operations) pre_transform_checks: &'a TokenStream,
     pub(in crate::operations) notify_on_created: &'a TokenStream,
     pub(in crate::operations) notify_on_updated: &'a TokenStream,
     pub(in crate::operations) mutation_output_release: &'a TokenStream,
     pub(in crate::operations) generates_public_upsert: bool,
-    /// Principal-bound conflict keys `(field_name, binding_type)` (#908).
-    pub(in crate::operations) bound_keys: &'a [(syn::Ident, syn::Type)],
+    /// Principal-bound conflict keys `(field_name, binding_type, mssql_type)` (#908).
+    pub(in crate::operations) bound_keys: &'a [(syn::Ident, syn::Type, Option<String>)],
+    /// Declared SQL Server physical type of the primary key, if any.
+    pub(in crate::operations) primary_key_mssql_type: Option<&'a str>,
     /// GraphQL argument name of the transient input, if any.
     pub(in crate::operations) transient_arg_name: Option<&'a str>,
     /// The typed transient argument, with its trailing comma.
@@ -48,11 +51,13 @@ pub(in crate::operations) fn resolver(input: ResolverInput<'_>) -> (TokenStream,
         struct_name,
         create_input,
         create_client_supplied,
+        pre_transform_checks,
         notify_on_created,
         notify_on_updated,
         mutation_output_release,
         generates_public_upsert,
         bound_keys,
+        primary_key_mssql_type,
         transient_arg_name,
         transient_argument,
         transient_store,
@@ -111,8 +116,40 @@ pub(in crate::operations) fn resolver(input: ResolverInput<'_>) -> (TokenStream,
         let idents: Vec<_> = (0..bound_keys.len())
             .map(|index| format_ident!("__gom_bound_key_{index}"))
             .collect();
-        let bindings: Vec<_> = bound_keys.iter().map(|(_, binding)| binding).collect();
-        let fields: Vec<_> = bound_keys.iter().map(|(field, _)| field).collect();
+        let bindings: Vec<_> = bound_keys.iter().map(|(_, binding, _)| binding).collect();
+        let fields: Vec<_> = bound_keys.iter().map(|(field, _, _)| field).collect();
+        let member_mismatches: Vec<_> = bound_keys
+            .iter()
+            .zip(&idents)
+            .map(|((field, _, mssql_type), ident)| {
+                super::super::mssql_temporal_identity_mismatch_on_tx(
+                    mssql_type.as_deref(),
+                    quote! { __gom_tx },
+                    quote! { __gom_row.#field },
+                    quote! { *#ident },
+                )
+            })
+            .collect();
+        let created_event_id_method = primary_key_mssql_type
+            .filter(|sql_type| crate::entity::is_mssql_temporal_type(sql_type))
+            .map(|sql_type| {
+                let mismatch = super::super::mssql_temporal_identity_mismatch_on_tx(
+                    Some(sql_type),
+                    quote! { __gom_tx },
+                    quote! { __gom_written_id },
+                    quote! { __gom_expected_id },
+                );
+                quote! {
+                    #[allow(unused_variables)]
+                    async fn __gom_matches_created_event_id<'a>(
+                        __gom_tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                        __gom_written_id: &'a str,
+                        __gom_expected_id: &'a str,
+                    ) -> ::graphql_orm::async_graphql::Result<bool> {
+                        ::std::result::Result::Ok(!(#mismatch))
+                    }
+                }
+            });
         (
             quote! { (#(<#bindings as ::graphql_orm::graphql::orm::PrincipalKeyBinding>::Key,)*) },
             quote! { const __GOM_HAS_BOUND_KEYS: bool = true; },
@@ -134,17 +171,21 @@ pub(in crate::operations) fn resolver(input: ResolverInput<'_>) -> (TokenStream,
                     ::std::result::Result::Ok(())
                 }
 
-                fn __gom_matches_principal_keys(
-                    __gom_keys: &Self::BoundKeys,
-                    __gom_row: &Self::Row,
-                ) -> bool {
+                #[allow(unused_variables)]
+                async fn __gom_matches_principal_keys<'a>(
+                    __gom_tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                    __gom_keys: &'a Self::BoundKeys,
+                    __gom_row: &'a Self::Row,
+                ) -> ::graphql_orm::async_graphql::Result<bool> {
                     let (#(#idents,)*) = __gom_keys;
-                    !(false #(|| __gom_row.#fields != *#idents)*)
+                    ::std::result::Result::Ok(!(false #(|| #member_mismatches)*))
                 }
+
+                #created_event_id_method
             },
             quote! {
                 #[allow(unused_imports)]
-                use ::std::convert::{identity as __gom_keys, identity as __gom_row #(, identity as #idents)*};
+                use ::std::convert::{identity as __gom_keys, identity as __gom_row, identity as __gom_written_id, identity as __gom_expected_id #(, identity as #idents)*};
             },
         )
     };
@@ -204,9 +245,10 @@ pub(in crate::operations) fn resolver(input: ResolverInput<'_>) -> (TokenStream,
                     #[allow(unused_variables)]
                     fn __gom_upsert_client_supplied(
                         input: &#create_input,
-                    ) -> ::std::collections::HashSet<&'static str> {
+                    ) -> ::graphql_orm::async_graphql::Result<::std::collections::HashSet<&'static str>> {
+                        #pre_transform_checks
                         #create_client_supplied
-                        __gom_client_supplied
+                        ::std::result::Result::Ok(__gom_client_supplied)
                     }
 
                     #bound_key_methods

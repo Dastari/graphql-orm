@@ -203,6 +203,8 @@
 //!
 //! # Spatial Fields
 //!
+//! Enable the opt-in `spatial` Cargo feature (`features = ["spatial"]`) to
+//! declare spatial fields and use `graphql::orm::spatial` helpers.
 //! PostgreSQL and SQLite entities can expose spatial values as GeoJSON through
 //! `serde_json::Value` fields. PostgreSQL stores those fields as PostGIS
 //! `geometry(<type>, <srid>)` columns and can create GiST spatial indexes.
@@ -313,8 +315,9 @@
 extern crate self as graphql_orm;
 
 pub use async_graphql;
+#[cfg(feature = "chrono")]
 #[doc(hidden)]
-pub use chrono;
+pub use chrono as __chrono;
 pub use futures;
 pub use graphql_orm_macros::*;
 pub use rust_decimal;
@@ -456,6 +459,8 @@ pub mod __private {
         pub use crate::graphql::orm::write_pipeline::graphql_upsert::{
             __run_generated_upsert, GeneratedUpsert, GeneratedUpsertOutcome, GeneratedUpsertState,
         };
+        #[cfg(feature = "_mssql")]
+        pub use crate::graphql::orm::write_pipeline::nested_create::__mssql_temporal_identity_mismatch;
         pub use crate::graphql::orm::write_pipeline::nested_create::{
             __run_generated_nested_create, __run_generated_nested_create_with_transient,
             GeneratedNestedCreateChild, GeneratedNestedCreateParent, GeneratedNestedCreateState,

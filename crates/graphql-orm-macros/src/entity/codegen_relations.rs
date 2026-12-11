@@ -11,8 +11,9 @@ use super::policy_rls::option_lit_tokens;
 use super::projections::projection_lookup_sql_value;
 use super::sql_types::{is_option_type, is_vec_type};
 use super::visibility::{
-    graphql_relation_target_checks, relation_key_disclosure_mask, scalar_output_is_readable,
-    validate_graphql_relation_keys,
+    graphql_output_is_statically_readable, graphql_relation_target_checks,
+    relation_generated_output_is_statically_readable, relation_key_disclosure_mask,
+    relation_key_visibility_tokens, scalar_output_is_readable, validate_graphql_relation_keys,
 };
 use crate::backend::{backend_dialect_tokens, backend_render_identifier_path};
 use crate::naming::graphql_field_name;
@@ -40,6 +41,7 @@ pub(super) fn collect_relation_or_skipped_field(
     let serde_rename_all = ctx.entity_meta.serde_rename_all.as_deref();
     let entity_classification = ctx.entity_classification.as_str();
     let legacy_graphql_complex = ctx.legacy_graphql_complex;
+    let owns_graphql_output = ctx.owns_graphql_output;
     let relation_certified_columns = &ctx.relation_certified_columns;
 
     let EntityCodegenAccum {
@@ -291,6 +293,53 @@ pub(super) fn collect_relation_or_skipped_field(
                     "search_relation requires a GraphQL-readable relation",
                 ));
             }
+            let is_repository_entity = has_repository_entity_attribute(&input.attrs);
+            if owns_graphql_output {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    format!(
+                        "search_relation relation `{graphql_name}` of `{struct_name}` is not exposed on the generated GraphQL object; derive `SimpleObject` and `GraphQLRelations` with `#[graphql(complex)]` (and `#[graphql(skip)]` on the relation field), or remove `search_relation`"
+                    ),
+                ));
+            }
+            let relation_delegated_readable =
+                graphql_output_is_statically_readable(field, field_meta, false, &input.attrs, true);
+            let relation_generated_readable = !is_repository_entity
+                && relation_generated_output_is_statically_readable(
+                    field,
+                    field_meta,
+                    &input.attrs,
+                    true,
+                );
+            if !relation_delegated_readable && !relation_generated_readable {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    format!(
+                        "search_relation relation `{graphql_name}` of `{struct_name}` is hidden or guarded in GraphQL output; remove the output restriction or remove `search_relation`"
+                    ),
+                ));
+            }
+            if !relation_delegated_readable {
+                let unexposed = format!(
+                    "search_relation relation `{graphql_name}` of `{struct_name}` is not exposed in GraphQL output; derive `GraphQLRelations` (and mount `#[graphql_complex_object]` without custom options when using `compose_complex_object`), expose the field on an externally owned output, or remove `search_relation`"
+                );
+                search_relation_field_checks.push(::quote::quote_spanned! {field.span()=>
+                    const _: () = {
+                        #[allow(dead_code)]
+                        trait OutputFallback {
+                            const __GOM_EXPOSED_RELATION_FIELDS: &'static [&'static str] = &[];
+                        }
+                        impl<T> OutputFallback for T {}
+                        ::std::assert!(
+                            ::graphql_orm::graphql::orm::generated_field_names_contain(
+                                #struct_name::__GOM_EXPOSED_RELATION_FIELDS,
+                                #graphql_name,
+                            ),
+                            #unexposed,
+                        );
+                    };
+                });
+            }
             let search_weight = search_weight_tokens(&search_relation.weight, field.span())?;
             let search_fields = search_relation
                 .fields
@@ -321,21 +370,35 @@ pub(super) fn collect_relation_or_skipped_field(
                 }
             });
             // The target is another derive's output: check each copied
-            // field against its persisted field names at compile time.
+            // field against its persisted names and search eligibility.
             for search_field in &search_fields {
                 let message = format!(
                     "search_relation field `{}` is not a persisted field of `{}`",
                     search_field.value(),
                     target_type,
                 );
+                let unreadable = format!(
+                    "search_relation field `{}` of `{}` is not GraphQL-readable; remove it from fields, make it readable, or add #[graphql_orm(allow_search_document)] to the target field",
+                    search_field.value(),
+                    target_type,
+                );
                 search_relation_field_checks.push(::quote::quote_spanned! {search_field.span()=>
-                    const _: () = ::std::assert!(
-                        ::graphql_orm::graphql::orm::generated_field_names_contain(
-                            #search_target::__GOM_PERSISTED_FIELD_NAMES,
-                            #search_field,
-                        ),
-                        #message,
-                    );
+                    const _: () = {
+                        ::std::assert!(
+                            ::graphql_orm::graphql::orm::generated_field_names_contain(
+                                #search_target::__GOM_PERSISTED_FIELD_NAMES,
+                                #search_field,
+                            ),
+                            #message,
+                        );
+                        ::std::assert!(
+                            ::graphql_orm::graphql::orm::generated_field_names_contain(
+                                #search_target::__GOM_SEARCH_DOCUMENT_FIELD_NAMES,
+                                #search_field,
+                            ),
+                            #unreadable,
+                        );
+                    };
                 });
             }
             search_relation_traversal_checks.push(quote! {
@@ -455,13 +518,21 @@ pub(super) fn collect_relation_or_skipped_field(
         // concrete output witness can prove an implementation skip is safe.
         let delegated_readable = scalar_output_is_readable(field, field_meta, false, &input.attrs)
             && (schema_only || legacy_graphql_complex);
-        let generated_readable = scalar_output_is_readable(field, field_meta, true, &input.attrs);
+        let generated_readable = field_meta.read_policy.is_none()
+            && relation_generated_output_is_statically_readable(
+                field,
+                field_meta,
+                &input.attrs,
+                false,
+            );
         let has_source_condition = field_meta.relation_source_condition.is_some();
         let has_target_condition = field_meta.relation_target_condition.is_some();
+        let key_visibility = relation_key_visibility_tokens(&key_disclosures);
         relation_metadata_defs.push(quote! {
                     ::graphql_orm::graphql::orm::RelationMetadata {
                         has_source_condition: #has_source_condition,
                         has_target_condition: #has_target_condition,
+                        key_visibility: #key_visibility,
                         is_readable: #delegated_readable || (#generated_readable && _generated_output.contains(&#graphql_name)),
                         field_name: #graphql_name,
                         target_type: #target_type,

@@ -1,11 +1,11 @@
 use super::nested_create;
 use super::sql_binds::{
     capture_client_supplied, contains_question_mark, ensure_pure_update_assignments,
-    first_identifier_in, integer_bind_tokens, is_unsigned_integer_type,
-    push_create_input_sql_value_tokens, scalar_null_bind_tokens,
+    first_identifier_in, graphql_input_checks, integer_bind_tokens, is_unsigned_integer_type,
+    push_field_sql_value_tokens, scalar_null_bind_tokens,
 };
 use super::subscriptions::changed_where_field;
-use super::upsert::ResolvedUpsertConfig;
+use super::upsert::{ResolvedUpsertBoundKey, ResolvedUpsertConfig};
 use crate::backend::{
     BackendKind, backend_delimit_identifier, backend_placeholder, backend_render_identifier_path,
 };
@@ -107,6 +107,7 @@ pub(super) struct WriteFieldsInput<'a> {
     pub(super) pk_is_uuid: bool,
     pub(super) created_pk_value: &'a proc_macro2::TokenStream,
     pub(super) upsert_config: Option<&'a ResolvedUpsertConfig>,
+    pub(super) upsert_bound_keys: &'a [ResolvedUpsertBoundKey],
     pub(super) supports_nested_create: bool,
     pub(super) nested_create: &'a nested_create::Declaration,
 }
@@ -121,13 +122,16 @@ pub(super) struct WriteFieldsPlan {
     pub(super) insert_binds_graphql: Vec<proc_macro2::TokenStream>,
     pub(super) insert_binds_repo: Vec<proc_macro2::TokenStream>,
     pub(super) shared_create_fields: Vec<proc_macro2::TokenStream>,
-    pub(super) update_unsigned_checks: Vec<proc_macro2::TokenStream>,
+    pub(super) update_input_checks: Vec<proc_macro2::TokenStream>,
     pub(super) upsert_unsigned_checks: Vec<proc_macro2::TokenStream>,
+    pub(super) create_temporal_checks: Vec<proc_macro2::TokenStream>,
+    pub(super) upsert_temporal_checks: Vec<proc_macro2::TokenStream>,
+    pub(super) repository_create_temporal_checks: Vec<proc_macro2::TokenStream>,
     pub(super) create_client_supplied: proc_macro2::TokenStream,
     pub(super) update_client_supplied: proc_macro2::TokenStream,
     pub(super) repository_entity_hook_asks: bool,
     pub(super) upsert_change_binds_repo: Vec<proc_macro2::TokenStream>,
-    pub(super) changed_where_fields: Vec<(String, proc_macro2::TokenStream)>,
+    pub(super) changed_where_fields: Vec<(String, String, proc_macro2::TokenStream)>,
     pub(super) nested_input_fields: Vec<proc_macro2::TokenStream>,
     pub(super) nested_input_conversion: Vec<proc_macro2::TokenStream>,
     pub(super) nested_context_bindings: Vec<proc_macro2::TokenStream>,
@@ -170,6 +174,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         pk_is_uuid,
         created_pk_value,
         upsert_config,
+        upsert_bound_keys,
         supports_nested_create,
         nested_create,
     } = args;
@@ -196,10 +201,12 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
     let mut update_field_checks_repo: Vec<proc_macro2::TokenStream> = Vec::new();
     let mut shared_create_fields = Vec::new();
     let mut shared_update_fields = Vec::new();
-    // Field write decisions of the repository insert and update paths. A
-    // `RepositoryEntity` asks them through its `Entity` hook instead.
-    let mut update_unsigned_checks = Vec::new();
+    // Unsigned range and SQL Server temporal checks on supplied input values.
+    let mut update_input_checks = Vec::new();
     let mut upsert_unsigned_checks = Vec::new();
+    let mut create_temporal_checks = Vec::new();
+    let mut upsert_temporal_checks = Vec::new();
+    let mut repository_create_temporal_checks = Vec::new();
     // Which key-less optional fields the GraphQL client supplied, recorded
     // before an input transform or hook can change the input. A GraphQL write
     // asks about a key-less field only when the client could and did send it.
@@ -250,6 +257,12 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     "spatial fields are currently supported for backend = \"postgres\" and backend = \"sqlite\"",
                 ));
             }
+            if !cfg!(feature = "spatial") {
+                return Err(syn::Error::new(
+                    field.span(),
+                    "spatial fields require the graphql-orm spatial feature",
+                ));
+            }
             if !is_serde_json_value_or_option(field_type) {
                 return Err(syn::Error::new(
                     field.span(),
@@ -291,6 +304,13 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
             let sql_type = meta.mssql_type.as_deref().unwrap_or("");
             quote! { ::graphql_orm::graphql::orm::SqlValue::validate_mssql_unsigned(value as u64, #sql_type)?; }
         });
+        let validate_temporal = meta
+            .mssql_type
+            .as_deref()
+            .filter(|sql_type| crate::entity::is_mssql_temporal_type(sql_type))
+            .map(|sql_type| quote! {
+                ::graphql_orm::graphql::orm::SqlValue::validate_mssql_temporal(value, #sql_type, #graphql_name)?;
+            });
         let input_field_start = graphql_create_input_fields.len();
         let conversion_start = create_input_from_graphql_fields.len();
         if include_in_create {
@@ -310,6 +330,39 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 upsert_unsigned_checks.push(check);
             }
             let graphql_include_in_create = !meta.skip_input || meta.input_only;
+            if let Some(validate) = &validate_temporal {
+                let check = if is_option_type(field_type) {
+                    quote! {
+                        if let ::std::option::Option::Some(value) = &input.#field_name {
+                            #validate
+                        }
+                    }
+                } else {
+                    quote! {{
+                        let value = &input.#field_name;
+                        #validate
+                    }}
+                };
+                if graphql_include_in_create {
+                    create_temporal_checks.push(check.clone());
+                    upsert_temporal_checks.push(check.clone());
+                } else if upsert_bound_keys
+                    .iter()
+                    .any(|key| key.field_name == *field_name)
+                {
+                    // A principal binding is server-only. Its refusal does
+                    // not disclose the bound column or the supplied value.
+                    upsert_temporal_checks.push(quote! {
+                        (|| -> ::graphql_orm::Result<()> {
+                            #check
+                            ::std::result::Result::Ok(())
+                        })().map_err(|_| ::graphql_orm::graphql::errors::sqlx_error_from_public(
+                            ::graphql_orm::graphql::errors::OrmPublicError::forbidden(),
+                        ))?;
+                    });
+                }
+                repository_create_temporal_checks.push(check);
+            }
             if supports_nested_create
                 && graphql_include_in_create
                 && !nested_graphql_input_names.insert(graphql_name.clone())
@@ -424,7 +477,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 if let Some(index) = nested_create
                     .keys
                     .iter()
-                    .position(|(name, _)| name == field_name)
+                    .position(|key| &key.name == field_name)
                 {
                     let index = syn::Index::from(index);
                     nested_input_conversion.push(quote! { #field_name: binding.#index.clone(), });
@@ -449,7 +502,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 if upsert_update_candidate {
                     upsert_update_columns.push(db_col.clone());
                     upsert_change_fields.push(db_col.clone());
-                    upsert_change_binds_repo.push(push_create_input_sql_value_tokens(
+                    upsert_change_binds_repo.push(push_field_sql_value_tokens(
                         backend,
                         struct_name,
                         quote! { input.#field_name.clone() },
@@ -483,7 +536,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
             // Generate bind value push based on field type
             // We push to bind_values vector to avoid lifetime issues with ::graphql_orm::sqlx::query
             if meta.decimal.is_some() || meta.mssql_type.is_some() || meta.spatial.is_some() {
-                insert_binds_graphql.push(push_create_input_sql_value_tokens(
+                insert_binds_graphql.push(push_field_sql_value_tokens(
                     backend,
                     struct_name,
                     quote! { input.#field_name.clone() },
@@ -491,7 +544,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     &meta,
                     quote! { ::graphql_orm::async_graphql::Error },
                 ));
-                insert_binds_repo.push(push_create_input_sql_value_tokens(
+                insert_binds_repo.push(push_field_sql_value_tokens(
                     backend,
                     struct_name,
                     quote! { input.#field_name.clone() },
@@ -687,11 +740,26 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 } else {
                     quote! { ::std::option::Option::Some(value) }
                 };
-                update_unsigned_checks.push(quote! {
+                update_input_checks.push(quote! {
                     if let #supplied = input.#field_name {
                         #validate
                     }
                 });
+            }
+            let check_update_temporal = validate_temporal.as_ref().map(|validate| {
+                let supplied = if is_already_optional {
+                    quote! { ::std::option::Option::Some(::std::option::Option::Some(value)) }
+                } else {
+                    quote! { ::std::option::Option::Some(value) }
+                };
+                quote! {
+                    if let #supplied = &input.#field_name {
+                        #validate
+                    }
+                }
+            });
+            if let Some(check) = &check_update_temporal {
+                update_input_checks.push(check.clone());
             }
             let update_type = quote! { ::std::option::Option<#field_type> };
             let graphql_update_type = if let Some(inner_type) = option_inner_type(field_type) {
@@ -1127,21 +1195,27 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 update_field_checks_repo.push(update_tokens);
             }
             if let Some(sql_type) = &meta.mssql_type {
-                for checks in [
-                    &mut update_field_checks_graphql[graphql_check_index..],
-                    &mut update_field_checks_repo[repo_check_index..],
-                ] {
-                    for check in checks {
-                        *check = quote! {{
-                            let bind_start = values.len();
-                            #check
-                            for value in &mut values[bind_start..] {
-                                *value = ::std::mem::replace(
-                                    value, ::graphql_orm::graphql::orm::SqlValue::Null
-                                ).with_mssql_type(#sql_type);
-                            }
-                        }};
-                    }
+                let wrap = |check: &mut proc_macro2::TokenStream,
+                            validate: Option<proc_macro2::TokenStream>| {
+                    *check = quote! {{
+                        #validate
+                        let bind_start = values.len();
+                        #check
+                        for value in &mut values[bind_start..] {
+                            *value = ::std::mem::replace(
+                                value, ::graphql_orm::graphql::orm::SqlValue::Null
+                            ).with_mssql_write_type(#sql_type);
+                        }
+                    }};
+                };
+                let graphql_validate = check_update_temporal
+                    .as_ref()
+                    .map(|check| graphql_input_checks(std::slice::from_ref(check)));
+                for check in &mut update_field_checks_graphql[graphql_check_index..] {
+                    wrap(check, graphql_validate.clone());
+                }
+                for check in &mut update_field_checks_repo[repo_check_index..] {
+                    wrap(check, check_update_temporal.clone());
                 }
             }
         }
@@ -1272,7 +1346,10 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
     }
     let has_updated_at_column = updated_at_meta.is_some();
     let upsert_clock_expr = match updated_at_meta {
-        Some(meta) if meta.time_offset_datetime => Some(current_updated_at_expr),
+        Some(meta) if meta.time_offset_datetime || meta.mssql_type.is_some() => {
+            Some(current_updated_at_expr)
+        }
+        // Unmapped fields retain the historical upsert clock.
         Some(_) => Some(crate::backend::backend_current_epoch_expr(backend)),
         None => None,
     };
@@ -1440,8 +1517,11 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         insert_binds_graphql,
         insert_binds_repo,
         shared_create_fields,
-        update_unsigned_checks,
+        update_input_checks,
         upsert_unsigned_checks,
+        create_temporal_checks,
+        upsert_temporal_checks,
+        repository_create_temporal_checks,
         create_client_supplied,
         update_client_supplied,
         repository_entity_hook_asks,

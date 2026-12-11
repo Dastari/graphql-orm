@@ -360,8 +360,14 @@ impl BackupObjectIndex for FixedObjectIndex {
         self.list_objects_for_incremental_backup(parent_snapshot_id).await
     }
 
-    async fn objects_from_full_export(&self, _: &[graphql_orm_backup::BackupTableExport]) -> Result<Vec<BackupObjectRef>, BackupError> {
-        self.list_objects_for_full_backup().await
+    async fn start_full_export_object_collection(
+        &self,
+    ) -> Result<Box<dyn graphql_orm_backup::FullExportObjectCollector>, BackupError> {
+        Ok(Box::new(
+            graphql_orm_backup::StaticFullExportObjectCollector::new(
+                self.list_objects_for_full_backup().await?,
+            ),
+        ))
     }
 
     async fn list_objects_for_full_backup(&self) -> Result<Vec<BackupObjectRef>, BackupError> {
@@ -446,7 +452,7 @@ async fn private_modules_round_trip_through_graphql_orm_016(
         adapter
             .restore_full(
                 incompatible_schema,
-                Vec::<BackupTableExport>::new(),
+                &mut Vec::<BackupTableExport>::new(),
                 RestoreContext::empty_database(),
             )
             .await,
@@ -513,7 +519,11 @@ async fn private_modules_round_trip_through_graphql_orm_016(
     let current_schema = adapter.schema_snapshot().await?;
     assert!(matches!(
         adapter
-            .restore_full(current_schema, Vec::<BackupTableExport>::new(), invalid_context)
+            .restore_full(
+                current_schema,
+                &mut Vec::<BackupTableExport>::new(),
+                invalid_context,
+            )
             .await,
         Err(BackupError::InvalidRestoreContext { .. })
     ));
@@ -543,7 +553,8 @@ async fn a_failed_table_leaves_the_restore_target_empty() -> Result<(), Box<dyn 
             ColumnBackupPolicy::Redact,
         );
     let schema = adapter.schema_snapshot().await?;
-    let export = adapter.export_full().await?;
+    let mut export = Vec::new();
+    adapter.export_full(&mut export).await?;
     adapter.clear_restore_target().await?;
 
     // Events restore after the accounts they reference.
@@ -563,10 +574,11 @@ async fn a_failed_table_leaves_the_restore_target_empty() -> Result<(), Box<dyn 
     for statement in refuse {
         graphql_orm::sqlx::query(statement).execute(&pool).await?;
     }
+    let mut first_attempt = export.clone();
     let error = adapter
         .restore_full(
             schema.clone(),
-            export.clone(),
+            &mut first_attempt,
             RestoreContext::empty_database(),
         )
         .await
@@ -579,7 +591,7 @@ async fn a_failed_table_leaves_the_restore_target_empty() -> Result<(), Box<dyn 
 
     graphql_orm::sqlx::query(allow).execute(&pool).await?;
     adapter
-        .restore_full(schema, export, RestoreContext::empty_database())
+        .restore_full(schema, &mut export, RestoreContext::empty_database())
         .await?;
     assert_restored_rows(&pool).await?;
     Ok(())
@@ -690,7 +702,8 @@ async fn externally_managed_database_refuses_adapter_and_repository_operations()
 
     let owned_adapter = OrmBackupAdapter::new(Arc::new(owned), catalog.entities().to_vec());
     let schema = owned_adapter.schema_snapshot().await?;
-    let rows = owned_adapter.export_full().await?;
+    let mut rows = Vec::new();
+    owned_adapter.export_full(&mut rows).await?;
     let adapter = OrmBackupAdapter::new(db.clone(), catalog.entities().to_vec());
     let temp = TempDir::new()?;
     let object_store = TempDir::new()?;
@@ -743,9 +756,10 @@ async fn externally_managed_database_refuses_adapter_and_repository_operations()
             .await
             .unwrap_err(),
         external_index
-            .objects_from_full_export(&rows)
+            .start_full_export_object_collection()
             .await
-            .unwrap_err(),
+            .err()
+            .expect("full export collection refusal"),
         external_index
             .objects_from_incremental_export(full.snapshot_id, &[])
             .await
@@ -766,7 +780,7 @@ async fn externally_managed_database_refuses_adapter_and_repository_operations()
             .unwrap_err(),
         adapter.current_schema_snapshot().await.unwrap_err(),
         adapter.schema_snapshot().await.unwrap_err(),
-        adapter.export_full().await.unwrap_err(),
+        adapter.export_full(&mut Vec::new()).await.unwrap_err(),
         adapter
             .export_incremental(full.snapshot_id)
             .await
@@ -774,7 +788,7 @@ async fn externally_managed_database_refuses_adapter_and_repository_operations()
         adapter.restore_target_is_empty().await.unwrap_err(),
         adapter.clear_restore_target().await.unwrap_err(),
         adapter
-            .restore_full(schema, rows, RestoreContext::empty_database())
+            .restore_full(schema, &mut rows, RestoreContext::empty_database())
             .await
             .unwrap_err(),
         adapter
@@ -836,7 +850,8 @@ async fn restore_full_enforces_emptiness_inside_write_transaction()
 
     let adapter = OrmBackupAdapter::new(database, catalog.entities().to_vec());
     let schema = adapter.schema_snapshot().await?;
-    let export = adapter.export_full().await?;
+    let mut export = Vec::new();
+    adapter.export_full(&mut export).await?;
     adapter.clear_restore_target().await?;
     assert!(adapter.restore_target_is_empty().await?);
 
@@ -855,7 +870,7 @@ async fn restore_full_enforces_emptiness_inside_write_transaction()
     assert!(!adapter.restore_target_is_empty().await?);
 
     let err = adapter
-        .restore_full(schema, export, RestoreContext::empty_database())
+        .restore_full(schema, &mut export, RestoreContext::empty_database())
         .await
         .expect_err("restore_full must reject non-empty target inside its write transaction");
     assert!(
@@ -867,5 +882,110 @@ async fn restore_full_enforces_emptiness_inside_write_transaction()
             .fetch_all(&pool)
             .await?;
     assert_eq!(names, vec!["concurrent-row".to_string()]);
+    Ok(())
+}
+
+#[cfg(feature = "orm-sqlite")]
+#[tokio::test]
+async fn streaming_restore_snapshot_rolls_back_first_table_atomically_when_second_table_fails_stage_limit()
+-> Result<(), Box<dyn std::error::Error>> {
+    use graphql_orm_backup::{
+        BackupByteLimit, BackupCapacityLimits, BackupRepository, RestoreFailurePhase,
+        decompress_payload,
+    };
+
+    let pool = setup_pool().await?;
+    let database = Arc::new(Database::new(pool.clone()));
+    let catalog = catalog()?;
+    apply_schema(database.as_ref(), &catalog).await?;
+    insert_fixture(&pool).await?;
+
+    let adapter = OrmBackupAdapter::new(database, catalog.entities().to_vec());
+    let temp = TempDir::new()?;
+    // Keep zstd's frame window at the 1 KiB minimum (`window_log = 10`) so
+    // lowering `stage_bytes` on restore isolates aggregate stage accounting.
+    let repository = LocalBackupRepository::new(temp.path())
+        .with_manifest_authenticator(test_manifest_authenticator())
+        .with_capacity_limits(BackupCapacityLimits {
+            decompressed_bytes: BackupByteLimit::Bytes(1024),
+            ..BackupCapacityLimits::default()
+        });
+    let objects = FixedObjectIndex {
+        object: BackupObjectRef {
+            object_id: Uuid::new_v4(),
+            storage_key: "object".into(),
+            sha256_hex: bytes_sha256_hex(&[]),
+            size_bytes: 0,
+            mime_type: None,
+        },
+        bytes: Bytes::new(),
+    };
+    let snapshot_id = Uuid::new_v4();
+    let backup = create_full_backup(
+        &repository,
+        &adapter,
+        &objects,
+        FullBackupRequest {
+            snapshot_id,
+            created_at: 1_775_174_400,
+            app_id: "conformance-streaming".into(),
+            app_version: "1.0.0".into(),
+        },
+    )
+    .await?;
+    assert_eq!(backup.manifest.database.tables.len(), 2);
+
+    // Measure uncompressed lengths of both tables and set `stage_bytes` so the
+    // first table fits and imports inside the transaction while the second table
+    // crosses the stage ceiling.
+    let mut table_lengths = Vec::new();
+    for entry in &backup.manifest.database.tables {
+        let compressed = repository.get_blob(&entry.content_key).await?;
+        let decoded = decompress_payload(&compressed)?;
+        table_lengths.push(decoded.len() as u64);
+    }
+    let first_table_max = *table_lengths.iter().max().expect("two tables");
+    let combined: u64 = table_lengths.iter().sum();
+    assert!(combined > first_table_max);
+
+    adapter.clear_restore_target().await?;
+    assert!(adapter.restore_target_is_empty().await?);
+
+    let limited = repository.with_capacity_limits(BackupCapacityLimits {
+        stage_bytes: BackupByteLimit::Bytes(first_table_max),
+        ..BackupCapacityLimits::default()
+    });
+    let err = restore_snapshot(
+        &limited,
+        &adapter,
+        snapshot_id,
+        RestoreContext::empty_database(),
+    )
+    .await
+    .expect_err("second table crossing stage_bytes must fail restore");
+    match err {
+        BackupError::RestoreStageFailed { progress, source } => {
+            assert_eq!(progress.phase, RestoreFailurePhase::Apply);
+            assert!(
+                matches!(*source, BackupError::CapacityExceeded { .. }),
+                "typed CapacityExceeded must survive OrmBackupAdapter::restore_full, got {source:?}"
+            );
+        }
+        other => panic!("expected RestoreStageFailed, got {other:?}"),
+    }
+
+    // Both tables must be completely empty because table 1 rolled back atomically.
+    for table in [
+        "conformance_identity_accounts",
+        "conformance_activity_events",
+    ] {
+        let count: i64 = graphql_orm::sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(
+            count, 0,
+            "table {table} must roll back atomically when table 2 fails"
+        );
+    }
     Ok(())
 }

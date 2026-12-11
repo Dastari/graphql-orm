@@ -16,7 +16,6 @@ mod tests;
 pub use descriptor::AiReplayableSubscriptionSourceDescriptor;
 pub use event::{AiReplayableSubscriptionEvent, AiSubscriptionReplayPosition};
 pub use registry::AiReplayableSubscriptionSourceRegistry;
-pub(crate) use registry::AiResolvedReplaySource;
 pub use source::{
     AiReplayableSubscriptionOpenRequest, AiReplayableSubscriptionSource,
     AiReplayableSubscriptionSourceItem, AiReplayableSubscriptionStream, AiSubscriptionSourceError,

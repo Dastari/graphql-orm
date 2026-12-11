@@ -114,8 +114,8 @@ struct LimitBoard {
         keyset = "id asc"
     )
 )]
-// A native search index on SQLite and PostgreSQL; SQL Server searches by scan.
-#[graphql_orm(search(index = true))]
+// Full-text search is supported on SQLite and PostgreSQL only.
+#[cfg_attr(not(feature = "_mssql"), graphql_orm(search(index = true)))]
 struct LimitCard {
     #[primary_key]
     #[graphql_orm(auto_generated = false)]
@@ -123,7 +123,7 @@ struct LimitCard {
     #[sortable]
     id: String,
     #[filterable(type = "string")]
-    #[graphql_orm(searchable(weight = "A"))]
+    #[cfg_attr(not(feature = "_mssql"), graphql_orm(searchable(weight = "A")))]
     board_id: String,
 }
 
@@ -255,11 +255,6 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     // Rows inserted with SQL reach the native search index on a rebuild.
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     LimitCard::rebuild_search_index(&db).await?;
-    // SQL Server has no native index: a search scans candidates in batches.
-    #[cfg(feature = "_mssql")]
-    let db = db.with_authorized_scan_config(graphql_orm::graphql::orm::AuthorizedScanConfig::new(
-        [7; 32], 10, 100,
-    ));
     Ok(Fixture {
         db,
         #[cfg(feature = "_mssql")]
@@ -275,7 +270,7 @@ async fn execute(db: &Database, query: &str) -> async_graphql::Response {
 }
 
 /// The pages a client can ask for, with the path of each page's edges.
-const PAGES: [(&str, &str, &[&str]); 4] = [
+const PAGES: &[(&str, &str, &[&str])] = &[
     (
         "list root",
         "{ limitCards(page: { limit: LIMIT }) { edges { node { id } } } }",
@@ -291,6 +286,7 @@ const PAGES: [(&str, &str, &[&str]); 4] = [
         "{ limitBoard(id: \"board\") { cards(page: { limit: LIMIT }) { edges { node { id } } } } }",
         &["limitBoard", "cards"],
     ),
+    #[cfg(not(feature = "_mssql"))]
     (
         "search connection",
         "{ limitCardsSearch(search: { query: \"board\" }, page: { limit: LIMIT }) { edges { node { id } } } }",
@@ -346,7 +342,7 @@ async fn oversized_client_limits_are_reduced_unless_the_refusal_is_enabled(
 }
 
 /// The offset pages a client can ask for, with the path of each page's edges.
-const OFFSET_PAGES: [(&str, &str, &[&str]); 3] = [
+const OFFSET_PAGES: &[(&str, &str, &[&str])] = &[
     (
         "list root",
         "{ limitCards(page: { limit: 2, offset: OFFSET }) { edges { node { id } } } }",
@@ -357,7 +353,7 @@ const OFFSET_PAGES: [(&str, &str, &[&str]); 3] = [
         "{ limitBoard(id: \"board\") { cards(page: { limit: 2, offset: OFFSET }) { edges { node { id } } } } }",
         &["limitBoard", "cards"],
     ),
-    // The native index path on SQLite and PostgreSQL, the scan on SQL Server.
+    #[cfg(not(feature = "_mssql"))]
     (
         "search connection",
         "{ limitCardsSearch(search: { query: \"board\" }, page: { limit: 2, offset: OFFSET }) { edges { node { id } } } }",

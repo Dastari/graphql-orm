@@ -3,7 +3,7 @@ title: Date-time dependency exit plan
 kind: plan
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-28
 review_by: 2027-02-17
 supersedes: []
 ---
@@ -64,7 +64,7 @@ earlier revision of this plan and not re-checked, are marked *(read)*.
 
 - Maintainer confirmation of the `time` engine and the dual-feature shape
   (the decision in [Recommendation](#recommendation)).
-- Maintainer decision on the `TemporalKind` shape (open question 1 below).
+- Maintainer approval of the payload-free `TemporalKind` and ORM-owned calendar date.
 - `next/breaking` for Phase 2. Phase 1 needs only `main`.
 - A reviewed `hive-router` release that drops chrono, `vrl`/`chrono-tz` and
   `humantime`, for the last step of Phase 4. Nothing in this workspace can
@@ -310,16 +310,12 @@ explicit host compatibility feature. Concretely:
    `OffsetDateTime` field from `TEXT` to `TIMESTAMPTZ`. Per the maintainer
    decision, a change that would silently alter results must be opt-in.
 
-Open questions for the maintainer, to settle before Phase 2 starts:
+Choices accepted on 2026-11-24:
 
-1. **`TemporalKind` payloads.** Recommended: make the variants payload-free
+1. **`TemporalKind` payloads.** Make the variants payload-free
    (`Date`, `DateTime`, `DateTimeOffset`, `Unparsed`). `TemporalValue`
-   already retains the original text, and the MSSQL encoder can parse that
-   text with `time` when it binds. The alternative, `time` payloads, would
-   put `time` in the default public API. Check for host users of
-   `TemporalValue::kind()` before choosing.
-2. Whether `SqlValue: From<time::…>` ships in Phase 1 (additive, behind the
-   `time` feature) or only in Phase 2. Recommended: Phase 1.
+   retains the original text and the internal typed value for binding.
+2. Ship `SqlValue: From<time::…>` in Phase 1 behind the `time` feature.
 
 ## What is breaking
 
@@ -332,7 +328,7 @@ These items go to `next/breaking` and the single breaking release, with
   build fails to compile; nothing changes silently.
 - The four `From<chrono::…> for SqlValue` impls and the chrono impls of
   `MssqlScalar` move behind the `chrono` feature.
-- `TemporalKind` changes shape (open question 1).
+- `TemporalKind` changes to payload-free variants.
 - The hidden re-export `graphql_orm::chrono` (`lib.rs:325-326`) is removed.
 - `DatabaseFilter::matches_entity_at` and the two `date_filter_*_at`
   functions take `CalendarDate`. These items are hidden and implemented by
@@ -373,14 +369,13 @@ How `scripts/check-dependency-audit.py` constrains the exit:
 - Findings are keyed by exact version (`chrono:0.4.45`). A chrono bump
   re-keys the row, and the row's review date restarts under the policy.
 - An optional dependency stays in a lock if cargo resolves it. Phase 2 must
-  confirm, per lock, that making `chrono` optional drops it from the seven
+  confirm, per lock, that making `chrono` optional drops it from the
   router-free locks.
 
-Conclusion: ORM work alone narrows the exceptions to the router (and shrinks
-the lock set that records them), but cannot retire them. They retire only when
-`hive-router` stops depending on the crates. That is outside this workspace.
-Keep the exceptions until then; at the 2027-02-17 review, re-check the
-`hive-router` release notes and renew.
+The default dependency paths narrow to Hive Router. Chrono also remains in
+the root lock for the ORM's explicit host feature and differential tests.
+Review the Hive Router release notes on 2027-02-17 and renew each exception
+that still appears in a tracked lock.
 
 ## Phased path
 
@@ -449,9 +444,9 @@ above `next/breaking`, merged from `origin/main` before each push.
 - Move the `From<chrono::…> for SqlValue` impls and the chrono `MssqlScalar`
   impls behind `chrono`. Apply the decision on `TemporalKind`.
 - Remove the hidden `graphql_orm::chrono` re-export.
-- Narrow the three disposition reasons to "reached only through
-  `hive-router`" in the same PR, and update the central table. Review dates
-  stay.
+- Record the remaining Hive Router dependency paths in the disposition
+  reasons and central table. Keep the explicit chrono host and test use
+  visible in the chrono entry. Review dates stay.
 - Add the top `MIGRATION.md` entry under `## Breaking release (unreleased)`,
   marked **Action needed**, explaining the `chrono` feature and warning that
   switching a field to `time` changes GraphQL output from `+00:00` to `Z`.
@@ -464,7 +459,7 @@ Acceptance gates:
 - With `chrono` enabled, the Phase 1 trybuild cases and differential tests
   still pass. Without it, the chrono trybuild case fails with a message that
   names the feature.
-- The seven router-free lockfiles no longer contain `chrono`, confirmed by
+- The router-free lockfiles no longer contain `chrono`, confirmed by
   `grep -c '^name = "chrono"$'` on each. If any still does, record the
   resolver reason in this plan and keep the disposition scoped to that lock.
 - Fixture and `trybuild` hosts that rely on chrono declare the feature
@@ -495,8 +490,9 @@ last tracked lock.
 
 - **Remove the three rows and their table entries** in the same PR that
   removes the last lock entry, because `check_policy` rejects stale rows.
-  All three leave with the router release that drops them, so expect one
-  change per crate or one combined change, depending on that release.
+  A router release that drops these dependencies can clear the
+  `chrono-tz` and `humantime` exceptions. Chrono also depends on removal
+  of the ORM host feature and differential-test dependency.
 - Until then, renew the rows at the 2027-02-17 review: keep the reason scoped
   to the router and move `review_by` out by the policy interval.
 
@@ -513,17 +509,14 @@ Acceptance gates:
 
 ## Current checkpoint
 
-The Phase 1 internal engine migration is complete. The ORM uses `time` 0.3
-for canonicalization, calendar arithmetic, and SQL Server codecs. String
-decoding for SQL Server `date`, `datetime2`, and `datetimeoffset` uses chrono
-when the stored or local year falls outside ±9999.
-The workspace lockfile resolves `time` to 0.3.53. PostgreSQL keeps SQLx's chrono
-codecs, and the compatibility layer preserves chrono payloads and accepted
-legacy spellings.
-The `humantime` exception now identifies its dependency path.
+ORM/macros 0.247.0 qualifies Phase 2 on `next/breaking`. The ORM uses
+`time` 0.3 for calendar arithmetic, runtime and backup timestamps, and SQL
+Server codecs. The engine uses Gregorian cycles to represent the previously
+accepted extended years with the normal `time` range. Generated `time` host
+fields retain the portable range checks from Phase 1.
 
-The maintainer approved the separate host features and explicit
-`OffsetDateTime` mapping on 2026-11-24. ORM/macros 0.241.0 adds the host
-features, opt-in mapping, and lifetime metadata. The `TemporalKind` and
-`CalendarDate` changes follow on
-`next/breaking`. The dependency exceptions retain their 2027-02-17 review.
+The normal SQLite, PostgreSQL, and SQL Server trees omit chrono unless the
+host enables it. Eight router-free locks dropped chrono. The root lock
+still resolves chrono for optional host features, ORM differential tests,
+and Hive Router. The three router fixture and fuzz locks also retain it.
+The three dependency exceptions retain their 2027-02-17 review.

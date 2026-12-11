@@ -3,12 +3,40 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-09
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.34.0 (breaking release)
+
+- **Action needed for direct `agql-auth` consumers (#1119).** Updated the
+  optional `auth-agql` dependency from `agql-auth` `v0.28.0` to published
+  `v0.28.1` (commit `1ea36861b9d0e553524dbfde36fb170d181d4045`). Zero breaking
+  API changes relative to `v0.28.0`.
+  [Migration](MIGRATION.md#0340-adopt-agql-auth-v0281-1119)
+
+## Unreleased - 0.33.0 (breaking release)
+
+- **No action beyond 0.32.0.** Syncs main's `0.29.0` (shared WebSocket authority
+  monitor respawn and shutdown handover hardening, #1141) and `0.31.0`
+  (`missing_docs` lint coverage) into the breaking release while preserving
+  `0.32.0`'s `agql-auth` `v0.28.0` and `jsonwebtoken = "=12.0.0"` adoption.
+  [Migration](MIGRATION.md#0330-sync-main-0310-into-the-breaking-release)
+
+## Unreleased - 0.32.0 (breaking release)
+
+- **Action needed — Breaking (#1119).** Adopted published `agql-auth` `v0.28.0`
+  (commit `9069f57107e24d671e163173268d8a18adc35e07`) for the optional
+  `auth-agql` feature and upgraded direct router JWT validation to
+  `jsonwebtoken = "=12.0.0"` (`rust_crypto`), skipping `0.31.0` reserved on
+  `main`. Updated `AgqlScopeMatcher::hierarchical` to check configured
+  `exact_only_scope_patterns` directly so embedded wildcards remain refused
+  under `agql-auth` `v0.28.0`, and updated the fuzzing harness for fallible
+  `EncodingKey::from_secret`.
+  [Migration](MIGRATION.md#0300-to-0320-adopt-agql-auth-v0280-and-jsonwebtoken-12-1119)
 
 ## Unreleased - 0.31.0
 
@@ -19,6 +47,13 @@ supersedes: []
   example, and Unix smoke-test crate roots. No public API or runtime behavior
   changes.
   [Migration](MIGRATION.md#0290-to-0310-restore-missing-docs-lint-coverage)
+
+## Unreleased - 0.30.0 (breaking release)
+
+- **No action.** Merges main's 0.28.0 hot-path performance changes into the
+  breaking line; 0.29.0 stays reserved for main and 0.27.0's renumbering note is
+  retained below.
+  [Migration](MIGRATION.md#0280-to-0300-sync-main-0280-into-the-breaking-release)
 
 ## Unreleased - 0.29.0
 
@@ -36,6 +71,12 @@ supersedes: []
     drop-guard cleanup so a concurrent subscriber can never be stranded without
     a running monitor.
   [Migration](MIGRATION.md#0280-to-0290-shared-authority-monitor-respawn-and-shutdown-handover-hardening)
+
+## Unreleased - 0.27.0
+
+- **No action.** Carries no changes beyond 0.26.0; renumbered for the
+  next/breaking line.
+  [Migration](MIGRATION.md#0260-to-0270-renumbered-for-the-nextbreaking-line)
 
 ## Unreleased - 0.28.0
 

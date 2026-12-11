@@ -102,7 +102,8 @@ pub(super) fn restrict_input_fields(
             if matches!(kind, SemanticInputKind::Links) {
                 // Link changes follow the relation's own disclosure.
                 return entity.fields.iter().any(|field| {
-                    field.field_name == name.as_str()
+                    schema.field_visible(&entity.entity_name, field)
+                        && field.field_name == name.as_str()
                         && field.relationship.is_some()
                         && field.export == GraphqlSemanticExport::Exportable
                         && field.classification != GraphqlSemanticClassification::Secret
@@ -113,7 +114,8 @@ pub(super) fn restrict_input_fields(
                 // particular, private Customer says nothing about CustomerId.
                 // Unknown relation-derived names are absent rather than being
                 // admitted by an equality-only deny-list.
-                field.field_name == name.as_str()
+                schema.field_visible(&entity.entity_name, field)
+                    && field.field_name == name.as_str()
                     && field.relationship.is_none()
                     && field.export == GraphqlSemanticExport::Exportable
                     && field.classification != GraphqlSemanticClassification::Secret
@@ -832,6 +834,7 @@ pub(super) fn generated_shape_matches(
 /// exact exportable field of the owning entity that supports the operator,
 /// and only a row count may omit the field.
 pub(super) fn validate_aggregate_metric_value(
+    schema: &FinishedSchema,
     entity: &graphql_orm_operation_catalog::GraphqlEntitySemanticMetadata,
     metric: &Map<String, Value>,
 ) -> Result<(), AiError> {
@@ -845,7 +848,7 @@ pub(super) fn validate_aggregate_metric_value(
                 .as_str()
                 .ok_or_else(|| input_error("aggregate metric field is invalid"))?;
             let field = aggregate_semantic_field(entity, selected)?;
-            ensure_aggregate_field_exportable(field)?;
+            ensure_aggregate_field_exportable(schema, &entity.entity_name, field)?;
             if !field.aggregate_operators.contains(&operator) {
                 return Err(input_error("aggregate metric operator is unavailable"));
             }

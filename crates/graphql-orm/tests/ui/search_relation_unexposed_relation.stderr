@@ -1,0 +1,37 @@
+error: search_relation relation `labels` of `UiPlainNote` is not exposed on the generated GraphQL object; derive `SimpleObject` and `GraphQLRelations` with `#[graphql(complex)]` (and `#[graphql(skip)]` on the relation field), or remove `search_relation`
+  --> tests/ui/search_relation_unexposed_relation.rs:47:5
+   |
+47 | /     #[graphql_orm(search_relation(fields = ["label"]))]
+48 | |     #[relation(target = "UiRelLabel", from = "id", to = "note_id", multiple, emit_fk = false)]
+49 | |     labels: Vec<UiRelLabel>,
+   | |___________________________^
+
+error[E0080]: evaluation panicked: search_relation relation `skippedLabels` of `UiSkippedDelegatedNote` is not exposed in GraphQL output; derive `GraphQLRelations` (and mount `#[graphql_complex_object]` without custom options when using `compose_complex_object`), expose the field on an externally owned output, or remove `search_relation`
+  --> tests/ui/search_relation_unexposed_relation.rs:63:5
+   |
+63 |     #[graphql(skip)]
+   |     ^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: search_relation relation `skipOutputLabels` of `UiSkippedDelegatedNote` is not exposed in GraphQL output; derive `GraphQLRelations` (and mount `#[graphql_complex_object]` without custom options when using `compose_complex_object`), expose the field on an externally owned output, or remove `search_relation`
+  --> tests/ui/search_relation_unexposed_relation.rs:67:5
+   |
+67 |     #[graphql(skip_output)]
+   |     ^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: search_relation relation `labels` of `UiUnmountedComposedNote` is not exposed in GraphQL output; derive `GraphQLRelations` (and mount `#[graphql_complex_object]` without custom options when using `compose_complex_object`), expose the field on an externally owned output, or remove `search_relation`
+  --> tests/ui/search_relation_unexposed_relation.rs:96:5
+   |
+96 |     #[graphql(skip)]
+   |     ^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: search_relation relation `labels` of `UiGuardedComposedNote` is not exposed in GraphQL output; derive `GraphQLRelations` (and mount `#[graphql_complex_object]` without custom options when using `compose_complex_object`), expose the field on an externally owned output, or remove `search_relation`
+   --> tests/ui/search_relation_unexposed_relation.rs:125:5
+    |
+125 |     #[graphql(skip)]
+    |     ^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: search_relation relation `labels` of `UiSchemaOnlySkippedNote` is not exposed in GraphQL output; derive `GraphQLRelations` (and mount `#[graphql_complex_object]` without custom options when using `compose_complex_object`), expose the field on an externally owned output, or remove `search_relation`
+   --> tests/ui/search_relation_unexposed_relation.rs:149:5
+    |
+149 |     #[graphql(skip)]
+    |     ^ evaluation of `_` failed here

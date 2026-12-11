@@ -61,8 +61,12 @@ async fn missing_or_redacted_recorded_digest_is_refused() {
                 values,
             }],
         }];
-        let error = index
-            .objects_from_full_export(&tables)
+        let mut collector = index
+            .start_full_export_object_collection()
+            .await
+            .expect("start object collection");
+        let error = collector
+            .visit_table(&tables[0])
             .await
             .expect_err("only a recorded digest can identify snapshot bytes");
         assert!(error.to_string().contains("digest"), "{error}");
@@ -70,6 +74,17 @@ async fn missing_or_redacted_recorded_digest_is_refused() {
 }
 #[async_trait]
 impl GraphqlOrmBackupAdapter for ExportedRows {
+    fn backup_metadata(&self) -> Result<std::collections::BTreeMap<String, String>, BackupError> {
+        Ok(std::collections::BTreeMap::new())
+    }
+
+    fn validate_restore_metadata(
+        &self,
+        _metadata: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), BackupError> {
+        Ok(())
+    }
+
     async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
         Ok(GraphqlOrmBackupSchema {
             backend: "sqlite".into(),
@@ -77,8 +92,11 @@ impl GraphqlOrmBackupAdapter for ExportedRows {
             schema_hash: "test-schema".into(),
         })
     }
-    async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError> {
-        Ok(self.0.clone())
+    async fn export_full(&self, sink: &mut dyn BackupTableExportSink) -> Result<(), BackupError> {
+        for table in &self.0 {
+            sink.write_table(table.clone()).await?;
+        }
+        Ok(())
     }
     async fn export_incremental(&self, _: Uuid) -> Result<Vec<BackupChangeExport>, BackupError> {
         unreachable!()
@@ -86,7 +104,7 @@ impl GraphqlOrmBackupAdapter for ExportedRows {
     async fn restore_full(
         &self,
         _: GraphqlOrmBackupSchema,
-        _: Vec<BackupTableExport>,
+        _: &mut dyn BackupTableExportSource,
         _: RestoreContext,
     ) -> Result<(), BackupError> {
         unreachable!()

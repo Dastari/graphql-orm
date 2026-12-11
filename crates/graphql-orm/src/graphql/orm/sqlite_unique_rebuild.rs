@@ -1,7 +1,7 @@
 //! Conservative live-DDL rebuilds. No model-only DDL fallback.
 use super::{
     DatabaseBackend, SQLITE_TABLE_REBUILD_PREFIX, SQLITE_TEXT_PRIMARY_KEY_REBUILD_PREFIX,
-    SQLITE_UNIQUE_REBUILD_PREFIX, SqlDialect, unique_identifier,
+    SQLITE_UNIQUE_REBUILD_PREFIX, unique_identifier,
 };
 use crate::sqlx::{self, Row};
 use std::collections::BTreeSet;
@@ -342,14 +342,14 @@ fn rewrite(sql: &str, temporary: &str, before: &Keys, after: &Keys) -> Result<St
             " UNIQUE ({})",
             columns
                 .iter()
-                .map(|s| DatabaseBackend::Sqlite.quote_identifier(s))
+                .map(|s| DatabaseBackend::Sqlite.delimit_raw_identifier(s))
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
     }
     Ok(format!(
         "CREATE TABLE main.{} ({}){}",
-        DatabaseBackend::Sqlite.quote_identifier(temporary),
+        DatabaseBackend::Sqlite.delimit_raw_identifier(temporary),
         parts.join(","),
         sql[ts[close].span.start..]
             .strip_prefix(')')
@@ -844,7 +844,7 @@ fn rewrite_table(
     }
     Ok(format!(
         "CREATE TABLE main.{} ({}){}",
-        DatabaseBackend::Sqlite.quote_identifier(temporary),
+        DatabaseBackend::Sqlite.delimit_raw_identifier(temporary),
         live.join(","),
         tail
     ))
@@ -1768,7 +1768,7 @@ async fn prepare_scheduled(
                 // model or a reserved name. Recheck inside the apply transaction.
                 let populated: bool = sqlx::query_scalar(&format!(
                     "SELECT EXISTS(SELECT 1 FROM main.{})",
-                    DatabaseBackend::Sqlite.quote_identifier(&table)
+                    DatabaseBackend::Sqlite.delimit_raw_identifier(&table)
                 ))
                 .fetch_one(&mut *conn)
                 .await?;
@@ -1820,11 +1820,6 @@ async fn prepare_scheduled(
     let mut writable = Vec::new();
     for column in columns {
         let name: String = column.try_get("name")?;
-        // Dialect formatting accepts SQL-delimited spellings; raw catalog
-        // names shaped like those spellings are ambiguous. Refuse them.
-        if unique_identifier(&name).1 {
-            return Err(unsupported());
-        }
         match column.try_get::<i64, _>("hidden")? {
             0 => writable.push(name.clone()),
             2 | 3 => {}
@@ -1997,7 +1992,7 @@ impl Prepared {
     }
 
     pub(crate) async fn apply(self, conn: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
-        let quote = |s: &str| DatabaseBackend::Sqlite.quote_identifier(s);
+        let quote = |s: &str| DatabaseBackend::Sqlite.delimit_raw_identifier(s);
         // Preparation may have excused a foreign key that an earlier directive
         // was due to remove. That directive has run by now, so nothing is
         // excused here: the catalog must show that no remaining foreign key
@@ -2432,6 +2427,38 @@ mod recovery_tests {
             .is_err(),
             "ambiguous duplicate inline CHECKs must fail closed"
         );
+    }
+
+    #[tokio::test]
+    async fn live_rebuild_preserves_a_literal_delimited_dotted_column() -> Result<(), sqlx::Error> {
+        let mut connection =
+            <sqlx::SqliteConnection as sqlx::Connection>::connect("sqlite::memory:").await?;
+        let column = r#""""a.b""""#;
+        sqlx::query(&format!(
+            "CREATE TABLE probe (id INTEGER PRIMARY KEY, {column} TEXT)"
+        ))
+        .execute(&mut connection)
+        .await?;
+        sqlx::query("INSERT INTO probe VALUES (1, 'kept')")
+            .execute(&mut connection)
+            .await?;
+        let input = Directive {
+            table: "probe".into(),
+            before: vec![],
+            after: vec![vec!["id".into(), r#""a.b""#.into()]],
+            mixed: false,
+            ddl: None,
+            tighten_text_primary_key: false,
+        };
+        prepare(&mut connection, input)
+            .await?
+            .apply(&mut connection)
+            .await?;
+        let stored: String = sqlx::query_scalar(&format!("SELECT {column} FROM probe"))
+            .fetch_one(&mut connection)
+            .await?;
+        assert_eq!(stored, "kept");
+        Ok(())
     }
 
     #[tokio::test]

@@ -1,0 +1,5 @@
+error: persisted chrono fields require the graphql-orm chrono feature
+ --> tests/ui/chrono_host_field.rs:8:12
+  |
+8 |     stamp: chrono::DateTime<chrono::Utc>,
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

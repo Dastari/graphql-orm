@@ -483,14 +483,18 @@ inline!(
     char,
     uuid::Uuid,
     rust_decimal::Decimal,
+    std::net::IpAddr,
+    std::net::Ipv4Addr,
+    std::net::Ipv6Addr,
+);
+
+#[cfg(feature = "chrono")]
+inline!(
     chrono::NaiveDate,
     chrono::NaiveTime,
     chrono::NaiveDateTime,
     chrono::DateTime<chrono::Utc>,
     chrono::DateTime<chrono::FixedOffset>,
-    std::net::IpAddr,
-    std::net::Ipv4Addr,
-    std::net::Ipv6Addr,
 );
 
 impl ChangedReplaySize for String {

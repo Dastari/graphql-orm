@@ -204,7 +204,10 @@ impl MutationHook for CleanupHook {
             // one the transaction's policy handle dereferences to.
             let reachable = |hook_ctx: &MutationContext<'_>| {
                 let policy = hook_ctx.__policy();
-                [hook_ctx.database().clone(), Database::clone(&policy)]
+                [
+                    hook_ctx.database().expect("hook write transaction").clone(),
+                    Database::clone(&policy),
+                ]
             };
             if self.cleanup == Cleanup::Hang {
                 self.observed

@@ -120,32 +120,31 @@ impl CurrentPrincipalResolver for StrictResolver {
         if !self.active.load(Ordering::SeqCst) || reference.audience.as_deref() != self.namespace {
             return Err(agql_auth::AuthError::Forbidden);
         }
-        ResolvedPrincipal::new(
-            reference.clone(),
-            self.authoritative.clone(),
-            self.clock.now(),
-        )
+        let mut authoritative = self.authoritative.clone();
+        if let AuthPrincipal::User(user) = &mut authoritative
+            && user.token_claims.audience.is_none()
+        {
+            user.token_claims.audience = self.namespace.map(str::to_owned);
+        }
+        ResolvedPrincipal::new(reference.clone(), authoritative, self.clock.now())
     }
 }
 
 fn owner() -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: "projection-owner".to_owned(),
-        session_id: Uuid::from_u128(0x5e55),
-        roles: vec![],
-        scopes: vec![],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata {
-            jti: Some("access-token-1".to_owned()),
-            session_family_id: Some("family-1".to_owned()),
-            grant_kind: Some(AccessTokenGrantKind::UserSession),
-            session_version: Some("security-v1".to_owned()),
-            tenant_id: Some(TENANT.to_owned()),
-            expires_at: Some(OffsetDateTime::now_utc() + Duration::hours(1)),
-            correlation_id: Some("request-1".to_owned()),
-            ..AccessTokenMetadata::default()
-        },
-    })
+    AuthPrincipal::from(
+        AuthUser::new("projection-owner".to_owned(), Uuid::from_u128(0x5e55))
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                jti: Some("access-token-1".to_owned()),
+                session_family_id: Some("family-1".to_owned()),
+                grant_kind: Some(AccessTokenGrantKind::UserSession),
+                session_version: Some("security-v1".to_owned()),
+                tenant_id: Some(TENANT.to_owned()),
+                expires_at: Some(OffsetDateTime::now_utc() + Duration::hours(1)),
+                correlation_id: Some("request-1".to_owned()),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 fn projection(namespace: &str) -> Arc<AiPrincipalProjection> {
@@ -804,11 +803,22 @@ impl CurrentPrincipalResolver for SwitchingResolver {
         reference: &PrincipalReference,
     ) -> agql_auth::AuthResult<ResolvedPrincipal> {
         if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-            ResolvedPrincipal::new(reference.clone(), self.first.clone(), self.clock.now())
+            let mut first = self.first.clone();
+            if let AuthPrincipal::User(user) = &mut first
+                && user.token_claims.audience.is_none()
+            {
+                user.token_claims.audience = reference.audience.clone();
+            }
+            ResolvedPrincipal::new(reference.clone(), first, self.clock.now())
         } else {
-            let mut other = self.other.reference();
-            other.audience = reference.audience.clone();
-            ResolvedPrincipal::new(other, self.other.clone(), self.clock.now())
+            let mut other_principal = self.other.clone();
+            if let AuthPrincipal::User(user) = &mut other_principal
+                && user.token_claims.audience.is_none()
+            {
+                user.token_claims.audience = reference.audience.clone();
+            }
+            let other = other_principal.reference();
+            ResolvedPrincipal::new(other, other_principal, self.clock.now())
         }
     }
 }
@@ -884,17 +894,17 @@ async fn streams_reconnect_reauthorize_and_close_on_revocation_or_principal_swit
     // A resolver that answers for another principal mid-stream closes it.
     let switching: Arc<dyn CurrentPrincipalResolver> = Arc::new(SwitchingResolver {
         first: fixture.owner.clone(),
-        other: AuthPrincipal::User(AuthUser {
-            user_id: "someone-else".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: vec![],
-            scopes: vec![],
-            session: SessionContext::default(),
-            token_claims: AccessTokenMetadata {
-                tenant_id: Some(TENANT.to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        }),
+        other: AuthPrincipal::from(
+            AuthUser::new("someone-else".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    tenant_id: Some(TENANT.to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        ),
         calls: std::sync::atomic::AtomicUsize::new(0),
         clock: fixture.clock.clone(),
     });
@@ -1005,16 +1015,16 @@ async fn approval_and_proposal_review_writes_admit_only_the_stamped_reference() 
 async fn api_tokens_flow_through_the_services_only_with_their_own_audience() {
     let fixture = fixture("ai-projection-api-token").await;
     let token = |audience: &str| {
-        AuthPrincipal::ApiToken(agql_auth::ApiTokenPrincipal {
-            token_id: Uuid::from_u128(0x70c3),
-            subject: "integration-1".to_owned(),
-            principal_kind: agql_auth::ApiTokenPrincipalKind::integration(),
-            scopes: vec![],
-            audience: Some(audience.to_owned()),
-            resource_type: None,
-            resource_id: None,
-            expires_at: OffsetDateTime::now_utc() + Duration::hours(1),
-        })
+        AuthPrincipal::ApiToken(
+            agql_auth::ApiTokenPrincipal::new(
+                Uuid::from_u128(0x70c3),
+                "integration-1".to_owned(),
+                agql_auth::ApiTokenPrincipalKind::integration(),
+                OffsetDateTime::now_utc() + Duration::hours(1),
+            )
+            .with_audience(Some(audience.to_owned()))
+            .with_resource(None, None),
+        )
     };
     let matching = token(NAMESPACE);
     let resolver: Arc<dyn CurrentPrincipalResolver> = Arc::new(StrictResolver {

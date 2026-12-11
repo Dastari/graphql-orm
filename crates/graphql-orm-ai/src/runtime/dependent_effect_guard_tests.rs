@@ -368,14 +368,15 @@ impl AuthenticatedGraphqlExecutor for LegacyExecutor {
 }
 
 fn principal() -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: "user-1".to_owned(),
-        session_id: Uuid::from_u128(1),
-        roles: vec![],
-        scopes: vec!["records:write".to_owned()],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata::default(),
-    })
+    AuthPrincipal::from(
+        AuthUser::new("user-1".to_owned(), Uuid::from_u128(1))
+            .with_scopes(vec!["records:write".to_owned()])
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 struct Resolver;
@@ -700,6 +701,7 @@ impl Fixture {
             authorization_state_digest: authority.authorization_state_digest.clone(),
             resources: Vec::new(),
             preview_hash: "6".repeat(64),
+            broker_origin: None,
         };
         let now = OffsetDateTime::now_utc();
         let grant = AiApprovalGrant {
@@ -904,6 +906,7 @@ async fn a_host_that_skips_the_guard_is_detected_after_commit() {
             &prepared.descriptor,
             prepared.request,
             Some(guard.clone()),
+            None,
         )
         .await;
     assert!(

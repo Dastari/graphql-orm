@@ -146,10 +146,11 @@ async fn restore(
     rows: &BTreeMap<String, Vec<BackupRow>>,
 ) -> graphql_orm::Result<Vec<ImportReport>> {
     let snapshot = snapshot(entities);
+    let mut source = rows.clone();
     db.restore_backup_rows(
         &snapshot,
         &snapshot,
-        rows,
+        &mut source,
         &RestoreContext::empty_database(),
     )
     .await
@@ -283,7 +284,7 @@ async fn date_times_round_trip_exactly_and_independently_of_the_session_time_zon
 
 #[tokio::test]
 async fn date_time_boundary_row_hash_matches_chrono() {
-    use graphql_orm::chrono::{DateTime, SecondsFormat};
+    use chrono::{DateTime, SecondsFormat};
 
     let ddl = events_ddl();
     let source = open("dt-boundary-hash", &[&ddl]).await;
@@ -466,10 +467,11 @@ async fn non_canonical_or_mistyped_snapshot_date_times_are_refused_before_any_wr
             .insert("created_at".into(), replacement.clone());
         let snapshot = snapshot(&entities);
         for context in [RestoreContext::dry_run(), RestoreContext::empty_database()] {
+            let mut source = tampered.clone();
             assert!(
                 target
                     .db
-                    .restore_backup_rows(&snapshot, &snapshot, &tampered, &context)
+                    .restore_backup_rows(&snapshot, &snapshot, &mut source, &context)
                     .await
                     .is_err(),
                 "{replacement:?} in {:?}",
@@ -669,9 +671,10 @@ async fn late_invalid_table_values_and_shapes_leave_every_target_empty() {
         // Valid checksums must not obscure the independent value/shape refusal.
         row.row_hash = canonical_row_hash(&row.table_name, &row.values);
         for context in [RestoreContext::dry_run(), RestoreContext::empty_database()] {
+            let mut source = tampered.clone();
             let error = target
                 .db
-                .restore_backup_rows(&snapshot, &snapshot, &tampered, &context)
+                .restore_backup_rows(&snapshot, &snapshot, &mut source, &context)
                 .await
                 .unwrap_err();
             assert!(!error.to_string().contains("row hash"), "{error}");
@@ -716,10 +719,11 @@ async fn leap_second_snapshot_inputs_are_refused_in_dry_run_and_apply() {
             .insert("created_at".into(), BackupValue::String(leap.into()));
         row.row_hash = canonical_row_hash(&row.table_name, &row.values);
         for context in [RestoreContext::dry_run(), RestoreContext::empty_database()] {
+            let mut source = tampered.clone();
             assert!(
                 target
                     .db
-                    .restore_backup_rows(&snapshot, &snapshot, &tampered, &context)
+                    .restore_backup_rows(&snapshot, &snapshot, &mut source, &context)
                     .await
                     .is_err(),
                 "{leap}, {:?}",

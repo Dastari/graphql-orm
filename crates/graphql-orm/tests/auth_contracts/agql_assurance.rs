@@ -122,33 +122,28 @@ fn assured_user(now: OffsetDateTime) -> AuthPrincipal {
         MfaAcceptance::Satisfied,
     )
     .unwrap();
-    AuthPrincipal::User(AuthUser {
-        user_id: "user-1".to_string(),
-        session_id: graphql_orm::uuid::Uuid::nil(),
-        roles: vec![],
-        scopes: vec![],
-        session: SessionContext::for_auth_method(AuthMethod::Password)
-            .with_assurance(assurance.clone()),
-        token_claims: AccessTokenMetadata {
-            auth_time: Some(assurance.auth_time()),
-            amr: Some(assurance.methods.clone()),
-            acr: assurance.acr.clone(),
-            ..AccessTokenMetadata::default()
-        },
-    })
+    AuthPrincipal::from(
+        AuthUser::new("user-1", graphql_orm::uuid::Uuid::nil())
+            .with_session(
+                SessionContext::for_auth_method(AuthMethod::Password)
+                    .with_assurance(assurance.clone()),
+            )
+            .with_token_claims(AccessTokenMetadata {
+                auth_time: Some(assurance.auth_time()),
+                amr: Some(assurance.methods.clone()),
+                acr: assurance.acr.clone(),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 fn machine_principal(now: OffsetDateTime) -> AuthPrincipal {
-    AuthPrincipal::ApiToken(ApiTokenPrincipal {
-        token_id: graphql_orm::uuid::Uuid::nil(),
-        subject: "machine-1".to_string(),
-        principal_kind: ApiTokenPrincipalKind::machine(),
-        scopes: vec![],
-        audience: None,
-        resource_type: None,
-        resource_id: None,
-        expires_at: now + std::time::Duration::from_secs(300),
-    })
+    AuthPrincipal::ApiToken(ApiTokenPrincipal::new(
+        graphql_orm::uuid::Uuid::nil(),
+        "machine-1",
+        ApiTokenPrincipalKind::machine(),
+        now + std::time::Duration::from_secs(300),
+    ))
 }
 
 fn extension_code(response: &graphql_orm::async_graphql::Response) -> Option<String> {
@@ -187,14 +182,7 @@ async fn agql_guard_emits_stable_lowercase_code_extension_for_all_denial_categor
             .is_none()
     );
 
-    let weak_user = AuthPrincipal::User(AuthUser {
-        user_id: "user-1".to_string(),
-        session_id: graphql_orm::uuid::Uuid::nil(),
-        roles: vec![],
-        scopes: vec![],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata::default(),
-    });
+    let weak_user = AuthPrincipal::from(AuthUser::new("user-1", graphql_orm::uuid::Uuid::nil()));
     let step_up = schema
         .execute(
             graphql_orm::async_graphql::Request::new("mutation { protectedChange }")
@@ -244,5 +232,153 @@ async fn agql_guard_accepts_current_host_verified_assurance()
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(response.data.into_json()?["protectedChange"], true);
+    Ok(())
+}
+
+fn assured_user_with(
+    now: OffsetDateTime,
+    methods: &[&str],
+    acr: Option<&str>,
+    context: Option<&str>,
+) -> AuthPrincipal {
+    let assurance = SessionAssurance::new(
+        now,
+        methods.iter().copied(),
+        acr.map(str::to_string),
+        context.map(str::to_string),
+        MfaAcceptance::Satisfied,
+    )
+    .unwrap();
+    AuthPrincipal::from(
+        AuthUser::new("user-1", graphql_orm::uuid::Uuid::nil())
+            .with_session(
+                SessionContext::for_auth_method(AuthMethod::Password)
+                    .with_assurance(assurance.clone()),
+            )
+            .with_token_claims(AccessTokenMetadata {
+                auth_time: Some(assurance.auth_time()),
+                amr: Some(assurance.methods.clone()),
+                acr: assurance.acr.clone(),
+                ..AccessTokenMetadata::default()
+            }),
+    )
+}
+
+#[tokio::test]
+async fn agql_guard_accepts_acr_and_context_assurance_without_amr_and_fails_closed_on_empty_evidence()
+-> Result<(), Box<dyn std::error::Error>> {
+    let now = OffsetDateTime::from_unix_timestamp(SystemClock.now().unix_timestamp())?;
+
+    let mut acr_policies = AssurancePolicySet::new();
+    acr_policies.insert(
+        AssurancePolicyId::new("interactive.recent-auth").unwrap(),
+        RecentMfaPolicy {
+            maximum_age: Duration::minutes(5),
+            clock_skew: Duration::ZERO,
+            allowed_amr: vec![],
+            allowed_acr: vec!["urn:example:aal2".to_string()],
+            required_amr: Vec::new(),
+            required_context: None,
+            match_mode: AssuranceMatchMode::All,
+        },
+    );
+    let acr_schema = graphql_orm::async_graphql::Schema::build(
+        Query,
+        Mutation,
+        graphql_orm::async_graphql::EmptySubscription,
+    )
+    .data(AssuranceEnforcement::new(
+        Arc::new(registry()),
+        Arc::new(AgqlAssuranceEvaluator::new(
+            Arc::new(acr_policies),
+            Arc::new(FixedClock::new(now)),
+        )),
+    ))
+    .finish();
+    let acr_response = acr_schema
+        .execute(
+            graphql_orm::async_graphql::Request::new("mutation { protectedChange }")
+                .data(assured_user_with(now, &[], Some("urn:example:aal2"), None)),
+        )
+        .await;
+    assert!(acr_response.errors.is_empty(), "{:?}", acr_response.errors);
+    assert_eq!(acr_response.data.into_json()?["protectedChange"], true);
+
+    let mut context_policies = AssurancePolicySet::new();
+    context_policies.insert(
+        AssurancePolicyId::new("interactive.recent-auth").unwrap(),
+        RecentMfaPolicy {
+            maximum_age: Duration::minutes(5),
+            clock_skew: Duration::ZERO,
+            allowed_amr: vec![],
+            allowed_acr: vec![],
+            required_amr: Vec::new(),
+            required_context: Some("host-mfa-step-up".to_string()),
+            match_mode: AssuranceMatchMode::All,
+        },
+    );
+    let context_schema = graphql_orm::async_graphql::Schema::build(
+        Query,
+        Mutation,
+        graphql_orm::async_graphql::EmptySubscription,
+    )
+    .data(AssuranceEnforcement::new(
+        Arc::new(registry()),
+        Arc::new(AgqlAssuranceEvaluator::new(
+            Arc::new(context_policies),
+            Arc::new(FixedClock::new(now)),
+        )),
+    ))
+    .finish();
+    let context_response = context_schema
+        .execute(
+            graphql_orm::async_graphql::Request::new("mutation { protectedChange }")
+                .data(assured_user_with(now, &[], None, Some("host-mfa-step-up"))),
+        )
+        .await;
+    assert!(
+        context_response.errors.is_empty(),
+        "{:?}",
+        context_response.errors
+    );
+    assert_eq!(context_response.data.into_json()?["protectedChange"], true);
+
+    let mut open_policies = AssurancePolicySet::new();
+    open_policies.insert(
+        AssurancePolicyId::new("interactive.recent-auth").unwrap(),
+        RecentMfaPolicy {
+            maximum_age: Duration::minutes(5),
+            clock_skew: Duration::ZERO,
+            allowed_amr: vec![],
+            allowed_acr: vec![],
+            required_amr: Vec::new(),
+            required_context: None,
+            match_mode: AssuranceMatchMode::All,
+        },
+    );
+    let open_schema = graphql_orm::async_graphql::Schema::build(
+        Query,
+        Mutation,
+        graphql_orm::async_graphql::EmptySubscription,
+    )
+    .data(AssuranceEnforcement::new(
+        Arc::new(registry()),
+        Arc::new(AgqlAssuranceEvaluator::new(
+            Arc::new(open_policies),
+            Arc::new(FixedClock::new(now)),
+        )),
+    ))
+    .finish();
+    let empty_evidence = open_schema
+        .execute(
+            graphql_orm::async_graphql::Request::new("mutation { protectedChange }")
+                .data(assured_user_with(now, &[], None, None)),
+        )
+        .await;
+    assert_eq!(
+        extension_code(&empty_evidence).as_deref(),
+        Some("\"STEP_UP_REQUIRED\"")
+    );
+
     Ok(())
 }

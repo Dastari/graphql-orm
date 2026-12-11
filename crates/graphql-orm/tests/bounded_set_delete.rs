@@ -556,7 +556,7 @@ impl MutationHook for UpdateAfterSelection {
                 // Execute through the pool on a second connection. The hook runs
                 // after the set-delete transaction has established its snapshot.
                 sql(
-                    tx.database(),
+                    tx.database().expect("set-delete write transaction"),
                     "UPDATE batch_records SET bucket = 'external' WHERE id = 'b'",
                 )
                 .await;

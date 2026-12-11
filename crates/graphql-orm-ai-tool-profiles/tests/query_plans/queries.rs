@@ -726,8 +726,8 @@ fn aggregate_disclosure_uses_only_owning_entity_and_exact_selected_fields() {
         restricted.plan_fingerprint()
     );
     assert_ne!(
-        confidential.disclosure_schema().fingerprint,
-        restricted.disclosure_schema().fingerprint
+        confidential.disclosure_schema().fingerprint(),
+        restricted.disclosure_schema().fingerprint()
     );
     assert_ne!(
         confidential.descriptor().result_projection,

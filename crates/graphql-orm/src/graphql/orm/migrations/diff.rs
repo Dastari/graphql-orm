@@ -4,6 +4,7 @@ use super::preflight::{
     mssql_column_types_match, postgres_binary_compatible_widening, postgres_type_changed,
     postgres_types_equivalent,
 };
+use super::render::index_predicates_match;
 #[cfg(doc)]
 use crate::graphql::orm::core::MigrationStep;
 use crate::graphql::orm::core::{ColumnModel, SchemaDiff, SchemaModel};
@@ -731,8 +732,13 @@ fn diff_schema_steps(
 
         for (index_name, index) in &target_indexes {
             if let Some(current_index) = current_indexes.get(index_name) {
+                let predicates_match = index_predicates_match(
+                    backend,
+                    current_index.predicate.as_ref(),
+                    index.predicate.as_ref(),
+                );
                 if current_index.has_opaque_catalog_metadata() {
-                    if *current_index != *index {
+                    if !current_index.same_definition(index, predicates_match) {
                         if settings.allows_replacing_opaque_index(backend, table_name, index_name) {
                             steps.push(OwnedMigrationStep::DropIndex {
                                 table_name: table_name.clone(),
@@ -748,7 +754,7 @@ fn diff_schema_steps(
                             )));
                         }
                     }
-                } else if *current_index != *index {
+                } else if !current_index.same_definition(index, predicates_match) {
                     steps.push(OwnedMigrationStep::DropIndex {
                         table_name: table_name.clone(),
                         index_name: index_name.clone(),

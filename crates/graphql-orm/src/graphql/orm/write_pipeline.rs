@@ -747,7 +747,9 @@ pub(crate) mod standalone_create {
         const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str];
         const __GOM_CREATE_FIELDS: &'static [GeneratedCreateField<Self::Input>];
 
-        fn __gom_create_client_supplied(input: &Self::Input) -> HashSet<&'static str>;
+        fn __gom_create_client_supplied(
+            input: &Self::Input,
+        ) -> async_graphql::Result<HashSet<&'static str>>;
 
         fn __gom_build_create_insert(
             input: &Self::Input,
@@ -859,7 +861,7 @@ pub(crate) mod standalone_create {
         let db = write.db();
         let entity = GeneratedWriteEntity::of::<T::Row>();
         let mut input = make_input();
-        let client_supplied = T::__gom_create_client_supplied(&input);
+        let client_supplied = T::__gom_create_client_supplied(&input)?;
         let mut early_tx = if let Some(attach_transient) = attach_transient {
             let mut tx = write.begin(TransactionMode::Default).await?;
             attach_transient(&mut tx)?;
@@ -977,6 +979,34 @@ pub(crate) mod nested_create {
 
     const MAX_NESTED_CREATE_CHILDREN: usize = 50;
 
+    /// Compare two MSSQL temporal string spellings at their declared SQL Server
+    /// physical type inside the active write transaction.
+    #[cfg(feature = "_mssql")]
+    #[doc(hidden)]
+    pub async fn __mssql_temporal_identity_mismatch<B: WriteBackend>(
+        tx: &mut MutationContext<'_, B>,
+        sql_type: &str,
+        stored: &str,
+        expected: &str,
+    ) -> async_graphql::Result<bool> {
+        let sql = if sql_type.starts_with("DATETIMEOFFSET") {
+            "SELECT 1 AS matched WHERE @P1 = @P2 AND DATEPART(TZOFFSET, @P1) = DATEPART(TZOFFSET, @P2)"
+        } else {
+            "SELECT 1 AS matched WHERE @P1 = @P2"
+        };
+        Ok(tx
+            .fetch_rows(
+                sql,
+                &[
+                    SqlValue::String(stored.to_owned()).with_mssql_write_type(sql_type),
+                    SqlValue::String(expected.to_owned()).with_mssql_write_type(sql_type),
+                ],
+            )
+            .await
+            .map_err(graphql_error_from_sqlx)?
+            .is_empty())
+    }
+
     /// Entity-specific hooks for a child entity participating in a generated
     /// GraphQL nested create (`nested_create_keys`).
     #[doc(hidden)]
@@ -1004,14 +1034,28 @@ pub(crate) mod nested_create {
 
         fn __gom_nested_supplied_key(input: &Self::CreateInput) -> Option<String>;
 
-        fn __gom_nested_client_supplied(input: &Self::CreateInput) -> HashSet<&'static str>;
+        fn __gom_nested_client_supplied(
+            input: &Self::CreateInput,
+        ) -> async_graphql::Result<HashSet<&'static str>>;
+
+        fn __gom_nested_temporal_binding<'a>(
+            _db: &'a Database<B>,
+            binding: Self::Binding,
+            _parent_types: &'a [Option<&'static str>],
+        ) -> impl Future<Output = async_graphql::Result<Self::Binding>> + Send + 'a {
+            async move { Ok(binding) }
+        }
 
         fn __gom_nested_input_matches_binding(
             input: &Self::CreateInput,
             binding: &Self::Binding,
         ) -> bool;
 
-        fn __gom_nested_row_matches_binding(row: &Self, binding: &Self::Binding) -> bool;
+        fn __gom_nested_row_matches_binding<'a>(
+            hook_ctx: &'a mut MutationContext<'_, B>,
+            row: &'a Self,
+            binding: &'a Self::Binding,
+        ) -> impl Future<Output = async_graphql::Result<bool>> + Send + 'a;
 
         fn __gom_nested_create_input_key_id(key: &Self::Id) -> (String, impl Send);
 
@@ -1089,6 +1133,7 @@ pub(crate) mod nested_create {
             relation_graphql_name: &str,
             children: Vec<C::NestedInput>,
             binding: C::Binding,
+            parent_types: &[Option<&'static str>],
         ) -> async_graphql::Result<PreparedNestedCreateGroup<C, B>>
         where
             C: GeneratedNestedCreateChild<B>,
@@ -1099,6 +1144,11 @@ pub(crate) mod nested_create {
             if values.len() != children.len() {
                 return Err(OrmPublicError::new(OrmErrorCode::InvalidInput).into_graphql_error());
             }
+            let binding = if children.is_empty() || !parent_types.iter().any(Option::is_some) {
+                binding
+            } else {
+                C::__gom_nested_temporal_binding(self.admission.db(), binding, parent_types).await?
+            };
             let mut rows = Vec::with_capacity(children.len());
             for (child, value) in children.into_iter().zip(values) {
                 let prepared = prepare_nested_create_child::<C, B>(
@@ -1138,7 +1188,32 @@ pub(crate) mod nested_create {
         outcome: &'tx MutationOutcomeTracker,
     }
 
+    #[cfg(feature = "_mssql")]
+    impl<B: WriteBackend> NestedCreateWriteContext<'_, '_, B> {
+        #[doc(hidden)]
+        pub async fn __mssql_temporal_identity_mismatch(
+            &mut self,
+            sql_type: &str,
+            stored: &str,
+            expected: &str,
+        ) -> async_graphql::Result<bool> {
+            __mssql_temporal_identity_mismatch(self.hook_ctx, sql_type, stored, expected).await
+        }
+    }
+
     impl<C: GeneratedNestedCreateChild<B>, B: WriteBackend> PreparedNestedCreateGroup<C, B> {
+        /// Whether this prepared group has no child rows to write.
+        #[doc(hidden)]
+        pub fn is_empty(&self) -> bool {
+            self.rows.is_empty()
+        }
+
+        /// The parent key binding these child rows were prepared against.
+        #[doc(hidden)]
+        pub fn binding(&self) -> &C::Binding {
+            &self.binding
+        }
+
         /// Verify the persisted parent still matches the prepared binding, then
         /// write every prepared child row in list order inside the shared
         /// transaction.
@@ -1147,9 +1222,9 @@ pub(crate) mod nested_create {
             self,
             ctx: &async_graphql::Context<'_>,
             tx: &mut NestedCreateWriteContext<'_, '_, B>,
-            matches_parent: impl FnOnce(&C::Binding) -> bool,
+            parent_matches: bool,
         ) -> async_graphql::Result<()> {
-            if !self.rows.is_empty() && !matches_parent(&self.binding) {
+            if !self.rows.is_empty() && !parent_matches {
                 return Err(OrmPublicError::forbidden().into_graphql_error());
             }
             for row in self.rows {
@@ -1187,7 +1262,7 @@ pub(crate) mod nested_create {
         let db = parent.db();
         let mut input = C::__gom_nested_into_create_input(child, binding);
         let supplied_key = C::__gom_nested_supplied_key(&input);
-        let client_supplied = C::__gom_nested_client_supplied(&input);
+        let client_supplied = C::__gom_nested_client_supplied(&input)?;
         db.run_before_create(Some(child_ctx), entity.entity_name(), &mut input)
             .await
             .map_err(graphql_error_from_callback)?;
@@ -1268,7 +1343,7 @@ pub(crate) mod nested_create {
                 .await
                 .map_err(graphql_error_from_sqlx)?
                 .ok_or_else(|| async_graphql::Error::new("Entity not found after creation"))?;
-        if !C::__gom_nested_row_matches_binding(&created, &binding) {
+        if !C::__gom_nested_row_matches_binding(tx, &created, &binding).await? {
             return Err(OrmPublicError::forbidden().into_graphql_error());
         }
         tx.__ensure_written_row(
@@ -1328,7 +1403,7 @@ pub(crate) mod nested_create {
 
         fn __gom_create_client_supplied(
             input: &<Self::Row as GeneratedSingleKeyRepository>::CreateInput,
-        ) -> HashSet<&'static str>;
+        ) -> async_graphql::Result<HashSet<&'static str>>;
 
         fn __gom_create_input_key_id(
             key: &<Self::Row as GeneratedSingleKeyRepository>::Id,
@@ -1563,7 +1638,7 @@ pub(crate) mod nested_create {
                 tx.__hold_events_until_commit();
             }
             let write_result = async {
-                let client_supplied = T::__gom_create_client_supplied(&input);
+                let client_supplied = T::__gom_create_client_supplied(&input)?;
                 {
                     let mut write_ctx = WriteInputContext::graphql_in_transaction(
                         ctx,
@@ -1624,7 +1699,7 @@ pub(crate) mod nested_create {
                 }
             }
         } else {
-            let client_supplied = T::__gom_create_client_supplied(&input);
+            let client_supplied = T::__gom_create_client_supplied(&input)?;
             db.run_before_create(Some(ctx), entity.entity_name(), &mut input)
                 .await
                 .map_err(graphql_error_from_callback)?;
@@ -1714,7 +1789,7 @@ pub(crate) mod graphql_upsert {
 
         fn __gom_upsert_client_supplied(
             input: &<Self::Row as GeneratedUpsertRepository>::CreateInput,
-        ) -> HashSet<&'static str>;
+        ) -> async_graphql::Result<HashSet<&'static str>>;
 
         fn __gom_resolve_principal_keys(
             ctx: &async_graphql::Context<'_>,
@@ -1727,8 +1802,20 @@ pub(crate) mod graphql_upsert {
             Ok(())
         }
 
-        fn __gom_matches_principal_keys(_keys: &Self::BoundKeys, _row: &Self::Row) -> bool {
-            true
+        fn __gom_matches_principal_keys<'a>(
+            _hook_ctx: &'a mut MutationContext<'_, B>,
+            _keys: &'a Self::BoundKeys,
+            _row: &'a Self::Row,
+        ) -> impl Future<Output = async_graphql::Result<bool>> + Send + 'a {
+            async move { Ok(true) }
+        }
+
+        fn __gom_matches_created_event_id<'a>(
+            _hook_ctx: &'a mut MutationContext<'_, B>,
+            written_id: &'a str,
+            created_event_id: &'a str,
+        ) -> impl Future<Output = async_graphql::Result<bool>> + Send + 'a {
+            async move { Ok(written_id == created_event_id) }
         }
     }
 
@@ -1802,7 +1889,7 @@ pub(crate) mod graphql_upsert {
         let db = write.db();
         let mut input = make_input();
         T::__gom_assign_principal_keys(&bound_keys, &mut input)?;
-        let client_supplied = T::__gom_upsert_client_supplied(&input);
+        let client_supplied = T::__gom_upsert_client_supplied(&input)?;
         let mut hook_ctx = write.begin(TransactionMode::StateMachine).await?;
         store_transient(&mut hook_ctx)?;
         {
@@ -1827,7 +1914,7 @@ pub(crate) mod graphql_upsert {
         // Before any policy callback, hook or statement.
         if T::__GOM_HAS_BOUND_KEYS
             && let Some(current) = current_entity.as_ref()
-            && !T::__gom_matches_principal_keys(&bound_keys, current)
+            && !T::__gom_matches_principal_keys(&mut hook_ctx, &bound_keys, current).await?
         {
             return Err(hook_ctx.__refuse_principal_key_mismatch(outcome));
         }
@@ -1961,10 +2048,14 @@ pub(crate) mod graphql_upsert {
             })?;
         if T::__GOM_HAS_BOUND_KEYS {
             let written_id = row.__gom_upsert_entity_id();
-            if !T::__gom_matches_principal_keys(&bound_keys, &row)
-                || created_event_id
-                    .as_deref()
-                    .is_some_and(|expected| written_id != expected)
+            let id_mismatch = match created_event_id.as_deref() {
+                Some(expected) => {
+                    !T::__gom_matches_created_event_id(&mut hook_ctx, &written_id, expected).await?
+                }
+                None => false,
+            };
+            if !T::__gom_matches_principal_keys(&mut hook_ctx, &bound_keys, &row).await?
+                || id_mismatch
             {
                 return Err(hook_ctx.__refuse_principal_key_mismatch(outcome));
             }

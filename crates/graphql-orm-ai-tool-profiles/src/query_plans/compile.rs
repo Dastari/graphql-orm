@@ -46,6 +46,8 @@ impl<'a> CompileContext<'a> {
         expect_bound: bool,
         inject_bound: bool,
         server_keyset_page: Option<&str>,
+        server_after: Option<Option<&str>>,
+        changed_where: Option<(&str, &ChangedWhere)>,
     ) -> Result<Vec<String>, AiError> {
         if expect_bound != maximum_items.is_some() {
             return Err(input_error(
@@ -87,6 +89,19 @@ impl<'a> CompileContext<'a> {
         if let Some(maximum) = injected_maximum {
             inject_page_limit(&self.capability.schema, schema_fields, &mut values, maximum)?;
         }
+        // A continued keyset page also takes its server-held position.
+        if server_after.is_some() && server_keyset_page.is_none() {
+            return Err(configuration_error(
+                "continuable page has no server-owned keyset page argument",
+            ));
+        }
+        if let (Some(name), Some(Some(after))) = (server_keyset_page, server_after) {
+            values
+                .get_mut(name)
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| configuration_error("keyset page argument is missing"))?
+                .insert("after".to_owned(), Value::String(after.to_owned()));
+        }
         if values.keys().any(|name| !schema_fields.contains_key(name)) {
             return Err(input_error("query plan contains an unknown argument"));
         }
@@ -102,15 +117,33 @@ impl<'a> CompileContext<'a> {
                 .get(name.as_str())
                 .map(|field| field.description.as_str())
                 .or(schema.description.as_deref());
+            let changed_where = changed_where.filter(|(argument, _)| *argument == name);
+            let projected = changed_where
+                .map(|_| {
+                    self.capability.argument_schema()["properties"]["arguments"]["properties"]
+                        .get(name)
+                        .ok_or_else(|| {
+                            input_error("Changed Where is not offered for this operation")
+                        })
+                })
+                .transpose()?;
             let compiled = self.capability.variable_schema(
                 &schema.ty,
                 description,
-                server_keyset_page == Some(name.as_str()),
+                match (server_keyset_page == Some(name.as_str()), server_after) {
+                    (false, _) => ServerPageSchema::None,
+                    (true, Some(Some(_))) => ServerPageSchema::LimitAfter,
+                    (true, _) => ServerPageSchema::Limit,
+                },
+                projected,
             )?;
             if !compiled.validator.is_valid(&value) {
                 return Err(input_error(
                     "query argument does not match its GraphQL type",
                 ));
+            }
+            if let Some((_, metadata)) = changed_where {
+                metadata.validate_operands(&value, self.capability.limits)?;
             }
             let variable = format!("v{}", self.variables.len());
             self.variables.insert(variable.clone(), value);
@@ -146,7 +179,9 @@ impl<'a> CompileContext<'a> {
         let mut disclosure_fields = BTreeMap::new();
         for field in &entity.fields {
             if supplied_fields.contains(&field.field_name) {
-                if !selectable_exportable_scalar(field) {
+                if !self.capability.field_visible(entity_name, field)
+                    || !selectable_exportable_scalar(field)
+                {
                     return Err(input_error("query selected a hidden or non-scalar field").into());
                 }
                 self.capability
@@ -177,7 +212,8 @@ impl<'a> CompileContext<'a> {
             let relationship = field.relationship.as_ref().ok_or_else(|| {
                 input_error("query relationship selection targets a scalar field")
             })?;
-            if !field.selectable
+            if !self.capability.field_visible(entity_name, field)
+                || !field.selectable
                 || field.export == GraphqlSemanticExport::NeverExport
                 || field.classification == GraphqlSemanticClassification::Secret
                 || ancestry.iter().any(|name| name == &relationship.target)
@@ -205,6 +241,8 @@ impl<'a> CompileContext<'a> {
                 relationship_plan.maximum_items,
                 collection.is_some_and(GraphqlSemanticCollectionBound::model_may_select_maximum),
                 collection.is_some_and(GraphqlSemanticCollectionBound::model_may_select_maximum),
+                None,
+                None,
                 None,
             )?;
             ancestry.push(relationship.target.clone());

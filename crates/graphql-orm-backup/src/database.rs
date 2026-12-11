@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 use serde_json::Value;
 use uuid::Uuid;
@@ -7,6 +9,82 @@ use crate::{BackupError, RestoreContext};
 // Tagged schema identities are persisted in authenticated manifests. Keep
 // the prefix recognisable even in builds that cannot compact these chains.
 pub(crate) const CANONICAL_KEY_SCHEMA_PREFIX: &str = "pg-canonical-keys-v1:";
+
+/// Per-table streaming sink passed to [`GraphqlOrmBackupAdapter::export_full`].
+///
+/// Implementations consume one exported table at a time (for example, deriving
+/// object references, compressing to JSONL+zstd, and uploading to the
+/// repository) so full backup only holds a single table's rows in memory.
+/// Built-in sinks poison on their first failure or cancelled/dropped
+/// `write_table` future and reject subsequent writes;
+/// [`crate::create_full_backup`] and [`crate::plan_full_backup`] also fail
+/// closed if `export_full` swallows a sink error or drops a `write_table`
+/// future before completion and returns `Ok(())`.
+#[async_trait]
+pub trait BackupTableExportSink: Send {
+    /// Accepts one table's full export from the consistent snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackupError`] if the table fails validation, exceeds capacity
+    /// limits, is cancelled, or cannot be written.
+    async fn write_table(&mut self, table: BackupTableExport) -> Result<(), BackupError>;
+}
+
+#[async_trait]
+impl BackupTableExportSink for Vec<BackupTableExport> {
+    async fn write_table(&mut self, table: BackupTableExport) -> Result<(), BackupError> {
+        self.push(table);
+        Ok(())
+    }
+}
+
+/// Per-table streaming source passed to [`GraphqlOrmBackupAdapter::restore_full`].
+///
+/// Adapters request each table on demand in their required foreign-key restore
+/// order via [`Self::take_table`], allowing the repository to stream, verify,
+/// and decode one table payload at a time while keeping the database restore
+/// inside a single atomic write transaction.
+#[async_trait]
+pub trait BackupTableExportSource: Send {
+    /// Returns the table names available in this full export, in manifest or
+    /// source order.
+    fn table_names(&self) -> Vec<String>;
+
+    /// Loads and returns the export for `table_name`, or `Ok(None)` if this
+    /// source has no payload for `table_name`.
+    ///
+    /// Each table may be taken at most once; subsequent requests for the same
+    /// table return `Ok(None)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackupError`] if reading, verifying, decompressing, or
+    /// decoding the table payload fails, or if capacity limits or cancellation
+    /// stop the restore.
+    async fn take_table(
+        &mut self,
+        table_name: &str,
+    ) -> Result<Option<BackupTableExport>, BackupError>;
+}
+
+#[async_trait]
+impl BackupTableExportSource for Vec<BackupTableExport> {
+    fn table_names(&self) -> Vec<String> {
+        self.iter().map(|table| table.table_name.clone()).collect()
+    }
+
+    async fn take_table(
+        &mut self,
+        table_name: &str,
+    ) -> Result<Option<BackupTableExport>, BackupError> {
+        if let Some(position) = self.iter().position(|table| table.table_name == table_name) {
+            Ok(Some(self.remove(position)))
+        } else {
+            Ok(None)
+        }
+    }
+}
 
 #[async_trait]
 /// Database integration contract used by backup and restore operations.
@@ -21,6 +99,35 @@ pub trait GraphqlOrmBackupAdapter: Send + Sync {
     fn ensure_backup_restore_allowed(&self) -> Result<(), BackupError> {
         Ok(())
     }
+
+    /// Returns opaque, namespaced key/value metadata to record in manifests
+    /// produced from this adapter.
+    ///
+    /// Delegating wrappers must forward this method explicitly so inner
+    /// metadata is never silently dropped. Implementations with no adapter
+    /// metadata should return `Ok(BTreeMap::new())`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackupError::InvalidManifestMetadata`] if adapter-configured
+    /// metadata violates key, value, or size bounds.
+    fn backup_metadata(&self) -> Result<BTreeMap<String, String>, BackupError>;
+
+    /// Validates authenticated manifest metadata during restore preflight,
+    /// before checking target emptiness or importing any rows.
+    ///
+    /// Delegating wrappers must forward this method explicitly so inner
+    /// preflight validators are never silently dropped. Implementations with
+    /// no adapter-level metadata validation should return `Ok(())`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackupError::RestoreMetadataRejected`] (or another
+    /// [`BackupError`]) to refuse the restore before any writes occur.
+    fn validate_restore_metadata(
+        &self,
+        metadata: &BTreeMap<String, String>,
+    ) -> Result<(), BackupError>;
 
     /// Returns backup-relevant schema metadata.
     ///
@@ -43,17 +150,24 @@ pub trait GraphqlOrmBackupAdapter: Send + Sync {
         })
     }
 
-    /// Exports all backup-enabled tables in one consistent database snapshot.
+    /// Exports all backup-enabled tables in one consistent database snapshot,
+    /// streaming one table at a time into `sink`.
+    ///
     /// Implementations must use a snapshot transaction (or equivalent host
     /// quiescence) covering every table, and fail if that guarantee is unavailable.
+    /// Because `sink.write_table` compresses and uploads each table before
+    /// returning, the export read snapshot remains open across table uploads.
     /// Object metadata tables must be included in this same export. Reject
     /// exports whose rows would be omitted by row-visibility policies; this
     /// contract provides no policy-filtered full-export mode.
     ///
     /// # Errors
     ///
-    /// Returns [`BackupError`] if the adapter cannot export table rows.
-    async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError>;
+    /// Returns [`BackupError`] if the adapter cannot export table rows or if
+    /// `sink.write_table` returns an error. Swallowing a sink error or dropping
+    /// a `write_table` future before completion and returning `Ok(())` still
+    /// fails closed in backup orchestration.
+    async fn export_full(&self, sink: &mut dyn BackupTableExportSink) -> Result<(), BackupError>;
 
     /// Exports changed rows and tombstones since a reliable parent checkpoint,
     /// captured in one consistent database snapshot or under host quiescence.
@@ -71,27 +185,41 @@ pub trait GraphqlOrmBackupAdapter: Send + Sync {
         parent_snapshot_id: Uuid,
     ) -> Result<Vec<BackupChangeExport>, BackupError>;
 
-    /// Restores a full table export.
+    /// Restores a full table export by streaming one table at a time from
+    /// `source`.
     ///
     /// `backup_schema` is the schema identity recorded by the source manifest.
     /// Implementations must reject an incompatible target before importing
-    /// rows. Full and incremental restore calls are separate stages; orchestration
-    /// does not promise a transaction across them. Document whether a failed call
-    /// rolls back its own work, and require a fresh staging target otherwise.
-    /// `OrmBackupAdapter` (with the `orm` feature) restores all tables in one transaction on
-    /// PostgreSQL and SQLite. An adapter that cannot (a host-written SQL
-    /// Server adapter, for example) should exclude readers and writers for
-    /// the duration of the restore and leave a marker that survives a crash;
+    /// rows and must consume every table reported by `source.table_names()`
+    /// before returning `Ok(())`. Full and incremental restore calls are
+    /// separate stages; orchestration does not promise a transaction across
+    /// them. Document whether a failed call rolls back its own work, and
+    /// require a fresh staging target otherwise.
+    /// `OrmBackupAdapter` (with the `orm` feature) restores all tables in one
+    /// transaction on PostgreSQL and SQLite, requesting each table in its
+    /// foreign-key restore order so only one table's rows are held in memory at
+    /// a time. Because `source.take_table` runs decompression, `decompressed_bytes`
+    /// and `stage_bytes` capacity checks, JSON decoding, and manifest row-count
+    /// verification lazily per table (while stored-size and SHA-256 checksum
+    /// verification still run up front before any write), a failure in a later
+    /// table arrives after earlier tables have already been handed to
+    /// `restore_full`. `OrmBackupAdapter` rolls back atomically on PostgreSQL
+    /// and SQLite; custom host adapters that do not wrap `restore_full` in a
+    /// single write transaction lose pre-apply buffering for those checks and
+    /// must roll back or clean up the staging target externally. An adapter
+    /// that cannot restore in one transaction (a host-written SQL Server
+    /// adapter, for example) should exclude readers and writers for the
+    /// duration of the restore and leave a marker that survives a crash;
     /// `graphql-orm` provides both for SQL Server.
     ///
     /// # Errors
     ///
     /// Returns [`BackupError`] if the adapter cannot import the rows into the
-    /// target database.
+    /// target database or if `source.take_table` returns an error.
     async fn restore_full(
         &self,
         backup_schema: GraphqlOrmBackupSchema,
-        export: Vec<BackupTableExport>,
+        source: &mut dyn BackupTableExportSource,
         context: RestoreContext,
     ) -> Result<(), BackupError>;
 
@@ -250,9 +378,9 @@ pub struct BackupChangeExport {
     pub action: BackupChangeAction,
     /// Row body for create/update changes.
     ///
-    /// A `Create` or `Update` entry with `None` is passed through to restore
-    /// adapters as-is and ignored by [`crate::compact_chain`] because there is
-    /// no row body to materialize into a synthetic full snapshot.
+    /// [`crate::compact_chain`] requires `Some(row)` for every `Create` and
+    /// `Update` change and refuses `None` fail-closed with
+    /// [`BackupError::MissingCompactionChangeRow`].
     pub row: Option<BackupRow>,
     /// Change time as UTC Unix seconds.
     pub changed_at: i64,

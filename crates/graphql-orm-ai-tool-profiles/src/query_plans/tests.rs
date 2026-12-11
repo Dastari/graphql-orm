@@ -20,7 +20,9 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    AiError, GraphqlExecutionTargetId, GraphqlOperationContract, canonical_json::json_byte_len,
+    AiError, DataClassification, GraphqlExecutionTargetId, GraphqlOperationContract,
+    canonical_json::{canonical_json_bytes, json_byte_len},
+    execution::ValidatedSemanticCatalog,
 };
 
 use super::*;
@@ -990,7 +992,9 @@ fn assert_json_codec_admission(
                 None,
                 false,
                 false,
-                None
+                None,
+                None,
+                None,
             )
             .is_ok(),
         accepted
@@ -1594,7 +1598,7 @@ fn semantic_input_ownership_rejects_transitive_custom_helper_conflicts() {
         );
         let mut staged = public.clone();
         staged.schema = Arc::new(schema.clone());
-        staged.semantic_catalog = Arc::new(semantics.clone());
+        staged.semantic_catalog = ValidatedSemanticCatalog::new(&semantics).unwrap();
         staged.variable_schemas = VariableSchemas::default();
         for result in [staged.compile_compact(compact), staged.compile(nested)] {
             assert!(matches!(
@@ -1737,21 +1741,21 @@ fn capability_clones_share_validators_for_the_same_contract() {
     ));
 
     let integer = capability
-        .variable_schema("Int!", Some("integer"), false)
+        .variable_schema("Int!", Some("integer"), ServerPageSchema::None, None)
         .unwrap();
     let reused = cloned
-        .variable_schema("Int!", Some("integer"), false)
+        .variable_schema("Int!", Some("integer"), ServerPageSchema::None, None)
         .unwrap();
     assert!(Arc::ptr_eq(&integer, &reused));
     assert!(reused.validator.is_valid(&json!(42)));
     assert!(!reused.validator.is_valid(&json!("42")));
 
     let text = cloned
-        .variable_schema("String!", Some("integer"), false)
+        .variable_schema("String!", Some("integer"), ServerPageSchema::None, None)
         .unwrap();
     assert!(text.validator.is_valid(&json!("42")));
     let renamed = cloned
-        .variable_schema("Int!", Some("renamed"), false)
+        .variable_schema("Int!", Some("renamed"), ServerPageSchema::None, None)
         .unwrap();
     assert_eq!(renamed.value["description"], "renamed");
 }
@@ -2115,7 +2119,7 @@ fn canonical_operator_contract_rejects_p1_record_helpers_at_planning_and_final_v
         );
         let mut staged = capability.clone();
         staged.schema = Arc::new(FinishedSchema::parse(&malicious).unwrap());
-        staged.semantic_catalog = Arc::new(changed);
+        staged.semantic_catalog = ValidatedSemanticCatalog::new(&changed).unwrap();
         staged.variable_schemas = VariableSchemas::default();
         let supplied = json!({"where": {"id": value}}).as_object().unwrap().clone();
         let mut context = CompileContext::new(&staged);
@@ -2132,7 +2136,9 @@ fn canonical_operator_contract_rejects_p1_record_helpers_at_planning_and_final_v
                     None,
                     false,
                     false,
-                    None
+                    None,
+                    None,
+                    None,
                 )
                 .is_err()
         );
@@ -2923,32 +2929,32 @@ fn variable_schema_cache_evicts_lru_entries_beyond_capacity() {
 
     // Populate 128 distinct cached schemas, keeping description "0" hot.
     let hot = capability
-        .variable_schema("Int!", Some("0"), false)
+        .variable_schema("Int!", Some("0"), ServerPageSchema::None, None)
         .expect("hot schema");
     for index in 1..128 {
         let desc = index.to_string();
         capability
-            .variable_schema("Int!", Some(&desc), false)
+            .variable_schema("Int!", Some(&desc), ServerPageSchema::None, None)
             .expect("schema");
     }
     // Refresh "0" so "1" becomes the least-recently-used entry.
     let hot_again = capability
-        .variable_schema("Int!", Some("0"), false)
+        .variable_schema("Int!", Some("0"), ServerPageSchema::None, None)
         .expect("hot hit");
     assert!(Arc::ptr_eq(&hot, &hot_again));
 
     // Inserting the 129th entry evicts the LRU entry ("1") and caches "128".
     let extra = capability
-        .variable_schema("Int!", Some("128"), false)
+        .variable_schema("Int!", Some("128"), ServerPageSchema::None, None)
         .expect("129th schema");
     let extra_hit = capability
-        .variable_schema("Int!", Some("128"), false)
+        .variable_schema("Int!", Some("128"), ServerPageSchema::None, None)
         .expect("129th schema cached");
     assert!(Arc::ptr_eq(&extra, &extra_hit));
 
     // Hot entry "0" was retained; cache size stays strictly bounded at 128.
     let hot_still_cached = capability
-        .variable_schema("Int!", Some("0"), false)
+        .variable_schema("Int!", Some("0"), ServerPageSchema::None, None)
         .expect("hot retained");
     assert!(Arc::ptr_eq(&hot, &hot_still_cached));
     assert_eq!(
@@ -3054,5 +3060,725 @@ fn subscription_catalog_compiles_without_wasted_query_mode_plan_schema() {
     assert_eq!(
         compact_calls, 1,
         "subscription compilation must not build and discard a query-mode compact_argument_schema"
+    );
+}
+
+#[test]
+fn reused_schema_bytes_match_canonical_fingerprint_envelopes() {
+    let closed = json!({
+        "type": "object",
+        "properties": { "z": { "enum": [3, "quoted\"\n☃", null, 0.25] }, "a": false },
+    });
+    let compact = json!({
+        "type": "array",
+        "items": { "enum": ["BY_NAME", "BY_ID"] },
+    });
+    let schemas = CapabilitySchemaBytes::new(&closed, &compact);
+    for envelope in [
+        json!({ "version": 3, "semantic_catalog": "catalog", "schema": "sdl", "id": "id" }),
+        json!({
+            "version": 1, "kind": "contract", "id": "id",
+            "output": { "z": [], "a": {} }, "root_bound": null,
+        }),
+    ] {
+        let mut original = envelope.clone();
+        original["argument_schema"] = closed.clone();
+        original["compact_argument_schema"] = compact.clone();
+        assert_eq!(
+            schemas.envelope_bytes(envelope),
+            canonical_json_bytes(&original)
+        );
+    }
+}
+
+#[test]
+fn pinned_query_catalogue_rejects_a_target_without_generated_roots() {
+    use graphql_orm_operation_catalog::{
+        GraphqlGeneratedResolverSource, GraphqlResolverCatalog, GraphqlResolverCatalogBindingV1,
+        GraphqlServedField, GraphqlServedObjects,
+    };
+
+    let semantic = semantic_catalog();
+    let export = GraphqlResolverCatalog::compose(
+        &semantic,
+        [GraphqlGeneratedResolverSource::new("Parent")
+            .with_relation_fields(vec!["children".into()])],
+        &GraphqlServedObjects::new()
+            .with_object(
+                "Parent",
+                [GraphqlServedField::new("children", "ChildConnection!")
+                    .with_argument("page", "PageInput")],
+            )
+            .with_object("Child", [])
+            .with_object(
+                "ChildConnection",
+                [GraphqlServedField::new("edges", "[ChildEdge!]!")],
+            )
+            .with_object("ChildEdge", [GraphqlServedField::new("node", "Child!")]),
+    )
+    .expect("resolver catalogue");
+    let binding = GraphqlResolverCatalogBindingV1::new(&export.fingerprint).unwrap();
+    let catalog = AiGraphqlQueryCapabilityCatalog::compile_with_resolver_catalog(
+        "inventory",
+        GraphqlExecutionTargetId::parse("inventory.graphql").unwrap(),
+        &query_sdl(),
+        &semantic,
+        AiGraphqlQueryCapabilityLimits::default(),
+        AiGraphqlQueryCapabilityOptions::default(),
+        &binding,
+        &export.export_json().unwrap(),
+    );
+    // This fixture has a handwritten query root, outside the strict target.
+    assert!(catalog.is_err());
+}
+
+/// The keyset fixture's `SubscriptionsKeyset` root, with `connection` as
+/// the body of `SubscriptionConnection`.
+fn keyset_root_with_connection(connection: &str) -> AiGraphqlQueryCapability {
+    let (sdl, base) = input_collision_fixture(false);
+    let sdl = sdl
+        .replace(
+            "type SubscriptionConnection { edges: [SubscriptionEdge!]! }",
+            &format!(
+                "type SubscriptionConnection {{ {connection} }}
+                 type PageInfo {{ hasNextPage: Boolean!, endCursor: String }}"
+            ),
+        )
+        .replace(
+            "type Query {",
+            "type Query {
+                SubscriptionsKeyset(page: KeysetPageInput!): SubscriptionConnection!
+             ",
+        )
+        + "\ninput KeysetPageInput { after: String, limit: Int, includeTotalCount: Boolean! = false }";
+    let keyset = GraphqlSemanticOperationDescriptor::generated(
+        GraphqlOperationKind::Query,
+        GeneratedGraphqlOperationCategory::KeysetList,
+        "Subscription",
+        "SubscriptionsKeyset",
+        "Read a bounded keyset page.",
+        vec![GraphqlSemanticArgumentDescriptor {
+            graphql_name: "page".to_owned(),
+            description: "Page settings.".to_owned(),
+            type_ref: GraphqlSemanticTypeRef::named(
+                "KeysetPageInput",
+                GraphqlSemanticTypeKind::Object,
+                false,
+            ),
+        }],
+        GraphqlSemanticTypeRef::named(
+            "SubscriptionConnection",
+            GraphqlSemanticTypeKind::Object,
+            false,
+        ),
+        true,
+    )
+    .unwrap();
+    let semantics = GraphqlSemanticCatalog::compose_descriptors(
+        base.entities,
+        base.operations.into_iter().chain([keyset]),
+    )
+    .unwrap();
+    input_collision_capabilities(&sdl, &semantics)
+        .capabilities()
+        .find(|capability| capability.field_name() == "SubscriptionsKeyset")
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn contract_fingerprint_covers_continuation_and_the_output_route() {
+    let continuable =
+        keyset_root_with_connection("edges: [SubscriptionEdge!]!, pageInfo: PageInfo!");
+    let without_page_info = keyset_root_with_connection("edges: [SubscriptionEdge!]!");
+    let renamed_route =
+        keyset_root_with_connection("entries: [SubscriptionEdge!]!, pageInfo: PageInfo!");
+    assert!(continuable.supports_continuation());
+    assert!(!without_page_info.supports_continuation());
+    assert!(renamed_route.supports_continuation());
+    for changed in [&without_page_info, &renamed_route] {
+        // The plan schemas the model is shown are the same; only the
+        // resolved continuation or output route differs.
+        assert_eq!(changed.argument_schema(), continuable.argument_schema());
+        assert_eq!(
+            changed.compact_argument_schema(),
+            continuable.compact_argument_schema()
+        );
+        assert_ne!(
+            changed.contract_fingerprint(),
+            continuable.contract_fingerprint()
+        );
+    }
+    // The same inputs give the same contract.
+    assert_eq!(
+        keyset_root_with_connection("edges: [SubscriptionEdge!]!, pageInfo: PageInfo!")
+            .contract_fingerprint(),
+        continuable.contract_fingerprint()
+    );
+}
+
+#[test]
+fn first_id_reads_reuse_validated_semantics_and_match_the_raw_binding() {
+    use crate::execution::RAW_SEMANTIC_BINDINGS;
+
+    let (sdl, semantics) = input_collision_fixture(false);
+    let offset = input_collision_capabilities(&sdl, &semantics)
+        .capabilities()
+        .find(|capability| capability.field_name() == "Subscriptions")
+        .unwrap()
+        .clone();
+    let keyset = keyset_root_with_connection("edges: [SubscriptionEdge!]!, pageInfo: PageInfo!");
+    let plan = json!({
+        "arguments": {},
+        "relationshipArguments": {},
+        "relationshipMaximumItems": {},
+        "selections": ["id"],
+        "maximumItems": 1,
+    });
+
+    for capability in [&offset, &keyset] {
+        let paged = capability.supports_continuation();
+        RAW_SEMANTIC_BINDINGS.with(|count| count.set(0));
+        let compiled = if paged {
+            capability.compile_compact_page(plan.clone(), None)
+        } else {
+            capability.compile_compact(plan.clone())
+        }
+        .expect("first ID read");
+        let raw_binding_calls = RAW_SEMANTIC_BINDINGS.with(std::cell::Cell::get);
+        let descriptor = compiled.descriptor();
+        let actual = descriptor.graphql_contract.as_ref().unwrap();
+        let mut unbound = actual.clone();
+        unbound.semantic_operation = None;
+        let expected = unbound
+            .clone()
+            .with_semantic_operation_kind(
+                &capability.semantic_catalog,
+                GraphqlOperationKind::Query,
+                capability.field_name(),
+                &descriptor.document,
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::to_vec(actual).unwrap(),
+            serde_json::to_vec(&expected).unwrap(),
+        );
+        assert_eq!(raw_binding_calls, 0);
+
+        let mut stale = (*capability.semantic_catalog).clone();
+        stale.fingerprint = "0".repeat(64);
+        assert!(
+            unbound
+                .with_semantic_operation_kind(
+                    &stale,
+                    GraphqlOperationKind::Query,
+                    capability.field_name(),
+                    &descriptor.document,
+                )
+                .is_err()
+        );
+
+        let mut too_many = plan.clone();
+        too_many["maximumItems"] = json!(capability.limits.maximum_list_items + 1);
+        for invalid in [too_many, json!({ "selections": ["id"] })] {
+            let result = if paged {
+                capability.compile_compact_page(invalid, None)
+            } else {
+                capability.compile_compact(invalid)
+            };
+            assert!(result.is_err());
+        }
+    }
+}
+
+#[test]
+fn keyset_pages_select_server_page_info_and_take_a_server_cursor() {
+    let (sdl, base) = input_collision_fixture(false);
+    let sdl = sdl
+        .replace(
+            "type SubscriptionConnection { edges: [SubscriptionEdge!]! }",
+            "type SubscriptionConnection { edges: [SubscriptionEdge!]!, pageInfo: PageInfo! }
+             type PageInfo { hasNextPage: Boolean!, endCursor: String }",
+        )
+        .replace(
+            "type Query {",
+            "type Query {
+                SubscriptionsKeyset(page: KeysetPageInput!): SubscriptionConnection!
+             ",
+        )
+        + "\ninput KeysetPageInput { after: String, limit: Int, includeTotalCount: Boolean! = false }";
+    assert!(sdl.contains("pageInfo: PageInfo!"), "{sdl}");
+    let keyset = GraphqlSemanticOperationDescriptor::generated(
+        GraphqlOperationKind::Query,
+        GeneratedGraphqlOperationCategory::KeysetList,
+        "Subscription",
+        "SubscriptionsKeyset",
+        "Read a bounded keyset page.",
+        vec![GraphqlSemanticArgumentDescriptor {
+            graphql_name: "page".to_owned(),
+            description: "Page settings.".to_owned(),
+            type_ref: GraphqlSemanticTypeRef::named(
+                "KeysetPageInput",
+                GraphqlSemanticTypeKind::Object,
+                false,
+            ),
+        }],
+        GraphqlSemanticTypeRef::named(
+            "SubscriptionConnection",
+            GraphqlSemanticTypeKind::Object,
+            false,
+        ),
+        true,
+    )
+    .unwrap();
+    let semantics = GraphqlSemanticCatalog::compose_descriptors(
+        base.entities,
+        base.operations.into_iter().chain([keyset]),
+    )
+    .unwrap();
+    let catalog = input_collision_capabilities(&sdl, &semantics);
+    let capability = |root| {
+        catalog
+            .capabilities()
+            .find(|capability| capability.field_name() == root)
+            .unwrap()
+    };
+    let offset = capability("Subscriptions");
+    let keyset = capability("SubscriptionsKeyset");
+    assert!(keyset.supports_continuation());
+    // An offset page belongs to the model's own arguments.
+    assert!(!offset.supports_continuation());
+
+    let plan = json!({
+        "arguments": {},
+        "relationshipArguments": {},
+        "relationshipMaximumItems": {},
+        "selections": ["id"],
+        "maximumItems": 2,
+    });
+    let unpaged = keyset.compile_compact(plan.clone()).unwrap();
+    assert!(!unpaged.is_page());
+    assert!(!unpaged.descriptor().document.contains("pageInfo"));
+    let first = keyset.compile_compact_page(plan.clone(), None).unwrap();
+    assert!(first.is_page());
+    assert!(
+        first
+            .descriptor()
+            .document
+            .contains("{ edges { node { id } } pageInfo { hasNextPage endCursor } }"),
+        "{}",
+        first.descriptor().document
+    );
+    assert_eq!(first.variables(), &json!({"v0": {"limit": 2}}));
+    assert_ne!(first.plan_fingerprint(), unpaged.plan_fingerprint());
+    // The page info is server state, not part of the disclosure.
+    assert_eq!(
+        first.disclosure_schema().fingerprint(),
+        unpaged.disclosure_schema().fingerprint()
+    );
+    let next = keyset
+        .compile_compact_page(plan.clone(), Some("cursor-1"))
+        .unwrap();
+    assert_eq!(
+        next.variables(),
+        &json!({"v0": {"limit": 2, "after": "cursor-1"}})
+    );
+    assert_ne!(next.plan_fingerprint(), first.plan_fingerprint());
+    // Debug output of a page never carries its server-held cursor.
+    assert!(!format!("{next:?}").contains("cursor-1"));
+    assert!(format!("{unpaged:?}").contains("limit"));
+    for cursor in [
+        String::new(),
+        "c".repeat(AI_GRAPHQL_QUERY_MAXIMUM_CURSOR_BYTES + 1),
+        "cursor\n".to_owned(),
+    ] {
+        assert!(
+            keyset
+                .compile_compact_page(plan.clone(), Some(&cursor))
+                .is_err()
+        );
+    }
+    assert!(offset.compile_compact_page(plan.clone(), None).is_err());
+    // The model still cannot address the keyset position.
+    let mut supplied = plan.clone();
+    supplied["arguments"]["page"] = json!({"after": "cursor-1"});
+    assert!(keyset.compile_compact(supplied.clone()).is_err());
+    assert!(keyset.compile_compact_page(supplied, None).is_err());
+
+    let node = json!({"node": {"id": "subscription-1"}});
+    let mut data = json!({"SubscriptionsKeyset": {
+        "edges": [node.clone()],
+        "pageInfo": {"hasNextPage": true, "endCursor": "cursor-2"},
+    }});
+    let page_info = next.take_page_info(&mut data).unwrap().unwrap();
+    assert_eq!(page_info.next_cursor(), Some("cursor-2"));
+    assert!(!format!("{page_info:?}").contains("cursor-2"));
+    assert_eq!(
+        data,
+        json!({"SubscriptionsKeyset": {"edges": [node.clone()]}})
+    );
+    next.disclosure_schema()
+        .evaluate_graphql_with_record_limit(&data, 10)
+        .unwrap();
+    // An unpaged query leaves its response alone.
+    let mut untouched = data.clone();
+    assert_eq!(unpaged.take_page_info(&mut untouched).unwrap(), None);
+    assert_eq!(untouched, data);
+
+    let last = |page_info: Value| {
+        let mut data = json!({"SubscriptionsKeyset": {"edges": [], "pageInfo": page_info}});
+        next.take_page_info(&mut data)
+    };
+    let end = last(json!({"hasNextPage": false, "endCursor": "cursor-3"}))
+        .unwrap()
+        .unwrap();
+    assert_eq!(end.next_cursor(), None);
+    let oversized = last(json!({
+        "hasNextPage": true,
+        "endCursor": "c".repeat(AI_GRAPHQL_QUERY_MAXIMUM_CURSOR_BYTES + 1),
+    }))
+    .unwrap()
+    .unwrap();
+    assert_eq!(oversized.next_cursor(), None);
+    for malformed in [
+        json!({"hasNextPage": true}),
+        json!({"hasNextPage": "yes", "endCursor": null}),
+        json!({"hasNextPage": true, "endCursor": 7}),
+        json!({"hasNextPage": true, "endCursor": "c", "startCursor": "b"}),
+    ] {
+        assert!(last(malformed).is_err());
+    }
+    assert!(
+        next.take_page_info(&mut json!({"SubscriptionsKeyset": {"edges": []}}))
+            .is_err()
+    );
+    assert!(next.take_page_info(&mut json!({})).is_err());
+    let empty = next
+        .take_page_info(&mut json!({"SubscriptionsKeyset": null}))
+        .unwrap()
+        .unwrap();
+    assert!(!empty.has_next_page);
+}
+
+#[test]
+fn changed_where_ceiling_refusal_matches_unknown_predicate_error() {
+    let sdl = r#"
+        directive @changedWhere(
+            eq: String!
+            inclusion: String!
+            maxItems: Int!
+            fields: [String!]!
+        ) on FIELD_DEFINITION
+
+        schema { query: Query, subscription: Subscription }
+        scalar ChangedWhereInput
+        type Query { health: Boolean! }
+        type Record {
+            id: String!
+            status: String!
+        }
+        type Subscription {
+            RecordChanged(where: ChangedWhereInput): Record!
+                @changedWhere(eq: "eq", inclusion: "in", maxItems: 4, fields: ["id:String", "status:String"])
+        }
+    "#;
+    let entity = GraphqlEntitySemanticMetadata {
+        entity_name: "Record".to_owned(),
+        description: "Tracked record.".to_owned(),
+        default_classification: GraphqlSemanticClassification::Public,
+        fields: vec![
+            scalar_field(
+                "id",
+                GraphqlSemanticClassification::Public,
+                GraphqlSemanticExport::Exportable,
+            ),
+            scalar_field(
+                "status",
+                GraphqlSemanticClassification::Confidential,
+                GraphqlSemanticExport::Exportable,
+            ),
+        ]
+        .into_boxed_slice(),
+        label_fields: Vec::new(),
+        generated_input_members: Vec::new(),
+        record_version: None,
+    };
+    let generated_sub = GeneratedGraphqlOperationDescriptor::generated_with_authorization(
+        "tests::Record",
+        "Record",
+        "not_transportable",
+        "sqlite",
+        GraphqlOperationKind::Subscription,
+        GeneratedGraphqlOperationCategory::Subscription,
+        "RecordChanged",
+        vec![
+            GraphqlOperationArgumentDescriptor::generated_with_description(
+                "where",
+                "Changed filter.",
+                "Option<ChangedWhereInput>",
+                "ChangedWhereInput",
+            ),
+        ],
+        "Record",
+        "Record!",
+        "changed-where-test-v1",
+        graphql_orm_operation_catalog::GraphqlAuthorizationRequirement::Public,
+    );
+    let generated_sub: &'static [GeneratedGraphqlOperationDescriptor] =
+        Box::leak(vec![generated_sub].into_boxed_slice());
+    let composed = GraphqlSemanticCatalog::compose_with_custom(
+        vec![entity.clone()],
+        &GraphqlOperationCatalog::compose([(generated_sub, false, true)]),
+        std::iter::empty(),
+    )
+    .expect("subscription semantics");
+    let operation = composed
+        .operations
+        .into_iter()
+        .next()
+        .expect("generated subscription operation")
+        .with_subscription_observation(GraphqlSubscriptionObservationDescriptor {
+            replay_mode: GraphqlSubscriptionReplayMode::ReplayThenLive,
+            maximum_duration_seconds: Some(120),
+            maximum_events: Some(10),
+            condition_fields: Vec::new(),
+        })
+        .expect("subscription observation");
+    let semantics =
+        GraphqlSemanticCatalog::compose_descriptors([entity], [operation]).expect("semantics");
+    let catalog = AiGraphqlSubscriptionCapabilityCatalog::compile_with_options(
+        "changed-where-uniform",
+        GraphqlExecutionTargetId::parse("changed.graphql").expect("target"),
+        sdl,
+        &semantics,
+        AiGraphqlSubscriptionCapabilityLimits {
+            changed_where_target_maximum_items: Some(4),
+            ..Default::default()
+        },
+        AiGraphqlQueryCapabilityOptions::default()
+            .with_unguarded_changed_entities(["Record".to_owned()]),
+    )
+    .expect("subscription capability catalog");
+    let capability = catalog.capabilities().next().expect("capability");
+    let unprojected_where =
+        capability.compact_argument_schema()["properties"]["arguments"]["properties"]["where"]
+            ["properties"]
+            .as_object()
+            .expect("unprojected Changed where fields must exist");
+    assert!(unprojected_where.contains_key("id"));
+    assert!(unprojected_where.contains_key("status"));
+    let (_signature, projected_schema) = capability
+        .broker_projection(DataClassification::Internal)
+        .expect("broker projection");
+    let projected_where =
+        projected_schema["properties"]["arguments"]["properties"]["where"]["properties"]
+            .as_object()
+            .expect("projected Changed where fields must include id");
+    assert!(projected_where.contains_key("id"));
+    assert!(!projected_where.contains_key("status"));
+
+    let reset_counters = || {
+        SUBSCRIPTION_PLAN_PREVALIDATIONS.with(|count| count.set(0));
+        SUBSCRIPTION_SCHEMA_VALIDATIONS.with(|count| count.set(0));
+        COMPACT_SUBSCRIPTION_SCHEMA_VALIDATIONS.with(|count| count.set(0));
+    };
+    let snapshot_counters = || {
+        (
+            SUBSCRIPTION_PLAN_PREVALIDATIONS.with(std::cell::Cell::get),
+            COMPACT_SUBSCRIPTION_SCHEMA_VALIDATIONS.with(std::cell::Cell::get),
+            SUBSCRIPTION_SCHEMA_VALIDATIONS.with(std::cell::Cell::get),
+        )
+    };
+
+    let allowed_plan = json!({
+        "arguments": {"where": {"id": {"eq": "rec-1"}}},
+        "selections": ["id"],
+        "relationshipArguments": {},
+        "relationshipMaximumItems": {},
+        "timeoutSeconds": 60,
+        "maximumEvents": 2
+    });
+    let unknown_plan = json!({
+        "arguments": {"where": {"unknownField": {"eq": "ready"}}},
+        "selections": ["id"],
+        "relationshipArguments": {},
+        "relationshipMaximumItems": {},
+        "timeoutSeconds": 60,
+        "maximumEvents": 2
+    });
+    let unknown_invalid_operand = json!({
+        "arguments": {"where": {"unknownField": {"eq": 123}}},
+        "selections": ["id"],
+        "relationshipArguments": {},
+        "relationshipMaximumItems": {},
+        "timeoutSeconds": 60,
+        "maximumEvents": 2
+    });
+    let hidden_plan = json!({
+        "arguments": {"where": {"status": {"eq": "ready"}}},
+        "selections": ["id"],
+        "relationshipArguments": {},
+        "relationshipMaximumItems": {},
+        "timeoutSeconds": 60,
+        "maximumEvents": 2
+    });
+    let hidden_invalid_operand = json!({
+        "arguments": {"where": {"status": {"eq": 123}}},
+        "selections": ["id"],
+        "relationshipArguments": {},
+        "relationshipMaximumItems": {},
+        "timeoutSeconds": 60,
+        "maximumEvents": 2
+    });
+
+    // Standalone check_changed_where_ceiling rejects hidden and unknown
+    // predicate fields through the exact same pre-compilation path.
+    reset_counters();
+    let standalone_unknown_err = capability
+        .check_changed_where_ceiling(&unknown_plan, DataClassification::Internal)
+        .expect_err("standalone ceiling check must reject unknown predicate field");
+    let standalone_unknown_path = snapshot_counters();
+
+    reset_counters();
+    let standalone_hidden_err = capability
+        .check_changed_where_ceiling(&hidden_plan, DataClassification::Internal)
+        .expect_err("standalone ceiling check must reject hidden predicate field");
+    let standalone_hidden_path = snapshot_counters();
+
+    reset_counters();
+    let standalone_hidden_operand_err = capability
+        .check_changed_where_ceiling(&hidden_invalid_operand, DataClassification::Internal)
+        .expect_err("standalone ceiling check must reject hidden predicate with bad operand");
+    let standalone_hidden_operand_path = snapshot_counters();
+
+    assert_eq!(standalone_unknown_path, (1, 0, 0));
+    assert_eq!(standalone_hidden_path, standalone_unknown_path);
+    assert_eq!(standalone_hidden_operand_path, standalone_unknown_path);
+    assert_eq!(
+        format!("{standalone_hidden_err:?}"),
+        format!("{standalone_unknown_err:?}")
+    );
+    assert_eq!(
+        format!("{standalone_hidden_operand_err:?}"),
+        format!("{standalone_unknown_err:?}")
+    );
+
+    // Unified ceiling-checked compilation runs structural prevalidation
+    // once and rejects hidden and unknown predicate fields before JSON
+    // Schema validation with the exact same error and path.
+    reset_counters();
+    let unknown_err = capability
+        .compile_compact_with_changed_where_ceiling(
+            unknown_plan.clone(),
+            DataClassification::Internal,
+        )
+        .expect_err("unknown predicate field must fail");
+    let unknown_path = snapshot_counters();
+
+    reset_counters();
+    let unknown_operand_err = capability
+        .compile_compact_with_changed_where_ceiling(
+            unknown_invalid_operand,
+            DataClassification::Internal,
+        )
+        .expect_err("unknown predicate field with bad operand must fail");
+    let unknown_operand_path = snapshot_counters();
+
+    reset_counters();
+    let hidden_err = capability
+        .compile_compact_with_changed_where_ceiling(
+            hidden_plan.clone(),
+            DataClassification::Internal,
+        )
+        .expect_err("hidden predicate field above ceiling must fail");
+    let hidden_path = snapshot_counters();
+
+    reset_counters();
+    let hidden_operand_err = capability
+        .compile_compact_with_changed_where_ceiling(
+            hidden_invalid_operand,
+            DataClassification::Internal,
+        )
+        .expect_err("hidden predicate field with bad operand must fail");
+    let hidden_operand_path = snapshot_counters();
+
+    assert_eq!(unknown_path, (1, 0, 0));
+    assert_eq!(unknown_operand_path, unknown_path);
+    assert_eq!(hidden_path, unknown_path);
+    assert_eq!(hidden_operand_path, unknown_path);
+    assert_eq!(format!("{hidden_err:?}"), format!("{unknown_err:?}"));
+    assert_eq!(
+        format!("{hidden_operand_err:?}"),
+        format!("{unknown_err:?}")
+    );
+    assert_eq!(
+        format!("{unknown_operand_err:?}"),
+        format!("{unknown_err:?}")
+    );
+    assert!(matches!(
+        hidden_err,
+        AiError::InvalidInput(ref message)
+            if message == "compact subscription plan does not match the capability schema"
+    ));
+
+    // Matches direct compile_compact error for unknown predicate fields.
+    let direct_unknown_err = capability
+        .compile_compact(unknown_plan)
+        .expect_err("direct compile_compact must reject unknown predicate field");
+    assert_eq!(format!("{hidden_err:?}"), format!("{direct_unknown_err:?}"));
+
+    // Allowed predicate field prevalidates once, passes the ceiling check,
+    // validates once against the compact schema, and compiles cleanly.
+    reset_counters();
+    capability
+        .compile_compact_with_changed_where_ceiling(allowed_plan, DataClassification::Internal)
+        .expect("predicate within ceiling must compile");
+    assert_eq!(snapshot_counters(), (1, 1, 0));
+
+    // Legacy plan shape uses the matching legacy schema-mismatch message
+    // and the exact same pre-compilation path for hidden and unknown fields.
+    let legacy_unknown = json!({
+        "arguments": {"where": {"unknownField": {"eq": "ready"}}},
+        "fields": {"id": true},
+        "relationships": {},
+        "timeoutSeconds": 60,
+        "maximumEvents": 2
+    });
+    let legacy_hidden = json!({
+        "arguments": {"where": {"status": {"eq": "ready"}}},
+        "fields": {"id": true},
+        "relationships": {},
+        "timeoutSeconds": 60,
+        "maximumEvents": 2
+    });
+    reset_counters();
+    let legacy_unknown_err = capability
+        .compile_compact_with_changed_where_ceiling(
+            legacy_unknown.clone(),
+            DataClassification::Internal,
+        )
+        .expect_err("legacy unknown predicate must fail");
+    let legacy_unknown_path = snapshot_counters();
+
+    reset_counters();
+    let legacy_hidden_err = capability
+        .compile_compact_with_changed_where_ceiling(legacy_hidden, DataClassification::Internal)
+        .expect_err("legacy hidden predicate must fail");
+    let legacy_hidden_path = snapshot_counters();
+
+    assert_eq!(legacy_unknown_path, (1, 0, 0));
+    assert_eq!(legacy_hidden_path, legacy_unknown_path);
+    assert_eq!(
+        format!("{legacy_hidden_err:?}"),
+        format!("{legacy_unknown_err:?}")
+    );
+    assert_eq!(
+        format!("{legacy_hidden_err:?}"),
+        format!(
+            "{:?}",
+            capability
+                .compile(legacy_unknown)
+                .expect_err("legacy unknown predicate must fail")
+        )
     );
 }

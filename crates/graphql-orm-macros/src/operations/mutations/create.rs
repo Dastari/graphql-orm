@@ -23,6 +23,8 @@ pub(in crate::operations) struct CreateInput<'a> {
     pub(in crate::operations) create_client_supplied: &'a TokenStream,
     pub(in crate::operations) created_key_init: &'a TokenStream,
     pub(in crate::operations) insert_sql: &'a str,
+    pub(in crate::operations) pre_transform_checks: &'a TokenStream,
+    pub(in crate::operations) post_transform_checks: &'a TokenStream,
     pub(in crate::operations) prepend_pk_bind: &'a TokenStream,
     pub(in crate::operations) insert_binds_graphql: &'a [TokenStream],
     pub(in crate::operations) create_mutation_field_literals: &'a [syn::LitStr],
@@ -66,6 +68,8 @@ pub(in crate::operations) fn create(
         create_client_supplied,
         created_key_init,
         insert_sql,
+        pre_transform_checks,
+        post_transform_checks,
         prepend_pk_bind,
         insert_binds_graphql,
         create_mutation_field_literals,
@@ -113,6 +117,7 @@ pub(in crate::operations) fn create(
         quote! {}
     };
     let build_insert = quote! {
+        #post_transform_checks
         #created_key_init
         let mut bind_values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
         #prepend_pk_bind
@@ -126,6 +131,7 @@ pub(in crate::operations) fn create(
             create_mutation_name,
             input_arg_name,
             create_input,
+            pre_transform_checks,
             create_client_supplied,
             create_hook_input_key_id,
             create_hook_row_key_id,
@@ -169,9 +175,12 @@ pub(in crate::operations) fn create(
                 }
 
                 #[allow(unused_variables)]
-                fn __gom_create_client_supplied(input: &#create_input) -> ::std::collections::HashSet<&'static str> {
+                fn __gom_create_client_supplied(
+                    input: &#create_input,
+                ) -> ::graphql_orm::async_graphql::Result<::std::collections::HashSet<&'static str>> {
+                    #pre_transform_checks
                     #create_client_supplied
-                    __gom_client_supplied
+                    ::std::result::Result::Ok(__gom_client_supplied)
                 }
 
                 fn __gom_create_input_key_id(
@@ -315,9 +324,12 @@ pub(in crate::operations) fn create(
                 const __GOM_CREATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedCreateField<Self::Input>] = #struct_name::__GOM_CREATE_FIELDS;
 
                 #[allow(unused_variables)]
-                fn __gom_create_client_supplied(input: &Self::Input) -> ::std::collections::HashSet<&'static str> {
+                fn __gom_create_client_supplied(
+                    input: &Self::Input,
+                ) -> ::graphql_orm::async_graphql::Result<::std::collections::HashSet<&'static str>> {
+                    #pre_transform_checks
                     #create_client_supplied
-                    __gom_client_supplied
+                    ::std::result::Result::Ok(__gom_client_supplied)
                 }
 
                 #[allow(unused_mut, unused_variables, unused_imports)]

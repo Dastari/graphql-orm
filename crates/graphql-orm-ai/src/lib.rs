@@ -48,6 +48,7 @@ mod access;
 mod agent_loop;
 mod approvals;
 mod attachments;
+mod backup_identity;
 mod sha256;
 use sha256::valid_sha256;
 mod budget;
@@ -63,6 +64,7 @@ mod entity_references;
 mod execution;
 mod execution_rejection;
 mod harness_control_plane;
+mod harness_env;
 mod harness_text;
 mod inbox;
 mod live_delta;
@@ -160,11 +162,11 @@ pub use agent_loop::{
 };
 pub use approvals::{
     AI_APPROVAL_PREVIEW_DETAILS_MAX_BYTES, AI_APPROVAL_RUN_NOT_WAITING, AiApprovalAccessEvidence,
-    AiApprovalAccessPolicy, AiApprovalAction, AiApprovalBinding, AiApprovalConnection,
-    AiApprovalDecision, AiApprovalEdge, AiApprovalGrant, AiApprovalMutationRoot,
-    AiApprovalQueryRoot, AiApprovalResourceBinding, AiApprovalService, AiApprovalState,
-    AiApprovalView, AiCanonicalActionPreview, AuthorizedAiApproval, ConsumedAiApproval,
-    DecideAiApprovalInput, RevokeAiApprovalInput,
+    AiApprovalAccessPolicy, AiApprovalAction, AiApprovalBinding, AiApprovalBrokerOrigin,
+    AiApprovalConnection, AiApprovalDecision, AiApprovalEdge, AiApprovalGrant,
+    AiApprovalMutationRoot, AiApprovalQueryRoot, AiApprovalResourceBinding, AiApprovalService,
+    AiApprovalState, AiApprovalView, AiCanonicalActionPreview, AuthorizedAiApproval,
+    ConsumedAiApproval, DecideAiApprovalInput, RevokeAiApprovalInput,
 };
 pub use attachments::{
     AiAttachmentAcceptancePolicy, AiAttachmentCandidate, AiAttachmentCleanupReport,
@@ -177,6 +179,14 @@ pub use attachments::{
     DenyAllAiAttachmentAcceptancePolicy,
 };
 pub(crate) use attachments::{valid_mime, valid_safe_reference};
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub use backup_identity::AiBackupRestoreError;
+pub use backup_identity::{
+    AI_BACKUP_SCHEMA_MODULE_IDENTITY_FORMAT_VERSION, AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY,
+    AiBackupRestorePreflight, AiBackupRestorePreflightDecision, AiBackupRestorePreflightError,
+    AiBackupSchemaModuleIdentity, AiGuardedRestoreError,
+    MAX_AI_BACKUP_SCHEMA_MODULE_IDENTITY_BYTES,
+};
 pub use budget::{
     AiBudgetAmounts, AiBudgetReconciliation, AiBudgetReconciliationOutcome,
     AiBudgetReconciliationResult, AiBudgetReservation, AiBudgetReservationRequest,
@@ -184,17 +194,22 @@ pub use budget::{
     AuthorizedBudgetReservation,
 };
 pub use capability_delivery::{
-    AI_CAPABILITY_BROKER_VERSION, AI_CAPABILITY_DESCRIBE_TOOL_ID,
+    AI_CAPABILITY_BROKER_VERSION, AI_CAPABILITY_BROWSE_MAXIMUM_OFFSET,
+    AI_CAPABILITY_BROWSE_PAGE_MAXIMUM, AI_CAPABILITY_BROWSE_POLICY_BATCH,
+    AI_CAPABILITY_BROWSE_TOOL_ID, AI_CAPABILITY_CLIENT_DEFERRED_DISCOVERY_VERSION,
+    AI_CAPABILITY_CONSEQUENTIAL_UNROUTED, AI_CAPABILITY_DESCRIBE_TOOL_ID,
     AI_CAPABILITY_DESCRIBE_TYPE_TOOL_ID, AI_CAPABILITY_DISCOVER_TOOL_ID,
     AI_CAPABILITY_DISCOVERY_AUTHORIZATION_CONCURRENCY, AI_CAPABILITY_DISCOVERY_TOO_BROAD,
     AI_CAPABILITY_EXECUTE_TOOL_ID, AI_CAPABILITY_MAXIMUM_BROKERED_STATIC_TOOLS,
+    AI_CAPABILITY_MAXIMUM_CONTINUATION_PAGES, AI_CAPABILITY_MAXIMUM_CONTINUATIONS,
     AI_CAPABILITY_OPERATION_INVALID, AI_CAPABILITY_SELECTION_STALE, AI_CAPABILITY_STALE,
-    AI_CAPABILITY_TYPE_UNKNOWN, AiCapabilityAuthorityDecision, AiCapabilityAuthorityPolicy,
-    AiCapabilityBrokerAmplification, AiCapabilityBrokerOperation, AiCapabilityBrokerSession,
-    AiCapabilityDeliveryDecision, AiCapabilityDeliveryLimits, AiCapabilityDeliveryMode,
-    AiCapabilityDeliverySurface, AiCapabilityDeliveryTurn, AiCapabilityDescribedOperation,
-    AiCapabilityDescription, AiCapabilityDiscoveryBroker, AiCapabilityDiscoveryDecision,
-    AiCapabilityExecution, AiCapabilityRunBinding, AiCapabilityTypeRequest,
+    AI_CAPABILITY_SUBSCRIPTION_UNROUTED, AI_CAPABILITY_TYPE_UNKNOWN, AiCapabilityAuthorityDecision,
+    AiCapabilityAuthorityPolicy, AiCapabilityBrokerAmplification, AiCapabilityBrokerOperation,
+    AiCapabilityBrokerSession, AiCapabilityContinuation, AiCapabilityDeliveryDecision,
+    AiCapabilityDeliveryLimits, AiCapabilityDeliveryMode, AiCapabilityDeliverySurface,
+    AiCapabilityDeliveryTurn, AiCapabilityDescribedOperation, AiCapabilityDescription,
+    AiCapabilityDiscoveryBroker, AiCapabilityDiscoveryDecision, AiCapabilityExecution,
+    AiCapabilityRevocationVersion, AiCapabilityRunBinding, AiCapabilityTypeRequest,
     AiCurrentCapabilityIndex, AiCurrentCapabilityIndexSet, AiLoadedCapabilityBinding,
     AiProviderCapabilitySessionBinding, capability_broker_definitions, capability_definition_bytes,
     capability_provider_alias, plan_capability_delivery, prepare_capability_delivery_surface,
@@ -249,12 +264,14 @@ pub use execution::{
 pub use graphql_orm_ai_tool_profiles::{
     AI_CAPABILITY_ENTITY_VERSION, AI_CAPABILITY_INDEX_SET_VERSION, AI_CAPABILITY_INDEX_VERSION,
     AI_CAPABILITY_SELECTION_TYPE, AI_CAPABILITY_SIGNATURE_VERSION, AI_CAPABILITY_TYPE_PAGE_DEFAULT,
-    AI_CAPABILITY_TYPE_PAGE_MAXIMUM, AI_GRAPHQL_MUTATION_CAPABILITY_VERSION,
-    AI_GRAPHQL_QUERY_CAPABILITY_VERSION, AI_GRAPHQL_SUBSCRIPTION_CAPABILITY_VERSION,
-    AI_GRAPHQL_TOOL_MANIFEST_EXTENSION_NAME, AI_GRAPHQL_TOOL_MANIFEST_VERSION,
-    AI_PLAN_SCHEMA_TYPE_REFERENCE_PREFIX, AI_PLAN_SCHEMA_TYPES_KEY, AiApprovalRule,
-    AiBrowserResultPreviewPolicy, AiCapabilityAggregateFeatures, AiCapabilityCandidateOperation,
-    AiCapabilityIndex, AiCapabilityIndexEntry, AiCapabilityIndexLimits, AiCapabilityIndexSet,
+    AI_CAPABILITY_TYPE_PAGE_MAXIMUM, AI_FIXED_BROKER_MAXIMUM_ARGUMENT_LEAVES,
+    AI_GRAPHQL_MUTATION_CAPABILITY_VERSION, AI_GRAPHQL_QUERY_CAPABILITY_VERSION,
+    AI_GRAPHQL_QUERY_MAXIMUM_CURSOR_BYTES, AI_GRAPHQL_SUBSCRIPTION_CAPABILITY_VERSION,
+    AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH, AI_GRAPHQL_TOOL_MANIFEST_EXTENSION_NAME,
+    AI_GRAPHQL_TOOL_MANIFEST_VERSION, AI_PLAN_SCHEMA_TYPE_REFERENCE_PREFIX,
+    AI_PLAN_SCHEMA_TYPES_KEY, AiApprovalRule, AiBrowserResultPreviewPolicy,
+    AiCapabilityAggregateFeatures, AiCapabilityCandidateOperation, AiCapabilityIndex,
+    AiCapabilityIndexEntry, AiCapabilityIndexLimits, AiCapabilityIndexSet,
     AiCapabilityIndexSetLimits, AiCapabilityIndexSetSearchResult, AiCapabilityKind,
     AiCapabilityOperationMember, AiCapabilityOperationShape, AiCapabilityRankedMatch,
     AiCapabilityRelationshipSummary, AiCapabilityScalarSummary, AiCapabilitySearchCandidate,
@@ -269,8 +286,8 @@ pub use graphql_orm_ai_tool_profiles::{
     AiGraphqlCapabilityExclusionReason, AiGraphqlMutationCapability,
     AiGraphqlMutationCapabilityCatalog, AiGraphqlProfileInput, AiGraphqlProfileInputType,
     AiGraphqlQueryCapability, AiGraphqlQueryCapabilityCatalog, AiGraphqlQueryCapabilityLimits,
-    AiGraphqlQueryCapabilityOptions, AiGraphqlQueryPlan, AiGraphqlQueryPlanCorrection,
-    AiGraphqlQueryPlanFailureCode, AiGraphqlRelationshipQueryPlan,
+    AiGraphqlQueryCapabilityOptions, AiGraphqlQueryPageInfo, AiGraphqlQueryPlan,
+    AiGraphqlQueryPlanCorrection, AiGraphqlQueryPlanFailureCode, AiGraphqlRelationshipQueryPlan,
     AiGraphqlResultRecordCostEstimate, AiGraphqlRootType, AiGraphqlSelection,
     AiGraphqlSubscriptionCapability, AiGraphqlSubscriptionCapabilityCatalog,
     AiGraphqlSubscriptionCapabilityLimits, AiGraphqlSubscriptionCondition,
@@ -279,12 +296,14 @@ pub use graphql_orm_ai_tool_profiles::{
     AiGraphqlToolProfile, AiGraphqlToolSource, AiProviderEndpointPathError, AiRetryRefusalReason,
     AiSharedTypePlanSchema, AiSourceTrust, AiToolDescriptor, AiToolId, AiToolImageFieldBindings,
     AiToolOperationDomain, AiToolOperationKind, AiToolResultMediaLimits, AiToolResultMediaPolicy,
-    AiToolRisk, DataClassification, DenyAllAiGeneratedGraphqlOperationPolicy,
-    GraphqlExecutionTargetId, GraphqlGeneratedOperationBinding, GraphqlGeneratedOperationKind,
-    GraphqlOperationContract, GraphqlSemanticOperationBinding, RECEIVER_PURPOSE_CLAIM,
-    ReceiverPurposeMetadata, ReceiverPurposeV1, ToolExecutionError, ToolMaturity,
-    ToolPreExecutionRejection, ToolPreExecutionRejectionReason, canonical_json_hash,
-    exact_document_hash, stable_graphql_document_hash,
+    AiToolRisk, AiValidatedGraphqlToolManifestEntry, DataClassification,
+    DenyAllAiGeneratedGraphqlOperationPolicy, GraphqlExecutionTargetId,
+    GraphqlGeneratedOperationBinding, GraphqlGeneratedOperationKind, GraphqlOperationContract,
+    GraphqlSemanticOperationBinding, RECEIVER_PURPOSE_CLAIM, ReceiverPurposeMetadata,
+    ReceiverPurposeV1, ToolExecutionError, ToolMaturity, ToolPreExecutionRejection,
+    ToolPreExecutionRejectionReason, canonical_json_hash, exact_document_hash,
+    finished_schema_fingerprint, stable_graphql_document_hash,
+    validate_graphql_document_nesting_depth, validate_graphql_tool_against_finished_schema,
 };
 pub use harness_control_plane::{
     AiHarnessAccountService, AiHarnessAccountStatusView, AiHarnessAuthCallbackSubmission,
@@ -316,6 +335,11 @@ pub use harness_control_plane::{
     SubmitAiHarnessAuthCredentialFieldInput, SubmitAiHarnessAuthCredentialsInput,
     apply_quota_update, authorize_harness_control_plane_action, pool_harness_quotas,
     resolve_quota_after_probe,
+};
+pub use harness_env::{
+    AiHarnessEnvironmentAllowlist, MAX_AI_HARNESS_ENVIRONMENT_ALLOWLIST_ENTRIES,
+    MAX_AI_HARNESS_ENVIRONMENT_NAME_BYTES, MAX_AI_HARNESS_ENVIRONMENT_VALUE_BYTES,
+    validate_harness_environment_entry, validate_harness_environment_variable_name,
 };
 pub use inbox::{
     AiInboxEventEnvelope, AiInboxEventPage, AiInboxEventStream, AiInboxEventView,
@@ -428,10 +452,11 @@ pub use orm_session_triage::{AiSessionTriageLimits, OrmAiSessionTriageService};
 pub use orm_sessions::{AiSessionServiceLimits, OrmAiSessionService};
 pub use orm_skills::{AiLegacySkillSchema, OrmAiSkillCatalogService};
 pub use orm_subscription_waits::{
-    AiRegisteredSubscriptionWait, AiSubscriptionCheckpointAdopter, AiSubscriptionWaitClaim,
-    AiSubscriptionWaitLimits, AiSubscriptionWaitRegistrationContext,
+    AiRegisteredSubscriptionWait, AiSubscriptionCheckpointAdopter, AiSubscriptionResultRefusal,
+    AiSubscriptionWaitClaim, AiSubscriptionWaitLimits, AiSubscriptionWaitRegistrationContext,
     AiSubscriptionWaitWorkerOutcome, AiSupervisedSubscriptionCheckpointControl,
-    OrmAiSubscriptionWaitService,
+    AiWithheldSubscriptionResult, OrmAiSubscriptionWaitService,
+    orm_subscription_capability_options,
 };
 pub use orm_subscriptions::OrmAiSubscriptionService;
 pub use orm_supervised::{AiSupervisedResumeOutcome, OrmAiSupervisedResumeService};
@@ -501,7 +526,8 @@ pub use provider_calls::{
     AiProviderAttachmentResolutionLimits, AiProviderBuiltinUsage, AiProviderCallExecutor,
     AiProviderCallLimits, AiProviderCallPlan, AiProviderCallResult, AiProviderDynamicToolExecution,
     AiProviderDynamicToolOutcome, AiProviderEgressRequirement, AiProviderToolCall,
-    AiProviderUsageAccounting, AiProviderUsageObservation, AiUnstartedStaticOfferingReplan,
+    AiProviderUsageAccounting, AiProviderUsageObservation, AiSubscriptionAdmissionFailure,
+    AiUnstartedStaticOfferingReplan,
 };
 pub use provider_projection::{OPENAI_STRICT_TOOL_PROJECTION_VERSION, OpenAiStrictToolProjection};
 pub use provider_run::{
@@ -529,13 +555,13 @@ pub use providers::MockProvider;
 #[cfg(feature = "provider-codex-app-server")]
 pub use providers::{
     AI_CODEX_APP_SERVER_PROTOCOL_V2, AiCodexAppServerBootstrapInstructions,
-    AiCodexAppServerDispatchTurn, AiCodexAppServerInbound, AiCodexAppServerLaunchProfile,
-    AiCodexAppServerLaunchedProcess, AiCodexAppServerModelToolMode, AiCodexAppServerProtocolActor,
-    AiCodexAppServerProvider, AiCodexAppServerRegistration, AiCodexAppServerRunLimits,
-    AiCodexAppServerRunPool, AiCodexAppServerRunProcess, AiCodexAppServerRunProcessFactory,
-    AiCodexAppServerSupportedVersions, AiCodexAppServerTurnInput,
+    AiCodexAppServerInbound, AiCodexAppServerLaunchProfile, AiCodexAppServerLaunchedProcess,
+    AiCodexAppServerModelToolMode, AiCodexAppServerProtocolActor, AiCodexAppServerProvider,
+    AiCodexAppServerRegistration, AiCodexAppServerRunLimits, AiCodexAppServerRunPool,
+    AiCodexAppServerRunProcess, AiCodexAppServerRunProcessFactory,
+    AiCodexAppServerSupportedVersions, AiCodexAppServerTurnDispatch, AiCodexAppServerTurnInput,
     AiCodexAppServerVersionObservation, AiCodexAppServerVersionReadiness,
-    AiCodexAppServerWebSearchTurnConfig,
+    AiCodexAppServerWebSearchTurnConfig, AiCodexAppServerWriter,
 };
 #[cfg(feature = "provider-grok-acp")]
 pub use providers::{
@@ -734,23 +760,25 @@ pub mod prelude {
         AiApprovalWaitPolicyContext, AiApprovalWaitPolicyDecision,
         AiApprovalWaitReconciliationLimits, AiApprovalWaitReconciliationPolicy,
         AiApprovalWaitReconciliationReport, AiApprovedRunClaim, AiAttachmentCleanupLimits,
-        AiAttachmentServiceLimits, AiBudgetServiceLimits, AiCanonicalActionPreviewBuilder,
-        AiConsequentialToolCallOutcome, AiContextCompactionLimits, AiContextSourceMessage,
-        AiCoordinatorCheckpointLimits, AiCurrentRuleResolverLimits, AiInboxPruningLimits,
-        AiLiveDeltaPersistenceContext, AiLiveDeltaPersistenceLimits, AiLiveDeltaSink,
-        AiLoadedContextCheckpoint, AiPersistedContextCheckpoint, AiPreparedContextCompaction,
-        AiProposalServiceLimits, AiProtectedSupervisedToolBatch,
-        AiProviderAttachmentResolutionLimits, AiProviderCallExecutor, AiProviderCallLimits,
-        AiProviderOutputLimits, AiProviderUsageAccounting, AiReadOnlyAgentCoordinator,
-        AiReadOnlyAgentCoordinatorLimits, AiReadOnlyAgentTurnPlan, AiReadOnlyAgentTurnPlanner,
-        AiRequestedConsequentialToolCall, AiRestoreAttachmentMetadataAuditLimits,
-        AiRestoreCollectorLimits, AiRestorePolicyAuditLimits, AiRunCancellationLimits,
-        AiRunServiceLimits, AiSessionRetentionLimits, AiSessionSnoozeWakeupReport,
-        AiSessionTitleWorkLimits, AiSessionTriageLimits, AiSupervisedAgentCoordinator,
-        AiSupervisedAgentCoordinatorLimits, AiSupervisedAgentRunOutcome, AiSupervisedAgentTurnPlan,
-        AiSupervisedAgentTurnPlanner, AiSupervisedApprovalWait, AiSupervisedResumeOutcome,
-        AiUiIntentDeliveryLimits, AiUiIntentDeliveryService, AiUsageRollupLimits,
-        DeploymentAiCurrentRuleResolver, OrmAiApplicationToolCallService, OrmAiApprovalService,
+        AiAttachmentServiceLimits, AiBackupRestorePreflight, AiBackupRestorePreflightDecision,
+        AiBackupRestorePreflightError, AiBackupSchemaModuleIdentity, AiBudgetServiceLimits,
+        AiCanonicalActionPreviewBuilder, AiConsequentialToolCallOutcome, AiContextCompactionLimits,
+        AiContextSourceMessage, AiCoordinatorCheckpointLimits, AiCurrentRuleResolverLimits,
+        AiGuardedRestoreError, AiInboxPruningLimits, AiLiveDeltaPersistenceContext,
+        AiLiveDeltaPersistenceLimits, AiLiveDeltaSink, AiLoadedContextCheckpoint,
+        AiPersistedContextCheckpoint, AiPreparedContextCompaction, AiProposalServiceLimits,
+        AiProtectedSupervisedToolBatch, AiProviderAttachmentResolutionLimits,
+        AiProviderCallExecutor, AiProviderCallLimits, AiProviderOutputLimits,
+        AiProviderUsageAccounting, AiReadOnlyAgentCoordinator, AiReadOnlyAgentCoordinatorLimits,
+        AiReadOnlyAgentTurnPlan, AiReadOnlyAgentTurnPlanner, AiRequestedConsequentialToolCall,
+        AiRestoreAttachmentMetadataAuditLimits, AiRestoreCollectorLimits,
+        AiRestorePolicyAuditLimits, AiRunCancellationLimits, AiRunServiceLimits,
+        AiSessionRetentionLimits, AiSessionSnoozeWakeupReport, AiSessionTitleWorkLimits,
+        AiSessionTriageLimits, AiSupervisedAgentCoordinator, AiSupervisedAgentCoordinatorLimits,
+        AiSupervisedAgentRunOutcome, AiSupervisedAgentTurnPlan, AiSupervisedAgentTurnPlanner,
+        AiSupervisedApprovalWait, AiSupervisedResumeOutcome, AiUiIntentDeliveryLimits,
+        AiUiIntentDeliveryService, AiUsageRollupLimits, DeploymentAiCurrentRuleResolver,
+        OrmAiApplicationToolCallService, OrmAiApprovalService,
         OrmAiApprovalWaitReconciliationService, OrmAiAttachmentService, OrmAiBudgetService,
         OrmAiConsequentialToolCallService, OrmAiContextCompactionService,
         OrmAiCoordinatorCheckpointService, OrmAiCurrentRuleResolver, OrmAiEgressDecisionAudit,

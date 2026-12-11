@@ -88,17 +88,15 @@ impl AiAttachmentAcceptancePolicy for DenyAttachmentAcceptance {
 }
 
 pub(super) fn principal() -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: "retention-user".to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec![],
-        scopes: vec![],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata {
-            tenant_id: Some("retention".to_owned()),
-            ..AccessTokenMetadata::default()
-        },
-    })
+    AuthPrincipal::from(
+        AuthUser::new("retention-user".to_owned(), Uuid::new_v4())
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                tenant_id: Some("retention".to_owned()),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 pub(super) async fn database() -> Database<SqliteBackend> {
@@ -379,6 +377,8 @@ pub(super) async fn seed_purged_adopted_waiter(
             tool_call_index: 0,
             tool_id: "test.subscription_wait".to_owned(),
             tool_fingerprint: "tool-fingerprint".to_owned(),
+            provider_tool_id: None,
+            provider_tool_fingerprint: None,
             execution_provenance: None,
             protected_arguments: None,
             argument_hash: "argument-hash".to_owned(),
@@ -713,6 +713,8 @@ pub(super) async fn seed_tool_call_completed_seconds_ago(
             tool_call_index: 0,
             tool_id: "test.read".to_owned(),
             tool_fingerprint: "tool-fingerprint".to_owned(),
+            provider_tool_id: None,
+            provider_tool_fingerprint: None,
             execution_provenance: None,
             protected_arguments: Some(serde_json::json!({"protected": "arguments"})),
             argument_hash: "argument-hash".to_owned(),

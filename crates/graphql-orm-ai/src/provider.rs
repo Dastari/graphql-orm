@@ -41,11 +41,12 @@ pub use events::{
     AiProviderDispatchOutcome, AiProviderDispatchPhase, ProviderCitation, ProviderEvent,
     ProviderEventStream,
 };
+pub(crate) use request::tool_result_egress_bytes;
 pub use request::{
     ModelContinuation, ModelContinuationMode, ModelConversationMessage, ModelConversationToolCall,
     ModelInputBlock, ModelRequest,
 };
 pub(crate) use request::{native_approved_outcome_hash, valid_web_domain};
-use request::{tool_result_egress_bytes, valid_provider_reference};
+use request::{tool_result_values, valid_provider_reference};
 pub(crate) use tools::ModelToolOffer;
 pub use tools::{ModelBuiltinTool, ModelToolDefinition, ModelWebSearchDomainPolicy};

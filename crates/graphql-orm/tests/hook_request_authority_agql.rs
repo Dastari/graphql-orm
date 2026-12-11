@@ -154,22 +154,19 @@ impl MutationHook for CleanupHook {
 }
 
 fn principal() -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: "user-1".into(),
-        session_id: uuid::Uuid::from_u128(1),
-        roles: Vec::new(),
-        scopes: vec!["shop.write".into()],
-        session: Default::default(),
-        token_claims: AccessTokenMetadata {
-            jti: Some("token-1".into()),
-            purpose: Some("access_token".into()),
-            session_family_id: Some("family-1".into()),
-            session_version: Some("v1".into()),
-            grant_kind: Some(AccessTokenGrantKind::UserSession),
-            expires_at: Some(OffsetDateTime::from_unix_timestamp(2_000_000_100).unwrap()),
-            ..Default::default()
-        },
-    })
+    AuthPrincipal::from(
+        AuthUser::new("user-1", uuid::Uuid::from_u128(1))
+            .with_scopes(["shop.write"])
+            .with_token_claims(AccessTokenMetadata {
+                jti: Some("token-1".into()),
+                purpose: Some("access_token".into()),
+                session_family_id: Some("family-1".into()),
+                session_version: Some("v1".into()),
+                grant_kind: Some(AccessTokenGrantKind::UserSession),
+                expires_at: Some(OffsetDateTime::from_unix_timestamp(2_000_000_100).unwrap()),
+                ..Default::default()
+            }),
+    )
 }
 
 async fn fixture(propagate: bool, host_bindings: bool) -> (Database, Arc<Host>) {

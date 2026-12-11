@@ -7,11 +7,13 @@
 #![cfg(feature = "sqlite")]
 
 use graphql_orm::async_graphql::{EmptyMutation, EmptySubscription, Schema};
+#[cfg(feature = "spatial")]
+use graphql_orm::graphql::filters::SpatialFilter;
 use graphql_orm::graphql::filters::{
     DateFilter, DateRangeInput, MAX_CALENDAR_DAY_SPAN, MAX_RELATIVE_DAY_OFFSET, RelativeDateInput,
-    SpatialFilter, StringFilter,
+    StringFilter,
 };
-use graphql_orm::graphql::orm::spatial::date_filter_matches_at;
+use graphql_orm::graphql::orm::in_memory_filters::date_filter_matches_at;
 use graphql_orm::prelude::*;
 
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -30,6 +32,7 @@ struct CalendarSpatialRecord {
     #[filterable(type = "date")]
     occurred_at: Option<String>,
 
+    #[cfg(feature = "spatial")]
     #[graphql_orm(spatial(kind = "geometry", geometry_type = "Point", srid = 4326))]
     #[filterable(type = "spatial")]
     location: graphql_orm::serde_json::Value,
@@ -76,14 +79,16 @@ struct DateTimeDateSemantics {
     observed_at: Option<DateTime>,
 }
 
-fn anchor() -> graphql_orm::chrono::NaiveDate {
-    graphql_orm::chrono::NaiveDate::from_ymd_opt(2026, 8, 31).expect("valid fixed date")
+fn anchor() -> graphql_orm::graphql::orm::CalendarDate {
+    graphql_orm::graphql::orm::CalendarDate::from_ymd_opt(2026, 8, 31).expect("valid fixed date")
 }
 
+#[cfg(feature = "spatial")]
 fn point(x: f64, y: f64) -> graphql_orm::serde_json::Value {
     graphql_orm::serde_json::json!({ "type": "Point", "coordinates": [x, y] })
 }
 
+#[cfg(feature = "spatial")]
 fn point_filter(x: f64, y: f64) -> SpatialFilter {
     SpatialFilter {
         equals: Some(graphql_orm::async_graphql::Json(point(x, y))),
@@ -91,6 +96,7 @@ fn point_filter(x: f64, y: f64) -> SpatialFilter {
     }
 }
 
+#[cfg(feature = "spatial")]
 fn record(occurred_at: Option<&str>) -> CalendarSpatialRecord {
     CalendarSpatialRecord {
         id: "record-1".to_owned(),
@@ -99,6 +105,7 @@ fn record(occurred_at: Option<&str>) -> CalendarSpatialRecord {
     }
 }
 
+#[cfg(feature = "spatial")]
 fn matches(filter: &CalendarSpatialRecordWhereInput, entity: &CalendarSpatialRecord) -> bool {
     DatabaseFilter::matches_entity_at(filter, entity, anchor()).expect("matcher succeeds")
 }
@@ -389,6 +396,7 @@ fn calendar_sql_is_exact_for_each_backend() {
     }
 }
 
+#[cfg(feature = "spatial")]
 #[test]
 fn sqlite_spatial_fallback_matches_date_predicates_in_boolean_trees() {
     let today = record(Some("2026-08-31T14:45:00"));
@@ -641,13 +649,16 @@ fn invalid_nested_filters_render_globally_false() {
         assert!(values.is_empty());
     }
 
-    let spatial_not = CalendarSpatialRecordWhereInput {
-        location: Some(point_filter(1.0, 2.0)),
-        not: Some(Box::new(invalid_date)),
-        ..Default::default()
-    };
-    assert!(spatial_not.requires_in_memory_filtering(DatabaseBackend::Sqlite));
-    let (conditions, values) = spatial_not.to_sql_prefilter_conditions(DatabaseBackend::Sqlite);
-    assert_eq!(conditions, vec!["1 = 0"]);
-    assert!(values.is_empty());
+    #[cfg(feature = "spatial")]
+    {
+        let spatial_not = CalendarSpatialRecordWhereInput {
+            location: Some(point_filter(1.0, 2.0)),
+            not: Some(Box::new(invalid_date)),
+            ..Default::default()
+        };
+        assert!(spatial_not.requires_in_memory_filtering(DatabaseBackend::Sqlite));
+        let (conditions, values) = spatial_not.to_sql_prefilter_conditions(DatabaseBackend::Sqlite);
+        assert_eq!(conditions, vec!["1 = 0"]);
+        assert!(values.is_empty());
+    }
 }

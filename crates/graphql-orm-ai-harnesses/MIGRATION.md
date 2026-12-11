@@ -3,12 +3,97 @@ title: "graphql-orm-ai-harnesses migration guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-09
-review_by: 2027-06-09
+last_reviewed: 2026-12-10
+review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.7.0: adopt `agql-auth` `v0.28.1` (#1119)
+
+**Action needed** in `graphql-orm-ai-harnesses` 0.7.0 for hosts with direct
+`agql-auth` dependencies. Align direct `agql-auth` dependencies on
+`tag = "v0.28.1", version = "0.28.1"` (commit
+`1ea36861b9d0e553524dbfde36fb170d181d4045`) alongside `graphql-orm-ai` 0.398.0.
+Zero breaking API changes relative to `v0.28.0`; no database or configuration
+migration is needed.
+
+[Workspace migration guide](../../MIGRATION.md#adopt-agql-auth-v0281-1119)
+
+## 0.6.0: sync main 0.4.0 into the breaking release
+
+**No action** beyond the sections below. 0.6.0 combines
+[0.5.0's `agql-auth` `v0.28.0` adoption](#adopt-agql-auth-v0280-1119) and
+[0.3.0's explicit environment allowlist](#explicit-environment-variable-allowlist-for-local-harness-subprocesses-1063)
+with main's [0.4.0 selective harness discovery resolution](#020-to-040-selective-harness-discovery-resolution).
+
+## Breaking release (unreleased)
+
+### Adopt `agql-auth` `v0.28.0` (#1119)
+
+**Action needed** in `graphql-orm-ai-harnesses` 0.5.0 (skipping `0.4.0` on
+`main`) for hosts with direct `agql-auth` dependencies. Align direct `agql-auth`
+dependencies on `tag = "v0.28.0", version = "0.28.0"` (commit
+`9069f57107e24d671e163173268d8a18adc35e07`) alongside `graphql-orm-ai` 0.207.0.
+No database or configuration migration is needed.
+
+[Workspace migration guide](../../MIGRATION.md#adopt-agql-auth-v0280-and-jsonwebtoken-12-1119)
+
+### Explicit environment-variable allowlist for local harness subprocesses (#1063)
+
+**Action needed** in `graphql-orm-ai-harnesses` 0.3.0 for hosts that construct
+`AiHarnessInstanceConfig` via a struct literal, pass arbitrary environment
+variables directly to `TokioHarnessCommandRunner::run`, or need specific host
+environment variables (such as `LANG`, `TZ`, `SSL_CERT_FILE`, or `HTTPS_PROXY`)
+forwarded into local harness subprocesses. No database migration is needed.
+
+- `AiHarnessInstanceConfig` adds a public
+  `environment_allowlist: AiHarnessEnvironmentAllowlist` field (initialized to
+  `AiHarnessEnvironmentAllowlist::empty()` by `AiHarnessInstanceConfig::new`).
+  Hosts constructing `AiHarnessInstanceConfig` through `new(...)` continue to
+  launch subprocesses with zero inherited host variables by default.
+- Hosts that need specific host environment variables forwarded after
+  `Command::env_clear()` name them explicitly via
+  `AiHarnessInstanceConfig::with_environment_allowlist([...])?`. Driver-owned
+  isolation variables (`NO_COLOR`, `CI`, the instance's `profile_env_key`, and
+  minimal `PATH` for `Mise` updaters) always take precedence, and reviewed
+  updater runs never forward `HOME`, any registered harness profile-directory
+  variable, `XDG_*_HOME`, or `MISE_*`.
+- `TokioHarnessCommandRunner::run` now validates every `(key, value)` entry in
+  `AiHarnessCommandRequest::env` with `validate_harness_environment_entry`
+  before spawning, rejecting malformed names, NUL/oversized values, and
+  process-injection variables, matched case-insensitively: the prefixes `LD_*`,
+  `DYLD_*`, `PYTHON*`, `PERL5*` and `GIT_CONFIG*`, plus `BASH_ENV`, `ENV`, `IFS`,
+  `NODE_OPTIONS`, `NODE_PATH`, `PERLLIB`, `RUBYOPT`, `RUBYLIB`,
+  `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`, `GCONV_PATH`,
+  `ZDOTDIR`, `GIT_SSH_COMMAND`, `GIT_EXEC_PATH`, `LUA_INIT`, `SSLKEYLOGFILE`,
+  `PROMPT_COMMAND`, `SHELLOPTS` and `BASHOPTS`.
+
+Before
+
+```rust
+let config = AiHarnessInstanceConfig::new(
+    AiHarnessInstanceId::new("codex-primary")?,
+    AiHarnessDriverKind::codex(),
+    "Codex Primary",
+)?
+.with_executable_path("/usr/local/bin/codex")
+.with_profile_dir("/var/lib/app/codex-primary");
+```
+
+After
+
+```rust
+let config = AiHarnessInstanceConfig::new(
+    AiHarnessInstanceId::new("codex-primary")?,
+    AiHarnessDriverKind::codex(),
+    "Codex Primary",
+)?
+.with_executable_path("/usr/local/bin/codex")
+.with_profile_dir("/var/lib/app/codex-primary")
+.with_environment_allowlist(["LANG", "TZ", "SSL_CERT_FILE"])?;
+```
 
 ## 0.4.0 to 0.5.0: opt-in mssql-rustls SQL Server TLS pass-through feature
 

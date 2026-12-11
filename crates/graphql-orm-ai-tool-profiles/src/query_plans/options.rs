@@ -56,6 +56,8 @@ pub struct AiGraphqlQueryCapabilityOptions {
     pub(super) custom_input_disclosure: AiCustomInputDisclosure,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) strict_query_roots: Option<BTreeSet<String>>,
+    #[serde(skip)]
+    pub(super) unguarded_changed_entities: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -402,6 +404,7 @@ impl AiGraphqlQueryCapabilityOptions {
             maximum_relationship_argument_depth,
             custom_input_disclosure: AiCustomInputDisclosure::default(),
             strict_query_roots: None,
+            unguarded_changed_entities: BTreeSet::new(),
         })
     }
 
@@ -458,6 +461,23 @@ impl AiGraphqlQueryCapabilityOptions {
         Ok(self)
     }
 
+    /// Attests which exact generated entity names have unconditional read
+    /// access on the target's Changed subscription surface.
+    ///
+    /// Rust callers supply this attestation directly. Include an entity only if its
+    /// entity, row and field authorization layers are known to be unguarded.
+    /// Rebuild the capability catalogue whenever the target's policies change.
+    /// Without this attestation, no Changed predicates are offered. Declared
+    /// root and field authorization remain independent exclusions.
+    #[must_use]
+    pub fn with_unguarded_changed_entities(
+        mut self,
+        entities: impl IntoIterator<Item = String>,
+    ) -> Self {
+        self.unguarded_changed_entities = entities.into_iter().collect();
+        self
+    }
+
     /// Returns the strict-mode root allow-list, or `None` in the default
     /// mode where every exportable public Query root is offered.
     pub fn strict_query_roots(&self) -> Option<&BTreeSet<String>> {
@@ -471,6 +491,7 @@ impl Default for AiGraphqlQueryCapabilityOptions {
             maximum_relationship_argument_depth: 8,
             custom_input_disclosure: AiCustomInputDisclosure::default(),
             strict_query_roots: None,
+            unguarded_changed_entities: BTreeSet::new(),
         }
     }
 }

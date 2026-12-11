@@ -1,4 +1,4 @@
-use graphql_orm::chrono::{self, FixedOffset, SecondsFormat, Timelike};
+use chrono::{FixedOffset, SecondsFormat, Timelike};
 use graphql_orm::graphql::orm::RuntimeDateTime;
 use proptest::prelude::*;
 
@@ -121,15 +121,16 @@ fn chrono_kind(text: &str) -> graphql_orm::graphql::orm::TemporalKind {
 
     let text = text.trim();
     let naive = text.strip_suffix(" UTC").unwrap_or(text);
-    if let Ok(value) = text.parse::<chrono::NaiveDate>() {
-        TemporalKind::Date(value)
-    } else if let Ok(value) = text.parse::<chrono::DateTime<FixedOffset>>() {
-        TemporalKind::DateTimeOffset(value)
-    } else if let Ok(value) = naive
+    if text.parse::<chrono::NaiveDate>().is_ok() {
+        TemporalKind::Date
+    } else if text.parse::<chrono::DateTime<FixedOffset>>().is_ok() {
+        TemporalKind::DateTimeOffset
+    } else if naive
         .parse::<chrono::NaiveDateTime>()
         .or_else(|_| chrono::NaiveDateTime::parse_from_str(naive, "%Y-%m-%d %H:%M:%S%.f"))
+        .is_ok()
     {
-        TemporalKind::DateTime(value)
+        TemporalKind::DateTime
     } else {
         TemporalKind::Unparsed
     }
@@ -183,6 +184,67 @@ fn temporal_text_classification_matches_chrono() {
     }
 }
 
+proptest! {
+    #[test]
+    fn stored_legacy_spelling_matches_chrono(
+        year in -262_144..=262_143i32,
+        month in 1..=12,
+        day in 1..=31,
+        second in 0..=60,
+        nanos in 0..1_000_000_000u32,
+        zone in prop::sample::select(vec!["z", "uTc", "-2359", "+00 : 01", "−01:59"]),
+    ) {
+        let text = format!("{year:+05}- {month} -{day}t 1 :2 :{second}.{nanos:09} {zone}");
+        assert_text_kind(&text);
+        let expected = text
+            .parse::<chrono::DateTime<FixedOffset>>()
+            .ok()
+            .map(chrono_canonical);
+        let actual = serde_json::from_value::<RuntimeDateTime>(serde_json::json!(&text)).ok();
+        assert_eq!(actual.as_ref().map(RuntimeDateTime::as_str), expected.as_deref(), "{text}");
+    }
+}
+
+#[cfg(feature = "time")]
+#[test]
+fn time_parameters_keep_the_compatibility_text() {
+    use graphql_orm::graphql::orm::SqlValue;
+    use time::macros::{datetime, offset};
+
+    let stamp = datetime!(2024-02-29 23:59:59.123456789);
+    let offset_stamp = stamp.assume_offset(offset!(-0:30:09));
+    for (actual, expected) in [
+        (SqlValue::from(stamp.date()), "2024-02-29"),
+        (SqlValue::from(stamp), "2024-02-29 23:59:59.123456789"),
+        (
+            SqlValue::from(offset_stamp),
+            "2024-02-29 23:59:59.123456789 -00:30:09",
+        ),
+        (
+            SqlValue::from(stamp.assume_utc()),
+            "2024-02-29 23:59:59.123456789 +00:00",
+        ),
+    ] {
+        let SqlValue::Temporal(actual) = actual else {
+            panic!("expected temporal bind");
+        };
+        assert_eq!(actual.as_text(), expected);
+    }
+
+    // A consuming host may enable time/large-dates itself.
+    if let Ok(date) = time::Date::from_calendar_date(262_142, time::Month::December, 31) {
+        let outside_legacy_utc_range = date
+            .with_hms(23, 59, 59)
+            .unwrap()
+            .assume_offset(offset!(-00:01));
+        let SqlValue::Temporal(actual) = SqlValue::from(outside_legacy_utc_range) else {
+            panic!("expected temporal bind");
+        };
+        assert_eq!(actual.as_text(), outside_legacy_utc_range.to_string());
+    }
+}
+
+#[cfg(feature = "chrono")]
 #[test]
 fn chrono_values_keep_their_display_text() {
     use graphql_orm::graphql::orm::SqlValue;
@@ -263,8 +325,9 @@ fn date_filter_between_order_matches_chrono_calendar_parsing() {
 #[cfg(feature = "sqlite")]
 #[test]
 fn sqlite_calendar_arithmetic_matches_chrono_at_boundaries() {
+    use chrono::Datelike;
     use graphql_orm::graphql::filters::{DateFilter, RelativeDateInput};
-    use graphql_orm::graphql::orm::spatial::date_filter_truth_at;
+    use graphql_orm::graphql::orm::{CalendarDate, in_memory_filters::date_filter_truth_at};
 
     for today in [
         chrono::NaiveDate::MIN,
@@ -373,7 +436,12 @@ fn sqlite_calendar_arithmetic_matches_chrono_at_boundaries() {
                     })()
                     .unwrap_or(false);
                     assert_eq!(
-                        date_filter_truth_at(Some(&text), filter, today),
+                        date_filter_truth_at(
+                            Some(&text),
+                            filter,
+                            CalendarDate::from_ymd_opt(today.year(), today.month(), today.day())
+                                .unwrap()
+                        ),
                         Some(expected),
                         "today {today}, value {text}, bounds {lower_days:?}..{upper_days:?}"
                     );

@@ -1,11 +1,12 @@
 use super::*;
 use crate::backend::{backend_marker_tokens, backend_render_identifier_path, resolve_backend};
 use crate::entity::{
-    RelationConditionMetadata, RelationConditionValue, collect_parsed_fields,
-    graphql_relation_target_checks, has_graphql_complex, parse_entity_metadata,
-    relation_certified_columns, relation_change_propagation_tokens, relation_delete_policy_tokens,
-    relation_key_disclosure_mask, relation_target_ident, resolver_auth_mode_tokens,
-    validate_graphql_relation_keys,
+    RelationConditionMetadata, RelationConditionValue, RelationKeyDisclosure,
+    collect_parsed_fields, graphql_relation_target_checks, has_graphql_complex,
+    parse_entity_metadata, relation_certified_columns, relation_change_propagation_tokens,
+    relation_delete_policy_tokens, relation_generated_output_is_statically_readable,
+    relation_key_disclosure_mask, relation_key_visibility_tokens, relation_target_ident,
+    resolver_auth_mode_tokens, validate_graphql_relation_keys,
 };
 use crate::naming::graphql_field_name;
 use crate::relationship_contract::GeneratedRelationshipArgumentContract;
@@ -15,6 +16,7 @@ struct RelationDef {
     field_name: syn::Ident,
     graphql_name: String,
     read_policy: Option<String>,
+    statically_readable: bool,
     description: String,
     target_type_str: String,
     target_span: proc_macro2::Span,
@@ -29,8 +31,10 @@ struct RelationDef {
     propagate_change: proc_macro2::TokenStream,
     source_condition: Option<ResolvedSourceCondition>,
     target_condition: Option<RelationConditionMetadata>,
-    /// A server-only key: batched rows associate by database match identity.
+    /// A server-only or internal key: batched rows associate by database match identity.
     associate_by_match: bool,
+    /// Per-pair static key visibility matching `source_columns` / `fk_columns`.
+    key_disclosures: Vec<RelationKeyDisclosure>,
 }
 
 struct ResolvedSourceCondition {
@@ -477,6 +481,13 @@ pub(crate) fn generate_graphql_relations(
         relations.push(RelationDef {
             field_name,
             read_policy: meta.read_policy.clone(),
+            statically_readable: meta.read_policy.is_none()
+                && relation_generated_output_is_statically_readable(
+                    field,
+                    meta,
+                    &input.attrs,
+                    false,
+                ),
             graphql_name,
             description: meta
                 .description
@@ -497,6 +508,7 @@ pub(crate) fn generate_graphql_relations(
             source_condition,
             target_condition: meta.relation_target_condition.clone(),
             associate_by_match: key_disclosures.iter().any(|kind| kind.is_non_public()),
+            key_disclosures,
         });
     }
 
@@ -518,13 +530,15 @@ pub(crate) fn generate_graphql_relations(
             let emit_foreign_key = r.emit_foreign_key;
             let on_delete = &r.on_delete;
             let propagate_change = &r.propagate_change;
-            let is_readable = r.read_policy.is_none();
+            let is_readable = r.statically_readable;
             let has_source_condition = r.source_condition.is_some();
             let has_target_condition = r.target_condition.is_some();
+            let key_visibility = relation_key_visibility_tokens(&r.key_disclosures);
             quote! {
                 ::graphql_orm::graphql::orm::RelationMetadata {
                     has_source_condition: #has_source_condition,
                     has_target_condition: #has_target_condition,
+                    key_visibility: #key_visibility,
                     is_readable: #is_readable && _generated_output.contains(&#graphql_name),
                     field_name: #graphql_name,
                     target_type: #target_type,
@@ -1172,8 +1186,12 @@ pub(crate) fn generate_graphql_relations(
         let exposed = if !entity_meta.compose_complex_object {
             quote! {
                 #[doc(hidden)]
+                pub const __GOM_EXPOSED_RELATION_FIELDS: &'static [&'static str] =
+                    Self::__GOM_GENERATED_RELATION_FIELDS;
+
+                #[doc(hidden)]
                 pub fn __gom_exposed_relation_fields() -> &'static [&'static str] {
-                    Self::__gom_generated_relation_fields()
+                    Self::__GOM_EXPOSED_RELATION_FIELDS
                 }
 
                 /// Relation fields whose generated resolver this object
@@ -1190,8 +1208,11 @@ pub(crate) fn generate_graphql_relations(
         };
         quote! {
             #[doc(hidden)]
+            pub const __GOM_GENERATED_RELATION_FIELDS: &'static [&'static str] = &[#(#fields),*];
+
+            #[doc(hidden)]
             pub fn __gom_generated_relation_fields() -> &'static [&'static str] {
-                &[#(#fields),*]
+                Self::__GOM_GENERATED_RELATION_FIELDS
             }
 
             /// Generated relation fields that a `SimpleObject` getter of the
@@ -1461,6 +1482,131 @@ mod object_visibility_tests {
             .unwrap();
             let generated = generate_graphql_relations(&input).unwrap().to_string();
             assert!(!generated.contains("async fn hidden_relation"));
+        }
+    }
+
+    #[test]
+    fn graphql_relations_refuse_server_only_key_foreign_keys() {
+        for backend in crate::backend::enabled_backends() {
+            let backend = backend.name();
+            for (extra_opts, field_ty, expected) in [
+                (
+                    "",
+                    "Option<Target>",
+                    "to-one relations with server_only_key require `emit_fk = false`",
+                ),
+                (
+                    ", emit_fk = true",
+                    "Option<Target>",
+                    "to-one relations with server_only_key require `emit_fk = false`",
+                ),
+                (
+                    ", multiple, emit_fk = true",
+                    "Vec<Target>",
+                    "relations with server_only_key cannot set `emit_fk = true`",
+                ),
+            ] {
+                let input: DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    #[graphql(complex)]
+                    #[graphql_entity(backend = "{backend}", table = "sources", plural = "Sources")]
+                    struct Source {{
+                        #[primary_key]
+                        id: i32,
+                        target_id: i32,
+                        #[graphql(skip)]
+                        #[graphql_orm(private)]
+                        partition: i32,
+                        #[graphql(skip)]
+                        #[relation(
+                            target = "Target",
+                            from = ["target_id", "partition"],
+                            to = ["id", "partition"],
+                            server_only_key(from = "partition", to = "partition")
+                            {extra_opts}
+                        )]
+                        target: {field_ty},
+                    }}
+                    "#
+                ))
+                .unwrap();
+                let error = generate_graphql_relations(&input)
+                    .expect_err("GraphQLRelations must refuse server_only_key with emit_fk");
+                assert!(
+                    error.to_string().contains(expected),
+                    "{backend} ({extra_opts}): {error}"
+                );
+            }
+
+            let ok_input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql(complex)]
+                #[graphql_entity(backend = "{backend}", table = "sources", plural = "Sources")]
+                struct Source {{
+                    #[primary_key]
+                    id: i32,
+                    target_id: i32,
+                    #[graphql(skip)]
+                    #[graphql_orm(private)]
+                    partition: i32,
+                    #[graphql(skip)]
+                    #[relation(
+                        target = "Target",
+                        from = ["target_id", "partition"],
+                        to = ["id", "partition"],
+                        server_only_key(from = "partition", to = "partition"),
+                        emit_fk = false
+                    )]
+                    target: Option<Target>,
+                }}
+                "#
+            ))
+            .unwrap();
+            let generated = generate_graphql_relations(&ok_input).unwrap().to_string();
+            let relation = generated.split("RelationMetadata {").nth(1).unwrap();
+            assert!(
+                relation.contains("RelationKeyVisibility :: Public")
+                    && relation.contains("RelationKeyVisibility :: ServerOnly"),
+                "{backend}: {relation}"
+            );
+
+            let internal_input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql(complex)]
+                #[graphql_entity(backend = "{backend}", table = "sources", plural = "Sources")]
+                struct Source {{
+                    #[primary_key]
+                    id: i32,
+                    target_id: i32,
+                    #[graphql(skip)]
+                    #[graphql_orm(private)]
+                    binding: i32,
+                    #[graphql(skip)]
+                    #[relation(
+                        target = "Target",
+                        from = ["target_id", "binding"],
+                        to = ["id", "binding"],
+                        internal_key(from = "binding", to = "binding", side = "source"),
+                        emit_fk = false
+                    )]
+                    target: Option<Target>,
+                }}
+                "#
+            ))
+            .unwrap();
+            let internal_generated = generate_graphql_relations(&internal_input)
+                .unwrap()
+                .to_string();
+            let internal_relation = internal_generated
+                .split("RelationMetadata {")
+                .nth(1)
+                .unwrap();
+            assert!(
+                internal_relation.contains("RelationKeyVisibility :: Public")
+                    && internal_relation.contains("RelationKeyVisibility :: Internal")
+                    && !internal_relation.contains("RelationKeyVisibility :: ServerOnly"),
+                "{backend} internal_key: {internal_relation}"
+            );
         }
     }
 }

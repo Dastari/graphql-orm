@@ -4,7 +4,7 @@
     all(feature = "sqlite", feature = "_mssql"),
     all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(feature = "sqlite")]
+#![cfg(all(feature = "sqlite", feature = "spatial"))]
 
 use graphql_orm::prelude::*;
 use std::sync::Arc;

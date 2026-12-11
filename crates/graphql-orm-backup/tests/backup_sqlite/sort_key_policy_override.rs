@@ -11,7 +11,9 @@ use graphql_orm::graphql::orm::{
     SortKeyRebuildOptions,
 };
 use graphql_orm::prelude::*;
-use graphql_orm_backup::{BackupError, GraphqlOrmBackupAdapter, OrmBackupAdapter, RestoreContext};
+use graphql_orm_backup::{
+    BackupError, BackupTableExport, GraphqlOrmBackupAdapter, OrmBackupAdapter, RestoreContext,
+};
 
 #[derive(RepositoryEntity, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[repository_entity(table = "backup_override_devices", backend = "sqlite", policy = "open")]
@@ -75,7 +77,11 @@ async fn adapter_exclude_and_redact_overrides_propagate_exclude_to_sort_key_shad
         .current_schema_snapshot()
         .await
         .expect("base snapshot");
-    let base_exports = base_adapter.export_full().await.expect("base export");
+    let mut base_exports: Vec<BackupTableExport> = Vec::new();
+    base_adapter
+        .export_full(&mut base_exports)
+        .await
+        .expect("base export");
     assert_eq!(base_exports.len(), 1);
     assert!(
         base_exports[0].rows[0]
@@ -124,7 +130,11 @@ async fn adapter_exclude_and_redact_overrides_propagate_exclude_to_sort_key_shad
             "column {col} must be Exclude"
         );
     }
-    let exclude_exports = exclude_adapter.export_full().await.expect("exclude export");
+    let mut exclude_exports: Vec<BackupTableExport> = Vec::new();
+    exclude_adapter
+        .export_full(&mut exclude_exports)
+        .await
+        .expect("exclude export");
     let exclude_values = &exclude_exports[0].rows[0].values;
     assert!(!exclude_values.contains_key("ip_address"));
     assert!(
@@ -158,7 +168,7 @@ async fn adapter_exclude_and_redact_overrides_propagate_exclude_to_sort_key_shad
     exclude_dest_adapter
         .restore_full(
             exclude_backup_schema,
-            exclude_exports,
+            &mut exclude_exports,
             RestoreContext::empty_database(),
         )
         .await
@@ -208,7 +218,11 @@ async fn adapter_exclude_and_redact_overrides_propagate_exclude_to_sort_key_shad
             .backup_policy;
         assert_eq!(policy, expected, "unexpected policy for {col}");
     }
-    let redact_exports = redact_adapter.export_full().await.expect("redact export");
+    let mut redact_exports: Vec<BackupTableExport> = Vec::new();
+    redact_adapter
+        .export_full(&mut redact_exports)
+        .await
+        .expect("redact export");
     let redact_values = &redact_exports[0].rows[0].values;
     assert!(redact_values.contains_key("ip_address"));
     assert!(redact_values.contains_key("alt_ip"));
@@ -242,7 +256,7 @@ async fn adapter_exclude_and_redact_overrides_propagate_exclude_to_sort_key_shad
     redact_dest_adapter
         .restore_full(
             redact_backup_schema,
-            redact_exports,
+            &mut redact_exports,
             RestoreContext::empty_database(),
         )
         .await

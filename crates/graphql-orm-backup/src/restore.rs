@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fmt,
     pin::Pin,
     sync::{
@@ -19,10 +20,10 @@ use uuid::Uuid;
 
 use crate::{
     BackupByteLimit, BackupChangeExport, BackupError, BackupObjectRef, BackupRepository,
-    BackupSnapshotManifest, BackupTableExport, DEFAULT_OBJECT_CONCURRENCY, GraphqlOrmBackupAdapter,
-    ObjectBackupEntry, RepositoryLock, RepositoryLockOptions, collect_backup_stream,
-    load_manifest_chain, manifest::required_authenticator, payload::load_jsonl_entries,
-    verify_manifest_authenticity,
+    BackupSnapshotManifest, BackupTableExport, BackupTableExportSource, DEFAULT_OBJECT_CONCURRENCY,
+    GraphqlOrmBackupAdapter, ObjectBackupEntry, RepositoryLock, RepositoryLockOptions,
+    TableBackupEntry, collect_backup_stream, load_manifest_chain, manifest::required_authenticator,
+    payload::load_jsonl_entries, verify_manifest_authenticity,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -535,8 +536,31 @@ pub enum RestoreObjectVerification {
     SkipObjects,
 }
 
+/// Application- or module-supplied pre-restore validator for manifest metadata.
+///
+/// Called by [`restore_snapshot_with_config`] in [`RestoreFailurePhase::Validation`]
+/// after authenticating the manifest chain and before payload verification,
+/// target emptiness checks, or any database import.
+///
+/// Note that [`restore_objects`] does not run manifest metadata validators;
+/// hosts restoring both database rows and object blobs should run
+/// [`restore_snapshot_with_config`] (or dry-run it) before restoring objects.
+pub trait RestoreMetadataValidator: Send + Sync + std::panic::RefUnwindSafe {
+    /// Validates the authenticated metadata map carried by a manifest in the
+    /// restore chain.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackupError::RestoreMetadataRejected`] (or another
+    /// [`BackupError`]) to refuse the restore before any rows are imported.
+    fn validate_restore_metadata(
+        &self,
+        metadata: &BTreeMap<String, String>,
+    ) -> Result<(), BackupError>;
+}
+
 /// Extended options for [`restore_snapshot_with_config`].
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct RestoreSnapshotConfig {
     /// Lock and cancellation options shared with
@@ -549,7 +573,36 @@ pub struct RestoreSnapshotConfig {
     /// preflight validation. Defaults to [`DEFAULT_OBJECT_CONCURRENCY`] (8).
     /// Values below `1` are normalized to `1`.
     pub blob_concurrency: usize,
+    metadata_validators: Vec<Arc<dyn RestoreMetadataValidator>>,
 }
+
+impl fmt::Debug for RestoreSnapshotConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RestoreSnapshotConfig")
+            .field("restore", &self.restore)
+            .field("object_verification", &self.object_verification)
+            .field("blob_concurrency", &self.blob_concurrency)
+            .field("metadata_validator_count", &self.metadata_validators.len())
+            .finish()
+    }
+}
+
+impl PartialEq for RestoreSnapshotConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.restore == other.restore
+            && self.object_verification == other.object_verification
+            && self.blob_concurrency == other.blob_concurrency
+            && self.metadata_validators.len() == other.metadata_validators.len()
+            && self
+                .metadata_validators
+                .iter()
+                .zip(&other.metadata_validators)
+                .all(|(left, right)| Arc::ptr_eq(left, right))
+    }
+}
+
+impl Eq for RestoreSnapshotConfig {}
 
 impl Default for RestoreSnapshotConfig {
     fn default() -> Self {
@@ -557,6 +610,7 @@ impl Default for RestoreSnapshotConfig {
             restore: RestoreOptions::default(),
             object_verification: RestoreObjectVerification::VerifyBeforeWrite,
             blob_concurrency: DEFAULT_OBJECT_CONCURRENCY,
+            metadata_validators: Vec::new(),
         }
     }
 }
@@ -590,6 +644,15 @@ impl RestoreSnapshotConfig {
     #[must_use]
     pub fn with_blob_concurrency(mut self, blob_concurrency: usize) -> Self {
         self.blob_concurrency = blob_concurrency.max(1);
+        self
+    }
+
+    /// Registers a pre-restore validator invoked on each authenticated
+    /// manifest's metadata before any payload reads, target checks, or row
+    /// imports run.
+    #[must_use]
+    pub fn with_metadata_validator(mut self, validator: Arc<dyn RestoreMetadataValidator>) -> Self {
+        self.metadata_validators.push(validator);
         self
     }
 }
@@ -845,6 +908,32 @@ async fn restore_snapshot_locked(
                 source,
             )
         })?;
+    for manifest in &chain {
+        database
+            .validate_restore_metadata(&manifest.metadata)
+            .map_err(|source| {
+                restore_stage_error(
+                    snapshot_id,
+                    Some(manifest.snapshot_id),
+                    RestoreFailurePhase::Validation,
+                    &[],
+                    source,
+                )
+            })?;
+        for validator in &config.metadata_validators {
+            validator
+                .validate_restore_metadata(&manifest.metadata)
+                .map_err(|source| {
+                    restore_stage_error(
+                        snapshot_id,
+                        Some(manifest.snapshot_id),
+                        RestoreFailurePhase::Validation,
+                        &[],
+                        source,
+                    )
+                })?;
+        }
+    }
     let authenticator = required_authenticator(repository).map_err(|source| {
         restore_stage_error(
             snapshot_id,
@@ -944,39 +1033,85 @@ async fn restore_snapshot_locked(
     })?;
 
     cancelled(Some(full_id), RestoreFailurePhase::Preparation, &[])?;
-    let full_export = load_table_exports(repository, full_manifest)
-        .await
-        .map_err(|source| {
-            restore_stage_error(
-                snapshot_id,
-                Some(full_id),
-                RestoreFailurePhase::Preparation,
-                &[],
-                source,
-            )
-        })?;
-    let full_table_count = full_export.len() as u64;
-    let full_row_count = full_export
-        .iter()
-        .map(|table| table.rows.len() as u64)
-        .sum::<u64>();
-    let mut completed = Vec::new();
-    if !matches!(context.mode, RestoreMode::DryRun) {
-        cancelled(Some(full_id), RestoreFailurePhase::Preparation, &completed)?;
-        database
-            .restore_full(backup_schema, full_export, context.clone())
-            .await
-            .map_err(|source| {
+    let mut source =
+        ManifestTableExportSource::new(repository, full_manifest, options.cancellation.clone())
+            .map_err(|source_err| {
                 restore_stage_error(
                     snapshot_id,
                     Some(full_id),
-                    RestoreFailurePhase::Apply,
-                    &completed,
-                    source,
+                    RestoreFailurePhase::Preparation,
+                    &[],
+                    source_err,
                 )
             })?;
+    let mut completed = Vec::new();
+    let (full_table_count, full_row_count) = if matches!(context.mode, RestoreMode::DryRun) {
+        for table_name in source.table_names() {
+            let _ = source.take_table(&table_name).await.map_err(|source_err| {
+                restore_stage_error(
+                    snapshot_id,
+                    Some(full_id),
+                    RestoreFailurePhase::Preparation,
+                    &completed,
+                    source_err,
+                )
+            })?;
+        }
+        (source.tables_yielded, source.rows_yielded)
+    } else {
+        cancelled(Some(full_id), RestoreFailurePhase::Preparation, &completed)?;
+        if let Err(err) = database
+            .restore_full(backup_schema, &mut source, context.clone())
+            .await
+        {
+            let phase = if source.source_failed && source.tables_yielded == 0 {
+                RestoreFailurePhase::Preparation
+            } else {
+                RestoreFailurePhase::Apply
+            };
+            return Err(restore_stage_error(
+                snapshot_id,
+                Some(full_id),
+                phase,
+                &completed,
+                err,
+            ));
+        }
+        if let Some(detail) = source.source_failure_detail.take() {
+            return Err(restore_stage_error(
+                snapshot_id,
+                Some(full_id),
+                RestoreFailurePhase::Apply,
+                &completed,
+                BackupError::Database {
+                    message: format!(
+                        "restore_full returned Ok after table source failed: {detail}"
+                    ),
+                },
+            ));
+        }
+        if !source.pending_entries.is_empty() {
+            let remaining = source
+                .pending_entries
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(restore_stage_error(
+                snapshot_id,
+                Some(full_id),
+                RestoreFailurePhase::Apply,
+                &completed,
+                BackupError::Database {
+                    message: format!(
+                        "restore_full returned Ok without consuming all snapshot tables: {remaining}"
+                    ),
+                },
+            ));
+        }
         completed.push(full_id);
-    }
+        (source.tables_yielded, source.rows_yielded)
+    };
 
     let mut incremental_change_count = 0_u64;
     for manifest in chain.iter().skip(1) {
@@ -1081,9 +1216,10 @@ fn restore_stage_error(
 /// cancellation, or [`restore_objects_with_config`] to also tune object
 /// concurrency. Objects larger than
 /// [`crate::BackupCapacityLimits::object_bytes`] are refused, on both reads,
-/// before the sink receives more than the limit. A key configured with
-/// [`crate::ManifestAuthenticator::with_object_size_limits_for_key`] adds a
-/// per-object ceiling from the authenticated manifest.
+/// before the sink receives more than the limit. Authenticated format-3
+/// manifests also cap both reads at each entry's recorded `size_bytes` by
+/// default unless the sealing key opted out through
+/// [`crate::ManifestAuthenticator::without_object_size_limits_for_key`].
 ///
 /// # Errors
 ///
@@ -1255,13 +1391,21 @@ async fn restore_single_object(
         Err(error) => return Some(Err(error)),
     };
     let mut reference = object_ref_from_entry(&object);
-    if let Some(&observed_size) = observed_sizes.get(&object.content_key) {
+    let restore_limit = if let Some(&observed_size) = observed_sizes.get(&object.content_key) {
         reference.size_bytes = observed_size;
-    }
+        bounds.limit.min(BackupByteLimit::Bytes(observed_size))
+    } else {
+        bounds.limit
+    };
     let source = match bounds.open(repository, &object.content_key).await {
         Ok(source) => source,
         Err(error) => return Some(Err(error)),
     };
+    if let Some(hint) = source.size_hint()
+        && let Err(error) = restore_limit.check(hint)
+    {
+        return Some(Err(error));
+    }
     // Stop before invoking the sink if cancellation or a sibling failure landed
     // while opening the repository stream.
     if cancellation.is_cancelled() || stop.load(Ordering::SeqCst) {
@@ -1270,13 +1414,13 @@ async fn restore_single_object(
     // The repository may serve different bytes on this second read. The
     // stream fails at its end on a digest mismatch, so a conditional create
     // aborts before committing and no forged object reaches the sink's store.
-    // It is also capped at the object limit, so oversized bytes never
-    // reach the sink.
+    // It is also capped at the effective object ceiling, so oversized bytes
+    // never reach the sink.
     let (stream, outcome) = digest_checked_stream(
         source,
         object.content_key.clone(),
         object.sha256_hex.clone(),
-        bounds.limit,
+        restore_limit,
     );
     let restored = sink.restore_object_stream(reference, stream).await;
     let outcome = match outcome.lock() {
@@ -1387,6 +1531,96 @@ fn digest_checked_stream(
         },
     );
     (StorageByteStream::new(Box::pin(stream)), outcome)
+}
+
+struct ManifestTableExportSource<'a> {
+    repository: &'a dyn BackupRepository,
+    manifest: &'a BackupSnapshotManifest,
+    ordered_names: Vec<String>,
+    pending_entries: BTreeMap<String, TableBackupEntry>,
+    stage_bytes: u64,
+    tables_yielded: u64,
+    rows_yielded: u64,
+    source_failed: bool,
+    source_failure_detail: Option<String>,
+    cancellation: crate::BackupCancellation,
+}
+
+impl<'a> ManifestTableExportSource<'a> {
+    fn new(
+        repository: &'a dyn BackupRepository,
+        manifest: &'a BackupSnapshotManifest,
+        cancellation: crate::BackupCancellation,
+    ) -> Result<Self, BackupError> {
+        let mut pending_entries = BTreeMap::new();
+        let mut ordered_names = Vec::with_capacity(manifest.database.tables.len());
+        for entry in &manifest.database.tables {
+            if pending_entries
+                .insert(entry.table_name.clone(), entry.clone())
+                .is_some()
+            {
+                return Err(BackupError::InvalidManifestEntry {
+                    snapshot_id: manifest.snapshot_id,
+                    reason: format!("manifest lists table {} more than once", entry.table_name),
+                });
+            }
+            ordered_names.push(entry.table_name.clone());
+        }
+        Ok(Self {
+            repository,
+            manifest,
+            ordered_names,
+            pending_entries,
+            stage_bytes: 0,
+            tables_yielded: 0,
+            rows_yielded: 0,
+            source_failed: false,
+            source_failure_detail: None,
+            cancellation,
+        })
+    }
+}
+
+#[async_trait]
+impl BackupTableExportSource for ManifestTableExportSource<'_> {
+    fn table_names(&self) -> Vec<String> {
+        self.ordered_names.clone()
+    }
+
+    async fn take_table(
+        &mut self,
+        table_name: &str,
+    ) -> Result<Option<BackupTableExport>, BackupError> {
+        if let Err(err) = self.cancellation.check() {
+            self.source_failed = true;
+            self.source_failure_detail = Some(err.to_string());
+            return Err(err);
+        }
+        let Some(entry) = self.pending_entries.remove(table_name) else {
+            return Ok(None);
+        };
+        let rows = match load_jsonl_entries(
+            self.repository,
+            self.manifest,
+            &entry,
+            &mut self.stage_bytes,
+        )
+        .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                self.source_failed = true;
+                self.source_failure_detail = Some(err.to_string());
+                return Err(err);
+            }
+        };
+        self.tables_yielded += 1;
+        self.rows_yielded += rows.len() as u64;
+        Ok(Some(BackupTableExport {
+            table_name: entry.table_name,
+            rows,
+        }))
+    }
 }
 
 pub(crate) async fn load_table_exports(

@@ -18,10 +18,12 @@ use futures_util::{
     future::{Either, select},
     stream::{self, FuturesOrdered},
 };
+use secrecy::{ExposeSecret, SecretString};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use time::OffsetDateTime;
 use tokio::sync::OnceCell;
-use zeroize::Zeroize;
 
 use crate::{
     BlobBody, BlobListPage, BlobMetadata, BlobPutOptions, BlobStore, BlobWriteOutcome,
@@ -44,7 +46,19 @@ const DEFAULT_S3_OPERATION_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_S3_ERROR_TEXT_CHARS: usize = 256;
 
 /// Configuration for an S3-compatible storage backend.
-#[derive(Clone, PartialEq, Eq)]
+///
+/// Implements Serde deserialization from a string-valued `secret_access_key`
+/// field. Serde serialization is unavailable. Zeroization covers the stored
+/// secret. Callers manage plaintext configuration text, environment strings,
+/// and intermediate `String` buffers.
+///
+/// ```compile_fail,E0277
+/// use graphql_orm_storage::S3StorageConfig;
+///
+/// fn requires_serialization<T: serde::Serialize>() {}
+/// requires_serialization::<S3StorageConfig>();
+/// ```
+#[derive(Clone, Deserialize)]
 pub struct S3StorageConfig {
     /// S3-compatible endpoint URL.
     pub endpoint_url: String,
@@ -56,11 +70,30 @@ pub struct S3StorageConfig {
     pub key_prefix: Option<String>,
     /// Access key identifier.
     pub access_key_id: String,
-    /// Secret access key. Redacted from debug output.
-    pub secret_access_key: String,
+    /// Secret access key. Redacted from debug output and zeroized on drop.
+    pub secret_access_key: SecretString,
     /// Whether to use path-style addressing.
     pub path_style: bool,
 }
+
+impl PartialEq for S3StorageConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.endpoint_url == other.endpoint_url
+            && self.region == other.region
+            && self.bucket == other.bucket
+            && self.key_prefix == other.key_prefix
+            && self.access_key_id == other.access_key_id
+            && self.path_style == other.path_style
+            && bool::from(
+                self.secret_access_key
+                    .expose_secret()
+                    .as_bytes()
+                    .ct_eq(other.secret_access_key.expose_secret().as_bytes()),
+            )
+    }
+}
+
+impl Eq for S3StorageConfig {}
 
 impl fmt::Debug for S3StorageConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -91,12 +124,6 @@ pub struct S3StorageBackend {
     /// Whether this instance may send conditional creates. Shared only by
     /// clones, which have the same immutable configuration.
     conditional_create: Arc<ConditionalCreateCapability>,
-}
-
-impl Drop for S3StorageBackend {
-    fn drop(&mut self) {
-        self.config.secret_access_key.zeroize();
-    }
 }
 
 /// The conditional-create capability of one backend instance.
@@ -1334,7 +1361,7 @@ fn build_s3_client(
 ) -> Client {
     let credentials = Credentials::new(
         config.access_key_id.clone(),
-        config.secret_access_key.clone(),
+        config.secret_access_key.expose_secret(),
         None,
         None,
         "graphql-orm-storage",
@@ -1452,7 +1479,7 @@ mod tests {
             bucket: "bucket".to_string(),
             key_prefix: None,
             access_key_id: "access".to_string(),
-            secret_access_key: "secret".to_string(),
+            secret_access_key: "secret".into(),
             path_style: true,
         };
         let backend = S3StorageBackend::new(config.clone());

@@ -1,9 +1,18 @@
 //! Parsed finished GraphQL schema representation and transient-input reachability.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
-use async_graphql_parser::{parse_schema, types::TypeSystemDefinition};
-use graphql_orm_operation_catalog::{GraphqlOperationKind, GraphqlSemanticCatalog};
+use async_graphql_parser::{
+    Positioned, parse_schema,
+    types::{InputValueDefinition, TypeSystemDefinition},
+};
+use graphql_orm_operation_catalog::{
+    GraphqlOperationKind, GraphqlResolverAuthorization, GraphqlResolverCatalog,
+    GraphqlSemanticCatalog, GraphqlSemanticFieldMetadata,
+};
 
 use crate::AiError;
 
@@ -28,6 +37,15 @@ pub(super) struct FinishedSchema {
     /// against this exact schema. Unbound schemas resolve an empty
     /// declaration on demand, which discloses no handwritten field.
     pub(super) custom_inputs: Option<CustomInputBinding>,
+    pub(super) resolver_visibility: Option<ResolverVisibility>,
+    pub(super) changed_where_target_maximum_items: Option<u32>,
+    pub(super) unguarded_changed_entities: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ResolverVisibility {
+    pub(super) fingerprint: String,
+    pub(super) relationships: Arc<BTreeMap<String, BTreeMap<String, String>>>,
 }
 
 /// Declared exportable fields of handwritten input objects.
@@ -82,6 +100,7 @@ pub(super) enum SchemaType {
 pub(super) struct SchemaField {
     pub(super) ty: String,
     pub(super) arguments: BTreeMap<String, SchemaInput>,
+    pub(super) changed_where: Option<Box<ChangedWhere>>,
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +152,7 @@ impl FinishedSchema {
                 continue;
             };
             let name = definition.node.name.node.to_string();
+            let is_subscription = subscription_root.as_deref().unwrap_or("Subscription") == name;
             use async_graphql_parser::types::TypeKind;
             let converted = match definition.node.kind {
                 TypeKind::Scalar => SchemaType::Scalar,
@@ -143,66 +163,37 @@ impl FinishedSchema {
                         .map(|value| value.node.value.node.to_string())
                         .collect(),
                 ),
-                TypeKind::Object(value) => SchemaType::Object(
-                    value
-                        .fields
-                        .into_iter()
-                        .map(|field| {
-                            let arguments = field
-                                .node
-                                .arguments
-                                .into_iter()
-                                .map(|argument| {
-                                    (
-                                        argument.node.name.node.to_string(),
-                                        SchemaInput {
-                                            ty: argument.node.ty.node.to_string(),
-                                            has_default: argument.node.default_value.is_some(),
-                                            transient: argument.node.directives.iter().any(
-                                                |directive| {
-                                                    directive.node.name.node == "transientInput"
-                                                },
-                                            ),
-                                            description: argument
-                                                .node
-                                                .description
-                                                .map(|description| description.node.to_string()),
-                                        },
-                                    )
-                                })
-                                .collect();
-                            (
-                                field.node.name.node.to_string(),
-                                SchemaField {
-                                    ty: field.node.ty.node.to_string(),
-                                    arguments,
-                                },
-                            )
-                        })
-                        .collect(),
-                ),
-                TypeKind::InputObject(value) => SchemaType::InputObject(
-                    value
-                        .fields
-                        .into_iter()
-                        .map(|field| {
-                            (
-                                field.node.name.node.to_string(),
-                                SchemaInput {
-                                    ty: field.node.ty.node.to_string(),
-                                    has_default: field.node.default_value.is_some(),
-                                    description: field
-                                        .node
-                                        .description
-                                        .map(|description| description.node.to_string()),
-                                    transient: field.node.directives.iter().any(|directive| {
-                                        directive.node.name.node == "transientInput"
-                                    }),
-                                },
-                            )
-                        })
-                        .collect(),
-                ),
+                TypeKind::Object(value) => {
+                    let mut fields = BTreeMap::new();
+                    for field in value.fields {
+                        let field = field.node;
+                        let mut metadata = field.directives.iter().filter(|directive| {
+                            is_subscription && directive.node.name.node == "changedWhere"
+                        });
+                        let changed_where = metadata
+                            .next()
+                            .map(|directive| ChangedWhere::parse(&directive.node).map(Box::new))
+                            .transpose()?;
+                        if metadata.next().is_some() {
+                            return Err(configuration_error(
+                                "generated Changed Where metadata is repeated",
+                            ));
+                        }
+                        let name = field.name.node.to_string();
+                        let field = SchemaField {
+                            ty: field.ty.node.to_string(),
+                            arguments: Self::parse_inputs(field.arguments)?,
+                            changed_where,
+                        };
+                        if fields.insert(name, field).is_some() {
+                            return Err(configuration_error("finished schema repeats a field"));
+                        }
+                    }
+                    SchemaType::Object(fields)
+                }
+                TypeKind::InputObject(value) => {
+                    SchemaType::InputObject(Self::parse_inputs(value.fields)?)
+                }
                 TypeKind::Interface(_) | TypeKind::Union(_) => SchemaType::Unsupported,
             };
             if types.insert(name, converted).is_some() {
@@ -230,6 +221,94 @@ impl FinishedSchema {
             types,
             transient_input_types,
             custom_inputs: None,
+            resolver_visibility: None,
+            changed_where_target_maximum_items: None,
+            unguarded_changed_entities: BTreeSet::new(),
+        })
+    }
+
+    fn parse_inputs(
+        definitions: Vec<Positioned<InputValueDefinition>>,
+    ) -> Result<BTreeMap<String, SchemaInput>, AiError> {
+        let mut inputs = BTreeMap::new();
+        for definition in definitions {
+            let input = definition.node;
+            let field = SchemaInput {
+                ty: input.ty.node.to_string(),
+                has_default: input.default_value.is_some(),
+                description: input
+                    .description
+                    .map(|description| description.node.to_string()),
+                transient: input.directives.iter().any(|directive| {
+                    directive.node.name.node == crate::profiles::TRANSIENT_INPUT_DIRECTIVE
+                }),
+            };
+            if inputs.insert(input.name.node.to_string(), field).is_some() {
+                return Err(configuration_error("finished schema repeats an input"));
+            }
+        }
+        Ok(inputs)
+    }
+
+    pub(super) fn bind_resolver_catalog(
+        &mut self,
+        semantic: &GraphqlSemanticCatalog,
+        resolvers: &GraphqlResolverCatalog,
+    ) -> Result<(), AiError> {
+        let query_roots = semantic
+            .operations
+            .iter()
+            .filter(|operation| operation.kind == GraphqlOperationKind::Query)
+            .map(|operation| (operation.field_name.as_str(), operation))
+            .collect::<BTreeMap<_, _>>();
+        let mut checked_roots = BTreeSet::new();
+        let mut relationships = BTreeMap::<String, BTreeMap<String, String>>::new();
+        for relation in &resolvers.relations {
+            // The plan compiler addresses objects by their semantic names.
+            // An aliased coordinate cannot be substituted for one it validated.
+            if relation.semantic_entity_name.is_some() || relation.semantic_target.is_some() {
+                return Err(configuration_error(
+                    "resolver relationship names differ from finished semantic names",
+                ));
+            }
+            self.object_field(&relation.type_name, &relation.field_name)?;
+            let GraphqlResolverAuthorization::SameAsRoot { field_name, .. } =
+                &relation.authorization
+            else {
+                continue;
+            };
+            let root = query_roots
+                .get(field_name.as_str())
+                .ok_or_else(|| configuration_error("resolver relationship root is missing"))?;
+            if checked_roots.insert(field_name) {
+                validate_operation_against_schema(
+                    root,
+                    self.root_query_field(field_name)?,
+                    GraphqlOperationKind::Query,
+                )?;
+            }
+            if !relation.has_field_policy && !root.has_authorization_policy {
+                relationships
+                    .entry(relation.type_name.clone())
+                    .or_default()
+                    .insert(relation.field_name.clone(), relation.target.clone());
+            }
+        }
+        self.resolver_visibility = Some(ResolverVisibility {
+            fingerprint: resolvers.fingerprint.clone(),
+            relationships: Arc::new(relationships),
+        });
+        Ok(())
+    }
+
+    pub(super) fn field_visible(&self, entity: &str, field: &GraphqlSemanticFieldMetadata) -> bool {
+        self.resolver_visibility.as_ref().is_none_or(|visibility| {
+            !field.has_field_policy
+                && (field.relationship.is_none()
+                    || visibility
+                        .relationships
+                        .get(entity)
+                        .is_some_and(|fields| fields.contains_key(&field.field_name)))
         })
     }
 
@@ -343,6 +422,47 @@ impl FinishedSchema {
             ));
         };
         Ok(fields.keys().map(String::as_str).collect())
+    }
+
+    pub(super) fn operation_root_name(&self, kind: GraphqlOperationKind) -> Result<&str, AiError> {
+        match kind {
+            GraphqlOperationKind::Query => Some(self.query_root.as_str()),
+            GraphqlOperationKind::Mutation => self.mutation_root.as_deref(),
+            GraphqlOperationKind::Subscription => self.subscription_root.as_deref(),
+            _ => None,
+        }
+        .ok_or_else(|| configuration_error("finished GraphQL operation root is missing"))
+    }
+
+    pub(super) fn check_transient_arguments(
+        &self,
+        parent: &str,
+        name: &str,
+        field: &SchemaField,
+    ) -> Result<(), AiError> {
+        let transient = |parent: &str, field: &str| {
+            configuration_error(format!(
+                "AI capability maps a transient argument at {parent}.{field}"
+            ))
+        };
+        for input in field.arguments.values() {
+            if input.transient {
+                return Err(transient(parent, name));
+            }
+            if !self.input_has_transient(input) {
+                continue;
+            }
+            for input_type in all_reachable_inputs(self, &input.ty) {
+                if let Some(SchemaType::InputObject(fields)) = self.types.get(&input_type)
+                    && let Some(member) = fields
+                        .iter()
+                        .find_map(|(name, input)| input.transient.then_some(name))
+                {
+                    return Err(transient(&input_type, member));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn operation_root_field(

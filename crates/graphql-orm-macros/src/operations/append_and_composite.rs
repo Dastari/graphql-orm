@@ -61,6 +61,7 @@ pub(super) struct AppendOnlySurfaceInput<'a> {
     pub(super) created_key_id: &'a proc_macro2::TokenStream,
     pub(super) prepend_pk_bind: &'a proc_macro2::TokenStream,
     pub(super) insert_binds_repo: &'a [proc_macro2::TokenStream],
+    pub(super) repository_create_temporal_checks: &'a [proc_macro2::TokenStream],
     pub(super) keyset_trait_impl: &'a proc_macro2::TokenStream,
 }
 
@@ -119,6 +120,7 @@ pub(super) fn emit_append_only_surface(
         created_key_id,
         prepend_pk_bind,
         insert_binds_repo,
+        repository_create_temporal_checks,
         keyset_trait_impl,
     } = args;
     if entity_meta.append_only {
@@ -349,6 +351,12 @@ pub(super) fn emit_append_only_surface(
                     ::std::result::Result::Ok((Self::__gom_key_values(&created_pk), created_key_id, bind_values))
                 }
 
+                #[allow(unused_variables)]
+                fn __gom_validate_create_input(input: &Self::CreateInput) -> ::graphql_orm::Result<()> {
+                    #(#repository_create_temporal_checks)*
+                    ::std::result::Result::Ok(())
+                }
+
                 fn __gom_capture_state(&self) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::EntityState> {
                     Self::__gom_capture_entity_state(self)
                 }
@@ -388,6 +396,7 @@ pub(super) fn emit_append_only_surface(
 pub(super) struct CompositeMutationSurfaceInput<'a> {
     pub(super) backend: BackendKind,
     pub(super) composite_repository_mutations: bool,
+    pub(super) mssql_composite_writes: bool,
     pub(super) table_name: &'a str,
     pub(super) composite_select_columns_sql: &'a str,
     pub(super) primary_key_fields: &'a [PrimaryKeyField],
@@ -418,7 +427,8 @@ pub(super) struct CompositeMutationSurfaceInput<'a> {
     pub(super) managed_version_column: Option<&'a str>,
     pub(super) managed_version_column_option: &'a proc_macro2::TokenStream,
     pub(super) insert_binds_repo: &'a [proc_macro2::TokenStream],
-    pub(super) update_unsigned_checks: &'a [proc_macro2::TokenStream],
+    pub(super) repository_create_temporal_checks: &'a [proc_macro2::TokenStream],
+    pub(super) update_input_checks: &'a [proc_macro2::TokenStream],
     pub(super) update_assignments_repo_call: &'a proc_macro2::TokenStream,
     pub(super) repository_updated_at: &'a proc_macro2::TokenStream,
     pub(super) repository_version_assignment: &'a proc_macro2::TokenStream,
@@ -431,6 +441,7 @@ pub(super) fn emit_composite_mutation_surface(
     let CompositeMutationSurfaceInput {
         backend,
         composite_repository_mutations,
+        mssql_composite_writes,
         table_name,
         composite_select_columns_sql,
         primary_key_fields,
@@ -461,7 +472,8 @@ pub(super) fn emit_composite_mutation_surface(
         managed_version_column,
         managed_version_column_option,
         insert_binds_repo,
-        update_unsigned_checks,
+        repository_create_temporal_checks,
+        update_input_checks,
         update_assignments_repo_call,
         repository_updated_at,
         repository_version_assignment,
@@ -768,6 +780,9 @@ pub(super) fn emit_composite_mutation_surface(
                 const __GOM_INSERT_IF_ABSENT_CONFLICTS: &'static [&'static str] = &[#(#insert_if_absent_conflict_literals),*];
                 const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &[#(#create_mutation_field_literals),*];
                 const __GOM_MANAGED_VERSION_COLUMN: ::std::option::Option<&'static str> = #managed_version_column_option;
+                // SQL Server can store a temporal key in a different spelling from the
+                // caller's, so its hook IDs come from the stored row.
+                const __GOM_EVENT_ID_FROM_STORED_ROW: bool = #mssql_composite_writes;
 
                 fn __gom_entity_key(&self) -> Self::Key {
                     Self::__gom_entity_key(self)
@@ -792,8 +807,14 @@ pub(super) fn emit_composite_mutation_surface(
                 }
 
                 #[allow(unused_variables)]
+                fn __gom_validate_create_input(input: &Self::CreateInput) -> ::graphql_orm::Result<()> {
+                    #(#repository_create_temporal_checks)*
+                    ::std::result::Result::Ok(())
+                }
+
+                #[allow(unused_variables)]
                 fn __gom_validate_update_input(input: &Self::UpdateInput) -> ::graphql_orm::Result<()> {
-                    #(#update_unsigned_checks)*
+                    #(#update_input_checks)*
                     ::std::result::Result::Ok(())
                 }
 

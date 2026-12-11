@@ -6,6 +6,7 @@
 
 mod aggregate;
 mod capability_compile;
+mod changed_where;
 mod compile;
 mod diagnostics;
 mod finished_schema;
@@ -32,8 +33,8 @@ pub use options::{
 };
 pub use query::{
     AiCompactGraphqlQueryPlan, AiCompiledGraphqlQuery, AiGraphqlQueryCapability,
-    AiGraphqlQueryCapabilityCatalog, AiGraphqlQueryPlan, AiGraphqlQueryPlanCorrection,
-    AiGraphqlQueryPlanFailureCode, AiGraphqlRelationshipQueryPlan,
+    AiGraphqlQueryCapabilityCatalog, AiGraphqlQueryPageInfo, AiGraphqlQueryPlan,
+    AiGraphqlQueryPlanCorrection, AiGraphqlQueryPlanFailureCode, AiGraphqlRelationshipQueryPlan,
     AiGraphqlResultRecordCostEstimate,
 };
 pub use subscription::{
@@ -47,6 +48,8 @@ pub use subscription::{
 use aggregate::*;
 #[allow(unused_imports)]
 use capability_compile::*;
+#[allow(unused_imports)]
+use changed_where::ChangedWhere;
 #[allow(unused_imports)]
 use compile::*;
 #[allow(unused_imports)]
@@ -74,6 +77,15 @@ pub const AI_GRAPHQL_MUTATION_CAPABILITY_VERSION: u16 = 1;
 
 /// Current bounded subscription-capability contract version.
 pub const AI_GRAPHQL_SUBSCRIPTION_CAPABILITY_VERSION: u16 = 1;
+
+/// Maximum bytes of a resolver keyset cursor a continued page carries.
+///
+/// A longer end cursor ends the continuation: the page is still returned,
+/// but no later page can be requested from it.
+pub const AI_GRAPHQL_QUERY_MAXIMUM_CURSOR_BYTES: usize = 1_024;
+
+/// Maximum scalar argument leaves in one fixed-broker execute argument list.
+pub const AI_FIXED_BROKER_MAXIMUM_ARGUMENT_LEAVES: usize = 64;
 
 const JSON_SCHEMA_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
 const MAXIMUM_DESCRIPTION_BYTES: usize = 1_024;

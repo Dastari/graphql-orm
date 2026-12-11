@@ -1,8 +1,8 @@
 use super::metadata::{EntityMetadata, ParsedField};
 use super::row_decode::generate_row_field_assignment;
 use super::sql_types::{
-    chrono_temporal_type, is_bool_type, is_byte_vec_type, is_uuid_type, option_inner_type,
-    scalar_text_bind_tokens,
+    chrono_temporal_type, is_bool_type, is_byte_vec_type, is_string_type, is_uuid_type,
+    option_inner_type, scalar_text_bind_tokens,
 };
 use crate::backend::{BackendKind, backend_render_identifier_path};
 use crate::naming::graphql_field_name;
@@ -400,6 +400,7 @@ pub(super) fn projection_lookup_sql_value(
     let value = if field.meta.time_offset_datetime
         || chrono_temporal_type(ty).is_some()
         || field.meta.is_date_field
+        || (is_string_type(ty) && field.meta.filterable.as_deref() == Some("date"))
     {
         scalar_text_bind_tokens(ty, &field.meta, quote! { #argument })
     } else if is_byte_vec_type(ty) {

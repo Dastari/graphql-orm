@@ -480,7 +480,8 @@ pub(super) struct StandardWriteSurfaceInput<'a> {
     pub(super) created_pk_init: &'a proc_macro2::TokenStream,
     pub(super) prepend_pk_bind: &'a proc_macro2::TokenStream,
     pub(super) insert_binds_repo: &'a [proc_macro2::TokenStream],
-    pub(super) update_unsigned_checks: &'a [proc_macro2::TokenStream],
+    pub(super) repository_create_temporal_checks: &'a [proc_macro2::TokenStream],
+    pub(super) update_input_checks: &'a [proc_macro2::TokenStream],
     pub(super) update_client_supplied: &'a proc_macro2::TokenStream,
     pub(super) principal_key_update_reset: &'a proc_macro2::TokenStream,
     pub(super) update_assignments_repo_call: &'a proc_macro2::TokenStream,
@@ -567,7 +568,8 @@ pub(super) fn emit_standard_write_surface(
         created_pk_init,
         prepend_pk_bind,
         insert_binds_repo,
-        update_unsigned_checks,
+        repository_create_temporal_checks,
+        update_input_checks,
         update_client_supplied,
         principal_key_update_reset,
         update_assignments_repo_call,
@@ -1043,8 +1045,14 @@ pub(super) fn emit_standard_write_surface(
             }
 
             #[allow(unused_variables)]
+            fn __gom_validate_create_input(input: &Self::CreateInput) -> ::graphql_orm::Result<()> {
+                #(#repository_create_temporal_checks)*
+                ::std::result::Result::Ok(())
+            }
+
+            #[allow(unused_variables)]
             fn __gom_validate_update_input(input: &Self::UpdateInput) -> ::graphql_orm::Result<()> {
-                #(#update_unsigned_checks)*
+                #(#update_input_checks)*
                 ::std::result::Result::Ok(())
             }
 

@@ -21,7 +21,8 @@ A model definition is accepted only when all of these are true:
 
 - the stable tool ID is registered in `AiToolCatalog` with an exact logical
   GraphQL target, server-authored document, operation name, schema/document/
-  projection fingerprint, and static disclosure schema;
+  projection fingerprint, static disclosure schema, and finished SDL for
+  transient-argument validation;
 - derive-generated operations additionally carry the exact current
   `graphql-orm` catalog and operation fingerprints, select only one unaliased
   generated root, and pass an explicit host application-domain policy through
@@ -33,6 +34,12 @@ A model definition is accepted only when all of these are true:
 - approval is `None` and the descriptor is marked idempotent; and
 - provider name, description, JSON Schema, local ID, and fingerprint match the
   registered descriptor exactly.
+
+Load finished SDL from the mounted owning schema or verify it against an
+independently provisioned active owner and target fingerprint before
+registration. The runtime compares a GraphQL tool's schema fingerprint
+with the active `GraphqlExecutionTargetRegistry` pin before offering it.
+See the [production SDL provenance guidance](control-plane-production.md#resolver-operation-metadata-boundary).
 
 Canonical generated query capabilities use the descriptor-driven
 `AiGeneratedGraphqlAuthorizationPolicy` instead of one `AiToolPolicySet`

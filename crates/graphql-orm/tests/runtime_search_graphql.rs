@@ -778,11 +778,13 @@ async fn restored_rows_reset_readiness_until_a_backfill_completes() {
         Vec::<String>::new(),
         "the index is still ready, with a document for a row that is gone"
     );
+    let mut restore_source =
+        std::collections::BTreeMap::from([("gql_search_records".to_string(), rows)]);
     database
         .restore_backup_rows(
             &snapshot,
             &snapshot,
-            &std::collections::BTreeMap::from([("gql_search_records".to_string(), rows)]),
+            &mut restore_source,
             &RestoreContext::empty_database(),
         )
         .await

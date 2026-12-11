@@ -84,7 +84,7 @@ pub fn __gom_transaction_keyset<'a, T, B, F>(
 where
     T: AuthorizedKeysetEntity + FromSqlRow<B> + Clone + Send + Sync + 'static,
     B: WriteBackend,
-    F: DatabaseFilter + Send + 'a,
+    F: DatabaseFilter + Send + Sync + 'a,
 {
     Box::pin(async move {
         let order = T::KEYSET_ORDER;
@@ -105,86 +105,28 @@ where
                 .collect::<Vec<_>>(),
             uses_clock.then(|| clock.expect("validated clock above")),
         );
-        if filter.requires_in_memory_filtering(B::DIALECT) {
-            return Err(OrmPublicError::new(OrmErrorCode::InvalidInput));
-        }
-        let window = request.resolve(hook_ctx.database().pagination_config())?;
-        let mut query = EntityQuery::<T, B>::new();
-        if let Some(clock) = clock {
-            query = query.with_policy_clock(clock);
-        }
-        query = query.filter(&filter);
-        // The count includes all matching rows, regardless of the cursor.
-        let total_count = if window.include_total_count {
-            Some(
-                query
-                    .clone()
-                    .count_in_transaction(hook_ctx)
-                    .await
-                    .map_err(OrmPublicError::from)?,
-            )
+        let window = request.resolve(hook_ctx.__keyset_pagination_config())?;
+        let values = window
+            .cursor
+            .as_deref()
+            .map(|cursor| decode_keyset_cursor(cursor, &fingerprint, order.len()))
+            .transpose()?;
+        let direction = if window.backward {
+            KeysetWindowDirection::Backward
         } else {
-            None
+            KeysetWindowDirection::Forward
         };
-        let resolved_terms = order
-            .iter()
-            .map(|part| {
-                if let Some((expr, binds, nullable)) =
-                    T::render_derived_keyset_column(B::DIALECT, part.column, clock).map_err(
-                        |_| OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured),
-                    )?
-                {
-                    Ok(super::query::ResolvedKeysetTerm {
-                        expr,
-                        binds,
-                        nullable,
-                        direction: part.direction,
-                        nulls: part.nulls,
-                    })
-                } else {
-                    Ok(super::query::ResolvedKeysetTerm::physical(*part))
-                }
-            })
-            .collect::<Result<Vec<_>, OrmPublicError>>()?;
-        if let Some(cursor) = window.cursor.as_deref() {
-            let values = decode_keyset_cursor(cursor, &fingerprint, order.len())?;
-            let binds_cursor = values
-                .iter()
-                .map(|value| match value {
-                    crate::graphql::pagination::KeysetValue::Null => Ok(None),
-                    other => super::keyset_sql_value(other)
-                        .map(Some)
-                        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::CursorInvalid)),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let (predicate, binds) = super::query::render_keyset_bound_terms(
-                B::DIALECT,
-                &resolved_terms,
-                &binds_cursor,
-                query.values.len() + 1,
-                window.backward,
-            )?;
-            query = query.where_values(&predicate, binds);
-        }
-        query.order_clauses.clear();
-        query.order_values.clear();
-        for term in &resolved_terms {
-            let sort = if window.backward {
-                term.reversed().to_sort_expression()
-            } else {
-                term.to_sort_expression()
-            };
-            query.order_clauses.push(sort.clause);
-            query.order_values.push(sort.values);
-        }
-        query = query.paginate(&PageInput {
-            limit: Some(window.limit.saturating_add(1)),
-            offset: Some(0),
-        });
-        let mut entities = query
-            .fetch_all_in_transaction(hook_ctx)
-            .await
-            .map_err(OrmPublicError::from)?;
+        let (mut entities, total_count) =
+            EntityQuery::<T, B>::__fetch_keyset_window_in_transaction(
+                hook_ctx,
+                &filter,
+                clock,
+                values.as_deref(),
+                direction,
+                window.limit.saturating_add(1),
+                window.include_total_count,
+            )
+            .await?;
         let has_more = entities.len() > window.limit as usize;
         if has_more {
             entities.truncate(window.limit as usize);

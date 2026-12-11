@@ -1,4 +1,4 @@
-error: db_column `other.title` is qualified by a table other than this entity's table `records`; qualify it with this entity's table or leave it unqualified
+error: db_column must name one physical column; remove the table qualifier or enclose the entire literal dotted name in double quotes
  --> tests/ui/macro_hygiene_bad_column.rs:9:19
   |
 9 |     #[db_column = "other.title"]

@@ -188,7 +188,11 @@ keep children in the parent's scope. `from` uses the parent's Rust field names.
 Declared INSERT RLS tenant and owner columns must participate, and where both
 entities declare a tenant or owner column the bindings must pair them.
 The ORM checks that input transforms and database writes preserve these
-bindings. The normal row policies still evaluate every written row.
+bindings. For declared SQL Server temporal parent keys, the ORM derives the
+stored parent value in the child's declared type before opening the
+transaction and refuses the request if a child column would change it, for
+example by rounding to a coarser precision. The normal row policies still
+evaluate every written row.
 
 There is a total limit of 50 child rows across the lists in a single create.
 Omitted, null and empty lists produce no child writes. Invalid typed input,
@@ -891,17 +895,16 @@ let proof = hook_ctx.transient_input::<SnapshotProof>();
   before the commit, so deferred post-commit actions do not see it.
 - In catalogues it appears only as the upsert's argument and its input type.
 - The argument carries the schema directive `@transientInput`, because AI tool arguments are
-  retained with the run. The marker covers only the field argument the ORM generates. Arguments of
-  executable directives, and arguments you declare yourself on handwritten fields, are not marked
-  and not checked:
+  retained with the run. The ORM adds this marker only to the field argument it generates.
+  AI tools also check explicitly marked arguments of handwritten fields and marked input-object
+  members. This validation applies to field arguments and their input types.
   - The tool-profile compiler refuses any argument plan that maps such an argument. An upsert with
     a required transient input therefore has no profile; with an optional one, a profile never
     sends it.
-  - A loaded manifest is checked again against the owning subgraph's SDL
-    (`validate_against_finished_schema`, `AiGraphqlToolManifestSet::aggregate`,
-    `register_into_with_finished_schema`), so one written by an older compiler cannot map it.
-    `AiGraphqlToolManifest::register_into` and `from_extension_payload` do not see the SDL: a
-    manifest that this process did not compile must go through one of the three checks first.
+  - Manifest decoding, local registration and federated aggregation check the owning
+    subgraph's exact finished SDL, sourced from the mounted schema or verified against an
+    independently provisioned active owner and target fingerprint. This also applies to manifests built by older compilers
+    and standalone GraphQL descriptors registered directly with the AI tool catalog.
   - The typed mutation capability catalogue fails to compile when a mutation classified for AI
     execution (`ai_mutations(upsert = "automatic" | "approval_required")`) takes one. Leave such
     an upsert prohibited, which is the default.

@@ -28,7 +28,7 @@ pub(in crate::operations) struct UpdateInput<'a> {
     pub(in crate::operations) backend_marker: &'a TokenStream,
     pub(in crate::operations) struct_name: &'a syn::Ident,
     pub(in crate::operations) mutations_struct: &'a syn::Ident,
-    pub(in crate::operations) unsigned_checks: &'a TokenStream,
+    pub(in crate::operations) input_checks: &'a TokenStream,
     pub(in crate::operations) pk_bind_value: &'a TokenStream,
     pub(in crate::operations) update_assignments_shared_with_graphql: bool,
     pub(in crate::operations) update_assignments_graphql_call: &'a TokenStream,
@@ -81,7 +81,7 @@ pub(in crate::operations) fn update(
         backend_marker,
         struct_name,
         mutations_struct,
-        unsigned_checks,
+        input_checks,
         pk_bind_value,
         update_assignments_shared_with_graphql,
         update_assignments_graphql_call,
@@ -265,12 +265,12 @@ pub(in crate::operations) fn update(
         }
     };
 
-    let validate_update_method = if unsigned_checks.is_empty() {
+    let validate_update_method = if input_checks.is_empty() {
         quote! {}
     } else {
         quote! {
             fn __gom_validate_update(input: &Self::Input) -> ::graphql_orm::async_graphql::Result<::std::collections::HashSet<&'static str>> {
-                #unsigned_checks
+                #input_checks
                 ::std::result::Result::Ok(<Self as ::graphql_orm::__private::repository_write::GeneratedSingleKeyRepository>::__gom_client_supplied_update_fields(input))
             }
         }

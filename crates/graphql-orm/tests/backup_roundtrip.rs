@@ -145,10 +145,11 @@ async fn restore_does_not_journal_while_writes_do() -> Result<(), Box<dyn std::e
     let _ = &dest_pool;
     let dest_schema =
         dest.schema_snapshot("2026051404_backup_journal", &graphql_orm_entity_metadata());
+    let mut restore_source = rows_by_table;
     dest.restore_backup_rows(
         &snapshot_schema,
         &dest_schema,
-        &rows_by_table,
+        &mut restore_source,
         &RestoreContext::empty_database(),
     )
     .await?;
@@ -409,22 +410,27 @@ async fn full_logical_backup_restores_into_empty_database() -> Result<(), Box<dy
         .into_iter()
         .map(|(descriptor, rows)| (descriptor.table_name, rows))
         .collect::<BTreeMap<_, _>>();
+    let expected_counts = rows_by_table
+        .iter()
+        .map(|(table, rows)| (table.clone(), rows.len()))
+        .collect::<BTreeMap<_, _>>();
     let dest_snapshot = dest.schema_snapshot(
         "2026051401_backup_roundtrip",
         &graphql_orm_entity_metadata(),
     );
+    let mut restore_source = rows_by_table;
     let reports = dest
         .restore_backup_rows(
             &source_snapshot,
             &dest_snapshot,
-            &rows_by_table,
+            &mut restore_source,
             &RestoreContext::empty_database(),
         )
         .await?;
     for report in &reports {
-        let expected = rows_by_table
+        let expected = expected_counts
             .get(&report.table_name)
-            .map(Vec::len)
+            .copied()
             .unwrap_or(0);
         assert_eq!(report.rows_imported, expected);
         assert_eq!(report.rows_validated, expected);
@@ -1205,11 +1211,12 @@ async fn a_failed_table_rolls_back_the_whole_snapshot_restore()
         sqlx::query(statement).execute(&dest_pool).await?;
     }
 
+    let mut first_attempt = rows_by_table.clone();
     let error = dest
         .restore_backup_rows(
             &schema_snapshot,
             &schema_snapshot,
-            &rows_by_table,
+            &mut first_attempt,
             &RestoreContext::empty_database(),
         )
         .await
@@ -1231,10 +1238,11 @@ async fn a_failed_table_rolls_back_the_whole_snapshot_restore()
     #[cfg(feature = "postgres")]
     let allow = "DROP TRIGGER backup_rt_notes_refuse ON backup_rt_notes";
     sqlx::query(allow).execute(&dest_pool).await?;
+    let mut second_attempt = rows_by_table;
     dest.restore_backup_rows(
         &schema_snapshot,
         &schema_snapshot,
-        &rows_by_table,
+        &mut second_attempt,
         &RestoreContext::empty_database(),
     )
     .await?;
@@ -1298,7 +1306,7 @@ async fn externally_managed_database_refuses_backup_and_restore()
         until: 0,
     };
     let mut snapshot = owned.begin_consistent_snapshot().await?;
-    let rows = BTreeMap::new();
+    let mut rows = BTreeMap::new();
     let apply = RestoreContext::empty_database();
     let dry_run = RestoreContext::dry_run();
 
@@ -1315,10 +1323,10 @@ async fn externally_managed_database_refuses_backup_and_restore()
             .await
             .unwrap_err(),
         db.import_table_rows(entity, &[], &apply).await.unwrap_err(),
-        db.restore_backup_rows(&schema, &schema, &rows, &apply)
+        db.restore_backup_rows(&schema, &schema, &mut rows, &apply)
             .await
             .unwrap_err(),
-        restore_backup_rows(&db, &schema, &schema, &rows, &dry_run)
+        restore_backup_rows(&db, &schema, &schema, &mut rows, &dry_run)
             .await
             .unwrap_err(),
         db.restore_in_progress().await.unwrap_err(),
@@ -1349,5 +1357,184 @@ async fn externally_managed_database_refuses_backup_and_restore()
     .fetch_one(&pool)
     .await?;
     assert_eq!(markers, 0);
+    Ok(())
+}
+
+#[tokio::test]
+#[cfg_attr(
+    feature = "postgres",
+    ignore = "requires test-owned PostgreSQL container"
+)]
+async fn streaming_restore_requests_tables_in_order_and_rolls_back_atomically_on_late_source_error()
+-> Result<(), Box<dyn std::error::Error>> {
+    use graphql_orm::graphql::orm::BackupTableRowSource;
+
+    struct InstrumentedRowSource {
+        names: Vec<String>,
+        rows: BTreeMap<String, Vec<graphql_orm::graphql::orm::BackupRow>>,
+        fail_table: Option<String>,
+        requested_order: Vec<String>,
+    }
+
+    impl BackupTableRowSource for InstrumentedRowSource {
+        fn table_names(&self) -> Vec<String> {
+            self.names.clone()
+        }
+
+        async fn take_table_rows(
+            &mut self,
+            table_name: &str,
+        ) -> graphql_orm::Result<Option<Vec<graphql_orm::graphql::orm::BackupRow>>> {
+            self.requested_order.push(table_name.to_string());
+            if self.fail_table.as_deref() == Some(table_name) {
+                return Err(sqlx::Error::Protocol(format!(
+                    "injected streaming read failure on {table_name}"
+                )));
+            }
+            Ok(self.rows.remove(table_name))
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    let (source_pool, dest_pool) = (
+        owned_postgres::OwnedPostgres::pool("streaming-restore-source", 1).await?,
+        owned_postgres::OwnedPostgres::pool("streaming-restore-dest", 1).await?,
+    );
+    #[cfg(feature = "sqlite")]
+    let (source_pool, dest_pool) = (setup_pool().await?, setup_pool().await?);
+
+    let source = Database::new(source_pool.clone());
+    apply_schema(&source, "20261206_streaming_restore").await?;
+    let account = BackupRtAccount::insert(
+        &source,
+        CreateBackupRtAccountInput {
+            email: "stream@example.com".into(),
+            password_hash: "secret".into(),
+            reset_token: None,
+            profile: BackupProfile::default(),
+            preferences: None,
+            avatar: vec![1, 2, 3],
+            nickname: Some("stream".into()),
+            balance: Decimal::ZERO,
+            credit_limit: None,
+        },
+    )
+    .await?;
+    let note = BackupRtNote::insert(
+        &source,
+        CreateBackupRtNoteInput {
+            account_id: account.id,
+            body: "streamed note".into(),
+        },
+    )
+    .await?;
+
+    let schema =
+        source.schema_snapshot("20261206_streaming_restore", &graphql_orm_entity_metadata());
+    let mut snapshot = source.begin_consistent_snapshot().await?;
+    let mut rows_by_table = BTreeMap::new();
+    for entity in &schema.entities {
+        let rows = source.export_table_rows(&mut snapshot, entity).await?;
+        rows_by_table.insert(entity.table_name.clone(), rows);
+    }
+    drop(snapshot);
+
+    let dest = Database::new(dest_pool.clone());
+    apply_schema(&dest, "20261206_streaming_restore").await?;
+
+    // 1. Duplicate table names are refused before requesting any table rows.
+    let mut dup_source = InstrumentedRowSource {
+        names: vec![
+            "backup_rt_accounts".to_string(),
+            "backup_rt_accounts".to_string(),
+        ],
+        rows: rows_by_table.clone(),
+        fail_table: None,
+        requested_order: Vec::new(),
+    };
+    let dup_err = dest
+        .restore_backup_rows(
+            &schema,
+            &schema,
+            &mut dup_source,
+            &RestoreContext::empty_database(),
+        )
+        .await
+        .expect_err("duplicate table names must be refused");
+    assert!(dup_err.to_string().contains("more than once"), "{dup_err}");
+    assert!(dup_source.requested_order.is_empty());
+
+    // 2. Failure on table 2 (after table 1 is inserted in the transaction) rolls
+    //    back table 1 atomically, even when `table_names()` lists child before parent.
+    let mut failing_source = InstrumentedRowSource {
+        names: vec![
+            "backup_rt_notes".to_string(),
+            "backup_rt_accounts".to_string(),
+        ],
+        rows: rows_by_table.clone(),
+        fail_table: Some("backup_rt_notes".to_string()),
+        requested_order: Vec::new(),
+    };
+    let err = dest
+        .restore_backup_rows(
+            &schema,
+            &schema,
+            &mut failing_source,
+            &RestoreContext::empty_database(),
+        )
+        .await
+        .expect_err("table 2 streaming read failure must abort restore");
+    assert!(
+        err.to_string()
+            .contains("injected streaming read failure on backup_rt_notes"),
+        "{err}"
+    );
+    assert_eq!(
+        failing_source.requested_order,
+        vec![
+            "backup_rt_accounts".to_string(),
+            "backup_rt_notes".to_string(),
+        ],
+        "restore must stream tables in parent-first restore_order"
+    );
+    for table in ["backup_rt_accounts", "backup_rt_notes"] {
+        let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one(&dest_pool)
+            .await?;
+        assert_eq!(count, 0, "{table} must be rolled back atomically");
+    }
+
+    // 3. Without the fault, the same streaming source commits both tables atomically.
+    let mut ok_source = InstrumentedRowSource {
+        names: vec![
+            "backup_rt_notes".to_string(),
+            "backup_rt_accounts".to_string(),
+        ],
+        rows: rows_by_table,
+        fail_table: None,
+        requested_order: Vec::new(),
+    };
+    let reports = dest
+        .restore_backup_rows(
+            &schema,
+            &schema,
+            &mut ok_source,
+            &RestoreContext::empty_database(),
+        )
+        .await?;
+    assert_eq!(
+        ok_source.requested_order,
+        vec![
+            "backup_rt_accounts".to_string(),
+            "backup_rt_notes".to_string(),
+        ]
+    );
+    assert_eq!(reports.len(), 2);
+    assert!(
+        BackupRtAccount::get(&dest_pool, &account.id)
+            .await?
+            .is_some()
+    );
+    assert!(BackupRtNote::get(&dest_pool, &note.id).await?.is_some());
     Ok(())
 }

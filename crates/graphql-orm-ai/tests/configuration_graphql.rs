@@ -217,14 +217,16 @@ impl AiConfigurationService for ConfigurationService {
 }
 
 fn principal() -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: "admin-1".to_owned(),
-        session_id: Uuid::from_u128(1),
-        roles: vec!["admin".to_owned()],
-        scopes: vec!["ai:configure".to_owned()],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata::default(),
-    })
+    AuthPrincipal::from(
+        AuthUser::new("admin-1".to_owned(), Uuid::from_u128(1))
+            .with_roles(vec!["admin".to_owned()])
+            .with_scopes(vec!["ai:configure".to_owned()])
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 #[tokio::test]

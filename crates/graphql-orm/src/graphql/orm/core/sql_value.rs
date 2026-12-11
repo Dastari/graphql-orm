@@ -1,4 +1,5 @@
 use super::decimal::{DecimalDef, DecimalValue};
+use crate::temporal::{CalendarDate, CivilDateTime};
 
 /// Runtime SQL bind value used by generated queries and mutation helpers.
 ///
@@ -69,6 +70,47 @@ pub(crate) enum MssqlParameterType {
     SmallInt,
     TinyInt,
     UnsignedOverflow,
+    #[cfg(feature = "_mssql")]
+    Temporal(MssqlTemporalType),
+    #[cfg(feature = "_mssql")]
+    TemporalText,
+}
+
+#[cfg(feature = "_mssql")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MssqlTemporalType {
+    Date,
+    DateTime(Option<u8>),
+    DateTimeOffset(Option<u8>),
+    Time(Option<u8>),
+    LegacyDateTime,
+    SmallDateTime,
+}
+
+#[cfg(feature = "_mssql")]
+impl MssqlTemporalType {
+    pub(crate) fn from_column_type(sql_type: &str) -> Option<Self> {
+        let (base, scale) = sql_type
+            .split_once('(')
+            .map_or((sql_type, None), |(base, scale)| {
+                (
+                    base,
+                    scale
+                        .strip_suffix(')')
+                        .and_then(|scale| scale.parse::<u8>().ok())
+                        .filter(|scale| *scale <= 7),
+                )
+            });
+        match base {
+            "DATE" => Some(Self::Date),
+            "DATETIME" => Some(Self::LegacyDateTime),
+            "SMALLDATETIME" => Some(Self::SmallDateTime),
+            "DATETIME2" => Some(Self::DateTime(scale)),
+            "DATETIMEOFFSET" => Some(Self::DateTimeOffset(scale)),
+            "TIME" => Some(Self::Time(scale)),
+            _ => None,
+        }
+    }
 }
 
 impl MssqlTypedValue {
@@ -83,6 +125,13 @@ impl MssqlTypedValue {
 }
 
 impl SqlValue {
+    /// Check generated temporal inputs before a statement or mutation hook runs.
+    #[cfg(feature = "_mssql")]
+    #[doc(hidden)]
+    pub fn validate_mssql_temporal(text: &str, sql_type: &str, field: &str) -> crate::Result<()> {
+        crate::db::mssql::validate_temporal_write(text, sql_type, field)
+    }
+
     /// Carry a canonical SQL Server integer declaration into the driver binder.
     #[doc(hidden)]
     pub fn with_mssql_type(self, sql_type: &str) -> Self {
@@ -102,6 +151,30 @@ impl SqlValue {
             }),
             None => self,
         }
+    }
+
+    /// Apply a physical SQL Server column declaration to a write or row identity.
+    #[cfg(feature = "_mssql")]
+    #[doc(hidden)]
+    pub fn with_mssql_write_type(self, sql_type: &str) -> Self {
+        use MssqlParameterType::{Temporal, TemporalText};
+
+        let parameter_type = match MssqlTemporalType::from_column_type(sql_type) {
+            Some(kind) => Temporal(kind),
+            None if matches!(&self, Self::Temporal(_))
+                && matches!(
+                    sql_type.split('(').next().unwrap_or_default(),
+                    "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "TEXT" | "NTEXT"
+                ) =>
+            {
+                TemporalText
+            }
+            None => return self.with_mssql_type(sql_type),
+        };
+        Self::MssqlTyped(MssqlTypedValue {
+            value: Box::new(self),
+            parameter_type,
+        })
     }
 
     /// Convert an unsigned SQL Server operand without wrapping through BIGINT.
@@ -168,18 +241,20 @@ impl SqlValue {
 
 /// A temporal parameter with the text spelling used by compatibility binds.
 ///
-/// Construct one with [`SqlValue::from`] for a chrono or enabled `time` value or
-/// [`SqlValue::temporal_text`] for an explicitly temporal text field.
+/// Construct one with `SqlValue::from` for an enabled `chrono` or `time` value
+/// or [`SqlValue::temporal_text`] for an explicitly temporal text field.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TemporalValue {
-    kind: TemporalKind,
+    parameter: TemporalParameter,
     text: TemporalText,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum TemporalText {
     Input(String),
-    Chrono(String),
+    #[cfg(any(feature = "chrono", feature = "time"))]
+    Typed(String),
+    NativeTimestamp(String),
     #[cfg(feature = "time")]
     TimeOffset {
         text: String,
@@ -187,46 +262,76 @@ enum TemporalText {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TemporalParameter {
+    Date(CalendarDate),
+    DateTime(CivilDateTime, bool),
+    DateTimeOffset(crate::temporal::Timestamp),
+    Unparsed,
+}
+
 /// Parsed type of a temporal parameter.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TemporalKind {
     /// Calendar date.
-    Date(chrono::NaiveDate),
+    Date,
     /// Timestamp without an offset.
-    DateTime(chrono::NaiveDateTime),
+    DateTime,
     /// Timestamp with a fixed offset.
-    DateTimeOffset(chrono::DateTime<chrono::FixedOffset>),
+    DateTimeOffset,
     /// Text accepted by compatibility binds that has no supported native representation.
     Unparsed,
 }
 
 impl TemporalValue {
-    /// Return the parsed temporal type and value.
+    /// Return the parsed temporal type.
     pub fn kind(&self) -> &TemporalKind {
-        &self.kind
+        match self.parameter {
+            TemporalParameter::Date(_) => &TemporalKind::Date,
+            TemporalParameter::DateTime(..) => &TemporalKind::DateTime,
+            TemporalParameter::DateTimeOffset(_) => &TemporalKind::DateTimeOffset,
+            TemporalParameter::Unparsed => &TemporalKind::Unparsed,
+        }
     }
 
     /// Return the spelling used by text-compatible binders.
     pub fn as_text(&self) -> &str {
+        self.text()
+    }
+
+    fn text(&self) -> &String {
         match &self.text {
-            TemporalText::Input(text) | TemporalText::Chrono(text) => text,
+            TemporalText::Input(text) | TemporalText::NativeTimestamp(text) => text,
+            #[cfg(any(feature = "chrono", feature = "time"))]
+            TemporalText::Typed(text) => text,
             #[cfg(feature = "time")]
             TemporalText::TimeOffset { text, .. } => text,
         }
     }
 
-    pub(crate) fn text_capacity(&self) -> usize {
-        match &self.text {
-            TemporalText::Input(text) | TemporalText::Chrono(text) => text.capacity(),
-            #[cfg(feature = "time")]
-            TemporalText::TimeOffset { text, .. } => text.capacity(),
+    #[cfg(feature = "postgres")]
+    pub(crate) fn native_timestamp(&self) -> Option<crate::temporal::PgTimestamp> {
+        match (&self.text, self.parameter) {
+            (TemporalText::NativeTimestamp(_), TemporalParameter::DateTimeOffset(value)) => {
+                Some(crate::temporal::PgTimestamp(value))
+            }
+            _ => None,
         }
+    }
+
+    pub(crate) fn text_capacity(&self) -> usize {
+        self.text().capacity()
     }
 
     #[cfg(feature = "_mssql")]
     pub(crate) fn is_typed(&self) -> bool {
         !matches!(self.text, TemporalText::Input(_))
+    }
+
+    #[cfg(feature = "_mssql")]
+    pub(crate) fn parameter(&self) -> TemporalParameter {
+        self.parameter
     }
 
     #[cfg(all(feature = "time", any(feature = "sqlite", feature = "postgres")))]
@@ -239,84 +344,106 @@ impl TemporalValue {
 }
 
 impl SqlValue {
+    pub(in crate::graphql::orm) fn native_timestamp(
+        text: String,
+        value: crate::temporal::Timestamp,
+    ) -> Self {
+        Self::Temporal(TemporalValue {
+            parameter: TemporalParameter::DateTimeOffset(value),
+            text: TemporalText::NativeTimestamp(text),
+        })
+    }
+
+    #[cfg(any(feature = "chrono", feature = "time"))]
+    fn typed_temporal(parameter: TemporalParameter, text: String) -> Self {
+        Self::Temporal(TemporalValue {
+            parameter,
+            text: TemporalText::Typed(text),
+        })
+    }
+
     /// Construct a parameter from an explicitly temporal text field or filter.
     ///
     /// The original text is retained. SQL Server native binding requires an
     /// ISO date or an ISO timestamp with seconds and an optional offset.
     pub fn temporal_text(text: String) -> Self {
-        let value = text.trim();
-        let naive = value.strip_suffix(" UTC").unwrap_or(value);
-        use crate::temporal;
-
-        let date = temporal::parse_date(value)
-            .and_then(temporal::to_chrono_date)
-            .or_else(|| value.parse().ok());
-        let kind = if let Some(date) = date {
-            TemporalKind::Date(date)
-        } else if let Some(date_time) = temporal::parse_relaxed_timestamp(value)
-            .ok()
-            .and_then(temporal::Timestamp::to_chrono)
-        {
-            TemporalKind::DateTimeOffset(date_time)
-        } else if let Some(date_time) = temporal::parse_naive(naive, b'T')
-            .or_else(|| temporal::parse_naive(naive, b' '))
-            .and_then(|value| temporal::to_chrono_naive(value, false))
-            .or_else(|| naive.parse().ok())
-            .or_else(|| chrono::NaiveDateTime::parse_from_str(naive, "%Y-%m-%d %H:%M:%S%.f").ok())
-        {
-            TemporalKind::DateTime(date_time)
-        } else {
-            TemporalKind::Unparsed
-        };
         Self::Temporal(TemporalValue {
-            kind,
+            parameter: TemporalParameter::from_text(&text),
             text: TemporalText::Input(text),
         })
     }
 }
 
+impl TemporalParameter {
+    pub(crate) fn from_text(text: &str) -> Self {
+        use crate::temporal;
+
+        let value = text.trim();
+        let naive = value.strip_suffix(" UTC").unwrap_or(value);
+        if let Some(date) = temporal::parse_legacy_date(value, true) {
+            Self::Date(date)
+        } else if let Ok(stamp) = temporal::parse_relaxed_timestamp(value) {
+            Self::DateTimeOffset(stamp)
+        } else if let Some((stamp, leap)) = temporal::parse_naive(naive, 'T', true)
+            .or_else(|| temporal::parse_naive(naive, ' ', false))
+        {
+            Self::DateTime(stamp, leap)
+        } else {
+            Self::Unparsed
+        }
+    }
+}
+
+#[cfg(feature = "chrono")]
 impl From<chrono::NaiveDate> for SqlValue {
     fn from(date: chrono::NaiveDate) -> Self {
-        Self::Temporal(TemporalValue {
-            kind: TemporalKind::Date(date),
-            text: TemporalText::Chrono(date.to_string()),
-        })
+        Self::typed_temporal(
+            TemporalParameter::Date(crate::temporal::chrono_date(date)),
+            date.to_string(),
+        )
     }
 }
 
+#[cfg(feature = "chrono")]
 impl From<chrono::NaiveDateTime> for SqlValue {
     fn from(date_time: chrono::NaiveDateTime) -> Self {
-        Self::Temporal(TemporalValue {
-            kind: TemporalKind::DateTime(date_time),
-            text: TemporalText::Chrono(date_time.to_string()),
-        })
+        let (stamp, leap) = crate::temporal::chrono_naive(date_time);
+        Self::typed_temporal(
+            TemporalParameter::DateTime(stamp, leap),
+            date_time.to_string(),
+        )
     }
 }
 
+#[cfg(feature = "chrono")]
 impl From<chrono::DateTime<chrono::Utc>> for SqlValue {
     fn from(date_time: chrono::DateTime<chrono::Utc>) -> Self {
-        Self::Temporal(TemporalValue {
-            kind: TemporalKind::DateTime(date_time.naive_utc()),
-            text: TemporalText::Chrono(date_time.to_string()),
-        })
+        let (stamp, leap) = crate::temporal::chrono_naive(date_time.naive_utc());
+        Self::typed_temporal(
+            TemporalParameter::DateTime(stamp, leap),
+            date_time.to_string(),
+        )
     }
 }
 
+#[cfg(feature = "chrono")]
 impl From<chrono::DateTime<chrono::FixedOffset>> for SqlValue {
     fn from(date_time: chrono::DateTime<chrono::FixedOffset>) -> Self {
-        Self::Temporal(TemporalValue {
-            kind: TemporalKind::DateTimeOffset(date_time),
-            text: TemporalText::Chrono(date_time.to_string()),
-        })
+        Self::typed_temporal(
+            TemporalParameter::DateTimeOffset(crate::temporal::Timestamp::from_chrono(date_time)),
+            date_time.to_string(),
+        )
     }
 }
 
 #[cfg(feature = "time")]
 impl From<time::Date> for SqlValue {
     fn from(date: time::Date) -> Self {
-        match crate::temporal::to_chrono_date(date) {
-            Some(date) => Self::from(date),
-            None => Self::temporal_text(crate::temporal::display_date(date)),
+        let text = crate::temporal::display_date(date);
+        if crate::temporal::legacy_year(date.year()) {
+            Self::typed_temporal(TemporalParameter::Date(CalendarDate::from_time(date)), text)
+        } else {
+            Self::temporal_text(text)
         }
     }
 }
@@ -324,9 +451,13 @@ impl From<time::Date> for SqlValue {
 #[cfg(feature = "time")]
 impl From<time::PrimitiveDateTime> for SqlValue {
     fn from(value: time::PrimitiveDateTime) -> Self {
-        match crate::temporal::to_chrono_naive(value, false) {
-            Some(value) => Self::from(value),
-            None => Self::temporal_text(value.to_string()),
+        if crate::temporal::legacy_year(value.year()) {
+            Self::typed_temporal(
+                TemporalParameter::DateTime(CivilDateTime::from_time(value), false),
+                crate::temporal::time_datetime_text(value),
+            )
+        } else {
+            Self::temporal_text(value.to_string())
         }
     }
 }
@@ -334,23 +465,20 @@ impl From<time::PrimitiveDateTime> for SqlValue {
 #[cfg(feature = "time")]
 impl From<time::OffsetDateTime> for SqlValue {
     fn from(value: time::OffsetDateTime) -> Self {
-        let kind = chrono::DateTime::from_timestamp(value.unix_timestamp(), value.nanosecond())
-            .zip(chrono::FixedOffset::east_opt(
-                value.offset().whole_seconds(),
-            ))
-            .map_or(TemporalKind::Unparsed, |(utc, offset)| {
-                TemporalKind::DateTimeOffset(utc.with_timezone(&offset))
-            });
-        let text = match &kind {
-            TemporalKind::DateTimeOffset(stamp)
-                if crate::temporal::to_chrono_date(value.date()).is_some() =>
-            {
-                stamp.to_string()
-            }
-            _ => value.to_string(),
+        use crate::temporal;
+
+        let stamp = temporal::Timestamp::from_offset_datetime(value);
+        let text = if stamp.is_some() && temporal::legacy_year(value.year()) {
+            temporal::time_offset_text(value)
+        } else {
+            value.to_string()
         };
+        let parameter = stamp.map_or(
+            TemporalParameter::Unparsed,
+            TemporalParameter::DateTimeOffset,
+        );
         Self::Temporal(TemporalValue {
-            kind,
+            parameter,
             text: TemporalText::TimeOffset { text, value },
         })
     }

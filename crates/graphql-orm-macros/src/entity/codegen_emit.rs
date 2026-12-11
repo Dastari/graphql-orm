@@ -2,19 +2,22 @@ use super::codegen::{EntityCodegenAccum, EntityCodegenContext, generate_complex_
 use super::codegen_traits::{emit_full_entity_traits, emit_schema_only_entity_traits};
 use super::entity_attrs::{bounded_generated_identifier, has_repository_entity_attribute};
 use super::helpers::{
-    implicit_id_db_column, mssql_bare_default_sort, order_field_variant, primary_key_default_sort,
+    DefaultSort, implicit_id_db_column, order_field_variant, primary_key_default_sort,
+    render_default_sort,
 };
 use super::metadata::ParsedField;
 use super::policy_rls::schema_policy_tokens;
 use super::projections::generate_projection_definitions;
 use super::sql_types::is_byte_vec_type;
-use crate::backend::{BackendKind, backend_quote_identifier_path};
+use crate::backend::{BackendKind, backend_quote_identifier_path, backend_render_identifier_path};
 use crate::naming::graphql_field_name;
 use proc_macro2::TokenStream;
 use quote::quote;
 
 pub(super) struct EntityEmitParts {
     pub(super) default_sort: String,
+    pub(super) default_sort_terms: Vec<TokenStream>,
+    pub(super) has_spatial_fields: bool,
     pub(super) primary_key: String,
     pub(super) primary_key_literals: Vec<syn::LitStr>,
     pub(super) schema_policy_const: TokenStream,
@@ -81,6 +84,8 @@ pub(super) fn emit_entity_tokens(
         ref projected_column_names,
         ref mssql_parameter_types,
         ref mut primary_key_cols,
+        ref mut primary_key_declarations,
+        ref persisted_columns,
         ref search_field_defs,
         ref search_json_path_defs,
         ref search_relation_defs,
@@ -94,6 +99,7 @@ pub(super) fn emit_entity_tokens(
         ref managed_version_api_name,
         ref sensitive_json_keys,
         ref persisted_field_rust_names,
+        ref search_document_field_names,
         ref search_relation_traversal_checks,
         ref search_relation_hit_checks,
         ref mut subscription_field_policy_arms,
@@ -114,17 +120,46 @@ pub(super) fn emit_entity_tokens(
         // column so a `db_column` rename reaches every key consumer.
         let implicit_key = implicit_id_db_column(parsed_fields).unwrap_or_else(|| "id".to_string());
         primary_key_cols.push(backend_quote_identifier_path(backend, &implicit_key));
+        primary_key_declarations.push(implicit_key);
     }
     // An omitted default sort orders by every primary-key column, in
     // declaration order. A key that is not named `id` must not fall back to a
     // literal `id` column (#404).
-    let default_sort = match entity_meta.default_sort.as_deref() {
-        Some(raw) if backend == BackendKind::Mssql && !raw.chars().any(char::is_whitespace) => {
-            mssql_bare_default_sort(raw)
-        }
-        Some(raw) => raw.to_string(),
-        None => primary_key_default_sort(backend, primary_key_cols),
+    let DefaultSort {
+        sql: default_sort,
+        terms,
+    } = match &entity_meta.default_sort {
+        Some(literal) => render_default_sort(backend, raw_table_name, literal, persisted_columns)?,
+        None => DefaultSort {
+            sql: primary_key_default_sort(backend, primary_key_cols),
+            terms: primary_key_declarations
+                .iter()
+                .zip(primary_key_cols.iter())
+                .map(|(column, key)| {
+                    (
+                        column.clone(),
+                        backend_render_identifier_path(backend, key),
+                        false,
+                    )
+                })
+                .collect(),
+        },
     };
+    let default_sort_terms = terms
+        .iter()
+        .map(|(column, expression, descending)| {
+            quote! {
+                ::graphql_orm::graphql::orm::DefaultSortTerm {
+                    column: #column,
+                    expression: #expression,
+                    descending: #descending,
+                }
+            }
+        })
+        .collect::<Vec<_>>();
+    let has_spatial_fields = parsed_fields.iter().any(|parsed| {
+        !parsed.meta.is_relation && !parsed.meta.skip_db && parsed.meta.spatial.is_some()
+    });
     let primary_key = primary_key_cols.first().map(String::as_str).unwrap_or("id");
     let primary_key_literals: Vec<syn::LitStr> = primary_key_cols
         .iter()
@@ -574,8 +609,11 @@ pub(super) fn emit_entity_tokens(
 
                 impl #struct_name {
                     #[doc(hidden)]
+                    pub const __GOM_GENERATED_RELATION_FIELDS: &'static [&'static str] = &[];
+
+                    #[doc(hidden)]
                     pub fn __gom_generated_relation_fields() -> &'static [&'static str] {
-                        &[]
+                        Self::__GOM_GENERATED_RELATION_FIELDS
                     }
                 }
             }
@@ -619,8 +657,11 @@ pub(super) fn emit_entity_tokens(
 
             impl #struct_name {
                 #[doc(hidden)]
+                pub const __GOM_GENERATED_RELATION_FIELDS: &'static [&'static str] = &[];
+
+                #[doc(hidden)]
                 pub fn __gom_generated_relation_fields() -> &'static [&'static str] {
-                    &[]
+                    Self::__GOM_GENERATED_RELATION_FIELDS
                 }
             }
         }
@@ -715,6 +756,10 @@ pub(super) fn emit_entity_tokens(
             #[doc(hidden)]
             pub const __GOM_PERSISTED_FIELD_NAMES: &'static [&'static str] =
                 &[#(#persisted_field_rust_names),*];
+            /// Persisted Rust fields eligible for generated relation search documents.
+            #[doc(hidden)]
+            pub const __GOM_SEARCH_DOCUMENT_FIELD_NAMES: &'static [&'static str] =
+                &[#(#search_document_field_names),*];
             /// Canonical backend name this entity was derived for, used by
             /// `compose_schema_roots!` to refuse backend reinterpretation.
             #[doc(hidden)]
@@ -744,6 +789,8 @@ pub(super) fn emit_entity_tokens(
     let primary_key = primary_key.to_owned();
     let parts = EntityEmitParts {
         default_sort,
+        default_sort_terms,
+        has_spatial_fields,
         primary_key,
         primary_key_literals,
         schema_policy_const,

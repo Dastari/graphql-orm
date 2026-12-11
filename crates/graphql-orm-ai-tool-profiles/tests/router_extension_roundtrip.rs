@@ -208,7 +208,7 @@ fn complex_manifest_survives_canonical_descriptor_extension_roundtrip() {
         .find(|extension| extension.name == AI_GRAPHQL_TOOL_MANIFEST_EXTENSION_NAME)
         .expect("tool manifest extension should be present");
     let decoded_manifest =
-        AiGraphqlToolManifest::from_extension_payload(transported.payload.clone())
+        AiGraphqlToolManifest::from_extension_payload(transported.payload.clone(), FINISHED_SDL)
             .expect("canonical router transport must preserve the manifest");
     assert_eq!(decoded_manifest, manifest);
 }
@@ -225,7 +225,7 @@ fn arbitrary_recursive_object_key_reordering_preserves_fingerprints() {
         serde_json::to_vec(&reordered).expect("reordered payload should encode"),
         "preserve_order must make this a meaningful transport-order test",
     );
-    let decoded = AiGraphqlToolManifest::from_extension_payload(reordered)
+    let decoded = AiGraphqlToolManifest::from_extension_payload(reordered, FINISHED_SDL)
         .expect("object-key order must not change validation");
     assert_eq!(decoded.fingerprint, manifest.fingerprint);
     assert_eq!(
@@ -236,8 +236,8 @@ fn arbitrary_recursive_object_key_reordering_preserves_fingerprints() {
     let mut tampered = payload;
     let mut legacy = tampered.clone();
     legacy["version"] = Value::from(1);
-    assert!(AiGraphqlToolManifest::from_extension_payload(legacy).is_err());
+    assert!(AiGraphqlToolManifest::from_extension_payload(legacy, FINISHED_SDL).is_err());
 
     tampered["entries"][0]["descriptor"]["maximum_result_bytes"] = Value::from(1);
-    assert!(AiGraphqlToolManifest::from_extension_payload(tampered).is_err());
+    assert!(AiGraphqlToolManifest::from_extension_payload(tampered, FINISHED_SDL).is_err());
 }

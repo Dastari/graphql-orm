@@ -9,7 +9,10 @@ use super::metadata::{
     RelationInternalKey, RelationOrderAggregateMetadata, RelationServerOnlyKey,
     SearchFieldMetadata, SearchJsonPathMetadata, SearchRelationMetadata, SpatialFieldMetadata,
 };
-use super::sql_types::{option_inner_type, parse_mssql_type, type_path_last_ident};
+use super::sql_types::{
+    chrono_temporal_type, is_mssql_string_type, is_temporal_annotation, option_inner_type,
+    parse_mssql_type, type_path_last_ident,
+};
 use super::visibility::{InternalKeySide, skip_foreign_option};
 use crate::Meta;
 use crate::naming::graphql_field_name;
@@ -157,7 +160,9 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                     })?;
                 }
                 "graphql_orm" => {
+                    let mut saw_option = false;
                     attr.parse_nested_meta(|nested| {
+                        saw_option = true;
                         if nested.path.is_ident("private") {
                             meta.is_private = true;
                             meta.read = false;
@@ -165,6 +170,9 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             meta.order = false;
                             meta.subscribe = false;
                             meta.skip_input = true;
+                        } else if nested.path.is_ident("allow_search_document") {
+                            meta.allow_search_document = true;
+                            meta.allow_search_document_span = Some(nested.path.span());
                         } else if nested.path.is_ident("propagate_change_action") {
                             return Err(nested.error("propagate_change_action belongs inside #[relation(...)]"));
                         } else if nested.path.is_ident("sensitive") {
@@ -408,7 +416,10 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             let lit: syn::LitBool = value.parse()?;
                             meta.auto_generated = Some(lit.value);
                         } else if nested.path.is_ident("searchable") {
-                            let mut search = SearchFieldMetadata::default();
+                            let mut search = SearchFieldMetadata {
+                                span: nested.path.span(),
+                                ..SearchFieldMetadata::default()
+                            };
                             nested.parse_nested_meta(|search_meta| {
                                 if search_meta.path.is_ident("weight") {
                                     let value = search_meta.value()?;
@@ -434,7 +445,10 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             })?;
                             meta.search = Some(search);
                         } else if nested.path.is_ident("search_json") {
-                            let mut search_json = SearchJsonPathMetadata::default();
+                            let mut search_json = SearchJsonPathMetadata {
+                                span: nested.path.span(),
+                                ..SearchJsonPathMetadata::default()
+                            };
                             nested.parse_nested_meta(|search_meta| {
                                 if search_meta.path.is_ident("path") {
                                     let value = search_meta.value()?;
@@ -468,7 +482,10 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             }
                             meta.search_json.push(search_json);
                         } else if nested.path.is_ident("search_relation") {
-                            let mut search_relation = SearchRelationMetadata::default();
+                            let mut search_relation = SearchRelationMetadata {
+                                span: nested.path.span(),
+                                ..SearchRelationMetadata::default()
+                            };
                             nested.parse_nested_meta(|search_meta| {
                                 if search_meta.path.is_ident("fields") {
                                     let value = search_meta.value()?;
@@ -585,12 +602,22 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                                 return Err(nested.error("duplicate sort_column option"));
                             }
                             meta.sort_column_span = Some(lit.span());
+                        } else {
+                            return Err(nested.error("unsupported field graphql_orm option"));
                         }
                         Ok(())
                     })?;
+                    if !saw_option {
+                        return Err(syn::Error::new_spanned(
+                            attr,
+                            "graphql_orm requires at least one field option",
+                        ));
+                    }
                 }
                 "backup" => {
+                    let mut saw_option = false;
                     attr.parse_nested_meta(|nested| {
+                        saw_option = true;
                         let policy = ["include", "exclude", "redact"]
                             .into_iter()
                             .find(|policy| nested.path.is_ident(policy))
@@ -604,6 +631,12 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                         }
                         Ok(())
                     })?;
+                    if !saw_option {
+                        return Err(syn::Error::new_spanned(
+                            attr,
+                            "backup requires include, exclude, or redact",
+                        ));
+                    }
                 }
                 "serde" => {
                     attr.parse_nested_meta(|nested| {
@@ -644,24 +677,46 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                     })?;
                 }
                 "primary_key" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(attr, "expected #[primary_key]"));
+                    }
                     meta.is_primary_key = true;
                 }
-                "filterable" => {
-                    if let Meta::List(_) = &attr.meta {
+                "filterable" => match &attr.meta {
+                    Meta::Path(_) => {
+                        meta.filterable = Some("string".to_string());
+                    }
+                    Meta::List(_) => {
+                        let mut filter_type = None;
                         attr.parse_nested_meta(|nested| {
                             if nested.path.is_ident("type") {
+                                if filter_type.is_some() {
+                                    return Err(
+                                        nested.error("filterable type may only be declared once")
+                                    );
+                                }
                                 let value = nested.value()?;
                                 let lit: syn::LitStr = value.parse()?;
-                                meta.filterable = Some(lit.value());
+                                filter_type = Some(lit.value());
                                 Ok(())
                             } else {
                                 Err(nested.error("unsupported filterable option; expected type"))
                             }
                         })?;
-                    } else {
-                        meta.filterable = Some("string".to_string());
+                        meta.filterable = Some(filter_type.ok_or_else(|| {
+                            syn::Error::new_spanned(
+                                attr,
+                                "expected #[filterable] or #[filterable(type = \"...\")]",
+                            )
+                        })?);
                     }
-                }
+                    Meta::NameValue(_) => {
+                        return Err(syn::Error::new_spanned(
+                            attr,
+                            "expected #[filterable] or #[filterable(type = \"...\")]",
+                        ));
+                    }
+                },
                 "subscription_filterable" => {
                     if !matches!(attr.meta, Meta::Path(_)) {
                         return Err(syn::Error::new_spanned(
@@ -672,9 +727,15 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                     meta.subscription_filterable = true;
                 }
                 "sortable" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(attr, "expected #[sortable]"));
+                    }
                     meta.sortable = true;
                 }
                 "unique" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(attr, "expected #[unique]"));
+                    }
                     meta.unique = true;
                 }
                 "db_column" => {
@@ -686,6 +747,11 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                     {
                         meta.db_column = Some(lit.value());
                         meta.db_column_span = Some(lit.span());
+                    } else {
+                        return Err(syn::Error::new_spanned(
+                            attr,
+                            "expected #[db_column = \"...\"] or #[graphql_orm(db_column = \"...\")]",
+                        ));
                     }
                 }
                 "relation" => {
@@ -891,21 +957,35 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                     })?;
                 }
                 "skip_db" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(attr, "expected #[skip_db]"));
+                    }
                     meta.skip_db = true;
                 }
                 "date_field" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(attr, "expected #[date_field]"));
+                    }
                     meta.is_date_field = true;
                 }
                 "boolean_field" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(attr, "expected #[boolean_field]"));
+                    }
                     meta.is_boolean_field = true;
                 }
                 "json_field" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(attr, "expected #[json_field]"));
+                    }
                     meta.is_json_field = true;
                     meta.filter = false;
                     meta.order = false;
                 }
                 "transform" => {
+                    let mut saw_option = false;
                     attr.parse_nested_meta(|nested| {
+                        saw_option = true;
                         if nested.path.is_ident("write") {
                             let name = field.ident.as_ref().map(ToString::to_string).unwrap_or_default();
                             return Err(syn::Error::new_spanned(
@@ -922,9 +1002,26 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                         }
                         Ok(())
                     })?;
+                    if !saw_option {
+                        return Err(syn::Error::new_spanned(
+                            attr,
+                            "transform requires read = \"...\"",
+                        ));
+                    }
                 }
                 "input_only" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(attr, "expected #[input_only]"));
+                    }
                     meta.input_only = true;
+                }
+                "index" | "unique_index" => {
+                    return Err(syn::Error::new_spanned(
+                        attr,
+                        format!(
+                            "standalone #[{ident}] is not supported; declare {ident}(...) inside #[graphql_entity(...)] or #[repository_entity(...)]"
+                        ),
+                    ));
                 }
                 _ => {}
             }
@@ -961,6 +1058,18 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
     }
 
     let field_type = option_inner_type(&field.ty).unwrap_or(&field.ty);
+    if !cfg!(feature = "chrono")
+        && !meta.skip_db
+        && !meta.is_relation
+        && !meta.is_json_field
+        && chrono_temporal_type(field_type).is_some()
+        && !meta.mssql_type.as_deref().is_some_and(is_mssql_string_type)
+    {
+        return Err(syn::Error::new_spanned(
+            &field.ty,
+            "persisted chrono fields require the graphql-orm chrono feature",
+        ));
+    }
     if meta.time_offset_datetime
         && (!type_path_last_ident(field_type).is_some_and(|name| name == "OffsetDateTime")
             || meta.skip_db
@@ -980,28 +1089,25 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
     }
     if let Some(sql_type) = &meta.mssql_type {
         let field_kind = type_path_last_ident(field_type).map(|name| name.to_string());
-        let compatible = if sql_type.contains("VARCHAR(") {
-            field_kind.as_deref() == Some("String")
-        } else {
-            matches!(
+        let is_string_storage = is_mssql_string_type(sql_type);
+        let compatible = is_string_storage
+            || matches!(
                 field_kind.as_deref(),
                 Some(
                     "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
                 )
-            )
-        };
+            );
         if !compatible
             || meta.skip_db
             || meta.is_relation
             || meta.is_boolean_field
             || meta.is_json_field
-            || meta.is_date_field
-            || meta.filterable.as_deref() == Some("date")
+            || (!is_string_storage && is_temporal_annotation(&meta))
             || meta.spatial.is_some()
         {
             return Err(syn::Error::new_spanned(
                 field,
-                "mssql_type requires a persisted String for VARCHAR/NVARCHAR or an integer for TINYINT/SMALLINT/INT/BIGINT",
+                "mssql_type requires a persisted String for text or temporal columns, or an integer for TINYINT/SMALLINT/INT/BIGINT",
             ));
         }
     }

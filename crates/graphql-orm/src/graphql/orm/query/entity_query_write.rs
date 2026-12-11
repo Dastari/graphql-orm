@@ -66,7 +66,7 @@ where
     /// residual in-memory predicates. Rows are never dropped, so a caller can
     /// count every candidate it read.
     fn decode_candidates(&self, rows: &[B::Row]) -> crate::Result<Vec<(T, bool)>> {
-        let calendar_today = crate::temporal::calendar_today();
+        let calendar_today = super::super::CalendarDate::today_utc();
         rows.iter()
             .map(|row| {
                 let entity = T::from_row(row)?;
@@ -118,7 +118,9 @@ where
         if expected == Some(0) {
             return Ok(Vec::new());
         }
-        let rows = context.fetch_rows(&rendered.sql, &rendered.values).await?;
+        let rows = context
+            .fetch_read_rows(&rendered.sql, &rendered.values)
+            .await?;
         if expected.is_some_and(|expected| rows.len() != expected) {
             return Err(Self::payload_budget_error());
         }
@@ -199,7 +201,7 @@ where
         selection.columns = vec![format!("CAST(({lengths}) AS BIGINT) AS row_bytes")];
         let sizes_query = render_select_query(B::DIALECT, &selection);
         let sizes = context
-            .fetch_rows(&sizes_query.sql, &sizes_query.values)
+            .fetch_read_rows(&sizes_query.sql, &sizes_query.values)
             .await?;
         for row in &sizes {
             let bytes = usize::try_from(B::try_get_i64(row, "row_bytes")?)
@@ -212,9 +214,120 @@ where
         Ok(sizes.len())
     }
 
+    /// Execute a generated keyset window using the entity's configured order.
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+    #[doc(hidden)]
+    pub async fn __fetch_keyset_window_in_transaction(
+        context: &mut MutationContext<'_, B>,
+        filter: &impl super::traits::DatabaseFilter,
+        clock: Option<super::super::PolicyClock>,
+        cursor: Option<&[crate::graphql::pagination::KeysetValue]>,
+        direction: crate::graphql::pagination::KeysetWindowDirection,
+        fetch: i64,
+        include_total_count: bool,
+    ) -> Result<(Vec<T>, Option<i64>), crate::graphql::errors::OrmPublicError>
+    where
+        B: WriteBackend,
+        T: super::super::AuthorizedKeysetEntity,
+    {
+        use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
+        use crate::graphql::pagination::KeysetWindowDirection;
+
+        let order = T::KEYSET_ORDER;
+        context.validate_keyset_order(order)?;
+        if filter.requires_in_memory_filtering(B::DIALECT) {
+            return Err(OrmPublicError::new(OrmErrorCode::InvalidInput));
+        }
+        let mut query = Self::new();
+        if let Some(clock) = clock {
+            query = query.with_policy_clock(clock);
+        }
+        query = query.filter(filter);
+        let total_count = if include_total_count {
+            Some(
+                query
+                    .count_with_visibility_in_transaction(context, None)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let backward = direction == KeysetWindowDirection::Backward;
+        let resolved_terms = order
+            .iter()
+            .map(|part| {
+                if let Some((expr, binds, nullable)) =
+                    T::render_derived_keyset_column(B::DIALECT, part.column, clock).map_err(
+                        |_| OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured),
+                    )?
+                {
+                    Ok(super::keyset::ResolvedKeysetTerm {
+                        expr,
+                        binds,
+                        nullable,
+                        direction: part.direction,
+                        nulls: part.nulls,
+                    })
+                } else {
+                    Ok(super::keyset::ResolvedKeysetTerm::physical(*part))
+                }
+            })
+            .collect::<Result<Vec<_>, OrmPublicError>>()?;
+        if let Some(values) = cursor {
+            let binds_cursor = values
+                .iter()
+                .map(|value| match value {
+                    crate::graphql::pagination::KeysetValue::Null => Ok(None),
+                    other => super::keyset::keyset_sql_value(other)
+                        .map(Some)
+                        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::CursorInvalid)),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let (predicate, binds) = super::keyset::render_keyset_bound_terms(
+                B::DIALECT,
+                &resolved_terms,
+                &binds_cursor,
+                query.values.len() + 1,
+                backward,
+            )?;
+            query = query.where_values(&predicate, binds);
+        }
+        query.order_clauses.clear();
+        query.order_values.clear();
+        for term in &resolved_terms {
+            let sort = if backward {
+                term.reversed().to_sort_expression()
+            } else {
+                term.to_sort_expression()
+            };
+            query.order_clauses.push(sort.clause);
+            query.order_values.push(sort.values);
+        }
+        let rows = query
+            .paginate(&PageInput {
+                limit: Some(fetch),
+                offset: Some(0),
+            })
+            .fetch_read_query_in_transaction(context)
+            .await?;
+        Ok((rows, total_count))
+    }
+
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub async fn fetch_all_in_transaction(
+        &self,
+        context: &mut MutationContext<'_, B>,
+    ) -> crate::Result<Vec<T>>
+    where
+        B: WriteBackend,
+    {
+        context.transaction_mode().require_write()?;
+        self.fetch_read_query_in_transaction(context).await
+    }
+
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+    pub(crate) async fn fetch_read_query_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
     ) -> crate::Result<Vec<T>>
@@ -226,7 +339,9 @@ where
         // look-ahead), so the page is applied exactly rather than re-clamped.
         let pagination = PaginationConfig::unbounded();
         let rendered = self.render_select_with_config(pagination, false)?;
-        let rows = context.fetch_rows(&rendered.sql, &rendered.values).await?;
+        let rows = context
+            .fetch_read_rows(&rendered.sql, &rendered.values)
+            .await?;
         self.apply_in_memory_filtering(rows, pagination, false)
     }
 
@@ -318,7 +433,9 @@ where
             &query.candidate_select(offset, Some(limit.max(0)))?,
         );
         let rows = context.fetch_rows(&rendered.sql, &rendered.values).await?;
-        context.database().observe_read(&rendered.sql, rows.len());
+        context
+            .policy_database()
+            .observe_read(&rendered.sql, rows.len());
         query.decode_candidates(&rows)
     }
 
@@ -437,7 +554,9 @@ where
             SelectLock::MssqlReadCommitted,
         );
         let rows = context.fetch_rows(&rendered.sql, &rendered.values).await?;
-        context.database().observe_read(&rendered.sql, rows.len());
+        context
+            .policy_database()
+            .observe_read(&rendered.sql, rows.len());
         let candidates = query.decode_candidates(&rows)?;
         Ok(WriteCandidateKeys {
             read: i64::try_from(candidates.len()).unwrap_or(i64::MAX),
@@ -516,7 +635,7 @@ where
                 placeholders(1, keys.len()).join(", ")
             );
             let rows = context.fetch_rows(&lock, keys).await?;
-            context.database().observe_read(&lock, rows.len());
+            context.policy_database().observe_read(&lock, rows.len());
             let held = rows
                 .iter()
                 .map(|row| T::from_row(row).map(|row| key_value(&row)))
@@ -548,7 +667,7 @@ where
                  ORDER BY __gom_locked.{key_column}"
             );
             let rows = context.fetch_rows(&check, &values).await?;
-            context.database().observe_read(&check, rows.len());
+            context.policy_database().observe_read(&check, rows.len());
             for (row, (entity, residual)) in rows.iter().zip(self.decode_candidates(&rows)?) {
                 let still_matches = B::try_get_i64(row, &still_matches)? == 1;
                 locked.push((entity, residual && still_matches));
@@ -693,6 +812,7 @@ where
     where
         B: WriteBackend,
     {
+        context.transaction_mode().require_write()?;
         self.count_with_visibility_in_transaction(context, None)
             .await
     }
@@ -714,7 +834,7 @@ where
             }
             let mut query = self.clone();
             query.page = None;
-            return Ok(query.fetch_all_in_transaction(context).await?.len() as i64);
+            return Ok(query.fetch_read_query_in_transaction(context).await?.len() as i64);
         }
         // The policy is attached before the statement is built, so the
         // caller's clauses are validated beside it rather than passed
@@ -728,7 +848,9 @@ where
         query.pagination = None;
         query.sorts.clear();
         let rendered = render_select_query(B::DIALECT, &query);
-        let rows = context.fetch_rows(&rendered.sql, &rendered.values).await?;
+        let rows = context
+            .fetch_read_rows(&rendered.sql, &rendered.values)
+            .await?;
         let row = rows.first().ok_or(sqlx::Error::RowNotFound)?;
         B::try_get_i64(row, "count")
     }

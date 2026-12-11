@@ -4,6 +4,7 @@ use super::codegen_fields::{
 };
 use super::entity_attrs::{
     bounded_generated_identifier, has_repository_entity_attribute, parse_entity_metadata,
+    validate_backend_search_declarations,
 };
 use super::field_attrs::{
     collect_parsed_fields, generated_hidden_input_members, parse_field_metadata,
@@ -17,7 +18,9 @@ use super::metadata::{EntityMetadata, OrdinaryIndexDirection};
 use super::policy_rls::{rls_impl_tokens, validate_rls_columns};
 use super::projections::build_derived_column_infos;
 use super::sql_types::{
-    is_option_type, is_plain_string_type, is_string_type, mssql_indexed_fields, option_inner_type,
+    chrono_temporal_type, is_mssql_string_type, is_option_type, is_plain_string_type,
+    is_string_type, is_temporal_annotation, mssql_indexed_fields, option_inner_type,
+    type_path_last_ident,
 };
 use super::visibility::{
     RelationCertifiedColumns, has_graphql_complex, has_graphql_object_skip,
@@ -66,6 +69,7 @@ pub(super) struct EntityCodegenContext<'a> {
     pub(super) policy_decision_declared: bool,
     pub(super) legacy_graphql_complex: bool,
     pub(super) externally_owned_object: bool,
+    pub(super) owns_graphql_output: bool,
     pub(super) hosts_object_fields: bool,
     pub(super) plain_object: bool,
     pub(super) raw_table_name: String,
@@ -83,6 +87,7 @@ pub(super) struct EntityCodegenContext<'a> {
     pub(super) relation_readability_impl: TokenStream,
     pub(super) aggregate_field_name: syn::Ident,
     pub(super) mssql_key_fields: std::collections::BTreeSet<String>,
+    pub(super) mssql_resolved_type_checks: Vec<TokenStream>,
 }
 
 #[derive(Default)]
@@ -98,6 +103,8 @@ pub(super) struct EntityCodegenAccum {
     pub(super) column_defs: Vec<TokenStream>,
     pub(super) constraint_defs: Vec<TokenStream>,
     pub(super) primary_key_cols: Vec<String>,
+    pub(super) primary_key_declarations: Vec<String>,
+    pub(super) persisted_columns: Vec<String>,
     pub(super) where_input_fields: Vec<TokenStream>,
     pub(super) order_by_fields: Vec<TokenStream>,
     pub(super) filter_to_sql: Vec<TokenStream>,
@@ -140,6 +147,7 @@ pub(super) struct EntityCodegenAccum {
     pub(super) repository_field_policy_defs: Vec<TokenStream>,
     pub(super) sensitive_json_keys: std::collections::BTreeSet<String>,
     pub(super) persisted_field_rust_names: Vec<String>,
+    pub(super) search_document_field_names: Vec<String>,
     pub(super) search_relation_field_checks: Vec<TokenStream>,
     pub(super) search_relation_traversal_checks: Vec<TokenStream>,
     pub(super) search_relation_hit_checks: Vec<TokenStream>,
@@ -378,13 +386,16 @@ fn generate_entity_tokens(
         }
     }
 
+    let parsed_fields = collect_parsed_fields(fields.iter())?;
+    let mut mssql_resolved_type_checks = Vec::new();
     // Generated updates target the physical updated_at column, including aliases.
     let current_updated_at_runtime = super::helpers::current_updated_at_expr(backend, fields)?;
 
     let entity_name_lit = struct_name.to_string();
-    if backend != BackendKind::Mssql {
-        for field in fields {
-            let meta = parse_field_metadata(field)?;
+    for parsed in &parsed_fields {
+        let field = &parsed.field;
+        let meta = &parsed.meta;
+        if backend != BackendKind::Mssql {
             if meta.mssql_type.is_some() {
                 return Err(syn::Error::new_spanned(
                     field,
@@ -397,6 +408,48 @@ fn generate_entity_tokens(
                     "mssql_money requires backend = \"mssql\"",
                 ));
             }
+        } else if is_temporal_annotation(meta)
+            && !meta.time_offset_datetime
+            && meta.write
+            && !meta.skip_db
+            && !meta.is_relation
+            && entity_meta.schema_policy.as_deref() != Some("external_read_only")
+            && meta.mssql_type.is_none()
+        {
+            let ty = option_inner_type(&field.ty).unwrap_or(&field.ty);
+            // A path name can nominate an inferred type. The generated
+            // function signature requires it to resolve to that exact type.
+            let expected = cfg!(feature = "chrono")
+                .then(|| chrono_temporal_type(ty))
+                .flatten()
+                .map(|sql_type| match sql_type {
+                    "DATE" => quote! { ::graphql_orm::__chrono::NaiveDate },
+                    "DATETIMEOFFSET" => quote! {
+                        ::graphql_orm::__chrono::DateTime<::graphql_orm::__chrono::FixedOffset>
+                    },
+                    _ if type_path_last_ident(ty).is_some_and(|name| name == "NaiveDateTime") => {
+                        quote! { ::graphql_orm::__chrono::NaiveDateTime }
+                    }
+                    _ => quote! { ::graphql_orm::__chrono::DateTime<::graphql_orm::__chrono::Utc> },
+                });
+            if let Some(expected) = expected {
+                mssql_resolved_type_checks.push(quote::quote_spanned! {ty.span()=>
+                    const _: fn(#ty) -> #expected = |value| value;
+                });
+            } else {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "SQL Server writable date-annotated field needs its physical column type. Add #[graphql_orm(mssql_type = \"DATETIME2\")] or the actual temporal type, or #[graphql_orm(mssql_type = \"NVARCHAR(MAX)\")] for text storage",
+                ));
+            }
+        }
+        if meta.mssql_type.as_deref().is_some_and(is_mssql_string_type) {
+            let ty = option_inner_type(&field.ty).unwrap_or(&field.ty);
+            // Rust resolves aliases after macro expansion. The function result
+            // requires the declared text/temporal field to resolve to String.
+            mssql_resolved_type_checks.push(quote::quote_spanned! {ty.span()=>
+                const _: fn(#ty) -> ::std::string::String = |value| value;
+            });
         }
     }
     let schema_only = schema_only_override || entity_meta.schema_only;
@@ -786,7 +839,6 @@ fn generate_entity_tokens(
         graphql_rename_fields,
         serde_rename_all,
     )?;
-    let parsed_fields = collect_parsed_fields(fields.iter())?;
     let has_sort_keys = validate_sort_normalizer_fields(backend, &entity_meta, &parsed_fields)?;
     if has_sort_keys {
         guarded_update_schema_method.extend(quote::quote! {
@@ -819,19 +871,17 @@ fn generate_entity_tokens(
     }
     for parsed in &parsed_fields {
         if let Some(column) = parsed.meta.db_column.as_deref() {
-            let span = parsed
-                .meta
-                .db_column_span
-                .unwrap_or_else(|| parsed.field.span());
-            crate::backend::validate_declared_identifier_path(backend, column, span, "db_column")?;
-            crate::backend::validate_declared_column_qualifier(
+            crate::backend::validate_declared_column(
                 backend,
-                entity_meta.table_name.as_deref().unwrap_or("unknown"),
                 column,
-                span,
+                parsed
+                    .meta
+                    .db_column_span
+                    .unwrap_or_else(|| parsed.field.span()),
             )?;
         }
     }
+    validate_backend_search_declarations(backend, &entity_meta, &parsed_fields)?;
     let relation_readability_columns = parsed_fields
         .iter()
         .filter(|parsed| !parsed.meta.is_relation && !parsed.meta.skip_db)
@@ -872,6 +922,8 @@ fn generate_entity_tokens(
     let aggregate_field_name = quote::format_ident!("{}AggregateField", struct_name);
 
     let mssql_key_fields = mssql_indexed_fields(&parsed_fields, &entity_meta);
+    let owns_graphql_output =
+        !schema_only && !legacy_graphql_complex && !has_repository_entity_attribute(&input.attrs);
 
     let entity_classification = entity_classification.to_owned();
     let raw_table_name = raw_table_name.to_owned();
@@ -907,6 +959,7 @@ fn generate_entity_tokens(
         policy_decision_declared,
         legacy_graphql_complex,
         externally_owned_object,
+        owns_graphql_output,
         hosts_object_fields,
         plain_object,
         raw_table_name,
@@ -924,6 +977,7 @@ fn generate_entity_tokens(
         relation_readability_impl,
         aggregate_field_name,
         mssql_key_fields,
+        mssql_resolved_type_checks,
     };
     let mut accum = EntityCodegenAccum::new(index_defs);
 

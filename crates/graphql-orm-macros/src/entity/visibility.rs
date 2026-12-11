@@ -80,6 +80,62 @@ fn is_pure_orm_policy_object_guard(option: &syn::Meta) -> bool {
             ]
 }
 
+fn graphql_attrs_have_output_restriction(
+    attrs: &[syn::Attribute],
+    check_field_options: bool,
+    allow_implementation_skip: bool,
+    allow_pure_policy_object_guard: bool,
+) -> bool {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("graphql"))
+        .any(|attr| {
+            attr.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            )
+            .map_or(true, |options| {
+                options.iter().any(|option| {
+                    let path = option.path();
+                    // Dynamic visibility or guards are not runtime authority grants.
+                    // Refuse rather than silently stripping those static constraints,
+                    // except for the bare ORM FieldPolicy object guard installed by
+                    // `#[graphql_policy_object]` when the caller enforces FieldPolicy
+                    // at runtime.
+                    if path.is_ident("guard") {
+                        return !(!check_field_options
+                            && allow_pure_policy_object_guard
+                            && is_pure_orm_policy_object_guard(option));
+                    }
+                    let is_skip = path.is_ident("skip") || path.is_ident("skip_output");
+                    let boolean_constraint = path.is_ident("visible")
+                        || (check_field_options
+                            && ((!allow_implementation_skip && is_skip)
+                                || path.is_ident("flatten")
+                                || path.is_ident("inaccessible")));
+                    if !boolean_constraint {
+                        return false;
+                    }
+                    let boolean = match option {
+                        syn::Meta::Path(_) => Some(true),
+                        syn::Meta::NameValue(value) => match &value.value {
+                            syn::Expr::Lit(literal) => match &literal.lit {
+                                syn::Lit::Bool(value) => Some(value.value),
+                                _ => None,
+                            },
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if path.is_ident("visible") {
+                        boolean != Some(true)
+                    } else {
+                        boolean != Some(false)
+                    }
+                })
+            })
+        })
+}
+
 /// Whether a field's GraphQL output is statically readable without checking
 /// `FieldMetadata::read_policy` (which runtime per-hit checks enforce).
 /// ORM-owned getters ignore SimpleObject output flags; delegated and metadata-only
@@ -99,56 +155,31 @@ pub(super) fn graphql_output_is_statically_readable(
         return true;
     }
     let has_policy_marker = allow_orm_policy_object_guard && has_policy_object_marker(object_attrs);
-    let restricted = |attrs: &[syn::Attribute], scalar: bool| {
-        attrs
-            .iter()
-            .filter(|attr| attr.path().is_ident("graphql"))
-            .any(|attr| {
-                attr.parse_args_with(
-                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-                )
-                .map_or(true, |options| {
-                    options.iter().any(|option| {
-                        let path = option.path();
-                        // Dynamic visibility or guards are not runtime authority grants.
-                        // Refuse rather than silently stripping those static constraints,
-                        // except for the bare ORM FieldPolicy object guard installed by
-                        // `#[graphql_policy_object]` when the caller enforces FieldPolicy
-                        // at runtime.
-                        if path.is_ident("guard") {
-                            return !(!scalar
-                                && has_policy_marker
-                                && is_pure_orm_policy_object_guard(option));
-                        }
-                        let boolean_constraint = path.is_ident("visible")
-                            || (scalar
-                                && ["skip", "skip_output", "flatten", "inaccessible"]
-                                    .iter()
-                                    .any(|name| path.is_ident(name)));
-                        if !boolean_constraint {
-                            return false;
-                        }
-                        let boolean = match option {
-                            syn::Meta::Path(_) => Some(true),
-                            syn::Meta::NameValue(value) => match &value.value {
-                                syn::Expr::Lit(literal) => match &literal.lit {
-                                    syn::Lit::Bool(value) => Some(value.value),
-                                    _ => None,
-                                },
-                                _ => None,
-                            },
-                            _ => None,
-                        };
-                        if path.is_ident("visible") {
-                            boolean != Some(true)
-                        } else {
-                            boolean != Some(false)
-                        }
-                    })
-                })
-            })
-    };
-    !restricted(&field.attrs, true) && !restricted(object_attrs, false)
+    !graphql_attrs_have_output_restriction(&field.attrs, true, false, false)
+        && !graphql_attrs_have_output_restriction(object_attrs, false, false, has_policy_marker)
+}
+
+/// Whether a relation field can be statically readable when `GraphQLRelations`
+/// owns its GraphQL resolver (proven by `__GOM_EXPOSED_RELATION_FIELDS`).
+///
+/// `SimpleObject` requires an implementation `#[graphql(skip)]` or
+/// `#[graphql(skip_output)]` on the struct storage field so the generated
+/// `ComplexObject` resolver serves the relation instead. Struct-level `visible`
+/// or custom `guard` attributes still wrap the GraphQL object (including
+/// `ComplexObject` fields), and field-level `visible`, `guard`, `inaccessible`,
+/// or `flatten` attributes are never implementation skips and must fail closed.
+pub(crate) fn relation_generated_output_is_statically_readable(
+    field: &Field,
+    metadata: &FieldMetadata,
+    object_attrs: &[syn::Attribute],
+    allow_orm_policy_object_guard: bool,
+) -> bool {
+    if !metadata.graphql_readable() {
+        return false;
+    }
+    let has_policy_marker = allow_orm_policy_object_guard && has_policy_object_marker(object_attrs);
+    !graphql_attrs_have_output_restriction(&field.attrs, true, true, false)
+        && !graphql_attrs_have_output_restriction(object_attrs, false, false, has_policy_marker)
 }
 
 /// Persisted scalar conversion must follow the owner of the output getter.
@@ -225,6 +256,23 @@ impl RelationKeyDisclosure {
     pub(crate) fn is_non_public(self) -> bool {
         !matches!(self, Self::Public)
     }
+}
+
+pub(crate) fn relation_key_visibility_tokens(
+    disclosures: &[RelationKeyDisclosure],
+) -> proc_macro2::TokenStream {
+    let entries = disclosures.iter().map(|disclosure| match disclosure {
+        RelationKeyDisclosure::Public => {
+            quote! { ::graphql_orm::graphql::orm::RelationKeyVisibility::Public }
+        }
+        RelationKeyDisclosure::ServerOnly => {
+            quote! { ::graphql_orm::graphql::orm::RelationKeyVisibility::ServerOnly }
+        }
+        RelationKeyDisclosure::Internal(_) => {
+            quote! { ::graphql_orm::graphql::orm::RelationKeyVisibility::Internal }
+        }
+    });
+    quote! { &[#(#entries),*] }
 }
 
 /// Physical columns an entity certifies for server-side relation key checks.
@@ -378,6 +426,24 @@ pub(crate) fn relation_key_disclosure_mask(
             "a server_only_key relation needs at least one public, GraphQL-readable key pair; server-only keys only narrow a complete-tuple join".to_owned(),
         );
     }
+    // `internal_key`-only relations reach their own `emit_fk` refusal below.
+    let has_server_only_decls = !server_only_decls.is_empty();
+    if has_server_only_decls
+        && !metadata.relation_multiple
+        && metadata.relation_emit_foreign_key != Some(false)
+    {
+        return refuse(
+            "to-one relations with server_only_key require `emit_fk = false`: a foreign key over a server-only key can reveal whether a target row exists".to_owned(),
+        );
+    }
+    if has_server_only_decls
+        && metadata.relation_multiple
+        && metadata.relation_emit_foreign_key == Some(true)
+    {
+        return refuse(
+            "relations with server_only_key cannot set `emit_fk = true`: a foreign key over a server-only key can reveal whether a target row exists".to_owned(),
+        );
+    }
     if metadata.relation_filter {
         let join_label = if internal_decls.is_empty() {
             "server-only"
@@ -454,9 +520,10 @@ pub(crate) fn relation_certified_columns(
             .iter()
             .filter(|parsed| !parsed.meta.is_relation && !parsed.meta.skip_db)
     };
-    // Resolve every mapping as the generated SQL does: table qualifiers
-    // dropped, quoting removed and bare PostgreSQL names case-folded, so an
-    // alias that reaches the same column through other spelling is found.
+    // Resolve every mapping as the generated SQL does: quoting removed and
+    // bare PostgreSQL names case-folded (qualified db_column names are
+    // refused at compile time), so an alias that reaches the same column
+    // through other spelling is found.
     let physical = |parsed: &ParsedField| {
         let rust_name = parsed
             .field
@@ -535,6 +602,7 @@ pub(crate) fn relation_certified_columns(
                     && !parsed.meta.is_primary_key
                     && !parsed.meta.is_version
                     && parsed.meta.search.is_none()
+                    && !parsed.meta.allow_search_document
                     && parsed.meta.search_json.is_empty()
                     && (!require_object_skip || has_graphql_object_skip(&parsed.field))
             });

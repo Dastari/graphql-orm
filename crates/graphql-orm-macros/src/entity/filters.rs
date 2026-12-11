@@ -344,7 +344,7 @@ pub(super) fn generate_filter_field(
             let entity_match = if backend == BackendKind::Sqlite {
                 quote! {
                     if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
-                        if !::graphql_orm::graphql::orm::spatial::string_filter_matches(#value_expr, f) {
+                        if !::graphql_orm::graphql::orm::in_memory_filters::string_filter_matches(#value_expr, f) {
                             return ::core::result::Result::Ok(::core::option::Option::Some(false));
                         }
                     }
@@ -381,7 +381,7 @@ pub(super) fn generate_filter_field(
             let entity_match = if backend == BackendKind::Sqlite {
                 quote! {
                     if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
-                        if !::graphql_orm::graphql::orm::spatial::int_filter_matches(#value_expr, f) {
+                        if !::graphql_orm::graphql::orm::in_memory_filters::int_filter_matches(#value_expr, f) {
                             return ::core::result::Result::Ok(::core::option::Option::Some(false));
                         }
                     }
@@ -487,7 +487,7 @@ pub(super) fn generate_filter_field(
                 quote! {
                     if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                         f.validate()?;
-                        match ::graphql_orm::graphql::orm::spatial::int64_filter_matches(#value_expr, f) {
+                        match ::graphql_orm::graphql::orm::in_memory_filters::int64_filter_matches(#value_expr, f) {
                             ::core::option::Option::Some(true) => {},
                             ::core::option::Option::Some(false) => return ::core::result::Result::Ok(::core::option::Option::Some(false)),
                             ::core::option::Option::None => _gom_unknown = true,
@@ -566,7 +566,7 @@ pub(super) fn generate_filter_field(
             let entity_match = if backend == BackendKind::Sqlite {
                 quote! {
                     if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
-                        if !::graphql_orm::graphql::orm::spatial::uuid_filter_matches(#value_expr, f) {
+                        if !::graphql_orm::graphql::orm::in_memory_filters::uuid_filter_matches(#value_expr, f) {
                             return ::core::result::Result::Ok(::core::option::Option::Some(false));
                         }
                     }
@@ -603,7 +603,7 @@ pub(super) fn generate_filter_field(
             let entity_match = if backend == BackendKind::Sqlite {
                 quote! {
                     if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
-                        if !::graphql_orm::graphql::orm::spatial::bool_filter_matches(#value_expr, f) {
+                        if !::graphql_orm::graphql::orm::in_memory_filters::bool_filter_matches(#value_expr, f) {
                             return ::core::result::Result::Ok(::core::option::Option::Some(false));
                         }
                     }
@@ -653,11 +653,11 @@ pub(super) fn generate_filter_field(
                 let value = match (field_meta.time_offset_datetime, optional) {
                     (true, true) => quote! {
                         entity.#field_name.as_ref().and_then(
-                            ::graphql_orm::graphql::orm::spatial::sqlite_offset_datetime_text
+                            ::graphql_orm::graphql::orm::in_memory_filters::sqlite_offset_datetime_text
                         )
                     },
                     (true, false) => quote! {
-                        ::graphql_orm::graphql::orm::spatial::sqlite_offset_datetime_text(&entity.#field_name)
+                        ::graphql_orm::graphql::orm::in_memory_filters::sqlite_offset_datetime_text(&entity.#field_name)
                     },
                     (false, true) => quote! {
                         entity.#field_name.as_ref().map(|value| value.to_string())
@@ -669,7 +669,7 @@ pub(super) fn generate_filter_field(
                 quote! {
                     if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                         let __gom_date_value = #value;
-                        match ::graphql_orm::graphql::orm::spatial::date_filter_truth_at(
+                        match ::graphql_orm::graphql::orm::in_memory_filters::date_filter_truth_at(
                             __gom_date_value.as_deref(),
                             f,
                             calendar_today,

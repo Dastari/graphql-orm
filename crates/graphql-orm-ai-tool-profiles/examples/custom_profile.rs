@@ -2,7 +2,7 @@
 
 use graphql_orm_ai_tool_profiles::{
     AiDisclosureRule, AiDisclosureSchema, AiDisclosureShape, AiGraphqlArgumentPlan,
-    AiGraphqlArgumentValue, AiGraphqlProfileInput, AiGraphqlSelection,
+    AiGraphqlArgumentValue, AiGraphqlProfileInput, AiGraphqlSelection, AiGraphqlToolManifest,
     AiGraphqlToolManifestBuilder, AiGraphqlToolProfile, DataClassification,
     GraphqlExecutionTargetId,
 };
@@ -68,7 +68,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     builder.add_custom_profile(profile)?;
     let manifest = builder.build()?;
     let payload = manifest.extension_payload()?;
-    println!("{}", serde_json::to_string_pretty(&payload)?);
+    let decoded = AiGraphqlToolManifest::from_extension_payload(payload, FINISHED_SDL)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&decoded.extension_payload()?)?
+    );
     Ok(())
 }
 

@@ -156,17 +156,15 @@ impl AiContentProtector for RecordingProtector {
 }
 
 fn principal(subject: &str) -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: subject.to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec![],
-        scopes: vec![],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata {
-            tenant_id: Some("tenant-1".to_owned()),
-            ..AccessTokenMetadata::default()
-        },
-    })
+    AuthPrincipal::from(
+        AuthUser::new(subject.to_owned(), Uuid::new_v4())
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                tenant_id: Some("tenant-1".to_owned()),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 async fn database() -> Database<SqliteBackend> {
@@ -661,8 +659,14 @@ async fn a_backup_holds_handles_only_and_a_restored_session_reauthorizes_on_use(
     let target = empty_target().await;
     let entities = AiSchemaModule.entities().to_vec();
     let current = target.schema_snapshot("ai-reference-test-v1", &entities);
+    let mut restore_source = rows;
     target
-        .restore_backup_rows(&schema, &current, &rows, &RestoreContext::empty_database())
+        .restore_backup_rows(
+            &schema,
+            &current,
+            &mut restore_source,
+            &RestoreContext::empty_database(),
+        )
         .await
         .expect("snapshot should restore into an empty target");
 

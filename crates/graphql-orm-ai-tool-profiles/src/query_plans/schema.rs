@@ -7,8 +7,9 @@ use std::{
 };
 
 use graphql_orm_operation_catalog::{
-    GraphqlSemanticCatalog, GraphqlSemanticClassification, GraphqlSemanticCollectionBound,
-    GraphqlSemanticExport, GraphqlSemanticOperationDescriptor,
+    GeneratedGraphqlOperationCategory, GraphqlOperationKind, GraphqlSemanticCatalog,
+    GraphqlSemanticClassification, GraphqlSemanticCollectionBound, GraphqlSemanticExport,
+    GraphqlSemanticOperationDescriptor,
 };
 use serde_json::{Map, Value, json};
 
@@ -71,7 +72,7 @@ pub(super) struct CompiledVariableSchema {
 
 // The compiler supplies these keys from the finished SDL and admitted
 // semantic metadata. Each cache shares one schema, catalogue and limits.
-pub(super) type VariableSchemaKey = (String, Option<String>, bool);
+pub(super) type VariableSchemaKey = (String, Option<String>, ServerPageSchema, bool);
 
 #[derive(Default)]
 pub(super) struct VariableSchemaCache {
@@ -135,15 +136,30 @@ std::thread_local! {
         const { std::cell::Cell::new(0) };
 }
 
-pub(super) fn build_plan_schema(
+pub(super) fn generated_changed_argument<'a>(
+    root: &'a SchemaField,
+    operation: &GraphqlSemanticOperationDescriptor,
+) -> Option<&'a str> {
+    if operation.kind != GraphqlOperationKind::Subscription
+        || operation.generated_category != Some(GeneratedGraphqlOperationCategory::Subscription)
+    {
+        return None;
+    }
+    root.arguments
+        .iter()
+        .find(|(name, argument)| {
+            name.eq_ignore_ascii_case("where") && argument.ty == "ChangedWhereInput"
+        })
+        .map(|(name, _)| name.as_str())
+}
+
+pub(super) fn root_plan_argument_schema(
     schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
     operation: &GraphqlSemanticOperationDescriptor,
     output: &QueryOutput,
     limits: AiGraphqlQueryCapabilityLimits,
 ) -> Result<Value, AiError> {
-    #[cfg(test)]
-    TEST_BUILD_PLAN_SCHEMA_CALLS.with(|calls| calls.set(calls.get() + 1));
     let root = schema.operation_root_field(operation.kind, &operation.field_name)?;
     let inject_root_bound = root_bound_argument(schema, root, output)?;
     let argument_descriptions = operation
@@ -156,17 +172,65 @@ pub(super) fn build_plan_schema(
             )
         })
         .collect::<BTreeMap<_, _>>();
-    let mut ancestry = Vec::new();
-    let arguments = input_object_schema(
+    let changed_argument = generated_changed_argument(root, operation);
+    let mut arguments = input_object_schema(
         schema,
         catalog,
-        &root.arguments,
+        root.arguments
+            .iter()
+            .filter(|(name, _)| changed_argument != Some(name.as_str())),
         &argument_descriptions,
         limits,
         0,
-        &mut ancestry,
+        &mut Vec::new(),
         inject_root_bound,
     )?;
+    // SDL alone cannot establish that host authorization permits using a field
+    // as a predicate, since the decision may depend on a principal or row.
+    if !operation.has_authorization_policy
+        && operation
+            .generated_entity_name
+            .as_ref()
+            .is_some_and(|entity| schema.unguarded_changed_entities.contains(entity))
+        && limits.maximum_input_depth >= 3
+        && let (Some(name), Some(metadata)) = (changed_argument, &root.changed_where)
+    {
+        let entity = semantic_entity(
+            catalog,
+            operation.generated_entity_name.as_deref().ok_or_else(|| {
+                configuration_error("generated Changed entity metadata is missing")
+            })?,
+        )?;
+        if let Some(mut projected) =
+            metadata.schema(limits, schema.changed_where_target_maximum_items, |name| {
+                entity.fields.iter().any(|field| {
+                    field.field_name == name
+                        && !field.has_field_policy
+                        && selectable_exportable_scalar(field)
+                })
+            })
+        {
+            insert_description(
+                &mut projected,
+                Some("Restrict delivery to events matching all predicates."),
+            )?;
+            note_input_type_name("ChangedWhereInput", &projected);
+            arguments["properties"][name] = projected;
+        }
+    }
+    Ok(arguments)
+}
+
+pub(super) fn build_plan_schema(
+    schema: &FinishedSchema,
+    catalog: &GraphqlSemanticCatalog,
+    operation: &GraphqlSemanticOperationDescriptor,
+    output: &QueryOutput,
+    limits: AiGraphqlQueryCapabilityLimits,
+) -> Result<Value, AiError> {
+    #[cfg(test)]
+    TEST_BUILD_PLAN_SCHEMA_CALLS.with(|calls| calls.set(calls.get() + 1));
+    let arguments = root_plan_argument_schema(schema, catalog, operation, output, limits)?;
     let mut properties = Map::from_iter([("arguments".to_owned(), arguments)]);
     let mut required = vec![Value::String("arguments".to_owned())];
     match output {
@@ -260,28 +324,7 @@ pub(super) fn build_compact_plan_schema(
 ) -> Result<Value, AiError> {
     #[cfg(test)]
     TEST_BUILD_COMPACT_PLAN_SCHEMA_CALLS.with(|calls| calls.set(calls.get() + 1));
-    let root = schema.operation_root_field(operation.kind, &operation.field_name)?;
-    let inject_root_bound = root_bound_argument(schema, root, output)?;
-    let argument_descriptions = operation
-        .arguments
-        .iter()
-        .map(|argument| {
-            (
-                argument.graphql_name.as_str(),
-                argument.description.as_str(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    let arguments = input_object_schema(
-        schema,
-        catalog,
-        &root.arguments,
-        &argument_descriptions,
-        limits,
-        0,
-        &mut Vec::new(),
-        inject_root_bound,
-    )?;
+    let arguments = root_plan_argument_schema(schema, catalog, operation, output, limits)?;
     let mut selection_paths = Vec::new();
     let mut relationship_schemas = Vec::new();
     if let QueryOutput::Entity { entity, .. } = output {
@@ -413,40 +456,19 @@ pub(super) fn collect_compact_selection_paths(
     relationships: &mut Vec<CompactRelationshipSchema>,
 ) -> Result<(), AiError> {
     let entity = semantic_entity(catalog, entity_name)?;
-    for field in entity
-        .fields
-        .iter()
-        .filter(|field| selectable_exportable_scalar(field))
-    {
+    for field in entity.fields.iter().filter(|field| {
+        schema.field_visible(entity_name, field) && selectable_exportable_scalar(field)
+    }) {
         schema.object_field(entity_name, &field.field_name)?;
         let path = join_selection_path(prefix, &field.field_name);
         selections.push(Value::String(path));
     }
-    if depth + 1 >= limits.maximum_depth {
-        return Ok(());
-    }
-    for field in entity.fields.iter().filter(|field| {
-        field.selectable
-            && field.export == GraphqlSemanticExport::Exportable
-            && field.classification != GraphqlSemanticClassification::Secret
-            && field.relationship.is_some()
-    }) {
-        let relationship = field
-            .relationship
-            .as_ref()
-            .ok_or_else(|| configuration_error("relationship semantics are missing"))?;
-        if ancestry.contains(&relationship.target) {
+    for field in entity.fields.iter() {
+        let Some(relationship) =
+            selectable_relationship(schema, catalog, entity_name, field, limits, depth, ancestry)?
+        else {
             continue;
-        }
-        if !entity_has_provider_selections(
-            catalog,
-            &relationship.target,
-            limits,
-            depth + 1,
-            ancestry,
-        )? {
-            continue;
-        }
+        };
         let actual = schema.object_field(entity_name, &field.field_name)?;
         let collection = collection_execution(relationship)?;
         validate_collection_sdl(schema, &actual.arguments, collection)?;
@@ -737,7 +759,41 @@ pub(super) fn validate_subscription_condition(
 // Provider selections may omit a structurally closed relationship without
 // changing its GraphQL resolver or semantic catalogue. Malformed metadata is
 // still validated before any capability is admitted.
+pub(super) fn selectable_relationship<'a>(
+    schema: &FinishedSchema,
+    catalog: &GraphqlSemanticCatalog,
+    entity: &str,
+    field: &'a graphql_orm_operation_catalog::GraphqlSemanticFieldMetadata,
+    limits: AiGraphqlQueryCapabilityLimits,
+    depth: u8,
+    ancestry: &[String],
+) -> Result<Option<&'a graphql_orm_operation_catalog::GraphqlSemanticRelationshipDescriptor>, AiError>
+{
+    let Some(relationship) = &field.relationship else {
+        return Ok(None);
+    };
+    if depth + 1 >= limits.maximum_depth
+        || !schema.field_visible(entity, field)
+        || !field.selectable
+        || field.export != GraphqlSemanticExport::Exportable
+        || field.classification == GraphqlSemanticClassification::Secret
+        || ancestry.contains(&relationship.target)
+        || !entity_has_provider_selections(
+            schema,
+            catalog,
+            &relationship.target,
+            limits,
+            depth + 1,
+            ancestry,
+        )?
+    {
+        return Ok(None);
+    }
+    Ok(Some(relationship))
+}
+
 pub(super) fn entity_has_provider_selections(
+    schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
     entity_name: &str,
     limits: AiGraphqlQueryCapabilityLimits,
@@ -754,14 +810,19 @@ pub(super) fn entity_has_provider_selections(
         if entity.default_classification == GraphqlSemanticClassification::Secret {
             continue;
         }
-        if entity.fields.iter().any(selectable_exportable_scalar) {
+        if entity
+            .fields
+            .iter()
+            .any(|field| schema.field_visible(&name, field) && selectable_exportable_scalar(field))
+        {
             return Ok(true);
         }
         if depth + 1 >= limits.maximum_depth {
             continue;
         }
         for field in entity.fields.iter().filter(|field| {
-            field.selectable
+            schema.field_visible(&name, field)
+                && field.selectable
                 && field.export == GraphqlSemanticExport::Exportable
                 && field.classification != GraphqlSemanticClassification::Secret
         }) {
@@ -791,7 +852,9 @@ pub(super) fn selection_schema(
     let scalar_fields = entity
         .fields
         .iter()
-        .filter(|field| selectable_exportable_scalar(field))
+        .filter(|field| {
+            schema.field_visible(entity_name, field) && selectable_exportable_scalar(field)
+        })
         .map(|field| {
             (
                 field.field_name.clone(),
@@ -800,31 +863,14 @@ pub(super) fn selection_schema(
         })
         .collect::<Map<_, _>>();
     let mut relationship_properties = Map::new();
-    for field in entity.fields.iter().filter(|field| {
-        depth + 1 < limits.maximum_depth
-            && field.selectable
-            && field.export == GraphqlSemanticExport::Exportable
-            && field.classification != GraphqlSemanticClassification::Secret
-            && field.relationship.is_some()
-    }) {
-        let Some(relationship) = field.relationship.as_ref() else {
-            return Err(configuration_error(
-                "semantic relationship selection is missing relationship metadata",
-            ));
+    for field in entity.fields.iter() {
+        let Some(relationship) =
+            selectable_relationship(schema, catalog, entity_name, field, limits, depth, ancestry)?
+        else {
+            continue;
         };
-        if ancestry.iter().any(|name| name == &relationship.target) {
-            continue;
-        }
-        if !entity_has_provider_selections(
-            catalog,
-            &relationship.target,
-            limits,
-            depth + 1,
-            ancestry,
-        )? {
-            continue;
-        }
         let actual = schema.object_field(entity_name, &field.field_name)?;
+        schema.check_transient_arguments(entity_name, &field.field_name, actual)?;
         let argument_descriptions = relationship
             .arguments
             .iter()
@@ -921,10 +967,10 @@ pub(super) fn selection_schema(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn input_object_schema(
+pub(super) fn input_object_schema<'a>(
     schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
-    fields: &BTreeMap<String, SchemaInput>,
+    fields: impl IntoIterator<Item = (&'a String, &'a SchemaInput)>,
     descriptions: &BTreeMap<&str, &str>,
     limits: AiGraphqlQueryCapabilityLimits,
     depth: u8,

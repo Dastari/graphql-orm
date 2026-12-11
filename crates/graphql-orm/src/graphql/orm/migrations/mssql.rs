@@ -294,8 +294,8 @@ pub async fn introspect_mssql_schema(
 
 /// The ordinary and unique indexes of one table, excluding those that back
 /// its primary key and unique constraints (reported as key and unique
-/// columns). Row-store included columns are recorded as opaque catalog
-/// metadata. Spatial, XML and columnstore indexes are outside this model.
+/// columns). Row-store indexes retain both key and included columns. Spatial,
+/// XML and columnstore indexes are outside this model.
 async fn introspect_mssql_indexes(
     pool: &<crate::graphql::orm::MssqlBackend as OrmBackend>::Pool,
     table_path: &str,
@@ -318,28 +318,28 @@ async fn introspect_mssql_indexes(
         &[SqlValue::String(table_path.to_string())],
     )
     .await?;
-    let mut indexes: Vec<(IndexModel, Vec<String>, bool, Option<String>)> = Vec::new();
+    let mut indexes: Vec<(IndexModel, bool, Option<String>)> = Vec::new();
     for row in rows {
         // Declared-name convention, as for constraint names: an index or
         // column literally named `[x]` (or `a.b`) re-renders as itself.
         let name = DatabaseBackend::Mssql.raw_name_in_declared_form(
             &crate::graphql::orm::MssqlBackend::try_get_string(&row, "index_name")?,
         );
+        let column = DatabaseBackend::Mssql.raw_name_in_declared_form(
+            &crate::graphql::orm::MssqlBackend::try_get_string(&row, "column_name")?,
+        );
         if indexes.last().is_none_or(|(index, ..)| index.name != name) {
             let mut index = IndexModel::new(name, Vec::new());
             index.is_unique = row.try_get::<i64, _>("is_unique")? != 0;
             let has_filter = row.try_get::<i64, _>("has_filter")? != 0;
             let definition = row.try_get::<Option<String>, _>("filter_definition")?;
-            indexes.push((index, Vec::new(), has_filter, definition));
+            indexes.push((index, has_filter, definition));
         }
-        let (index, included, ..) = indexes.last_mut().expect("pushed above");
-        let column = crate::graphql::orm::MssqlBackend::try_get_string(&row, "column_name")?;
+        let (index, ..) = indexes.last_mut().expect("pushed above");
         if row.try_get::<i64, _>("is_included")? != 0 {
-            included.push(column);
+            index.included_columns.push(column);
         } else {
-            index
-                .columns
-                .push(DatabaseBackend::Mssql.raw_name_in_declared_form(&column));
+            index.columns.push(column);
             index
                 .column_directions
                 .push(if row.try_get::<i64, _>("is_descending")? != 0 {
@@ -351,20 +351,14 @@ async fn introspect_mssql_indexes(
     }
     Ok(indexes
         .into_iter()
-        .map(|(mut index, included, has_filter, definition)| {
+        .map(|(mut index, has_filter, definition)| {
             if !index
                 .column_directions
                 .contains(&crate::graphql::orm::core::IndexDirection::Desc)
             {
                 index.column_directions.clear();
             }
-            index.predicate = if included.is_empty() {
-                mssql_catalog_index_predicate(has_filter, definition)
-            } else {
-                Some(IndexPredicateModel::covering(
-                    included, has_filter, definition,
-                ))
-            };
+            index.predicate = mssql_catalog_index_predicate(has_filter, definition);
             index
         })
         .collect())

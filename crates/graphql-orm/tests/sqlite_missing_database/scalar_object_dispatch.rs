@@ -249,6 +249,7 @@ struct RichScalarDispatchRecord {
     #[graphql_orm(version = "managed")]
     #[sortable]
     version: i64,
+    #[cfg(feature = "spatial")]
     #[graphql_orm(spatial(kind = "geometry", geometry_type = "Point", srid = 4326))]
     location: serde_json::Value,
 }
@@ -261,6 +262,7 @@ impl RichQuery {
         RichScalarDispatchRecord {
             id: "r1".into(),
             version: 7,
+            #[cfg(feature = "spatial")]
             location: json!({"type": "Point", "coordinates": [12.5, 55.7]}),
         }
     }
@@ -276,10 +278,13 @@ async fn scalar_object_covers_node_id_managed_version_and_spatial_and_input_roun
             .iter()
             .map(|field| field.name)
             .collect();
+    #[cfg(feature = "spatial")]
     assert_eq!(
         field_names,
         ["id", "version", "RecordVersion", "location", "NodeId"]
     );
+    #[cfg(not(feature = "spatial"))]
+    assert_eq!(field_names, ["id", "version", "RecordVersion", "NodeId"]);
 
     let db = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
         .await
@@ -290,16 +295,21 @@ async fn scalar_object_covers_node_id_managed_version_and_spatial_and_input_roun
     let sdl = schema.sdl();
     assert!(sdl.contains("NodeId: ID!"), "{sdl}");
     assert!(sdl.contains("RecordVersion: Int!"), "{sdl}");
+    #[cfg(feature = "spatial")]
     assert!(sdl.contains("location: JSON!"), "{sdl}");
 
-    let response = schema
-        .execute("{ rich { id version RecordVersion NodeId location } }")
-        .await;
+    let query = if cfg!(feature = "spatial") {
+        "{ rich { id version RecordVersion NodeId location } }"
+    } else {
+        "{ rich { id version RecordVersion NodeId } }"
+    };
+    let response = schema.execute(query).await;
     assert!(response.errors.is_empty(), "{response:?}");
     let data = response.data.into_json().unwrap();
     assert_eq!(data["rich"]["id"], json!("r1"));
     assert_eq!(data["rich"]["version"], json!(7));
     assert_eq!(data["rich"]["RecordVersion"], json!(7));
+    #[cfg(feature = "spatial")]
     assert_eq!(data["rich"]["location"]["type"], json!("Point"));
     assert!(
         data["rich"]["NodeId"]

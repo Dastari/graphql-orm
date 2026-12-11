@@ -10,7 +10,7 @@ pub(crate) struct EntityMetadata {
     pub(crate) plural_name: Option<syn::LitStr>,
     pub(crate) description: Option<String>,
     pub(crate) classification: String,
-    pub(crate) default_sort: Option<String>,
+    pub(crate) default_sort: Option<syn::LitStr>,
     pub(crate) exact_string_filters: bool,
     pub(crate) order_expressions: Vec<OrderExpressionMetadata>,
     pub(crate) derived_scalars: Vec<crate::derived_scalar::DerivedScalarMetadata>,
@@ -29,6 +29,7 @@ pub(crate) struct EntityMetadata {
     pub(crate) keyset: Option<String>,
     pub(crate) keyset_span: Option<proc_macro2::Span>,
     pub(crate) query_shapes: Option<Vec<String>>,
+    pub(crate) query_shapes_span: Option<proc_macro2::Span>,
     /// Selected generated mutation categories; `None` keeps every mutation.
     pub(crate) mutation_shapes: Option<Vec<String>>,
     pub(crate) queries: Option<syn::LitBool>,
@@ -260,6 +261,7 @@ pub(crate) struct SearchEntityMetadata {
     pub(crate) tokenizer: String,
     pub(crate) min_token_len: usize,
     pub(crate) fallback_enabled: bool,
+    pub(crate) span: proc_macro2::Span,
 }
 
 impl Default for SearchEntityMetadata {
@@ -270,6 +272,7 @@ impl Default for SearchEntityMetadata {
             tokenizer: "unicode61".to_string(),
             min_token_len: 2,
             fallback_enabled: true,
+            span: proc_macro2::Span::call_site(),
         }
     }
 }
@@ -358,6 +361,8 @@ pub(crate) struct FieldMetadata {
     /// the Rust entity, and generated trusted Rust Create/Update input structs.
     pub(crate) skip_input: bool,
     pub(crate) is_private: bool,
+    pub(crate) allow_search_document: bool,
+    pub(crate) allow_search_document_span: Option<proc_macro2::Span>,
     pub(crate) sensitive: bool,
     pub(crate) is_date_field: bool,
     pub(crate) time_offset_datetime: bool,
@@ -437,6 +442,7 @@ pub(crate) struct SearchFieldMetadata {
     pub(crate) weight: String,
     pub(crate) alias: Option<String>,
     pub(crate) policy: Option<String>,
+    pub(crate) span: proc_macro2::Span,
 }
 
 impl Default for SearchFieldMetadata {
@@ -445,6 +451,7 @@ impl Default for SearchFieldMetadata {
             weight: "D".to_string(),
             alias: None,
             policy: None,
+            span: proc_macro2::Span::call_site(),
         }
     }
 }
@@ -454,6 +461,7 @@ pub(crate) struct SearchJsonPathMetadata {
     pub(crate) path: String,
     pub(crate) weight: String,
     pub(crate) policy: Option<String>,
+    pub(crate) span: proc_macro2::Span,
 }
 
 impl Default for SearchJsonPathMetadata {
@@ -462,6 +470,7 @@ impl Default for SearchJsonPathMetadata {
             path: String::new(),
             weight: "D".to_string(),
             policy: None,
+            span: proc_macro2::Span::call_site(),
         }
     }
 }
@@ -473,6 +482,7 @@ pub(crate) struct SearchRelationMetadata {
     pub(crate) max_items: usize,
     pub(crate) policy: Option<String>,
     pub(crate) propagate_change: String,
+    pub(crate) span: proc_macro2::Span,
 }
 
 impl Default for SearchRelationMetadata {
@@ -483,6 +493,7 @@ impl Default for SearchRelationMetadata {
             max_items: 100,
             policy: None,
             propagate_change: "up".to_string(),
+            span: proc_macro2::Span::call_site(),
         }
     }
 }
@@ -565,6 +576,8 @@ impl Default for FieldMetadata {
             skip_db: false,
             skip_input: false,
             is_private: false,
+            allow_search_document: false,
+            allow_search_document_span: None,
             sensitive: false,
             is_date_field: false,
             time_offset_datetime: false,
@@ -644,6 +657,7 @@ impl FieldMetadata {
             && !(self.sortable && self.order)
             && !self.subscribe
             && self.search.is_none()
+            && !self.allow_search_document
             && self.search_json.is_empty()
             && !self.is_version
     }

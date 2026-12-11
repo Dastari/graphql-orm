@@ -3,12 +3,371 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-10
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.43.0 to 0.44.0: cancel-safe export table sinks (#1148)
+
+**No action** required for callers, repositories, or existing snapshots.
+
+- Built-in `BackupTableExportSink` implementations (`StreamingTableUploadSink`
+  used by `create_full_backup*` and `CollectingPlanSink` used by
+  `plan_full_backup`) now pre-latch a cancellation failure sentinel before each
+  `write_table` future is polled and clear it only when the write completes with
+  `Ok(())` (recording the real error detail on `Err`).
+- If a custom `GraphqlOrmBackupAdapter::export_full` cancels or drops a
+  `write_table` future before completion (for example, via a timeout or
+  `tokio::select!`) and then returns `Ok(())`, subsequent `write_table` calls
+  and backup/plan finalization now fail closed instead of sealing an incomplete
+  snapshot, and `create_full_backup*` cleans up any partial snapshot payloads.
+
+## 0.42.0 to 0.43.0: per-table streaming full export/restore and fail-closed row-less compaction (#1130)
+
+**Action needed** for code that:
+1. implements `GraphqlOrmBackupAdapter` or `BackupObjectIndex` directly;
+2. calls `GraphqlOrmBackupAdapter::{export_full, restore_full}` directly; or
+3. compacts incremental chains containing `Create` or `Update` entries with `row: None`.
+
+**No action** for existing repositories and manifests: snapshot format version 3,
+repository key layout, checksums, and HMAC-SHA256 seals are unchanged.
+
+### Per-table streaming `GraphqlOrmBackupAdapter::{export_full, restore_full}`
+
+- `export_full(&self, sink: &mut dyn BackupTableExportSink)` replaces
+  `export_full(&self) -> Result<Vec<BackupTableExport>, BackupError>`.
+  `create_full_backup` passes a streaming sink that validates each table, derives
+  object references, encodes JSONL+zstd enforcing `BackupCapacityLimits`, and
+  uploads the table payload before requesting the next table (poisoning the sink
+  on its first failure, failing closed if `export_full` swallows an error and
+  returns `Ok(())`, and cleaning up any already-uploaded snapshot payloads before
+  sealing the manifest). Because each table compresses and uploads before the
+  next is read, `create_full_backup` keeps the export read snapshot open across
+  table uploads (holding back the PostgreSQL `xmin`/vacuum horizon and delaying
+  SQLite WAL checkpoints until export finishes). `Vec<BackupTableExport>`
+  implements `BackupTableExportSink` for direct callers and tests.
+- `restore_full(&self, backup_schema, source: &mut dyn BackupTableExportSource, context)`
+  replaces `restore_full(&self, backup_schema, export: Vec<BackupTableExport>, context)`.
+  Adapters query `source.table_names()` and pull each table on demand via
+  `source.take_table(&table_name)` in their required foreign-key restore order
+  while importing every table inside one atomic write transaction (`OrmBackupAdapter`
+  on SQLite and PostgreSQL). `restore_snapshot` fails closed if `restore_full`
+  returns `Ok(())` without consuming all snapshot tables. Stored-size and SHA-256
+  checksum verification still run before any write, but decompression,
+  `decompressed_bytes`/`stage_bytes` limit checks, JSON decoding, and manifest
+  row-count checks now run lazily per table inside `source.take_table`. A failure
+  in a later table therefore arrives after earlier tables have already been handed
+  to `restore_full`: `OrmBackupAdapter` on SQLite and PostgreSQL rolls back
+  atomically, whereas custom host adapters without a single write transaction lose
+  pre-apply buffering for those checks and must roll back or clean up the staging
+  target externally. If a table payload fails after at least one table has already
+  been yielded to `restore_full`, `restore_snapshot` reports
+  `RestoreFailurePhase::Apply` (while `DryRun` and first-table failures still
+  report `RestoreFailurePhase::Preparation`). `Vec<BackupTableExport>` implements
+  `BackupTableExportSource`.
+
+Before:
+
+```rust
+#[async_trait]
+impl GraphqlOrmBackupAdapter for MyAdapter {
+    async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError> {
+        Ok(self.tables.clone())
+    }
+
+    async fn restore_full(
+        &self,
+        backup_schema: GraphqlOrmBackupSchema,
+        export: Vec<BackupTableExport>,
+        context: RestoreContext,
+    ) -> Result<(), BackupError> {
+        self.apply(backup_schema, export, context).await
+    }
+}
+```
+
+After:
+
+```rust
+#[async_trait]
+impl GraphqlOrmBackupAdapter for MyAdapter {
+    async fn export_full(
+        &self,
+        sink: &mut dyn BackupTableExportSink,
+    ) -> Result<(), BackupError> {
+        for table in &self.tables {
+            sink.write_table(table.clone()).await?;
+        }
+        Ok(())
+    }
+
+    async fn restore_full(
+        &self,
+        backup_schema: GraphqlOrmBackupSchema,
+        source: &mut dyn BackupTableExportSource,
+        context: RestoreContext,
+    ) -> Result<(), BackupError> {
+        self.apply_streaming(backup_schema, source, context).await
+    }
+}
+```
+
+### Per-table object derivation (`BackupObjectIndex::start_full_export_object_collection`)
+
+`BackupObjectIndex::objects_from_full_export(&self, tables: &[BackupTableExport])`
+is replaced by `BackupObjectIndex::start_full_export_object_collection(&self) -> Result<Box<dyn FullExportObjectCollector>, BackupError>`.
+Implement `FullExportObjectCollector` to inspect tables as they stream out of
+the consistent snapshot without buffering every table, or return
+`StaticFullExportObjectCollector::empty()` / `StaticFullExportObjectCollector::new(refs)`
+for objectless or externally frozen indexes.
+
+Before:
+
+```rust
+#[async_trait]
+impl BackupObjectIndex for EmptyObjectIndex {
+    async fn objects_from_full_export(
+        &self,
+        _tables: &[BackupTableExport],
+    ) -> Result<Vec<BackupObjectRef>, BackupError> {
+        Ok(Vec::new())
+    }
+}
+```
+
+After:
+
+```rust
+#[async_trait]
+impl BackupObjectIndex for EmptyObjectIndex {
+    async fn start_full_export_object_collection(
+        &self,
+    ) -> Result<Box<dyn FullExportObjectCollector>, BackupError> {
+        Ok(Box::new(StaticFullExportObjectCollector::empty()))
+    }
+}
+```
+
+### Fail-closed refusal of row-less `Create` / `Update` changes in `compact_chain`
+
+`compact_chain` and `compact_chain_with_options` now refuse any incremental
+`BackupChangeAction::Create` or `BackupChangeAction::Update` entry whose `row`
+is `None` with `BackupError::MissingCompactionChangeRow { snapshot_id, table_name, primary_key, action }`
+before writing any synthetic table blobs or manifest (instead of silently
+ignoring the entry). Take a fresh full backup (or ensure incremental `Create` /
+`Update` entries carry their full `BackupRow` payload) before compacting.
+
+## 0.41.0 to 0.42.0: opaque manifest metadata, `#[non_exhaustive]` manifests, and pre-restore metadata validation
+
+**Action needed** for code that:
+1. constructs `BackupSnapshotManifest` with a struct literal or destructures it
+   without `..`; or
+2. implements `GraphqlOrmBackupAdapter` directly (including delegating wrappers
+   around `OrmBackupAdapter`).
+
+**No action** for existing repositories and manifests: manifests without
+metadata omit `"metadata"` from JSON and canonical checksum/MAC bytes, keep
+unchanged checksums and HMAC-SHA256 seals, and require no repository migration.
+
+### `BackupSnapshotManifest` is now `#[non_exhaustive]` and adds `metadata`
+
+`BackupSnapshotManifest` is marked `#[non_exhaustive]` and adds
+`pub metadata: BTreeMap<String, String>`. Construct manifests with
+`BackupSnapshotManifest::builder` (`BackupSnapshotManifestBuilder`) instead of
+struct literals, and add `..` when destructuring.
+
+Before:
+
+```rust
+let manifest = BackupSnapshotManifest {
+    format_version: BACKUP_FORMAT_VERSION,
+    snapshot_id,
+    parent_snapshot_id: None,
+    created_at,
+    app_id: "example-app".to_string(),
+    app_version: "1.0.0".to_string(),
+    graphql_orm_schema_version: "1".to_string(),
+    graphql_orm_schema_hash: schema_hash,
+    database_backend: "sqlite".to_string(),
+    backup_kind: BackupKind::Full,
+    database,
+    objects: Vec::new(),
+    tombstones: Vec::new(),
+    checksum: String::new(),
+    authentication: None,
+};
+```
+
+After:
+
+```rust
+let manifest = BackupSnapshotManifest::builder(snapshot_id, BackupKind::Full, database)
+    .created_at(created_at)
+    .app_id("example-app")
+    .app_version("1.0.0")
+    .graphql_orm_schema_version("1")
+    .graphql_orm_schema_hash(schema_hash)
+    .database_backend("sqlite")
+    .build();
+```
+
+### `GraphqlOrmBackupAdapter` requires `backup_metadata` and `validate_restore_metadata`
+
+`GraphqlOrmBackupAdapter` adds two required methods (with no default bodies so
+delegating wrappers cannot silently drop inner metadata or preflight
+validators).
+
+Before:
+
+```rust
+#[async_trait]
+impl GraphqlOrmBackupAdapter for MyWrapper {
+    async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
+        self.inner.schema_snapshot().await
+    }
+    // ... other adapter methods ...
+}
+```
+
+After:
+
+```rust
+#[async_trait]
+impl GraphqlOrmBackupAdapter for MyWrapper {
+    fn backup_metadata(&self) -> Result<BTreeMap<String, String>, BackupError> {
+        self.inner.backup_metadata()
+    }
+
+    fn validate_restore_metadata(
+        &self,
+        metadata: &BTreeMap<String, String>,
+    ) -> Result<(), BackupError> {
+        self.inner.validate_restore_metadata(metadata)
+    }
+
+    async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
+        self.inner.schema_snapshot().await
+    }
+    // ... other adapter methods ...
+}
+```
+
+Standalone adapters that do not carry metadata or adapter-level validators
+should return `Ok(BTreeMap::new())` and `Ok(())` explicitly.
+
+### Metadata contract and pre-import validation
+
+- **Bounded, opaque, namespaced manifest metadata:** `BackupSnapshotManifest`
+  adds `metadata: BTreeMap<String, String>` (omitted from JSON and canonical
+  checksum/MAC bytes when empty; covered by both the checksum and the
+  host-keyed seal when non-empty). Explicit empty `"metadata": {}` objects are
+  rejected during deserialization so sealed legacy manifests cannot be mutated
+  with an empty object. Older `graphql-orm-backup` releases (before 0.42.0)
+  reject unknown manifest fields and therefore cannot read manifests that carry
+  non-empty `metadata` (failing closed with `unknown field \`metadata\``). Keys must use canonical lowercase ASCII
+  `<namespace>/<name>` form (for example
+  `com.example.module/schema-identity`, at most
+  `MAX_MANIFEST_METADATA_KEY_BYTES` = 128 bytes), values must be control-free
+  UTF-8 text of at most `MAX_MANIFEST_METADATA_VALUE_BYTES` = 4096 bytes, and a
+  manifest holds at most `MAX_MANIFEST_METADATA_ENTRIES` = 64 entries and
+  `MAX_MANIFEST_METADATA_TOTAL_BYTES` = 16384 combined bytes. Deserialization
+  enforces these bounds incrementally and rejects duplicate keys. Incremental
+  chains require identical metadata across parent and child snapshots, and
+  `compact_chain` preserves metadata on synthesized full snapshots.
+- **Recording metadata:** prefer `BackupSnapshotConfig::with_metadata_entry` /
+  `with_metadata` passed to `create_full_backup_with_config` or
+  `create_incremental_backup_with_config` (which does not depend on adapter
+  forwarding), or configure `OrmBackupAdapter::with_backup_metadata_entry` /
+  `with_backup_metadata` (or implement
+  `GraphqlOrmBackupAdapter::backup_metadata`). Conflicting values for the same
+  key fail closed with `BackupError::InvalidManifestMetadata`. Enabling
+  metadata on an existing chain makes the next incremental fail with
+  `BackupError::InvalidManifestChain` until a new full backup is taken.
+- **Pre-import restore validation:** implement `RestoreMetadataValidator`
+  (`Send + Sync + std::panic::RefUnwindSafe`, keeping `RestoreSnapshotConfig`
+  `UnwindSafe` and `RefUnwindSafe`) and prefer registering it via
+  `RestoreSnapshotConfig::with_metadata_validator` (which runs regardless of
+  adapter wrapping), or via
+  `OrmBackupAdapter::with_restore_metadata_validator` /
+  `GraphqlOrmBackupAdapter::validate_restore_metadata`. Validators run in
+  `RestoreFailurePhase::Validation` immediately after authenticating the
+  manifest chain and before payload verification, target emptiness checks, or
+  `restore_full`. Rejections return `BackupError::RestoreMetadataRejected`
+  (detectable with `BackupError::is_restore_metadata_rejected()`, preserving any
+  typed cause through `std::error::Error::source`) with zero rows imported.
+  `restore_objects` does not run metadata validators; run or dry-run
+  `restore_snapshot_with_config` before `restore_objects`. See the
+  [usage guide](docs/usage.md#manifest-metadata-and-pre-restore-validation).
+
+## 0.39.0 to 0.41.0: default-on manifest object-size bounds and compaction reads
+
+**Action needed** for hosts that seal format-3 manifests directly through
+`authenticate_manifest` with advisory or unmeasured `ObjectBackupEntry::size_bytes`
+values, or for hosts upgrading from `0.37.0`, `0.38.0` or `0.39.0` that called
+`ManifestAuthenticator::with_object_size_limits_for_key`:
+
+1. **Default-on format-3 object-size bounds and trailing-byte rejection.**
+   Format-3 manifests written by `graphql-orm-backup` 0.17.0 or later always
+   record measured object sizes. `verify_manifest_and_objects*`,
+   `restore_objects*` (both preflight and streaming reads), `restore_snapshot*`
+   preflight, and `compact_chain*` (deduplicated chain verification keeping the
+   smallest recorded size per `content_key` across enforcing manifests) now
+   enforce each authenticated format-3 entry's `size_bytes` as a read ceiling by
+   default without opt-in. A smaller configured
+   `BackupCapacityLimits::object_bytes` still takes precedence. Oversized stream
+   size hints are rejected before polling, and any trailing bytes past the
+   recorded size (including after a chunk-aligned boundary) are rejected with
+   `BackupError::CapacityExceeded { limit_bytes }` before hashing or forwarding
+   to a sink, ensuring tampered or corrupted objects fail and compacted
+   manifests record true sizes.
+2. **Per-key opt-out for host-sealed advisory sizes.** If your host seals
+   format-3 manifests directly with `authenticate_manifest` and stores advisory
+   or unmeasured `size_bytes`, opt that key out explicitly on the
+   `ManifestAuthenticator` (register retired keys with `with_previous_key`
+   first and retain the opt-out while those manifests remain readable):
+
+   ```rust
+   let authenticator = ManifestAuthenticator::new(current_key)
+       .with_repository_identity(repository_id)
+       .with_previous_key(host_sealed_key.clone())
+       .without_object_size_limits_for_key(&host_sealed_key)?;
+   ```
+
+   Opted-out keys fall back to `BackupCapacityLimits::object_bytes` (which can
+   be configured explicitly upward or left `BackupByteLimit::Unbounded`).
+   `ManifestAuthenticator::with_object_size_limits_for_key` (introduced in
+   `0.37.0`/`0.38.0`) is now `#[deprecated]` and acts as a validated no-op
+   because the bound is already enforced by default; callers can remove calls to
+   it.
+3. **Historical format-1/2 and mixed-provenance compaction (No action).**
+   Format-1 and format-2 manifests continue to use
+   `BackupCapacityLimits::object_bytes` across verification, restore, and
+   compaction. Compaction retains per-manifest provenance across mixed chains,
+   so legacy or opted-out entries measure their real size into the compacted
+   format-3 synthetic full while library-written format-3 entries in the same
+   chain stay bounded at their recorded sizes.
+4. **Deduplication comparison bound (No action).** Deduplicating an existing
+   repository object during `create_full_backup*` or
+   `create_incremental_backup*` bounds the repository comparison read by the
+   confirmed source size and fails with `BackupError::CapacityExceeded` if the
+   stored blob exceeds it.
+
+See the [usage guide](docs/usage.md#object-verification-restore-and-compaction-ceilings)
+for configuration details.
+
+## 0.41.0: Storage 0.27 compatibility
+
+**Action needed** for hosts that pass a storage backend to
+`BlobStoreBackupRepository` or `BlobStoreRestoreObjectSink`. Upgrade the
+host's direct `graphql-orm-storage` dependency to 0.30 (superseding unreleased
+0.27) from the same release or workspace revision as backup so that the host
+and adapters share a single `BlobStore` trait identity. Hosts that construct S3
+configs also need to wrap their keys in `secrecy::SecretString`. See the
+[storage migration](../graphql-orm-storage/MIGRATION.md#0300-zeroizing-s3-secret-access-keys).
+Existing backup snapshots require no data migration.
 
 ## 0.39.0 to 0.40.0: propagate column backup policy overrides to sort-key shadow columns
 

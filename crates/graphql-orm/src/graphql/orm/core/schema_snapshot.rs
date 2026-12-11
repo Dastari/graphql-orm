@@ -225,6 +225,62 @@ impl SchemaModel {
     }
 }
 
+pub(in crate::graphql::orm) fn find_invalid_relation_metadata<'a>(
+    entities: &[&'a EntityMetadata],
+) -> Option<(
+    &'a EntityMetadata,
+    &'a super::metadata::RelationMetadata,
+    String,
+)> {
+    entities.iter().find_map(|entity| {
+        entity.relations.iter().find_map(|relation| {
+            if let Some(error) = relation.key_visibility_length_error() {
+                return Some((*entity, relation, error));
+            }
+            if relation.emit_foreign_key
+                && let Some((option, phrase)) = relation.non_public_key_diagnostic_labels()
+            {
+                return Some((
+                    *entity,
+                    relation,
+                    format!(
+                        "relation `{}` combines {option} with emit_foreign_key; set emit_fk = false because a foreign key over {phrase} can reveal whether a target row exists",
+                        relation.field_name
+                    ),
+                ));
+            }
+            None
+        })
+    })
+}
+
+pub(in crate::graphql::orm) fn validate_static_entity_relations(
+    entities: &[&EntityMetadata],
+) -> crate::Result<()> {
+    if let Some((entity, _relation, message)) = find_invalid_relation_metadata(entities) {
+        return Err(sqlx::Error::Protocol(format!(
+            "entity `{}` {message}",
+            entity.entity_name
+        )));
+    }
+    Ok(())
+}
+
+/// Retain the physical name used by backup descriptors for a literal dotted
+/// column. The backup engine quotes raw names itself.
+fn backup_column_name(name: &str) -> String {
+    use super::super::dialect::DatabaseBackend;
+
+    if name.contains('.') {
+        for backend in [DatabaseBackend::Postgres, DatabaseBackend::Mssql] {
+            if let Some(raw) = backend.delimited_column_name(name) {
+                return raw;
+            }
+        }
+    }
+    name.to_owned()
+}
+
 pub fn backup_descriptors_from_entities(
     entities: &[&EntityMetadata],
 ) -> Vec<EntityBackupDescriptor> {
@@ -250,7 +306,7 @@ pub fn backup_descriptors_from_entities(
                 .fields
                 .iter()
                 .map(|field| ColumnBackupDescriptor {
-                    column_name: field.name.to_string(),
+                    column_name: backup_column_name(field.name),
                     rust_field_name: field.rust_name.to_string(),
                     logical_type: field.logical_type,
                     decimal: field.decimal,
@@ -282,8 +338,8 @@ pub fn backup_descriptors_from_entities(
                     EntityDependencyDescriptor {
                         entity_name: target_entity.to_string(),
                         table_name: target_table.to_string(),
-                        source_column: relation.source_column.to_string(),
-                        target_column: relation.target_column.to_string(),
+                        source_column: backup_column_name(relation.source_column),
+                        target_column: backup_column_name(relation.target_column),
                         nullable,
                         on_delete: relation.on_delete.clone(),
                     }
@@ -293,12 +349,12 @@ pub fn backup_descriptors_from_entities(
             EntityBackupDescriptor {
                 entity_name: entity.entity_name.to_string(),
                 table_name: entity.table_name.to_string(),
-                primary_key_column: entity.primary_key.to_string(),
+                primary_key_column: backup_column_name(entity.primary_key),
                 primary_key_columns: if entity.primary_keys.len() > 1 {
                     entity
                         .primary_keys
                         .iter()
-                        .map(ToString::to_string)
+                        .map(|name| backup_column_name(name))
                         .collect()
                 } else {
                     Vec::new()

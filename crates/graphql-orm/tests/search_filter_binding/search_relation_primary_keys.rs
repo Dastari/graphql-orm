@@ -350,8 +350,15 @@ where
 macro_rules! searched_catalog {
     ($catalog:ident, $label:ident, $target:literal, $table:literal, $plural:literal, $create:ident) => {
         #[derive(
-            GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+            GraphQLEntity,
+            GraphQLOperations,
+            graphql_orm::async_graphql::SimpleObject,
+            Clone,
+            Debug,
+            serde::Serialize,
+            serde::Deserialize,
         )]
+        #[graphql(complex)]
         #[cfg_attr(
             not(feature = "_mssql"),
             graphql_entity(table = $table, plural = $plural, auth = "none"),
@@ -383,6 +390,9 @@ macro_rules! searched_catalog {
             )]
             pub labels: Vec<$label>,
         }
+
+        #[graphql_orm::async_graphql::ComplexObject]
+        impl $catalog {}
 
         impl LabelRecord for $label {
             fn label(&self) -> &str {

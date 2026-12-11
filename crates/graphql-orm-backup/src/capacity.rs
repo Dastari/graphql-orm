@@ -59,7 +59,9 @@ pub struct BackupCapacityLimits {
     /// Aggregate decoded bytes in one full/incremental database stage (default 512 MiB).
     pub stage_bytes: BackupByteLimit,
     /// Bytes of one stored object (default unbounded, because objects stream).
-    /// See [`crate::ManifestAuthenticator::with_object_size_limits_for_key`] for opt-in manifest ceilings.
+    /// Authenticated format-3 manifests also enforce their recorded per-object
+    /// `size_bytes` by default unless the sealing key opted out via
+    /// [`crate::ManifestAuthenticator::without_object_size_limits_for_key`].
     pub object_bytes: BackupByteLimit,
 }
 impl Default for BackupCapacityLimits {

@@ -676,12 +676,13 @@ pub trait WriteInputTransform<B: WriteBackend = DefaultWriteBackend>: Send + Syn
         write_ctx: &'a mut WriteInputContext<'_, '_, B>,
         input: &'a mut (dyn std::any::Any + Send + Sync),
     ) -> futures::future::BoxFuture<'a, async_graphql::Result<()>> {
-        self.before_create(
-            write_ctx.graphql_ctx(),
-            write_ctx.database(),
-            write_ctx.entity_name(),
-            input,
-        )
+        Box::pin(async move {
+            let db = write_ctx
+                .database()
+                .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
+            self.before_create(write_ctx.graphql_ctx(), db, write_ctx.entity_name(), input)
+                .await
+        })
     }
 
     fn before_update_with_context<'a>(
@@ -690,13 +691,19 @@ pub trait WriteInputTransform<B: WriteBackend = DefaultWriteBackend>: Send + Syn
         existing_row: Option<&'a (dyn std::any::Any + Send + Sync)>,
         input: &'a mut (dyn std::any::Any + Send + Sync),
     ) -> futures::future::BoxFuture<'a, async_graphql::Result<()>> {
-        self.before_update(
-            write_ctx.graphql_ctx(),
-            write_ctx.database(),
-            write_ctx.entity_name(),
-            existing_row,
-            input,
-        )
+        Box::pin(async move {
+            let db = write_ctx
+                .database()
+                .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
+            self.before_update(
+                write_ctx.graphql_ctx(),
+                db,
+                write_ctx.entity_name(),
+                existing_row,
+                input,
+            )
+            .await
+        })
     }
 
     fn before_upsert_with_context<'a>(
@@ -704,12 +711,13 @@ pub trait WriteInputTransform<B: WriteBackend = DefaultWriteBackend>: Send + Syn
         write_ctx: &'a mut WriteInputContext<'_, '_, B>,
         input: &'a mut (dyn std::any::Any + Send + Sync),
     ) -> futures::future::BoxFuture<'a, async_graphql::Result<()>> {
-        self.before_upsert(
-            write_ctx.graphql_ctx(),
-            write_ctx.database(),
-            write_ctx.entity_name(),
-            input,
-        )
+        Box::pin(async move {
+            let db = write_ctx
+                .database()
+                .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
+            self.before_upsert(write_ctx.graphql_ctx(), db, write_ctx.entity_name(), input)
+                .await
+        })
     }
 
     fn before_create<'a>(

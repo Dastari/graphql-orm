@@ -198,8 +198,8 @@ impl CurrentPrincipalResolver for Host {
             let AuthPrincipal::User(current) = &mut principal else {
                 return Err(AuthError::Forbidden);
             };
-            current.roles = user.roles;
-            current.scopes = user.scopes;
+            current.roles = user.roles.clone();
+            current.scopes = user.scopes.clone();
         }
         self.clock
             .advance_seconds(self.resolver_advance.swap(0, Ordering::SeqCst));
@@ -312,23 +312,21 @@ impl EntityPolicy for Business {
     }
 }
 fn principal() -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: "user-1".into(),
-        session_id: uuid::Uuid::from_u128(1),
-        roles: vec!["reader".into()],
-        scopes: vec!["records.read".into(), "records.write".into()],
-        session: Default::default(),
-        token_claims: AccessTokenMetadata {
-            authorization_roles: vec!["catalog.reader".into()],
-            jti: Some("token-1".into()),
-            purpose: Some("access_token".into()),
-            session_family_id: Some("family-1".into()),
-            session_version: Some("v1".into()),
-            grant_kind: Some(AccessTokenGrantKind::UserSession),
-            expires_at: Some(OffsetDateTime::from_unix_timestamp(2_000_000_100).unwrap()),
-            ..Default::default()
-        },
-    })
+    AuthPrincipal::from(
+        AuthUser::new("user-1", uuid::Uuid::from_u128(1))
+            .with_roles(["reader"])
+            .with_scopes(["records.read", "records.write"])
+            .with_token_claims(AccessTokenMetadata {
+                authorization_roles: vec!["catalog.reader".into()],
+                jti: Some("token-1".into()),
+                purpose: Some("access_token".into()),
+                session_family_id: Some("family-1".into()),
+                session_version: Some("v1".into()),
+                grant_kind: Some(AccessTokenGrantKind::UserSession),
+                expires_at: Some(OffsetDateTime::from_unix_timestamp(2_000_000_100).unwrap()),
+                ..Default::default()
+            }),
+    )
 }
 async fn fixture() -> (AppSchema, Arc<Host>, AgqlAcceptedRequest) {
     fixture_for(principal(), None, false).await
@@ -422,7 +420,7 @@ async fn fixture_config(
         builder = builder
             .data(bundle.clone())
             .data(principal.clone())
-            .data(user)
+            .data(*user)
             .data(bundle.subject().clone())
             .data(bundle.db_context().clone());
     }
@@ -564,16 +562,14 @@ async fn binding_evidence_and_host_authorization_are_mandatory() {
 }
 
 fn api_principal() -> agql_auth::ApiTokenPrincipal {
-    agql_auth::ApiTokenPrincipal {
-        token_id: uuid::Uuid::from_u128(2),
-        subject: "service-1".into(),
-        principal_kind: "service".into(),
-        scopes: vec!["records.read".into()],
-        audience: Some("test-api".into()),
-        resource_type: None,
-        resource_id: None,
-        expires_at: OffsetDateTime::from_unix_timestamp(2_000_000_100).unwrap(),
-    }
+    agql_auth::ApiTokenPrincipal::new(
+        uuid::Uuid::from_u128(2),
+        "service-1",
+        "service",
+        OffsetDateTime::from_unix_timestamp(2_000_000_100).unwrap(),
+    )
+    .with_scopes(["records.read"])
+    .with_audience(Some("test-api".into()))
 }
 #[tokio::test]
 async fn every_required_copy_and_opposite_actor_are_checked() {
@@ -587,7 +583,7 @@ async fn every_required_copy_and_opposite_actor_are_checked() {
             let AuthPrincipal::User(user) = bundle.principal() else {
                 unreachable!()
             };
-            data.insert(user.clone());
+            data.insert((**user).clone());
         }
         if missing != 2 {
             data.insert(bundle.subject().clone());
@@ -828,7 +824,7 @@ async fn api_principal_is_preserved_and_audience_binding_is_enforced() {
     };
     assert!(
         !schema
-            .execute(request(&bundle, READ).data(user))
+            .execute(request(&bundle, READ).data(*user))
             .await
             .errors
             .is_empty()
@@ -1264,15 +1260,6 @@ impl agql_auth::RefreshTokenStore for LoginStore {
     ) -> AuthResult<u64> {
         Err(AuthError::AuthServiceUnavailable)
     }
-    async fn touch_refresh_token(
-        &self,
-        _: uuid::Uuid,
-        _: OffsetDateTime,
-        _: Option<String>,
-        _: Option<String>,
-    ) -> AuthResult<()> {
-        Err(AuthError::AuthServiceUnavailable)
-    }
     async fn rotate_refresh_token(
         &self,
         _: uuid::Uuid,
@@ -1294,14 +1281,15 @@ async fn password_login_signed_jwt_and_orm_share_current_user_authority() {
         store.clone(),
     )
     .unwrap();
-    *store.user.lock().unwrap() = Some(agql_auth::StoredUser {
-        id: "user-1".into(),
-        principal: "synthetic@example.invalid".into(),
-        password_hash: auth.hash_password("synthetic-local-password").unwrap(),
-        roles: vec!["reader".into()],
-        scopes: vec!["records.read".into(), "records.write".into()],
-        disabled: false,
-    });
+    *store.user.lock().unwrap() = Some(
+        agql_auth::StoredUser::new(
+            "user-1",
+            "synthetic@example.invalid",
+            auth.hash_password("synthetic-local-password").unwrap(),
+        )
+        .with_roles(["reader"])
+        .with_scopes(["records.read", "records.write"]),
+    );
     let payload = auth
         .login(
             "synthetic@example.invalid",
@@ -1313,7 +1301,7 @@ async fn password_login_signed_jwt_and_orm_share_current_user_authority() {
     let accepted = auth
         .authenticate_access_token(&payload.access_token)
         .unwrap();
-    let (schema, host, bundle) = fixture_for(AuthPrincipal::User(accepted), None, false).await;
+    let (schema, host, bundle) = fixture_for(AuthPrincipal::from(accepted), None, false).await;
     host.clock.set(OffsetDateTime::now_utc());
     *host.live_users.lock().unwrap() = Some(store.clone());
     assert!(

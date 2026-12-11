@@ -537,6 +537,7 @@ impl IndexDirection {
 }
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct IndexDef {
     pub name: &'static str,
     pub columns: &'static [&'static str],
@@ -546,6 +547,8 @@ pub struct IndexDef {
     /// columns. Non-empty metadata must contain exactly one direction per
     /// column.
     pub column_directions: &'static [IndexDirection],
+    /// SQL Server covering columns, stored separately from the ordered key.
+    pub included_columns: &'static [&'static str],
     pub is_unique: bool,
     pub method: IndexMethod,
     pub is_spatial: bool,
@@ -581,6 +584,7 @@ impl IndexDef {
             name,
             columns,
             column_directions: &[],
+            included_columns: &[],
             is_unique: false,
             method: IndexMethod::Default,
             is_spatial: false,
@@ -599,6 +603,15 @@ impl IndexDef {
     /// [`Self::columns`].
     pub const fn with_directions(mut self, column_directions: &'static [IndexDirection]) -> Self {
         self.column_directions = column_directions;
+        self
+    }
+
+    /// Add SQL Server covering columns to an ordinary index.
+    pub const fn with_included_columns(
+        mut self,
+        included_columns: &'static [&'static str],
+    ) -> Self {
+        self.included_columns = included_columns;
         self
     }
 
@@ -630,6 +643,7 @@ impl IndexDef {
             name,
             columns,
             column_directions: &[],
+            included_columns: &[],
             is_unique: false,
             method: IndexMethod::Gist,
             is_spatial: true,
@@ -675,6 +689,17 @@ pub enum RelationChangePropagation {
     Up,
 }
 
+/// Static disclosure visibility of one `(from, to)` key pair in a relation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelationKeyVisibility {
+    /// Both source and target key columns are GraphQL-readable.
+    Public,
+    /// Key pair declared with `server_only_key`.
+    ServerOnly,
+    /// Key pair declared with `internal_key`.
+    Internal,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelationMetadata {
     /// Whether the static resolver requires a source guard/discriminator.
@@ -683,6 +708,30 @@ pub struct RelationMetadata {
     /// Whether the static resolver applies an additional target filter.
     /// Presence only: both runtime conversion entry points must refuse this relation.
     pub has_target_condition: bool,
+    /// Static disclosure visibility of each `(from, to)` key pair in
+    /// `source_columns` / `target_columns`, in the same order.
+    ///
+    /// This slice must contain exactly one entry (`Public`, `ServerOnly`, or
+    /// `Internal`) for every `(from, to)` pair in `source_columns` /
+    /// `target_columns` (with non-empty, equal-length column slices). Generated
+    /// derives populate one entry per key pair automatically. Static-to-runtime
+    /// conversion (`RuntimeSchema::from_static_entities*`,
+    /// `RuntimeSchema::from_static_entities_for_repository*`),
+    /// `OwnedSchemaModel::with_static_entities`, and entity-driven
+    /// `SchemaManager` validation/planning (`validate_against_entities`,
+    /// `plan_migration_to_entities*`) fail closed when `key_visibility` is
+    /// empty or does not match the relation's key-pair count, and refuse
+    /// relations that combine any non-public key pair (`ServerOnly` or
+    /// `Internal`) with `emit_foreign_key = true`.
+    ///
+    /// Infallible direct constructors (`SchemaModel::from_entities`,
+    /// `TableModel::from`, `SchemaTarget::from_entities`,
+    /// `SchemaStage::from_entities`, `backup_descriptors_from_entities`) read
+    /// `emit_foreign_key` directly and do not validate this slice; callers
+    /// constructing `RelationMetadata` by hand must populate `key_visibility`
+    /// with one entry per key pair and set `emit_foreign_key = false` whenever
+    /// any pair is non-public.
+    pub key_visibility: &'static [RelationKeyVisibility],
     /// Effective static output eligibility. Host authority cannot reopen hidden relations.
     pub is_readable: bool,
     pub field_name: &'static str,
@@ -696,6 +745,63 @@ pub struct RelationMetadata {
     pub on_delete: DeletePolicy,
     pub propagate_change: RelationChangePropagation,
     pub search_fields: Option<SearchRelationFieldDef>,
+}
+
+impl RelationMetadata {
+    /// Whether any key pair is declared with `server_only_key` or `internal_key`.
+    pub fn has_non_public_keys(&self) -> bool {
+        self.key_visibility
+            .iter()
+            .any(|visibility| !matches!(visibility, RelationKeyVisibility::Public))
+    }
+
+    /// Whether any key pair is declared with `server_only_key`.
+    pub fn has_server_only_keys(&self) -> bool {
+        self.key_visibility
+            .contains(&RelationKeyVisibility::ServerOnly)
+    }
+
+    /// Whether any key pair is declared with `internal_key`.
+    pub fn has_internal_keys(&self) -> bool {
+        self.key_visibility
+            .contains(&RelationKeyVisibility::Internal)
+    }
+
+    /// Diagnostic wording `(declared_option, key_phrase)` for any non-public key pairs.
+    pub(in crate::graphql::orm) fn non_public_key_diagnostic_labels(
+        &self,
+    ) -> Option<(&'static str, &'static str)> {
+        match (self.has_server_only_keys(), self.has_internal_keys()) {
+            (false, false) => None,
+            (true, false) => Some(("server_only_key", "a server-only key")),
+            (false, true) => Some(("internal_key", "an internal key")),
+            (true, true) => Some(("server_only_key and internal_key", "non-public keys")),
+        }
+    }
+
+    /// Validation error when `key_visibility` does not match the relation's
+    /// `(source_columns, target_columns)` key pairs.
+    pub(in crate::graphql::orm) fn key_visibility_length_error(&self) -> Option<String> {
+        if self.source_columns.is_empty() || self.source_columns.len() != self.target_columns.len()
+        {
+            return Some(format!(
+                "relation `{}` declares {} source and {} target columns with {} key_visibility entries; source_columns, target_columns, and key_visibility must be non-empty and have matching lengths",
+                self.field_name,
+                self.source_columns.len(),
+                self.target_columns.len(),
+                self.key_visibility.len(),
+            ));
+        }
+        if self.key_visibility.len() != self.source_columns.len() {
+            return Some(format!(
+                "relation `{}` declares {} key_visibility entries for {} key pair(s); populate one RelationKeyVisibility per (from, to) pair in source_columns/target_columns",
+                self.field_name,
+                self.key_visibility.len(),
+                self.source_columns.len(),
+            ));
+        }
+        None
+    }
 }
 
 /// Static declarations for a persisted entity, including its table mapping and policies.
@@ -715,6 +821,8 @@ pub struct EntityMetadata {
     pub schema_policy: Option<SchemaPolicy>,
     /// Default ordering clause declared by the entity.
     pub default_sort: &'static str,
+    /// Structured terms for runtime schema conversion.
+    pub default_sort_terms: &'static [super::super::DefaultSortTerm],
     /// Whether the entity participates in ORM backup.
     pub backup_enabled: bool,
     /// Optional sort priority for exporting this entity.
@@ -809,6 +917,7 @@ impl EntityMetadata {
             primary_keys: T::PRIMARY_KEYS.to_vec().into_boxed_slice(),
             schema_policy: T::SCHEMA_POLICY,
             default_sort: T::DEFAULT_SORT,
+            default_sort_terms: T::DEFAULT_SORT_TERMS,
             backup_enabled,
             backup_export_order,
             backup_restore_order,

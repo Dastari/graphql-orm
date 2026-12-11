@@ -3,12 +3,38 @@ title: "graphql-orm-ai-harnesses changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-09
-review_by: 2027-06-09
+last_reviewed: 2026-12-10
+review_by: 2027-06-10
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.7.0 (breaking release)
+
+- **Action needed for direct `agql-auth` consumers (#1119):** Updated
+  `agql-auth` from `v0.28.0` to published `v0.28.1` (commit
+  `1ea36861b9d0e553524dbfde36fb170d181d4045`) alongside `graphql-orm-ai`
+  `0.398.0`, preserving `0.5.0`'s opt-in `mssql-rustls` pass-through feature
+  (`#1306`), `0.4.0`'s selective harness discovery resolution (`#1137`), and
+  `0.3.0`'s explicit environment allowlist (`#1063`). Zero breaking API changes
+  relative to `v0.28.0`.
+  [Migration](MIGRATION.md#070-adopt-agql-auth-v0281-1119)
+
+## Unreleased - 0.6.0 (breaking release)
+
+- **No action beyond 0.5.0.** Syncs main's `0.4.0` selective harness discovery
+  resolution (#1137) into the breaking release while preserving `agql-auth`
+  `v0.28.0` adoption and `0.3.0`'s explicit environment allowlist.
+  [Migration](MIGRATION.md#060-sync-main-040-into-the-breaking-release)
+
+## Unreleased - 0.5.0 (breaking release — `agql-auth v0.28.0`)
+
+- **Breaking (Action needed, #1119):** Adopted published `agql-auth` `v0.28.0`
+  (commit `9069f57107e24d671e163173268d8a18adc35e07`) alongside
+  `graphql-orm-ai` `0.398.0`. Updated test fixtures for boxed
+  `AuthPrincipal::User` and `#[non_exhaustive]` `AuthUser`.
+  [Migration](MIGRATION.md#adopt-agql-auth-v0280-1119)
 
 ## Unreleased - 0.5.0
 
@@ -44,6 +70,22 @@ supersedes: []
   unknown-instance omission, disabled-instance reporting, and fail-closed probe
   and view validation for broken requested instances are preserved.
   [Migration](MIGRATION.md#020-to-040-selective-harness-discovery-resolution)
+
+## Unreleased - 0.3.0 (breaking release)
+
+- **Breaking (#1063):** Added an empty-by-default `environment_allowlist:
+  AiHarnessEnvironmentAllowlist` field and `with_environment_allowlist(...)`
+  builder on `AiHarnessInstanceConfig`, re-exported
+  `AiHarnessEnvironmentAllowlist` and the environment validation helpers from
+  `graphql-orm-ai` `0.199.0`, and enforced
+  `validate_harness_environment_entry` on every `AiHarnessCommandRequest::env`
+  entry in `TokioHarnessCommandRunner::run` before spawning. Subprocesses
+  continue to clear the inherited host environment (`env_clear()`) and forward
+  only explicitly allowlisted host variables without ever overriding
+  driver-owned isolation variables (`NO_COLOR`, `CI`, `profile_env_key`, or
+  minimal `Mise` updater `PATH`) or leaking `HOME`, registered profile
+  variables, `XDG_*_HOME` or `MISE_*` into updater runs.
+  [Migration](MIGRATION.md#explicit-environment-variable-allowlist-for-local-harness-subprocesses-1063)
 
 ## Unreleased - 0.2.0
 

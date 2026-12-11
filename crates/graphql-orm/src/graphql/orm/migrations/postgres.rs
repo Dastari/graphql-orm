@@ -280,9 +280,10 @@ pub(in crate::graphql::orm) async fn introspect_owned_postgres_connection_includ
         .bind(&relation_schema)
         .fetch_all(&mut *connection)
         .await?;
+        let column_name = |name: String| DatabaseBackend::Postgres.raw_name_in_declared_form(&name);
         let primary_key_columns = primary_key_rows
             .into_iter()
-            .map(|row| row.try_get::<String, _>("column_name"))
+            .map(|row| row.try_get("column_name").map(column_name))
             .collect::<Result<Vec<_>, _>>()?;
 
         let unique_rows = sqlx::query(
@@ -311,7 +312,7 @@ pub(in crate::graphql::orm) async fn introspect_owned_postgres_connection_includ
             .map(|row| {
                 Ok((
                     row.try_get::<String, _>("constraint_name")?,
-                    row.try_get::<String, _>("column_name")?,
+                    column_name(row.try_get("column_name")?),
                     row.try_get::<i64, _>("key_ordinal")?,
                 ))
             })
@@ -322,7 +323,7 @@ pub(in crate::graphql::orm) async fn introspect_owned_postgres_connection_includ
         let columns = column_rows
             .into_iter()
             .map(|row| {
-                let name: String = row.try_get("column_name")?;
+                let name = column_name(row.try_get("column_name")?);
                 let sql_type: String = row.try_get("data_type")?;
                 let spatial = parse_postgres_geometry_type(&sql_type);
                 Ok(ColumnModel {
@@ -412,7 +413,8 @@ pub(in crate::graphql::orm) async fn introspect_owned_postgres_connection_includ
                 "gist" => IndexMethod::Gist,
                 _ => IndexMethod::Default,
             };
-            let column_names: Vec<String> = row.try_get("columns")?;
+            let names: Vec<String> = row.try_get("columns")?;
+            let column_names: Vec<String> = names.into_iter().map(column_name).collect();
             let descending: Vec<bool> = row.try_get("descending")?;
             if column_names.len() != descending.len() {
                 return Err(sqlx::Error::Protocol(format!(
@@ -445,9 +447,10 @@ pub(in crate::graphql::orm) async fn introspect_owned_postgres_connection_includ
             } else {
                 expression.map(|expression| {
                     if catalog_only
-                        && let Some(predicate) =
+                        && let Some(mut predicate) =
                             parse_closed_set_index_predicate(DatabaseBackend::Postgres, &expression)
                     {
+                        predicate.column = column_name(predicate.column);
                         return predicate;
                     }
                     IndexPredicateModel::opaque(Some(expression))
@@ -467,6 +470,7 @@ pub(in crate::graphql::orm) async fn introspect_owned_postgres_connection_includ
                 name: index_name,
                 columns: column_names,
                 column_directions,
+                included_columns: Vec::new(),
                 is_unique: unique,
                 method,
                 is_spatial,
@@ -527,8 +531,8 @@ pub(in crate::graphql::orm) async fn introspect_owned_postgres_connection_includ
                         .into_iter()
                         .zip(target_columns)
                         .map(|(source_column, target_column)| ForeignKeyColumnPairModel {
-                            source_column,
-                            target_column,
+                            source_column: column_name(source_column),
+                            target_column: column_name(target_column),
                         })
                         .collect(),
                     target_table: {

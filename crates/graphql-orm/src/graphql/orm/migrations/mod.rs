@@ -26,7 +26,7 @@ use super::IntrospectionBackend;
 use super::core::SchemaModel;
 pub(super) use super::default_equivalence::DefaultEquivalence;
 #[cfg(feature = "sqlite")]
-use super::dialect::{DatabaseBackend, SqlDialect};
+use super::dialect::DatabaseBackend;
 use super::query::PoolProvider;
 
 pub(crate) use diff::canonical_check_tokens;

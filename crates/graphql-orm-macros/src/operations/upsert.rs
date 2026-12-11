@@ -1,5 +1,5 @@
 use super::primary_key::{create_input_visibility, resolve_schema_column_name};
-use super::sql_binds::push_create_input_sql_value_tokens;
+use super::sql_binds::push_field_sql_value_tokens;
 use crate::backend::{
     BackendKind, StaticRowLockMode, backend_render_key_where_clause, backend_render_upsert_sql,
     backend_row_lock_clauses,
@@ -204,6 +204,7 @@ pub(super) struct ResolvedUpsertBoundKey {
     pub(super) field_name: syn::Ident,
     pub(super) binding: syn::Type,
     pub(super) db_column: String,
+    pub(super) mssql_type: Option<String>,
 }
 
 /// Resolve `upsert_bound_key` declarations against the upsert conflict key.
@@ -338,6 +339,7 @@ pub(super) fn resolve_upsert_bound_keys(
             field_name: field.field_name.clone(),
             binding: declared.binding.clone(),
             db_column: field.db_column.clone(),
+            mssql_type: field.meta.mssql_type.clone(),
         });
     }
     Ok(resolved)
@@ -348,7 +350,7 @@ pub(super) struct UpsertHelpersEmission {
     pub(super) upsert_key_column_literals: Vec<syn::LitStr>,
     pub(super) upsert_helper_methods: proc_macro2::TokenStream,
     pub(super) principal_key_assertions: proc_macro2::TokenStream,
-    pub(super) upsert_bound_key_pairs: Vec<(syn::Ident, syn::Type)>,
+    pub(super) upsert_bound_key_pairs: Vec<(syn::Ident, syn::Type, Option<String>)>,
     pub(super) principal_key_update_reset: proc_macro2::TokenStream,
 }
 
@@ -422,7 +424,7 @@ pub(super) fn emit_upsert_helpers(
                 .iter()
                 .map(|field| {
                     let field_name = &field.field_name;
-                    push_create_input_sql_value_tokens(
+                    push_field_sql_value_tokens(
                         backend,
                         struct_name,
                         quote! { input.#field_name.clone() },
@@ -469,9 +471,15 @@ pub(super) fn emit_upsert_helpers(
             }
         })
         .collect::<proc_macro2::TokenStream>();
-    let upsert_bound_key_pairs: Vec<(syn::Ident, syn::Type)> = upsert_bound_keys
+    let upsert_bound_key_pairs: Vec<(syn::Ident, syn::Type, Option<String>)> = upsert_bound_keys
         .iter()
-        .map(|key| (key.field_name.clone(), key.binding.clone()))
+        .map(|key| {
+            (
+                key.field_name.clone(),
+                key.binding.clone(),
+                key.mssql_type.clone(),
+            )
+        })
         .collect();
     // Generated updates never assign a principal-bound column, whatever an
     // input transform put in the input.
@@ -516,13 +524,14 @@ pub(super) struct UpsertRepositoryInput<'a> {
     pub(super) create_mutation_field_literals: &'a [syn::LitStr],
     pub(super) upsert_change_field_literals: &'a [syn::LitStr],
     pub(super) upsert_unsigned_checks: &'a [proc_macro2::TokenStream],
+    pub(super) repository_create_temporal_checks: &'a [proc_macro2::TokenStream],
     pub(super) upsert_clock: &'a proc_macro2::TokenStream,
     pub(super) created_pk_init: &'a proc_macro2::TokenStream,
     pub(super) created_pk_id_string: &'a proc_macro2::TokenStream,
     pub(super) prepend_pk_bind: &'a proc_macro2::TokenStream,
     pub(super) insert_binds_repo: &'a [proc_macro2::TokenStream],
     pub(super) upsert_change_binds_repo: &'a [proc_macro2::TokenStream],
-    pub(super) pk_id_for_entity: &'a proc_macro2::TokenStream,
+    pub(super) repository_upsert_entity_id: &'a proc_macro2::TokenStream,
     pub(super) queue_changed_event_is_async: bool,
 }
 
@@ -553,13 +562,14 @@ pub(super) fn emit_upsert_repository_and_trait(
         create_mutation_field_literals,
         upsert_change_field_literals,
         upsert_unsigned_checks,
+        repository_create_temporal_checks,
         upsert_clock,
         created_pk_init,
         created_pk_id_string,
         prepend_pk_bind,
         insert_binds_repo,
         upsert_change_binds_repo,
-        pk_id_for_entity,
+        repository_upsert_entity_id,
         queue_changed_event_is_async,
     } = input;
     let queue_change_future = super::repository_extensions::queue_changed_event_future_expr(
@@ -645,7 +655,14 @@ pub(super) fn emit_upsert_repository_and_trait(
 
                 #[allow(unused_variables)]
                 fn __gom_upsert_validate_input(input: &Self::CreateInput) -> ::graphql_orm::Result<()> {
+                    #(#repository_create_temporal_checks)*
                     #(#upsert_unsigned_checks)*
+                    ::std::result::Result::Ok(())
+                }
+
+                #[allow(unused_variables)]
+                fn __gom_upsert_validate_temporal_input(input: &Self::CreateInput) -> ::graphql_orm::Result<()> {
+                    #(#repository_create_temporal_checks)*
                     ::std::result::Result::Ok(())
                 }
 
@@ -684,7 +701,7 @@ pub(super) fn emit_upsert_repository_and_trait(
 
                 fn __gom_upsert_entity_id(&self) -> ::std::string::String {
                     let entity = self;
-                    #pk_id_for_entity
+                    #repository_upsert_entity_id
                 }
 
                 fn __gom_upsert_capture_state(&self) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::EntityState> {

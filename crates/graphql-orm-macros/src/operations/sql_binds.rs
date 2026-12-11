@@ -16,7 +16,7 @@ pub(super) fn is_unsigned_integer_type(field_type: &syn::Type) -> bool {
     })
 }
 
-pub(super) fn graphql_unsigned_checks(
+pub(super) fn graphql_input_checks(
     checks: &[proc_macro2::TokenStream],
 ) -> proc_macro2::TokenStream {
     if checks.is_empty() {
@@ -27,6 +27,51 @@ pub(super) fn graphql_unsigned_checks(
             #(#checks)*
             ::std::result::Result::Ok(())
         })().map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
+    }
+}
+
+// Compare temporal identity at the declared physical type using a
+// `MutationContext`. Text identity retains exact Rust equality.
+pub(super) fn mssql_temporal_identity_mismatch_on_tx(
+    sql_type: Option<&str>,
+    tx: proc_macro2::TokenStream,
+    stored: proc_macro2::TokenStream,
+    expected: proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let Some(sql_type) =
+        sql_type.filter(|sql_type| crate::entity::is_mssql_temporal_type(sql_type))
+    else {
+        return quote! { #stored != #expected };
+    };
+    quote! {
+        ::graphql_orm::__private::write_pipeline::__mssql_temporal_identity_mismatch(
+            #tx,
+            #sql_type,
+            ::std::convert::AsRef::<str>::as_ref(&#stored),
+            ::std::convert::AsRef::<str>::as_ref(&#expected),
+        ).await?
+    }
+}
+
+// Compare temporal identity at the declared physical type using a
+// `NestedCreateWriteContext`. Text identity retains exact Rust equality.
+pub(super) fn mssql_temporal_identity_mismatch_on_nested_tx(
+    sql_type: Option<&str>,
+    tx: proc_macro2::TokenStream,
+    stored: proc_macro2::TokenStream,
+    expected: proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let Some(sql_type) =
+        sql_type.filter(|sql_type| crate::entity::is_mssql_temporal_type(sql_type))
+    else {
+        return quote! { #stored != #expected };
+    };
+    quote! {
+        #tx.__mssql_temporal_identity_mismatch(
+            #sql_type,
+            ::std::convert::AsRef::<str>::as_ref(&#stored),
+            ::std::convert::AsRef::<str>::as_ref(&#expected),
+        ).await?
     }
 }
 
@@ -52,7 +97,7 @@ pub(super) fn scalar_null_bind_tokens(meta: &FieldMetadata) -> proc_macro2::Toke
     }
 }
 
-pub(crate) fn push_create_input_sql_value_tokens(
+pub(crate) fn push_field_sql_value_tokens(
     backend: BackendKind,
     struct_name: &syn::Ident,
     field_access: proc_macro2::TokenStream,
@@ -239,7 +284,7 @@ pub(crate) fn push_create_input_sql_value_tokens(
             #push
             // Each successful generated bind above pushes exactly one value.
             let value = bind_values.pop().expect("one generated field bind");
-            bind_values.push(value.with_mssql_type(#sql_type));
+            bind_values.push(value.with_mssql_write_type(#sql_type));
         }},
         None => push,
     }

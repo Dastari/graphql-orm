@@ -3,12 +3,58 @@ title: "graphql-orm-backup"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-10
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # graphql-orm-backup
+
+Version 0.44.0 makes the built-in streaming export sinks (`StreamingTableUploadSink`
+and `CollectingPlanSink`) cancel-safe: dropping or cancelling a `write_table` future
+partway through (or before its first poll) poisons the sink so subsequent writes fail,
+`create_full_backup*` and `plan_full_backup` fail closed even if `export_full` returns
+`Ok(())`, no partial manifest is sealed, and uploaded snapshot payloads are cleaned up
+(#1148).
+[Migration](MIGRATION.md#0430-to-0440-cancel-safe-export-table-sinks-1148).
+
+Version 0.43.0 streams full backup export and restore one table at a time via
+`BackupTableExportSink`, `BackupTableExportSource`, and
+`FullExportObjectCollector` / `StaticFullExportObjectCollector` (preserving
+single-transaction restore atomicity on SQLite and PostgreSQL, TOCTOU-safe
+emptiness checks, capacity limits, and metadata preflight) and refuses row-less
+`Create`/`Update` incremental changes in `compact_chain` fail-closed with
+`BackupError::MissingCompactionChangeRow` (#1130). Note that streaming export
+keeps the database read snapshot open while each table compresses and uploads
+(holding back the PostgreSQL `xmin`/vacuum horizon and delaying SQLite WAL
+checkpoints), and streaming restore decodes and enforces per-table
+decompression/stage/row-count limits lazily so custom non-transactional adapters
+must roll back or clean up externally on later-table failures.
+[Migration](MIGRATION.md#0420-to-0430-per-table-streaming-full-exportrestore-and-fail-closed-row-less-compaction-1130).
+
+Version 0.42.0 marks `BackupSnapshotManifest` `#[non_exhaustive]` (adding
+`BackupSnapshotManifest::builder` / `BackupSnapshotManifestBuilder`), adds
+bounded, opaque, namespaced key/value `metadata` covered by the manifest
+checksum and HMAC-SHA256 seal (rejecting explicit empty `"metadata": {}`,
+preserved across compaction, and checked for equality across incremental
+chains), and adds `BackupSnapshotConfig`, `RestoreMetadataValidator`
+(`Send + Sync + RefUnwindSafe`), and required `GraphqlOrmBackupAdapter` hooks
+(`backup_metadata`, `validate_restore_metadata`) so hosts and schema modules
+can reject incompatible snapshots in `RestoreFailurePhase::Validation` before
+any rows are imported.
+[Migration](MIGRATION.md#0410-to-0420-opaque-manifest-metadata-non_exhaustive-manifests-and-pre-restore-metadata-validation).
+
+Version 0.41.0 enforces authenticated format-3 manifest object-size bounds by
+default across verification, restore, and deduplicated compaction reads
+(rejecting trailing bytes past the recorded size with
+`BackupError::CapacityExceeded`), deprecates `with_object_size_limits_for_key`
+as a validated no-op, and adds
+`ManifestAuthenticator::without_object_size_limits_for_key` for host-sealed
+manifests with advisory sizes (#1074).
+See the [migration guide](MIGRATION.md#0390-to-0410-default-on-manifest-object-size-bounds-and-compaction-reads).
+
+Version 0.41.0 uses `graphql-orm-storage` 0.27 for its `BlobStore` adapters.
+See the [migration guide](MIGRATION.md#0410-storage-027-compatibility).
 
 Version 0.40.0 propagates adapter-level
 `OrmBackupAdapter::with_column_backup_policy` `Exclude` and `Redact` overrides

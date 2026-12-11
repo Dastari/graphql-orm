@@ -35,6 +35,7 @@ fn emit_shared_entity_traits(
     let relation_readability_impl = &ctx.relation_readability_impl;
     let guarded_update_schema_method = &ctx.guarded_update_schema_method;
     let policy_object_witness = &ctx.policy_object_witness;
+    let mssql_resolved_type_checks = &ctx.mssql_resolved_type_checks;
 
     let index_defs = &accum.index_defs;
     let columns_array: Vec<&str> = accum.column_names.iter().map(String::as_str).collect();
@@ -48,6 +49,7 @@ fn emit_shared_entity_traits(
     let sort_key_const_asserts = &accum.sort_key_const_asserts;
 
     let default_sort = &parts.default_sort;
+    let default_sort_terms = &parts.default_sort_terms;
     let primary_key = &parts.primary_key;
     let primary_key_literals = &parts.primary_key_literals;
     let schema_policy_const = &parts.schema_policy_const;
@@ -101,6 +103,7 @@ fn emit_shared_entity_traits(
     };
 
     let preamble = quote! {
+        #(#mssql_resolved_type_checks)*
         #relation_readability_impl
         #(#relation_target_checks)*
         #persisted_field_names_impl
@@ -120,6 +123,8 @@ fn emit_shared_entity_traits(
             const PRIMARY_KEYS: &'static [&'static str] = &[#(#primary_key_literals),*];
             const SCHEMA_POLICY: ::core::option::Option<::graphql_orm::graphql::orm::SchemaPolicy> = #schema_policy_const;
             const DEFAULT_SORT: &'static str = #default_sort;
+            const DEFAULT_SORT_TERMS: &'static [::graphql_orm::graphql::orm::DefaultSortTerm] =
+                &[#(#default_sort_terms),*];
             #parameter_types_impl
 
             fn column_names() -> &'static [&'static str] {
@@ -340,6 +345,7 @@ pub(super) fn emit_full_entity_traits(
     } = accum;
 
     let EntityEmitParts {
+        has_spatial_fields,
         where_input_name,
         order_by_name,
         where_input_name_str,
@@ -831,6 +837,50 @@ pub(super) fn emit_full_entity_traits(
             crate::input_object::input_object(raw)
         }
     };
+    let spatial_helpers = if has_spatial_fields {
+        quote! {
+            pub(crate) fn __gom_spatial_geojson_expr(
+                placeholder: &str,
+                srid: i32,
+            ) -> ::std::string::String {
+                ::graphql_orm::graphql::orm::SqlDialect::spatial_geojson_expr(
+                    &<#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT,
+                    placeholder,
+                    srid,
+                )
+            }
+
+            pub(crate) fn __gom_spatial_predicate(
+                predicate: ::graphql_orm::graphql::orm::SpatialPredicate,
+                column: &str,
+                geometry_expr: &str,
+            ) -> ::std::string::String {
+                ::graphql_orm::graphql::orm::SqlDialect::spatial_predicate(
+                    &<#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT,
+                    predicate,
+                    column,
+                    geometry_expr,
+                )
+            }
+
+            pub(crate) fn __gom_supports_native_spatial_predicates() -> bool {
+                <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT
+                    .supports_native_spatial_predicates()
+            }
+
+            pub(crate) fn __gom_spatial_sql_value<E>(
+                value: &::graphql_orm::serde_json::Value,
+                spatial: ::graphql_orm::graphql::orm::SpatialColumnDef,
+            ) -> ::core::result::Result<::graphql_orm::graphql::orm::SqlValue, E>
+            where
+                E: ::graphql_orm::graphql::orm::OrmResultError,
+            {
+                #spatial_sql_value_body
+            }
+        }
+    } else {
+        quote! {}
+    };
     Ok(quote! {
         #empty_order_diagnostic
         #shared_preamble
@@ -1129,16 +1179,14 @@ pub(super) fn emit_full_entity_traits(
                 &self,
                 entity: &(dyn ::std::any::Any + Send + Sync),
             ) -> ::graphql_orm::Result<bool> {
-                let calendar_today = ::graphql_orm::chrono::DateTime::<::graphql_orm::chrono::Utc>::from(
-                    ::std::time::SystemTime::now()
-                ).date_naive();
+                let calendar_today = ::graphql_orm::graphql::orm::CalendarDate::today_utc();
                 self.matches_entity_at(entity, calendar_today)
             }
 
             fn matches_entity_at(
                 &self,
                 entity: &(dyn ::std::any::Any + Send + Sync),
-                calendar_today: ::graphql_orm::chrono::NaiveDate,
+                calendar_today: ::graphql_orm::graphql::orm::CalendarDate,
             ) -> ::graphql_orm::Result<bool> {
                 self.matches_entity_at_clock(entity, calendar_today, self.__gom_find_policy_clock())
             }
@@ -1146,7 +1194,7 @@ pub(super) fn emit_full_entity_traits(
             fn matches_entity_at_clock(
                 &self,
                 entity: &(dyn ::std::any::Any + Send + Sync),
-                calendar_today: ::graphql_orm::chrono::NaiveDate,
+                calendar_today: ::graphql_orm::graphql::orm::CalendarDate,
                 clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock>,
             ) -> ::graphql_orm::Result<bool> {
                 let entity = entity.downcast_ref::<#struct_name>().ok_or_else(|| {
@@ -1310,7 +1358,7 @@ pub(super) fn emit_full_entity_traits(
             fn __gom_matches_entity(
                 &self,
                 entity: &#struct_name,
-                calendar_today: ::graphql_orm::chrono::NaiveDate,
+                calendar_today: ::graphql_orm::graphql::orm::CalendarDate,
                 _gom_clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock>,
             ) -> ::graphql_orm::Result<::core::option::Option<bool>> {
                 let _ = &_gom_clock;
@@ -1375,41 +1423,7 @@ pub(super) fn emit_full_entity_traits(
                 #ci_like_body
             }
 
-            pub(crate) fn __gom_spatial_geojson_expr(placeholder: &str, srid: i32) -> ::std::string::String {
-                ::graphql_orm::graphql::orm::SqlDialect::spatial_geojson_expr(
-                    &<#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT,
-                    placeholder,
-                    srid,
-                )
-            }
-
-            pub(crate) fn __gom_spatial_predicate(
-                predicate: ::graphql_orm::graphql::orm::SpatialPredicate,
-                column: &str,
-                geometry_expr: &str,
-            ) -> ::std::string::String {
-                ::graphql_orm::graphql::orm::SqlDialect::spatial_predicate(
-                    &<#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT,
-                    predicate,
-                    column,
-                    geometry_expr,
-                )
-            }
-
-            pub(crate) fn __gom_supports_native_spatial_predicates() -> bool {
-                <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT
-                    .supports_native_spatial_predicates()
-            }
-
-            pub(crate) fn __gom_spatial_sql_value<E>(
-                value: &::graphql_orm::serde_json::Value,
-                spatial: ::graphql_orm::graphql::orm::SpatialColumnDef,
-            ) -> ::core::result::Result<::graphql_orm::graphql::orm::SqlValue, E>
-            where
-                E: ::graphql_orm::graphql::orm::OrmResultError,
-            {
-                #spatial_sql_value_body
-            }
+            #spatial_helpers
 
             pub(crate) fn __gom_bool_sql_value(value: bool) -> ::graphql_orm::graphql::orm::SqlValue {
                 #bool_sql_value_body

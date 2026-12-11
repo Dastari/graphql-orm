@@ -5,12 +5,12 @@
 //! five related entities, each with its generated query roots) across `T`
 //! independent logical targets, compiles every target's
 //! query catalogue and capability index, registers the catalogues in an
-//! [`AiToolCatalog`], and drives the frozen version 2 broker with the
+//! [`AiToolCatalog`], and drives the frozen version 3 broker with the
 //! coordinator's own describe steps: the exact model definition and its
 //! fingerprint check, the signature, and the describe byte bounds, which
 //! also refuse an oversized `describe_type` page. For each `T` it reports what the
-//! model receives: the first-turn definition bytes, discover, describe and
-//! `describe_type` result bytes, discover latency, a restricted caller's
+//! model receives: the first-turn definition bytes, discover, browse, describe
+//! and `describe_type` result bytes, discover latency, a restricted caller's
 //! candidates, and whether an unrelated target's schema change rotates a
 //! retained session binding. The eager reference is what one exact
 //! definition per root would cost. A separate single-target point compares
@@ -33,6 +33,13 @@
 //! Run `--contract 2` on both revisions and compare stdout with `cmp` to
 //! check catalogue, definition and describe output bytes. The snapshot
 //! replaces the per-session loaded reference with a fixed value.
+//! Use `--acceptance 400` or `--acceptance 40000` for the fixed questions
+//! and a per-call trace through the first successful execute and beyond.
+//! `--acceptance-scoped` uses exact discovery filters for ID reads, and
+//! `--acceptance-inline` also opts in to their inline descriptions.
+
+#[path = "capability_context/acceptance.rs"]
+mod acceptance;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -492,6 +499,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?;
     match arguments.as_slice() {
+        [flag, entries]
+            if matches!(
+                flag.as_str(),
+                "--acceptance" | "--acceptance-scoped" | "--acceptance-inline"
+            ) =>
+        {
+            let point = runtime.block_on(acceptance::measure(entries.parse()?, flag))?;
+            println!("{}", serde_json::to_string_pretty(&point)?);
+            return Ok(());
+        }
         [flag, targets] if matches!(flag.as_str(), "--point" | "--compile-federated") => {
             let point = runtime.block_on(measure_federated(
                 targets.parse()?,
@@ -593,6 +610,8 @@ fn growth(points: &[Value]) -> Value {
         "discoverResultBytesP95": ratio(&["discover", "resultBytesP95"]),
         "describeResultBytesP95": ratio(&["describe", "resultBytesP95"]),
         "describeTypePageBytesP95": ratio(&["describeType", "pageBytesP95"]),
+        "browseCapabilitiesResultBytesP95": ratio(&["browse", "capabilitiesResultBytesP95"]),
+        "browseOperationsResultBytesP95": ratio(&["browse", "operationsResultBytesP95"]),
         "discoverMicrosecondsP95": ratio(&["discover", "microsecondsP95"]),
     })
 }
@@ -640,11 +659,18 @@ fn rename(text: &str, name: &str, description: Option<&str>) -> String {
 }
 
 async fn template() -> Result<Template, Box<dyn std::error::Error>> {
-    use async_graphql_parser::types::{TypeKind, TypeSystemDefinition};
-
     let database = graphql_orm::prelude::Database::connect_sqlite("sqlite::memory:").await?;
     let sdl = template::schema_builder(database).finish().sdl();
-    let document = async_graphql_parser::parse_schema(&sdl)?;
+    split_template(&sdl, template::graphql_orm_semantic_catalog())
+}
+
+fn split_template(
+    sdl: &str,
+    semantics: &'static GraphqlSemanticCatalog,
+) -> Result<Template, Box<dyn std::error::Error>> {
+    use async_graphql_parser::types::{TypeKind, TypeSystemDefinition};
+
+    let document = async_graphql_parser::parse_schema(sdl)?;
     let lines = sdl.lines().collect::<Vec<_>>();
     let start_line = |description: Option<usize>, definition: usize| {
         description.map_or(definition, |line| line.min(definition))
@@ -702,7 +728,7 @@ async fn template() -> Result<Template, Box<dyn std::error::Error>> {
         shared: Vec::new(),
         family: Vec::new(),
         roots: Vec::new(),
-        semantics: template::graphql_orm_semantic_catalog(),
+        semantics,
     };
     for (position, (start, fields)) in starts.iter().enumerate() {
         let end = starts
@@ -843,19 +869,28 @@ fn compile_target(
     index_limits: AiCapabilityIndexLimits,
 ) -> Result<CompiledTarget, Box<dyn std::error::Error>> {
     let (sdl, semantics) = template.target(families, revised)?;
+    compile_target_sdl(target, &sdl, &semantics, index_limits)
+}
+
+fn compile_target_sdl(
+    target: usize,
+    sdl: &str,
+    semantics: &GraphqlSemanticCatalog,
+    index_limits: AiCapabilityIndexLimits,
+) -> Result<CompiledTarget, Box<dyn std::error::Error>> {
     let target_id = GraphqlExecutionTargetId::parse(format!("target-{target:04}"))?;
     let catalogue = AiGraphqlQueryCapabilityCatalog::compile(
         &format!("target{target:04}"),
         target_id.clone(),
-        &sdl,
-        &semantics,
+        sdl,
+        semantics,
         AiGraphqlQueryCapabilityLimits::default(),
     )?;
     let compile = |limits| {
         AiCapabilityIndex::compile(
             target_id.clone(),
             catalogue.finished_schema_fingerprint().to_owned(),
-            &semantics,
+            semantics,
             Some(&catalogue),
             None,
             None,
@@ -948,14 +983,14 @@ impl AiCapabilityAuthorityPolicy for Policy {
 }
 
 fn principal() -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: "benchmark-user".to_owned(),
-        session_id: Uuid::from_u128(551),
-        roles: Vec::new(),
-        scopes: Vec::new(),
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata::default(),
-    })
+    AuthPrincipal::from(
+        AuthUser::new("benchmark-user".to_owned(), Uuid::from_u128(551))
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 fn run_binding() -> AiCapabilityRunBinding {
@@ -1047,12 +1082,17 @@ fn production_describe(
         .operations()
         .iter()
         .map(|operation| {
-            production_signature(catalog, operation).map(|signature| signature.summary())
+            let mut summary = production_signature(catalog, operation)?.summary();
+            if catalog.query_capability_supports_continuation(operation.capability_id()) {
+                summary["continuation"] = json!(true);
+            }
+            Ok(summary)
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(description
-        .with_operation_signatures(summaries, limits.maximum_describe_bytes)?
-        .into_model_result())
+        .collect::<Result<Vec<_>, AiError>>()?;
+    let mut description =
+        description.with_operation_signatures(summaries, limits.maximum_describe_bytes)?;
+    description.add_ungrouped_count_example(catalog, limits.maximum_describe_bytes, 64 * 1024);
+    Ok(description.into_model_result())
 }
 
 /// The coordinator's `describe_type` page, refused above the describe byte
@@ -1135,6 +1175,18 @@ async fn broker_round_trips(
     let mut keyset_example = Value::Null;
     let mut operations_per_describe = 0_usize;
     let mut keyset_continuation = false;
+    // Browsing by hierarchy: the namespace list once, then each sampled
+    // entity's capability page and operation page.
+    let mut browse_capability_bytes = Vec::new();
+    let mut browse_operation_bytes = Vec::new();
+    let mut browse_micros = Vec::new();
+    let started = Instant::now();
+    let namespaces = broker
+        .dispatch_browse(&reference, &run, &session, &json!({"level": "namespaces"}))
+        .await?;
+    let browse_namespace_micros = elapsed_micros(started);
+    let browse_namespace_bytes = bytes(&namespaces);
+    let browse_namespaces_listed = namespaces["namespaces"].as_array().map_or(0, Vec::len);
     for sample in 0..DESCRIBE_SAMPLES.min(families.len()) {
         let family = &families[(sample * 104_729) % families.len()];
         let discovered = broker
@@ -1153,9 +1205,29 @@ async fn broker_round_trips(
         let candidate = discovered["candidates"]
             .get(0)
             .ok_or("wide entity was not discovered")?;
+        for (level, sizes) in [
+            ("capabilities", &mut browse_capability_bytes),
+            ("operations", &mut browse_operation_bytes),
+        ] {
+            let started = Instant::now();
+            let page = broker
+                .dispatch_browse(
+                    &reference,
+                    &run,
+                    &session,
+                    &json!({
+                        "level": level,
+                        "namespace": candidate["namespace"],
+                        "entity": candidate["entity"],
+                    }),
+                )
+                .await?;
+            browse_micros.push(elapsed_micros(started));
+            sizes.push(bytes(&page));
+        }
         let describe = json!({
             "capabilityId": candidate["capabilityId"],
-            "candidateFingerprint": candidate["candidateFingerprint"],
+            "candidateReference": candidate["candidateReference"],
         });
         let started = Instant::now();
         let description = broker
@@ -1179,15 +1251,11 @@ async fn broker_round_trips(
         operations_per_describe = operations_per_describe.max(description.operations().len());
         for operation in description.operations() {
             let signature = production_signature(catalog, operation)?;
-            let operation = operation.operation_name();
-            if signature.signature().contains("after?:")
-                && signature
-                    .type_names()
-                    .iter()
-                    .any(|name| name == "select.pageInfo")
-            {
+            // The coordinator marks exactly these operations continuable.
+            if catalog.query_capability_supports_continuation(operation.capability_id()) {
                 keyset_continuation = true;
             }
+            let operation = operation.operation_name();
             let summary = signature.summary();
             if keyset_example.is_null() && operation.ends_with("Keyset") {
                 keyset_example = json!({
@@ -1261,6 +1329,14 @@ async fn broker_round_trips(
             "repeatMicrosecondsP95": percentile(&mut warm_describe_micros, 95),
             "keysetContinuationAvailable": keyset_continuation,
             "keysetExample": keyset_example,
+        },
+        "browse": {
+            "namespacesListed": browse_namespaces_listed,
+            "namespacesResultBytes": browse_namespace_bytes,
+            "namespacesMicroseconds": browse_namespace_micros,
+            "capabilitiesResultBytesP95": percentile(&mut browse_capability_bytes, 95),
+            "operationsResultBytesP95": percentile(&mut browse_operation_bytes, 95),
+            "microsecondsP95": percentile(&mut browse_micros, 95),
         },
         "describeType": {
             "pages": type_page_bytes.len(),

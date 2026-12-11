@@ -20,6 +20,7 @@ pub enum WriteOrigin {
 
 /// Isolation intent for an ORM-managed transaction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TransactionMode {
     /// Backend default isolation, suitable when decisions do not race writers.
     #[default]
@@ -30,6 +31,21 @@ pub enum TransactionMode {
     /// eagerly acquires the SQLite write lock before the callback can perform
     /// its first read.
     StateMachine,
+    /// Run policy-aware reads against a pinned, read-only snapshot.
+    ReadSnapshot,
+}
+
+impl TransactionMode {
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+    pub(crate) fn require_write(self) -> crate::Result<()> {
+        super::super::ensure_sql_write_allowed()?;
+        if self == Self::ReadSnapshot {
+            return Err(crate::graphql::errors::sqlx_error_from_public(
+                super::super::read_snapshot::write_refusal(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Safe classification of an ORM-managed transaction failure.
@@ -61,6 +77,24 @@ pub enum ReadSnapshotError {
     WriteRefused,
     /// A callback, driver, transaction-local authorization, or transaction close failure.
     Transaction(TransactionError),
+}
+
+impl ReadSnapshotError {
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+    pub(crate) fn into_transaction_error(self) -> TransactionError {
+        use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
+        if let Self::Transaction(error) = self {
+            return error;
+        }
+        let code = if matches!(self, Self::WriteRefused) {
+            OrmErrorCode::Forbidden
+        } else {
+            OrmErrorCode::Conflict
+        };
+        TransactionError::Rejected(
+            OrmPublicError::with_message(code, self.to_string()).with_read_snapshot_error(self),
+        )
+    }
 }
 
 impl std::fmt::Display for ReadSnapshotError {
@@ -198,6 +232,11 @@ impl TransactionError {
             Self::Rejected(_) => TransactionCommitOutcome::RolledBack,
             Self::Retryable(_) | Self::Failed(_) => TransactionCommitOutcome::Unknown,
         }
+    }
+
+    /// The specific prerequisite or write refusal from a read snapshot, if any.
+    pub fn read_snapshot_error(&self) -> Option<&ReadSnapshotError> {
+        self.public_error().read_snapshot_error()
     }
 
     pub fn public_error(&self) -> &crate::graphql::errors::OrmPublicError {

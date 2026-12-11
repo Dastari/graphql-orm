@@ -211,12 +211,17 @@ What a provider receives for a resolved reference is
 submits.
 
 Built-in HTTP provider adapters (OpenAI streaming and background submission,
-xAI, OpenAI-compatible, Anthropic, Chat Completions, and Ollama) also enforce
-`ModelDispatchReferences::write_deadline` before encoding and immediately
-before HTTP dispatch, using `AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE` (60
-seconds) by default. If the bound passes before HTTP dispatch begins, every
-entity reference degrades to its unavailable marker. Hosts may tighten this
-bound per adapter with `with_entity_reference_delivery_age(duration)`.
+xAI, OpenAI-compatible, Anthropic, Chat Completions, and Ollama) are **off by
+default**, matching the local-process adapters: without an explicit opt-in they
+send the unavailable marker for every entity reference, regardless of whether an
+`AiEntityReferenceRegistry` is installed. Hosts opt in per adapter with
+`with_resolved_entity_reference_delivery(maximum_age)` (up to
+`AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`, 60 seconds; the older
+`with_entity_reference_delivery_age` builder remains as a deprecated alias that
+also opts in). When opted in, the adapter enforces
+`ModelDispatchReferences::write_deadline` before encoding and immediately before
+HTTP dispatch; if the bound passes before HTTP dispatch begins, every entity
+reference degrades to its unavailable marker.
 
 ### Adapters for a local process
 
@@ -233,12 +238,12 @@ let harness = AiLocalHarnessRegistration::new(/* ... */)?
 let grok = AiGrokAcpRegistration::new(/* ... */)?
     .with_resolved_entity_reference_delivery(Duration::from_secs(20))?;
 let codex = AiCodexAppServerRegistration::new(/* ... */)?
-    .with_resolved_entity_reference_delivery(Duration::from_secs(10))?;
+    .with_resolved_entity_reference_delivery(Duration::from_secs(20))?;
 ```
 
-Installing an `AiEntityReferenceRegistry` leaves local resolved delivery
-disabled. Tool-free Codex turns accept entity-reference blocks as text and
-still reject other JSON blocks.
+Resolved delivery requires both an `AiEntityReferenceRegistry` and the
+registration opt-in. Tool-free Codex turns accept entity-reference blocks
+as text and continue to reject other JSON blocks.
 
 The argument is the **freshness bound**: the longest time allowed between the
 start of resolution in the executor and the moment the one write that carries
@@ -255,9 +260,9 @@ marker-only form.
 | --- | --- | --- |
 | Local harness (`AiJsonLinesLocalHarnessDriver`) | the stdin request frame | `AiLocalHarnessProvider` moves the `ModelDispatchRequest` to `AiLocalHarnessDriver::stream_dispatch`. The driver admits the request on its all-marker frame, launches the process, and only then encodes the resolved frame through `wire_json` and writes it once. |
 | Grok ACP (`AiGrokAcpWireProcess`) | the `session/prompt` frame | `AiGrokAcpProvider` admits the request in marker form and moves an `AiGrokAcpPromptInput` to `AiGrokAcpRunProcess::prompt_dispatch`. The value is not `Clone` or `Serialize`, prints a block count in `Debug`, and gives up its resolved text only by being consumed, when the session is ready and the frame is built. |
-| Codex app-server (`AiCodexAppServerProtocolActor`) | the `turn/start` frame | The host's `start_dispatch_turn` override calls `write_dispatch_turn` after thread setup or resume. The actor consumes the dispatch and writes to the host-supplied writer. The host process and writer are inside the trust boundary. |
+| Codex app-server | One `turn/start` frame | The protocol actor consumes an `AiCodexAppServerTurnDispatch` and writes through the exclusive process writer. |
 
-The same rules apply to all three adapters.
+All three paths follow the same dispatch rules:
 
 - **Resolution.** The executor resolves for the run's rehydrated principal at
   this dispatch. A retry, a later turn and a resumed session are new
@@ -269,11 +274,12 @@ The same rules apply to all three adapters.
   for Grok and Codex the hook, launch admission, process launch, session resume and
   frame encoding.
   - The adapter compares the bound with the clock after the frame is encoded
-    and immediately before the write starts. Grok checks after acquiring its
-    child writer. Codex checks after the host supplies the writer. If the
-    bound has passed, the adapter sends markers.
-  - A write that has started may complete, so a write in progress when the
-    bound passes can still deliver its frame.
+    and immediately before the write starts. Grok and Codex first acquire
+    the process writer lock, so a turn that waited behind
+    another write is checked once the
+    wait is over. If the bound has passed, the turn is sent with markers; it
+    does not fail.
+  - A write may complete in the poll that began before the deadline.
   - If a started write has not completed when the bound passes, the adapter
     stops it and the turn fails. The crate then never writes to that process
     again and has it killed without a graceful close, so the remainder of the
@@ -290,65 +296,47 @@ The same rules apply to all three adapters.
   of the process transport contracts.
 - **Size.** The request is admitted on its all-marker form. If the resolved
   form would exceed a bound (the harness `maximum_request_bytes` and frame
-  limit; the Grok registration's `maximum_input_bytes`, or 16 MiB for the
-  complete escaped JSON-RPC frame; or the Codex text and actor frame limits),
-  the adapter sends the all-marker frame. If that frame also exceeds a
-  limit, the adapter refuses the request.
+  limit, the Grok registration's `maximum_input_bytes` or 16 MiB wire limit,
+  and the Codex text limit or actor's complete frame ceiling), the adapter
+  tries the separately encoded all-marker frame. The turn is rejected if
+  that frame exceeds the limit.
 
-**Host-written process code.** A process implementation receives markers
-through the default dispatch method. Consuming the dispatch requires the
-following adapter hook:
+**Host-written harness and Grok process code.** An
+`AiLocalHarnessDriver` using the default `stream_dispatch` gets a plain
+request with markers. An `AiGrokAcpRunProcess` using the default
+`prompt_dispatch` gets marker text. Custom overrides apply the freshness
+bound using `ModelDispatchReferences::write_deadline` or the deadline
+returned by `AiGrokAcpPromptInput::into_wire_text`.
 
-- an `AiLocalHarnessDriver` that does not override `stream_dispatch` receives
-  a plain request with markers;
-- an `AiGrokAcpRunProcess` that does not override `prompt_dispatch` receives
-  marker text;
-- an `AiCodexAppServerRunProcess` that uses the default `start_dispatch_turn`
-  receives the marker-only `AiCodexAppServerTurnInput` through its existing
-  process methods, even when its registration opts in. An override uses
-  `dispatch.input()` for thread setup and passes the dispatch to
-  `write_dispatch_turn`. The actor reauthorizes historical tool sources
-  before writing. The override awaits the write before returning the event
-  stream.
+**Codex app-server process implementations.** Use `dispatch.turn_input()`
+for thread setup and await `AiCodexAppServerProtocolActor::write_turn` inline.
+The actor reauthorizes historical tool sources before writing and checks
+the dispatch scope at the write boundary. Both tool-free and dynamic-tool
+turns accept reference blocks under their existing admission checks.
 
-Custom harness and Grok overrides apply the freshness bound themselves with
-`ModelDispatchReferences::write_deadline` or the deadline
-`AiGrokAcpPromptInput::into_wire_text` returns.
+The host process and its writer are inside the trust boundary. Wrap the
+child's stdin once in an `AiCodexAppServerWriter` and use it for all outbound
+frames. A writer that reports completion when bytes are enqueued can leave a
+later pipe write outside the freshness and cancellation checks. The
+transport must discard buffered bytes on cancellation or failure.
 
-The crate ships no Codex process. The host's process implementation and
-writer are inside the trust boundary. The actor accepts any compatible
-`AsyncWrite`, and its freshness bound and kill on an abandoned resolved write
-apply to that writer. Pass the child's stdin directly and hold exclusive
-access for the duration of the call. A writer that queues bytes to another
-task can finish `write_all` on enqueue and report completion before the pipe
-write. In that case the later pipe write falls outside both safeguards.
-
-**Codex echo projection.** The actor applies this best-effort
-defence-in-depth filter for every host, regardless of opt-in.
-
-- It inspects `item` in `item/started` and `item/completed` notifications.
-- It inspects `turn.items[]` in `turn/start` responses and in `turn/started` and
-  `turn/completed` notifications.
-- It sets existing `thread.preview` fields to the empty string and inspects
-  `thread.turns[].items[]` in `thread/start` and `thread/resume` responses
-  and in `thread/started` notifications.
-
-At each of those item locations, the filter keeps only `type`, `id`,
-`startedAtMs`, `completedAtMs` and `content` on items of type `userMessage`,
-and replaces existing `content` with an empty array. The filter passes
-through other fields on thread and turn objects and leaves other item types
-untouched. Treat raw child frames as protected. Model output that quotes
-resolved data can still be stored as assistant content.
+**Codex echo projection.** The actor exposes thread identifiers and projected
+turns in thread start and resume responses and thread-started notifications.
+Turn snapshots expose identifiers, lifecycle metadata, and item identities.
+Thread previews, display names, historical message content, and raw turn
+errors are dropped. Live user message items expose metadata. Live assistant
+message lifecycle and delta events continue to carry assistant text. Treat
+raw child frames as protected. The model can quote previously delivered
+reference data in its own output.
 
 **What the process keeps.** This is the reason the opt-in exists. Once written,
 reference data is outside the crate:
 
-- A Grok session or retained Codex thread can keep the reference data a
-  prompt sent in its session files. Later turns can continue from it.
-  Revocation stops future disclosure by the crate. Deleting the provider
-  session removes its retained data.
-- Fresh Codex threads are ephemeral and stay in the pooled Codex process's
-  memory until that process exits.
+- Grok sessions and Codex retained threads keep data from earlier turns
+  in provider state until session deletion. Later turns can still draw on it
+  after access is revoked.
+- Fresh Codex threads are ephemeral and stay in the pooled process's memory
+  until that process exits.
 - A harness process is launched per request and the crate keeps nothing, but
   whatever the harness executable logs or writes in its sandbox is the
   host's to bound and clean up.
@@ -369,8 +357,8 @@ unavailable marker:
   `OrmAiOpenAiBackgroundSubmissionService` do. Accepting a caller-supplied
   principal here would let a host resolve references outside that check. Use
   the executor or the background-submission service.
-- A local-process registration that has not opted in, or a process
-  implementation that uses the marker-only default dispatch method.
+- A local-process registration without the opt-in, and a host-written
+  local-process seam that does not use the consuming dispatch.
 - A custom `AiProvider` that does not call
   `ModelDispatchReferences::wire_json` sends the handle block as it stands,
   which carries no data.
@@ -445,10 +433,9 @@ Data that was already sent to a provider stays with that provider.
 - The model's own earlier output, and tool results, may repeat reference data
   it was given. Those are stored as assistant and tool content under their own
   rules.
-- A **Grok ACP session or retained Codex thread** that received resolved
-  data through the opt-in is held by the local agent process.
-  Reference data a prompt sent to it stays in that thread, and in the session
-  files the agent keeps, until the session is deleted.
+- A **Grok ACP session** or **Codex app-server retained thread** that received
+  resolved data keeps it in the provider's thread state until session
+  deletion. Later turns can draw on that data even after access is revoked.
 - A provider's own logs and abuse-monitoring retention are outside the crate.
 
 A deployment that must stop disclosure on revocation within a running tool

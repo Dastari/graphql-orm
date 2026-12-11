@@ -20,8 +20,8 @@ mod tests;
 pub(crate) use traits::mssql_parameter_type;
 pub use traits::{
     ChangeAction, ChangeKind, DatabaseEntity, DatabaseExecutor, DatabaseFilter, DatabaseOrderBy,
-    DatabaseOrderField, DatabaseRls, DatabaseSchema, DatabaseSearchSchema, Entity, EntityRelations,
-    FromSqlRow, GeneratedComplexIdentityFields, GeneratedComplexObjectMounted,
+    DatabaseOrderField, DatabaseRls, DatabaseSchema, DatabaseSearchSchema, DefaultSortTerm, Entity,
+    EntityRelations, FromSqlRow, GeneratedComplexIdentityFields, GeneratedComplexObjectMounted,
     GeneratedRelationReadability, GeneratedRelationsObject, OrderDirection, PoolProvider,
     RECORD_VERSION_FIELD, RepositoryFieldPolicyDef, SubscriptionFilterInput,
     generated_field_names_contain, generated_relation_column_is_internal_join_target,
@@ -62,8 +62,12 @@ pub use expressions::{
     SortExpression,
 };
 pub(crate) use expressions::{
-    postgres_sort_uses_projected_columns, sort_clause_orders_by_column, sort_terms_not_ordered_by,
-    split_sort_terms,
+    default_sort_terms_not_ordered_by, entity_sort_orders_by_column,
+    postgres_default_sort_uses_projected_columns, sort_terms_not_ordered_by,
+};
+#[cfg(test)]
+pub(crate) use expressions::{
+    postgres_sort_uses_projected_columns, sort_clause_orders_by_column, split_sort_terms,
 };
 
 pub(crate) use aggregate::residual_visibility_refused;

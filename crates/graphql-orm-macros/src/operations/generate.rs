@@ -3,8 +3,8 @@ use super::append_and_composite::{
     emit_composite_mutation_surface,
 };
 use super::authorization::{
-    FixedOperationAuthorization, ScopeTemplateArgumentSpec, parse_operation_authorizations,
-    scope_enforcement_tokens, write_scope_tokens,
+    FixedOperationAuthorization, ScopeTemplateArgumentSpec,
+    parse_operation_authorizations_with_spans, scope_enforcement_tokens, write_scope_tokens,
 };
 use super::metadata::{
     MetadataAndFederationInput, emit_generated_write_config,
@@ -21,7 +21,7 @@ use super::repository_extensions::{
     SetDeleteAndBoundedEmission, emit_cas_surface, emit_managed_version_helper_methods,
     emit_retention_surface, emit_search_maintenance, emit_set_delete_and_bounded_surfaces,
 };
-use super::sql_binds::graphql_unsigned_checks;
+use super::sql_binds::graphql_input_checks;
 use super::standard_surface::{
     NonFullWriteSurfaceInput, StandardMutationObjectsEmission, StandardMutationObjectsInput,
     StandardWriteSurfaceInput, emit_non_full_write_surface, emit_standard_mutation_objects,
@@ -142,7 +142,8 @@ fn generate_graphql_operations_unfiltered(
     let struct_name = &input.ident;
     let struct_name_str = struct_name.to_string();
     let entity_meta = parse_entity_metadata(&input.attrs)?;
-    let operation_authorizations = parse_operation_authorizations(&input.attrs)?;
+    let (operation_authorizations, operation_authorization_spans) =
+        parse_operation_authorizations_with_spans(&input.attrs)?;
     let (queries_disabled, mutations_disabled, subscriptions_disabled, changed_replay) =
         validate_operation_disable_flags(input, &entity_meta, &operation_authorizations)?;
     let query_shape_enabled = |shape: &str| {
@@ -279,6 +280,24 @@ fn generate_graphql_operations_unfiltered(
         }
     };
     crate::entity::validate_host_timestamp_fields(fields, !entity_meta.schema_only)?;
+    let parsed_fields = fields
+        .iter()
+        .map(|field| {
+            Ok(crate::entity::ParsedField {
+                field: field.clone(),
+                meta: parse_field_metadata(field)?,
+            })
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
+    crate::entity::validate_backend_search_declarations(backend, &entity_meta, &parsed_fields)?;
+    if backend == BackendKind::Mssql
+        && let Some(&span) = operation_authorization_spans.get("search")
+    {
+        return Err(syn::Error::new(
+            span,
+            "operation authorization category `search` is not supported for backend = \"mssql\"; full-text search is supported only for \"sqlite\" and \"postgres\"",
+        ));
+    }
 
     let graphql_rename_fields = entity_meta.graphql_rename_fields.as_deref();
     let serde_rename_all = entity_meta.serde_rename_all.as_deref();
@@ -964,8 +983,11 @@ fn generate_graphql_operations_unfiltered(
         insert_binds_graphql,
         insert_binds_repo,
         shared_create_fields,
-        update_unsigned_checks,
+        update_input_checks,
         upsert_unsigned_checks,
+        create_temporal_checks,
+        upsert_temporal_checks,
+        repository_create_temporal_checks,
         create_client_supplied,
         update_client_supplied,
         repository_entity_hook_asks,
@@ -1010,6 +1032,7 @@ fn generate_graphql_operations_unfiltered(
         pk_is_uuid,
         created_pk_value: &created_pk_value,
         upsert_config: upsert_config.as_ref(),
+        upsert_bound_keys: &upsert_bound_keys,
         supports_nested_create,
         nested_create: &nested_create,
     })?;
@@ -1275,11 +1298,13 @@ fn generate_graphql_operations_unfiltered(
             struct_name,
             create_input: &create_input,
             create_client_supplied: &create_client_supplied,
+            pre_transform_checks: &graphql_input_checks(&upsert_temporal_checks),
             notify_on_created: &notify_on_created_resolver,
             notify_on_updated: &notify_on_updated_resolver,
             mutation_output_release: &mutation_output_release,
             generates_public_upsert: !mutations_disabled && generates_public_upsert,
             bound_keys: &upsert_bound_key_pairs,
+            primary_key_mssql_type: first_primary_key.meta.mssql_type.as_deref(),
             transient_arg_name: transient_arg_name
                 .as_deref()
                 .filter(|_| upsert_has_transient),
@@ -1315,6 +1340,13 @@ fn generate_graphql_operations_unfiltered(
         &delete_many_mutation_name,
         &delete_many_scopes,
     );
+    let mssql_composite_writes = composite_repository_mutations && backend == BackendKind::Mssql;
+    // SQL Server reports the stored row's key in an upsert's hook events.
+    let repository_upsert_entity_id = if mssql_composite_writes {
+        quote! { Self::__gom_event_id(&Self::__gom_entity_key(entity)) }
+    } else {
+        pk_id_for_entity.clone()
+    };
     let (upsert_repository_method, upsert_trait_impl) =
         emit_upsert_repository_and_trait(UpsertRepositoryInput {
             backend,
@@ -1340,13 +1372,14 @@ fn generate_graphql_operations_unfiltered(
             create_mutation_field_literals: &create_mutation_field_literals,
             upsert_change_field_literals: &upsert_change_field_literals,
             upsert_unsigned_checks: &upsert_unsigned_checks,
+            repository_create_temporal_checks: &repository_create_temporal_checks,
             upsert_clock: &upsert_clock,
             created_pk_init: &created_pk_init,
             created_pk_id_string: &created_pk_id_string,
             prepend_pk_bind: &prepend_pk_bind,
             insert_binds_repo: &insert_binds_repo,
             upsert_change_binds_repo: &upsert_change_binds_repo,
-            pk_id_for_entity: &pk_id_for_entity,
+            repository_upsert_entity_id: &repository_upsert_entity_id,
             queue_changed_event_is_async,
         });
     let (cas_helper_methods, cas_trait_impl) = emit_cas_surface(
@@ -1525,6 +1558,8 @@ fn generate_graphql_operations_unfiltered(
             create_client_supplied: &create_client_supplied,
             created_key_init: &created_key_init,
             insert_sql: &insert_sql,
+            pre_transform_checks: &graphql_input_checks(&create_temporal_checks),
+            post_transform_checks: &graphql_input_checks(&repository_create_temporal_checks),
             prepend_pk_bind: &prepend_pk_bind,
             insert_binds_graphql: &insert_binds_graphql,
             create_mutation_field_literals: &create_mutation_field_literals,
@@ -1538,6 +1573,7 @@ fn generate_graphql_operations_unfiltered(
             generates_public_create: !mutations_disabled && generates_public_create,
             nested_parent: nested_parent.as_ref(),
             nested_child: (!nested_create.keys.is_empty()).then_some(nested_create::Child {
+                backend,
                 keys: &nested_create.keys,
                 columns: &nested_create.child_columns,
                 context_bindings: &nested_context_bindings,
@@ -1647,12 +1683,14 @@ fn generate_graphql_operations_unfiltered(
         created_key_id: &created_key_id,
         prepend_pk_bind: &prepend_pk_bind,
         insert_binds_repo: &insert_binds_repo,
+        repository_create_temporal_checks: &repository_create_temporal_checks,
         keyset_trait_impl: &keyset_trait_impl,
     });
     let composite_mutation_surface =
         emit_composite_mutation_surface(CompositeMutationSurfaceInput {
             backend,
             composite_repository_mutations,
+            mssql_composite_writes,
             table_name,
             composite_select_columns_sql: &composite_select_columns_sql,
             primary_key_fields: &primary_key_fields,
@@ -1683,7 +1721,8 @@ fn generate_graphql_operations_unfiltered(
             managed_version_column,
             managed_version_column_option: &managed_version_column_option,
             insert_binds_repo: &insert_binds_repo,
-            update_unsigned_checks: &update_unsigned_checks,
+            repository_create_temporal_checks: &repository_create_temporal_checks,
+            update_input_checks: &update_input_checks,
             update_assignments_repo_call: &update_assignments_repo_call,
             repository_updated_at: &repository_updated_at,
             repository_version_assignment: &repository_version_assignment,
@@ -1945,7 +1984,7 @@ fn generate_graphql_operations_unfiltered(
             backend_marker: &backend_marker,
             struct_name,
             mutations_struct: &mutations_struct,
-            unsigned_checks: &graphql_unsigned_checks(&update_unsigned_checks),
+            input_checks: &graphql_input_checks(&update_input_checks),
             pk_bind_value: &pk_bind_value,
             update_assignments_shared_with_graphql,
             update_assignments_graphql_call: &update_assignments_graphql_call,
@@ -2162,7 +2201,8 @@ fn generate_graphql_operations_unfiltered(
         created_pk_init: &created_pk_init,
         prepend_pk_bind: &prepend_pk_bind,
         insert_binds_repo: &insert_binds_repo,
-        update_unsigned_checks: &update_unsigned_checks,
+        repository_create_temporal_checks: &repository_create_temporal_checks,
+        update_input_checks: &update_input_checks,
         update_client_supplied: &update_client_supplied,
         principal_key_update_reset: &principal_key_update_reset,
         update_assignments_repo_call: &update_assignments_repo_call,

@@ -1,16 +1,18 @@
 //! Root capability compilation, semantic entity validation, and query output resolution.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use graphql_orm_operation_catalog::{
     GeneratedGraphqlOperationCategory, GraphqlOperationKind, GraphqlSemanticCatalog,
     GraphqlSemanticClassification, GraphqlSemanticExport, GraphqlSemanticOperationDescriptor,
     GraphqlSemanticRelationshipCardinality,
 };
-use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::{AiError, AiToolId, GraphqlExecutionTargetId, canonical_json::json_byte_len};
+use crate::{
+    AiError, AiToolId, GraphqlExecutionTargetId, canonical_json::json_byte_len,
+    execution::ValidatedSemanticCatalog,
+};
 
 use super::*;
 
@@ -28,18 +30,13 @@ pub(super) fn validate_and_resolve_capability_output(
 ) -> Result<QueryOutput, AiError> {
     let root_field = schema.operation_root_field(expected_kind, &operation.field_name)?;
     validate_operation_against_schema(operation, root_field, expected_kind)?;
-    // A plan's arguments are retained with the run, so a root that takes a
-    // transient argument has no typed capability: not with the argument in
-    // its plan schema, and not with it silently left out.
-    if root_field
-        .arguments
-        .values()
-        .any(|input| schema.input_has_transient(input))
-    {
-        return Err(configuration_error(
-            "operation takes a transient argument and cannot be an AI capability",
-        ));
-    }
+    // Typed plans can supply entire input objects. Refuse marked members
+    // anywhere in their input graph before producing a provider schema.
+    schema.check_transient_arguments(
+        schema.operation_root_name(expected_kind)?,
+        &operation.field_name,
+        root_field,
+    )?;
     resolve_query_output(schema, semantic_catalog, operation, &root_field.ty, limits)
 }
 
@@ -49,13 +46,15 @@ pub(super) fn compile_subscription_capability(
     target_id: GraphqlExecutionTargetId,
     schema: &Arc<FinishedSchema>,
     schema_fingerprint: &str,
-    semantic_catalog: &Arc<GraphqlSemanticCatalog>,
+    semantic_catalog: &ValidatedSemanticCatalog,
     operation: &GraphqlSemanticOperationDescriptor,
     limits: AiGraphqlSubscriptionCapabilityLimits,
     maximum_duration_seconds: u32,
     maximum_events: u32,
     options: &AiGraphqlQueryCapabilityOptions,
 ) -> Result<CompiledSubscriptionCapability, AiError> {
+    let root_field =
+        schema.operation_root_field(GraphqlOperationKind::Subscription, &operation.field_name)?;
     let output = validate_and_resolve_capability_output(
         schema,
         semantic_catalog,
@@ -76,20 +75,49 @@ pub(super) fn compile_subscription_capability(
         maximum_duration_seconds,
         maximum_events,
     )?;
-    let compact_schema = compact_subscription_plan_schema(
-        schema,
-        semantic_catalog,
-        operation,
-        &output,
-        limits.query,
-        maximum_duration_seconds,
-        maximum_events,
-    )?;
+    // The compact subscription schema differs from the query schema
+    // the base would regenerate, so its input-type names are
+    // recorded here, once, for the broker signature.
+    let (compact_schema, input_type_names) = record_input_type_names(|| {
+        compact_subscription_plan_schema(
+            schema,
+            semantic_catalog,
+            operation,
+            &output,
+            limits.query,
+            maximum_duration_seconds,
+            maximum_events,
+        )
+    });
+    let compact_schema = compact_schema?;
     if let Some(exclusion) = oversized_provider_schema(operation, &compact_schema)? {
         return Ok(CompiledSubscriptionCapability::Excluded(exclusion));
     }
     let argument_schema_bytes = json_byte_len(&plan_schema)
         .map_err(|_| configuration_error("subscription capability schema cannot be serialized"))?;
+    let schemas = CapabilitySchemaBytes::new(&plan_schema, &compact_schema);
+    let mut contract_binding = json!({
+        "version": 1,
+        "kind": "contract",
+        "capability_version": AI_GRAPHQL_SUBSCRIPTION_CAPABILITY_VERSION,
+        "id": id.as_str(),
+        "target": target_id.as_str(),
+        "operation": operation.fingerprint,
+        "limits": limits.query,
+        "output": output_contract(&output),
+        "root_bound": root_bound_argument(schema, root_field, &output)?,
+        "keyset_page_argument": generated_keyset_page_argument(schema, operation),
+        "continuation": keyset_page_info_fields(schema, operation, &output).map(|fields| json!({
+            "pageInfo": fields.page_info,
+            "hasNextPage": fields.has_next_page,
+            "endCursor": fields.end_cursor,
+        })),
+        "relationship_argument_depth": options.maximum_relationship_argument_depth(),
+    });
+    if let Some(visibility) = &schema.resolver_visibility {
+        contract_binding["resolver_catalog"] = json!(visibility.fingerprint);
+    }
+    let contract_fingerprint = schemas.fingerprint(contract_binding);
     let argument_schema = PlanSchema::new(plan_schema);
     let compact_argument_schema = PlanSchema::new(compact_schema);
     argument_schema.validator("generated subscription plan schema is invalid")?;
@@ -115,14 +143,15 @@ pub(super) fn compile_subscription_capability(
         compact_argument_schema,
         variable_schemas: VariableSchemas::default(),
         fingerprint,
+        contract_fingerprint,
         schema_fingerprint: schema_fingerprint.to_owned(),
         target_id,
-        semantic_catalog: Arc::clone(semantic_catalog),
+        semantic_catalog: semantic_catalog.clone(),
         schema: Arc::clone(schema),
         limits: limits.query,
         output,
         relationship_argument_depth: options.maximum_relationship_argument_depth(),
-        input_type_names: InputTypeNames::default(),
+        input_type_names: InputTypeNames(Arc::new(OnceLock::from(Arc::new(input_type_names)))),
     };
     Ok(CompiledSubscriptionCapability::Included(Box::new(
         AiGraphqlSubscriptionCapability {
@@ -140,12 +169,13 @@ pub(super) fn compile_capability(
     target_id: GraphqlExecutionTargetId,
     schema: &Arc<FinishedSchema>,
     schema_fingerprint: &str,
-    semantic_catalog: &Arc<GraphqlSemanticCatalog>,
+    semantic_catalog: &ValidatedSemanticCatalog,
     operation: &GraphqlSemanticOperationDescriptor,
     limits: AiGraphqlQueryCapabilityLimits,
     options: &AiGraphqlQueryCapabilityOptions,
     expected_kind: GraphqlOperationKind,
 ) -> Result<CompiledCapability, AiError> {
+    let root_field = schema.operation_root_field(expected_kind, &operation.field_name)?;
     let output = validate_and_resolve_capability_output(
         schema,
         semantic_catalog,
@@ -185,34 +215,59 @@ pub(super) fn compile_capability(
     })?;
     let argument_schema_bytes = json_byte_len(&argument_schema)
         .map_err(|_| configuration_error("generated query plan schema cannot be serialized"))?;
-    #[derive(Serialize)]
-    struct CapabilityFingerprintInput<'a> {
-        version: u16,
-        id: &'a str,
-        target: &'a str,
-        schema: &'a str,
-        semantic_catalog: &'a str,
-        operation: &'a str,
-        argument_schema: &'a Value,
-        compact_argument_schema: &'a Value,
-        limits: AiGraphqlQueryCapabilityLimits,
-    }
-    let fingerprint = sha256_json(&CapabilityFingerprintInput {
-        version: match expected_kind {
+    let schemas = CapabilitySchemaBytes::new(&argument_schema, &compact_argument_schema);
+    let mut binding = json!({
+        "version": match expected_kind {
             GraphqlOperationKind::Query => AI_GRAPHQL_QUERY_CAPABILITY_VERSION,
             GraphqlOperationKind::Mutation => AI_GRAPHQL_MUTATION_CAPABILITY_VERSION,
             GraphqlOperationKind::Subscription => AI_GRAPHQL_SUBSCRIPTION_CAPABILITY_VERSION,
             _ => 0,
         },
-        id: id.as_str(),
-        target: target_id.as_str(),
-        schema: schema_fingerprint,
-        semantic_catalog: &semantic_catalog.fingerprint,
-        operation: &operation.fingerprint,
-        argument_schema: &argument_schema,
-        compact_argument_schema: &compact_argument_schema,
-        limits,
+        "id": id.as_str(),
+        "target": target_id.as_str(),
+        "schema": schema_fingerprint,
+        "semantic_catalog": semantic_catalog.fingerprint,
+        "operation": operation.fingerprint,
+        "limits": limits,
     });
+    if let Some(visibility) = &schema.resolver_visibility {
+        binding["resolver_catalog"] = json!(visibility.fingerprint);
+    }
+    let fingerprint = schemas.fingerprint(binding);
+    // The model-facing contract alone: the catalogue-wide schema and
+    // semantic fingerprints are left out, so an edit elsewhere in the
+    // catalogue does not change it.
+    let mut contract_binding = json!({
+        "version": 1,
+        "kind": "contract",
+        "capability_version": match expected_kind {
+            GraphqlOperationKind::Query => AI_GRAPHQL_QUERY_CAPABILITY_VERSION,
+            GraphqlOperationKind::Mutation => AI_GRAPHQL_MUTATION_CAPABILITY_VERSION,
+            GraphqlOperationKind::Subscription => AI_GRAPHQL_SUBSCRIPTION_CAPABILITY_VERSION,
+            _ => 0,
+        },
+        "id": id.as_str(),
+        "target": target_id.as_str(),
+        "operation": operation.fingerprint,
+        "limits": limits,
+        // Resolved per-root inputs that change what is advertised or
+        // compiled: the output route and projection, the injected root
+        // bound, the server-owned keyset page argument, continuation and
+        // the relationship-argument depth.
+        "output": output_contract(&output),
+        "root_bound": root_bound_argument(schema, root_field, &output)?,
+        "keyset_page_argument": generated_keyset_page_argument(schema, operation),
+        "continuation": keyset_page_info_fields(schema, operation, &output).map(|fields| json!({
+            "pageInfo": fields.page_info,
+            "hasNextPage": fields.has_next_page,
+            "endCursor": fields.end_cursor,
+        })),
+        "relationship_argument_depth": options.maximum_relationship_argument_depth(),
+    });
+    if let Some(visibility) = &schema.resolver_visibility {
+        contract_binding["resolver_catalog"] = json!(visibility.fingerprint);
+    }
+    let contract_fingerprint = schemas.fingerprint(contract_binding);
     // The verbose schema has been validated, measured, and hashed into
     // `fingerprint`. Drop it so idle roots do not retain verbose JSON Schema
     // trees in memory; `argument_schema()` rebuilds it lazily on first access.
@@ -227,9 +282,10 @@ pub(super) fn compile_capability(
             compact_argument_schema: PlanSchema::new(compact_argument_schema),
             variable_schemas: VariableSchemas::default(),
             fingerprint,
+            contract_fingerprint,
             schema_fingerprint: schema_fingerprint.to_owned(),
             target_id,
-            semantic_catalog: Arc::clone(semantic_catalog),
+            semantic_catalog: semantic_catalog.clone(),
             schema: Arc::clone(schema),
             limits,
             output,

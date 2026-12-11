@@ -10,7 +10,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
 
     assert_eq!(catalog.modules().len(), 1);
     assert_eq!(catalog.modules()[0].version, AI_SCHEMA_MODULE_VERSION);
-    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.91.0");
+    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.92.0");
     assert_eq!(catalog.entities().len(), 53);
     // The stored-response ledger keeps its identifiers in backups so a
     // restored deletion debt is not lost.
@@ -108,12 +108,19 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
         .iter()
         .find(|table| table.table_name == "graphql_orm_ai_tool_calls")
         .unwrap();
-    assert!(
-        tool_call
-            .columns
-            .iter()
-            .any(|column| { column.name == "execution_provenance" && column.nullable })
-    );
+    for column in [
+        "execution_provenance",
+        "provider_tool_id",
+        "provider_tool_fingerprint",
+    ] {
+        assert!(
+            tool_call
+                .columns
+                .iter()
+                .any(|candidate| candidate.name == column && candidate.nullable),
+            "graphql_orm_ai_tool_calls should include nullable column {column}"
+        );
+    }
     let counter = schema
         .tables
         .iter()
@@ -857,4 +864,188 @@ async fn sqlite_upgrades_legacy_approval_lookup_index() {
     .await
     .expect("open SQLite fixture");
     legacy_approval_upgrade::legacy_approval_upgrade(&database).await;
+}
+
+/// Schema module 0.89.0 adds the nullable provider-facing identity of a
+/// broker-routed tool call (on top of the 0.88.0 session-triage tables). A
+/// 0.88.0 store upgrades to 0.89.0 with two additive column steps and keeps
+/// every existing row as a direct call: both columns null.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn tool_call_provider_identity_upgrade_is_additive_and_keeps_rows_direct() {
+    use graphql_orm::graphql::orm::{ApplyOptions, MigrationRisk, MigrationStep, OrmSchemaModule};
+    use graphql_orm::prelude::{Database, SqliteBackend};
+
+    const TOOL_CALLS: &str = "graphql_orm_ai_tool_calls";
+    let database = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+        .await
+        .expect("in-memory SQLite should open");
+    let module = AiSchemaModule;
+    let initial = database
+        .schema()
+        .plan_migration_to_entities("ai-provider-identity-v1", "AI module", module.entities())
+        .await
+        .expect("AI module should plan");
+    database
+        .schema()
+        .apply_migration(&initial, ApplyOptions::default())
+        .await
+        .expect("AI module should apply");
+    // Reproduce a 0.88.0 store with one direct call.
+    for column in ["provider_tool_id", "provider_tool_fingerprint"] {
+        graphql_orm::sqlx::query(&format!("ALTER TABLE {TOOL_CALLS} DROP COLUMN {column}"))
+            .execute(database.pool())
+            .await
+            .expect("0.89.0 column should drop");
+    }
+    let id = graphql_orm::uuid::Uuid::new_v4().to_string();
+    graphql_orm::sqlx::query(&format!(
+        "INSERT INTO {TOOL_CALLS} (id, run_id, provider_call_key, provider_call_id, \
+         provider_turn_index, tool_call_index, tool_id, tool_fingerprint, argument_hash, risk, \
+         lease_generation, state, created_at, row_version) \
+         VALUES (?, ?, 'legacy-key', 'legacy-call', 0, 0, 'records.update', 'fingerprint', \
+         'arguments', 'high_impact', 1, 'waiting_approval', 1, 0)"
+    ))
+    .bind(&id)
+    .bind(graphql_orm::uuid::Uuid::new_v4().to_string())
+    .execute(database.pool())
+    .await
+    .expect("a 0.88.0 store accepts a direct call");
+
+    let upgrade = database
+        .schema()
+        .plan_migration_to_entities(
+            "ai-provider-identity-v2",
+            "provider identity",
+            module.entities(),
+        )
+        .await
+        .expect("upgrade should plan");
+    assert_eq!(upgrade.steps.len(), 2, "{:?}", upgrade.statements);
+    for column in ["provider_tool_id", "provider_tool_fingerprint"] {
+        assert!(
+            upgrade
+                .steps
+                .iter()
+                .any(|step| step.risk != MigrationRisk::Destructive
+                    && matches!(
+                        &step.step,
+                        MigrationStep::AddColumn { table_name, column: added }
+                            if table_name == TOOL_CALLS && added.name == column && added.nullable
+                    ))
+        );
+    }
+    database
+        .schema()
+        .apply_migration(&upgrade, ApplyOptions::default())
+        .await
+        .expect("additive upgrade should apply");
+    let (provider_tool_id, provider_tool_fingerprint, tool_id) = graphql_orm::sqlx::query_as::<
+        _,
+        (Option<String>, Option<String>, String),
+    >(&format!(
+        "SELECT provider_tool_id, provider_tool_fingerprint, tool_id FROM {TOOL_CALLS} WHERE id = ?"
+    ))
+    .bind(&id)
+    .fetch_one(database.pool())
+    .await
+    .expect("the legacy call should read");
+    assert_eq!((provider_tool_id, provider_tool_fingerprint), (None, None));
+    assert_eq!(tool_id, "records.update");
+}
+
+/// Schema module 0.89.0 carries the persisted `"failed"` subscription wait
+/// adoption state, which has no physical DDL of its own. Its advertised module
+/// version and fingerprint must differ from 0.86.0 so older 0.86.0 restore code
+/// rejects 0.89.0 backups by module version/fingerprint instead of treating
+/// `"failed"` as an unknown state value, while `protected_outcome` stays
+/// backup-redacted.
+#[test]
+fn schema_module_0_89_0_advertises_new_version_and_refuses_downgrade_by_fingerprint() {
+    use graphql_orm::graphql::orm::{
+        EntityMetadata, OrmSchemaModule, SchemaModuleDescriptor, SchemaModuleRestoreHook,
+    };
+    use graphql_orm_ai::{AI_SCHEMA_MODULE_ID, AiRestoreReconciler, AiRestoreSnapshotFacts};
+
+    struct LegacyAiSchemaModule086;
+
+    static LEGACY_DESCRIPTOR: SchemaModuleDescriptor =
+        SchemaModuleDescriptor::new(AI_SCHEMA_MODULE_ID, "0.86.0", AI_TABLE_NAMESPACE);
+
+    impl OrmSchemaModule for LegacyAiSchemaModule086 {
+        fn descriptor(&self) -> &SchemaModuleDescriptor {
+            &LEGACY_DESCRIPTOR
+        }
+
+        fn entities(&self) -> &[&'static EntityMetadata] {
+            AiSchemaModule.entities()
+        }
+
+        fn restore_hooks(&self) -> &[SchemaModuleRestoreHook] {
+            AiSchemaModule.restore_hooks()
+        }
+    }
+
+    let current_catalog =
+        SchemaModuleCatalog::compose(&[&AiSchemaModule]).expect("0.89.0 AI module should compose");
+    let legacy_catalog = SchemaModuleCatalog::compose(&[&LegacyAiSchemaModule086])
+        .expect("0.86.0 AI module should compose");
+    let current = &current_catalog.modules()[0];
+    let legacy = &legacy_catalog.modules()[0];
+
+    assert_eq!(current.version, "0.92.0");
+    assert_eq!(legacy.version, "0.86.0");
+    assert_ne!(
+        current.fingerprint, legacy.fingerprint,
+        "bumping AI_SCHEMA_MODULE_VERSION must change the backup module fingerprint"
+    );
+
+    let adoption_entity = current_catalog
+        .entities()
+        .iter()
+        .find(|entity| entity.table_name == "graphql_orm_ai_subscription_wait_adoptions")
+        .expect("adoption entity must be module-owned");
+    assert_eq!(
+        adoption_entity
+            .fields
+            .iter()
+            .find(|field| field.name == "protected_outcome")
+            .expect("protected_outcome column")
+            .backup_policy,
+        ColumnBackupPolicy::Redact
+    );
+
+    // An older 0.86.0 reconciler refuses a 0.89.0 backup snapshot by module
+    // fingerprint mismatch.
+    let legacy_reconciler = AiRestoreReconciler::new(legacy.fingerprint.clone());
+    let plan = legacy_reconciler.plan(&AiRestoreSnapshotFacts {
+        module_fingerprint: current.fingerprint.clone(),
+        missing_key_versions: Vec::new(),
+        runs: Vec::new(),
+        pending_approval_count: 0,
+        pending_egress_consent_count: 0,
+        invalid_attachment_metadata_count: 0,
+        invalid_attachment_object_count: 0,
+        invalid_usage_fact_count: 0,
+        invalid_budget_policy_count: 0,
+        invalid_pricing_policy_count: 0,
+        invalid_skill_catalog_count: 0,
+        invalid_rule_policy_count: 0,
+        invalid_coordinator_checkpoint_count: 0,
+        invalid_context_checkpoint_count: 0,
+        invalid_provider_webhook_receipt_count: 0,
+        invalid_provider_background_submission_count: 0,
+        invalid_provider_session_binding_count: 0,
+        invalid_ui_intent_event_count: 0,
+        invalid_session_retention_count: 0,
+        duplicate_stream_sequence_count: 0,
+        stream_gap_count: 0,
+    });
+    assert!(
+        plan.issues
+            .iter()
+            .any(|issue| issue.code == "AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH"),
+        "0.86.0 reconciler must refuse 0.89.0 backup by fingerprint: {:?}",
+        plan.issues
+    );
 }

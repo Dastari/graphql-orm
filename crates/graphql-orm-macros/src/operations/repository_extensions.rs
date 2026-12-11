@@ -1,5 +1,5 @@
 use super::primary_key::PrimaryKeyField;
-use super::sql_binds::push_create_input_sql_value_tokens;
+use super::sql_binds::push_field_sql_value_tokens;
 use crate::backend::{
     BackendKind, backend_delimit_identifier_path, backend_render_table_identifier_path,
 };
@@ -392,7 +392,7 @@ pub(super) fn emit_retention_surface(
         .iter()
         .map(|field| {
             let field_name = &field.field_name;
-            push_create_input_sql_value_tokens(
+            push_field_sql_value_tokens(
                 backend,
                 struct_name,
                 quote! { self.#field_name.clone() },

@@ -154,6 +154,10 @@ fn custom_contract_wire_shape_remains_backward_compatible() {
 fn generated_registration_binds_exposure_document_and_host_classification() {
     let catalog = application_surface::graphql_orm_operation_catalog();
     let operation = list_operation(catalog);
+    let sdl = format!(
+        "type Query {{ {}: Connection! }} type Connection {{ edges: [Edge!]! }} type Edge {{ node: Record! }} type Record {{ id: ID! }}",
+        operation.field_name()
+    );
     let document = format!(
         "query ReviewedGeneratedRecords {{ {} {{ edges {{ node {{ id }} }} }} }}",
         operation.field_name()
@@ -161,11 +165,11 @@ fn generated_registration_binds_exposure_document_and_host_classification() {
     let disclosure = disclosure_schema(operation.field_name());
     let contract = GraphqlOperationContract::new(
         GraphqlExecutionTargetId::parse("local-application").expect("target ID"),
-        "complete-host-schema-v1",
+        finished_schema_fingerprint(&sdl),
         "ReviewedGeneratedRecords",
         &document,
         "generated-records-projection-v1",
-        disclosure.fingerprint.clone(),
+        disclosure.fingerprint().to_owned(),
     )
     .expect("base operation contract should validate")
     .with_generated_operation(
@@ -187,6 +191,7 @@ fn generated_registration_binds_exposure_document_and_host_classification() {
     let mut tool_catalog = AiToolCatalog::new();
     tool_catalog
         .register_generated_with_disclosure(
+            &sdl,
             tool.clone(),
             disclosure.clone(),
             catalog,
@@ -197,7 +202,7 @@ fn generated_registration_binds_exposure_document_and_host_classification() {
 
     let mut legacy_catalog = AiToolCatalog::new();
     assert!(matches!(
-        legacy_catalog.register_with_disclosure(tool, disclosure),
+        legacy_catalog.register_with_disclosure(&sdl, tool, disclosure),
         Err(AiError::InvalidConfiguration(_))
     ));
 }
@@ -206,6 +211,10 @@ fn generated_registration_binds_exposure_document_and_host_classification() {
 fn generated_registration_rejects_policy_fingerprint_and_document_drift() {
     let catalog = application_surface::graphql_orm_operation_catalog();
     let operation = list_operation(catalog);
+    let sdl = format!(
+        "type Query {{ {}: Connection! }} type Connection {{ edges: [Edge!]! }} type Edge {{ node: Record! }} type Record {{ id: ID! }}",
+        operation.field_name()
+    );
     let document = format!(
         "query ReviewedGeneratedRecords {{ {} {{ edges {{ node {{ id }} }} }} }}",
         operation.field_name()
@@ -213,11 +222,11 @@ fn generated_registration_rejects_policy_fingerprint_and_document_drift() {
     let disclosure = disclosure_schema(operation.field_name());
     let contract = GraphqlOperationContract::new(
         GraphqlExecutionTargetId::parse("local-application").expect("target ID"),
-        "complete-host-schema-v1",
+        finished_schema_fingerprint(&sdl),
         "ReviewedGeneratedRecords",
         &document,
         "generated-records-projection-v1",
-        disclosure.fingerprint.clone(),
+        disclosure.fingerprint().to_owned(),
     )
     .expect("base operation contract should validate")
     .with_generated_operation(
@@ -231,6 +240,7 @@ fn generated_registration_rejects_policy_fingerprint_and_document_drift() {
     let mut denied_catalog = AiToolCatalog::new();
     assert!(matches!(
         denied_catalog.register_generated_with_disclosure(
+            &sdl,
             descriptor(&document, contract.clone()),
             disclosure.clone(),
             catalog,
@@ -247,6 +257,7 @@ fn generated_registration_rejects_policy_fingerprint_and_document_drift() {
     let mut stale_catalog = AiToolCatalog::new();
     assert!(matches!(
         stale_catalog.register_generated_with_disclosure(
+            &sdl,
             descriptor(&document, stale),
             disclosure,
             catalog,
@@ -261,7 +272,7 @@ fn generated_registration_rejects_policy_fingerprint_and_document_drift() {
     );
     let extra_contract = GraphqlOperationContract::new(
         GraphqlExecutionTargetId::parse("local-application").expect("target ID"),
-        "complete-host-schema-v1",
+        finished_schema_fingerprint(&sdl),
         "ReviewedGeneratedRecords",
         &extra_root,
         "generated-records-projection-v1",
@@ -318,4 +329,225 @@ fn hidden_generated_mutation_cannot_be_bound() {
         ),
         Err(ToolExecutionError::StaleContract)
     ));
+}
+
+mod resolver_surface {
+    use graphql_orm::async_graphql::{ComplexObject, SimpleObject};
+    use graphql_orm::prelude::*;
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "pinned_items",
+        plural = "PinnedItems",
+        auth = "none"
+    )]
+    pub struct PinnedItem {
+        #[primary_key]
+        #[sortable]
+        pub id: String,
+        pub title: String,
+    }
+
+    impl BatchLoadEntity<SqliteBackend> for PinnedItem {
+        fn batch_column() -> &'static str {
+            "id"
+        }
+
+        fn batch_key_from_row(
+            row: &graphql_orm::sqlx::sqlite::SqliteRow,
+        ) -> graphql_orm::Result<String> {
+            SqliteBackend::try_get_string(row, "id")
+        }
+    }
+
+    #[derive(
+        GraphQLEntity,
+        GraphQLOperations,
+        GraphQLRelations,
+        SimpleObject,
+        Clone,
+        Debug,
+        serde::Serialize,
+        serde::Deserialize,
+    )]
+    #[graphql(complex)]
+    #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "pinned_generated",
+        plural = "PinnedGeneratedRecords",
+        auth = "required"
+    )]
+    pub struct PinnedGeneratedRecord {
+        #[primary_key]
+        #[sortable]
+        pub id: String,
+        pub item_id: String,
+        #[graphql(skip)]
+        #[relation(target = "PinnedItem", from = "item_id", to = "id", emit_fk = false)]
+        pub item: Option<PinnedItem>,
+    }
+
+    #[derive(
+        GraphQLEntity,
+        GraphQLOperations,
+        SimpleObject,
+        Clone,
+        Debug,
+        serde::Serialize,
+        serde::Deserialize,
+    )]
+    #[graphql(complex)]
+    #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "pinned_handwritten",
+        plural = "PinnedHandwrittenRecords",
+        auth = "none"
+    )]
+    pub struct PinnedHandwrittenRecord {
+        #[primary_key]
+        #[sortable]
+        pub id: String,
+        pub item_id: String,
+        #[graphql(skip)]
+        #[relation(target = "PinnedItem", from = "item_id", to = "id", emit_fk = false)]
+        pub item: Option<PinnedItem>,
+    }
+
+    #[cfg_attr(graphql_case_pascal, ComplexObject(rename_fields = "PascalCase"))]
+    #[cfg_attr(not(graphql_case_pascal), ComplexObject)]
+    impl PinnedHandwrittenRecord {
+        async fn item(&self) -> Option<PinnedItem> {
+            self.item.clone()
+        }
+    }
+
+    schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
+        entities: [PinnedItem, PinnedGeneratedRecord, PinnedHandwrittenRecord],
+    }
+}
+
+#[tokio::test]
+async fn pinned_target_uses_mounted_generated_and_registered_handwritten_resolvers() {
+    use graphql_orm::graphql::orm::{
+        GraphqlHandwrittenResolverRegistration, GraphqlResolverAuthorization,
+        GraphqlResolverCatalogBindingV1,
+    };
+
+    let semantic = resolver_surface::graphql_orm_semantic_catalog();
+    let root = |entity: &str| {
+        semantic
+            .operations
+            .iter()
+            .find(|operation| {
+                operation.generated_entity_name.as_deref() == Some(entity)
+                    && operation.generated_category
+                        == Some(GeneratedGraphqlOperationCategory::SingleRead)
+            })
+            .unwrap()
+    };
+    let generated = root("PinnedGeneratedRecord");
+    let handwritten = root("PinnedHandwrittenRecord");
+    let item = root("PinnedItem");
+    assert!(generated.has_authorization_policy);
+    assert!(!item.has_authorization_policy);
+
+    let unregistered = resolver_surface::graphql_orm_resolver_catalog().unwrap();
+    let relation = unregistered
+        .relations
+        .iter()
+        .find(|relation| {
+            relation.type_name == "PinnedGeneratedRecord" && relation.target == "PinnedItem"
+        })
+        .unwrap();
+    assert!(
+        unregistered
+            .relation("PinnedHandwrittenRecord", &relation.field_name)
+            .is_none()
+    );
+    let registered = resolver_surface::graphql_orm_resolver_catalog_with_registrations([
+        GraphqlHandwrittenResolverRegistration::new(
+            "PinnedHandwrittenRecord",
+            &relation.field_name,
+            "PinnedItem",
+            GraphqlResolverAuthorization::SameAsRoot {
+                kind: GraphqlOperationKind::Query,
+                field_name: item.field_name.clone(),
+            },
+        ),
+    ])
+    .unwrap();
+
+    let database = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+        .await
+        .unwrap();
+    let schema = resolver_surface::schema_builder(database).finish();
+    let queries = AiGraphqlQueryCapabilityCatalog::compile_with_resolver_catalog(
+        "reviewed",
+        GraphqlExecutionTargetId::parse("reviewed").unwrap(),
+        &schema.sdl(),
+        semantic,
+        AiGraphqlQueryCapabilityLimits::default(),
+        AiGraphqlQueryCapabilityOptions::default()
+            .with_strict_query_roots([&generated.field_name, &handwritten.field_name])
+            .unwrap(),
+        &GraphqlResolverCatalogBindingV1::new(&registered.fingerprint).unwrap(),
+        &registered.export_json().unwrap(),
+    )
+    .unwrap();
+
+    let argument = &generated.arguments[0].graphql_name;
+    let title = semantic
+        .entities
+        .iter()
+        .find(|entity| entity.entity_name == "PinnedItem")
+        .unwrap()
+        .fields
+        .iter()
+        .find(|field| field.field_name.eq_ignore_ascii_case("title"))
+        .unwrap();
+    let plan = |argument: &str| {
+        json!({
+            "arguments": {argument: "record-1"},
+            "selections": [format!("{}.{}", relation.field_name, title.field_name)],
+            "relationshipArguments": {}, "relationshipMaximumItems": {}
+        })
+    };
+    let generated = queries
+        .capabilities()
+        .find(|query| query.field_name() == generated.field_name)
+        .unwrap();
+    let compiled = generated.compile_compact(plan(argument)).unwrap();
+    let request = graphql_orm::async_graphql::Request::new(&compiled.descriptor().document)
+        .variables(graphql_orm::async_graphql::Variables::from_json(
+            compiled.variables().clone(),
+        ));
+    let response = schema.execute(request).await;
+    assert!(
+        response.errors.iter().any(|error| {
+            error.extensions.as_ref().is_some_and(|extensions|
+        matches!(extensions.get("code"), Some(graphql_orm::async_graphql::Value::String(code))
+            if code == "UNAUTHENTICATED")
+    )
+        }),
+        "{:?}",
+        response.errors
+    );
+
+    let compiled = queries
+        .capabilities()
+        .find(|query| query.field_name() == handwritten.field_name)
+        .unwrap()
+        .compile_compact(plan(&handwritten.arguments[0].graphql_name))
+        .unwrap();
+    assert!(compiled.descriptor().document.contains(&format!(
+        "{} {{ {} }}",
+        relation.field_name, title.field_name
+    )));
 }

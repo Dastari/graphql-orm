@@ -122,6 +122,73 @@ pub(crate) fn sort_clause_orders_by_column(
     sort_clause_orders_by_parsed_column(dialect, clause, &expected)
 }
 
+/// Prefer the declared columns when an order came from a generated default.
+pub(crate) fn entity_sort_orders_by_column<T: super::traits::DatabaseEntity>(
+    dialect: DatabaseBackend,
+    clause: &str,
+    column: &str,
+) -> bool {
+    if clause == T::DEFAULT_SORT && !T::DEFAULT_SORT_TERMS.is_empty() {
+        T::DEFAULT_SORT_TERMS
+            .iter()
+            .any(|term| dialect.same_identifier_part(term.column, column))
+    } else {
+        sort_clause_orders_by_column(dialect, clause, column)
+    }
+}
+
+pub(crate) fn postgres_default_sort_uses_projected_columns<T: super::traits::DatabaseEntity>(
+    columns: &[&str],
+) -> bool {
+    use super::super::dialect::{postgres_resolved_identifier, postgres_resolved_identifier_parts};
+
+    if T::DEFAULT_SORT_TERMS.is_empty() {
+        return postgres_sort_uses_projected_columns(T::DEFAULT_SORT, columns);
+    }
+    T::DEFAULT_SORT_TERMS.iter().all(|term| {
+        let parts = postgres_resolved_identifier_parts(term.expression);
+        let [name] = parts.as_slice() else {
+            return false;
+        };
+        columns
+            .iter()
+            .any(|column| postgres_resolved_identifier(column) == *name)
+    })
+}
+
+/// The default terms left after removing columns already used for grouping.
+pub(crate) fn default_sort_terms_not_ordered_by<T: super::traits::DatabaseEntity>(
+    dialect: DatabaseBackend,
+    grouped_columns: &[&str],
+) -> Vec<SortExpression> {
+    if !T::DEFAULT_SORT_TERMS.is_empty() {
+        return T::DEFAULT_SORT_TERMS
+            .iter()
+            .filter(|term| {
+                !grouped_columns
+                    .iter()
+                    .any(|column| dialect.same_identifier_part(term.column, column))
+            })
+            .map(|term| {
+                let direction = if term.descending { " DESC" } else { "" };
+                SortExpression::unbound(format!("{}{direction}", term.expression))
+            })
+            .collect();
+    }
+
+    split_sort_terms(T::DEFAULT_SORT)
+        .into_iter()
+        .map(str::trim)
+        .filter(|term| {
+            !term.is_empty()
+                && !grouped_columns
+                    .iter()
+                    .any(|column| sort_clause_orders_by_column(dialect, term, column))
+        })
+        .map(SortExpression::unbound)
+        .collect()
+}
+
 fn sort_clause_orders_by_parsed_column(
     dialect: DatabaseBackend,
     clause: &str,

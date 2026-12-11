@@ -3,7 +3,7 @@ use super::super::dialect::{DatabaseBackend, SqlDialect};
 use super::super::{DefaultBackend, OrmBackend};
 use super::aggregate::{AggregateFunction, AggregateQuery};
 use super::expressions::{
-    FilterExpression, RenderedQuery, SelectQuery, SortExpression, sort_clause_orders_by_column,
+    FilterExpression, RenderedQuery, SelectQuery, SortExpression, entity_sort_orders_by_column,
 };
 use super::filter_sql::{
     bind_count_mismatch, binds_pair_up, ensure_composable_sort, ensure_composable_sql,
@@ -19,7 +19,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 type EntityMatcher<T> = Arc<
-    dyn Fn(&T, chrono::NaiveDate, Option<super::super::PolicyClock>) -> crate::Result<bool>
+    dyn Fn(&T, super::super::CalendarDate, Option<super::super::PolicyClock>) -> crate::Result<bool>
         + Send
         + Sync,
 >;
@@ -554,10 +554,9 @@ where
             })
             .collect::<Vec<_>>();
         for primary_key in T::PRIMARY_KEYS {
-            if !sorts
-                .iter()
-                .any(|sort| sort_clause_orders_by_column(B::DIALECT, &sort.clause, primary_key))
-            {
+            if !sorts.iter().any(|sort| {
+                entity_sort_orders_by_column::<T>(B::DIALECT, &sort.clause, primary_key)
+            }) {
                 sorts.push(SortExpression::unbound(format!(
                     "{} ASC",
                     B::DIALECT.render_identifier_path(primary_key)
@@ -682,7 +681,7 @@ where
     pub(super) fn matches_entity(
         &self,
         entity: &T,
-        calendar_today: chrono::NaiveDate,
+        calendar_today: super::super::CalendarDate,
     ) -> crate::Result<bool> {
         let clock = self.policy_clock;
         self.entity_matchers
@@ -708,7 +707,7 @@ where
             .collect::<Result<Vec<_>, _>>()?;
 
         if self.requires_in_memory_filtering() {
-            let calendar_today = crate::temporal::calendar_today();
+            let calendar_today = super::super::CalendarDate::today_utc();
             entities = entities
                 .into_iter()
                 .filter_map(

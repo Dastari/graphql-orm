@@ -549,7 +549,8 @@ pub(super) fn restricted_enum_values(
         .filter(|value| {
             entity.fields.iter().any(|field| {
                 // Exact canonical names only, matching the semantic lookup.
-                field.field_name.as_str() == value.as_str()
+                schema.field_visible(&entity.entity_name, field)
+                    && field.field_name.as_str() == value.as_str()
                     && field.export == GraphqlSemanticExport::Exportable
                     && field.classification != GraphqlSemanticClassification::Secret
                     && field.relationship.is_none()

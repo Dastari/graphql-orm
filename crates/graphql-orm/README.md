@@ -3,12 +3,105 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-10
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.324.0 promotes the `next/breaking` batch onto `main`
+(`workspace-2026.12.10.4`), adopting `agql-auth` `v0.28.1` / `jsonwebtoken 12`
+(#1119), opt-in `spatial` (#1028), MSSQL search and legacy attribute rejections
+(#542), `search_relation` static exposure and internal-key FK refusals (#1139,
+#1112, #905), per-table streaming backup restore source (#1130), read snapshots
+(#833), and dotted-column delimiting (#793), while preserving `main` 0.313.0–0.323.0
+(`compose_schema_roots!`, `SortNormalizer` / `IpAddrSortNormalizer`, opt-in
+`mssql-rustls`, SQLite rebuild `foreign_key_check` scoping, static SQL
+templates, and hoisted write pipelines).
+[Migration](../../MIGRATION.md#03240-promote-nextbreaking-with-agql-auth-v0281-and-breaking-batch-1119).
+
+Version 0.313.0 updates the optional `auth-agql` bridge and tests to published
+`agql-auth` `v0.28.1` (commit `1ea36861b9d0e553524dbfde36fb170d181d4045`, an
+additive patch release on top of `v0.28.0` adding ACR/`context`-backed MFA
+assurance without `amr`, Phase 0 post-quantum crypto-agility, and `base64 0.23.1`
+unification) (#1119). Hosts that pass Auth types must adopt the same `agql-auth`
+Git tag. [Migration](../../MIGRATION.md#adopt-agql-auth-v0281-1119).
+
+Version 0.312.0 syncs `main` through `workspace-2026.12.07.4` (`0.289.0`–
+`0.311.0`: `#1171` `transient_input` subset and `delete_expected_version`,
+`#1179` `schema_roots!` ergonomics, `#1140` SQLite exact `INTEGER -> REAL`
+live rebuild, `#724` sealed `write_pipeline`, `#771` consolidated SQLite test
+harnesses, `#1030` internal monolith decompositions, and `serde_json 1.0.157`)
+into the breaking release while preserving `agql-auth` `v0.28.0` /
+`jsonwebtoken = "=12.0.0"`, opt-in `spatial` feature gating, and `#542` MSSQL
+search and legacy attribute compile-time rejections.
+[Migration](../../MIGRATION.md#sync-main-workspace-202612074-into-the-breaking-release).
+
+Version 0.304.0 (skipping `0.298.0`–`0.303.0` on `main`) aligns the optional
+`auth-agql` bridge and tests with published `agql-auth` `v0.28.0` (commit
+`9069f57107e24d671e163173268d8a18adc35e07`) and `jsonwebtoken = "=12.0.0"`
+(#1119). Hosts that pass Auth types must adopt the same `agql-auth` Git tag and
+`jsonwebtoken` 12.
+[Migration](../../MIGRATION.md#adopt-agql-auth-v0280-and-jsonwebtoken-12-1119).
+
+Version 0.297.0 aligns with `graphql-orm-macros` 0.297.0 to reject full-text
+search declarations on `backend = "mssql"` and remaining legacy/no-op attribute
+forms at compile time with spanned diagnostics (#542).
+[Migration](../../MIGRATION.md#reject-sql-server-search-declarations-and-legacy-no-op-attribute-forms-542).
+
+Version 0.293.0 gates `geo`, `geo-types`, `geojson`,
+`graphql_orm::graphql::orm::spatial`, and `#[graphql_orm(spatial(...))]`
+support behind the opt-in `spatial` Cargo feature instead of enabling geometry
+dependencies unconditionally under `sqlite`, removing `geo`/`rstar` from
+non-spatial builds while preserving full spatial behavior when `spatial` is
+enabled (#1028).
+[Migration](../../MIGRATION.md#opt-in-spatial-feature-for-spatial-columns-and-queries-1028).
+
+Version 0.291.0 aligns `search_relation` compile-time checks with relation-level
+GraphQL output exposure (#1139), rejecting unexposed relations on plain
+`GraphQLEntity` structs, skipped relations without a `GraphQLRelations` / bare
+`#[graphql_complex_object]` exposure witness, and relations or entities
+restricted by `visible`, custom `guard`, `inaccessible`, or `flatten`, while
+keeping bare `#[graphql_policy_object]` guards supported.
+[Migration](../../MIGRATION.md#require-statically-exposed-relation-fields-for-search_relation-1139).
+
+Version 0.288.0 merges main's 0.282.0 to 0.286.0 changes (hoisted repository
+write helpers, default runtime GraphQL `max_depth` 20, SQLite migration rebuild
+fixes and opt-in opaque-index replacement) into the breaking line.
+[Migration](../../MIGRATION.md#sync-main-workspace-202612061-into-the-breaking-release).
+
+Version 0.287.0 replaces the full-in-memory `&BTreeMap<String, Vec<BackupRow>>`
+argument on `GraphqlOrmBackupRuntime::restore_backup_rows` (and the free
+function `restore_backup_rows`) with a per-table streaming
+`BackupTableRowSource` so restore holds only one table's rows in memory at a
+time while preserving single-transaction atomicity, TOCTOU-safe emptiness
+checks, incremental cross-table reference verification, and self-cycle handling
+(#1130).
+[Migration](../../MIGRATION.md#per-table-streaming-backup-exportrestore-and-fail-closed-row-less-compaction-1130).
+
+Version 0.284.0 extends `search_relation` compile-time readability checks to
+externally owned hidden or guarded target fields (#905), and replaces
+`RelationMetadata::has_server_only_keys` with per-pair
+`RelationMetadata::key_visibility` (`RelationKeyVisibility`) and
+`RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey` so runtime and schema
+foreign-key refusals cover both `server_only_key` and `internal_key` relations
+(and fail closed when `key_visibility` does not match the relation's key-pair
+count) (#1112).
+[Search migration](../../MIGRATION.md#reject-hidden-and-private-target-fields-in-search-documents-905) ·
+[Relation-key migration](../../MIGRATION.md#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112).
+
+Version 0.283.0 is the breaking line with main's 0.274.0 to 0.281.0 changes
+merged in. [Migration](../../MIGRATION.md#sync-main-02810-into-the-breaking-release).
+
+The breaking release (0.267.0) binds generated SQL Server writes to declared
+physical temporal columns natively by default.
+[Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
+
+Version 0.266.0 re-exports operation catalog 0.24.0, whose
+`GraphqlSemanticTypeRef` now implements `Drop` and, with `parse_graphql_type`,
+is limited to 16 nested lists.
+[Migration](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047)
 
 Version 0.323.0 aligns with `graphql-orm-macros` 0.323.0 (optional
 `mssql_feature = "<feature-name>"` argument on
@@ -433,6 +526,18 @@ entity's configuration, issues it only after target admission and binds it to
 one request, operation and `Database`. Generated mutations are unchanged.
 [Migration](../../MIGRATION.md#02360-to-02370-bound-generated-write-authority)
 
+Runtime schema conversion uses structured default order terms emitted by the
+entity derives.
+See the [migration guide](../../MIGRATION.md#10-validate-default-sorts-against-persisted-columns-542-942).
+
+SQL Server index introspection and migration plans distinguish covering
+indexes from their plain-key equivalents.
+See the [migration guide](../../MIGRATION.md#breaking-release-unreleased).
+
+In the next breaking ORM/macros release, SQL Server pools with native temporal
+text binding enabled reject generated keyset orders on String-valued temporal
+fields. See the [migration guide](../../MIGRATION.md#breaking-release-unreleased).
+
 Version 0.235.0 preserves authorized direct queries for generated
 relations without a compatible registered loader. See
 [generated relation loaders](../../docs/reference/graphql-orm/entities-and-relations.md#current-authority-for-generated-relationship-targets).
@@ -481,6 +586,10 @@ Version 0.222.0 lets a generated upsert bind a private conflict key from the
 verified request, carry a typed transient input for its transform and hooks,
 and acknowledge a retry without writing.
 See [principal-bound upserts](../../docs/reference/graphql-orm/runtime-and-writes.md#principal-bound-upserts).
+
+Version 0.261.0 emits `@changedWhere` in the finished SDL for generated Changed
+roots with opted-in scalar predicates. See
+[Changed filter metadata](../../MIGRATION.md#refresh-changed-subscription-schema-pins-1004).
 
 Version 0.221.0 adds `changed_replay = true` for generated Changed streams
 with `changed_started = true`. Clients can resume from an opaque cursor
@@ -1102,6 +1211,11 @@ Version 0.108.0 aligns runtime and macros for composite unique migration steps.
 See the [migration guide](../../MIGRATION.md#01080-composite-unique-migrations)
 for exhaustive-match updates and duplicate-data handling.
 
+In 0.277.0, to-one relations with server-only keys require `emit_fk = false`.
+Static-to-runtime schema conversion and entity-driven schema validation and
+migration planning also check this rule. See the
+[migration guide](../../MIGRATION.md#disable-foreign-key-emission-for-server-only-relations-1082).
+
 Version 0.107.0 records source/target predicate presence in static relation
 metadata. Hand-built `RelationMetadata` literals require
 `has_source_condition` and `has_target_condition`; derives populate them.
@@ -1537,9 +1651,10 @@ Add `"time"` to the ORM dependency's features alongside your backend (for
 example, `features = ["postgres", "time"]`) and add
 `time = { version = "0.3", features = ["serde"] }` for entity serialization.
 The ORM feature enables the SQLx and async-graphql `time` integrations.
-PostgreSQL and SQL Server continue to imply the ORM's `chrono` feature.
-Both host features can be enabled together. Hosts that expose chrono scalars
-continue selecting async-graphql's `chrono` feature directly.
+Hosts with chrono fields enable the ORM's `chrono` feature alongside their
+backend. Both host features can be enabled together. Hosts that expose chrono
+scalars also enable async-graphql's `chrono` feature directly.
+See the [migration guide](../../MIGRATION.md#opt-into-chrono-host-fields-768).
 
 ```rust
 use graphql_orm::prelude::*;
@@ -1564,6 +1679,13 @@ keep their previous column mapping. An opted-in field can declare
 for storage, precision and GraphQL wire behavior.
 
 ## Read snapshot transactions
+
+Pass `TransactionMode::ReadSnapshot` to `Database::transaction` or
+`transaction_with_auth` to select this isolation through the general runner.
+Use `query`, `project`, `find_by_id`, `find_by_key`, `keyset_page` or
+`keyset_connection_page` for policy-aware reads. The runner refuses mutations,
+access to the pool or pinned executor, raw SQL and post-commit actions. Inspect typed refusals through
+`TransactionError::read_snapshot_error()`.
 
 Use `Database::read_snapshot_transaction` for related reads that need one
 consistent database snapshot. The callback receives a `ReadSnapshotContext`
@@ -1614,6 +1736,12 @@ The context exposes typed reads. The pinned driver connection, raw SQL,
 writes, savepoints and post-commit hooks are private to the ORM. Same-task
 ORM writes through a captured handle return a refusal, and the runner
 returns `ReadSnapshotError::WriteRefused` even if the callback catches it.
+Snapshot read policies receive a database view without a pool. Clones of
+that view retain the restriction. Use `Database::try_pool()` in policies
+that need to handle the refusal explicitly. In unwind builds, a policy
+that calls the infallible `pool()` fails the snapshot with
+`ReadSnapshotError::WriteRefused`. Use the fallible accessor in builds
+configured to abort on panic.
 Nested ORM transactions on that task are refused. Use the context for
 every read that must share the snapshot. Driver handles and spawned tasks
 have their own scope. Decisions that perform a write belong in

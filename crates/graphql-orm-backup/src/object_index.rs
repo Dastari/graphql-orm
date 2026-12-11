@@ -6,6 +6,65 @@ use graphql_orm_storage::StorageByteStream;
 
 use crate::{BackupByteLimit, BackupError};
 
+/// Per-table collector used during a streaming full backup to derive
+/// [`BackupObjectRef`] entries from exported tables without buffering every
+/// table in memory at once.
+#[async_trait]
+pub trait FullExportObjectCollector: Send {
+    /// Inspects one exported table as it is streamed out of the consistent
+    /// database snapshot. Implementations must not query a live database here.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackupError`] if the exported rows cannot establish valid
+    /// object references or recorded digests.
+    async fn visit_table(&mut self, table: &crate::BackupTableExport) -> Result<(), BackupError>;
+
+    /// Finalizes and returns all object references derived from the streamed
+    /// full export.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackupError`] if required object metadata tables were absent
+    /// from the export or object derivation fails.
+    async fn finish(self: Box<Self>) -> Result<Vec<BackupObjectRef>, BackupError>;
+}
+
+/// [`FullExportObjectCollector`] for objectless or externally frozen object
+/// indexes that return a fixed set of [`BackupObjectRef`] entries independent
+/// of streamed table rows.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct StaticFullExportObjectCollector {
+    objects: Vec<BackupObjectRef>,
+}
+
+impl StaticFullExportObjectCollector {
+    /// Creates a collector returning a fixed set of object references.
+    #[must_use]
+    pub fn new(objects: Vec<BackupObjectRef>) -> Self {
+        Self { objects }
+    }
+
+    /// Creates a collector returning no object references.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            objects: Vec::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl FullExportObjectCollector for StaticFullExportObjectCollector {
+    async fn visit_table(&mut self, _table: &crate::BackupTableExport) -> Result<(), BackupError> {
+        Ok(())
+    }
+
+    async fn finish(self: Box<Self>) -> Result<Vec<BackupObjectRef>, BackupError> {
+        Ok(self.objects)
+    }
+}
+
 #[async_trait]
 /// Application object lookup contract used by backup operations.
 pub trait BackupObjectIndex: Send + Sync {
@@ -23,17 +82,21 @@ pub trait BackupObjectIndex: Send + Sync {
     fn buffered_byte_limit(&self) -> BackupByteLimit {
         BackupByteLimit::default()
     }
-    /// Derives the full object set from the rows already exported in the database
-    /// snapshot. Implementations must not query a live database here. The default
-    /// fails closed; objectless or externally frozen indexes must opt in explicitly.
+    /// Starts a per-table collector that derives the full object set from the
+    /// tables streamed out of the consistent database snapshot.
+    ///
+    /// Implementations must not query a live database while collecting tables.
+    /// The default fails closed; objectless or externally frozen indexes must
+    /// opt in explicitly (for example with [`StaticFullExportObjectCollector`]).
     ///
     /// # Errors
+    ///
     /// Returns [`BackupError::UnsupportedOperation`] by default, or an error if
-    /// the exported metadata cannot establish a complete object set and digests.
-    async fn objects_from_full_export(
+    /// the index cannot initialize full-export object derivation.
+    async fn start_full_export_object_collection(
         &self,
-        _tables: &[crate::BackupTableExport],
-    ) -> Result<Vec<BackupObjectRef>, BackupError> {
+    ) -> Result<Box<dyn FullExportObjectCollector>, BackupError> {
+        self.ensure_backup_allowed()?;
         Err(BackupError::UnsupportedOperation {
             operation: "object index must derive references from the full database export".into(),
         })

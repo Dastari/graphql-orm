@@ -317,7 +317,17 @@ pub(crate) fn relation_traversal_authorization_tokens(
 pub(super) fn parse_operation_authorizations(
     attrs: &[syn::Attribute],
 ) -> syn::Result<HashMap<String, FixedOperationAuthorization>> {
+    Ok(parse_operation_authorizations_with_spans(attrs)?.0)
+}
+
+pub(super) fn parse_operation_authorizations_with_spans(
+    attrs: &[syn::Attribute],
+) -> syn::Result<(
+    HashMap<String, FixedOperationAuthorization>,
+    HashMap<String, proc_macro2::Span>,
+)> {
     let mut authorizations = HashMap::new();
+    let mut category_spans = HashMap::new();
 
     for attr in attrs {
         if !attr.path().is_ident("graphql_orm") {
@@ -566,6 +576,7 @@ pub(super) fn parse_operation_authorizations(
                         "unsupported operation authorization category; expected a generated GraphQL operation category",
                     ));
                 }
+                let category_span = category.span();
                 if authorizations
                     .insert(category_value.clone(), authorization.clone())
                     .is_some()
@@ -575,11 +586,12 @@ pub(super) fn parse_operation_authorizations(
                         format!("duplicate operation authorization category `{category_value}`"),
                     ));
                 }
+                category_spans.insert(category_value, category_span);
             }
         }
     }
 
-    Ok(authorizations)
+    Ok((authorizations, category_spans))
 }
 
 #[derive(Clone)]

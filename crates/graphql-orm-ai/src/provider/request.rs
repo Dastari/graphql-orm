@@ -5,7 +5,8 @@ mod stateless;
 mod types;
 mod validation;
 
-pub(super) use egress::tool_result_egress_bytes;
+pub(crate) use egress::tool_result_egress_bytes;
+pub(super) use egress::tool_result_values;
 pub use types::{
     ModelContinuation, ModelContinuationMode, ModelConversationMessage, ModelConversationToolCall,
     ModelInputBlock, ModelRequest,

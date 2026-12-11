@@ -1038,11 +1038,19 @@ async fn host_callback_errors_from_federation_and_list_visibility_are_sanitized(
 }
 
 mod catalog {
+    use graphql_orm::async_graphql::SimpleObject;
     use graphql_orm::prelude::*;
 
     #[derive(
-        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+        GraphQLEntity,
+        GraphQLOperations,
+        SimpleObject,
+        Clone,
+        Debug,
+        serde::Serialize,
+        serde::Deserialize,
     )]
+    #[graphql(complex)]
     #[graphql_entity(
         backend = "sqlite",
         table = "ref_catalogs",
@@ -1067,6 +1075,9 @@ mod catalog {
         )]
         pub labels: Vec<RefLabel>,
     }
+
+    #[graphql_orm::async_graphql::ComplexObject]
+    impl RefCatalog {}
 
     #[derive(
         GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,

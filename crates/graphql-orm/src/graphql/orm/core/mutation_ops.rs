@@ -10,6 +10,7 @@ use super::mutation_types::{
 };
 use super::policies::{EntityAccessKind, EntityAccessSurface};
 use super::policy_handle::{authorize_repository_row, ensure_transaction_entity_write_access};
+use super::sql_value::SqlValue;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use std::any::Any;
 
@@ -24,6 +25,7 @@ where
     where
         T: MutationContextInsert<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::insert_in_mutation_context(self, input).await
     }
@@ -36,6 +38,7 @@ where
         T: MutationContextUpsert<B> + Entity,
     {
         self.require_state_machine("upsert")?;
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::upsert_in_mutation_context(self, input).await
     }
@@ -48,6 +51,7 @@ where
     where
         T: MutationContextUpdateById<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::update_by_id_in_mutation_context(self, id, input).await
     }
@@ -60,6 +64,7 @@ where
     where
         T: MutationContextUpdateWhere<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::update_where_in_mutation_context(self, where_input, input).await
     }
@@ -76,6 +81,7 @@ where
     where
         T: MutationContextCompareAndSwap<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::compare_and_swap_in_mutation_context(self, id, expected_version, expected, input).await
     }
@@ -87,6 +93,7 @@ where
     where
         T: MutationContextDeleteById<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::delete_by_id_in_mutation_context(self, id).await
     }
@@ -98,6 +105,7 @@ where
     where
         T: MutationContextDeleteWhere<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::delete_where_in_mutation_context(self, where_input).await
     }
@@ -149,6 +157,21 @@ where
         }
     }
 
+    /// Read a complete key through the normal policy-aware query pipeline.
+    #[doc(hidden)]
+    pub async fn __gom_read_snapshot_key<T>(
+        &mut self,
+        values: &[SqlValue],
+    ) -> crate::Result<Option<T>>
+    where
+        T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    {
+        self.query::<T>()
+            .matching_primary_key(values)?
+            .fetch_one()
+            .await
+    }
+
     /// Find one entity by its complete generated primary-key value.
     pub async fn find_by_key<'a, T>(
         &'a mut self,
@@ -188,6 +211,7 @@ where
     where
         T: MutationContextUpdateByKey<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::update_by_key_in_mutation_context(self, key, input).await
     }
@@ -200,6 +224,7 @@ where
     where
         T: MutationContextDeleteByKey<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::delete_by_key_in_mutation_context(self, key).await
     }
@@ -212,6 +237,7 @@ where
     where
         T: MutationContextInsertIfAbsent<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::insert_if_absent_in_mutation_context(self, input).await
     }
@@ -226,6 +252,7 @@ where
     where
         T: MutationContextBoundedUpdateWhere<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::update_where_bounded_in_mutation_context(self, where_input, input, limit).await
     }
@@ -239,6 +266,7 @@ where
     where
         T: MutationContextBoundedDeleteWhere<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::delete_where_bounded_in_mutation_context(self, where_input, limit).await
     }
@@ -253,6 +281,7 @@ where
     where
         T: MutationContextPredicateUpdate<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::update_if_in_mutation_context(self, key, expected, input).await
     }
@@ -280,7 +309,7 @@ where
                     crate::graphql::errors::sqlx_error_from_graphql(error),
                 )
             })?;
-        if page.include_total_count && self.database().row_policy().is_some() {
+        if page.include_total_count && self.policy_database().row_policy().is_some() {
             return Err(crate::graphql::errors::OrmPublicError::new(
                 crate::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
             )
@@ -325,7 +354,7 @@ where
                     crate::graphql::errors::sqlx_error_from_graphql(error),
                 )
             })?;
-        if page.include_total_count && self.database().row_policy().is_some() {
+        if page.include_total_count && self.policy_database().row_policy().is_some() {
             return Err(crate::graphql::errors::OrmPublicError::new(
                 crate::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
             )
@@ -360,7 +389,9 @@ where
     #[doc(hidden)]
     pub fn executor(
         &mut self,
-    ) -> &mut <<B as super::super::SqlxBackend>::Database as sqlx::Database>::Connection {
+    ) -> crate::Result<
+        &mut <<B as super::super::SqlxBackend>::Database as sqlx::Database>::Connection,
+    > {
         fn connection<'a, 'tx, B>(
             tx: &'a mut WriteTransaction<'tx, B>,
             borrowed: impl FnOnce(
@@ -381,7 +412,8 @@ where
             }
         }
 
-        connection::<B>(&mut self.tx, sqlx::Transaction::as_mut)
+        self.mode.require_write()?;
+        Ok(connection::<B>(&mut self.tx, sqlx::Transaction::as_mut))
     }
 }
 

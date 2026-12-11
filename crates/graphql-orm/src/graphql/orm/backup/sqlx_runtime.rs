@@ -87,18 +87,18 @@ macro_rules! sqlx_backup_runtime {
                     import_table_rows(self.pool(), entity, rows, context).await
                 }
 
-                async fn restore_backup_rows(
+                async fn restore_backup_rows<S: BackupTableRowSource + ?Sized>(
                     &self,
                     backup_snapshot: &GraphqlOrmSchemaSnapshot,
                     current_snapshot: &GraphqlOrmSchemaSnapshot,
-                    rows_by_table: &BTreeMap<String, Vec<BackupRow>>,
+                    source: &mut S,
                     context: &RestoreContext,
                 ) -> crate::Result<Vec<ImportReport>> {
                     restore_backup_rows(
                         self,
                         backup_snapshot,
                         current_snapshot,
-                        rows_by_table,
+                        source,
                         context,
                     )
                     .await
@@ -286,11 +286,11 @@ macro_rules! sqlx_backup_runtime {
                 }
             }
 
-            async fn restore_backup_rows(
+            async fn restore_backup_rows<S: BackupTableRowSource + ?Sized>(
                 database: &Database,
                 backup_snapshot: &GraphqlOrmSchemaSnapshot,
                 current_snapshot: &GraphqlOrmSchemaSnapshot,
-                rows_by_table: &BTreeMap<String, Vec<BackupRow>>,
+                source: &mut S,
                 context: &RestoreContext,
             ) -> crate::Result<Vec<ImportReport>> {
                 database.ensure_backup_restore_allowed()?;
@@ -312,12 +312,24 @@ macro_rules! sqlx_backup_runtime {
                     }
                 }
 
+                if context.mode == RestoreMode::ReplaceExisting {
+                    return Err(sqlx::Error::Protocol(
+                        "RestoreMode::ReplaceExisting is not supported yet".to_string(),
+                    ));
+                }
+
                 let known_tables = current_snapshot
                     .entities
                     .iter()
                     .map(|entity| entity.table_name.as_str())
                     .collect::<std::collections::BTreeSet<_>>();
-                for table_name in rows_by_table.keys() {
+                let mut seen_tables = std::collections::BTreeSet::new();
+                for table_name in source.table_names() {
+                    if !seen_tables.insert(table_name.clone()) {
+                        return Err(sqlx::Error::Protocol(format!(
+                            "backup rows list table {table_name} more than once"
+                        )));
+                    }
                     if !known_tables.contains(table_name.as_str()) {
                         return Err(sqlx::Error::Protocol(format!(
                             "backup rows include unknown table {table_name}"
@@ -325,35 +337,35 @@ macro_rules! sqlx_backup_runtime {
                     }
                 }
 
-                // Preflight every table before starting any import transaction. Per-table validation alone
-                // would let earlier tables commit before a later row's invalid value or shape is discovered.
-                for entity in &current_snapshot.entities {
-                    let rows = rows_by_table
-                        .get(&entity.table_name)
-                        .map(Vec::as_slice)
-                        .unwrap_or_default();
-                    validate_import_rows(entity, rows)?;
-                }
-                // These checks also precede every write.
-                validate_backup_references(&current_snapshot.entities, rows_by_table)?;
-
                 let mut entities = current_snapshot.entities.clone();
                 entities.sort_by_key(|entity| (entity.restore_order, entity.table_name.clone()));
-                let empty_rows = Vec::new();
-                let mut reports = Vec::new();
-                if context.mode != RestoreMode::EmptyDatabase {
-                    // `DryRun` validates and `ReplaceExisting` is refused; neither writes.
+                let mut references = StreamingReferenceValidator::new(&entities);
+                let mut reports = Vec::with_capacity(entities.len());
+
+                if context.mode == RestoreMode::DryRun {
                     for entity in &entities {
-                        let rows = rows_by_table.get(&entity.table_name).unwrap_or(&empty_rows);
-                        reports.push(database.import_table_rows(entity, rows, context).await?);
+                        let rows = source
+                            .take_table_rows(&entity.table_name)
+                            .await?
+                            .unwrap_or_default();
+                        validate_import_rows(entity, &rows)?;
+                        references.visit_table(entity, &rows)?;
+                        reports.push(ImportReport {
+                            table_name: entity.table_name.clone(),
+                            rows_imported: 0,
+                            rows_validated: rows.len(),
+                        });
                     }
+                    references.finish()?;
                     return Ok(reports);
                 }
 
-                // One transaction for the whole snapshot: every table's rows, their
-                // row-count and row-hash checks, and the runtime search reset commit
-                // together. Any error drops the transaction, which rolls all of it back,
-                // so a failed restore leaves the target as it was.
+                // One transaction for the whole snapshot: emptiness checks across every
+                // table, per-table validation, row inserts, row-count and row-hash
+                // checks, cross-table reference verification, and runtime search resets
+                // commit together. Only one table's rows are held in memory at a time;
+                // any error drops the transaction and rolls every earlier table back
+                // atomically so a failed restore leaves the target untouched.
                 let mut restore = begin_restore_transaction(database.pool()).await?;
                 let canonical_keys = canonical_key_epoch(&mut restore).await?.is_some();
                 for entity in &entities {
@@ -366,9 +378,15 @@ macro_rules! sqlx_backup_runtime {
                     }
                 }
                 for entity in &entities {
-                    let rows = rows_by_table.get(&entity.table_name).unwrap_or(&empty_rows);
-                    reports.push(import_table_rows_on(&mut restore, entity, rows, canonical_keys).await?);
+                    let rows = source
+                        .take_table_rows(&entity.table_name)
+                        .await?
+                        .unwrap_or_default();
+                    validate_import_rows(entity, &rows)?;
+                    references.visit_table(entity, &rows)?;
+                    reports.push(import_table_rows_on(&mut restore, entity, &rows, canonical_keys).await?);
                 }
+                references.finish()?;
                 // The restored rows replace whatever a runtime search index was built
                 // from. Clear each restored table's readiness-tracked index and leave it
                 // `building`, so search is refused until a backfill rebuilds it.
@@ -1030,6 +1048,7 @@ macro_rules! sqlx_backup_runtime {
                             ))
                         })?,
                         column,
+                        BACKEND,
                     )
                 };
                 for row in &order.ordered {
@@ -1067,7 +1086,7 @@ macro_rules! sqlx_backup_runtime {
                                 if !order.self_columns.contains(&column.column_name.as_str()) {
                                     stored(row, column)
                                 } else if column.nullable {
-                                    backup_value_to_sql_value(&BackupValue::Null, column)
+                                    backup_value_to_sql_value(&BackupValue::Null, column, BACKEND)
                                 } else {
                                     stored(row, key_column)
                                 }
@@ -1268,7 +1287,7 @@ macro_rules! sqlx_backup_runtime {
                     BackupValueKind::DateTime => row.try_get::<Option<String>, _>(column).and_then(|value| {
                         value
                             .map(|value| {
-                                parse_backup_date_time(&value).map(BackupValue::String)
+                                parse_backup_date_time(&value).map(|stamp| BackupValue::String(stamp.into_canonical()))
                             })
                             .unwrap_or(Ok(BackupValue::Null))
                     }),
@@ -1325,13 +1344,12 @@ macro_rules! sqlx_backup_runtime {
                     // A `TIMESTAMPTZ` is an instant; reading it typed is independent of the session
                     // `TimeZone`. `check_portable_date_times` has already refused values outside the portable range.
                     BackupValueKind::DateTime => row
-                        .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(column)
+                        .try_get::<Option<crate::temporal::PgTimestamp>, _>(column)
                         .map(|value| {
                             value
                                 .map(|value| {
                                     BackupValue::String(
-                                        crate::temporal::Timestamp::from_chrono(value.fixed_offset())
-                                            .canonical_utc(),
+                                        value.0.canonical_utc(),
                                     )
                                 })
                                 .unwrap_or(BackupValue::Null)
@@ -1339,8 +1357,8 @@ macro_rules! sqlx_backup_runtime {
                 }
             }
 
-            /// The bind placeholder of an import column. A PostgreSQL `TIMESTAMPTZ` takes the canonical text
-            /// through an explicit cast; its `Z` offset makes the cast independent of the session `TimeZone`.
+            /// The bind placeholder of an import column. The explicit cast supplies the
+            /// target type even for a null date-time parameter.
             fn import_placeholder(column: &orm::ColumnBackupDescriptor) -> &'static str {
                 if cfg!($postgres) && column.logical_type == BackupValueKind::DateTime {
                     "CAST(? AS TIMESTAMPTZ)"

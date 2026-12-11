@@ -9,9 +9,22 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{AiDisclosureShape, AiError, DataClassification, canonical_json::canonical_json_bytes};
+use crate::{
+    AiDisclosureShape, AiError, DataClassification,
+    canonical_json::{CanonicalJson, canonical_json_bytes},
+};
 
 use super::*;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static SUBSCRIPTION_PLAN_PREVALIDATIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    pub(super) static SUBSCRIPTION_SCHEMA_VALIDATIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    pub(super) static COMPACT_SUBSCRIPTION_SCHEMA_VALIDATIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
 
 // A JSON spelling alone grants nothing: the current input ancestry must be an
 // exact operator helper whose complete contract has passed the shared proof.
@@ -243,7 +256,7 @@ pub(super) fn prevalidate_input_json(
         if let [(entity, SemanticInputKind::AggregateMetric)] =
             canonical_generated_owners(schema, catalog, &binding, name).as_slice()
         {
-            validate_aggregate_metric_value(entity, values)?;
+            validate_aggregate_metric_value(schema, entity, values)?;
         }
         let fields = restricted;
         ancestry.push(name.to_owned());
@@ -269,6 +282,12 @@ pub(super) fn prevalidate_json_plan(
     capability: &AiGraphqlQueryCapability,
     plan: &Value,
 ) -> Result<(), PlanCompileError> {
+    #[cfg(test)]
+    if capability.operation.kind
+        == graphql_orm_operation_catalog::GraphqlOperationKind::Subscription
+    {
+        SUBSCRIPTION_PLAN_PREVALIDATIONS.with(|count| count.set(count.get() + 1));
+    }
     fn arguments(
         capability: &AiGraphqlQueryCapability,
         fields: &BTreeMap<String, SchemaInput>,
@@ -300,7 +319,9 @@ pub(super) fn prevalidate_json_plan(
         let relation = entity
             .fields
             .iter()
-            .find(|field| field.field_name == name)
+            .find(|field| {
+                field.field_name == name && capability.field_visible(&entity.entity_name, field)
+            })
             .and_then(|field| field.relationship.as_ref())
             .ok_or_else(|| input_error("query relationship is unknown"))?;
         Ok((
@@ -330,10 +351,6 @@ pub(super) fn prevalidate_json_plan(
         }
         Ok(())
     }
-    capability
-        .semantic_catalog
-        .validate()
-        .map_err(|_| configuration_error("query semantic catalogue is stale or invalid"))?;
     let root = capability
         .schema
         .operation_root_field(capability.operation.kind, &capability.operation.field_name)?;
@@ -580,6 +597,73 @@ pub(super) fn tighten_disclosure_root(shape: &mut AiDisclosureShape, floor: Data
         | AiDisclosureShape::List { rule, .. } => rule,
     };
     rule.classification = rule.classification.max(floor);
+}
+
+/// The one argument-free field of `fields` named `name` in any field case,
+/// with type `ty` when given.
+pub(super) fn unique_case_insensitive_field<'a>(
+    fields: &'a BTreeMap<String, SchemaField>,
+    name: &str,
+    ty: Option<&str>,
+) -> Option<(String, &'a SchemaField)> {
+    let mut matching = fields
+        .iter()
+        .filter(|(candidate, _)| candidate.eq_ignore_ascii_case(name));
+    let (found, field) = matching.next()?;
+    (matching.next().is_none() && field.arguments.is_empty() && ty.is_none_or(|ty| field.ty == ty))
+        .then(|| (found.clone(), field))
+}
+
+pub(super) struct CapabilitySchemaBytes {
+    closed: Vec<u8>,
+    compact: Vec<u8>,
+}
+
+impl CapabilitySchemaBytes {
+    pub(super) fn new(closed: &Value, compact: &Value) -> Self {
+        let encode = |schema| {
+            serde_json::to_vec(&CanonicalJson(schema)).expect("plan schema always serializes")
+        };
+        Self {
+            closed: encode(closed),
+            compact: encode(compact),
+        }
+    }
+
+    pub(super) fn fingerprint(&self, envelope: Value) -> String {
+        hex::encode(Sha256::digest(self.envelope_bytes(envelope)))
+    }
+
+    pub(super) fn envelope_bytes(&self, mut envelope: Value) -> Vec<u8> {
+        const CLOSED: &str = "argument_schema";
+        const COMPACT: &str = "compact_argument_schema";
+        let object = envelope
+            .as_object_mut()
+            .expect("capability fingerprint envelope is an object");
+        // Reserve both keys in the sorted envelope and write the previously
+        // encoded schema values at those positions.
+        object.insert(CLOSED.into(), Value::Null);
+        object.insert(COMPACT.into(), Value::Null);
+        let mut entries = object.iter().collect::<Vec<_>>();
+        entries.sort_unstable_by_key(|(key, _)| *key);
+        let mut bytes = Vec::with_capacity(self.closed.len() + self.compact.len() + 1024);
+        bytes.push(b'{');
+        for (index, (key, value)) in entries.into_iter().enumerate() {
+            if index != 0 {
+                bytes.push(b',');
+            }
+            serde_json::to_writer(&mut bytes, key).expect("JSON key always serializes");
+            bytes.push(b':');
+            match key.as_str() {
+                CLOSED => bytes.extend_from_slice(&self.closed),
+                COMPACT => bytes.extend_from_slice(&self.compact),
+                _ => serde_json::to_writer(&mut bytes, &CanonicalJson(value))
+                    .expect("fingerprint value always serializes"),
+            }
+        }
+        bytes.push(b'}');
+        bytes
+    }
 }
 
 pub(super) fn sha256_json<T: Serialize>(value: &T) -> String {

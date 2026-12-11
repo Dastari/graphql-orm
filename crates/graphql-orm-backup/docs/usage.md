@@ -78,14 +78,20 @@ async fn run_backup(
 The function performs these steps:
 
 1. Reads schema metadata from `GraphqlOrmBackupAdapter`.
-2. Exports all full-backup table rows through `GraphqlOrmBackupAdapter`.
-3. Lists referenced objects through `BackupObjectIndex`.
-4. Serializes table exports as JSON Lines.
-5. Compresses table payloads with zstd and writes them to the repository.
-6. Loads and verifies object bytes.
-7. Writes missing object blobs by content-addressed key.
-8. Builds and checksums the manifest.
-9. Writes the manifest last.
+2. Streams full-backup table rows one table at a time through
+   `GraphqlOrmBackupAdapter::export_full` into a `BackupTableExportSink`,
+   deriving object references, serializing JSON Lines, compressing with zstd,
+   and uploading each table payload to the repository before reading the next
+   table.
+3. Loads and verifies referenced object bytes.
+4. Writes missing object blobs by content-addressed key.
+5. Builds and checksums the manifest.
+6. Writes the manifest last.
+
+Because `create_full_backup` compresses and uploads each table while the
+adapter's export read snapshot is still open, PostgreSQL holds back the
+transaction `xmin`/vacuum horizon across the table uploads and SQLite in WAL
+mode delays checkpoint completion (allowing WAL growth) until export finishes.
 
 ## Database Adapter Responsibilities
 
@@ -96,15 +102,57 @@ For full backups, implement:
 
 - `schema_snapshot`: return backend name, migration version, and stable schema
   hash.
-- `export_full`: return table exports in the order they should be written.
+- `export_full`: stream table exports one at a time into `sink` in the order
+  they should be written.
 
 For restore and incremental backups, implement:
 
 - `restore_target_is_empty`: report whether `RestoreMode::EmptyDatabase` is safe.
 - `export_incremental`: return create/update/delete changes since a parent snapshot.
-- `restore_full`: validate the supplied source manifest schema and import full
-  table exports.
+- `restore_full`: validate the supplied source manifest schema and stream full
+  table exports from `source`. Because decompression, capacity limits, JSON
+  decoding, and row-count checks run per table inside `source.take_table`,
+  custom adapters that do not wrap `restore_full` in a single write transaction
+  must roll back or clean up externally if a later table fails (the bundled
+  `OrmBackupAdapter` on SQLite and PostgreSQL rolls back atomically).
 - `restore_incremental`: apply incremental changes in manifest-chain order.
+
+## Manifest Metadata And Pre-Restore Validation
+
+`BackupSnapshotManifest::metadata` stores opaque, namespaced key/value metadata
+covered by the manifest checksum and HMAC-SHA256 seal. When empty, the field is
+omitted from JSON and canonical bytes so existing manifests remain unchanged;
+explicit empty `"metadata": {}` objects are rejected during deserialization.
+Older `graphql-orm-backup` releases (before 0.42.0) use `deny_unknown_fields`
+and cannot read manifests that carry non-empty `metadata` (they fail closed
+with `unknown field \`metadata\``).
+
+- Keys must use canonical lowercase `<namespace>/<name>` form (at least two
+  dot-separated namespace segments, at most 128 bytes).
+- Values must be control-free UTF-8 text (at most 4096 bytes each).
+- A manifest accepts at most 64 entries and 16384 combined key/value bytes.
+- Incremental snapshots must match their parent's metadata, and `compact_chain`
+  preserves metadata on synthesized full snapshots. Enabling metadata on an
+  existing chain requires taking a new full backup before the next incremental.
+
+For security-relevant metadata and preflight checks, prefer passing
+`BackupSnapshotConfig::with_metadata_entry` / `with_metadata` to
+`create_full_backup_with_config` / `create_incremental_backup_with_config` and
+registering a `RestoreMetadataValidator` (`Send + Sync + RefUnwindSafe`) on
+`RestoreSnapshotConfig::with_metadata_validator`. Config-level wiring runs
+independently of adapter wrappers. Adapter-level configuration is also
+available via `OrmBackupAdapter::with_backup_metadata_entry` /
+`with_backup_metadata` / `with_restore_metadata_validator`; custom
+`GraphqlOrmBackupAdapter` wrappers must explicitly forward `backup_metadata`
+and `validate_restore_metadata` to their inner adapter.
+
+Validators run in `RestoreFailurePhase::Validation` immediately after
+authenticating the manifest chain and before checking target emptiness or
+calling `restore_full`, returning `BackupError::RestoreMetadataRejected`
+(optionally preserving a typed `Error::source`) with zero rows imported.
+`restore_objects` does not run metadata validators; hosts restoring both
+database rows and object blobs should run (or dry-run)
+`restore_snapshot_with_config` before `restore_objects`.
 
 ## Object Index Responsibilities
 
@@ -295,9 +343,13 @@ most 256 MiB of decoded bytes per payload and 512 MiB per manifest stage by
 default. Objects are unbounded by default; set `object_bytes` to cap each one.
 
 Backups, incremental backups and compaction enforce the same limits from the
-same repository handle before writing: decoded payload and stage sizes and
-declared object sizes before any write, the compressed size while encoding,
-streamed object sizes while writing, and the manifest size before sealing it.
+same repository handle: full backups stream one table at a time and enforce
+decoded payload, cumulative stage, and compressed payload limits while encoding
+each table (removing any uploaded snapshot payloads if a later table or object
+fails before sealing the manifest); incremental backups and compaction check
+decoded payload and stage sizes before any payload write; all writers check
+declared object sizes before object uploads, streamed object sizes while
+writing, and the manifest size before sealing it.
 They fail with `BackupError::BackupCapacityExceeded`, which names the payload
 and the `BackupCapacityLimitKind`, so a backup never produces a snapshot that
 restore with the same configuration refuses. Configure reviewed larger finite limits with `BackupCapacityLimits` on
@@ -310,40 +362,59 @@ RSS or total snapshot size: provider-owned buffers/current chunks, parsed JSON,
 accumulated rows and adapter/application allocations still require a separate
 resource budget. See the migration guide before restoring large existing data.
 
-### Object verification and restore ceilings
+<a id="object-verification-and-restore-ceilings"></a>
 
-Format-3 manifests written by graphql-orm-backup 0.17.0 or later record measured
-object sizes. You can designate your current signing key on the repository
-authenticator. If you seal manifests yourself with `authenticate_manifest`,
-designate a key only if every format-3 manifest sealed with it records measured
-object sizes.
+### Object verification, restore, and compaction ceilings
+
+Format-3 manifests written by `graphql-orm-backup` 0.17.0 or later always
+record measured object sizes. Authenticated verification
+(`verify_manifest_and_objects*`), both reads of object restore
+(`restore_objects*`), snapshot restore preflight (`restore_snapshot*`), and
+compaction (`compact_chain*`) enforce each entry's authenticated `size_bytes`
+as a read ceiling by default without opt-in. A smaller configured
+`BackupCapacityLimits::object_bytes` takes precedence. When multiple enforcing
+manifests in a chain reference the same `content_key`, verification and
+compaction apply the smallest recorded authenticated size.
+
+An oversized stream size hint fails with `BackupError::CapacityExceeded` before
+polling the body. Any trailing data past the recorded ceiling (whether inside a
+straddling chunk or in a subsequent chunk after a chunk-aligned boundary) fails
+with `BackupError::CapacityExceeded` before hashing or forwarding the oversize
+chunk to a sink, so tampered or corrupted objects are always rejected and
+compacted manifests record true measured sizes. Provider prefetch and buffering
+can still happen before a chunk reaches the backup reader. Deduplication
+comparison reads during backup creation are bounded by the confirmed source
+size.
+
+Historical format-1 and format-2 manifests continue to use
+`BackupCapacityLimits::object_bytes`, and compaction retains per-manifest
+provenance across mixed chains. Unauthenticated `verify_object_checksums*`
+does not trust unverified manifest sizes and uses `object_bytes`.
+
+If a host seals format-3 manifests directly with `authenticate_manifest` using
+advisory or unmeasured `size_bytes`, opt that registered key out explicitly so
+reads for manifests sealed with it fall back to `BackupCapacityLimits::object_bytes`:
 
 ```rust
 use graphql_orm_backup::{BackupError, ManifestAuthenticator, ManifestKey};
 use uuid::Uuid;
 
-fn bounded_authenticator(
+fn authenticator_with_host_sealed_key(
     repository_id: Uuid,
-    signing_key: ManifestKey,
+    current_key: ManifestKey,
+    host_sealed_key: ManifestKey,
 ) -> Result<ManifestAuthenticator, BackupError> {
-    ManifestAuthenticator::new(signing_key.clone())
+    ManifestAuthenticator::new(current_key)
         .with_repository_identity(repository_id)
-        .with_object_size_limits_for_key(&signing_key)
+        .with_previous_key(host_sealed_key.clone())
+        .without_object_size_limits_for_key(&host_sealed_key)
 }
 ```
 
 The authenticator accepts only its signing key and keys already registered with
-`with_previous_key` for this policy. A format 3 manifest sealed by a designated key is subject to both the
-repository's `object_bytes` limit and the authenticated object size. This
-applies to authenticated verification and both reads during object restore.
-Checksum-only verification and manifests signed with other keys use the
-repository limit. Historical sizes can be inaccurate even in a valid manifest.
-
-An oversized stream hint fails before polling the body. Streams are passed
-through to the reader so any trailing data beyond the signed ceiling, including
-bytes immediately after a read chunk boundary, fails before hashing or sink
-writes for that chunk without polling further chunks. Provider prefetch and
-buffering can still happen before a chunk reaches the backup reader.
+`with_previous_key` for this opt-out. `ManifestAuthenticator::with_object_size_limits_for_key`
+is deprecated and is now a validated no-op because object-size ceilings are on
+by default.
 
 ### ORM object-index backfill
 
@@ -363,7 +434,6 @@ fn configure_index(
 ```
 
 Use `with_object_byte_limit` to set the metadata backfill limit independently.
-
 ## Restore failures and recovery
 
 `restore_snapshot` reports `BackupError::RestoreStageFailed` with typed

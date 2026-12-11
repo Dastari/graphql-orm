@@ -3,12 +3,19 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-07
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.34.0: sync main 0.33.0 into the breaking release
+
+**No action** beyond the sections below. 0.34.0 combines
+[0.30.0's zeroizing S3 secret](#0300-zeroizing-s3-secret-access-keys) with
+main's [0.32.0 `missing_docs` lint restoration](#0290-to-0320-restore-missing-docs-lint-coverage)
+and [0.33.0 local multipart commit batching and S3 SigV4a trimming](#0320-to-0330-local-multipart-commit-batching-and-s3-sigv4a-trimming).
 
 ## 0.32.0 to 0.33.0: local multipart commit batching and S3 SigV4a trimming
 
@@ -39,6 +46,34 @@ API, runtime behavior, or stored data changes. Refresh the consumer lockfile
 with storage `0.32.0`. `[lints.rust]` now enables `missing_docs = "warn"`
 alongside `unsafe_code = "deny"` across all storage targets, and the example
 and integration test crate roots carry crate-level documentation.
+
+## 0.31.0: sync main 0.29.0 into the breaking release
+
+**No action** beyond the sections below. 0.31.0 combines
+[0.30.0's zeroizing S3 secret](#0300-zeroizing-s3-secret-access-keys) with
+main's [0.29.0 SMB write pipelining](#0280-to-0290-smb-write-pipelining).
+
+## 0.30.0: zeroizing S3 secret access keys
+
+**Action needed** for hosts that construct `S3StorageConfig`. Convert an owned
+`String` or a `&str` with `.into()` when setting the field in a struct literal.
+
+```rust
+secret_access_key: secret_access_key.into(),
+```
+
+The field is a `secrecy::SecretString`. Add `secrecy = "0.10"` to your host's
+dependencies to name the type or import `secrecy::ExposeSecret` to borrow the
+plaintext. Each config clone owns a key that is zeroized on drop, including
+configs retained by a backend. The AWS SDK holds its own zeroizing
+credentials for signing. The host is responsible for clearing plaintext
+input such as config text, environment variable values, and intermediate
+`String` buffers.
+
+`S3StorageConfig` now implements Serde `Deserialize` from a string-valued
+`secret_access_key` field. Serde serialization is unavailable.
+Store exportable settings in a separate host configuration type and supply
+the credential at runtime.
 
 ## 0.28.0 to 0.29.0 SMB write pipelining
 

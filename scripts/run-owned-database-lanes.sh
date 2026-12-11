@@ -2,13 +2,13 @@
 set -euo pipefail
 
 if [[ $# -gt 1 ]]; then
-  echo "usage: scripts/run-owned-database-lanes.sh [unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-locked-point-read|runtime-search-catalog|ai-sqlite|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|sort-normalizer-parity|all]" >&2
+  echo "usage: scripts/run-owned-database-lanes.sh [index-introspection|unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-locked-point-read|runtime-search-catalog|ai-sqlite|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|default-sort|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|sort-normalizer-parity|all]" >&2
   exit 2
 fi
 
 lane=${1:-all}
 case "${lane}" in
-  unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-locked-point-read|runtime-search-catalog|ai-sqlite|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|sort-normalizer-parity|all) ;;
+  index-introspection|unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-locked-point-read|runtime-search-catalog|ai-sqlite|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|default-sort|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|sort-normalizer-parity|all) ;;
   *)
     echo "owned-database-lanes: unsupported lane: ${lane}" >&2
     exit 2
@@ -111,6 +111,11 @@ run_time_host_fields() {
     --test time_host_fields --test implicit_timestamp_defaults -- --include-ignored --test-threads=1
 }
 
+run_mssql_chrono_temporal() {
+  cargo test -p graphql-orm --locked --no-default-features --features mssql,chrono \
+    --test mssql_owned_queries temporal_parameters_are_independent_of_session_dateformat -- --ignored --test-threads=1
+}
+
 run_postgres() {
   run_runtime_locked_point_read postgres
   run_time_host_fields postgres
@@ -135,6 +140,8 @@ run_postgres() {
   cargo test -p graphql-orm --locked --no-default-features --features postgres \
     --test temporal_bind_compatibility --test postgres_table_case --test migration_safety --test migration_composite_uniques --test postgres_table_contracts \
     -- --include-ignored --test-threads=1
+  cargo test -p graphql-orm --locked --no-default-features --features postgres,chrono \
+    --test temporal_bind_compatibility -- --include-ignored --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres,runtime-graphql \
     --test runtime_many_to_many -- --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres \
@@ -200,9 +207,11 @@ run_postgres_legacy() {
     --test postgres_write_contracts \
     --test schema_only_entity \
     --test schema_stages \
-    --test spatial_fields \
     --test trusted_internal_writes \
     --test uuid_contract \
+    -- --include-ignored --test-threads=1
+  cargo test -p graphql-orm --locked --no-default-features --features postgres,spatial \
+    --test spatial_fields \
     -- --include-ignored --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal \
     --test read_snapshot_transaction --test postgres_rls_coverage --test postgres_change_journal_paths --test postgres_change_journal_truncate \
@@ -230,10 +239,9 @@ run_migration_journal() {
 run_mssql() {
   run_runtime_locked_point_read mssql
   run_time_host_fields mssql
+  run_mssql_chrono_temporal
   run_nested_create mssql
   run_bounded_set_delete mssql
-  cargo test -p graphql-orm --locked --no-default-features --features mssql \
-    --test search_filter_binding -- --test-threads=1
   run_keyset_decimals mssql
   run_sort_normalizer_parity mssql
   cargo test -p graphql-orm --locked --no-default-features --features mssql \
@@ -281,6 +289,8 @@ run_ai_parity() {
   cargo test -p graphql-orm-ai --locked --no-default-features \
     --features "${backend},provider-openai" --test durable_parity -- --test-threads=1
   cargo test -p graphql-orm-ai --locked --no-default-features \
+    --features "${backend},provider-openai" --lib backup_identity::tests:: -- --test-threads=1
+  cargo test -p graphql-orm-ai --locked --no-default-features \
     --features "${backend},provider-openai" --lib database_parity_ -- --ignored --test-threads=1
 }
 
@@ -312,6 +322,12 @@ run_read_predicate() {
 }
 
 case "${lane}" in
+  index-introspection)
+    cargo test -p graphql-orm --locked --no-default-features --features mssql \
+      --test mssql_owned_writes mssql_restore_marker::include_index_differs_from_plain_index -- --ignored --test-threads=1
+    cargo test -p graphql-orm --locked --no-default-features --features postgres \
+      --test conditional_indexes -- --include-ignored --test-threads=1
+    ;;
   unique-index-preflight)
     for backend in sqlite postgres; do
       cargo test -p graphql-orm --locked --no-default-features --features "${backend}" \
@@ -359,6 +375,12 @@ case "${lane}" in
       cargo test -p graphql-orm --locked --no-default-features --features "${backend}" \
         --test write_scope_contracts --test mssql_bulk_write_key_paths --test ordered_sort -- --include-ignored --test-threads=1
     done
+    ;;
+  default-sort)
+    cargo test -p graphql-orm --locked --no-default-features --features postgres \
+      --test query_loader_batch --test search_filter_binding -- --include-ignored --test-threads=1
+    cargo test -p graphql-orm --locked --no-default-features --features mssql \
+      --test query_loader_batch -- --include-ignored --test-threads=1
     ;;
   query-loader-batch)
     for backend in sqlite postgres mssql; do
@@ -461,6 +483,7 @@ case "${lane}" in
       --test mssql_owned_queries typed_parameters:: -- --ignored --test-threads=1
     cargo test -p graphql-orm --locked --no-default-features --features mssql \
       --test mssql_owned_queries exact_string_filters:: -- --include-ignored --test-threads=1
+    run_mssql_chrono_temporal
     ;;
   ai-sqlite) run_ai_sqlite ;;
   ai-postgres) run_ai_postgres ;;

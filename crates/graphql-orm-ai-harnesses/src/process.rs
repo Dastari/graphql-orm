@@ -10,7 +10,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use graphql_orm_ai::{AiError, AiHarnessInstallOrigin, MAX_AI_HARNESS_TERMINAL_OUTPUT_BYTES};
+use graphql_orm_ai::{
+    AiError, AiHarnessInstallOrigin, MAX_AI_HARNESS_TERMINAL_OUTPUT_BYTES,
+    validate_harness_environment_entry,
+};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
@@ -18,7 +21,12 @@ use tokio::process::Command;
 use crate::config::validate_clean_absolute_path;
 
 /// Direct, shell-free subprocess execution request.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Its [`std::fmt::Debug`] implementation prints only the sorted environment
+/// variable keys (`env_keys`) and never prints environment variable values, so
+/// custom [`AiHarnessCommandRunner`] implementations logging `{request:?}`
+/// cannot leak forwarded proxy credentials or tokens.
+#[derive(Clone, PartialEq, Eq)]
 pub struct AiHarnessCommandRequest {
     /// Clean absolute path to the executable (never invoked via a shell).
     pub executable: PathBuf,
@@ -36,6 +44,22 @@ pub struct AiHarnessCommandRequest {
     pub maximum_stdout_bytes: usize,
     /// Maximum UTF-8 bytes retained from stderr.
     pub maximum_stderr_bytes: usize,
+}
+
+impl std::fmt::Debug for AiHarnessCommandRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env_keys: Vec<&str> = self.env.keys().map(String::as_str).collect();
+        formatter
+            .debug_struct("AiHarnessCommandRequest")
+            .field("executable", &self.executable)
+            .field("args", &self.args)
+            .field("env_keys", &env_keys)
+            .field("current_dir", &self.current_dir)
+            .field("timeout", &self.timeout)
+            .field("maximum_stdout_bytes", &self.maximum_stdout_bytes)
+            .field("maximum_stderr_bytes", &self.maximum_stderr_bytes)
+            .finish()
+    }
 }
 
 /// Bounded output captured from a direct subprocess execution.
@@ -94,6 +118,9 @@ impl AiHarnessCommandRunner for TokioHarnessCommandRunner {
         request: AiHarnessCommandRequest,
     ) -> Result<AiHarnessCommandOutput, AiError> {
         validate_clean_absolute_path(&request.executable, "command executable")?;
+        for (key, value) in &request.env {
+            validate_harness_environment_entry(key, value)?;
+        }
 
         // Never let a child inherit the server process's working directory.
         let ephemeral_dir = if let Some(dir) = &request.current_dir {
@@ -790,6 +817,44 @@ pub(crate) fn read_bounded_profile_file(
     Ok(Some(text))
 }
 
+#[cfg(test)]
+mod debug_tests {
+    use super::AiHarnessCommandRequest;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    #[test]
+    fn command_request_debug_redacts_environment_values() {
+        let mut env = BTreeMap::new();
+        env.insert(
+            "HTTPS_PROXY".to_owned(),
+            "http://user:s3cr3t@proxy.local".to_owned(),
+        );
+        env.insert("CUSTOM_TOKEN".to_owned(), "tok_secret_value_123".to_owned());
+        let request = AiHarnessCommandRequest {
+            executable: PathBuf::from("/usr/bin/env"),
+            args: vec!["--version".to_owned()],
+            env,
+            current_dir: None,
+            timeout: Duration::from_secs(5),
+            maximum_stdout_bytes: 1024,
+            maximum_stderr_bytes: 1024,
+        };
+        let rendered = format!("{request:?}");
+        assert!(
+            rendered.contains("HTTPS_PROXY") && rendered.contains("CUSTOM_TOKEN"),
+            "Debug output should list environment keys: {rendered}"
+        );
+        assert!(
+            !rendered.contains("s3cr3t")
+                && !rendered.contains("proxy.local")
+                && !rendered.contains("tok_secret_value_123"),
+            "Debug output must never print environment values: {rendered}"
+        );
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::open_regular_file_nofollow;
@@ -830,5 +895,138 @@ mod tests {
             matches!(result, Err(AiError::InvalidConfiguration(_))),
             "FIFO must be rejected as non-regular file"
         );
+    }
+
+    #[tokio::test]
+    async fn runner_rejects_dangerous_process_injection_environment_variables() {
+        use super::{AiHarnessCommandRequest, AiHarnessCommandRunner, TokioHarnessCommandRunner};
+        use std::collections::BTreeMap;
+        use std::path::PathBuf;
+
+        let executable = if PathBuf::from("/usr/bin/true").is_file() {
+            PathBuf::from("/usr/bin/true")
+        } else {
+            PathBuf::from("/bin/true")
+        };
+        let mut env = BTreeMap::new();
+        env.insert("LD_PRELOAD".to_owned(), "/tmp/nonexistent.so".to_owned());
+        let request = AiHarnessCommandRequest {
+            executable,
+            args: Vec::new(),
+            env,
+            current_dir: None,
+            timeout: Duration::from_secs(5),
+            maximum_stdout_bytes: 1024,
+            maximum_stderr_bytes: 1024,
+        };
+        let result = TokioHarnessCommandRunner.run(request).await;
+        assert!(
+            matches!(result, Err(AiError::InvalidConfiguration(_))),
+            "TokioHarnessCommandRunner must reject LD_PRELOAD in request.env: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn runner_clears_host_environment_by_default_and_forwards_only_allowlisted_vars() {
+        use super::{AiHarnessCommandRequest, AiHarnessCommandRunner, TokioHarnessCommandRunner};
+        use crate::config::AiHarnessInstanceConfig;
+        use crate::drivers::isolated_env;
+        use graphql_orm_ai::{AiHarnessDriverKind, AiHarnessInstanceId};
+        use std::path::PathBuf;
+
+        let env_bin = if PathBuf::from("/usr/bin/env").is_file() {
+            PathBuf::from("/usr/bin/env")
+        } else {
+            PathBuf::from("/bin/env")
+        };
+
+        // Pick a real safe host environment variable that is present in the
+        // current process (e.g. PATH) and distinct from NO_COLOR/CI.
+        let (allowlisted_key, allowlisted_val) = std::env::vars()
+            .find(|(k, v)| {
+                k != "NO_COLOR"
+                    && k != "CI"
+                    && k != "CODEX_HOME"
+                    && !v.is_empty()
+                    && graphql_orm_ai::validate_harness_environment_entry(k, v).is_ok()
+            })
+            .expect("test process should have at least one valid host environment variable");
+        let withheld_key = std::env::vars()
+            .find(|(k, _)| {
+                k != &allowlisted_key && k != "NO_COLOR" && k != "CI" && k != "CODEX_HOME"
+            })
+            .map(|(k, _)| k);
+
+        // 1. Default instance config has an empty allowlist: child sees only
+        // NO_COLOR=1 and CI=1, never the ambient host variable.
+        let default_config = AiHarnessInstanceConfig::new(
+            AiHarnessInstanceId::new("env-default").expect("id"),
+            AiHarnessDriverKind::codex(),
+            "Env Default",
+        )
+        .expect("config");
+        let default_env = isolated_env("CODEX_HOME", &default_config).expect("isolated env");
+        assert!(!default_env.contains_key(&allowlisted_key));
+        let default_output = TokioHarnessCommandRunner
+            .run(AiHarnessCommandRequest {
+                executable: env_bin.clone(),
+                args: Vec::new(),
+                env: default_env,
+                current_dir: None,
+                timeout: Duration::from_secs(5),
+                maximum_stdout_bytes: 64 * 1024,
+                maximum_stderr_bytes: 4 * 1024,
+            })
+            .await
+            .expect("env subprocess should run");
+        assert!(default_output.success);
+        let default_lines: Vec<&str> = default_output.stdout.lines().collect();
+        assert!(
+            !default_lines
+                .iter()
+                .any(|line| line.starts_with(&format!("{allowlisted_key}="))),
+            "default empty allowlist must not inherit {allowlisted_key}: {:?}",
+            default_lines
+        );
+        assert!(default_lines.contains(&"NO_COLOR=1"));
+        assert!(default_lines.contains(&"CI=1"));
+
+        // 2. Opt-in instance config forwards only the explicitly allowlisted
+        // host variable while still withholding other host variables.
+        let opted_in_config = default_config
+            .with_environment_allowlist([allowlisted_key.as_str()])
+            .expect("allowlist should validate");
+        let opted_in_env = isolated_env("CODEX_HOME", &opted_in_config).expect("isolated env");
+        assert_eq!(opted_in_env.get(&allowlisted_key), Some(&allowlisted_val));
+        let opted_in_output = TokioHarnessCommandRunner
+            .run(AiHarnessCommandRequest {
+                executable: env_bin,
+                args: Vec::new(),
+                env: opted_in_env,
+                current_dir: None,
+                timeout: Duration::from_secs(5),
+                maximum_stdout_bytes: 64 * 1024,
+                maximum_stderr_bytes: 4 * 1024,
+            })
+            .await
+            .expect("env subprocess should run");
+        assert!(opted_in_output.success);
+        let opted_in_lines: Vec<&str> = opted_in_output.stdout.lines().collect();
+        assert!(
+            opted_in_lines
+                .iter()
+                .any(|line| *line == format!("{allowlisted_key}={allowlisted_val}")),
+            "allowlisted variable must reach child process: {:?}",
+            opted_in_lines
+        );
+        if let Some(withheld) = withheld_key {
+            assert!(
+                !opted_in_lines
+                    .iter()
+                    .any(|line| line.starts_with(&format!("{withheld}="))),
+                "non-allowlisted host variable {withheld} must stay withheld: {:?}",
+                opted_in_lines
+            );
+        }
     }
 }

@@ -5,7 +5,7 @@
 use std::fs;
 use std::sync::Arc;
 
-use agql_auth::{AccessTokenMetadata, AuthPrincipal, AuthUser, SessionContext};
+use agql_auth::{AuthPrincipal, AuthUser};
 use async_graphql::{EmptySubscription, MergedObject, Request, Schema};
 use async_trait::async_trait;
 use graphql_orm_ai::{
@@ -29,14 +29,7 @@ use tempfile::tempdir;
 use uuid::Uuid;
 
 fn test_principal(subject: &str, roles: &[&str]) -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: subject.to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: roles.iter().map(|role| (*role).to_owned()).collect(),
-        scopes: Vec::new(),
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata::default(),
-    })
+    AuthPrincipal::from(AuthUser::new(subject, Uuid::new_v4()).with_roles(roles.iter().copied()))
 }
 
 #[derive(Default, MergedObject)]

@@ -6,7 +6,7 @@ use super::sql_types::{
 };
 use crate::backend::{
     BackendKind, backend_current_epoch_expr, backend_current_offset_datetime_expr,
-    backend_current_timestamp_expr, backend_quote_identifier_path, backend_render_identifier_path,
+    backend_current_timestamp_expr, backend_render_identifier_path,
 };
 use crate::{Case, Casing};
 use quote::quote;
@@ -552,48 +552,97 @@ pub(crate) fn default_relation_source_field(parsed_fields: &[ParsedField]) -> St
         .unwrap_or_else(|| "id".to_string())
 }
 
-/// `ORDER BY` text for an explicit SQL Server `default_sort` written without
-/// whitespace, such as `a,b`: each comma-separated column is quoted on its
-/// own. A comma inside `[...]`, `"..."` or parentheses belongs to its term,
-/// and a doubled closing delimiter (`]]`, `""`) is an escaped character of the
-/// quoted name, as in the identifier-path parser.
-pub(super) fn mssql_bare_default_sort(raw: &str) -> String {
-    let mut terms = Vec::new();
-    let mut term = String::new();
-    let mut depth = 0usize;
-    let mut closing = None;
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match (closing, ch) {
-            (Some(end), _) if ch == end => {
-                if chars.peek() == Some(&end) {
-                    // Escaped delimiter: keep both characters in the name.
-                    term.push(ch);
-                    chars.next();
-                } else {
-                    closing = None;
-                }
-            }
-            (Some(_), _) => {}
-            (None, '[') => closing = Some(']'),
-            (None, '"') => closing = Some('"'),
-            (None, '(') => depth += 1,
-            (None, ')') => depth = depth.saturating_sub(1),
-            (None, ',') if depth == 0 => {
-                terms.push(std::mem::take(&mut term));
-                continue;
-            }
-            _ => {}
-        }
-        term.push(ch);
+pub(super) struct DefaultSort {
+    pub(super) sql: String,
+    pub(super) terms: Vec<(String, String, bool)>,
+}
+
+/// Render physical columns with optional ASC or DESC. Validate every term
+/// before passing it to the dialect's identifier renderer.
+pub(super) fn render_default_sort(
+    backend: BackendKind,
+    table: &str,
+    literal: &syn::LitStr,
+    columns: &[String],
+) -> syn::Result<DefaultSort> {
+    use crate::backend::{identifier_path_parts, identifier_path_prefix, same_identifier_part};
+
+    let malformed = || {
+        syn::Error::new(
+            literal.span(),
+            "default_sort expects comma-separated columns with optional ASC or DESC",
+        )
+    };
+    let raw = literal.value();
+    if raw.len() > 4096
+        || raw
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+    {
+        return Err(malformed());
     }
-    terms.push(term);
-    terms
-        .iter()
-        .filter(|term| !term.is_empty())
-        .map(|term| backend_quote_identifier_path(BackendKind::Mssql, term))
-        .collect::<Vec<_>>()
-        .join(", ")
+    let mut rest = raw.trim_start();
+    let mut sql = Vec::new();
+    let mut terms = Vec::new();
+    let table_parts: Vec<_> = identifier_path_parts(backend, table).collect();
+    loop {
+        let (column, after_column) = identifier_path_prefix(backend, rest).ok_or_else(malformed)?;
+        let trimmed = after_column.trim_start();
+        let (direction, next) = match trimmed.split_once(',') {
+            Some((term, next)) => (term.trim_end(), Some(next)),
+            None => (trimmed.trim_end(), None),
+        };
+        if !direction.is_empty() {
+            if trimmed.len() == after_column.len() || direction.contains(char::is_whitespace) {
+                return Err(malformed());
+            }
+            if !direction.eq_ignore_ascii_case("ASC") && !direction.eq_ignore_ascii_case("DESC") {
+                return Err(syn::Error::new(
+                    literal.span(),
+                    format!("default_sort direction `{direction}` must be ASC or DESC"),
+                ));
+            }
+        }
+
+        let mut parts: Vec<_> = identifier_path_parts(backend, column).collect();
+        let part = parts.pop().ok_or_else(malformed)?;
+        let qualified_by_entity = parts.len() <= table_parts.len()
+            && parts
+                .iter()
+                .rev()
+                .zip(table_parts.iter().rev())
+                .all(|(actual, expected)| same_identifier_part(backend, actual, expected));
+        let declared = columns
+            .iter()
+            .find(|declared| same_identifier_part(backend, declared, part))
+            .filter(|_| qualified_by_entity)
+            .ok_or_else(|| {
+                syn::Error::new(
+                    literal.span(),
+                    format!(
+                        "default_sort column `{column}` is not a persisted column of this entity"
+                    ),
+                )
+            })?;
+        let expression = backend_render_identifier_path(backend, column);
+        let mut term = expression.clone();
+        if !direction.is_empty() {
+            term.push(' ');
+            term.push_str(direction);
+        }
+        sql.push(term);
+        terms.push((
+            declared.clone(),
+            expression,
+            direction.eq_ignore_ascii_case("DESC"),
+        ));
+        let Some(next) = next else { break };
+        rest = next.trim_start();
+    }
+    Ok(DefaultSort {
+        sql: sql.join(", "),
+        terms,
+    })
 }
 
 /// `ORDER BY` text for an omitted `default_sort`: every primary-key column in
@@ -686,8 +735,16 @@ pub(crate) fn current_updated_at_expr(
         }
         if meta.time_offset_datetime {
             return Ok(backend_current_offset_datetime_expr(backend));
-        } else if is_string_type(&field.ty) {
-            return Ok(backend_current_timestamp_expr(backend, meta.is_date_field));
+        } else if is_string_type(&field.ty)
+            || meta
+                .mssql_type
+                .as_deref()
+                .is_some_and(super::sql_types::is_mssql_string_type)
+        {
+            return Ok(backend_current_timestamp_expr(
+                backend,
+                super::sql_types::native_timestamp_column(&meta),
+            ));
         } else {
             break;
         }

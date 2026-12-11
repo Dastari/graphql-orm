@@ -3,18 +3,38 @@ title: graphql-orm-router
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-09
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router
 
+Version 0.34.0 updates the optional `auth-agql` feature to published `agql-auth`
+`v0.28.1` (commit `1ea36861b9d0e553524dbfde36fb170d181d4045`, zero breaking API
+changes vs `v0.28.0`) (#1119). Hosts that pass Auth types must adopt the same
+`agql-auth` Git tag. See [MIGRATION.md](MIGRATION.md#0340-adopt-agql-auth-v0281-1119).
+
+Version 0.33.0 combines 0.32.0's `agql-auth` `v0.28.0` and
+`jsonwebtoken = "=12.0.0"` adoption with main's 0.29.0 shared authority monitor
+hardening and 0.31.0 `missing_docs` lint coverage. See
+[MIGRATION.md](MIGRATION.md#0330-sync-main-0310-into-the-breaking-release).
+
+Version 0.32.0 (skipping `0.31.0` on `main`) uses published `agql-auth`
+`v0.28.0` (commit `9069f57107e24d671e163173268d8a18adc35e07`) for the optional
+`auth-agql` feature and `jsonwebtoken = "=12.0.0"` for direct JWT validation
+(#1119). Hosts that pass Auth types must adopt the same `agql-auth` Git tag.
+See [MIGRATION.md](MIGRATION.md#0300-to-0320-adopt-agql-auth-v0280-and-jsonwebtoken-12-1119).
+
 Version 0.31.0 (non-breaking; `0.30.0` is reserved on `next/breaking`) restores
 `missing_docs = "warn"` under `[lints.rust]` across all router targets and adds
 crate-level docs to the CLI binary, programmatic example, and Unix smoke-test
 targets. No public API or runtime behavior changes. See
 [MIGRATION.md](MIGRATION.md#0290-to-0310-restore-missing-docs-lint-coverage).
+
+Version 0.30.0 merges main's 0.28.0 into the next/breaking line without further
+changes; `0.29.0` stays reserved for main. See
+[MIGRATION.md](MIGRATION.md#0280-to-0300-sync-main-0280-into-the-breaking-release).
 
 Version 0.29.0 hardens the shared WebSocket authority monitor lifecycle:
 respawning the monitor while existing receivers remain subscribed triggers an
@@ -37,6 +57,10 @@ concurrently with bounded concurrency, adds
 into `tests/wire_integration/`, and drops the redundant direct `ntex`
 dev-dependency. See
 [MIGRATION.md](MIGRATION.md#0260-to-0280-hot-path-performance-and-wire-test-separation).
+
+Version 0.27.0 carries no changes beyond 0.26.0; it is renumbered for the
+next/breaking line. See
+[MIGRATION.md](MIGRATION.md#0260-to-0270-renumbered-for-the-nextbreaking-line).
 
 Version 0.26.0 adds an operation-scoped Hive subscription loss hook (binding
 private-bridge subscriptions to Hive's per-operation `REQUEST_IDENTIFIERS`

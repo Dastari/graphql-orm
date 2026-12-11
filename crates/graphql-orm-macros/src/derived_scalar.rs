@@ -2517,7 +2517,10 @@ fn emit_rust_operand_opt(
             DerivedColumnKind::Integer => {
                 quote! { ::core::option::Option::Some(clock.unix_seconds()) }
             }
-            DerivedColumnKind::DateText | DerivedColumnKind::ChronoUtc => {
+            DerivedColumnKind::DateText => {
+                quote! { ::core::option::Option::Some(clock) }
+            }
+            DerivedColumnKind::ChronoUtc => {
                 quote! { ::core::option::Option::Some(clock.to_chrono_utc()) }
             }
             DerivedColumnKind::TimeOffset => {

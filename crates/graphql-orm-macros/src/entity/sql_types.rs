@@ -45,9 +45,12 @@ pub(crate) fn scalar_text_bind_tokens(
     value: proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
     let inner = option_inner_type(ty).unwrap_or(ty);
-    if meta.time_offset_datetime || chrono_temporal_type(inner).is_some() {
+    if meta.time_offset_datetime
+        || (chrono_temporal_type(inner).is_some()
+            && !meta.mssql_type.as_deref().is_some_and(is_mssql_string_type))
+    {
         quote! { ::graphql_orm::graphql::orm::SqlValue::from(*#value) }
-    } else if meta.is_date_field || meta.filterable.as_deref() == Some("date") {
+    } else if is_temporal_annotation(meta) {
         quote! { ::graphql_orm::graphql::orm::SqlValue::temporal_text((#value).to_string()) }
     } else {
         quote! { ::graphql_orm::graphql::orm::SqlValue::String((#value).to_string()) }
@@ -223,11 +226,50 @@ pub(super) fn is_plain_string_type(ty: &syn::Type) -> bool {
         if path.path.segments.last().is_some_and(|segment| segment.ident == "String"))
 }
 
-/// Convert Rust type to the configured backend SQL type string
+pub(super) fn is_temporal_annotation(meta: &FieldMetadata) -> bool {
+    meta.is_date_field || meta.filterable.as_deref() == Some("date")
+}
+
+pub(super) fn native_timestamp_column(meta: &FieldMetadata) -> bool {
+    meta.mssql_type
+        .as_deref()
+        .map_or(meta.is_date_field, is_mssql_temporal_type)
+}
+
+pub(super) fn is_mssql_string_type(sql_type: &str) -> bool {
+    is_mssql_temporal_type(sql_type)
+        || matches!(
+            sql_type.split('(').next().unwrap_or_default(),
+            "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "TEXT" | "NTEXT"
+        )
+}
+
+pub(crate) fn is_mssql_temporal_type(sql_type: &str) -> bool {
+    matches!(
+        sql_type.split('(').next().unwrap_or_default(),
+        "DATE" | "TIME" | "DATETIME" | "SMALLDATETIME" | "DATETIME2" | "DATETIMEOFFSET"
+    )
+}
+
+/// Parse and canonicalize a physical SQL Server type declaration.
 pub(super) fn parse_mssql_type(lit: &syn::LitStr) -> syn::Result<String> {
     let value = lit.value();
     let value = value.trim().to_ascii_uppercase();
-    if matches!(value.as_str(), "BIGINT" | "INT" | "SMALLINT" | "TINYINT") {
+    if matches!(
+        value.as_str(),
+        "BIGINT"
+            | "INT"
+            | "SMALLINT"
+            | "TINYINT"
+            | "TEXT"
+            | "NTEXT"
+            | "DATE"
+            | "TIME"
+            | "DATETIME"
+            | "SMALLDATETIME"
+            | "DATETIME2"
+            | "DATETIMEOFFSET"
+    ) {
         return Ok(value);
     }
     if let Some((base, length)) = value.split_once('(')
@@ -235,13 +277,19 @@ pub(super) fn parse_mssql_type(lit: &syn::LitStr) -> syn::Result<String> {
     {
         let base = base.trim();
         let maximum = match base {
-            "VARCHAR" => 8000,
-            "NVARCHAR" => 4000,
+            "CHAR" | "VARCHAR" => 8000,
+            "NCHAR" | "NVARCHAR" => 4000,
             _ => 0,
         };
         let length = length.trim();
+        if matches!(base, "TIME" | "DATETIME2" | "DATETIMEOFFSET")
+            && let Ok(scale) = length.parse::<u8>()
+            && scale <= 7
+        {
+            return Ok(format!("{base}({scale})"));
+        }
         if maximum != 0 {
-            if length == "MAX" {
+            if length == "MAX" && matches!(base, "VARCHAR" | "NVARCHAR") {
                 return Ok(format!("{base}(MAX)"));
             }
             if let Ok(length) = length.parse::<u16>()
@@ -253,7 +301,7 @@ pub(super) fn parse_mssql_type(lit: &syn::LitStr) -> syn::Result<String> {
     }
     Err(syn::Error::new_spanned(
         lit,
-        "expected TINYINT, SMALLINT, INT, BIGINT, VARCHAR(n|MAX), or NVARCHAR(n|MAX)",
+        "expected an integer type, CHAR(n), NCHAR(n), VARCHAR(n|MAX), NVARCHAR(n|MAX), TEXT, NTEXT, DATE, TIME, DATETIME, SMALLDATETIME, DATETIME2, or DATETIMEOFFSET (scale 0–7 where supported)",
     ))
 }
 

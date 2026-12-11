@@ -470,6 +470,18 @@ To make conversion faithful, static metadata records the following facts, emitte
 derives and available on `ColumnDef`/`FieldMetadata` and `RelationMetadata`:
 
 - `RelationMetadata::is_readable` — effective relation output eligibility; default conversion refuses hidden declarations even with public keys and targets. Generated relation implementation skips remain readable.
+- `RelationMetadata::key_visibility` — per-pair static visibility (`Public`,
+  `ServerOnly`, or `Internal`) matching `source_columns` / `target_columns`
+  (one entry per key pair). Both static conversion paths,
+  `OwnedSchemaModel::with_static_entities`, and entity-driven `SchemaManager`
+  validation/migration planning (`SchemaManager::validate_against_entities`,
+  `SchemaManager::plan_migration_to_entities*`) fail closed when
+  `key_visibility` is empty or does not match the relation's key-pair count,
+  and report `non_public_relation_foreign_key`
+  (`RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey`) / refuse the
+  relation when any `ServerOnly` or `Internal` key pair also emits a foreign
+  key, naming the declared option(s) in the diagnostic message.
+  Direct runtime relation declarations have no non-public key option.
 - `is_readable` — scalar output eligibility under the owning object; default conversion
   refuses unreadable columns. Delegated and metadata-only output honors effective
   `skip`, `skip_output`, flattening and unrepresented visibility/guards.
@@ -527,8 +539,10 @@ Conversion notes:
 - Single `uuid` primary keys are auto-marked `generated` by the derive; composite keys are not.
 - To-many relations require the explicit `multiple` relation flag; cardinality is not inferred
   from `Vec<T>`.
-- `default_sort` strings must be `column [ASC|DESC]` terms to convert; anything else is an
-  `InvalidDefaultOrder` diagnostic.
+- Entity derives supply structured columns and directions for the runtime default order.
+  Handwritten entities with a nonempty `DEFAULT_SORT` must supply matching
+  `DEFAULT_SORT_TERMS` for conversion. Missing terms produce an `InvalidDefaultOrder`
+  diagnostic.
 - Legacy identifier shapes (schema-qualified MSSQL tables like `dbo.Jobs`, PascalCase columns)
   convert into the IR but fail its portable-identifier validation. The IR targets managed
   lowercase schemas; external/legacy read-only schemas are out of its scope and are reported,

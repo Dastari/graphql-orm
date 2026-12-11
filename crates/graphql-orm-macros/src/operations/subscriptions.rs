@@ -1,6 +1,6 @@
 use super::primary_key::{PrimaryKeyField, keyset_order_fingerprint};
 use super::queries;
-use super::sql_binds::push_create_input_sql_value_tokens;
+use super::sql_binds::push_field_sql_value_tokens;
 use crate::backend::BackendKind;
 use crate::entity::{
     EntityMetadata, FieldMetadata, decimal_definition_tokens, is_bool_type, is_option_type,
@@ -15,7 +15,7 @@ pub(super) fn changed_where_field(
     field: &syn::Field,
     meta: &FieldMetadata,
     graphql_name: &str,
-) -> syn::Result<(String, proc_macro2::TokenStream)> {
+) -> syn::Result<(String, String, proc_macro2::TokenStream)> {
     let inner = option_inner_type(&field.ty).unwrap_or(&field.ty);
     let kind = meta.filterable.as_deref();
     let scalar = match kind {
@@ -65,8 +65,24 @@ pub(super) fn changed_where_field(
         }
         _ => quote! { operands.compile(#read) },
     };
+    let scalar = match kind {
+        Some("string") => "String".to_owned(),
+        Some("uuid") => "UUID".to_owned(),
+        Some("bool" | "boolean") => "Boolean".to_owned(),
+        Some("int64") => "Signed64".to_owned(),
+        Some("number") => type_path_last_ident(inner)
+            .expect("validated integer type")
+            .to_string(),
+        Some("decimal") => match meta.decimal {
+            _ if meta.mssql_money => "Money".to_owned(),
+            Some((precision, scale)) => format!("Decimal:{precision}:{scale}"),
+            None => unreachable!("validated decimal definition"),
+        },
+        _ => unreachable!("validated Changed filter scalar"),
+    };
     Ok((
         graphql_name.to_owned(),
+        format!("{graphql_name}:{scalar}"),
         quote! {
             ::graphql_orm::graphql::subscriptions::ChangedWhereField {
                 name: #graphql_name,
@@ -263,7 +279,7 @@ pub(super) fn emit_subscription_propagation_helpers(
         .iter()
         .map(|field| {
             let name = &field.field_name;
-            push_create_input_sql_value_tokens(
+            push_field_sql_value_tokens(
                 backend,
                 struct_name,
                 quote! { entity.#name.clone() },
@@ -457,7 +473,7 @@ pub(super) fn emit_subscription_propagation_helpers(
             for (field, ty, metadata) in &relation.source_fields {
                 source_names.push(field.to_string());
                 if is_option_type(ty) { optional_checks.push(quote! { entity.#field.is_some() }); }
-                value_tokens.push(push_create_input_sql_value_tokens(backend, struct_name,
+                value_tokens.push(push_field_sql_value_tokens(backend, struct_name,
                     quote! { entity.#field.clone() }, ty, metadata, quote! { ::graphql_orm::sqlx::Error }));
             }
             Ok(quote! {
@@ -767,7 +783,7 @@ pub(super) struct SubscriptionSurfaceInput<'a> {
     pub(super) open_changed: &'a proc_macro2::TokenStream,
     pub(super) after_arg: &'a proc_macro2::TokenStream,
     pub(super) replay_adapter: &'a proc_macro2::TokenStream,
-    pub(super) changed_where_fields: &'a [(String, proc_macro2::TokenStream)],
+    pub(super) changed_where_fields: &'a [(String, String, proc_macro2::TokenStream)],
     pub(super) argument_case: GraphqlNameCase,
 }
 
@@ -842,8 +858,11 @@ pub(super) fn emit_generated_subscription_surface(
         };
         let key_only_deletes = entity_meta.key_only_deletes.is_some();
         let adapter = quote::format_ident!("__Gom{}ChangedSubscriptionAdapter", struct_name);
-        let (where_arg, where_adapter, open_subscription) = if changed_where_fields.is_empty() {
+        let (where_arg, where_directive, where_adapter, open_subscription) = if changed_where_fields
+            .is_empty()
+        {
             (
+                quote! {},
                 quote! {},
                 quote! {},
                 quote! {
@@ -860,13 +879,14 @@ pub(super) fn emit_generated_subscription_surface(
                 "Restrict delivery by {}. Use {} or a list with {} on each field. All predicates must match.",
                 changed_where_fields
                     .iter()
-                    .map(|(name, _)| name.as_str())
+                    .map(|(name, _, _)| name.as_str())
                     .collect::<Vec<_>>()
                     .join(", "),
                 eq_name,
                 in_name,
             );
-            let fields = changed_where_fields.iter().map(|(_, field)| field);
+            let fields = changed_where_fields.iter().map(|(_, _, field)| field);
+            let operands = changed_where_fields.iter().map(|(_, operand, _)| operand);
             let after = if changed_replay {
                 quote! { after }
             } else {
@@ -877,6 +897,14 @@ pub(super) fn emit_generated_subscription_surface(
                     #[__gom_catalogue_type(Option<::graphql_orm::graphql::subscriptions::ChangedWhereInput>)]
                     #[graphql(name = #where_name, desc = #description)]
                     where_input: ::std::option::Option<::graphql_orm::graphql::subscriptions::ChangedWhereInput>,
+                },
+                quote! {
+                    directive = ::graphql_orm::graphql::subscriptions::changed_where_directive::apply(
+                        ::std::vec![#(::std::string::String::from(#operands)),*],
+                        ::std::string::String::from(#eq_name),
+                        ::std::string::String::from(#in_name),
+                        ::graphql_orm::db::DEFAULT_SUBSCRIPTION_KEY_LIMIT as u32,
+                    ),
                 },
                 quote! {
                     const WHERE_OPERATORS: (&'static str, &'static str) = (#eq_name, #in_name);
@@ -908,7 +936,7 @@ pub(super) fn emit_generated_subscription_surface(
             impl #subscriptions_struct {
                 #[doc = #subscription_operation_description]
                 #where_replay_lint
-                #[graphql(name = #subscription_name, #subscription_requires_scopes #authenticated_directive)]
+                #[graphql(name = #subscription_name, #subscription_requires_scopes #authenticated_directive #where_directive)]
                 async fn on_changed(
                     &self,
                     ctx: &::graphql_orm::async_graphql::Context<'_>,

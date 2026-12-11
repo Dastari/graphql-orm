@@ -1,6 +1,6 @@
 use super::{
     BackupValueKind, ColumnBackupPolicy, DatabaseBackend, EntityBackupDescriptor, EntityMetadata,
-    GraphqlOrmSchemaSnapshot, OrmBackend, SqlValue,
+    GraphqlOrmSchemaSnapshot, OrmBackend, RuntimeDateTime, SqlValue,
 };
 use std::collections::BTreeMap;
 
@@ -230,6 +230,39 @@ enum SnapshotTransaction {
     Postgres(sqlx::Transaction<'static, sqlx::Postgres>),
 }
 
+/// Per-table streaming row source consumed by [`GraphqlOrmBackupRuntime::restore_backup_rows`].
+///
+/// Implementations supply one table's rows at a time on demand so restore only
+/// holds a single table's rows in memory while importing every table inside one
+/// atomic write transaction.
+pub trait BackupTableRowSource: Send {
+    /// Returns the table names present in this backup source.
+    ///
+    /// Restore validates these names against the target schema (refusing
+    /// unknown or duplicate tables) before opening a write transaction.
+    fn table_names(&self) -> Vec<String>;
+
+    /// Loads and consumes the rows for `table_name`, returning `Ok(None)` when
+    /// this source contains no payload for `table_name` (treated as zero rows).
+    ///
+    /// Restore requests each table in deterministic `(restore_order, table_name)`
+    /// order at most once.
+    fn take_table_rows(
+        &mut self,
+        table_name: &str,
+    ) -> impl std::future::Future<Output = crate::Result<Option<Vec<BackupRow>>>> + Send;
+}
+
+impl BackupTableRowSource for BTreeMap<String, Vec<BackupRow>> {
+    fn table_names(&self) -> Vec<String> {
+        self.keys().cloned().collect()
+    }
+
+    async fn take_table_rows(&mut self, table_name: &str) -> crate::Result<Option<Vec<BackupRow>>> {
+        Ok(self.remove(table_name))
+    }
+}
+
 /// Logical backup and restore operations for the runtime database.
 ///
 /// A database configured with
@@ -264,11 +297,15 @@ pub trait GraphqlOrmBackupRuntime {
         context: &RestoreContext,
     ) -> crate::Result<ImportReport>;
 
-    async fn restore_backup_rows(
+    /// Restores every table of a snapshot from a per-table streaming `source`
+    /// inside a single atomic write transaction (in [`RestoreMode::EmptyDatabase`]).
+    ///
+    /// Only one table's rows are requested and held in memory at a time.
+    async fn restore_backup_rows<S: BackupTableRowSource + ?Sized>(
         &self,
         backup_snapshot: &GraphqlOrmSchemaSnapshot,
         current_snapshot: &GraphqlOrmSchemaSnapshot,
-        rows_by_table: &BTreeMap<String, Vec<BackupRow>>,
+        source: &mut S,
         context: &RestoreContext,
     ) -> crate::Result<Vec<ImportReport>>;
 }
@@ -357,7 +394,7 @@ fn validate_import_rows(entity: &EntityBackupDescriptor, rows: &[BackupRow]) -> 
 /// Reject parsed leap seconds before the record engine's canonicalization can round them away,
 /// then keep the UTC result inside the range both backup backends can store. Offsets and
 /// microsecond rounding can move a four-digit input outside this range, so check the output year.
-fn parse_backup_date_time(text: &str) -> crate::Result<String> {
+fn parse_backup_date_time(text: &str) -> crate::Result<RuntimeDateTime> {
     let parsed = crate::temporal::parse_rfc3339(text)
         .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
     // Rounding .9999995 within a leap second carries into the next minute.
@@ -366,9 +403,8 @@ fn parse_backup_date_time(text: &str) -> crate::Result<String> {
             "backup date-time cannot contain a leap second".to_owned(),
         ));
     }
-    let canonical = parsed.canonical_utc();
-    // Canonical UTC text has exactly 27 bytes for a four-digit year.
-    if canonical.len() != 27 || canonical.starts_with("0000-") {
+    let canonical = RuntimeDateTime::from_timestamp(parsed);
+    if !canonical.is_portable() {
         return Err(sqlx::Error::Protocol(
             "backup date-time is outside the portable range 0001-9999".to_owned(),
         ));
@@ -425,7 +461,8 @@ fn validate_backup_value(
 }
 
 /// A backup row references a row that the backup does not contain. Restore refuses it before
-/// writing anything; read it from the error with [`BackupOrphanReference::from_error`].
+/// committing anything (rolling back the restore transaction); read it from the error with
+/// [`BackupOrphanReference::from_error`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackupOrphanReference {
     /// Table of the referencing row.
@@ -556,76 +593,153 @@ fn is_staged_cycle_refusal(error: &sqlx::Error) -> bool {
     false
 }
 
-/// Every non-null dependency value of every backup row names a row of the backup's own target
-/// table. Dependencies on tables outside the snapshot, or on a column the backup excludes, are
-/// left to the database.
-fn validate_backup_references(
-    entities: &[EntityBackupDescriptor],
-    rows_by_table: &BTreeMap<String, Vec<BackupRow>>,
-) -> crate::Result<()> {
-    let empty = Vec::new();
-    let mut targets = BTreeMap::<(&str, &str), Option<std::collections::BTreeSet<String>>>::new();
-    for entity in entities {
-        let rows = rows_by_table.get(&entity.table_name).unwrap_or(&empty);
+/// Incrementally validates cross-table foreign-key references while restore
+/// streams one table at a time in `(restore_order, table_name)` order.
+///
+/// Only key values for columns referenced by another entity's `Include`
+/// foreign-key dependency are retained in memory. Dependencies on tables
+/// outside the snapshot, or on redacted/excluded columns, are left to the
+/// database.
+struct StreamingReferenceValidator<'a> {
+    tracked_targets: BTreeMap<(&'a str, &'a str), std::collections::BTreeSet<String>>,
+    visited_tables: std::collections::BTreeSet<&'a str>,
+    pending_checks: Vec<PendingReferenceCheck>,
+}
+
+struct PendingReferenceCheck {
+    table_name: String,
+    primary_key: String,
+    column: String,
+    target_table: String,
+    target_column: String,
+    value_key: String,
+}
+
+impl<'a> StreamingReferenceValidator<'a> {
+    fn new(entities: &'a [EntityBackupDescriptor]) -> Self {
+        let mut tracked_targets = BTreeMap::new();
+        for entity in entities {
+            for dependency in &entity.dependencies {
+                let Some(target) = entities
+                    .iter()
+                    .find(|candidate| candidate.table_name == dependency.table_name)
+                else {
+                    continue;
+                };
+                if !entity.columns.iter().any(|column| {
+                    column.column_name == dependency.source_column
+                        && column.backup_policy == ColumnBackupPolicy::Include
+                }) {
+                    continue;
+                }
+                if !target.columns.iter().any(|column| {
+                    column.column_name == dependency.target_column
+                        && column.backup_policy == ColumnBackupPolicy::Include
+                }) {
+                    continue;
+                }
+                tracked_targets
+                    .entry((
+                        target.table_name.as_str(),
+                        dependency.target_column.as_str(),
+                    ))
+                    .or_insert_with(std::collections::BTreeSet::new);
+            }
+        }
+        Self {
+            tracked_targets,
+            visited_tables: std::collections::BTreeSet::new(),
+            pending_checks: Vec::new(),
+        }
+    }
+
+    fn visit_table(
+        &mut self,
+        entity: &'a EntityBackupDescriptor,
+        rows: &[BackupRow],
+    ) -> crate::Result<()> {
+        for column in &entity.columns {
+            if let Some(target_values) = self
+                .tracked_targets
+                .get_mut(&(entity.table_name.as_str(), column.column_name.as_str()))
+            {
+                for row in rows {
+                    if let Some(value) = row.values.get(&column.column_name) {
+                        target_values.insert(value.primary_key_string());
+                    }
+                }
+            }
+        }
+        self.visited_tables.insert(entity.table_name.as_str());
+
         for dependency in &entity.dependencies {
-            let Some(target) = entities
-                .iter()
-                .find(|candidate| candidate.table_name == dependency.table_name)
-            else {
-                continue;
-            };
-            // Only verbatim values can be compared; redacted or excluded columns are left to the
-            // database.
-            if !entity.columns.iter().any(|c| {
-                c.column_name == dependency.source_column
-                    && c.backup_policy == ColumnBackupPolicy::Include
+            if !entity.columns.iter().any(|column| {
+                column.column_name == dependency.source_column
+                    && column.backup_policy == ColumnBackupPolicy::Include
             }) {
                 continue;
             }
-            let values = targets
-                .entry((
-                    target.table_name.as_str(),
-                    dependency.target_column.as_str(),
-                ))
-                .or_insert_with(|| {
-                    let column = target
-                        .columns
-                        .iter()
-                        .find(|c| c.column_name == dependency.target_column)?;
-                    if column.backup_policy != ColumnBackupPolicy::Include {
-                        return None;
-                    }
-                    Some(
-                        rows_by_table
-                            .get(&target.table_name)
-                            .unwrap_or(&empty)
-                            .iter()
-                            .filter_map(|row| row.values.get(&dependency.target_column))
-                            .map(BackupValue::primary_key_string)
-                            .collect(),
-                    )
-                });
-            let Some(values) = values else {
+            let key = (
+                dependency.table_name.as_str(),
+                dependency.target_column.as_str(),
+            );
+            let Some(values) = self.tracked_targets.get(&key) else {
                 continue;
             };
-            for row in rows {
-                match row.values.get(&dependency.source_column) {
-                    None | Some(BackupValue::Null) => {}
-                    Some(value) if values.contains(&value.primary_key_string()) => {}
-                    Some(_) => {
-                        return Err(sqlx::Error::Decode(Box::new(BackupOrphanReference {
+            if self.visited_tables.contains(dependency.table_name.as_str()) {
+                for row in rows {
+                    match row.values.get(&dependency.source_column) {
+                        None | Some(BackupValue::Null) => {}
+                        Some(value) if values.contains(&value.primary_key_string()) => {}
+                        Some(_) => {
+                            return Err(sqlx::Error::Decode(Box::new(BackupOrphanReference {
+                                table_name: entity.table_name.clone(),
+                                primary_key: row.primary_key.clone(),
+                                column: dependency.source_column.clone(),
+                                target_table: dependency.table_name.clone(),
+                                target_column: dependency.target_column.clone(),
+                            })));
+                        }
+                    }
+                }
+            } else {
+                for row in rows {
+                    if let Some(value) = row.values.get(&dependency.source_column)
+                        && !matches!(value, BackupValue::Null)
+                    {
+                        self.pending_checks.push(PendingReferenceCheck {
                             table_name: entity.table_name.clone(),
                             primary_key: row.primary_key.clone(),
                             column: dependency.source_column.clone(),
                             target_table: dependency.table_name.clone(),
                             target_column: dependency.target_column.clone(),
-                        })));
+                            value_key: value.primary_key_string(),
+                        });
                     }
                 }
             }
         }
+        Ok(())
     }
-    Ok(())
+
+    fn finish(&self) -> crate::Result<()> {
+        for check in &self.pending_checks {
+            let valid = self
+                .tracked_targets
+                .get(&(check.target_table.as_str(), check.target_column.as_str()))
+                .is_some_and(|values| values.contains(&check.value_key));
+            if !valid {
+                return Err(sqlx::Error::Decode(Box::new(BackupOrphanReference {
+                    table_name: check.table_name.clone(),
+                    primary_key: check.primary_key.clone(),
+                    column: check.column.clone(),
+                    target_table: check.target_table.clone(),
+                    target_column: check.target_column.clone(),
+                })));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The key columns of `entity`, checked: a composite key lists at least two distinct primary-key
@@ -841,6 +955,7 @@ fn import_row_order<'a>(
 fn backup_value_to_sql_value(
     value: &BackupValue,
     descriptor: &super::ColumnBackupDescriptor,
+    backend: DatabaseBackend,
 ) -> crate::Result<SqlValue> {
     let logical_type = descriptor.logical_type;
     Ok(match value {
@@ -870,6 +985,12 @@ fn backup_value_to_sql_value(
             }
             SqlValue::Decimal(*value)
         }
+        BackupValue::String(value)
+            if backend == DatabaseBackend::Postgres
+                && logical_type == BackupValueKind::DateTime =>
+        {
+            parse_backup_date_time(value)?.native_timestamp_bind()
+        }
         BackupValue::String(value) => SqlValue::String(value.clone()),
         BackupValue::Uuid(value) => SqlValue::Uuid(*value),
         BackupValue::Json(value) => SqlValue::Json(value.clone()),
@@ -888,19 +1009,21 @@ fn require_decimal_definition(
     })
 }
 
-/// Restore a snapshot through the runtime for the database's concrete backend.
-pub async fn restore_backup_rows<B: OrmBackend>(
+/// Restore a snapshot through the runtime for the database's concrete backend,
+/// streaming one table at a time from `source` inside a single atomic write
+/// transaction.
+pub async fn restore_backup_rows<B: OrmBackend, S: BackupTableRowSource + ?Sized>(
     database: &crate::db::Database<B>,
     backup_snapshot: &GraphqlOrmSchemaSnapshot,
     current_snapshot: &GraphqlOrmSchemaSnapshot,
-    rows_by_table: &BTreeMap<String, Vec<BackupRow>>,
+    source: &mut S,
     context: &RestoreContext,
 ) -> crate::Result<Vec<ImportReport>>
 where
     crate::db::Database<B>: GraphqlOrmBackupRuntime,
 {
     database
-        .restore_backup_rows(backup_snapshot, current_snapshot, rows_by_table, context)
+        .restore_backup_rows(backup_snapshot, current_snapshot, source, context)
         .await
 }
 
@@ -1263,10 +1386,7 @@ mod tests {
         ] {
             let parsed = parse_backup_date_time(raw).unwrap();
             assert_eq!(parsed.as_str(), expected, "{raw}");
-            assert_eq!(
-                parsed,
-                super::super::RuntimeDateTime::parse(raw).unwrap().as_str()
-            );
+            assert_eq!(parsed, RuntimeDateTime::parse(raw).unwrap());
         }
         assert!(parse_backup_date_time("9999-12-31T23:59:59.9999995Z").is_err());
     }
@@ -1284,7 +1404,17 @@ mod tests {
             backup_policy: ColumnBackupPolicy::Include,
         };
         let text = |value: &str| BackupValue::String(value.to_string());
-        assert!(validate_backup_value(&descriptor, &text("2026-10-27T01:02:03.000004Z")).is_ok());
+        let sample = text("2026-10-27T01:02:03.000004Z");
+        assert!(validate_backup_value(&descriptor, &sample).is_ok());
+        #[cfg(feature = "postgres")]
+        assert!(matches!(
+            backup_value_to_sql_value(&sample, &descriptor, DatabaseBackend::Postgres),
+            Ok(SqlValue::Temporal(value)) if value.native_timestamp().is_some()
+        ));
+        assert!(matches!(
+            backup_value_to_sql_value(&sample, &descriptor, DatabaseBackend::Sqlite),
+            Ok(SqlValue::String(_))
+        ));
         assert!(validate_backup_value(&descriptor, &BackupValue::Null).is_ok());
         for refused in [
             text("2026-10-27T01:02:03Z"),
@@ -1317,7 +1447,7 @@ mod tests {
         }
         assert_eq!(BackupValueKind::DateTime.as_schema_str(), "date_time");
         assert!(matches!(
-            backup_value_to_sql_value(&BackupValue::Null, &descriptor),
+            backup_value_to_sql_value(&BackupValue::Null, &descriptor, DatabaseBackend::Postgres),
             Ok(SqlValue::StringNull)
         ));
     }

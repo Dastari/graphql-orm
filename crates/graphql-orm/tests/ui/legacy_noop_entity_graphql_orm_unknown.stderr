@@ -1,0 +1,5 @@
+error: unsupported entity graphql_orm option
+ --> tests/ui/legacy_noop_entity_graphql_orm_unknown.rs:5:15
+  |
+5 | #[graphql_orm(unknown_option)]
+  |               ^^^^^^^^^^^^^^

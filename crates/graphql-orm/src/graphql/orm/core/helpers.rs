@@ -95,9 +95,26 @@ pub fn mutation_changes(fields: &[&str], values: &[SqlValue]) -> Vec<MutationFie
     fields
         .iter()
         .zip(values.iter())
-        .map(|(field, value)| MutationFieldValue {
-            field: (*field).to_string(),
-            value: value.clone(),
+        .map(|(field, value)| {
+            // Assignment hints affect transport only, not the logical value
+            // reported to mutation hooks.
+            #[cfg(feature = "_mssql")]
+            let value = match value {
+                SqlValue::MssqlTyped(typed)
+                    if matches!(
+                        typed.parameter_type(),
+                        super::sql_value::MssqlParameterType::Temporal(_)
+                            | super::sql_value::MssqlParameterType::TemporalText
+                    ) =>
+                {
+                    typed.value()
+                }
+                value => value,
+            };
+            MutationFieldValue {
+                field: (*field).to_string(),
+                value: value.clone(),
+            }
         })
         .collect()
 }

@@ -192,6 +192,10 @@ where
 
     fn __gom_prepare_insert(input: &Self::CreateInput) -> crate::Result<(Self::Id, Vec<SqlValue>)>;
 
+    /// Refuse create values the declared column types cannot hold. Runs before
+    /// and after the create input transform.
+    fn __gom_validate_create_input(input: &Self::CreateInput) -> crate::Result<()>;
+
     fn __gom_validate_update_input(input: &Self::UpdateInput) -> crate::Result<()>;
 
     fn __gom_client_supplied_update_fields(input: &Self::UpdateInput) -> HashSet<&'static str>;
@@ -239,6 +243,9 @@ where
     B: WriteBackend,
     T: GeneratedSingleKeyRepository<RepoBackend = B> + FromSqlRow<B>,
 {
+    if hook_ctx.transaction_mode() == TransactionMode::ReadSnapshot {
+        return hook_ctx.__gom_read_snapshot_key::<T>(&[key]).await;
+    }
     let sql = match lock_mode {
         RowLockMode::None => T::__GOM_SELECT_BY_ID_SQL,
         RowLockMode::CreatedRowReadback => T::__GOM_SELECT_BY_ID_CREATED_SQL,
@@ -274,18 +281,20 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<T> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
 
         let db = hook_ctx.__policy();
         let mut write_ctx = WriteInputContext::internal(T::entity_name(), hook_ctx);
+        T::__gom_validate_create_input(&input)?;
         db.run_before_create_with_context(
             &mut write_ctx,
             &mut input as &mut (dyn Any + Send + Sync),
         )
         .await
         .map_err(sqlx_error_from_graphql)?;
+        T::__gom_validate_create_input(&input)?;
         T::authorize_repository_create_fields(&db, &input as &(dyn Any + Send + Sync)).await?;
         __apply_repository_create_fields::<B, T::CreateInput>(
             &db,
@@ -617,7 +626,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         T::__gom_validate_update_input(&input)?;
@@ -793,7 +802,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<i64> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         T::__gom_validate_scalar_write_filter(&where_input)?;
@@ -1137,7 +1146,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         delete_by_id_body::<T, B>(hook_ctx, id, true).await
@@ -1256,7 +1265,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<i64> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         T::__gom_validate_scalar_write_filter(&where_input)?;
@@ -1508,7 +1517,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<BoundedMutationOutcome> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         T::__gom_validate_scalar_write_filter(&where_input)?;
@@ -1580,7 +1589,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<BoundedMutationOutcome> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         T::__gom_validate_scalar_write_filter(&where_input)?;
@@ -1779,6 +1788,10 @@ where
 
     fn __gom_upsert_validate_input(input: &Self::CreateInput) -> crate::Result<()>;
 
+    /// Refuse create values the declared column types cannot hold, before the
+    /// upsert input transform runs.
+    fn __gom_upsert_validate_temporal_input(input: &Self::CreateInput) -> crate::Result<()>;
+
     fn __gom_upsert_key_values(input: &Self::CreateInput) -> crate::Result<Vec<SqlValue>>;
 
     fn __gom_upsert_clock() -> Option<&'static str>;
@@ -1905,7 +1918,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<UpsertOutcome<T>> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         hook_ctx.require_state_machine("upsert")?;
@@ -2039,6 +2052,7 @@ where
     hook_ctx.require_state_machine("upsert")?;
     let db = hook_ctx.__policy();
     {
+        T::__gom_upsert_validate_temporal_input(&input)?;
         let mut write_ctx = WriteInputContext::internal(T::entity_name(), hook_ctx);
         db.run_before_upsert_with_context(
             &mut write_ctx,
@@ -2074,6 +2088,7 @@ where
         .map_err(sqlx_error_from_graphql)?;
     let mut hook_ctx = MutationContext::<B>::begin(db, TransactionMode::StateMachine).await?;
     {
+        T::__gom_upsert_validate_temporal_input(&input)?;
         let mut write_ctx =
             WriteInputContext::repository_in_transaction(T::entity_name(), &mut hook_ctx);
         db.run_before_upsert_with_context(
@@ -2121,6 +2136,7 @@ where
     let mut outcomes = Vec::with_capacity(inputs.len());
     for mut input in inputs {
         {
+            T::__gom_upsert_validate_temporal_input(&input)?;
             let mut write_ctx =
                 WriteInputContext::repository_in_transaction(T::entity_name(), &mut hook_ctx);
             db.run_before_upsert_with_context(
@@ -2241,7 +2257,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<ConditionalUpdateOutcome<T>> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         T::__gom_validate_update_input(&input)?;
@@ -2488,6 +2504,10 @@ where
         input: &Self::CreateInput,
     ) -> crate::Result<(Vec<SqlValue>, String, Vec<SqlValue>)>;
 
+    /// Refuse create values the declared column types cannot hold. Runs before
+    /// and after the create input transform.
+    fn __gom_validate_create_input(input: &Self::CreateInput) -> crate::Result<()>;
+
     fn __gom_capture_state(&self) -> crate::Result<EntityState>;
 
     fn __gom_queue_change<'a>(
@@ -2537,6 +2557,9 @@ where
     B: WriteBackend,
     T: GeneratedAppendOnlyRepository<RepoBackend = B> + FromSqlRow<B>,
 {
+    if hook_ctx.transaction_mode() == TransactionMode::ReadSnapshot {
+        return hook_ctx.__gom_read_snapshot_key::<T>(bound_key).await;
+    }
     let primary_keys = <T as DatabaseEntity>::PRIMARY_KEYS;
     if bound_key.len() != primary_keys.len() {
         return Err(runtime_error(format!(
@@ -2569,11 +2592,12 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<T> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         let db = hook_ctx.__policy();
         {
+            T::__gom_validate_create_input(&input)?;
             let mut write_ctx = WriteInputContext::internal(T::entity_name(), hook_ctx);
             db.run_before_create_with_context(
                 &mut write_ctx,
@@ -2581,6 +2605,7 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
+            T::__gom_validate_create_input(&input)?;
         }
         T::authorize_repository_create_fields(&db, &input as &(dyn Any + Send + Sync)).await?;
         __apply_repository_create_fields::<B, T::CreateInput>(
@@ -2685,6 +2710,9 @@ where
     const __GOM_INSERT_IF_ABSENT_CONFLICTS: &'static [&'static str];
     const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str];
     const __GOM_MANAGED_VERSION_COLUMN: Option<&'static str>;
+    /// Whether hook event IDs come from the stored row rather than the
+    /// caller's key, because the database may store a key in another spelling.
+    const __GOM_EVENT_ID_FROM_STORED_ROW: bool;
 
     fn __gom_entity_key(&self) -> Self::Key;
 
@@ -2693,6 +2721,8 @@ where
     fn __gom_key_from_create_input(input: &Self::CreateInput) -> Self::Key;
 
     fn __gom_insert_binds(input: &Self::CreateInput) -> crate::Result<Vec<SqlValue>>;
+
+    fn __gom_validate_create_input(input: &Self::CreateInput) -> crate::Result<()>;
 
     fn __gom_validate_update_input(input: &Self::UpdateInput) -> crate::Result<()>;
 
@@ -2719,6 +2749,21 @@ where
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
 }
 
+/// Hook event ID of a composite-key row. SQL Server can store a temporal key in
+/// another spelling than the caller's, so those events use the stored row's key.
+fn composite_event_id<T>(stored: Option<&T>, key: &T::Key) -> String
+where
+    T: GeneratedCompositeKeyRepository,
+    T::RepoBackend: WriteBackend,
+{
+    match stored {
+        Some(row) if T::__GOM_EVENT_ID_FROM_STORED_ROW => {
+            composite_key_id(&T::__gom_key_values(&row.__gom_entity_key()))
+        }
+        _ => composite_key_id(&T::__gom_key_values(key)),
+    }
+}
+
 /// Fetch one composite-key row inside a mutation transaction with `lock_mode`.
 #[doc(hidden)]
 pub async fn __composite_fetch_by_key_locking<T, B>(
@@ -2743,6 +2788,11 @@ where
     B: WriteBackend,
     T: GeneratedCompositeKeyRepository<RepoBackend = B> + FromSqlRow<B>,
 {
+    if hook_ctx.transaction_mode() == TransactionMode::ReadSnapshot {
+        return hook_ctx
+            .__gom_read_snapshot_key::<T>(&T::__gom_key_values(key))
+            .await;
+    }
     let sql = match lock_mode {
         RowLockMode::None => T::__GOM_SELECT_BY_KEY_SQL,
         RowLockMode::CreatedRowReadback => T::__GOM_SELECT_BY_KEY_CREATED_SQL,
@@ -2802,12 +2852,13 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<T> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         let db = hook_ctx.__policy();
         require_composite_repository_write_policy(&db)?;
         {
+            T::__gom_validate_create_input(&input)?;
             let mut write_ctx = WriteInputContext::internal(T::entity_name(), hook_ctx);
             db.run_before_create_with_context(
                 &mut write_ctx,
@@ -2815,6 +2866,7 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
+            T::__gom_validate_create_input(&input)?;
         }
         T::authorize_repository_create_fields(&db, &input as &(dyn Any + Send + Sync)).await?;
         __apply_repository_create_fields::<B, T::CreateInput>(
@@ -2838,7 +2890,7 @@ where
                     entity_name: T::entity_name(),
                     table_name: T::TABLE_NAME,
                     metadata: T::metadata(),
-                    id: event_id.clone(),
+                    id: event_id,
                     changes: changes.clone(),
                     before_state: None,
                     after_state: None,
@@ -2877,7 +2929,7 @@ where
                     entity_name: T::entity_name(),
                     table_name: T::TABLE_NAME,
                     metadata: T::metadata(),
-                    id: event_id,
+                    id: composite_event_id::<T>(Some(&entity), &key),
                     changes,
                     before_state: None,
                     after_state: Some(entity.__gom_capture_state()?),
@@ -2907,12 +2959,13 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<InsertIfAbsentOutcome<T>> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         let db = hook_ctx.__policy();
         require_composite_repository_write_policy(&db)?;
         {
+            T::__gom_validate_create_input(&input)?;
             let mut write_ctx = WriteInputContext::internal(T::entity_name(), hook_ctx);
             db.run_before_create_with_context(
                 &mut write_ctx,
@@ -2920,6 +2973,7 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
+            T::__gom_validate_create_input(&input)?;
         }
         T::authorize_repository_create_fields(&db, &input as &(dyn Any + Send + Sync)).await?;
         __apply_repository_create_fields::<B, T::CreateInput>(
@@ -2944,7 +2998,7 @@ where
                     entity_name: T::entity_name(),
                     table_name: T::TABLE_NAME,
                     metadata: T::metadata(),
-                    id: event_id.clone(),
+                    id: event_id,
                     changes: changes.clone(),
                     before_state: None,
                     after_state: None,
@@ -3000,7 +3054,7 @@ where
                     entity_name: T::entity_name(),
                     table_name: T::TABLE_NAME,
                     metadata: T::metadata(),
-                    id: event_id,
+                    id: composite_event_id::<T>(Some(&entity), &key),
                     changes,
                     before_state: None,
                     after_state: Some(entity.__gom_capture_state()?),
@@ -3043,7 +3097,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<Option<T>> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         let db = hook_ctx.__policy();
@@ -3091,7 +3145,7 @@ where
         current_entity.__gom_require_version_headroom()?;
         let before_state = current_entity.__gom_capture_state()?;
         let changes = mutation_changes_for_entity::<T>(&changed_fields, &values);
-        let event_id = composite_key_id(&T::__gom_key_values(key));
+        let event_id = composite_event_id::<T>(Some(&current_entity), key);
         hook_ctx
             .__run_entity_mutation_hook::<T>(
                 None,
@@ -3101,7 +3155,7 @@ where
                     entity_name: T::entity_name(),
                     table_name: T::TABLE_NAME,
                     metadata: T::metadata(),
-                    id: event_id.clone(),
+                    id: event_id,
                     changes: changes.clone(),
                     before_state: Some(before_state.clone()),
                     after_state: None,
@@ -3149,7 +3203,7 @@ where
                     entity_name: T::entity_name(),
                     table_name: T::TABLE_NAME,
                     metadata: T::metadata(),
-                    id: event_id,
+                    id: composite_event_id::<T>(Some(&entity), key),
                     changes,
                     before_state: Some(before_state),
                     after_state: Some(entity.__gom_capture_state()?),
@@ -3190,7 +3244,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<bool> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         let db = hook_ctx.__policy();
@@ -3210,7 +3264,7 @@ where
         .await
         .map_err(sqlx_error_from_graphql)?;
         let before_state = entity.__gom_capture_state()?;
-        let event_id = composite_key_id(&T::__gom_key_values(key));
+        let event_id = composite_event_id::<T>(Some(&entity), key);
         hook_ctx
             .__run_entity_mutation_hook::<T>(
                 None,
@@ -3281,7 +3335,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<BoundedMutationOutcome> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         T::__gom_validate_scalar_write_filter(&where_input)?;
@@ -3354,7 +3408,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<BoundedMutationOutcome> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         T::__gom_validate_scalar_write_filter(&where_input)?;
@@ -3424,7 +3478,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<PredicateUpdateOutcome<T>> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         let db = hook_ctx.__policy();
@@ -3488,7 +3542,7 @@ where
         current_entity.__gom_require_version_headroom()?;
         let before_state = current_entity.__gom_capture_state()?;
         let changes = mutation_changes_for_entity::<T>(&changed_fields, &values);
-        let event_id = composite_key_id(&T::__gom_key_values(key));
+        let event_id = composite_event_id::<T>(Some(&current_entity), key);
         hook_ctx
             .__run_entity_mutation_hook::<T>(
                 None,
@@ -3498,7 +3552,7 @@ where
                     entity_name: T::entity_name(),
                     table_name: T::TABLE_NAME,
                     metadata: T::metadata(),
-                    id: event_id.clone(),
+                    id: event_id,
                     changes: changes.clone(),
                     before_state: Some(before_state.clone()),
                     after_state: None,
@@ -3560,7 +3614,7 @@ where
                     entity_name: T::entity_name(),
                     table_name: T::TABLE_NAME,
                     metadata: T::metadata(),
-                    id: event_id,
+                    id: composite_event_id::<T>(Some(&entity), key),
                     changes,
                     before_state: Some(before_state),
                     after_state: Some(entity.__gom_capture_state()?),

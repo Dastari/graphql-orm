@@ -66,20 +66,19 @@ fn principal(recent_mfa: bool) -> AuthPrincipal {
     } else {
         SessionContext::default()
     };
-    AuthPrincipal::User(AuthUser {
-        user_id: "skill-admin".to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec!["admin".to_owned()],
-        scopes: vec![],
-        session,
-        token_claims: AccessTokenMetadata {
-            auth_time: recent_mfa.then_some(now.unix_timestamp()),
-            amr: recent_mfa.then(|| vec!["otp".to_owned(), "pwd".to_owned()]),
-            acr: recent_mfa.then(|| "urn:test:loa:2".to_owned()),
-            tenant_id: Some("tenant-1".to_owned()),
-            ..AccessTokenMetadata::default()
-        },
-    })
+    AuthPrincipal::from(
+        AuthUser::new("skill-admin".to_owned(), Uuid::new_v4())
+            .with_roles(vec!["admin".to_owned()])
+            .with_session(session)
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                auth_time: recent_mfa.then_some(now.unix_timestamp()),
+                amr: recent_mfa.then(|| vec!["otp".to_owned(), "pwd".to_owned()]),
+                acr: recent_mfa.then(|| "urn:test:loa:2".to_owned()),
+                tenant_id: Some("tenant-1".to_owned()),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 fn skill_scope() -> AiScope {

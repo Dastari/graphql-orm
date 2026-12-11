@@ -516,7 +516,7 @@ fn generated_updates_quote_the_implicit_timestamp_column() {
 
     let policy = writable_fixture_arguments();
     let input = syn::parse_quote! {
-        #[graphql_entity(table = "timestamp_records", #policy)]
+        #[graphql_entity(table = "timestamp_records" #policy)]
         struct TimestampRecord {
             #[primary_key]
             id: String,

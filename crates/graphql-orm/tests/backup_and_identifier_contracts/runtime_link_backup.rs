@@ -374,12 +374,13 @@ async fn link_tables_round_trip_and_orphan_links_fail_the_restore() {
 
     let restored = fixture(&schema, &[]).await;
     let snapshot = snapshot(entities.clone());
+    let mut restore_source = rows.clone();
     let reports = restored
         .db
         .restore_backup_rows(
             &snapshot,
             &snapshot,
-            &rows,
+            &mut restore_source,
             &RestoreContext::empty_database(),
         )
         .await
@@ -414,9 +415,10 @@ async fn link_tables_round_trip_and_orphan_links_fail_the_restore() {
         .retain(|row| row.primary_key == "1");
     let target = fixture(&schema, &[]).await;
     for context in [RestoreContext::dry_run(), RestoreContext::empty_database()] {
+        let mut orphaned_source = orphaned.clone();
         let error = target
             .db
-            .restore_backup_rows(&snapshot, &snapshot, &orphaned, &context)
+            .restore_backup_rows(&snapshot, &snapshot, &mut orphaned_source, &context)
             .await
             .unwrap_err();
         let orphan = BackupOrphanReference::from_error(&error).expect("typed orphan refusal");
@@ -450,12 +452,13 @@ async fn link_tables_round_trip_and_orphan_links_fail_the_restore() {
         &["INSERT INTO lb_tag (id, label) VALUES (9, 'kept')"],
     )
     .await;
+    let mut occupied_source = rows.clone();
     let error = occupied
         .db
         .restore_backup_rows(
             &snapshot,
             &snapshot,
-            &rows,
+            &mut occupied_source,
             &RestoreContext::empty_database(),
         )
         .await

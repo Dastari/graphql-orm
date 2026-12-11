@@ -1,4 +1,6 @@
-use crate::graphql::orm::{DatabaseBackend, DbAuthContext, DefaultBackend, OrmBackend};
+use crate::graphql::orm::{
+    DatabaseBackend, DbAuthContext, DefaultBackend, OrmBackend, SortExpression,
+};
 use async_graphql::dataloader::Loader;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -716,7 +718,7 @@ where
     // Stable source batches must not depend on non-unique caller ordering alone.
     for column in T::PRIMARY_KEYS {
         if !query.order_clauses.iter().any(|clause| {
-            crate::graphql::orm::sort_clause_orders_by_column(B::DIALECT, clause, column)
+            crate::graphql::orm::entity_sort_orders_by_column::<T>(B::DIALECT, clause, column)
         }) {
             query
                 .order_clauses
@@ -1243,40 +1245,35 @@ where
 /// Assemble the `ORDER BY` list for a batched relation statement: grouping FK
 /// columns first, then the caller's sort (or the target's default sort), then
 /// any missing primary-key tie-break columns.
-fn build_relation_sorts(
+fn build_relation_sorts_with<S, FDefault, FHasPk>(
     dialect: DatabaseBackend,
-    fk_columns: &[&str],
+    fk_columns: &[S],
     caller_sorts: &[crate::graphql::orm::SortExpression],
-    default_sort: &str,
     primary_keys: &[&str],
-) -> Vec<crate::graphql::orm::SortExpression> {
-    use crate::graphql::orm::SortExpression;
-
+    append_default_sorts: FDefault,
+    has_primary_key: FHasPk,
+) -> Vec<crate::graphql::orm::SortExpression>
+where
+    S: AsRef<str>,
+    FDefault: FnOnce(&mut Vec<crate::graphql::orm::SortExpression>),
+    FHasPk: Fn(&SortExpression, &str) -> bool,
+{
     let mut sorts = fk_columns
         .iter()
         .map(|column| SortExpression {
-            clause: format!("{column} ASC"),
+            clause: format!("{} ASC", column.as_ref()),
             values: Vec::new(),
         })
         .collect::<Vec<_>>();
+    // SQL Server refuses a column repeated in the ORDER BY (error 169). A
+    // default or caller term that names a grouping key or earlier sort column
+    // adds nothing to the order within each parent and is dropped. Plain
+    // column terms carry no placeholders, so preserving `sort.values` keeps
+    // parameter binding exact for any remaining expression terms in the same
+    // clause.
     if caller_sorts.is_empty() {
-        // No caller order: the target's declared default order applies,
-        // as on the direct (non-batched) relation path and on root lists.
-        // It is the entity's own trusted `default_sort` text, so it binds
-        // nothing and needs no further authorization. A term that orders by
-        // a grouping key column adds nothing within one parent and is left
-        // out: SQL Server refuses an `ORDER BY` that names a column twice.
-        if let Some(default_sort) =
-            crate::graphql::orm::sort_terms_not_ordered_by(dialect, default_sort, &sorts)
-        {
-            sorts.push(SortExpression::unbound(default_sort));
-        }
+        append_default_sorts(&mut sorts);
     } else {
-        // Drop any caller term that re-specifies a grouping FK column (or an
-        // earlier caller sort column): SQL Server refuses an `ORDER BY` that
-        // names a column twice (error 169). Plain column terms carry no
-        // placeholders, so preserving `sort.values` keeps parameter binding
-        // exact for any remaining expression terms in the same clause.
         for sort in caller_sorts {
             if let Some(clause) =
                 crate::graphql::orm::sort_terms_not_ordered_by(dialect, &sort.clause, &sorts)
@@ -1299,9 +1296,7 @@ fn build_relation_sorts(
         }
     }
     for primary_key in primary_keys {
-        if !sorts.iter().any(|sort| {
-            crate::graphql::orm::sort_clause_orders_by_column(dialect, &sort.clause, primary_key)
-        }) {
+        if !sorts.iter().any(|sort| has_primary_key(sort, primary_key)) {
             sorts.push(SortExpression::unbound(format!(
                 "{} ASC",
                 dialect.render_identifier_path(primary_key)
@@ -1309,6 +1304,32 @@ fn build_relation_sorts(
         }
     }
     sorts
+}
+
+#[cfg(test)]
+fn build_relation_sorts(
+    dialect: DatabaseBackend,
+    fk_columns: &[&str],
+    caller_sorts: &[crate::graphql::orm::SortExpression],
+    default_sort: &str,
+    primary_keys: &[&str],
+) -> Vec<crate::graphql::orm::SortExpression> {
+    build_relation_sorts_with(
+        dialect,
+        fk_columns,
+        caller_sorts,
+        primary_keys,
+        |sorts| {
+            if let Some(default_sort) =
+                crate::graphql::orm::sort_terms_not_ordered_by(dialect, default_sort, sorts)
+            {
+                sorts.push(crate::graphql::orm::SortExpression::unbound(default_sort));
+            }
+        },
+        |sort, primary_key| {
+            crate::graphql::orm::sort_clause_orders_by_column(dialect, &sort.clause, primary_key)
+        },
+    )
 }
 
 /// Run one statement's worth of keys, which share everything but the parent
@@ -1365,12 +1386,24 @@ where
         None => parent_filter,
     };
 
-    let sorts = build_relation_sorts(
+    let sorts = build_relation_sorts_with(
         B::DIALECT,
         &sample.fk_columns,
         &sample.sorts,
-        T::DEFAULT_SORT,
         T::PRIMARY_KEYS,
+        |sorts| {
+            sorts.extend(crate::graphql::orm::default_sort_terms_not_ordered_by::<T>(
+                B::DIALECT,
+                &sample.fk_columns,
+            ));
+        },
+        |sort, primary_key| {
+            crate::graphql::orm::entity_sort_orders_by_column::<T>(
+                B::DIALECT,
+                &sort.clause,
+                primary_key,
+            )
+        },
     );
     let relation_key_columns = sample
         .fk_columns
@@ -1805,7 +1838,11 @@ where
     }
     for primary_key in T::PRIMARY_KEYS {
         if !sorts.iter().any(|sort| {
-            crate::graphql::orm::sort_clause_orders_by_column(dialect, &sort.clause, primary_key)
+            crate::graphql::orm::entity_sort_orders_by_column::<T>(
+                dialect,
+                &sort.clause,
+                primary_key,
+            )
         }) {
             sorts.push(SortExpression::unbound(format!(
                 "{} ASC",

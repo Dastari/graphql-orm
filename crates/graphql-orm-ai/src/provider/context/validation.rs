@@ -4,7 +4,7 @@ use time::OffsetDateTime;
 
 use crate::provider::{
     ModelBuiltinTool, ModelContinuationMode, ModelInputBlock, ModelRequest, ProviderError,
-    ProviderKind, native_approved_outcome_hash, tool_result_egress_bytes,
+    ProviderKind, native_approved_outcome_hash, tool_result_egress_bytes, tool_result_values,
 };
 use crate::{AiEgressCapability, AiProviderAttachmentRequest};
 
@@ -130,38 +130,63 @@ impl ProviderRequestContext {
                 return Err(ProviderError::EgressDenied);
             }
         } else {
-            let mut tool_result_bytes = tool_result_egress_bytes(request);
-            let tool_result_transfers = self
+            use crate::provider_calls::{
+                ReplayToolSource, replay_tool_source, valid_withheld_replay_output,
+            };
+            let results = tool_result_values(request).collect::<Vec<_>>();
+            let transfers = self
                 .transfers
                 .iter()
                 .filter(|transfer| transfer.manifest.capability == AiEgressCapability::ToolResult)
                 .collect::<Vec<_>>();
-            let mut tool_result_hashes = BTreeSet::new();
-            let mut tool_result_sources = BTreeSet::new();
-            if tool_result_transfers.len() != tool_result_bytes.len()
-                || tool_result_transfers.iter().any(|transfer| {
-                    transfer.manifest.provider_kind != provider_kind.as_str()
-                        || transfer.manifest.model != request.model
-                        || transfer.manifest.stable_hash() != transfer.proof.manifest_hash()
-                        || transfer.manifest.sources.len() != 1
-                        || transfer.manifest.sources[0].kind != "application_tool_result"
-                        || !tool_result_hashes.insert(transfer.manifest.stable_hash())
-                        || !tool_result_sources
-                            .insert(transfer.manifest.sources[0].reference.as_str())
-                })
-            {
+            if transfers.len() != results.len() {
                 return Err(ProviderError::EgressDenied);
             }
-            tool_result_bytes.sort_unstable();
-            let mut transfer_capacities = tool_result_transfers
-                .iter()
-                .map(|transfer| transfer.manifest.estimated_bytes)
-                .collect::<Vec<_>>();
-            transfer_capacities.sort_unstable();
-            if tool_result_bytes
-                .iter()
-                .zip(transfer_capacities)
-                .any(|(required, capacity)| capacity < *required)
+            let mut hashes = BTreeSet::new();
+            let mut references = BTreeSet::new();
+            let mut ordinary_bytes = Vec::new();
+            let mut ordinary_capacities = Vec::new();
+            for ((historical, call_id, tool_id, output), transfer) in
+                results.into_iter().zip(transfers)
+            {
+                let manifest = &transfer.manifest;
+                let [source] = manifest.sources.as_slice() else {
+                    return Err(ProviderError::EgressDenied);
+                };
+                let hash = manifest.stable_hash();
+                if manifest.provider_kind != provider_kind.as_str()
+                    || manifest.model != request.model
+                    || hash != transfer.proof.manifest_hash()
+                    || !hashes.insert(hash)
+                    || !references.insert(source.reference.as_str())
+                {
+                    return Err(ProviderError::EgressDenied);
+                }
+                let bytes = tool_result_egress_bytes(call_id, tool_id, output);
+                if source.kind == "application_tool_result" {
+                    ordinary_bytes.push(bytes);
+                    ordinary_capacities.push(manifest.estimated_bytes);
+                } else if !match replay_tool_source(manifest) {
+                    Some((_, Some(_))) => {
+                        historical
+                            && valid_withheld_replay_output(manifest, call_id, tool_id, output)
+                    }
+                    Some((ReplayToolSource::Subscription(_), None)) => {
+                        manifest.estimated_bytes >= bytes
+                    }
+                    _ => false,
+                } {
+                    return Err(ProviderError::EgressDenied);
+                }
+            }
+            // Ordinary tool proofs have historically allowed capacities in
+            // any order. A withheld marker must match its exact history slot.
+            ordinary_bytes.sort_unstable();
+            ordinary_capacities.sort_unstable();
+            if ordinary_bytes
+                .into_iter()
+                .zip(ordinary_capacities)
+                .any(|(required, capacity)| capacity < required)
             {
                 return Err(ProviderError::EgressDenied);
             }

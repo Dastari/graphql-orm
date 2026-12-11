@@ -3,12 +3,95 @@ title: "graphql-orm-macros"
 kind: reference
 status: active
 owner: graphql-orm-macros-maintainers
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-10
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm-macros`
+
+Version 0.324.0 aligns with `graphql-orm` 0.324.0, promoting the
+`next/breaking` batch onto `main` (`workspace-2026.12.10.4`) while preserving
+`compose_schema_roots!`, `SortNormalizer` / `IpAddrSortNormalizer`, opt-in
+`mssql-rustls` (`mssql_feature`), static SQL templates, schema-only trait
+deduplication, and hoisted write pipelines alongside opt-in `spatial` (#1028),
+MSSQL search and legacy attribute rejections (#542), `search_relation` static
+exposure and internal-key FK refusals (#1139, #1112, #905), and read snapshots
+(#833).
+[Migration](../../MIGRATION.md#03240-promote-nextbreaking-with-agql-auth-v0281-and-breaking-batch-1119).
+
+Version 0.313.0 stays aligned with
+[ORM 0.313.0](../../MIGRATION.md#adopt-agql-auth-v0281-1119) for the workspace
+`agql-auth` `v0.28.1` update (#1119).
+
+Version 0.312.0 aligns with
+[ORM 0.312.0](../../MIGRATION.md#sync-main-workspace-202612074-into-the-breaking-release),
+syncing `main`'s `0.289.0`–`0.311.0` macro features and `src/entity/` /
+`src/operations/` decompositions into the breaking release while preserving
+opt-in `spatial` feature gating (#1028), `#542` MSSQL search and legacy
+attribute rejections, and `agql-auth` `v0.28.0` alignment (#1119).
+
+Version 0.304.0 stays aligned with
+[ORM 0.304.0](../../MIGRATION.md#adopt-agql-auth-v0280-and-jsonwebtoken-12-1119)
+for the workspace `agql-auth` `v0.28.0` and `jsonwebtoken` 12 upgrade (#1119;
+`0.298.0`–`0.303.0` remain reserved on `main`).
+
+Version 0.297.0 aligns with
+[ORM 0.297.0](../../MIGRATION.md#reject-sql-server-search-declarations-and-legacy-no-op-attribute-forms-542):
+rejects full-text search declarations (`search(...)`, `searchable(...)`,
+`search_json(...)`, `search_relation(...)`, `allow_search_document`,
+`query_shapes` containing `"search"`, and `operation_authorization` targeting
+`"search"`) on `backend = "mssql"` with spanned compile-time errors, and
+rejects remaining legacy/no-op and malformed attribute forms (unknown entity,
+field, and `spatial` options, standalone `#[index]`/`#[unique_index]`, empty
+attribute lists, malformed `#[db_column]`/`#[filterable]`, and arguments on bare
+field markers) (#542).
+
+Version 0.293.0 aligns with
+[ORM 0.293.0](../../MIGRATION.md#opt-in-spatial-feature-for-spatial-columns-and-queries-1028):
+adds the `spatial` feature (activated by `graphql-orm/spatial`), rejects
+`#[graphql_orm(spatial(...))]` at compile time on `sqlite` and `postgres` when
+`spatial` is not enabled, emits per-entity spatial helper methods only for
+entities with spatial fields, and routes non-spatial SQLite scalar fallback
+matchers through the non-spatial runtime module (#1028).
+
+Version 0.291.0 aligns with
+[ORM 0.291.0](../../MIGRATION.md#require-statically-exposed-relation-fields-for-search_relation-1139):
+`search_relation` now requires the relation field itself to be statically
+exposed in GraphQL output (verified against `__GOM_EXPOSED_RELATION_FIELDS` for
+implementation-skipped `GraphQLRelations` fields and failing closed on plain
+`GraphQLEntity`, unmounted/guarded composed complex objects, and field- or
+struct-level `visible`, custom `guard`, `inaccessible`, or `flatten`), and
+aligns `RelationMetadata::is_readable` in `GraphQLEntity` and
+`GraphQLRelations` (#1139).
+
+Version 0.288.0 aligns with
+[ORM 0.288.0](../../MIGRATION.md#sync-main-workspace-202612061-into-the-breaking-release),
+which merges main's 0.282.0 to 0.286.0 changes (including the hoisted repository
+write helpers) into the breaking line.
+
+Version 0.287.0 aligns with
+[ORM 0.287.0](../../MIGRATION.md#per-table-streaming-backup-exportrestore-and-fail-closed-row-less-compaction-1130)
+for the per-table streaming backup restore source contract (#1130).
+
+Version 0.284.0 aligns with ORM 0.284.0: `search_relation` reuses the static
+GraphQL output readability check on externally owned targets (`#[graphql(skip)]`,
+`skip_output`, `visible`, `guard`, `inaccessible`, `flatten`, and struct-level
+`visible` / custom `guard`), requires a persisted field for
+`#[graphql_orm(allow_search_document)]` and excludes such columns from
+`internal_key` certification (#905), and emits per-pair
+`RelationMetadata::key_visibility` covering both `server_only_key` and
+`internal_key` pairs (#1112).
+[Search migration](../../MIGRATION.md#reject-hidden-and-private-target-fields-in-search-documents-905) ·
+[Relation-key migration](../../MIGRATION.md#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112).
+
+Version 0.283.0 aligns with ORM 0.283.0, which merges main's 0.274.0 to 0.281.0
+changes into the breaking line.
+[Migration](../../MIGRATION.md#sync-main-02810-into-the-breaking-release).
+
+The breaking release (0.267.0) extends SQL Server `mssql_type` to temporal
+columns and requires it on ambiguous writable date-annotated String fields.
+[Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
 
 Version 0.323.0 extends `#[backend_selected_graphql_entity(...)]` with an
 optional `mssql_feature = "<feature-name>"` argument (defaulting to `"mssql"`,
@@ -222,6 +305,9 @@ relation option for asymmetric server-side join keys.
 See [asymmetric internal relation keys](../../docs/reference/graphql-orm/entities-and-relations.md#asymmetric-internal-relation-keys) ·
 [Migration](../../MIGRATION.md#02680-asymmetric-internal-relation-keys).
 
+Version 0.266.0 aligns with
+[ORM 0.266.0](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047).
+
 Version 0.265.0 adds compile-time parsing, portability validation, and code
 generation for opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
 scalars across SQLite, PostgreSQL, and SQL Server. It aligns with ORM 0.265.0.
@@ -310,6 +396,24 @@ Version 0.237.0 generates each entity's write configuration, which the ORM's
 write pipeline reads to admit a generated write and to
 [bind its authority](../../MIGRATION.md#02360-to-02370-bound-generated-write-authority).
 
+Persisted chrono fields require the ORM's `chrono` feature in the breaking
+release. Generated date predicates use the ORM's `CalendarDate`.
+See the [migration guide](../../MIGRATION.md#opt-into-chrono-host-fields-768).
+
+Entity derives validate `default_sort` against persisted columns and render
+identifiers for the selected backend.
+See the [migration guide](../../MIGRATION.md#10-validate-default-sorts-against-persisted-columns-542-942).
+
+Generated relation search documents reject statically unreadable target
+fields unless the target field explicitly opts in.
+See the [migration guide](../../MIGRATION.md#breaking-release-unreleased).
+
+In the next breaking ORM/macros release, `db_column` must designate one
+physical column. A literal dot requires one delimited identifier, such as
+`db_column = "\"event.code\""` on SQLite and PostgreSQL or
+`db_column = "[event.code]"` on SQL Server. See the
+[migration guide](../../MIGRATION.md#3-declare-dotted-database-columns-explicitly-793).
+
 Version 0.235.0 generates a checked loader lookup for both to-one and
 to-many relation fields. See the
 [migration guide](../../MIGRATION.md#02340-to-02350-optional-relation-loaders).
@@ -354,6 +458,10 @@ Version 0.222.0 adds the `upsert_bound_key`, `transient_input` and
 `upsert_acknowledge` entity options.
 See [principal-bound upserts](../../docs/reference/graphql-orm/runtime-and-writes.md#principal-bound-upserts).
 
+Version 0.261.0 emits `@changedWhere` in the finished SDL for generated Changed
+roots with opted-in scalar predicates. See
+[Changed filter metadata](../../MIGRATION.md#refresh-changed-subscription-schema-pins-1004).
+
 Version 0.221.0 adds `changed_replay = true` for generated Changed streams
 with `changed_started = true`. Clients can resume from an opaque cursor
 within the process-local retention window.
@@ -368,6 +476,7 @@ generated Federation entity lookups.
 See the [migration guide](../../MIGRATION.md#02180-to-02190-indirect-query-assurance).
 
 Version 0.218.0 adds the `server_only_key(from, to)` relation option.
+As of 0.277.0, to-one relations using it require `emit_fk = false`.
 See [server-only partition keys](../../docs/reference/graphql-orm/entities-and-relations.md#server-only-partition-keys).
 
 Version 0.217.0 enforces required query assurance when traversing generated

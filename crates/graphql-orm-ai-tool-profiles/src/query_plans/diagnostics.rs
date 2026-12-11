@@ -188,7 +188,8 @@ pub(super) fn admit_input_capabilities<'a>(
                 }
                 let entity = semantic_entity(catalog, &name)?;
                 for field in &entity.fields {
-                    if !field.selectable
+                    if !schema.field_visible(&name, field)
+                        || !field.selectable
                         || field.export != GraphqlSemanticExport::Exportable
                         || field.classification == GraphqlSemanticClassification::Secret
                     {
@@ -251,7 +252,8 @@ pub(super) fn admit_input_capabilities<'a>(
                         && !field.has_default
                         && entity.fields.iter().any(|semantic| {
                             semantic.field_name == *name
-                                && (semantic.export != GraphqlSemanticExport::Exportable
+                                && (!schema.field_visible(&entity.entity_name, semantic)
+                                    || semantic.export != GraphqlSemanticExport::Exportable
                                     || semantic.classification
                                         == GraphqlSemanticClassification::Secret)
                         })

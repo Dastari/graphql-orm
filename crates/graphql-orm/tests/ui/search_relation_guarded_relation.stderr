@@ -1,0 +1,53 @@
+error: search_relation relation `labels` of `UiVisibleFalseNote` is hidden or guarded in GraphQL output; remove the output restriction or remove `search_relation`
+  --> tests/ui/search_relation_guarded_relation.rs:52:5
+   |
+52 | /     #[graphql(visible = false)]
+53 | |     #[graphql_orm(search_relation(fields = ["label"]))]
+54 | |     #[relation(target = "UiGuardLabel", from = "id", to = "note_id", multiple, emit_fk = false)]
+55 | |     labels: Vec<UiGuardLabel>,
+   | |_____________________________^
+
+error: search_relation relation `labels` of `UiVisibleFnNote` is hidden or guarded in GraphQL output; remove the output restriction or remove `search_relation`
+  --> tests/ui/search_relation_guarded_relation.rs:72:5
+   |
+72 | /     #[graphql(visible = "is_visible")]
+73 | |     #[graphql_orm(search_relation(fields = ["label"]))]
+74 | |     #[relation(target = "UiGuardLabel", from = "id", to = "note_id", multiple, emit_fk = false)]
+75 | |     labels: Vec<UiGuardLabel>,
+   | |_____________________________^
+
+error: search_relation relation `labels` of `UiGuardedRelationNote` is hidden or guarded in GraphQL output; remove the output restriction or remove `search_relation`
+  --> tests/ui/search_relation_guarded_relation.rs:92:5
+   |
+92 | /     #[graphql(guard = "AdminGuard")]
+93 | |     #[graphql_orm(search_relation(fields = ["label"]))]
+94 | |     #[relation(target = "UiGuardLabel", from = "id", to = "note_id", multiple, emit_fk = false)]
+95 | |     labels: Vec<UiGuardLabel>,
+   | |_____________________________^
+
+error: search_relation relation `labels` of `UiStructGuardedRelationsNote` is hidden or guarded in GraphQL output; remove the output restriction or remove `search_relation`
+   --> tests/ui/search_relation_guarded_relation.rs:119:5
+    |
+119 | /     #[graphql(skip)]
+120 | |     #[graphql_orm(search_relation(fields = ["label"]))]
+121 | |     #[relation(target = "UiGuardLabel", from = "id", to = "note_id", multiple, emit_fk = false)]
+122 | |     labels: Vec<UiGuardLabel>,
+    | |_____________________________^
+
+error: search_relation relation `labels` of `UiFieldGuardedRelationsNote` is hidden or guarded in GraphQL output; remove the output restriction or remove `search_relation`
+   --> tests/ui/search_relation_guarded_relation.rs:144:5
+    |
+144 | /     #[graphql(skip, guard = "AdminGuard")]
+145 | |     #[graphql_orm(search_relation(fields = ["label"]))]
+146 | |     #[relation(target = "UiGuardLabel", from = "id", to = "note_id", multiple, emit_fk = false)]
+147 | |     labels: Vec<UiGuardLabel>,
+    | |_____________________________^
+
+error: search_relation relation `labels` of `UiRepositorySkippedNote` is hidden or guarded in GraphQL output; remove the output restriction or remove `search_relation`
+   --> tests/ui/search_relation_guarded_relation.rs:166:5
+    |
+166 | /     #[graphql(skip)]
+167 | |     #[graphql_orm(search_relation(fields = ["label"]))]
+168 | |     #[relation(target = "UiGuardLabel", from = "id", to = "note_id", multiple, emit_fk = false)]
+169 | |     labels: Vec<UiGuardLabel>,
+    | |_____________________________^

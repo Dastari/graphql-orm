@@ -52,6 +52,25 @@ fn mutation_capabilities_refuse_transient_arguments() {
         )),
         Err(AiError::InvalidConfiguration(message)) if message.contains("transient")
     ));
+    for (sdl, coordinate) in [
+        (marked("children", "page: PageInput"), "Parent.children"),
+        (
+            SDL.replace(
+                "name: String!, credential",
+                "name: String! @transientInput, credential",
+            ),
+            "ParentMutationInput.name",
+        ),
+    ] {
+        assert!(
+            matches!(
+                compile(&sdl),
+                Err(AiError::InvalidConfiguration(message))
+                    if message == format!("AI capability maps a transient argument at {coordinate}")
+            ),
+            "{coordinate}"
+        );
+    }
     // A prohibited root stays structurally absent, marker or not.
     let catalog = compile(&marked("DeleteParent", "id: ID!")).expect("prohibited root");
     assert_eq!(catalog.capabilities().count(), 2);
@@ -184,6 +203,52 @@ fn mutation_capabilities_are_typed_classified_and_default_prohibited() {
         ToolMaturity::SupervisedWrite
     );
     assert_eq!(compiled.descriptor().approval, AiApprovalRule::OneShot);
+}
+
+/// A replayable subscription renders the broker signature of its root
+/// arguments and selections, and summarizes the observation bounds and
+/// completion conditions a wait takes, without touching its fingerprint.
+#[test]
+fn replayable_subscription_has_a_compact_signature_and_observation_summary() {
+    let compile = || {
+        AiGraphqlSubscriptionCapabilityCatalog::compile(
+            "inventory",
+            GraphqlExecutionTargetId::parse("inventory.graphql").expect("target"),
+            &subscription_sdl(),
+            &subscription_semantic_catalog(GraphqlSubscriptionReplayMode::ReplayThenLive),
+            AiGraphqlSubscriptionCapabilityLimits::default(),
+        )
+        .expect("replayable subscription capabilities")
+    };
+    let catalog = compile();
+    let capability = catalog.capabilities().next().expect("capability");
+    let signature = capability.capability_signature().expect("signature");
+    assert_eq!(signature.operation(), "ParentChanged");
+    let rendered = signature.signature();
+    assert!(rendered.starts_with("ParentChanged("), "{rendered}");
+    assert!(rendered.contains("id"), "{rendered}");
+    assert!(!rendered.contains("maximumItems"), "{rendered}");
+    let summary = signature.summary();
+    assert!(summary.get("maximumItems").is_none(), "{summary}");
+    assert_eq!(
+        capability.observation_summary(),
+        json!({
+            "maximumTimeoutSeconds": 120,
+            "maximumEvents": 20,
+            "conditions": [{"field": "id", "operators": ["equal"]}],
+        })
+    );
+    assert_eq!(capability.maximum_duration_seconds(), 120);
+    assert_eq!(capability.maximum_events(), 20);
+    // Rendering is a presentation: the fingerprint is deterministic.
+    assert_eq!(
+        compile()
+            .capabilities()
+            .next()
+            .expect("capability")
+            .fingerprint(),
+        capability.fingerprint()
+    );
 }
 
 #[test]

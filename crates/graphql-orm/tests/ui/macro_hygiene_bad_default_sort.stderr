@@ -1,4 +1,4 @@
-error: default_sort must be a non-empty SQL ORDER BY clause without comments, statement separators, or control characters
+error: default_sort expects comma-separated columns with optional ASC or DESC
  --> tests/ui/macro_hygiene_bad_default_sort.rs:7:20
   |
 7 |     default_sort = "id ASC; DROP TABLE records"

@@ -33,6 +33,7 @@ pub struct CatalogManagedRecord {
     pub id: String,
     #[unique]
     #[filterable(type = "string")]
+    #[subscription_filterable]
     pub slug: String,
     #[filterable(type = "string")]
     pub title: String,
@@ -312,6 +313,10 @@ async fn generated_descriptor_describes_every_root_field_but_the_planner_owned_o
     use std::collections::BTreeSet;
 
     let sdl = federation_sdl().await;
+    assert!(
+        sdl.lines()
+            .any(|line| { line.contains("@changedWhere(") && line.contains(r#""slug:String""#) })
+    );
     let mut expected = BTreeSet::new();
     for definition in parse_schema(&sdl).expect("SDL parses").definitions {
         let TypeSystemDefinition::Type(definition) = definition else {

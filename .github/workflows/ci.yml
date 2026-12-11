@@ -164,6 +164,10 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Require owned lost-response and trusted/untrusted HTTPS regressions
         run: bash scripts/run-owned-s3-security-tests.sh --nextest
+      - name: Run S3 storage unit, core integration, and doc tests
+        run: |
+          cargo nextest run -p graphql-orm-storage --locked --features local,s3 --lib --test storage_core
+          cargo test -p graphql-orm-storage --locked --features local,s3 --doc
       - name: Lint the supported storage target profile
         run: cargo clippy -p graphql-orm-storage --locked --no-default-features --features local,s3,azure --all-targets -- -D warnings
       - name: Document local and S3 storage with warnings denied
@@ -200,7 +204,19 @@ jobs:
           | (binary(=consumer_fixtures) & test(=relationship_capability_fixture::pascal_relationship_semantics_compile_as_a_complete_query_capability))
           | (binary(=consumer_fixtures) & test(=repository_aggregate_consumer_fixture::external_repository_aggregate_consumer_requires_no_direct_graphql_dependency)))'
       - run: cargo test -p graphql-orm --doc
+      - name: Check explicit chrono host support on SQLite
+        run: |
+          cargo nextest run -p graphql-orm --locked --features chrono,time --test temporal_bind_compatibility
+          cargo nextest run -p graphql-orm --locked --features chrono,time --test sqlite_sql_and_metadata_contracts temporal_engine_compatibility::
+        # The default lane above verifies the missing-feature diagnostic.
+      - run: cargo nextest run -p graphql-orm --locked --features chrono,time --test compile_ui chrono_fields_require_explicit_orm_support
       - run: cargo nextest run -p graphql-orm --locked --features time --test time_host_fields --test implicit_timestamp_defaults
+      - name: Check opt-in spatial support on SQLite
+        run: |
+          cargo nextest run -p graphql-orm --locked --features sqlite,spatial --test filter_spatial_and_redaction_contracts --test sqlite_sql_and_metadata_contracts --test sqlite_query_inputs --test sqlite_schema_contracts --test sqlite_missing_database
+          cargo nextest run -p graphql-orm --locked --features sqlite,spatial --test compile_ui spatial_field_ui::
+          cargo clippy -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features sqlite,spatial --all-targets -- -D warnings
+          RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features sqlite,spatial --no-deps
       - run: cargo nextest run -p graphql-orm --no-default-features --features sqlite,router-protocol --test federation_entity_keys_contract --test operation_catalog_sdl_conformance --test sqlite_input_disclosure
       - run: cargo nextest run -p graphql-orm --no-default-features --features sqlite --test federation_entity_keys_case_features
         env:
@@ -250,6 +266,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
+        with:
+          components: clippy
       - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       # Keep the fixture binaries sequential because they share target/fixtures.
@@ -257,6 +275,10 @@ jobs:
       - run: cargo nextest run -p graphql-orm --test cross_crate_fixtures
       - name: Check backup adapter backend selection
         run: bash scripts/check-backup-backend-fixture.sh
+      - name: Test and lint AI backup restore preflight end-to-end fixture
+        run: |
+          cargo test --manifest-path crates/graphql-orm/tests/fixtures/ai-backup-preflight/Cargo.toml --target-dir target/fixtures --locked
+          cargo clippy --manifest-path crates/graphql-orm/tests/fixtures/ai-backup-preflight/Cargo.toml --target-dir target/fixtures --locked --all-targets -- -D warnings
       - name: Run the graphql-orm-usage skill examples and behaviour contract
         run: cargo test --manifest-path skills/verify/Cargo.toml --target-dir target/fixtures --locked
 
@@ -301,13 +323,28 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Compile and lint every backend target
         run: |
-          for backend in postgres mssql sqlite,mssql; do
+          for backend in postgres mssql sqlite,mssql postgres,spatial mssql,spatial; do
             cargo clippy -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features "$backend" --all-targets -- -D warnings
           done
+      - name: Check opt-in spatial support on PostgreSQL and SQL Server
+        run: |
+          cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::
+          cargo nextest run -p graphql-orm --locked --no-default-features --features postgres,spatial --test spatial_fields
+          cargo nextest run -p graphql-orm --locked --no-default-features --features postgres,spatial --test compile_ui spatial_field_ui::
+          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql,spatial --test compile_ui spatial_field_ui::
       - name: Type write admissions by backend (compile-only, #921)
         run: |
           cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite,postgres --test compile_ui write_pipeline_ui::
       - run: cargo nextest run -p graphql-orm --no-default-features --features postgres --test federation_entity_keys_postgres --test zero_public_write_inputs_backends
+      - name: Verify generated default sorts on native backends
+        run: |
+          for backend in postgres mssql; do
+            cargo nextest run -p graphql-orm --locked --no-default-features --features "$backend" --test runtime_record_contracts --test runtime_default_sort
+          done
+          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --test compile_ui default_sort_ui::
+          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --test compile_ui mssql_search_ui::
+          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --test compile_ui mssql_temporal_column_ui::
+          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql,chrono,time --test compile_ui mssql_temporal_column_ui::a_chrono_type_name_cannot_exempt_a_different_resolved_type
       - name: Verify nested create on owned PostgreSQL
         run: |
           cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test nested_create --run-ignored all
@@ -354,6 +391,14 @@ jobs:
         run: cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test host_timestamps --run-ignored ignored-only
       - name: Execute the private PostgreSQL host timestamp consumer
         run: cargo test --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test host_timestamps -- --ignored --test-threads=1
+      - name: Check explicit chrono host support on PostgreSQL and SQL Server
+        run: |
+          for backend in postgres mssql; do
+            cargo test -p graphql-orm --locked --no-default-features --features "$backend" --test compile_ui chrono_fields_require_explicit_orm_support
+            cargo test -p graphql-orm --locked --no-default-features --features "$backend,chrono,time" --test compile_ui chrono_fields_require_explicit_orm_support
+          done
+          cargo test -p graphql-orm --locked --no-default-features --features postgres,chrono --test temporal_bind_compatibility -- --include-ignored --test-threads=1
+          cargo test -p graphql-orm --locked --no-default-features --features mssql,chrono --lib chrono
       - name: Check standalone MSSQL builds for both TLS selections
         run: |
           for backend in mssql mssql-rustls; do
@@ -604,6 +649,7 @@ jobs:
           GRAPHQL_ORM_ARGUMENT_CASE: PascalCase
           GRAPHQL_ORM_FIELD_CASE: PascalCase
       - run: cargo clippy -p graphql-orm-ai --all-targets --features provider-openai,provider-anthropic,provider-xai,provider-ollama,provider-openai-compatible,provider-chat-completions,local-harness -- -D warnings
+      - run: cargo clippy -p graphql-orm-ai --all-targets --features provider-codex-app-server,tool-media-image -- -D warnings
       - run: cargo clippy -p graphql-orm-operation-catalog -p graphql-orm-ai-tool-profiles --all-targets -- -D warnings
       - run: cargo nextest run -p graphql-orm-ai-harnesses --locked
       - run: cargo nextest run -p graphql-orm-ai-harnesses --locked --features local-transcript-scan
@@ -617,6 +663,7 @@ jobs:
       - run: cargo clippy -p graphql-orm-ai-harnesses --all-targets --locked -- -D warnings
       - run: cargo clippy -p graphql-orm-ai-harnesses --all-targets --locked --features local-transcript-scan -- -D warnings
       - run: RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-ai -p graphql-orm-ai-harnesses -p graphql-orm-operation-catalog -p graphql-orm-ai-tool-profiles --features graphql-orm-ai/provider-openai,graphql-orm-ai/provider-anthropic,graphql-orm-ai/provider-xai,graphql-orm-ai/provider-ollama,graphql-orm-ai/provider-openai-compatible,graphql-orm-ai/provider-chat-completions,graphql-orm-ai/local-harness,graphql-orm-ai-harnesses/local-transcript-scan --no-deps
+      - run: RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-ai --features tool-media-image --no-deps --locked
 
   ai-provider-tls:
     if: github.event_name != 'schedule'
@@ -753,7 +800,9 @@ jobs:
       - name: Check standalone library graphs without dev-dependency feature unification
         run: |
           cargo check -p graphql-orm-ai --no-default-features --features postgres,provider-openai --locked
+          cargo check -p graphql-orm-ai --no-default-features --features postgres,tool-media-image --locked
           cargo check -p graphql-orm-ai --no-default-features --features mssql --locked
+          cargo check -p graphql-orm-ai --no-default-features --features mssql,tool-media-image --locked
           cargo check -p graphql-orm-ai --no-default-features --features mssql-rustls --locked
           cargo check -p graphql-orm-ai-harnesses --no-default-features --features mssql-rustls --locked
           cargo check -p graphql-orm-storage --no-default-features --features local,s3,smb,azure --locked

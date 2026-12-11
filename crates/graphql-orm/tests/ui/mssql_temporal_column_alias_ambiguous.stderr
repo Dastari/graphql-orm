@@ -1,0 +1,6 @@
+error: SQL Server writable date-annotated field needs its physical column type. Add #[graphql_orm(mssql_type = "DATETIME2")] or the actual temporal type, or #[graphql_orm(mssql_type = "NVARCHAR(MAX)")] for text storage
+  --> tests/ui/mssql_temporal_column_alias_ambiguous.rs:10:5
+   |
+10 | /     #[filterable(type = "date")]
+11 | |     stamp: Option<LegacyStamp>,
+   | |______________________________^

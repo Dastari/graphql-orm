@@ -12,7 +12,9 @@ use crate::{
 
 use super::*;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn exact_aggregate_disclosure(
+    schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
     entity_name: &str,
     groups_field: &str,
@@ -34,7 +36,7 @@ pub(super) fn exact_aggregate_disclosure(
         if !field.groupable {
             return Err(input_error("aggregate grouping field is unavailable"));
         }
-        ensure_aggregate_field_exportable(field)?;
+        ensure_aggregate_field_exportable(schema, &entity.entity_name, field)?;
         group_classification = Some(
             group_classification
                 .unwrap_or(DataClassification::Public)
@@ -61,7 +63,7 @@ pub(super) fn exact_aggregate_disclosure(
                     .as_str()
                     .ok_or_else(|| input_error("aggregate metric field is invalid"))?;
                 let field = aggregate_semantic_field(entity, selected)?;
-                ensure_aggregate_field_exportable(field)?;
+                ensure_aggregate_field_exportable(schema, &entity.entity_name, field)?;
                 if !field.aggregate_operators.contains(&operator) {
                     return Err(input_error("aggregate metric operator is unavailable"));
                 }
@@ -196,9 +198,12 @@ pub(super) fn aggregate_semantic_field<'a>(
 }
 
 pub(super) fn ensure_aggregate_field_exportable(
+    schema: &FinishedSchema,
+    entity: &str,
     field: &GraphqlSemanticFieldMetadata,
 ) -> Result<(), AiError> {
-    if field.export != GraphqlSemanticExport::Exportable
+    if !schema.field_visible(entity, field)
+        || field.export != GraphqlSemanticExport::Exportable
         || field.classification == GraphqlSemanticClassification::Secret
     {
         return Err(input_error("aggregate selected a hidden field"));

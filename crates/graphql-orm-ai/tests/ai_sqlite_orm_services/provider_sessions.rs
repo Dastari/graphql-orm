@@ -99,17 +99,15 @@ impl CurrentPrincipalResolver for PrincipalResolver {
 }
 
 fn principal(subject: &str) -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: subject.to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec![],
-        scopes: vec![],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata {
-            tenant_id: Some("tenant-provider-session".to_owned()),
-            ..AccessTokenMetadata::default()
-        },
-    })
+    AuthPrincipal::from(
+        AuthUser::new(subject.to_owned(), Uuid::new_v4())
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                tenant_id: Some("tenant-provider-session".to_owned()),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 struct ProviderSessionFixture {
@@ -1350,13 +1348,21 @@ fn catalogue(tools: &[(&str, &str)]) -> AiToolCatalog {
         } else {
             "query Search($term: String!) { records(term: $term) { id } }"
         };
+        let term_type = if *argument_type == "integer" {
+            "Int"
+        } else {
+            "String"
+        };
+        let sdl = format!(
+            "type Query {{ records(term: {term_type}!): [Record!]! }} type Record {{ id: ID! }}"
+        );
         let contract = GraphqlOperationContract::new(
             GraphqlExecutionTargetId::parse("application").unwrap(),
-            "schema-v1",
+            finished_schema_fingerprint(&sdl),
             "Search",
             document,
             "records-v1",
-            disclosure.fingerprint.clone(),
+            disclosure.fingerprint().to_owned(),
         )
         .unwrap();
         let tool = AiToolDescriptor::new(
@@ -1373,7 +1379,9 @@ fn catalogue(tools: &[(&str, &str)]) -> AiToolCatalog {
         .unwrap()
         .with_result_projection("records-v1")
         .with_graphql_contract(contract);
-        catalog.register_with_disclosure(tool, disclosure).unwrap();
+        catalog
+            .register_with_disclosure(&sdl, tool, disclosure)
+            .unwrap();
     }
     catalog
 }

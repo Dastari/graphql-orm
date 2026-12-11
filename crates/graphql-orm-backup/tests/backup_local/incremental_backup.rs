@@ -374,11 +374,14 @@ impl BackupObjectIndex for MockObjectIndex {
             .await
     }
 
-    async fn objects_from_full_export(
+    async fn start_full_export_object_collection(
         &self,
-        _: &[graphql_orm_backup::BackupTableExport],
-    ) -> Result<Vec<BackupObjectRef>, BackupError> {
-        self.list_objects_for_full_backup().await
+    ) -> Result<Box<dyn graphql_orm_backup::FullExportObjectCollector>, BackupError> {
+        Ok(Box::new(
+            graphql_orm_backup::StaticFullExportObjectCollector::new(
+                self.list_objects_for_full_backup().await?,
+            ),
+        ))
     }
 
     async fn list_objects_for_full_backup(&self) -> Result<Vec<BackupObjectRef>, BackupError> {
@@ -460,6 +463,17 @@ impl MockDatabase {
 
 #[async_trait]
 impl GraphqlOrmBackupAdapter for MockDatabase {
+    fn backup_metadata(&self) -> Result<std::collections::BTreeMap<String, String>, BackupError> {
+        Ok(std::collections::BTreeMap::new())
+    }
+
+    fn validate_restore_metadata(
+        &self,
+        _metadata: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), BackupError> {
+        Ok(())
+    }
+
     async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
         Ok(GraphqlOrmBackupSchema {
             backend: "sqlite".to_string(),
@@ -472,8 +486,14 @@ impl GraphqlOrmBackupAdapter for MockDatabase {
         Ok(self.restored_full().is_empty() && self.restored_incremental().is_empty())
     }
 
-    async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError> {
-        Ok(self.full_tables.clone())
+    async fn export_full(
+        &self,
+        sink: &mut dyn graphql_orm_backup::BackupTableExportSink,
+    ) -> Result<(), BackupError> {
+        for table in &self.full_tables {
+            sink.write_table(table.clone()).await?;
+        }
+        Ok(())
     }
 
     async fn export_incremental(
@@ -490,13 +510,19 @@ impl GraphqlOrmBackupAdapter for MockDatabase {
     async fn restore_full(
         &self,
         _backup_schema: GraphqlOrmBackupSchema,
-        export: Vec<BackupTableExport>,
+        source: &mut dyn graphql_orm_backup::BackupTableExportSource,
         _context: RestoreContext,
     ) -> Result<(), BackupError> {
+        let mut tables = Vec::new();
+        for name in source.table_names() {
+            if let Some(table) = source.take_table(&name).await? {
+                tables.push(table);
+            }
+        }
         self.restored_full
             .lock()
             .expect("restored full lock")
-            .extend(export);
+            .extend(tables);
         Ok(())
     }
 
@@ -769,7 +795,7 @@ async fn uncompressed_stage_lengths(repository: &LocalBackupRepository, id: Uuid
 }
 
 #[tokio::test]
-async fn stage_budget_accumulates_across_full_payloads_before_any_apply() {
+async fn stage_budget_accumulates_across_streamed_full_payloads_and_fails_closed() {
     use graphql_orm_backup::{BackupByteLimit, BackupCapacityLimits};
     let temp = TempDir::new().expect("owned repository");
     let repository = LocalBackupRepository::new(temp.path())
@@ -798,6 +824,20 @@ async fn stage_budget_accumulates_across_full_payloads_before_any_apply() {
             ..BackupCapacityLimits::default()
         });
     let target = MockDatabase::empty_restore_target();
+    let dry_error = restore_snapshot(&limited, &target, full_id(), RestoreContext::dry_run())
+        .await
+        .expect_err("dry-run aggregate stage limit");
+    let BackupError::RestoreStageFailed {
+        progress: dry_progress,
+        source: dry_source,
+    } = dry_error
+    else {
+        panic!("typed capacity progress");
+    };
+    assert_eq!(dry_progress.phase, RestoreFailurePhase::Preparation);
+    assert!(!dry_progress.target_may_have_changed());
+    assert!(matches!(*dry_source, BackupError::CapacityExceeded { .. }));
+
     let error = restore_snapshot(
         &limited,
         &target,
@@ -809,8 +849,10 @@ async fn stage_budget_accumulates_across_full_payloads_before_any_apply() {
     let BackupError::RestoreStageFailed { progress, source } = error else {
         panic!("typed capacity progress");
     };
-    assert_eq!(progress.phase, RestoreFailurePhase::Preparation);
-    assert!(!progress.target_may_have_changed());
+    // Streaming full restore already yielded the first table before the second
+    // table crossed `stage_bytes`, so apply-phase uncertainty is reported.
+    assert_eq!(progress.phase, RestoreFailurePhase::Apply);
+    assert!(progress.target_may_have_changed());
     assert!(matches!(*source, BackupError::CapacityExceeded { .. }));
     assert!(target.restored_full().is_empty());
     let exact = repository.with_capacity_limits(BackupCapacityLimits {
@@ -893,6 +935,103 @@ async fn stage_budget_resets_between_manifests_and_later_capacity_failure_report
     assert!(matches!(*source, BackupError::CapacityExceeded { .. }));
     assert!(dry.restored_full().is_empty());
     assert!(dry.restored_incremental().is_empty());
+}
+
+#[tokio::test]
+async fn incremental_backup_enforces_parent_metadata_equality() {
+    use graphql_orm_backup::{
+        BackupSnapshotConfig, create_full_backup_with_config, create_incremental_backup_with_config,
+    };
+
+    let temp = TempDir::new().expect("owned repository");
+    let repository = LocalBackupRepository::new(temp.path())
+        .with_manifest_authenticator(test_manifest_authenticator());
+    let source = MockDatabase::with_full(vec![BackupTableExport {
+        table_name: "users".to_string(),
+        rows: vec![backup_row("users", "1", "Ada")],
+    }]);
+
+    // 1. Legacy full backup with no metadata -> incremental that enables metadata must fail.
+    create_full_backup(&repository, &source, &MockObjectIndex, full_request())
+        .await
+        .expect("full backup without metadata");
+
+    let inc_source = MockDatabase::with_incremental(sample_changes());
+    let enabled_config = BackupSnapshotConfig::new().with_metadata_entry(
+        "com.example.module/schema-identity",
+        r#"{"version":"1.0.0"}"#,
+    );
+    let err = create_incremental_backup_with_config(
+        &repository,
+        &inc_source,
+        &MockObjectIndex,
+        incremental_request(full_id()),
+        &enabled_config,
+    )
+    .await
+    .expect_err("enabling metadata on an existing chain must require a new full backup");
+    assert!(
+        matches!(err, BackupError::InvalidManifestChain { .. }),
+        "expected InvalidManifestChain, got {err:?}"
+    );
+
+    // 2. New full backup with metadata -> incremental with identical metadata succeeds.
+    let full_v2_id = Uuid::parse_str("33333333-3333-4333-8333-333333333333").expect("uuid");
+    let mut full_v2_req = full_request();
+    full_v2_req.snapshot_id = full_v2_id;
+    let full_v2 = create_full_backup_with_config(
+        &repository,
+        &source,
+        &MockObjectIndex,
+        full_v2_req,
+        &enabled_config,
+    )
+    .await
+    .expect("full backup with metadata");
+    assert_eq!(
+        full_v2
+            .manifest
+            .metadata
+            .get("com.example.module/schema-identity")
+            .map(String::as_str),
+        Some(r#"{"version":"1.0.0"}"#)
+    );
+
+    let inc_v2_id = Uuid::parse_str("44444444-4444-4444-8444-444444444444").expect("uuid");
+    let mut inc_v2_req = incremental_request(full_v2_id);
+    inc_v2_req.snapshot_id = inc_v2_id;
+    let inc_v2 = create_incremental_backup_with_config(
+        &repository,
+        &inc_source,
+        &MockObjectIndex,
+        inc_v2_req,
+        &enabled_config,
+    )
+    .await
+    .expect("incremental with matching metadata must succeed");
+    assert_eq!(inc_v2.manifest.metadata, full_v2.manifest.metadata);
+
+    // 3. Changing metadata on the next incremental must fail closed.
+    let inc_v3_id = Uuid::parse_str("55555555-5555-4555-8555-555555555555").expect("uuid");
+    let mut inc_v3_req = incremental_request(inc_v2_id);
+    inc_v3_req.snapshot_id = inc_v3_id;
+    let changed_config = BackupSnapshotConfig::new().with_metadata_entry(
+        "com.example.module/schema-identity",
+        r#"{"version":"1.1.0"}"#,
+    );
+    let err = create_incremental_backup_with_config(
+        &repository,
+        &inc_source,
+        &MockObjectIndex,
+        inc_v3_req,
+        &changed_config,
+    )
+    .await
+    .expect_err("changing metadata across an incremental chain must be rejected");
+    assert!(
+        matches!(err, BackupError::InvalidManifestChain { .. }),
+        "expected InvalidManifestChain, got {err:?}"
+    );
 }
 
 fn test_manifest_authenticator() -> graphql_orm_backup::ManifestAuthenticator {

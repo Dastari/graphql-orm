@@ -1871,7 +1871,7 @@ mod security_ir_and_backup {
         dest.restore_backup_rows(
             &src_schema,
             &dest_schema,
-            &rows_by_table,
+            &mut rows_by_table,
             &RestoreContext::empty_database(),
         )
         .await

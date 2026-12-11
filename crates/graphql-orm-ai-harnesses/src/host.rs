@@ -821,10 +821,11 @@ impl AiHarnessMaintenanceService for LocalHarnessControlPlaneHost {
         // standalone binary under a custom CODEX_HOME/GROK_HOME; post-update
         // verification fails closed if the configured executable did not
         // change). Mise updaters receive an explicit minimal system PATH.
+        let registered_profile_keys = self.registry.profile_env_keys();
         let request = AiHarnessCommandRequest {
             executable: verified_updater,
             args: plan.args().to_vec(),
-            env: updater_env(before.install_origin),
+            env: updater_env(before.install_origin, &config, &registered_profile_keys)?,
             current_dir: None,
             timeout: self.limits.update_timeout,
             maximum_stdout_bytes: self.limits.maximum_stdout_bytes,

@@ -457,19 +457,45 @@ pub(crate) async fn legacy_approval_upgrade(database: &Database<AiOrmBackend>) {
                 .expect("verify plain legacy approval lookup index");
             assert!(options.allow_destructive);
         } else {
-            let error = plan.expect_err("planning must refuse the same-named opaque index");
-            assert!(
-                error.to_string().contains("opaque catalog metadata"),
-                "{error}"
-            );
-            assert_ne!(
-                Some(catalog_fixture.stable_hash()),
-                upgrade.source_schema_hash
-            );
-            assert_eq!(
-                live_schema(database).await.stable_hash(),
-                catalog_fixture.stable_hash()
-            );
+            #[cfg(not(feature = "_mssql"))]
+            {
+                let error = plan.expect_err("planning must refuse the same-named opaque index");
+                assert!(
+                    error.to_string().contains("opaque catalog metadata"),
+                    "{error}"
+                );
+                assert_ne!(
+                    Some(catalog_fixture.stable_hash()),
+                    upgrade.source_schema_hash
+                );
+                assert_eq!(
+                    live_schema(database).await.stable_hash(),
+                    catalog_fixture.stable_hash()
+                );
+            }
+            #[cfg(feature = "_mssql")]
+            {
+                let plan = plan.expect("covering approval index plans a destructive replacement");
+                assert_eq!(plan.source_schema_hash, Some(catalog_fixture.stable_hash()));
+                assert_ne!(plan.source_schema_hash, upgrade.source_schema_hash);
+                assert!(plan.steps.iter().any(|step| {
+                    step.risk == MigrationRisk::Destructive
+                        && matches!(
+                            &step.step,
+                            MigrationStep::DropIndex { table_name, index_name }
+                                if table_name == TABLE && index_name == LEGACY_NAME
+                        )
+                }));
+                let options = module
+                    .admit_index_replacements_with_live_schema(
+                        database,
+                        &plan,
+                        ApplyOptions::default(),
+                    )
+                    .await
+                    .expect("inspect covering approval index catalog fixture");
+                assert!(!options.allow_destructive, "{suffix}");
+            }
         }
     }
 

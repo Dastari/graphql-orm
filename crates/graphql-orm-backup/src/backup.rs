@@ -1,4 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    future::Future,
+    pin::Pin,
+};
 
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
@@ -10,15 +14,15 @@ use graphql_orm_storage::StorageByteStream;
 use crate::{
     BACKUP_FORMAT_VERSION, BackupByteLimit, BackupCapacityLimitKind, BackupCapacityLimits,
     BackupChangeAction, BackupChangeExport, BackupError, BackupKind, BackupObjectIndex,
-    BackupRepository, BackupSnapshotManifest, BackupTombstone, DatabaseBackupManifest,
-    GraphqlOrmBackupAdapter, GraphqlOrmBackupSchema, ObjectBackupEntry, RepositoryLock,
-    RepositoryLockOptions, TableBackupEntry, authenticate_manifest,
+    BackupRepository, BackupSnapshotManifest, BackupTableExport, BackupTableExportSink,
+    BackupTombstone, DatabaseBackupManifest, FullExportObjectCollector, GraphqlOrmBackupAdapter,
+    GraphqlOrmBackupSchema, ObjectBackupEntry, RepositoryLock, RepositoryLockOptions,
+    TableBackupEntry, authenticate_manifest,
     manifest::{
         load_manifest_chain_with_identity, required_authenticator, sha256_hex, validate_sha256_hex,
         validate_table_name,
     },
     payload::{check_backup_limit, encode_jsonl_entries},
-    plan_full_backup,
 };
 
 /// Manifest format identifier for newline-delimited JSON database exports.
@@ -107,6 +111,46 @@ impl PartialEq for BackupCancellation {
 
 impl Eq for BackupCancellation {}
 
+/// Extended configuration for [`create_full_backup_with_config`] and
+/// [`create_incremental_backup_with_config`].
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct BackupSnapshotConfig {
+    /// Execution, lock, and cancellation options.
+    pub execution: BackupExecutionOptions,
+    /// Opaque, namespaced key/value metadata recorded in the sealed manifest.
+    pub metadata: BTreeMap<String, String>,
+}
+
+impl BackupSnapshotConfig {
+    /// Creates default snapshot backup configuration.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets execution, lock, and cancellation options.
+    #[must_use]
+    pub fn with_execution_options(mut self, execution: BackupExecutionOptions) -> Self {
+        self.execution = execution;
+        self
+    }
+
+    /// Inserts one opaque, namespaced metadata entry to record in the manifest.
+    #[must_use]
+    pub fn with_metadata_entry(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.metadata.insert(key.into(), value.into());
+        self
+    }
+
+    /// Replaces the metadata entries recorded in the manifest.
+    #[must_use]
+    pub fn with_metadata(mut self, metadata: BTreeMap<String, String>) -> Self {
+        self.metadata = metadata;
+        self
+    }
+}
+
 /// Request metadata for a full backup.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FullBackupRequest {
@@ -178,12 +222,13 @@ pub fn object_content_key(sha256_hex: &str) -> String {
 /// Creates a full snapshot in the repository.
 ///
 /// Under the repository lock it refuses a snapshot id that already has a
-/// manifest or payloads, and checks every database payload against the
-/// repository handle's [`crate::BackupCapacityLimits`] before writing any
-/// payload, so the snapshot can be restored with the same limits. A run that
-/// fails or is cancelled before its manifest write removes the snapshot
-/// payloads it wrote; object blobs it added stay content-addressed and
-/// unreferenced until [`crate::prune`].
+/// manifest or payloads, and streams one table at a time from
+/// [`GraphqlOrmBackupAdapter::export_full`], enforcing the repository handle's
+/// [`crate::BackupCapacityLimits`] on each table and cumulatively across the
+/// stage as payloads are encoded and written so the snapshot can be restored
+/// with the same limits. A run that fails or is cancelled before its manifest
+/// write removes the snapshot payloads it wrote; object blobs it added stay
+/// content-addressed and unreferenced until [`crate::prune`].
 ///
 /// # Errors
 ///
@@ -224,18 +269,138 @@ pub async fn create_full_backup_with_options(
     request: FullBackupRequest,
     options: &BackupExecutionOptions,
 ) -> Result<FullBackupResult, BackupError> {
+    let config = BackupSnapshotConfig::default().with_execution_options(options.clone());
+    create_full_backup_with_config(repository, database, objects, request, &config).await
+}
+
+/// Creates a full snapshot with explicit execution options and optional
+/// opaque, namespaced manifest metadata.
+///
+/// Metadata from [`GraphqlOrmBackupAdapter::backup_metadata`] and
+/// [`BackupSnapshotConfig::metadata`] is merged and validated before acquiring
+/// the repository lock or exporting rows. Conflicting values for the same key
+/// or out-of-bounds entries fail with [`BackupError::InvalidManifestMetadata`].
+///
+/// # Errors
+///
+/// Returns [`BackupError::InvalidManifestMetadata`] if metadata validation
+/// fails, or another [`BackupError`] if planning, encoding, locking, or
+/// repository writes fail.
+pub async fn create_full_backup_with_config(
+    repository: &dyn BackupRepository,
+    database: &dyn GraphqlOrmBackupAdapter,
+    objects: &dyn BackupObjectIndex,
+    request: FullBackupRequest,
+    config: &BackupSnapshotConfig,
+) -> Result<FullBackupResult, BackupError> {
     database.ensure_backup_restore_allowed()?;
     objects.ensure_backup_allowed()?;
+    let metadata =
+        crate::metadata::merge_backup_metadata(database.backup_metadata()?, &config.metadata)?;
     // Refuse before writing payloads that no sealed manifest would reference.
     required_authenticator(repository)?.require_repository_identity()?;
-    let lock = RepositoryLock::acquire_for(repository, &options.lock, "full_backup").await?;
+    let lock =
+        RepositoryLock::acquire_for(repository, &config.execution.lock, "full_backup").await?;
     let snapshot_id = request.snapshot_id;
     let mut write = SnapshotWrite::default();
-    let result =
-        create_full_backup_inner(repository, database, objects, request, options, &mut write).await;
+    let result = create_full_backup_inner(
+        repository,
+        database,
+        objects,
+        request,
+        &config.execution,
+        metadata,
+        &mut write,
+    )
+    .await;
     let result = remove_failed_snapshot(repository, snapshot_id, &write, result).await;
     lock.finish(result, |result| Some(result.manifest.snapshot_id))
         .await
+}
+
+struct StreamingTableUploadSink<'a> {
+    repository: &'a dyn BackupRepository,
+    snapshot_id: Uuid,
+    stage_name: String,
+    limits: BackupCapacityLimits,
+    cancellation: &'a BackupCancellation,
+    object_collector: &'a mut dyn FullExportObjectCollector,
+    exported_tables: HashSet<String>,
+    table_entries: Vec<TableBackupEntry>,
+    row_count: u64,
+    stage_decoded: u64,
+    failure_detail: Option<String>,
+}
+
+impl StreamingTableUploadSink<'_> {
+    async fn write_table_inner(&mut self, table: BackupTableExport) -> Result<(), BackupError> {
+        self.cancellation.check()?;
+        ensure_table_name(self.snapshot_id, &table.table_name)?;
+        if !self.exported_tables.insert(table.table_name.clone()) {
+            return Err(BackupError::InvalidManifestEntry {
+                snapshot_id: self.snapshot_id,
+                reason: format!("table {} is exported more than once", table.table_name),
+            });
+        }
+        self.object_collector.visit_table(&table).await?;
+        let table_row_count = table.rows.len() as u64;
+        let content_key = database_table_key(self.snapshot_id, &table.table_name);
+        let encoded = encode_jsonl_entries(
+            table.rows,
+            content_key.clone(),
+            self.stage_name.clone(),
+            self.limits,
+            self.stage_decoded,
+        )
+        .await?;
+        self.cancellation.check()?;
+        self.repository
+            .put_blob(&content_key, encoded.bytes)
+            .await?;
+        self.stage_decoded = self.stage_decoded.saturating_add(encoded.decoded_bytes);
+        self.row_count += table_row_count;
+        self.table_entries.push(TableBackupEntry {
+            table_name: table.table_name,
+            row_count: table_row_count,
+            content_key,
+            sha256_hex: encoded.sha256_hex,
+        });
+        Ok(())
+    }
+}
+
+impl BackupTableExportSink for StreamingTableUploadSink<'_> {
+    fn write_table<'life0, 'async_trait>(
+        &'life0 mut self,
+        table: BackupTableExport,
+    ) -> Pin<Box<dyn Future<Output = Result<(), BackupError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        if let Some(detail) = &self.failure_detail {
+            let message = format!(
+                "table export sink already failed and cannot accept further tables: {detail}"
+            );
+            return Box::pin(async move { Err(BackupError::Database { message }) });
+        }
+        // Pre-latch a cancellation sentinel before returning the future so
+        // dropping the future (even before its first poll) or unwinding leaves
+        // the sink poisoned. Only a completed `Ok(())` write clears it; an
+        // `Err` replaces it with the underlying error detail.
+        self.failure_detail = Some(format!(
+            "table '{}' write future was cancelled or dropped before completion",
+            table.table_name
+        ));
+        Box::pin(async move {
+            let result = self.write_table_inner(table).await;
+            match &result {
+                Ok(()) => self.failure_detail = None,
+                Err(err) => self.failure_detail = Some(err.to_string()),
+            }
+            result
+        })
+    }
 }
 
 async fn create_full_backup_inner(
@@ -244,6 +409,7 @@ async fn create_full_backup_inner(
     objects: &dyn BackupObjectIndex,
     request: FullBackupRequest,
     options: &BackupExecutionOptions,
+    metadata: BTreeMap<String, String>,
     write: &mut SnapshotWrite,
 ) -> Result<FullBackupResult, BackupError> {
     // Under the lock, refuse a foreign durable identity before exports or payload writes.
@@ -251,58 +417,41 @@ async fn create_full_backup_inner(
     claim_snapshot_id(repository, request.snapshot_id, write).await?;
     options.cancellation.check()?;
     let limits = repository.capacity_limits();
-    let plan = plan_full_backup(database, objects).await?;
-    let mut exported = HashSet::with_capacity(plan.tables.len());
-    for table in &plan.tables {
-        ensure_table_name(request.snapshot_id, &table.table_name)?;
-        // Refused before any write: both exports would share one payload
-        // key.
-        if !exported.insert(table.table_name.as_str()) {
-            return Err(BackupError::InvalidManifestEntry {
-                snapshot_id: request.snapshot_id,
-                reason: format!("table {} is exported more than once", table.table_name),
-            });
-        }
-    }
-    validate_object_refs(request.snapshot_id, &plan.objects)?;
-    check_declared_object_sizes(limits, &plan.objects)?;
-
+    let schema = database.schema_snapshot().await?;
+    let mut object_collector = objects.start_full_export_object_collection().await?;
     let stage_name = format!("snapshots/{}/database", request.snapshot_id);
-    let mut encoded_tables = Vec::with_capacity(plan.tables.len());
-    let mut row_count = 0_u64;
-    let mut stage_decoded = 0_u64;
-    for table in plan.tables {
-        options.cancellation.check()?;
-        let table_row_count = table.rows.len() as u64;
-        let content_key = database_table_key(request.snapshot_id, &table.table_name);
-        let encoded = encode_jsonl_entries(
-            table.rows,
-            content_key.clone(),
-            stage_name.clone(),
-            limits,
-            stage_decoded,
-        )
-        .await?;
-        stage_decoded = stage_decoded.saturating_add(encoded.decoded_bytes);
-        row_count += table_row_count;
-        encoded_tables.push((
-            TableBackupEntry {
-                table_name: table.table_name,
-                row_count: table_row_count,
-                content_key,
-                sha256_hex: encoded.sha256_hex,
-            },
-            encoded.bytes,
-        ));
-    }
-    let mut table_entries = Vec::with_capacity(encoded_tables.len());
-    for (entry, bytes) in encoded_tables {
-        options.cancellation.check()?;
-        repository.put_blob(&entry.content_key, bytes).await?;
-        table_entries.push(entry);
+    let mut sink = StreamingTableUploadSink {
+        repository,
+        snapshot_id: request.snapshot_id,
+        stage_name,
+        limits,
+        cancellation: &options.cancellation,
+        object_collector: object_collector.as_mut(),
+        exported_tables: HashSet::new(),
+        table_entries: Vec::new(),
+        row_count: 0,
+        stage_decoded: 0,
+        failure_detail: None,
+    };
+    database.export_full(&mut sink).await?;
+    let StreamingTableUploadSink {
+        table_entries,
+        row_count,
+        failure_detail,
+        ..
+    } = sink;
+    if let Some(detail) = failure_detail {
+        return Err(BackupError::Database {
+            message: format!("export_full returned Ok after table sink failed: {detail}"),
+        });
     }
 
-    let object_entries = write_object_entries(repository, objects, &plan.objects, options).await?;
+    schema.ensure_canonical_identity_unchanged(database).await?;
+    let object_refs = object_collector.finish().await?;
+    validate_object_refs(request.snapshot_id, &object_refs)?;
+    check_declared_object_sizes(limits, &object_refs)?;
+
+    let object_entries = write_object_entries(repository, objects, &object_refs, options).await?;
     options.cancellation.check()?;
 
     let mut manifest = BackupSnapshotManifest {
@@ -312,9 +461,9 @@ async fn create_full_backup_inner(
         created_at: request.created_at,
         app_id: request.app_id,
         app_version: request.app_version,
-        graphql_orm_schema_version: plan.schema.migration_version,
-        graphql_orm_schema_hash: plan.schema.schema_hash,
-        database_backend: plan.schema.backend,
+        graphql_orm_schema_version: schema.migration_version,
+        graphql_orm_schema_hash: schema.schema_hash,
+        database_backend: schema.backend,
         backup_kind: BackupKind::Full,
         database: DatabaseBackupManifest {
             export_format: DATABASE_EXPORT_FORMAT.to_string(),
@@ -326,6 +475,7 @@ async fn create_full_backup_inner(
         },
         objects: object_entries,
         tombstones: Vec::new(),
+        metadata,
         checksum: String::new(),
         authentication: None,
     };
@@ -380,14 +530,48 @@ pub async fn create_incremental_backup_with_options(
     request: IncrementalBackupRequest,
     options: &BackupExecutionOptions,
 ) -> Result<IncrementalBackupResult, BackupError> {
+    let config = BackupSnapshotConfig::default().with_execution_options(options.clone());
+    create_incremental_backup_with_config(repository, database, objects, request, &config).await
+}
+
+/// Creates an incremental snapshot with explicit execution options and
+/// optional opaque, namespaced manifest metadata.
+///
+/// The merged metadata must match the parent snapshot's metadata; otherwise
+/// creation fails with [`BackupError::InvalidManifestChain`] before exporting
+/// rows or writing payloads.
+///
+/// # Errors
+///
+/// Returns [`BackupError::InvalidManifestMetadata`] if metadata validation
+/// fails, [`BackupError::InvalidManifestChain`] if metadata differs from the
+/// parent chain, or another [`BackupError`] if export, encoding, locking, or
+/// repository writes fail.
+pub async fn create_incremental_backup_with_config(
+    repository: &dyn BackupRepository,
+    database: &dyn GraphqlOrmBackupAdapter,
+    objects: &dyn BackupObjectIndex,
+    request: IncrementalBackupRequest,
+    config: &BackupSnapshotConfig,
+) -> Result<IncrementalBackupResult, BackupError> {
     database.ensure_backup_restore_allowed()?;
     objects.ensure_backup_allowed()?;
+    let metadata =
+        crate::metadata::merge_backup_metadata(database.backup_metadata()?, &config.metadata)?;
     required_authenticator(repository)?.require_repository_identity()?;
-    let lock = RepositoryLock::acquire_for(repository, &options.lock, "incremental_backup").await?;
+    let lock =
+        RepositoryLock::acquire_for(repository, &config.execution.lock, "incremental_backup")
+            .await?;
     let snapshot_id = request.snapshot_id;
     let mut write = SnapshotWrite::default();
     let result = create_incremental_backup_inner(
-        repository, database, objects, request, options, &mut write,
+        repository,
+        database,
+        objects,
+        request,
+        &config.execution,
+        metadata,
+        &mut write,
     )
     .await;
     let result = remove_failed_snapshot(repository, snapshot_id, &write, result).await;
@@ -401,6 +585,7 @@ async fn create_incremental_backup_inner(
     objects: &dyn BackupObjectIndex,
     request: IncrementalBackupRequest,
     options: &BackupExecutionOptions,
+    metadata: BTreeMap<String, String>,
     write: &mut SnapshotWrite,
 ) -> Result<IncrementalBackupResult, BackupError> {
     // Under the lock, refuse a foreign durable identity before exports or payload writes.
@@ -424,7 +609,7 @@ async fn create_incremental_backup_inner(
     )
     .await?;
     let schema = database.schema_snapshot().await?;
-    ensure_extends_parent(&parent_chain, &request, &schema)?;
+    ensure_extends_parent(&parent_chain, &request, &schema, &metadata)?;
     let changes = database
         .export_incremental(request.parent_snapshot_id)
         .await?;
@@ -500,6 +685,7 @@ async fn create_incremental_backup_inner(
         },
         objects: object_entries,
         tombstones,
+        metadata,
         checksum: String::new(),
         authentication: None,
     };
@@ -646,6 +832,7 @@ fn ensure_extends_parent(
     parent_chain: &[BackupSnapshotManifest],
     request: &IncrementalBackupRequest,
     schema: &GraphqlOrmBackupSchema,
+    metadata: &BTreeMap<String, String>,
 ) -> Result<(), BackupError> {
     let parent = parent_chain
         .last()
@@ -665,6 +852,13 @@ fn ensure_extends_parent(
         return Err(BackupError::InvalidManifestChain {
             reason: format!(
                 "{detail}incremental snapshot {} schema hash does not match parent {}; start a new full backup after a schema or change journal key encoding change",
+                request.snapshot_id, parent.snapshot_id
+            ),
+        });
+    } else if &parent.metadata != metadata {
+        return Err(BackupError::InvalidManifestChain {
+            reason: format!(
+                "incremental snapshot {} metadata does not match parent {}; start a new full backup after a metadata change",
                 request.snapshot_id, parent.snapshot_id
             ),
         });
@@ -712,7 +906,7 @@ fn ensure_table_name(snapshot_id: Uuid, table_name: &str) -> Result<(), BackupEr
     })
 }
 
-/// Refuses object references that restore could not accept, before any write.
+/// Refuses object references that restore could not accept, before object writes or manifest commit.
 fn validate_object_refs(
     snapshot_id: Uuid,
     object_refs: &[crate::BackupObjectRef],

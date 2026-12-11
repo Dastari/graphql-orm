@@ -94,6 +94,10 @@ where
         runtime: bool,
         row: Option<&T>,
     ) -> async_graphql::Result<()> {
+        if row.is_none() {
+            B::validate_keyset_order(db.pool(), order)
+                .map_err(OrmPublicError::into_graphql_error)?;
+        }
         for part in order {
             let (api_name, policy, graphql_readable) = if runtime {
                 let field = T::KEYSET_FIELDS

@@ -456,7 +456,7 @@ fn generated_profiles_bind_the_current_operation_catalog_and_register() {
     )]);
     let mut builder = AiGraphqlToolManifestBuilder::new("records-service", target(), &sdl).unwrap();
     builder
-        .add_generated_profile(profile, catalog, &AdmitGenerated)
+        .add_generated_profile(profile.clone(), catalog, &AdmitGenerated)
         .unwrap();
     let manifest = builder.build().unwrap();
     assert!(
@@ -470,9 +470,84 @@ fn generated_profiles_bind_the_current_operation_catalog_and_register() {
     );
     let mut tools = AiToolCatalog::new();
     manifest
-        .register_into(&mut tools, catalog, &AdmitGenerated)
+        .register_into(&sdl, &mut tools, catalog, &AdmitGenerated)
         .unwrap();
     assert_eq!(tools.descriptors().count(), 1);
+
+    let mut via_alias = AiToolCatalog::new();
+    manifest
+        .register_into_with_finished_schema(&sdl, &mut via_alias, catalog, &AdmitGenerated)
+        .unwrap();
+    assert_eq!(via_alias.descriptors().count(), 1);
+
+    let argument = format!(
+        "{}: {}",
+        id_argument.graphql_name(),
+        id_argument.graphql_type()
+    );
+    let marked_sdl = sdl.replacen(&argument, &format!("{argument} @transientInput"), 1);
+    let mut current =
+        AiGraphqlToolManifestBuilder::new("records-service", target(), &marked_sdl).unwrap();
+    assert!(
+        current
+            .add_generated_profile(profile, catalog, &AdmitGenerated)
+            .is_err()
+    );
+
+    // Model a manifest written by a compiler that ignores the marker but
+    // still fingerprints the complete SDL. Every other binding is correct.
+    let mut legacy = manifest.clone();
+    legacy.finished_schema_fingerprint = finished_schema_fingerprint(&marked_sdl);
+    for entry in &mut legacy.entries {
+        let mut contract = entry.descriptor.graphql_contract.clone().unwrap();
+        contract.schema_fingerprint = legacy.finished_schema_fingerprint.clone();
+        entry.descriptor = entry.descriptor.clone().with_graphql_contract(contract);
+    }
+    legacy.fingerprint = canonical_json_hash(&serde_json::json!({
+        "format": "graphql-orm-ai-graphql-tool-manifest-v1",
+        "version": legacy.version,
+        "subgraph_id": legacy.subgraph_id,
+        "finished_schema_fingerprint": legacy.finished_schema_fingerprint,
+        "entries": legacy.entries,
+    }));
+
+    let expected = format!(
+        "GraphQL tool document maps a transient argument at Query.{}",
+        operation.field_name()
+    );
+    let mut refused = AiToolCatalog::new();
+    let entry = &legacy.entries[0];
+    for refusal in [
+        legacy.register_into(&marked_sdl, &mut refused, catalog, &AdmitGenerated),
+        legacy.register_into_with_finished_schema(
+            &marked_sdl,
+            &mut refused,
+            catalog,
+            &AdmitGenerated,
+        ),
+        refused.register_generated_with_disclosure(
+            &marked_sdl,
+            entry.descriptor.clone(),
+            entry.disclosure_schema.clone(),
+            catalog,
+            &AdmitGenerated,
+        ),
+        AiGraphqlToolManifest::from_extension_payload(
+            legacy.extension_payload().unwrap(),
+            &marked_sdl,
+        )
+        .map(|_| ()),
+        AiGraphqlToolManifestSet::aggregate(
+            [legacy],
+            &BTreeMap::from([("records-service".to_owned(), marked_sdl)]),
+        )
+        .map(|_| ()),
+    ] {
+        assert!(
+            matches!(refusal, Err(AiError::InvalidConfiguration(message)) if message == expected)
+        );
+    }
+    assert_eq!(refused.descriptors().count(), 0);
 
     let manifests = AiGraphqlToolManifestSet::aggregate(
         [manifest],
@@ -587,9 +662,11 @@ fn manifest_wire_versions_schema_drift_and_duplicate_federated_roots_fail_closed
         AiGraphqlToolManifestBuilder::new("records-service", target(), CUSTOM_SDL).unwrap();
     builder.add_custom_profile(count_profile()).unwrap();
     let manifest = builder.build().unwrap();
-    let round_trip =
-        AiGraphqlToolManifest::from_extension_payload(manifest.extension_payload().unwrap())
-            .unwrap();
+    let round_trip = AiGraphqlToolManifest::from_extension_payload(
+        manifest.extension_payload().unwrap(),
+        CUSTOM_SDL,
+    )
+    .unwrap();
     assert_eq!(round_trip, manifest);
     assert!(
         manifest
@@ -604,7 +681,7 @@ fn manifest_wire_versions_schema_drift_and_duplicate_federated_roots_fail_closed
 
     let mut unsupported = manifest.extension_payload().unwrap();
     unsupported["version"] = serde_json::json!(99);
-    assert!(AiGraphqlToolManifest::from_extension_payload(unsupported).is_err());
+    assert!(AiGraphqlToolManifest::from_extension_payload(unsupported, CUSTOM_SDL).is_err());
 
     let mut second_builder =
         AiGraphqlToolManifestBuilder::new("secondary-service", target(), CUSTOM_SDL).unwrap();
@@ -659,6 +736,16 @@ fn mutations_are_absent_by_default_and_require_supervised_construction() {
         AiGraphqlToolManifestBuilder::new("records-service", target(), CUSTOM_SDL).unwrap();
     builder.add_custom_profile(mutation).unwrap();
     let manifest = builder.build().unwrap();
+    let mut tools = AiToolCatalog::new();
+    manifest
+        .register_into(
+            CUSTOM_SDL,
+            &mut tools,
+            generated_surface::graphql_orm_operation_catalog(),
+            &AdmitGenerated,
+        )
+        .unwrap();
+    assert_eq!(tools.descriptors().count(), 1);
     let descriptor = &manifest.entries[0].descriptor;
     assert_eq!(descriptor.operation_kind, AiToolOperationKind::Mutation);
     assert_eq!(descriptor.maturity, ToolMaturity::SupervisedWrite);

@@ -3,12 +3,1566 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-10
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.324.0: promote `next/breaking` with `agql-auth` `v0.28.1` and breaking batch (#1119)
+
+**Action needed** when upgrading from `workspace-2026.12.10.4` (`graphql-orm`
+`0.323.0`, `graphql-orm-ai` `0.397.0`, `graphql-orm-backup` `0.40.0`,
+`graphql-orm-storage` `0.33.0`, `graphql-orm-router` `0.31.0`).
+
+This promotion merges `main` (`48cec4b4d753`) into `next/breaking`
+(`6cc1f1dba76e`) and ships all accumulated breaking changes at:
+`graphql-orm` / `graphql-orm-macros` `0.324.0`, `graphql-orm-operation-catalog`
+`0.24.0`, `graphql-orm-storage` `0.34.0`, `graphql-orm-backup` `0.44.0`,
+`graphql-orm-ai-tool-profiles` `0.53.0`, `graphql-orm-ai` `0.398.0`,
+`graphql-orm-ai-harnesses` `0.7.0`, `graphql-orm-router-protocol` `0.7.0`, and
+`graphql-orm-router` `0.34.0`.
+
+- Align direct `agql-auth` dependencies on `tag = "v0.28.1", version = "0.28.1"`
+  (commit `1ea36861b9d0e553524dbfde36fb170d181d4045`, `jsonwebtoken 12`) and
+  follow every **Action needed** section below in the breaking release batch.
+- Apply `graphql-orm-ai` schema module version **`0.92.0`** (advancing from
+  `main` `0.91.0` to add nullable `provider_tool_id` and
+  `provider_tool_fingerprint` columns on `graphql_orm_ai_tool_calls`).
+- All non-breaking `main` features through `workspace-2026.12.10.4` remain
+  intact, including `compose_schema_roots!`, `SortNormalizer` /
+  `IpAddrSortNormalizer`, opt-in `mssql-rustls`, SQLite rebuild
+  `foreign_key_check` scoping, static SQL templates, hoisted write pipelines,
+  and `serde >= 1.0.230`.
+
+## Breaking release (unreleased)
+
+### Adopt `agql-auth` `v0.28.1` (#1119)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.313.0,
+`graphql-orm-ai` 0.209.0, `graphql-orm-ai-harnesses` 0.7.0, and
+`graphql-orm-router` 0.34.0 for hosts with direct `agql-auth` dependencies.
+`agql-auth` `v0.28.1` is an additive patch release on top of `v0.28.0` with
+zero breaking API changes vs `v0.28.0`. No database or AI schema-module
+migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+1. **Align direct `agql-auth` dependencies and lockfiles:**
+
+   ```toml
+   agql-auth = { git = "https://github.com/Dastari/agql-auth.git", tag = "v0.28.1", version = "0.28.1" }
+   ```
+
+   Tag `v0.28.1` peels to full commit
+   `1ea36861b9d0e553524dbfde36fb170d181d4045`. Refresh your root and any nested
+   `Cargo.lock` files so the host, ORM, AI, AI harnesses, and router resolve one
+   `agql-auth` type universe.
+
+2. **Notable additive changes in `agql-auth` `v0.28.1`:**
+   - `RecentMfaPolicy` accepts host-accepted MFA assurance when `methods`
+     (`amr`) is empty as long as a validated `acr` or `context` is recorded
+     (while continuing to fail closed when `methods` is empty and both `acr`
+     and `context` are `None`), and `AuthService::step_up_session` validates
+     `SessionAssurance` before checking non-empty evidence.
+   - Phase 0 post-quantum crypto-agility: RFC 9964 mixed-JWKS tolerance
+     (`kty: "AKP"`), `HS384`/`HS512` (`StaticHs384Key`, `StaticHs512Key`,
+     `AccessTokenValidatorBuilder::{hs384_secret, hs512_secret, accept_hmac}`),
+     and RFC 6238 SHA-256/SHA-512 TOTP (`TotpAlgorithm`).
+   - Dependency hygiene: `serde_json 1.0.157`, `serde 1.0.230`, direct
+     `base64 0.23.1` (unifying with `jsonwebtoken 12`), and `uuid 1.29.3`.
+
+### Sync main (`workspace-2026.12.07.4`) into the breaking release
+
+**No action** beyond the breaking-release sections below and the synced `main`
+entries (`0.289.0`–`0.311.0`).
+
+- `graphql-orm` and `graphql-orm-macros` advance to **`0.312.0`** (above `main`
+  `0.311.0` and previous `next/breaking` `0.304.0`).
+- Companion packages advance to strictly exceed both lines where published
+  source changed: `graphql-orm-storage` **`0.34.0`**,
+  `graphql-orm-ai-tool-profiles` **`0.53.0`**, `graphql-orm-ai` **`0.208.0`**
+  (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`), `graphql-orm-ai-harnesses`
+  **`0.6.0`**, and `graphql-orm-router` **`0.33.0`**. Unchanged packages retain
+  their versions (`graphql-orm-operation-catalog` `0.24.0`, `graphql-orm-backup`
+  `0.44.0`, `graphql-orm-router-protocol` `0.7.0`).
+- Preserves all `next/breaking` breaking changes (`agql-auth` `v0.28.0` /
+  `jsonwebtoken = "=12.0.0"`, opt-in `spatial` feature gating, `#542` MSSQL
+  search and legacy attribute compile-time rejections, `#1035` `tool-media-image`,
+  `storage` `SecretString`, streaming backup restore) propagated cleanly across
+  `main`'s decomposed `migrations/`, `query/`, `authorized_pagination/`,
+  `core/`, `entity/`, `operations/`, and `query_plans/` submodules, alongside
+  `main`'s `serde_json 1.0.157` update (`RUSTSEC-2026-0649`,
+  `RUSTSEC-2026-0650`), `#1171`, `#1179`, `#1140`, `#724`, and `#771`.
+
+### Adopt `agql-auth` `v0.28.0` and `jsonwebtoken` 12 (#1119)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.304.0 (skipping
+`0.298.0`–`0.303.0` on `main`), `graphql-orm-ai` 0.207.0,
+`graphql-orm-ai-harnesses` 0.5.0 (skipping `0.4.0` on `main`), and
+`graphql-orm-router` 0.32.0 (skipping `0.31.0` on `main`) for every host with
+direct `agql-auth` or `jsonwebtoken` dependencies or custom
+`CurrentPrincipalResolver` / `RefreshTokenStore` / `agql-auth` integration code.
+No database or AI schema-module migration is needed (`AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`).
+
+1. **Align your direct `agql-auth` and `jsonwebtoken` dependencies:**
+
+   ```toml
+   agql-auth = { git = "https://github.com/Dastari/agql-auth.git", tag = "v0.28.0", version = "0.28.0" }
+   jsonwebtoken = { version = "=12.0.0", features = ["rust_crypto"] }
+   ```
+
+   Tag `v0.28.0` peels to full commit
+   `9069f57107e24d671e163173268d8a18adc35e07`. Refresh your root and any nested
+   `Cargo.lock` files so the host, ORM, AI, AI harnesses, and router resolve one
+   `agql-auth` type universe and one `jsonwebtoken` 12 dependency (note that
+   `hive-router` `0.2.19` still retains a separate transitive `jsonwebtoken 11`
+   edge inside the router's lockfile).
+
+2. **Update code for `agql-auth` `v0.28.0` and `jsonwebtoken` 12 API breaks:**
+   - `AuthPrincipal::User(Box<AuthUser>)` is now boxed: update construction from
+     `AuthPrincipal::User(user)` to `AuthPrincipal::from(user)` or
+     `AuthPrincipal::User(Box::new(user))`, and dereference by-value matches or
+     `Data::insert` calls (`(**user).clone()` / `*user`) so `AuthUser` is stored
+     unboxed in `async_graphql::Data`.
+   - `AuthPrincipal`, `AuthPrincipalRef`, `AuthError`, `AuthUser`,
+     `ApiTokenPrincipal`, `StoredUser`, `AuthConfig`, `ClientMetadata`, and
+     other `agql-auth` models/configs are now `#[non_exhaustive]`: add fail-closed
+     `_ => ...` match arms and use constructors + `with_*` builders
+     (`AuthUser::new`, `ApiTokenPrincipal::new`, `StoredUser::new`).
+   - `ResolvedPrincipal::new` now rejects expiry-less or expired principals
+     (`AuthError::AccessTokenExpired` / `AuthError::ApiTokenExpired`) and
+     `PrincipalReference::matches` now compares `self.audience` against
+     `AuthUser.token_claims.audience`: ensure `CurrentPrincipalResolver`
+     implementations populate `token_claims.expires_at` and (when resolving a
+     namespace-projected or audience-bound user reference) `token_claims.audience`.
+   - `AgqlCurrentAuthorityEnforcement::revalidate` now uses
+     `revalidate_sensitive_principal_with_deadline`, clamping effective expiry
+     to `min(accepted.expires_at, current.expires_at)` (for example when a
+     delegation parent expires sooner than the delegated token) while continuing
+     to fail closed on any narrowing of roles, scopes, authorization roles, MFA,
+     or assurance.
+   - `jsonwebtoken::EncodingKey::from_secret` and `DecodingKey::from_secret` now
+     return `Result<_, Error>` (rejecting empty secrets).
+   - `AuthError::Config` and `RefreshTokenStore::touch_refresh_token` were
+     removed upstream, and `AuthService::issue_session(SessionIssueRequest)`
+     replaces the older `issue_session_for_user*` methods. Review the upstream
+     `agql-auth` `0.27.0` to `0.28.0` migration guide for complete store,
+     delegation, and zeroization details.
+
+### Reject SQL Server search declarations and legacy no-op attribute forms (#542)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.297.0 for SQL Server
+(`mssql`) entities that declared full-text search attributes, and for any entity
+using previously ignored legacy/no-op attribute forms.
+
+1. **SQL Server (`backend = "mssql"`) rejects full-text search declarations at
+   compile time.** Previously, declaring search attributes on an `mssql` entity
+   silently omitted native index maintenance and rebuild helpers while falling
+   back to unindexed scans. In 0.297.0, `GraphQLEntity`, `RepositoryEntity`,
+   `GraphQLSchemaEntity`, and `GraphQLOperations` emit a spanned compile error
+   pointing at the offending attribute whenever an `mssql` entity declares any
+   of:
+   - `#[graphql_orm(search(...))]`
+   - `#[graphql_entity(query_shapes = "...search...")]`
+   - `#[graphql_orm(operation_authorization(categories = ["search"], ...))]`
+   - `#[graphql_orm(searchable(...))]`
+   - `#[graphql_orm(search_json(...))]`
+   - `#[graphql_orm(search_relation(...))]`
+   - `#[graphql_orm(allow_search_document)]`
+
+   **How to update:** Remove full-text search declarations from SQL Server
+   entities, or gate them behind your crate's own SQLite/PostgreSQL backend
+   feature (for example `#[cfg_attr(any(feature = "my-sqlite", feature = "my-postgres"), ...)]`,
+   rather than `not(feature = "mssql")`, which checks your crate's own features
+   and breaks combined PostgreSQL + SQL Server builds). Full-text search on
+   SQLite and PostgreSQL is unchanged.
+
+2. **Legacy/no-op and malformed attribute forms are now compile errors.**
+   Previously, several macro attribute parsers silently ignored unknown bare
+   options or malformed attribute shapes instead of rejecting them:
+   - Unknown options inside `#[graphql_entity(...)]`, `#[repository_entity(...)]`,
+     entity-level `#[graphql_orm(...)]`, field-level `#[graphql_orm(...)]`, and
+     `#[graphql_orm(spatial(...))]`.
+   - Standalone `#[index(...)]` and `#[unique_index(...)]` attributes on structs
+     or fields (move them inside `#[graphql_entity(index(...))]` or
+     `#[repository_entity(index(...))]`).
+   - Empty `#[graphql_orm()]`, `#[backup()]`, `#[transform()]`, and
+     `#[filterable()]` attribute lists.
+   - Malformed `#[db_column]` forms such as `#[db_column("col")]` or
+     `#[db_column]` (use `#[db_column = "col"]` or
+     `#[graphql_orm(db_column = "col")]`).
+   - `#[filterable = "..."]` name-value form, which previously ignored the type
+     and defaulted to `"string"` (use `#[filterable]` or
+     `#[filterable(type = "...")]`), and duplicate `type = "..."` entries.
+   - Arguments passed to bare field marker attributes (`#[primary_key]`,
+     `#[sortable]`, `#[unique]`, `#[skip_db]`, `#[date_field]`,
+     `#[boolean_field]`, `#[json_field]`, `#[input_only]`).
+
+   **How to update:** Fix or remove any attribute flagged by the compiler using
+   the spanned diagnostic message. No database or data migration is required.
+
+### Opt-in `tool-media-image` feature for protected tool-result image decoding (#1035)
+
+**Action needed** in `graphql-orm-ai` 0.205.0 / 0.206.0 for hosts that use
+protected tool-result image decoding (`AiResolvedToolImage::new`,
+`AiResolvedToolImage::decode_bounded`, `AiRuntimeBuilder::tool_result_media_resolver`,
+or tools declaring `AiToolResultMediaPolicy`). No database or AI schema-module
+migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`; `0.204.0` is
+reserved for `main`).
+
+`graphql-orm-ai` now gates `image` (`=0.25.10`, JPEG/PNG codecs) behind the
+opt-in `tool-media-image` feature instead of enabling it unconditionally. Builds
+without `tool-media-image` exclude `image`, `zune-jpeg`, `png`, and `fdeflate`,
+fail fast at startup in `AiRuntimeBuilder::build` with
+`AiError::InvalidConfiguration` naming `tool-media-image` if any registered
+tool declares `result_media` or any `tool_result_media_resolver` is configured
+(0.206.0), and retain `AiError::Forbidden` defense-in-depth guards if
+tool-result image decoding, media-tool preflight, or retained image reopening
+is attempted.
+
+Before:
+
+```toml
+graphql-orm-ai = { version = "0.203.0", default-features = false, features = ["sqlite", "provider-codex-app-server"] }
+```
+
+After (only for hosts using protected tool-result image decoding):
+
+```toml
+graphql-orm-ai = { version = "0.206.0", default-features = false, features = ["sqlite", "provider-codex-app-server", "tool-media-image"] }
+```
+
+See the [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#opt-in-tool-media-image-feature-for-protected-tool-result-image-decoding-1035).
+
+### Opt-in `spatial` feature for spatial columns and queries (#1028)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.293.0 for hosts that
+declare `#[graphql_orm(spatial(...))]` columns, `#[filterable(type = "spatial")]`
+predicates, or call `graphql_orm::graphql::orm::spatial::*` directly.
+
+Previously, `graphql-orm`'s default `sqlite` feature unconditionally enabled
+`geo`, `geo-types`, and `geojson` (and compiled `graphql_orm::graphql::orm::spatial`)
+even for applications that never declared a spatial column. In 0.293.0, spatial
+support is gated behind an explicit opt-in `spatial` Cargo feature:
+
+- **`graphql-orm`** removes `dep:geo`, `dep:geo-types`, and `dep:geojson` from
+  `sqlite`, adds `spatial = ["graphql-orm-macros/spatial", "dep:geo", "dep:geo-types", "dep:geojson"]`,
+  and gates `graphql_orm::graphql::orm::spatial` behind `#[cfg(feature = "spatial")]`.
+  Non-spatial builds on `sqlite`, `postgres`, and `mssql` no longer compile or
+  link `geo`, `geo-types`, `geojson`, or `rstar`.
+- **`graphql-orm-macros`** adds the matching `spatial` feature and rejects
+  `#[graphql_orm(spatial(...))]` at compile time on `sqlite` and `postgres`
+  unless `graphql-orm`'s `spatial` feature is enabled (MSSQL continues to reject
+  spatial fields as unsupported).
+- Non-spatial SQLite in-memory filter evaluation (`DatabaseFilter::matches_entity`)
+  continues to work without enabling `spatial`.
+
+Before:
+
+```toml
+graphql-orm = { version = "0.291.0", default-features = false, features = ["sqlite"] }
+```
+
+After (only for hosts using spatial columns, spatial filters, or
+`graphql_orm::graphql::orm::spatial`):
+
+```toml
+graphql-orm = { version = "0.293.0", default-features = false, features = ["sqlite", "spatial"] }
+```
+
+Hosts that do not declare spatial fields or import `graphql_orm::graphql::orm::spatial`
+need no code or manifest changes beyond updating to 0.293.0. No database or data
+migration is required.
+
+### Require statically exposed relation fields for `search_relation` (#1139)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.291.0 for entities
+that declare `#[graphql_orm(search_relation(...))]` on a relation field that is
+not statically exposed in GraphQL output.
+
+`search_relation` previously checked only `field_meta.graphql_readable()`,
+which allowed search documents to index target text through relations that were
+hidden, guarded, unmounted, or never emitted on the entity's GraphQL object.
+In 0.291.0, `search_relation` fails closed at compile time unless the relation
+field itself is statically exposed without custom visibility or guards:
+
+- **Plain `#[derive(GraphQLEntity)]` entities** (ORM-owned `#[Object]`, without
+  `#[graphql(complex)]`, `schema_only = true`, or `RepositoryEntity`) do not
+  emit relation resolvers on their generated GraphQL object and can no longer
+  declare `search_relation`. Derive `SimpleObject` and `GraphQLRelations` with
+  `#[graphql(complex)]` and `#[graphql(skip)]` on the relation field (or remove
+  `search_relation`).
+- **Externally owned outputs** (`#[graphql(complex)]`, `schema_only = true`,
+  `GraphQLSchemaEntity`, `RepositoryEntity`) reject relation fields carrying
+  `#[graphql(visible = ...)]`, `#[graphql(guard = "...")]`,
+  `#[graphql(inaccessible)]`, or `#[graphql(flatten)]`, as well as entities
+  with struct-level `#[graphql(visible = ...)]` or a custom
+  `#[graphql(guard = "...")]` (the bare ORM guard added by
+  `#[graphql_policy_object]` remains allowed because search enforces
+  `FieldPolicy` at runtime).
+- **Implementation-skipped relations** (`#[graphql(skip)]` or
+  `#[graphql(skip_output)]`) on `#[graphql(complex)]` or `schema_only = true`
+  entities are accepted only when `GraphQLRelations` exposes the relation field
+  at compile time (`__GOM_EXPOSED_RELATION_FIELDS`); for
+  `#[graphql_orm(compose_complex_object)]`, the entity must mount the generated
+  relations via bare `#[graphql_complex_object]` (with no custom options).
+  `RepositoryEntity` cannot derive `GraphQLRelations`, so `#[graphql(skip)]`
+  and `#[graphql(skip_output)]` on a `search_relation` field are rejected.
+- `RelationMetadata::is_readable` emitted by both `GraphQLEntity` and
+  `GraphQLRelations` also now fails closed on struct-level `visible` / `guard`
+  and field-level `visible` / `guard` / `inaccessible` / `flatten` attributes
+  on generated relations.
+
+Before (plain `GraphQLEntity` never exposes `labels` on `type Note`):
+
+```rust
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql_entity(backend = "sqlite", table = "notes", plural = "Notes")]
+#[graphql_orm(search(index = true))]
+pub struct Note {
+    #[primary_key]
+    #[sortable]
+    pub id: String,
+    #[graphql_orm(searchable(weight = "A"))]
+    pub title: String,
+    #[graphql_orm(search_relation(fields = ["label"]))]
+    #[relation(target = "Label", from = "id", to = "note_id", multiple, emit_fk = false)]
+    pub labels: Vec<Label>,
+}
+```
+
+After (expose `labels` through `SimpleObject` + `GraphQLRelations`, or remove
+`search_relation`):
+
+```rust
+#[derive(
+    GraphQLEntity,
+    GraphQLOperations,
+    GraphQLRelations,
+    SimpleObject,
+    Clone,
+    Debug,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[graphql(complex)]
+#[graphql_entity(backend = "sqlite", table = "notes", plural = "Notes")]
+#[graphql_orm(search(index = true))]
+pub struct Note {
+    #[primary_key]
+    #[sortable]
+    pub id: String,
+    #[graphql_orm(searchable(weight = "A"))]
+    pub title: String,
+    #[graphql(skip)]
+    #[graphql_orm(search_relation(fields = ["label"]))]
+    #[relation(target = "Label", from = "id", to = "note_id", multiple, emit_fk = false)]
+    pub labels: Vec<Label>,
+}
+```
+
+No database or data migration is required.
+
+### Cancel-safe streaming backup export sinks (#1148)
+
+**No action** in `graphql-orm-backup` 0.44.0.
+
+- Built-in `BackupTableExportSink` implementations (`StreamingTableUploadSink`
+  in `create_full_backup*` and `CollectingPlanSink` in `plan_full_backup`) now
+  pre-latch a cancellation sentinel before returning each `write_table` future
+  and clear it only on `Ok(())` completion (preserving the underlying error
+  detail on `Err`). Dropping or cancelling a `write_table` future before
+  completion now poisons the sink so subsequent writes and finalization fail
+  closed even if `export_full` returns `Ok(())`, preventing partial snapshots
+  from sealing and cleaning up uploaded table payloads. See
+  [Backup migration](crates/graphql-orm-backup/MIGRATION.md#0430-to-0440-cancel-safe-export-table-sinks-1148).
+
+### Sync main workspace-2026.12.06.1 into the breaking release
+
+**Action needed** for graphql-orm-ai ORM deployments: apply AI schema module
+`0.91.0`. **No action** otherwise beyond the main sections named here.
+
+ORM/macros 0.288.0 merges main's 0.282.0 to 0.286.0 changes into the breaking
+line, with storage 0.31.0 (including main's 0.29.0 SMB write pipelining), AI
+0.203.0 (including main's 0.200.0), router 0.30.0 (including main's 0.28.0;
+0.29.0 stays reserved for main) and router-protocol 0.7.0. Operation catalog
+0.24.0, backup 0.43.0, tool profiles 0.49.0 and AI harnesses 0.3.0 keep their
+breaking-line versions. Hosts moving to the breaking release also follow the
+main sections for
+[0.282.0](#02820-search-relation-primary-key-cache-coverage),
+[0.285.0](#02850-hoisted-repository-writes-and-default-runtime-graphql-max-depth-20)
+and
+[0.286.0](#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement),
+the [storage SMB pipelining migration](crates/graphql-orm-storage/MIGRATION.md#0280-to-0290-smb-write-pipelining),
+and the [AI 0.196.0 to 0.200.0 migration](crates/graphql-orm-ai/MIGRATION.md#01960-to-02000-scope-key-bounds-injectable-session-clock-and-usagewaiter-follow-ups)
+(**Action needed** for hosts whose scopes can exceed 450 UTF-16 units per
+component).
+
+AI schema module `0.91.0` combines the breaking line's `0.89.0` (tool-call
+`provider_tool_id` / `provider_tool_fingerprint` columns, the `"failed"`
+adoption state and main's `0.88.0` session-triage tables) with main's `0.90.0`
+(usage sub-channel columns and `(created_at DESC, id DESC)` index on
+`graphql_orm_ai_usage_entries`, plus the append-only
+`graphql_orm_ai_external_usage_entries` table). Where main's sections name
+module `0.88.0` or `0.90.0`, a host on the breaking release applies `0.91.0`
+instead. Because `0.91.0` changes the module fingerprint, the downgrade
+boundary and the restore rules of the
+[`0.89.0` module](#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
+apply unchanged: roll back neither a live `0.91.0` store nor restore a newer
+backup on an older build, and restore older-module backups through the reviewed
+fingerprint-mismatch path.
+
+### Per-table streaming backup export/restore and fail-closed row-less compaction (#1130)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.287.0,
+`graphql-orm-backup` 0.43.0, and `graphql-orm-ai` 0.201.0 for hosts that:
+
+1. implement `GraphqlOrmBackupAdapter` or `BackupObjectIndex` directly;
+2. call `GraphqlOrmBackupRuntime::restore_backup_rows`,
+   `graphql_orm::graphql::orm::restore_backup_rows`, or
+   `AiBackupRestorePreflight::restore_backup_rows` directly; or
+3. call `compact_chain` on incremental chains containing `Create` or `Update`
+   entries with `row: None`.
+
+No database, repository, or AI schema-module migration is needed
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, and existing snapshot manifests
+and payload layouts are unchanged).
+
+1. **Per-table streaming `GraphqlOrmBackupAdapter::{export_full, restore_full}`
+   and `BackupObjectIndex::start_full_export_object_collection` (Backup 0.43.0).**
+   - `GraphqlOrmBackupAdapter::export_full(&self, sink: &mut dyn BackupTableExportSink)`
+     streams one `BackupTableExport` at a time into `sink` (which derives object
+     references, encodes JSONL+zstd, enforces capacity limits, and uploads each
+     table before requesting the next; `create_full_backup` holds the export read
+     snapshot open across those uploads—noting PostgreSQL `xmin`/vacuum horizon
+     and SQLite WAL checkpoint growth—and fails closed if `export_full` swallows
+     a sink error; `Vec<BackupTableExport>` implements `BackupTableExportSink`
+     for direct/in-memory callers).
+   - `GraphqlOrmBackupAdapter::restore_full(&self, backup_schema, source: &mut dyn BackupTableExportSource, context)`
+     pulls one table at a time via `source.table_names()` / `source.take_table(&table_name)`
+     in the adapter's required foreign-key restore order while keeping all table
+     imports inside one atomic write transaction (`Vec<BackupTableExport>`
+     implements `BackupTableExportSource`). `restore_snapshot` fails closed if
+     `restore_full` returns `Ok(())` without consuming every table in `source`.
+     While stored-size and SHA-256 checksum checks still run up front, streaming
+     decompression, `decompressed_bytes`/`stage_bytes` limit checks, JSON
+     decoding, and row-count checks now run lazily per table, so a later-table
+     failure arrives after earlier tables have been handed to `restore_full`:
+     the bundled SQLite/PostgreSQL `OrmBackupAdapter` rolls back atomically,
+     while custom non-transactional host adapters must roll back or clean up
+     externally.
+   - `BackupObjectIndex::objects_from_full_export(&self, tables: &[BackupTableExport])`
+     is replaced by `BackupObjectIndex::start_full_export_object_collection(&self)
+     -> Result<Box<dyn FullExportObjectCollector>, BackupError>`. Objectless or
+     fixed-set indexes can return `Ok(Box::new(StaticFullExportObjectCollector::empty()))`
+     or `StaticFullExportObjectCollector::new(refs)`.
+
+   Before:
+
+   ```rust
+   #[async_trait]
+   impl GraphqlOrmBackupAdapter for MyAdapter {
+       async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError> {
+           Ok(self.load_all_tables().await?)
+       }
+
+       async fn restore_full(
+           &self,
+           backup_schema: GraphqlOrmBackupSchema,
+           export: Vec<BackupTableExport>,
+           context: RestoreContext,
+       ) -> Result<(), BackupError> {
+           self.apply_all_tables(backup_schema, export, context).await
+       }
+   }
+
+   #[async_trait]
+   impl BackupObjectIndex for EmptyObjectIndex {
+       async fn objects_from_full_export(
+           &self,
+           _tables: &[BackupTableExport],
+       ) -> Result<Vec<BackupObjectRef>, BackupError> {
+           Ok(Vec::new())
+       }
+   }
+   ```
+
+   After:
+
+   ```rust
+   #[async_trait]
+   impl GraphqlOrmBackupAdapter for MyAdapter {
+       async fn export_full(
+           &self,
+           sink: &mut dyn BackupTableExportSink,
+       ) -> Result<(), BackupError> {
+           for table in self.stream_tables().await? {
+               sink.write_table(table).await?;
+           }
+           Ok(())
+       }
+
+       async fn restore_full(
+           &self,
+           backup_schema: GraphqlOrmBackupSchema,
+           source: &mut dyn BackupTableExportSource,
+           context: RestoreContext,
+       ) -> Result<(), BackupError> {
+           self.apply_tables_in_one_transaction(backup_schema, source, context).await
+       }
+   }
+
+   #[async_trait]
+   impl BackupObjectIndex for EmptyObjectIndex {
+       async fn start_full_export_object_collection(
+           &self,
+       ) -> Result<Box<dyn FullExportObjectCollector>, BackupError> {
+           Ok(Box::new(StaticFullExportObjectCollector::empty()))
+       }
+   }
+   ```
+
+2. **Per-table streaming `BackupTableRowSource` on `restore_backup_rows`
+   (ORM 0.287.0, AI 0.201.0).**
+   `GraphqlOrmBackupRuntime::restore_backup_rows`, the free function
+   `graphql_orm::graphql::orm::restore_backup_rows`, and
+   `AiBackupRestorePreflight::restore_backup_rows` now take
+   `source: &mut S where S: BackupTableRowSource + ?Sized` instead of
+   `&BTreeMap<String, Vec<BackupRow>>`. `BTreeMap<String, Vec<BackupRow>>`
+   implements `BackupTableRowSource` by moving each table's rows out on demand
+   via `remove`, so in-memory callers only need to pass `&mut rows_by_table`
+   (cloning first if they reuse the map).
+
+   Before:
+
+   ```rust
+   database
+       .restore_backup_rows(&backup_schema, &current_schema, &rows_by_table, &context)
+       .await?;
+
+   preflight
+       .restore_backup_rows(
+           &database,
+           &metadata,
+           &backup_schema,
+           &current_schema,
+           &rows_by_table,
+           &context,
+       )
+       .await?;
+   ```
+
+   After:
+
+   ```rust
+   database
+       .restore_backup_rows(&backup_schema, &current_schema, &mut rows_by_table, &context)
+       .await?;
+
+   preflight
+       .restore_backup_rows(
+           &database,
+           &metadata,
+           &backup_schema,
+           &current_schema,
+           &mut rows_by_table,
+           &context,
+       )
+       .await?;
+   ```
+
+3. **Fail-closed refusal of row-less `Create` / `Update` changes in
+   `compact_chain` (Backup 0.43.0).** `compact_chain` no longer silently ignores
+   incremental `Create` or `Update` entries with `row: None`; it now refuses the
+   chain fail-closed with `BackupError::MissingCompactionChangeRow` before
+   writing any synthetic table payloads or manifest. Produce a fresh full
+   snapshot (or ensure every incremental `Create`/`Update` includes its full
+   `BackupRow` payload) before compacting.
+
+See the detailed package migration sections:
+- [Backup migration](crates/graphql-orm-backup/MIGRATION.md#0420-to-0430-per-table-streaming-full-exportrestore-and-fail-closed-row-less-compaction-1130)
+- [ORM migration](crates/graphql-orm/MIGRATION.md#per-table-streaming-backup-restore-source-1130)
+- [AI migration](crates/graphql-orm-ai/MIGRATION.md#per-table-streaming-source-for-aibackuprestorepreflightrestore_backup_rows-1130)
+
+### Private AI disclosure-schema fields, default-off HTTP entity references, and local harness environment allowlist (#1063)
+
+**Action needed** in AI tool profiles 0.49.0, AI 0.199.0, and AI harnesses
+0.3.0. No database or AI schema-module migration is needed
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+
+1. **Private `AiDisclosureSchema` fields (tool profiles 0.49.0, AI 0.199.0).**
+   `AiDisclosureSchema`'s `version`, `root`, and `fingerprint` fields are now
+   private so every instance guarantees its invariants at construction. Construct
+   instances with `AiDisclosureSchema::new` or
+   `AiDisclosureSchema::from_verified_parts`, and read them with `version()`,
+   `root()`, and `fingerprint()`.
+
+   Before
+
+   ```rust
+   let schema = AiDisclosureSchema { version, root, fingerprint: expected };
+   let fp = schema.fingerprint.clone();
+   ```
+
+   After
+
+   ```rust
+   let schema = AiDisclosureSchema::from_verified_parts(version, root, &expected)?;
+   let fp = schema.fingerprint().to_owned();
+   ```
+
+2. **Default-off resolved entity references for HTTP providers (AI 0.199.0).**
+   `OpenAiProvider` (streaming and background), `XAiProvider`,
+   `OpenAiCompatibleProvider`, `AnthropicProvider`, `ChatCompletionsProvider`,
+   and `OllamaProvider` now send unavailable markers for entity references by
+   default, matching local-process adapters. Opt in per adapter with
+   `with_resolved_entity_reference_delivery(maximum_age)` (the deprecated
+   `with_entity_reference_delivery_age` alias continues to opt in with no
+   behavior change for existing callers).
+
+   Before
+
+   ```rust
+   let provider = OpenAiProvider::new(config, secrets)?;
+   ```
+
+   After
+
+   ```rust
+   let provider = OpenAiProvider::new(config, secrets)?
+       .with_resolved_entity_reference_delivery(Duration::from_secs(30))?;
+   ```
+
+3. **Environment-variable allowlist for local harness processes (AI 0.199.0, AI
+   harnesses 0.3.0).** `AiLocalHarnessRegistration` and
+   `AiHarnessInstanceConfig` now carry an empty-by-default
+   `AiHarnessEnvironmentAllowlist` (`with_environment_allowlist([...])?`), and
+   `TokioHarnessCommandRunner::run` validates every `request.env` entry before
+   spawning after `Command::env_clear()`. Hosts that require specific host
+   variables (such as `LANG`, `TZ`, or `SSL_CERT_FILE`) must name them
+   explicitly.
+
+   Before
+
+   ```rust
+   let registration = AiLocalHarnessRegistration::new(/* ... */)?;
+   ```
+
+   After
+
+   ```rust
+   let registration = AiLocalHarnessRegistration::new(/* ... */)?
+       .with_environment_allowlist(["LANG", "TZ"])?;
+   ```
+
+See the detailed package migration sections:
+- [AI tool profiles migration](crates/graphql-orm-ai-tool-profiles/MIGRATION.md#private-aidisclosureschema-fields-and-validated-constructors-1063)
+- [AI migration](crates/graphql-orm-ai/MIGRATION.md#private-disclosure-schema-fields-default-off-http-entity-references-and-local-harness-environment-allowlist-1063)
+- [AI harnesses migration](crates/graphql-orm-ai-harnesses/MIGRATION.md#explicit-environment-variable-allowlist-for-local-harness-subprocesses-1063)
+
+### Reject hidden and private target fields in search documents (#905)
+
+**Action needed** in ORM/macros 0.284.0 for hosts whose `search_relation(fields = [...])`
+copies a target field that is `#[graphql_orm(private)]`, `#[graphql_orm(read = false)]`,
+`#[input_only]`, or output-restricted on an externally owned target entity
+(`#[graphql(complex)]`, `schema_only = true`, or `RepositoryEntity`, including
+`#[graphql(skip)]`, `#[graphql(skip_output)]`, `#[graphql(visible = ...)]`,
+`#[graphql(guard = "...")]`, `#[graphql(inaccessible)]`, `#[graphql(flatten)]`,
+or a struct-level `#[graphql(visible = ...)]` / custom `#[graphql(guard = "...")]`).
+
+- Remove the target field from `search_relation(fields = [...])`, make it
+  GraphQL-readable, or—only when search callers may discover matches on that
+  text—opt the persisted target field in with
+  `#[graphql_orm(allow_search_document)]`.
+- `#[graphql_orm(allow_search_document)]` requires a persisted column (not
+  `#[skip_db]` or `#[relation(...)]`) and cannot be combined with an
+  `internal_key` or `server_only_key` column.
+- If you remove a source from `search_relation(fields = [...])`, run the source
+  entity's `rebuild_search_index` to clear its text from stored search documents.
+
+Before:
+
+```rust
+#[derive(SimpleObject, GraphQLEntity)]
+#[graphql(complex)]
+#[graphql_entity(backend = "sqlite", table = "labels", plural = "Labels")]
+struct Label {
+    #[primary_key]
+    id: String,
+    note_id: String,
+    #[graphql(skip)]
+    #[graphql_orm(private)]
+    secret_tag: String,
+}
+
+#[derive(GraphQLEntity)]
+#[graphql_entity(backend = "sqlite", table = "notes", plural = "Notes")]
+#[graphql_orm(search(index = true))]
+struct Note {
+    #[primary_key]
+    id: String,
+    #[graphql_orm(search_relation(fields = ["secret_tag"]))]
+    #[relation(target = "Label", from = "id", to = "note_id", multiple, emit_fk = false)]
+    labels: Vec<Label>,
+}
+```
+
+After (remove the hidden field from `search_relation`, or explicitly opt it in
+on the target when search-match disclosure is intended):
+
+```rust
+#[derive(SimpleObject, GraphQLEntity)]
+#[graphql(complex)]
+#[graphql_entity(backend = "sqlite", table = "labels", plural = "Labels")]
+struct Label {
+    #[primary_key]
+    id: String,
+    note_id: String,
+    #[graphql(skip)]
+    #[graphql_orm(private, allow_search_document)]
+    secret_tag: String,
+}
+```
+
+See [ORM migration](crates/graphql-orm/MIGRATION.md#reject-hidden-and-private-target-fields-in-search-documents-905).
+
+### Cover internal keys in relation metadata and foreign-key refusals (#1112)
+
+**Action needed** in ORM/macros 0.284.0 for hosts that construct
+`RelationMetadata` by hand, inspect `RelationMetadata::has_server_only_keys`,
+or match exhaustively on `RuntimeSchemaDiagnosticCode`. Derived relations are
+updated automatically when ORM and macros are upgraded together.
+
+- `RelationMetadata::has_server_only_keys: bool` is replaced by
+  `RelationMetadata::key_visibility: &'static [RelationKeyVisibility]`, with one
+  entry (`Public`, `ServerOnly`, or `Internal`) per `(from, to)` key pair in
+  `source_columns` / `target_columns`. Use `relation.has_non_public_keys()`,
+  `relation.has_server_only_keys()`, or `relation.has_internal_keys()` to query it.
+  Populate one entry for every key pair—do not pass `&[]` or a shorter/longer
+  slice: static-to-runtime conversion (both default and repository modes),
+  `OwnedSchemaModel::with_static_entities`, and entity-driven `SchemaManager`
+  validation/planning fail closed whenever `key_visibility` is empty or its
+  length does not match `source_columns` / `target_columns`.
+- Keep `emit_foreign_key: false` whenever any key pair is `ServerOnly` or
+  `Internal`. Static-to-runtime conversion, `OwnedSchemaModel::with_static_entities`,
+  and entity-driven `SchemaManager` validation and migration planning refuse
+  `emit_foreign_key: true` for both `server_only_key` and `internal_key`
+  relations, naming the declared option(s) in the error message.
+- `RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey`
+  (`"server_only_relation_foreign_key"`) is replaced by
+  `RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey`
+  (`"non_public_relation_foreign_key"`).
+
+Before:
+
+```rust
+let relation = RelationMetadata {
+    has_source_condition: false,
+    has_target_condition: false,
+    has_server_only_keys: false,
+    is_readable: true,
+    field_name: "note",
+    target_type: "notes",
+    source_column: "note_id",
+    target_column: "id",
+    source_columns: &["note_id"],
+    target_columns: &["id"],
+    is_multiple: false,
+    emit_foreign_key: true,
+    on_delete: DeletePolicy::Restrict,
+    propagate_change: RelationChangePropagation::None,
+    search_fields: None,
+};
+```
+
+After:
+
+```rust
+let relation = RelationMetadata {
+    has_source_condition: false,
+    has_target_condition: false,
+    key_visibility: &[RelationKeyVisibility::Public],
+    is_readable: true,
+    field_name: "note",
+    target_type: "notes",
+    source_column: "note_id",
+    target_column: "id",
+    source_columns: &["note_id"],
+    target_columns: &["id"],
+    is_multiple: false,
+    emit_foreign_key: true,
+    on_delete: DeletePolicy::Restrict,
+    propagate_change: RelationChangePropagation::None,
+    search_fields: None,
+};
+```
+
+For exhaustive matches on `RuntimeSchemaDiagnosticCode`:
+
+```rust
+// Before
+RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey => { /* ... */ }
+
+// After
+RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey => { /* ... */ }
+```
+
+See [ORM migration](crates/graphql-orm/MIGRATION.md#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112).
+
+### Backup schema module identity, non-exhaustive manifests, and required adapter hooks (#1097)
+
+**Action needed** in Backup 0.42.0 for code that constructs
+`BackupSnapshotManifest` with a struct literal (or destructures it without `..`)
+or implements `GraphqlOrmBackupAdapter` directly (including delegating wrappers
+around `OrmBackupAdapter`), and in AI 0.198.0 for hosts taking or restoring
+portable AI backups that want newer-module backups refused automatically before
+any row import. No schema or data migration is needed (`AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`, and existing manifests without metadata remain byte-identical).
+
+- **`BackupSnapshotManifest` is now `#[non_exhaustive]` and adds `metadata`
+  (Backup 0.42.0):** construct manifests with `BackupSnapshotManifest::builder`
+  (`BackupSnapshotManifestBuilder`) instead of struct literals, and add `..`
+  when destructuring.
+
+  Before:
+
+  ```rust
+  let manifest = BackupSnapshotManifest {
+      format_version: BACKUP_FORMAT_VERSION,
+      snapshot_id,
+      parent_snapshot_id: None,
+      created_at,
+      app_id: "example-app".to_string(),
+      app_version: "1.0.0".to_string(),
+      graphql_orm_schema_version: "1".to_string(),
+      graphql_orm_schema_hash: schema_hash,
+      database_backend: "sqlite".to_string(),
+      backup_kind: BackupKind::Full,
+      database,
+      objects: Vec::new(),
+      tombstones: Vec::new(),
+      checksum: String::new(),
+      authentication: None,
+  };
+  ```
+
+  After:
+
+  ```rust
+  let manifest = BackupSnapshotManifest::builder(snapshot_id, BackupKind::Full, database)
+      .created_at(created_at)
+      .app_id("example-app")
+      .app_version("1.0.0")
+      .graphql_orm_schema_version("1")
+      .graphql_orm_schema_hash(schema_hash)
+      .database_backend("sqlite")
+      .build();
+  ```
+
+- **`GraphqlOrmBackupAdapter` requires `backup_metadata` and
+  `validate_restore_metadata` (Backup 0.42.0):** default bodies are omitted so
+  delegating wrappers must forward both methods explicitly (standalone adapters
+  return `Ok(BTreeMap::new())` and `Ok(())`).
+
+  Before:
+
+  ```rust
+  #[async_trait]
+  impl GraphqlOrmBackupAdapter for MyWrapper {
+      async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
+          self.inner.schema_snapshot().await
+      }
+      // ... other adapter methods ...
+  }
+  ```
+
+  After:
+
+  ```rust
+  #[async_trait]
+  impl GraphqlOrmBackupAdapter for MyWrapper {
+      fn backup_metadata(&self) -> Result<BTreeMap<String, String>, BackupError> {
+          self.inner.backup_metadata()
+      }
+
+      fn validate_restore_metadata(
+          &self,
+          metadata: &BTreeMap<String, String>,
+      ) -> Result<(), BackupError> {
+          self.inner.validate_restore_metadata(metadata)
+      }
+
+      async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
+          self.inner.schema_snapshot().await
+      }
+      // ... other adapter methods ...
+  }
+  ```
+
+- **AI schema module backup identity and pre-import refusal (AI 0.198.0):**
+  record `AiBackupSchemaModuleIdentity::current_metadata_entry()` under
+  `AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY` via
+  `BackupSnapshotConfig::with_metadata_entry` (and immediately take a new full
+  backup because incremental chains require identical parent/child metadata),
+  and validate on restore via `AiBackupRestorePreflight::for_current_module()`
+  in a `RestoreMetadataValidator` registered on
+  `RestoreSnapshotConfig::with_metadata_validator` (retaining the returned
+  `AiBackupRestorePreflightDecision` so `decision.snapshot_module_fingerprint()`
+  is passed to `reconcile_restore`). Newer-module backups, malformed metadata,
+  and (under opt-in `require_identity(true)`) missing identities fail closed
+  before any import or partial write; older-module backups, same-version
+  fingerprint mismatches, and default pre-identity backups continue through
+  `reconcile_restore` / `acknowledge_reviewed_restore`. Older
+  `graphql-orm-backup` releases (before 0.42.0) reject manifests carrying
+  `"metadata"` (`unknown field \`metadata\``). See the
+  [backup migration](crates/graphql-orm-backup/MIGRATION.md#0410-to-0420-opaque-manifest-metadata-non_exhaustive-manifests-and-pre-restore-metadata-validation)
+  and
+  [AI migration](crates/graphql-orm-ai/MIGRATION.md#backup-schema-module-identity-and-pre-import-newer-module-refusal-1097).
+
+### Sync main 0.281.0 into the breaking release
+
+**Action needed** for graphql-orm-ai ORM deployments: apply AI schema module
+`0.89.0`. **No action** otherwise beyond the main sections named here.
+
+ORM/macros 0.283.0 merge main's 0.274.0 to 0.281.0 changes into the breaking
+line, with operation catalog 0.24.0 (including main's 0.21.0), backup 0.41.0
+(including main's 0.39.0), AI 0.197.0 (including main's 0.189.0 and 0.190.0),
+router 0.27.0 (main's 0.26.0, renumbered), router-protocol 0.6.0 and AI
+harnesses 0.2.0. Hosts moving to the breaking
+release also follow the main sections below
+([0.274.0](#02740-semantic-extension-scale-coverage) to
+[0.281.0](#02810-batched-search-relation-recheck-and-primary-key-policy-cache),
+including [sensitive hook-change redaction](#02800-sensitive-mutation-hook-change-redaction-and-hardened-internal-write-helpers))
+and the [AI session-triage migration](crates/graphql-orm-ai/MIGRATION.md#01890-to-01900-session-triage-and-visit-tracking).
+
+AI schema module `0.89.0` combines main's `0.88.0` session-triage tables with
+the breaking line's tool-call columns and `"failed"` adoption state; see
+[Clamp broker Changed predicate ceiling](#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
+for the upgrade, downgrade and restore rules.
+
+### Enforce format-3 manifest object-size bounds by default (#1074)
+
+**Action needed** in Backup 0.41.0 for hosts that seal format-3 manifests
+directly through `authenticate_manifest` with advisory or unmeasured
+`ObjectBackupEntry::size_bytes` values, or that previously called the opt-in
+`ManifestAuthenticator::with_object_size_limits_for_key`.
+
+- Library-written format-3 manifests (`graphql-orm-backup` 0.17.0 and later)
+  always record measured object sizes. Authenticated verification
+  (`verify_manifest_and_objects*`), object restore (`restore_objects*`),
+  snapshot restore preflight (`restore_snapshot*`), and deduplicated compaction
+  (`compact_chain*`, retaining per-manifest provenance and keeping the smallest
+  recorded size per `content_key` across enforcing manifests) now cap object
+  reads at each entry's authenticated `size_bytes` by default (or
+  `BackupCapacityLimits::object_bytes` if smaller), failing with
+  `BackupError::CapacityExceeded { limit_bytes }` on oversized hints or trailing
+  bytes past the recorded size (including at chunk-aligned boundaries).
+- Deduplication comparison reads during backup creation (`create_full_backup*`,
+  `create_incremental_backup*`) remain bounded by the confirmed source size.
+- Historical format-1 and format-2 manifests continue to use
+  `BackupCapacityLimits::object_bytes` without changes.
+- `ManifestAuthenticator::with_object_size_limits_for_key` (shipped in
+  `0.37.0`/`0.38.0`) is retained as a `#[deprecated]` validated no-op; callers
+  can remove calls to it.
+- Hosts that seal format-3 manifests themselves with advisory sizes must opt
+  each affected registered key out explicitly with
+  `ManifestAuthenticator::without_object_size_limits_for_key(&key)?` (and keep
+  that opt-out while historical manifests sealed under that key remain
+  readable). See the
+  [backup migration](crates/graphql-orm-backup/MIGRATION.md#0390-to-0410-default-on-manifest-object-size-bounds-and-compaction-reads).
+
+### Disable foreign-key emission for server-only relations (#1082)
+
+**Action needed** in ORM/macros 0.277.0. Set `emit_fk = false` on every
+to-one relation with a `server_only_key`, including declarations that relied
+on the default, and remove `emit_fk = true` if set on a `multiple` relation
+with a `server_only_key`. The relation still joins on the complete key. A
+database foreign-key check on that tuple can disclose the existence of a target
+row through a write to the source table.
+
+Review deployed constraints on the affected tuple. Apply a migration to
+remove the constraint from databases that serve client writes. The attribute
+change updates the desired schema.
+
+Removing the physical foreign key also removes database enforcement of
+referential integrity and `on_delete` on that tuple:
+
+- With `on_delete = "cascade"` or `on_delete = "set_null"`, deleting a target
+  row leaves orphaned (or unmodified) source rows instead of cascading or
+  nullifying them at the database level.
+- With `on_delete = "restrict"` (the default), deleting a referenced target row
+  now succeeds instead of being refused by the database.
+- Static derives continue to accept `on_delete` alongside `emit_fk = false`
+  (matching other `emit_fk = false` relations), so an existing `on_delete`
+  attribute remains inert in DDL unless removed.
+- Handle dependent cleanup, reassignment, or delete blocking in application
+  code (for example, deleting or updating dependents through `MutationContext`
+  in a `Before` hook).
+- `StaticDependentDeletes` only discovers and applies dependent writes along
+  single-column physical foreign keys (and `#[graphql_entity(dependent_deletes)]`
+  rejects composite-key relations at compile time), so it does not cascade,
+  nullify, or restrict a `server_only_key` relation. When
+  `DependentDeleteGuard` is attached to the request context,
+  `StaticDependentDeletes` also refuses target deletes if any registered entity
+  has a to-one relation targeting the deleted entity (or a reachable cascade
+  target) with `emit_foreign_key == false` and `on_delete != DeletePolicy::Restrict`
+  (`cascade` or `set_null`), because the ORM cannot prove that non-FK delete
+  policy on that path. Remove stale `on_delete = "cascade"` / `"set_null"`
+  declarations from those relations when switching to `emit_fk = false`. On the
+  runtime schema path, static-to-runtime conversion drops `on_delete` to `None`
+  when `emit_foreign_key` is `false`, and
+  `RuntimeMutationRequest::with_dependent_changes` acts only on physical foreign
+  keys.
+
+If you construct `RelationMetadata` directly, populate `key_visibility` with
+one `RelationKeyVisibility` entry per `(from, to)` key pair and keep
+`emit_foreign_key = false` whenever any pair is non-public (superseded in
+0.284.0 by
+[Cover internal keys in relation metadata and foreign-key refusals (#1112)](#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112),
+which replaced `has_server_only_keys` with `key_visibility` and
+`ServerOnlyRelationForeignKey` with `NonPublicRelationForeignKey`). Both
+static-to-runtime conversion paths refuse the combination with
+`non_public_relation_foreign_key` (and refuse empty or mismatched-length
+`key_visibility` slices), and entity-driven schema validation and migration
+planning (`SchemaManager::validate_against_entities`,
+`SchemaManager::plan_migration_to_entities*`, and
+`OwnedSchemaModel::with_static_entities`) refuse them as well. Infallible
+direct constructors (`SchemaModel::from_entities`, `TableModel::from`,
+`SchemaTarget::from_entities`, `SchemaStage::from_entities`, and
+`backup_descriptors_from_entities`) read `emit_foreign_key` directly without
+inspecting `key_visibility`. In exhaustive matches on
+`RuntimeSchemaDiagnosticCode`, handle `NonPublicRelationForeignKey`.
+
+### Clamp broker Changed predicate ceiling and unify registration errors (#1043)
+
+**Action needed** in AI 0.188.0 and tool profiles 0.48.0 for ORM deployments
+(AI schema module `0.89.0`), custom `AiAgentCheckpointAdopter` /
+`AiAgentSupervisedCheckpointControl` implementations and wrappers, and callers
+that match `AiError::EgressDenied` on brokered Changed subscription registration
+or `check_changed_where_ceiling`, or inspect durable wait terminal codes.
+
+- **AI schema module `0.89.0`.** This breaking release advances
+  `AI_SCHEMA_MODULE_VERSION` to `0.89.0`, combining `#551`'s two additive
+  nullable tool-call columns (`provider_tool_id`,
+  `provider_tool_fingerprint`, no backfill) and `#1043`'s new persisted
+  `"failed"` adoption state on `graphql_orm_ai_subscription_wait_adoptions`
+  with the two additive session-triage tables of module `0.88.0` (AI
+  `0.190.0`). Upgrading from released `0.88.0` adds only the two columns; from
+  released `0.85.0` it adds the columns and the two tables; from the
+  unreleased `0.86.0` or `0.87.0` integration modules it adds only the two
+  tables. On in-place upgrade, apply `AiSchemaModule` `0.89.0` and let
+  in-flight runs finish before `readiness_proof()` records the live `0.89.0`
+  successor epoch. Older builds report fatal
+  `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` at `reconcile_restore` on `0.89.0`
+  backups (and `AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID` for `"failed"`
+  adoptions if the fingerprint check were bypassed); because
+  `acknowledge_reviewed_restore` accepts fatal issues by design, operators must
+  never acknowledge a newer-backup mismatch or roll back in place. To restore
+  an older backup onto `0.89.0`, first restore it into a target that still has
+  the schema it was taken from, because the portable restore requires the
+  backup's schema hash to match the target's exactly; then apply the
+  `AiSchemaModule` `0.89.0` migration plan, run `reconcile_restore` with the
+  **authentic module fingerprint from the verified backup manifest**, review
+  the expected fingerprint mismatch, and call `acknowledge_reviewed_restore` to
+  open a live `0.89.0` epoch. A backup without pending waiters should show no
+  coordinator-checkpoint issue. A backup with pending waiters (`waiting`,
+  `claimed`, or `adopted` without a `consumed` adoption) always reports
+  `AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID`, because closure does not rewrite
+  them; see the AI migration for what to check before acknowledging.
+- **Required checkpoint-trait method.** `AiAgentCheckpointAdopter` and
+  `AiAgentSupervisedCheckpointControl` require
+  `subscription_adoption_egress_denied_closed` with no default implementation;
+  non-subscription adapters return `Ok(false)` and wrappers around the bundled
+  subscription checkpoint adapters must forward it to avoid `AiError::Conflict`
+  and `LeaseLost` cleanup after an adoption-time egress denial closes the run.
+- `AiCapabilityBrokerSession::with_changed_where_ceiling`,
+  `AiGraphqlSubscriptionCapability::broker_projection`, and
+  `AiGraphqlSubscriptionCapability::check_changed_where_ceiling` clamp `Secret`
+  to `Restricted`. The runtime also clamps the broker predicate ceiling to
+  `AiDeploymentEgressBoundary::maximum_classification` during describe,
+  `describe_type`, and wait registration.
+- Wait registration validates Changed predicate fields against the exact
+  ceiling-projected predicate set before JSON Schema validation (via
+  `AiGraphqlSubscriptionCapability::compile_compact_with_changed_where_ceiling`),
+  so hidden and unknown predicate fields follow the same path and return the
+  same `AiError::InvalidInput` schema-mismatch error.
+- When destination egress policy denies a durable wait outcome (timeout,
+  matched event, or event limit) at queueing or at adoption after recording the
+  egress audit decision, the waiter, adoption (when present), tool call, step,
+  and run close atomically in state `Failed` with terminal code
+  `subscription_egress_denied`, and both read-only and supervised coordinators
+  return `Failed` instead of `RecoveryRequired` (assuming any custom wrapper
+  forwards `subscription_adoption_egress_denied_closed`). Audit-sink or
+  pre-decision errors are never mapped to `subscription_egress_denied`.
+
+See the
+[AI migration](crates/graphql-orm-ai/MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
+and
+[tool-profiles migration](crates/graphql-orm-ai-tool-profiles/MIGRATION.md#uniform-changed-predicate-ceiling-refusal-1043).
+
+### Wrap S3 secret access keys (#1045)
+
+**Action needed** in Storage 0.30.0. Convert the value assigned to
+`S3StorageConfig::secret_access_key` with `.into()` or pass a
+`secrecy::SecretString`. See the
+[storage migration](crates/graphql-orm-storage/MIGRATION.md#0300-zeroizing-s3-secret-access-keys).
+
+### Limit semantic type reference nesting (#1047)
+
+**Action needed** in operation catalog 0.24.0, which ORM 0.266.0 re-exports, for
+code that moves a field out of a `GraphqlSemanticTypeRef` by value, or that
+parses, decodes or serializes standalone types with more than 16 nested lists.
+Upgrade ORM and macros together. Valid catalogues already meet the limit and
+retain their wire format and fingerprints.
+
+- `GraphqlSemanticTypeRef` implements `Drop`, so a pattern that binds `item` or
+  `name` by value no longer compiles (E0509). Match by reference, and clone the
+  part you need to keep:
+
+  ```rust
+  // Before: `while let GraphqlSemanticTypeRef::List { item, .. } = current { current = *item }`
+  let mut current = &type_ref;
+  while let GraphqlSemanticTypeRef::List { item, .. } = current {
+      current = item;
+  }
+  ```
+
+- Keep at most 16 list wrappers around the named type. Decoding a deeper value
+  fails, and serializing one built in code now returns an error. Regenerate
+  stored values that are deeper.
+- `parse_graphql_type` refuses a signature with more than 16 nested lists with
+  `semantic type nesting is invalid`, and catalogue composition returns that
+  error for such an argument or result signature. Earlier releases returned a
+  parsed value from the parser. Generated field, argument and input metadata
+  over the limit never passed catalogue validation, and now panics as soon as
+  it is built. Reduce the list nesting of the declared type.
+- `Debug` output stops at the same limit and marks the omitted item with `..`.
+
+### Validate AI tools against finished SDL (#912)
+
+**Action needed** in AI 0.185.0 and tool profiles 0.47.0. Supply the finished
+SDL when loading or registering GraphQL tools, recompile persisted capability
+indexes for index format version 4, and keep GraphQL tool documents within the
+128-level syntactic delimiter nesting limit. No AI schema-module or database
+migration is needed.
+
+Before
+
+```rust
+let manifest = AiGraphqlToolManifest::from_extension_payload(payload)?;
+manifest.register_into(&mut tools, operation_catalog, operation_policy)?;
+```
+
+After
+
+```rust
+let manifest = AiGraphqlToolManifest::from_extension_payload(payload, finished_sdl)?;
+manifest.register_into(finished_sdl, &mut tools, operation_catalog, operation_policy)?;
+```
+
+Source the exact finished SDL from the mounted owning schema, or verify its
+fingerprint against an independently provisioned active owner and target pin.
+Never load the SDL and manifest together from the same unverified bundle.
+Matching hashes establish consistency with the supplied bytes. The deployment
+establishes that those bytes describe the active schema.
+
+`register_into_with_finished_schema` accepts the same arguments as before.
+Federated hosts continue to pass active subgraph SDL to
+`AiGraphqlToolManifestSet::aggregate` before registering the set.
+
+Standalone GraphQL tools can still select interface fields and use fragments
+on interfaces or unions when another operation declares transient inputs.
+Registration checks the fields and fragments the tool uses. A variable that
+can carry a marked input-object member is refused, including through lists and
+non-null wrappers. Typed capabilities also refuse marked relationship
+arguments and reachable input-object members. Document validation applies an
+iterative pre-parse syntactic delimiter nesting limit of
+`AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH` (128, counting `[`, `{`, and
+`(` outside strings, block strings, and comments) before invoking the GraphQL
+parser, and traverses selections, named fragments, and inline input values
+iteratively after parsing. The limit is sized for a thread stack of at
+least 1 MiB in debug builds.
+
+Install the independently verified fingerprint in
+`GraphqlExecutionTargetRegistry`. Runtime construction refuses static
+GraphQL descriptors and typed query, mutation, or subscription capabilities
+whose target is missing or pinned to a different SDL. Rebuild typed catalogs
+and recompile persisted broker indexes against the SDL actually served by each
+target: `AI_CAPABILITY_INDEX_VERSION` is now `4`, index compilation refuses a
+query, mutation, or subscription catalogue whose capabilities name a different
+logical target than the index, and pre-version-4 persisted indexes are refused
+on deserialization and index-set admission with a recompile error. Provider
+dispatch checks offered definitions against the runtime catalog and active
+pin. The runtime also checks each current broker index against its target
+pin before returning metadata or admitting execution. Entries and grouped
+operations whose capability IDs are present in the bound tool catalog must
+belong to the index's logical target. This guard does not check entries
+absent from that catalog, and they cannot execute.
+`AiRuntime::bind_capability_broker` always binds the runtime's full catalog.
+Direct broker hosts can enable the same checks with
+`AiCapabilityDiscoveryBroker::with_active_targets`,
+`AiCapabilityDiscoveryBroker::with_active_tool_catalog`, and
+`GraphqlExecutionTargetRegistry::matches_schema`, and should bind their
+complete catalog with `with_active_tool_catalog`. Use schema-aware
+registration for any descriptor carrying a GraphQL document or contract.
+
+For direct descriptor registration, bind the operation contract's schema
+fingerprint with `finished_schema_fingerprint(finished_sdl)` and pass the
+owning SDL to the catalog. Both methods refuse documents that map arguments
+marked `@transientInput`.
+
+```rust
+// Before
+tools.register_with_disclosure(descriptor, disclosure)?;
+tools.register_generated_with_disclosure(descriptor, disclosure, operations, policy)?;
+
+// After
+tools.register_with_disclosure(finished_sdl, descriptor, disclosure)?;
+tools.register_generated_with_disclosure(finished_sdl, descriptor, disclosure, operations, policy)?;
+```
+
+In custom implementations of `AiGraphqlToolManifestCatalog`, update the
+three callbacks to accept the validation token instead of separate descriptor
+and disclosure arguments.
+
+```rust
+// Before, callback calls used a descriptor and disclosure.
+catalog.register_custom_manifest_entry(descriptor, disclosure)?;
+catalog.register_generated_manifest_entry(descriptor, disclosure, operations, policy)?;
+catalog.register_aggregated_manifest_entry(descriptor, disclosure)?;
+
+// After, callbacks receive the entry supplied by the manifest or manifest set.
+catalog.register_custom_manifest_entry(validated)?;
+catalog.register_generated_manifest_entry(validated, operations, policy)?;
+catalog.register_aggregated_manifest_entry(validated)?;
+```
+
+See the [catalog callback migration](crates/graphql-orm-ai-tool-profiles/MIGRATION.md#validate-ai-tools-against-finished-sdl-912).
+
+### Declare SQL Server temporal storage (#521)
+
+**Action needed.** Before upgrading ORM and macros together to 0.262.0,
+inspect the deployed column types for writable SQL Server fields marked
+`#[date_field]` or `#[filterable(type = "date")]`. Fields other than native
+chrono or explicitly mapped `time::OffsetDateTime` types require `mssql_type`.
+This includes `String` and `Option<String>` fields that use a Rust type alias.
+
+```rust
+#[graphql_orm(mssql_type = "DATETIME")]
+#[filterable(type = "date")]
+occurred_at: String,
+
+#[graphql_orm(mssql_type = "NVARCHAR(64)")]
+#[filterable(type = "date")]
+source_timestamp: Option<String>,
+```
+
+Use the existing column's type and precision, for example `DATETIME2(7)`,
+`DATETIMEOFFSET(3)`, `DATE`, or `TIME(7)`. You can also declare the type on
+a plain String field that represents a temporal column. The declaration
+updates generated schema metadata and DDL. Applying a declaration that
+matches the deployed column requires no DDL or data migration.
+
+Generated insert, update and upsert assignments send native SQL Server
+parameters for declared temporal columns. Generated write targets and
+readbacks use the declared precision to match the stored key.
+Supply ISO dates, timestamps, or clock times. Include seconds when supplying
+a time. `DATETIME` and `DATETIME2` store the local clock and decode it with a
+UTC label. For example, `2026-04-09T00:30:00+05:30` reads back as
+`2026-04-09T00:30:00Z`. To preserve the instant, normalize to UTC before
+writing or use `DATETIMEOFFSET`.
+
+SQL Server rounds `DATETIME` to 1/300-second (about 3.33 ms) ticks and
+`SMALLDATETIME` to minutes. Generated mutations validate the range after
+rounding and return `INVALID_INPUT` with the field name before mutation
+hooks run. A value that rounds past midnight on the last supported date
+is refused. In nested creates, child policies see the stored parent key
+before the write transaction begins, and the request is refused before
+writing if the child column cannot preserve it.
+
+Declared text columns store the original input spelling even on pools
+with `typed_temporal_parameters(true)`. That option still controls
+temporal text operands in date filters, projection lookups and raw SQL.
+
+Verify on a disposable copy using fresh MDY and DMY login sessions.
+Insert, update and upsert an ambiguous date such as `2026-04-09` and read
+the physical value back. Compare text-stored values to the exact input.
+Review historical rows separately if a deployment used date-sensitive
+text conversion. Upgrading changes future writes only.
+
+### Refresh Changed subscription schema pins (#1004)
+
+**Action needed** for deployments with opted-in scalar Changed predicates.
+Generated subgraphs now emit `@changedWhere`, changing their SDL bytes and
+schema fingerprints. Re-export the finished subgraph SDL and regenerate the
+capability catalogue, index, and pinned descriptors. Update target schema
+pins and fingerprint-based rule or approval references together, then
+rediscover and describe the capabilities in active broker sessions. For
+brokered filters, compile the subscription catalogue with trusted target
+authorization metadata and bind the current provider's predicate ceiling
+as described in the [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#refresh-subscriptions-with-changed-filters-1004).
+
+Drain or cancel affected durable waits before upgrading. A wait whose stored
+schema binding no longer matches can return `Conflict`. A removed or
+replaced broker capability can also close the wait as `capability_stale`.
+Re-register the observation against the updated target and a fresh cursor.
+No database schema or data migration is needed.
+
+### Share AI capability entry metadata (#551)
+
+**Action needed** for hosts that construct or mutate
+`AiCapabilityIndexEntry`. Convert scalar and relationship vectors to
+shared slices and wrap aggregate features in an `Arc`. The wire format
+and fingerprints are unchanged. No data migration is needed.
+[Construction and mutation examples](crates/graphql-orm-ai/MIGRATION.md#share-ai-capability-entry-metadata-551)
+
+### Pin a reviewed AI query resolver export (#934)
+
+**Action needed** for hosts who enable this opt-in. Provision the reviewed v1
+resolver catalogue JSON and the independently configured expected fingerprint.
+Publish the generated-query registry and capability index together. After an
+export change, the provider must discover and describe the target again in
+its current session. No data migration is needed.
+[AI setup](crates/graphql-orm-ai/docs/capability-discovery-and-execution.md#pin-a-reviewed-query-resolver-catalogue)
+
+Upgrade ORM and macros together to 0.265.0.
+
+### Opt into chrono host fields (#768)
+
+**Action needed** for hosts that persist chrono fields or construct chrono SQL
+parameters. Add the ORM's `chrono` feature alongside the backend, for example
+`features = ["postgres", "chrono"]`. Import chrono types from your own
+`chrono` dependency. For GraphQL chrono scalars, keep async-graphql's
+`chrono` feature enabled in the host.
+
+Update matches on `TemporalValue::kind()` to use the payload-free
+`TemporalKind` variants. Read the original spelling from
+`TemporalValue::as_text()` and parse it when a typed value is needed.
+Use `graphql_orm::graphql::orm::CalendarDate` for explicit calendar anchors
+in handwritten `DatabaseFilter::matches_entity_at` implementations and calls
+to `date_filter_matches_at` or `date_filter_truth_at`. Construct it with
+`CalendarDate::from_ymd_opt` or get the current UTC date with
+`CalendarDate::today_utc()`. Read the date components with `to_ymd()`.
+
+Both host features can be enabled together. To switch a field to
+`time::OffsetDateTime`, enable `time` and use the explicit
+`#[graphql_orm(time_offset_datetime)]` storage mapping. Switching the field's
+GraphQL scalar changes its UTC suffix from `+00:00` to `Z`. Hosts that
+retain their field types need no data migration.
+
+### 1. Match transaction modes with a wildcard (#833)
+
+**Action needed.** Add a wildcard arm to exhaustive matches on
+`TransactionMode`. Handle the modes your application supports explicitly and
+return an error from `_ =>` for any other mode. The new `ReadSnapshot` mode
+is available through `Database::transaction` and `transaction_with_auth`.
+Use `TransactionError::read_snapshot_error()` to inspect typed refusals.
+The dedicated snapshot methods still provide the narrower read-only context.
+
+Propagate errors with `?` or handle refusal when calling
+`MutationContext::database()`, `WriteInputContext::database()` or the hidden
+SQLx `MutationContext::executor()`. A snapshot refuses access to the pool
+and to the pinned executor. Typed entity and projection reads, including
+forward and backward keyset pages, use the pinned connection.
+
+Read policies called by a snapshot receive a pool-free database view,
+including when they clone it. Use `Database::try_pool()` if a policy
+can handle a refused pool lookup.
+
+### 2. Review SQL Server keyset orders on opted-in pools (#521)
+
+**Action needed.** On pools configured with
+`MssqlPoolOptions::typed_temporal_parameters(true)`, remove String-valued
+temporal fields from generated keyset orders. The ORM refuses these orders
+because lexical order on text columns can differ from instant order and
+legacy `datetime` cursors can lose precision. Use a different keyset order
+or keep the pool's text binding default. Cursor encoding is unchanged.
+
+If you construct `KeysetOrderColumn` with a struct literal, use `asc()` or
+`desc()` and optionally `nulls_first()`. Use `temporal_text()` to mark a
+custom order column subject to the same validation.
+
+PostgreSQL runtime GraphQL date-times and backup restores bind typed
+`TIMESTAMPTZ` values with the same UTC instants.
+
+### 3. Declare dotted database columns explicitly (#793)
+
+**Action needed.** Inspect each dotted `db_column` in the existing database
+before upgrading. If the declaration was intended to refer to a column on
+the entity's table, remove the qualifier and use the physical column name.
+If an earlier migration created a column whose name contains a dot, delimit
+the entire physical name as one identifier. For example, use
+`#[graphql_orm(db_column = "\"a.b\"")]` on SQLite and PostgreSQL, or
+`#[graphql_orm(db_column = "[a.b]")]` on SQL Server. Double each closing
+delimiter that belongs to the name. The derive reports an error at an
+ambiguous declaration so an upgrade cannot silently retarget a deployed column. A declaration that
+matches the existing physical name needs no data migration.
+
+### 4. Adopt the consuming Codex turn dispatch (#828)
+
+**Action needed** for Codex app-server process implementations. The next
+breaking graphql-orm-ai release moves all six turn methods to a consuming
+dispatch. Use the protocol actor's `write_turn` with the shared process writer.
+See the [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#breaking-release-unreleased).
+No data migration is needed.
+
+### 5. Review private fields in generated search documents (#905)
+
+**Action needed.** Remove a statically unreadable target field from
+`search_relation(fields = [...])`, make the field GraphQL-readable, or mark
+the persisted target field `#[graphql_orm(allow_search_document)]`. Choose
+the opt-in only if callers who may search the source may also discover
+matches on the target field's text. Existing search policies still apply.
+If you remove a source, call the source entity's `rebuild_search_index` to
+remove its text from existing search documents.
+
+### 6. Review SQL Server covering indexes in schema plans (#880)
+
+**Action needed.** Migrate `IndexDef` and `IndexModel` struct literals to
+`IndexDef::new` and `IndexModel::new` (or `IndexModel::from(&index_def)`).
+Use `..` in destructuring patterns.
+
+Non-filtered SQL Server covering indexes (`INCLUDE` without a `WHERE` filter)
+are now modeled directly through `included_columns`, superseding the
+[0.269.0 opaque-catalog handling](#02690-opaque-catalog-indexes) that omitted
+automatic drops and replacements for them: SQL Server plans distinguish a
+non-filtered index with `INCLUDE` columns from a plain declaration, report a
+mismatch, and on managed tables plan destructive drop/recreate replacement
+steps. To keep a covering index in the target, declare its included columns
+with `IndexDef::with_included_columns` or set `IndexModel::included_columns`.
+Entity derives cannot declare included columns yet: if an administrator added
+`INCLUDE` columns to a non-filtered index that a derived entity also declares,
+either patch the `SchemaModel` before planning or accept the destructive
+replacement.
+
+Filtered SQL Server indexes whose `WHERE` predicate cannot be parsed into the
+closed-set predicate model—including filtered covering indexes combining
+`INCLUDE` and an unparseable `WHERE` clause—still retain opaque predicate
+metadata: schema diffs omit automatic drops and replacements for them on
+retained tables, and `try_build_migration_plan` refuses conflicting
+declarations over them. PostgreSQL `INCLUDE` covering indexes (along with
+unmodeled methods, operator classes, collations, and `NULLS` ordering) and
+SQLite non-`BINARY` index collations likewise remain opaque catalog metadata.
+
+### 7. Rebind once for capability broker version 3 (#551)
+
+**Action needed** for fixed-broker hosts of graphql-orm-ai. The broker gains
+`graphql.capabilities.browse` and continuation handles for generated keyset
+roots. Every broker definition fingerprint and fixed-broker session binding
+changes once, so retained fixed-broker sessions rebind once. Admit the five
+new broker definition fingerprints wherever you list them by value. Add the
+`Browse` arm to exhaustive `AiCapabilityBrokerOperation` matches. Capability,
+catalogue, index and existing plan fingerprints are unchanged, and approvals
+stay valid. See the [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#capability-broker-version-3-551).
+No data migration is needed.
+
+### 8. Apply AI schema module 0.89.0 for brokered generated mutations (#551)
+
+**Action needed** for hosts of the graphql-orm-ai ORM services. Apply AI
+schema module 0.89.0 (superseding the unreleased 0.86.0 and 0.87.0 modules in
+this breaking release): upgrading from released 0.85.0 or 0.88.0 adds two nullable tool-call columns to
+record the provider-facing identity of a call routed through the fixed broker
+alongside `#1043`'s persisted `"failed"` adoption state. There is
+no backfill and existing rows stay direct calls. A fixed-broker session can
+now opt in to generated mutations with
+`AiCapabilityBrokerSession::with_brokered_mutations` under the classified
+native supervised coordinator; the coordinator classifies, rule-checks and
+approves the resolved mutation exactly as the direct definition, and
+re-proves current rules immediately before dispatch. Construct
+`OrmAiConsequentialToolCallService` with `with_rule_resolver` to execute
+brokered approvals; without it they are refused. The
+discover, browse and execute broker fingerprints change in this same
+release. Approved generated mutations now execute instead of converging to
+`RecoveryRequired`. See the [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#generated-mutations-through-the-capability-broker-551).
+
+Build the broker index from the compiled mutation catalogue in the running
+process. The compiler rejects mutations with `@transientInput` arguments,
+and restored index metadata cannot supply that check.
+
+### 9. Describe fixed-broker candidates by reference (graphql-orm-ai)
+
+**Action needed** for fixed-broker hosts of graphql-orm-ai, and for tests or
+model guidance that read broker results. Fixed-broker discover results no
+longer carry `indexFingerprint` or `candidateFingerprint`, and describe
+results no longer echo `candidateFingerprint`: those fingerprints covered
+operations host policy hides from the principal. Every discover candidate
+now carries an opaque `candidateReference`, bound to the principal, AI
+session, run, attempt and provider session that received it and to the exact
+search snapshot it was issued with. Describe requires both `capabilityId` and
+`candidateReference`; a legacy `candidateFingerprint`, `null` included, is
+`selection_stale`. Discover and describe use disclosure
+contracts `capability-broker-discover/v4` and
+`capability-broker-describe/v4`. The describe definition fingerprint changes
+in this same release, so admit the current five broker fingerprints where you
+list them. The discovery cache no longer lets a later run describe an
+earlier run's candidate; each run discovers again. `capability_stale` now
+reports only a change to what the principal was shown; a change it cannot see
+refreshes the binding. `with_maximum_discovery_authorizations` counts only
+the admitted view. AI tool profiles 0.34.0 adds `contract_fingerprint` to
+capabilities and index entries, so index, index-set and entry fingerprints
+change once and eager, client-deferred and provider-deferred sessions rebind
+once. Pinned rules for brokered mutations stop admitting them after any
+catalogue edit until refreshed (known limitation). See the
+[AI migration guide](crates/graphql-orm-ai/MIGRATION.md#run-bound-discover-candidate-references).
+No data migration is needed.
+
+### 10. Validate default sorts against persisted columns (#542, #942)
+
+**Action needed.** Review each entity's `default_sort`. Use a comma-separated
+list of persisted physical column names, each with optional `ASC` or `DESC`.
+A column may be qualified with the entity's own table. Delimit names that
+contain punctuation or whitespace using the database's identifier syntax.
+
+Expressions such as `(SELECT …) ASC`, `pk + 0 DESC` and `column DESC NULLS LAST`
+no longer compile. Sort by `pk DESC` directly for the arithmetic example.
+Move derived values or null ranks into declared database columns and order
+by those columns, or use an explicit backend-specific query for ordering
+that needs SQL expressions.
+
+Regenerate catalogues from the upgraded schema and refresh pinned client
+interpretation fingerprints before deploying. The renderer quotes reserved
+and uppercase identifiers, normalizes sort-clause spacing, and brackets SQL
+Server table qualifiers.
+
+For SQL Server entities without an explicit `default_sort`, the runtime
+schema's default-order field IDs now use `table.id` in place of
+`table.[id]`. Regenerate stored runtime schema documents derived from static
+entities and refresh fingerprints and references that use those IDs.
+
+Handwritten `DatabaseEntity` implementations that use runtime schema
+conversion must supply `DEFAULT_SORT_TERMS` for a nonempty `DEFAULT_SORT`.
+When constructing `EntityMetadata` directly, set `default_sort_terms` to the
+corresponding column declarations and directions. Set each term's
+`expression` to its backend-rendered column reference, including any table
+qualifier and omitting the direction.
+
+### 11. Opt in to brokered subscription waits (#551)
+
+**Action needed** for fixed-broker hosts of graphql-orm-ai, and for hosts
+whose rules list subscription fingerprints. A fixed-broker session can opt in
+to generated subscriptions with
+`AiCapabilityBrokerSession::with_brokered_subscriptions`; the host routes a
+broker execute that resolves to one to
+`OrmAiSubscriptionWaitService::register_wait` with
+`AiSubscriptionWaitRegistrationContext::with_capability_delivery`, on a wait
+service built with `with_capability_broker`, which re-admits the wait through
+the host's broker at every claim, delivery and resumption. Configure the
+broker with `with_revocation_version` and implement admission on checkpoint
+adapters. Host-driven turns must apply final admission before dispatch.
+The wait is classified by the resolved subscription's own fingerprint, keeps the
+schema module 0.89.0 dual identity, and answers the provider's broker call.
+The discover and execute broker fingerprints change in this same release.
+Rule allowlists now admit a subscription by its capability fingerprint, and
+a removed or replaced subscription, or broker entry, closes its wait as
+`capability_stale` (coordinators record it at resumption too), and a session
+that does not reach a loaded reference's family gets `selection_stale`.
+This completes the #551 broker scope. See the
+[AI migration guide](crates/graphql-orm-ai/MIGRATION.md#generated-subscriptions-through-the-capability-broker-551).
+No schema or data migration is needed.
+
+This batch also adds [typed Changed filters for eligible brokered waits](#refresh-changed-subscription-schema-pins-1004).
+Direct GraphQL clients can continue using the opt-in scalar Changed `where` filter.
 
 ## 0.323.0: Custom SQL Server feature selection in backend_selected_graphql_entity
 

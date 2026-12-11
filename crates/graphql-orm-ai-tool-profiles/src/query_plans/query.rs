@@ -7,7 +7,9 @@ use std::{
 
 use graphql_orm_operation_catalog::{
     AiMutationExecutionPolicy, GeneratedGraphqlOperationCategory, GraphqlOperationKind,
-    GraphqlSemanticCatalog, GraphqlSemanticOperationDescriptor,
+    GraphqlResolverCatalog, GraphqlResolverCatalogBindingV1, GraphqlSemanticCatalog,
+    GraphqlSemanticFieldMetadata, GraphqlSemanticOperationDescriptor,
+    GraphqlSemanticOperationSource,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -17,9 +19,75 @@ use crate::{
     AiApprovalRule, AiDisclosureRule, AiDisclosureSchema, AiDisclosureShape, AiError,
     AiSharedTypePlanSchema, AiToolDescriptor, AiToolId, AiToolOperationKind, AiToolRisk,
     DataClassification, GraphqlExecutionTargetId, GraphqlOperationContract, ToolMaturity,
+    execution::ValidatedSemanticCatalog,
 };
 
 use super::*;
+
+/// Server-side paging state of one continuable keyset page, removed from the
+/// resolver response by [`AiCompiledGraphqlQuery::take_page_info`].
+///
+/// The cursor is opaque resolver state. It is never part of a model-facing
+/// result: a caller keeps it server-side and passes it back to
+/// [`AiGraphqlQueryCapability::compile_compact_page`] for the next page.
+/// Its `Debug` output redacts the cursor.
+#[derive(Clone, Eq, PartialEq)]
+pub struct AiGraphqlQueryPageInfo {
+    /// Whether the resolver reports a further page.
+    pub has_next_page: bool,
+    /// End cursor of this page, when the resolver returned one within
+    /// [`AI_GRAPHQL_QUERY_MAXIMUM_CURSOR_BYTES`].
+    pub end_cursor: Option<String>,
+}
+
+impl std::fmt::Debug for AiGraphqlQueryPageInfo {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AiGraphqlQueryPageInfo")
+            .field("has_next_page", &self.has_next_page)
+            .field(
+                "end_cursor",
+                &self.end_cursor.as_ref().map(|_| REDACTED_CURSOR),
+            )
+            .finish()
+    }
+}
+
+/// Placeholder `Debug` output for a resolver keyset cursor.
+const REDACTED_CURSOR: &str = "<redacted cursor>";
+
+impl AiGraphqlQueryPageInfo {
+    /// The cursor of the next page, when one exists and can be requested.
+    pub fn next_cursor(&self) -> Option<&str> {
+        self.end_cursor.as_deref().filter(|_| self.has_next_page)
+    }
+}
+
+/// Exact page-info field names of one continuable keyset connection, in the
+/// finished schema's own field case.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct KeysetPageInfoFields {
+    pub(super) page_info: String,
+    pub(super) has_next_page: String,
+    pub(super) end_cursor: String,
+}
+
+/// Server-owned keyset page input schema of one compiled variable.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(super) enum ServerPageSchema {
+    /// An ordinary variable.
+    None,
+    /// The server-owned keyset page of a first page.
+    Limit,
+    /// The server-owned keyset page of a continued page.
+    LimitAfter,
+}
+
+/// Server-owned page request of one continuable keyset page.
+pub(super) struct ServerPage<'a> {
+    pub(super) fields: KeysetPageInfoFields,
+    pub(super) after: Option<&'a str>,
+}
 
 /// Conservative compiler-owned result-record cost bounds for one capability.
 ///
@@ -181,12 +249,13 @@ pub struct AiGraphqlQueryCapability {
     pub(super) compact_argument_schema: PlanSchema,
     pub(super) variable_schemas: VariableSchemas,
     pub(super) fingerprint: String,
+    pub(super) contract_fingerprint: String,
     pub(super) schema_fingerprint: String,
     pub(super) target_id: GraphqlExecutionTargetId,
     // Shared by every capability of one catalogue. A private copy per
     // capability made catalogue memory and compile time quadratic in the
     // number of roots.
-    pub(super) semantic_catalog: Arc<GraphqlSemanticCatalog>,
+    pub(super) semantic_catalog: ValidatedSemanticCatalog,
     pub(super) schema: Arc<FinishedSchema>,
     pub(super) limits: AiGraphqlQueryCapabilityLimits,
     pub(super) output: QueryOutput,
@@ -237,7 +306,8 @@ impl AiGraphqlQueryCapability {
         &self,
         graphql_type: &str,
         description: Option<&str>,
-        server_keyset_page: bool,
+        server_keyset_page: ServerPageSchema,
+        changed_where_schema: Option<&Value>,
     ) -> Result<Arc<CompiledVariableSchema>, AiError> {
         const MAXIMUM_CACHED_VARIABLE_SCHEMAS: usize = 128;
 
@@ -245,6 +315,7 @@ impl AiGraphqlQueryCapability {
             graphql_type.to_owned(),
             description.map(str::to_owned),
             server_keyset_page,
+            changed_where_schema.is_some(),
         );
         {
             let mut cache = self
@@ -258,19 +329,38 @@ impl AiGraphqlQueryCapability {
         }
         // Release the mutex before building the JSON schema and compiling the
         // validator so concurrent callers are never serialized across compilation.
-        let value = if server_keyset_page {
-            // The compiler supplies only a limit. The resolver applies its
-            // page cap and the schema supplies the other input defaults.
+        let value = if let Some(projected) = changed_where_schema {
+            projected.clone()
+        } else if server_keyset_page != ServerPageSchema::None {
+            // The compiler supplies only a limit, and for a continued page
+            // its server-held position. The resolver applies its page cap
+            // and the schema supplies the other input defaults.
             let maximum = self
                 .limits
                 .maximum_list_items
                 .min(self.limits.maximum_result_records);
-            let mut value = json!({
-                "type": "object",
-                "properties": { "limit": bounded_integer_schema(1, i64::from(maximum)) },
-                "required": ["limit"],
-                "additionalProperties": false,
-            });
+            let mut value = if server_keyset_page == ServerPageSchema::LimitAfter {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "limit": bounded_integer_schema(1, i64::from(maximum)),
+                        "after": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": AI_GRAPHQL_QUERY_MAXIMUM_CURSOR_BYTES,
+                        },
+                    },
+                    "required": ["limit", "after"],
+                    "additionalProperties": false,
+                })
+            } else {
+                json!({
+                    "type": "object",
+                    "properties": { "limit": bounded_integer_schema(1, i64::from(maximum)) },
+                    "required": ["limit"],
+                    "additionalProperties": false,
+                })
+            };
             insert_description(&mut value, description)?;
             value
         } else {
@@ -352,13 +442,25 @@ impl AiGraphqlQueryCapability {
     ///
     /// Returns an error when the compact schema cannot be rendered.
     pub fn capability_signature(&self) -> Result<crate::AiCapabilitySignature, AiError> {
-        crate::AiCapabilitySignature::compile(
+        self.signature_for_plan_schema(self.compact_argument_schema(), &self.input_type_names())
+    }
+
+    pub(super) fn signature_for_plan_schema(
+        &self,
+        compact: &Value,
+        names: &BTreeMap<String, String>,
+    ) -> Result<crate::AiCapabilitySignature, AiError> {
+        let mut signature = crate::AiCapabilitySignature::compile(
             self.field_name(),
-            AiSharedTypePlanSchema::compile_named(
-                self.compact_argument_schema(),
-                &self.input_type_names(),
-            )?,
-        )
+            AiSharedTypePlanSchema::compile_named(compact, names)?,
+        )?;
+        if let (Some(visibility), QueryOutput::Entity { entity, .. }) =
+            (&self.schema.resolver_visibility, &self.output)
+        {
+            signature
+                .bind_relationship_targets(entity.clone(), Arc::clone(&visibility.relationships));
+        }
+        Ok(signature)
     }
 
     /// GraphQL input-type names of the compact schema's subschemas, keyed for
@@ -402,9 +504,53 @@ impl AiGraphqlQueryCapability {
         }
     }
 
+    pub(crate) fn field_visible(&self, entity: &str, field: &GraphqlSemanticFieldMetadata) -> bool {
+        self.schema.field_visible(entity, field)
+    }
+
+    pub(crate) fn indexes_field(
+        &self,
+        entity: &str,
+        field: &GraphqlSemanticFieldMetadata,
+    ) -> Result<bool, AiError> {
+        if self.schema.resolver_visibility.is_none() {
+            return Ok(true);
+        }
+        if field.relationship.is_none() {
+            return Ok(self.field_visible(entity, field));
+        }
+        Ok(selectable_relationship(
+            &self.schema,
+            &self.semantic_catalog,
+            entity,
+            field,
+            self.limits,
+            0,
+            &[entity.to_owned()],
+        )?
+        .is_some())
+    }
+
     /// Returns the complete capability fingerprint.
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    /// Returns the fingerprint of this root's model-facing contract: its
+    /// identity, target, semantic operation, plan schemas and limits, and
+    /// the resolved inputs that shape what is advertised or compiled (output
+    /// route and projection, injected root bound, keyset page argument,
+    /// continuation page-info fields and relationship-argument depth).
+    /// Operation assurance is not part of it: it is enforced at execution.
+    ///
+    /// Unlike [`Self::fingerprint`] it omits the finished-schema and
+    /// semantic-catalogue fingerprints, so an edit that leaves this root's
+    /// own contract unchanged (for example to another root of the same
+    /// catalogue) leaves it unchanged too. It identifies what a model was
+    /// shown, never what may execute: execution still binds
+    /// [`Self::fingerprint`].
+    pub fn contract_fingerprint(&self) -> &str {
+        &self.contract_fingerprint
     }
 
     /// Returns the exact public GraphQL root field.
@@ -511,9 +657,62 @@ impl AiGraphqlQueryCapability {
         self.compile_compact_plan(plan).map_err(AiError::from)
     }
 
+    /// Whether this root returns continuable keyset pages: a generated keyset
+    /// list whose page argument is server-owned and whose connection exposes
+    /// `pageInfo { hasNextPage endCursor }`.
+    pub fn supports_continuation(&self) -> bool {
+        self.keyset_page_info_fields().is_some()
+    }
+
+    fn keyset_page_info_fields(&self) -> Option<KeysetPageInfoFields> {
+        keyset_page_info_fields(&self.schema, &self.operation, &self.output)
+    }
+
+    /// Compiles one compact plan as a continuable keyset page.
+    ///
+    /// The plan is the same compact plan [`Self::compile_compact`] accepts.
+    /// The compiler additionally selects the connection's page info and, for
+    /// a later page, supplies `after` as the server-owned keyset position.
+    /// `after` must be an end cursor a previous page of the same plan
+    /// returned through [`AiCompiledGraphqlQuery::take_page_info`]; the
+    /// resolver still applies its own authorization and row policy to every
+    /// page, so a cursor only ever moves the position.
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration error when the root does not support
+    /// continuation, and a safe input error for an invalid plan or cursor.
+    pub fn compile_compact_page(
+        &self,
+        plan: Value,
+        after: Option<&str>,
+    ) -> Result<AiCompiledGraphqlQuery, AiError> {
+        let fields = self
+            .keyset_page_info_fields()
+            .ok_or_else(|| configuration_error("query capability does not support continuation"))?;
+        if after.is_some_and(|cursor| {
+            cursor.is_empty()
+                || cursor.len() > AI_GRAPHQL_QUERY_MAXIMUM_CURSOR_BYTES
+                || cursor.chars().any(char::is_control)
+        }) {
+            return Err(input_error("continuation cursor is invalid"));
+        }
+        let page = ServerPage { fields, after };
+        self.compile_compact_plan_page(plan, Some(&page))
+            .map_err(AiError::from)
+    }
+
     pub(super) fn compile_compact_plan(
         &self,
         plan: Value,
+    ) -> Result<AiCompiledGraphqlQuery, PlanCompileError> {
+        self.compile_compact_plan_page(plan, None)
+    }
+
+    fn compile_compact_plan_page(
+        &self,
+        plan: Value,
+        page: Option<&ServerPage<'_>>,
     ) -> Result<AiCompiledGraphqlQuery, PlanCompileError> {
         prevalidate_json_plan(self, &plan)?;
         let validator = self
@@ -524,7 +723,7 @@ impl AiGraphqlQueryCapability {
             // work and a bounded migration window. It is never advertised by
             // the v3 model definition and remains subject to the same final
             // schema-derived compiler and budgets.
-            if plan.get("fields").is_some() && plan.get("selections").is_none() {
+            if page.is_none() && plan.get("fields").is_some() && plan.get("selections").is_none() {
                 return self.compile_plan(plan);
             }
             return Err(
@@ -534,7 +733,7 @@ impl AiGraphqlQueryCapability {
         let compact: AiCompactGraphqlQueryPlan = serde_json::from_value(plan.clone())
             .map_err(|_| input_error("compact query plan has an invalid shape"))?;
         let expanded = self.expand_compact_plan(compact)?;
-        self.compile_typed_plan(expanded, &plan, GraphqlOperationKind::Query)
+        self.compile_typed_plan_page(expanded, &plan, GraphqlOperationKind::Query, page)
     }
 
     /// Staged compact compilation that converts every correctable local
@@ -601,9 +800,41 @@ impl AiGraphqlQueryCapability {
         fingerprint_plan: &Value,
         expected_kind: GraphqlOperationKind,
     ) -> Result<AiCompiledGraphqlQuery, PlanCompileError> {
-        self.semantic_catalog
-            .validate()
-            .map_err(|_| configuration_error("query semantic catalogue is stale or invalid"))?;
+        self.compile_typed_plan_page(plan, fingerprint_plan, expected_kind, None)
+    }
+
+    fn changed_where_classification(
+        &self,
+        root: &SchemaField,
+        arguments: &Map<String, Value>,
+    ) -> Option<DataClassification> {
+        let argument = generated_changed_argument(root, &self.operation)?;
+        let predicates = arguments.get(argument)?.as_object()?;
+        self.changed_where_entity()?
+            .fields
+            .iter()
+            .filter(|field| predicates.contains_key(&field.field_name))
+            .map(|field| classification(field.classification))
+            .max()
+    }
+
+    pub(super) fn changed_where_entity(
+        &self,
+    ) -> Option<&graphql_orm_operation_catalog::GraphqlEntitySemanticMetadata> {
+        let name = self.operation.generated_entity_name.as_deref()?;
+        find_semantic_entity(&self.semantic_catalog, name)
+    }
+
+    fn compile_typed_plan_page(
+        &self,
+        plan: AiGraphqlQueryPlan,
+        fingerprint_plan: &Value,
+        expected_kind: GraphqlOperationKind,
+        page: Option<&ServerPage<'_>>,
+    ) -> Result<AiCompiledGraphqlQuery, PlanCompileError> {
+        if page.is_some() && expected_kind != GraphqlOperationKind::Query {
+            return Err(configuration_error("only a query compiles as a page").into());
+        }
         if self.operation.kind != expected_kind {
             return Err(configuration_error(
                 "semantic operation kind does not match the plan compiler",
@@ -623,7 +854,13 @@ impl AiGraphqlQueryCapability {
             self.output.requires_root_bound(),
             inject_root_bound,
             generated_keyset_page_argument(&self.schema, &self.operation),
+            page.map(|page| page.after),
+            generated_changed_argument(root_field, &self.operation)
+                .zip(root_field.changed_where.as_deref()),
         )?;
+        if page.is_some() && plan.maximum_items.is_none() {
+            return Err(input_error("query collection bound is missing or unexpected").into());
+        }
 
         let (projection, disclosure) = match &self.output {
             QueryOutput::Entity {
@@ -639,10 +876,22 @@ impl AiGraphqlQueryCapability {
                 let (entity_projection, entity_disclosure) =
                     context.compile_entity_selection(entity, selection, &mut ancestry, 0)?;
                 let maximum = plan.maximum_items.unwrap_or(1);
-                let (projection, mut disclosure) =
+                let (mut projection, mut disclosure) =
                     wrap_projection_route(route, entity_projection, entity_disclosure, maximum);
                 if let Some(floor) = result_floor {
                     tighten_disclosure_root(&mut disclosure, *floor);
+                }
+                // The page info is server state: it is selected beside the
+                // connection's edges but is not part of the disclosure
+                // schema, and the runtime removes it before disclosure.
+                if let Some(page) = page {
+                    let inner = projection
+                        .strip_suffix(" }")
+                        .ok_or_else(|| configuration_error("page projection is malformed"))?;
+                    projection = format!(
+                        "{inner} {} {{ {} {} }} }}",
+                        page.fields.page_info, page.fields.has_next_page, page.fields.end_cursor
+                    );
                 }
                 (projection, disclosure)
             }
@@ -686,6 +935,7 @@ impl AiGraphqlQueryCapability {
                 (
                     projection.clone(),
                     exact_aggregate_disclosure(
+                        &self.schema,
                         &self.semantic_catalog,
                         entity,
                         groups_field,
@@ -714,7 +964,7 @@ impl AiGraphqlQueryCapability {
         } else {
             format!("({})", arguments.join(", "))
         };
-        let plan_fingerprint = sha256_json(&json!({
+        let mut fingerprint_input = json!({
             "version": match expected_kind {
                 GraphqlOperationKind::Query => AI_GRAPHQL_QUERY_CAPABILITY_VERSION,
                 GraphqlOperationKind::Mutation => AI_GRAPHQL_MUTATION_CAPABILITY_VERSION,
@@ -723,7 +973,17 @@ impl AiGraphqlQueryCapability {
             },
             "capability_fingerprint": self.fingerprint,
             "plan": fingerprint_plan,
-        }));
+        });
+        // A page is a distinct plan: its document selects page info and its
+        // position is part of its variables. Unpaged fingerprints are
+        // unchanged.
+        if let (Some(page), Some(object)) = (page, fingerprint_input.as_object_mut()) {
+            object.insert(
+                "page".to_owned(),
+                json!({"version": 1, "after": page.after}),
+            );
+        }
+        let plan_fingerprint = sha256_json(&fingerprint_input);
         let operation_name = format!(
             "{}_{}",
             match expected_kind {
@@ -753,8 +1013,13 @@ impl AiGraphqlQueryCapability {
         };
         async_graphql::parser::parse_query(&document)
             .map_err(|_| configuration_error("compiled query document is invalid"))?;
+        let predicate_classification = self
+            .changed_where_classification(root_field, &plan.arguments)
+            .unwrap_or(DataClassification::Public);
         let disclosure = AiDisclosureShape::object(
-            AiDisclosureRule::exportable(maximum_classification(&disclosure)),
+            AiDisclosureRule::exportable(
+                maximum_classification(&disclosure).max(predicate_classification),
+            ),
             [(self.operation.field_name.clone(), disclosure)],
         );
         let disclosure_schema = AiDisclosureSchema::new(
@@ -785,7 +1050,7 @@ impl AiGraphqlQueryCapability {
             "capability": self.fingerprint,
             "plan": plan_fingerprint,
             "document": document,
-            "disclosure": disclosure_schema.fingerprint,
+            "disclosure": disclosure_schema.fingerprint(),
         }));
         let contract = GraphqlOperationContract::new(
             self.target_id.clone(),
@@ -793,10 +1058,10 @@ impl AiGraphqlQueryCapability {
             operation_name,
             &document,
             projection_fingerprint.clone(),
-            disclosure_schema.fingerprint.clone(),
+            disclosure_schema.fingerprint().to_owned(),
         )
         .map_err(|_| configuration_error("compiled query contract is invalid"))?
-        .with_semantic_operation_kind(
+        .with_validated_semantic_operation(
             &self.semantic_catalog,
             expected_kind,
             &self.operation.field_name,
@@ -821,7 +1086,7 @@ impl AiGraphqlQueryCapability {
             self.limits.maximum_result_bytes,
             self.limits.maximum_result_records,
         )
-        .with_maximum_classification(maximum_classification(&disclosure_schema.root))
+        .with_maximum_classification(maximum_classification(disclosure_schema.root()))
         .with_maturity(
             match (expected_kind, self.operation.ai_mutation_execution) {
                 (GraphqlOperationKind::Query | GraphqlOperationKind::Subscription, None) => {
@@ -873,6 +1138,7 @@ impl AiGraphqlQueryCapability {
             descriptor,
             disclosure_schema,
             variables: Value::Object(variables),
+            page_info: page.map(|page| (self.operation.field_name.clone(), page.fields.clone())),
         })
     }
 }
@@ -880,6 +1146,7 @@ impl AiGraphqlQueryCapability {
 /// Complete finite capability set for one active finished schema.
 #[derive(Clone, Debug)]
 pub struct AiGraphqlQueryCapabilityCatalog {
+    pub(super) strict_resolver_catalog: bool,
     pub(super) diagnostics: Vec<AiGraphqlCapabilityDiagnostic>,
     pub(super) excluded: Vec<AiGraphqlCapabilityExclusion>,
     pub(super) semantic_catalog_fingerprint: String,
@@ -952,22 +1219,93 @@ impl AiGraphqlQueryCapabilityCatalog {
         limits: AiGraphqlQueryCapabilityLimits,
         options: AiGraphqlQueryCapabilityOptions,
     ) -> Result<Self, AiError> {
+        Self::compile_inner(
+            subgraph_id,
+            target_id,
+            finished_sdl,
+            semantic_catalog,
+            limits,
+            options,
+            None,
+        )
+    }
+
+    /// Compiles one generated-query target with a reviewed resolver catalogue.
+    ///
+    /// Provision the receiver pin independently from the export JSON. The v1
+    /// decoder validates both the pin and the binding to the full semantic
+    /// catalogue. The reviewed export is descriptive evidence. Ordinary
+    /// resolver authorization and the broker's current caller policy still apply.
+    ///
+    /// A relationship must be present in the export and carry an unguarded
+    /// `SameAsRoot` reference to a public query root. This first slice has
+    /// no row-independent discovery authority for nonpublic relations or
+    /// policy-guarded fields, so it omits them for every caller.
+    ///
+    /// # Errors
+    ///
+    /// Fails the entire target on missing, invalid, unsupported, stale or
+    /// unpinned metadata, SDL drift, or an unavailable selected generated root.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_with_resolver_catalog(
+        subgraph_id: &str,
+        target_id: GraphqlExecutionTargetId,
+        finished_sdl: &str,
+        semantic_catalog: &GraphqlSemanticCatalog,
+        limits: AiGraphqlQueryCapabilityLimits,
+        options: AiGraphqlQueryCapabilityOptions,
+        binding: &GraphqlResolverCatalogBindingV1,
+        resolver_export: &str,
+    ) -> Result<Self, AiError> {
+        if resolver_export.len() > limits.maximum_schema_bytes as usize {
+            return Err(configuration_error(
+                "resolver catalogue export is too large",
+            ));
+        }
+        let resolvers = binding
+            .decode_export_json(resolver_export, semantic_catalog)
+            .map_err(|_| configuration_error("reviewed resolver catalogue is invalid"))?;
+        Self::compile_inner(
+            subgraph_id,
+            target_id,
+            finished_sdl,
+            semantic_catalog,
+            limits,
+            options,
+            Some(&resolvers),
+        )
+    }
+
+    pub(crate) fn is_resolver_pinned(&self) -> bool {
+        self.strict_resolver_catalog
+    }
+
+    fn compile_inner(
+        subgraph_id: &str,
+        target_id: GraphqlExecutionTargetId,
+        finished_sdl: &str,
+        semantic_catalog: &GraphqlSemanticCatalog,
+        limits: AiGraphqlQueryCapabilityLimits,
+        options: AiGraphqlQueryCapabilityOptions,
+        resolver_catalog: Option<&GraphqlResolverCatalog>,
+    ) -> Result<Self, AiError> {
         validate_public_token(subgraph_id, "subgraph ID")?;
-        semantic_catalog
-            .validate()
+        let shared_semantic_catalog = ValidatedSemanticCatalog::new(semantic_catalog)
             .map_err(|_| configuration_error("semantic catalogue is invalid"))?;
         if finished_sdl.len() > limits.maximum_schema_bytes as usize {
             return Err(configuration_error("finished GraphQL SDL is too large"));
         }
         validate_limits(limits)?;
-        let schema = Arc::new(
-            FinishedSchema::parse(finished_sdl)?.bind_custom_input_disclosure(
+        let mut schema = FinishedSchema::parse(finished_sdl)?;
+        validate_semantic_entities_against_schema(&schema, semantic_catalog)?;
+        if let Some(resolvers) = resolver_catalog {
+            schema.bind_resolver_catalog(semantic_catalog, resolvers)?;
+        }
+        let schema =
+            Arc::new(schema.bind_custom_input_disclosure(
                 options.custom_input_disclosure(),
                 semantic_catalog,
-            )?,
-        );
-        let shared_semantic_catalog = Arc::new(semantic_catalog.clone());
-        validate_semantic_entities_against_schema(&schema, semantic_catalog)?;
+            )?);
         let schema_query_roots = schema.query_root_fields()?;
         let semantic_query_roots = semantic_catalog
             .operations
@@ -987,6 +1325,8 @@ impl AiGraphqlQueryCapabilityCatalog {
             .filter(|operation| {
                 operation.kind == GraphqlOperationKind::Query
                     && operation_result_is_provider_exportable(operation)
+                    && (resolver_catalog.is_none()
+                        || operation.source == GraphqlSemanticOperationSource::Generated)
             })
             .collect::<Vec<_>>();
         if let Some(strict_roots) = options.strict_query_roots() {
@@ -1009,6 +1349,11 @@ impl AiGraphqlQueryCapabilityCatalog {
         }
         let (operations, diagnostics) =
             admit_input_capabilities(&schema, semantic_catalog, operations, limits, &options)?;
+        if resolver_catalog.is_some() && (operations.is_empty() || !diagnostics.is_empty()) {
+            return Err(configuration_error(
+                "pinned query target has an unavailable root",
+            ));
+        }
         let expected_capabilities = operations.len();
         if operations.len() > limits.maximum_capabilities as usize {
             return Err(configuration_error(
@@ -1031,6 +1376,11 @@ impl AiGraphqlQueryCapabilityCatalog {
             )? {
                 CompiledCapability::Included(capability) => *capability,
                 CompiledCapability::Excluded(exclusion) => {
+                    if resolver_catalog.is_some() {
+                        return Err(configuration_error(
+                            "pinned query root exceeds provider capacity",
+                        ));
+                    }
                     excluded.push(exclusion);
                     continue;
                 }
@@ -1069,6 +1419,7 @@ impl AiGraphqlQueryCapabilityCatalog {
             })).collect::<Vec<_>>(),
         }));
         Ok(Self {
+            strict_resolver_catalog: resolver_catalog.is_some(),
             diagnostics,
             excluded,
             semantic_catalog_fingerprint: semantic_catalog.fingerprint.clone(),
@@ -1105,13 +1456,36 @@ impl AiGraphqlQueryCapabilityCatalog {
 }
 
 /// Exact server-compiled query ready for ordinary authorization and routing.
-#[derive(Clone, Debug)]
+///
+/// The `Debug` output of a continuable page redacts its variables, which
+/// carry the server-held keyset cursor.
+#[derive(Clone)]
 pub struct AiCompiledGraphqlQuery {
     pub(super) capability_fingerprint: String,
     pub(super) plan_fingerprint: String,
     pub(super) descriptor: AiToolDescriptor,
     pub(super) disclosure_schema: AiDisclosureSchema,
     pub(super) variables: Value,
+    /// Root field and server-side page-info selection of a page compiled by
+    /// [`AiGraphqlQueryCapability::compile_compact_page`]; `None` otherwise.
+    pub(super) page_info: Option<(String, KeysetPageInfoFields)>,
+}
+
+impl std::fmt::Debug for AiCompiledGraphqlQuery {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = formatter.debug_struct("AiCompiledGraphqlQuery");
+        debug
+            .field("capability_fingerprint", &self.capability_fingerprint)
+            .field("plan_fingerprint", &self.plan_fingerprint)
+            .field("descriptor", &self.descriptor)
+            .field("disclosure_schema", &self.disclosure_schema);
+        if self.page_info.is_some() {
+            debug.field("variables", &"<redacted page variables>");
+        } else {
+            debug.field("variables", &self.variables);
+        }
+        debug.field("page", &self.page_info.is_some()).finish()
+    }
 }
 
 impl AiCompiledGraphqlQuery {
@@ -1143,6 +1517,141 @@ impl AiCompiledGraphqlQuery {
     /// Decomposes the compiled query for a runtime execution boundary.
     pub fn into_parts(self) -> (AiToolDescriptor, AiDisclosureSchema, Value) {
         (self.descriptor, self.disclosure_schema, self.variables)
+    }
+
+    /// Whether this query was compiled as a continuable page and its
+    /// document also selects the connection's page info.
+    pub const fn is_page(&self) -> bool {
+        self.page_info.is_some()
+    }
+
+    /// Removes the page info a continuable page selected from the resolver
+    /// response `data`, leaving exactly the shape the disclosure schema
+    /// describes, and returns it.
+    ///
+    /// Returns `Ok(None)` and leaves `data` unchanged for a query that was
+    /// not compiled as a page. A null root reports no further page.
+    ///
+    /// # Errors
+    ///
+    /// Fails closed with a configuration error when the response of a page
+    /// lacks the selected page info or carries it in another shape.
+    pub fn take_page_info(
+        &self,
+        data: &mut Value,
+    ) -> Result<Option<AiGraphqlQueryPageInfo>, AiError> {
+        let Some((root_field, fields)) = &self.page_info else {
+            return Ok(None);
+        };
+        let malformed = || configuration_error("continuable page response has no page info");
+        let root = data
+            .as_object_mut()
+            .and_then(|object| object.get_mut(root_field))
+            .ok_or_else(malformed)?;
+        if root.is_null() {
+            return Ok(Some(AiGraphqlQueryPageInfo {
+                has_next_page: false,
+                end_cursor: None,
+            }));
+        }
+        let page_info = root
+            .as_object_mut()
+            .and_then(|object| object.remove(&fields.page_info))
+            .ok_or_else(malformed)?;
+        let page_info = page_info.as_object().ok_or_else(malformed)?;
+        if page_info.len() != 2 {
+            return Err(malformed());
+        }
+        let has_next_page = page_info
+            .get(&fields.has_next_page)
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)?;
+        let end_cursor = match page_info.get(&fields.end_cursor) {
+            Some(Value::Null) => None,
+            Some(Value::String(cursor)) => (!cursor.is_empty()
+                && cursor.len() <= AI_GRAPHQL_QUERY_MAXIMUM_CURSOR_BYTES
+                && !cursor.chars().any(char::is_control))
+            .then(|| cursor.clone()),
+            _ => return Err(malformed()),
+        };
+        Ok(Some(AiGraphqlQueryPageInfo {
+            has_next_page,
+            end_cursor,
+        }))
+    }
+}
+
+/// Page-info fields of a continuable generated keyset root, or `None` when
+/// the root cannot continue.
+pub(super) fn keyset_page_info_fields(
+    schema: &FinishedSchema,
+    operation: &GraphqlSemanticOperationDescriptor,
+    output: &QueryOutput,
+) -> Option<KeysetPageInfoFields> {
+    generated_keyset_page_argument(schema, operation)?;
+    if !matches!(output, QueryOutput::Entity { route, .. }
+        if route.first().is_some_and(|segment| !segment.field_name.is_empty()))
+    {
+        return None;
+    }
+    let root = schema
+        .operation_root_field(GraphqlOperationKind::Query, &operation.field_name)
+        .ok()?;
+    let Some(SchemaType::Object(connection)) = schema.types.get(named_type(&root.ty).ok()?) else {
+        return None;
+    };
+    let field = unique_case_insensitive_field;
+    let (page_info, page_info_field) = field(connection, "pageInfo", None)?;
+    let Some(SchemaType::Object(page_info_type)) =
+        schema.types.get(named_type(&page_info_field.ty).ok()?)
+    else {
+        return None;
+    };
+    let (has_next_page, _) = field(page_info_type, "hasNextPage", Some("Boolean!"))?;
+    let (end_cursor, _) = field(page_info_type, "endCursor", Some("String"))?;
+    Some(KeysetPageInfoFields {
+        page_info,
+        has_next_page,
+        end_cursor,
+    })
+}
+
+/// Model-facing contract inputs of one resolved output: its route and how
+/// its result is projected, which shape what the compiled document selects.
+pub(super) fn output_contract(output: &QueryOutput) -> Value {
+    match output {
+        QueryOutput::Entity {
+            entity,
+            route,
+            result_floor,
+        } => json!({
+            "entity": entity,
+            "route": route
+                .iter()
+                .map(|segment| json!({"field": segment.field_name, "list": segment.is_list}))
+                .collect::<Vec<_>>(),
+            "resultFloor": result_floor,
+        }),
+        QueryOutput::Scalar {
+            classification,
+            maximum_items,
+        } => json!({
+            "scalar": classification,
+            "maximumItems": maximum_items,
+        }),
+        QueryOutput::Aggregate {
+            entity,
+            projection,
+            groups_field,
+            metrics_field,
+            value_fields,
+        } => json!({
+            "aggregate": entity,
+            "projection": projection,
+            "groups": groups_field,
+            "metrics": metrics_field,
+            "values": value_fields,
+        }),
     }
 }
 

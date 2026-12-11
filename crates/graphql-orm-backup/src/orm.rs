@@ -15,10 +15,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use bytes::Bytes;
 use graphql_orm::graphql::orm::{
-    BackupRestoreExternallyManaged, BackupRow as OrmBackupRow, BackupValue, ColumnBackupPolicy,
-    DatabaseBackend, EntityBackupDescriptor, EntityMetadata, GraphqlOrmBackupRuntime,
-    GraphqlOrmSchemaSnapshot, OrmBackend, RestoreContext as OrmRestoreContext,
-    RestoreMode as OrmRestoreMode, ensure_sql_write_allowed, stable_schema_hash,
+    BackupRestoreExternallyManaged, BackupRow as OrmBackupRow, BackupTableRowSource, BackupValue,
+    ColumnBackupPolicy, DatabaseBackend, EntityBackupDescriptor, EntityMetadata,
+    GraphqlOrmBackupRuntime, GraphqlOrmSchemaSnapshot, OrmBackend,
+    RestoreContext as OrmRestoreContext, RestoreMode as OrmRestoreMode, ensure_sql_write_allowed,
+    stable_schema_hash,
 };
 use graphql_orm_storage::{BlobStore, StorageByteStream};
 use sha2::{Digest, Sha256};
@@ -26,8 +27,9 @@ use uuid::Uuid;
 
 use crate::{
     BackupByteLimit, BackupCapacityLimits, BackupChangeExport, BackupError, BackupObjectIndex,
-    BackupObjectRef, BackupRow, BackupTableExport, GraphqlOrmBackupAdapter, GraphqlOrmBackupSchema,
-    RestoreContext, RestoreMode, collect_backup_stream,
+    BackupObjectRef, BackupRow, BackupTableExport, BackupTableExportSink, BackupTableExportSource,
+    FullExportObjectCollector, GraphqlOrmBackupAdapter, GraphqlOrmBackupSchema, RestoreContext,
+    RestoreMetadataValidator, RestoreMode, collect_backup_stream,
 };
 
 #[cfg(feature = "orm-sqlite")]
@@ -53,6 +55,12 @@ fn require_orm_backup_restore(database: &Database) -> Result<(), BackupError> {
 /// implementation shipped with `graphql-orm`. Incremental export and restore
 /// are unsupported until a change-journal integration lands.
 ///
+/// [`GraphqlOrmBackupAdapter::export_full`] holds its consistent read snapshot
+/// transaction open while each table compresses and uploads to the repository
+/// (on PostgreSQL this holds back the `xmin`/vacuum horizon across the table
+/// uploads; on SQLite in WAL mode it delays checkpoint completion and can allow
+/// WAL growth).
+///
 /// [`GraphqlOrmBackupAdapter::restore_full`] restores every table of the
 /// snapshot in one database transaction on PostgreSQL and SQLite. A failure
 /// in any table, or in the row-count and row-hash checks that follow the
@@ -66,6 +74,8 @@ pub struct OrmBackupAdapter {
     migration_version: Option<String>,
     column_policy_overrides: Vec<ColumnPolicyOverride>,
     canonical_journal_keys: bool,
+    backup_metadata: BTreeMap<String, String>,
+    restore_metadata_validators: Vec<Arc<dyn RestoreMetadataValidator>>,
 }
 
 struct ColumnPolicyOverride {
@@ -87,7 +97,40 @@ impl OrmBackupAdapter {
             migration_version: None,
             column_policy_overrides: Vec::new(),
             canonical_journal_keys: false,
+            backup_metadata: BTreeMap::new(),
+            restore_metadata_validators: Vec::new(),
         }
+    }
+
+    /// Inserts one opaque, namespaced metadata entry that backups produced by
+    /// this adapter record in the sealed manifest.
+    #[must_use]
+    pub fn with_backup_metadata_entry(
+        mut self,
+        key: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Self {
+        self.backup_metadata.insert(key.into(), value.into());
+        self
+    }
+
+    /// Replaces the opaque, namespaced metadata entries that backups produced
+    /// by this adapter record in the sealed manifest.
+    #[must_use]
+    pub fn with_backup_metadata(mut self, metadata: BTreeMap<String, String>) -> Self {
+        self.backup_metadata = metadata;
+        self
+    }
+
+    /// Registers a pre-restore metadata validator enforced before target checks
+    /// or row imports run during [`crate::restore_snapshot`].
+    #[must_use]
+    pub fn with_restore_metadata_validator(
+        mut self,
+        validator: Arc<dyn RestoreMetadataValidator>,
+    ) -> Self {
+        self.restore_metadata_validators.push(validator);
+        self
     }
 
     /// Uses the PostgreSQL canonical change journal key format for this adapter.
@@ -392,6 +435,21 @@ impl GraphqlOrmBackupAdapter for OrmBackupAdapter {
         require_orm_backup_restore(&self.database)
     }
 
+    fn backup_metadata(&self) -> Result<BTreeMap<String, String>, BackupError> {
+        crate::validate_manifest_metadata(&self.backup_metadata)?;
+        Ok(self.backup_metadata.clone())
+    }
+
+    fn validate_restore_metadata(
+        &self,
+        metadata: &BTreeMap<String, String>,
+    ) -> Result<(), BackupError> {
+        for validator in &self.restore_metadata_validators {
+            validator.validate_restore_metadata(metadata)?;
+        }
+        Ok(())
+    }
+
     async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
         let snapshot = self.current_schema_snapshot().await?;
         Ok(GraphqlOrmBackupSchema {
@@ -434,7 +492,7 @@ impl GraphqlOrmBackupAdapter for OrmBackupAdapter {
         Ok(true)
     }
 
-    async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError> {
+    async fn export_full(&self, sink: &mut dyn BackupTableExportSink) -> Result<(), BackupError> {
         self.ensure_backup_restore_allowed()?;
         let mut descriptors = self.descriptors()?;
         descriptors.sort_by(|left, right| {
@@ -449,7 +507,6 @@ impl GraphqlOrmBackupAdapter for OrmBackupAdapter {
             .await
             .map_err(database_error("begin export snapshot"))?;
         self.check_journal_key_mode(snapshot.canonical_change_journal_start_sequence().is_some())?;
-        let mut exports = Vec::with_capacity(descriptors.len());
         for descriptor in &descriptors {
             let rows = self
                 .database
@@ -459,15 +516,16 @@ impl GraphqlOrmBackupAdapter for OrmBackupAdapter {
                     "export table {}",
                     descriptor.table_name
                 )))?;
-            exports.push(BackupTableExport {
+            let table = BackupTableExport {
                 table_name: descriptor.table_name.clone(),
                 rows: rows
                     .into_iter()
                     .map(crate_row_from_orm)
                     .collect::<Result<Vec<_>, _>>()?,
-            });
+            };
+            sink.write_table(table).await?;
         }
-        Ok(exports)
+        Ok(())
     }
 
     async fn export_incremental(
@@ -484,7 +542,7 @@ impl GraphqlOrmBackupAdapter for OrmBackupAdapter {
     async fn restore_full(
         &self,
         backup_schema: GraphqlOrmBackupSchema,
-        export: Vec<BackupTableExport>,
+        source: &mut dyn BackupTableExportSource,
         context: RestoreContext,
     ) -> Result<(), BackupError> {
         self.ensure_backup_restore_allowed()?;
@@ -497,35 +555,31 @@ impl GraphqlOrmBackupAdapter for OrmBackupAdapter {
         backup_snapshot.backend = backup_schema.backend;
         backup_snapshot.migration_version = backup_schema.migration_version;
         backup_snapshot.schema_hash = backup_schema.schema_hash;
-        let mut rows_by_table = BTreeMap::new();
-        for table in export {
-            let rows = table
-                .rows
-                .into_iter()
-                .map(orm_row_from_crate)
-                .collect::<Result<Vec<_>, _>>()?;
-            // A second export of a table would silently replace the first.
-            if rows_by_table
-                .insert(table.table_name.clone(), rows)
-                .is_some()
-            {
+
+        // A second export of a table would silently replace or lose rows.
+        let mut seen_tables = std::collections::HashSet::new();
+        for table_name in source.table_names() {
+            if !seen_tables.insert(table_name.clone()) {
                 return Err(BackupError::Database {
-                    message: format!(
-                        "restore export lists table {} more than once",
-                        table.table_name
-                    ),
+                    message: format!("restore export lists table {table_name} more than once"),
                 });
             }
         }
-        self.database
+
+        let mut row_source = OrmTableRowSource::new(source);
+        let restored = self
+            .database
             .restore_backup_rows(
                 &backup_snapshot,
                 &current_snapshot,
-                &rows_by_table,
+                &mut row_source,
                 &context,
             )
-            .await
-            .map_err(database_error("restore rows"))?;
+            .await;
+        if let Some(source_error) = row_source.take_source_error() {
+            return Err(source_error);
+        }
+        restored.map_err(database_error("restore rows"))?;
         Ok(())
     }
 
@@ -682,47 +736,15 @@ impl BackupObjectIndex for OrmBackupObjectIndex {
     fn buffered_byte_limit(&self) -> BackupByteLimit {
         self.buffered_limit
     }
-    async fn objects_from_full_export(
+    async fn start_full_export_object_collection(
         &self,
-        tables: &[BackupTableExport],
-    ) -> Result<Vec<BackupObjectRef>, BackupError> {
+    ) -> Result<Box<dyn FullExportObjectCollector>, BackupError> {
         self.ensure_backup_allowed()?;
-        let table = tables
-            .iter()
-            .find(|table| table.table_name == self.columns.table_name)
-            .ok_or_else(|| BackupError::Database {
-                message: format!(
-                    "object index table {} is absent from the full export",
-                    self.columns.table_name
-                ),
-            })?;
-        let mut objects = Vec::with_capacity(table.rows.len());
-        for row in &table.rows {
-            let row = orm_row_from_crate(row.clone())?;
-            // A missing or redacted checksum cannot establish that the live bytes
-            // belong to this snapshot. Require a recorded digest for full backup.
-            let digest = row_string(&row, &self.columns.sha256_hex_column)?.to_ascii_lowercase();
-            crate::manifest::validate_sha256_hex(&digest).map_err(|_| BackupError::Database {
-                message: format!(
-                    "object index column {}.{} requires a recorded SHA-256 digest",
-                    self.columns.table_name, self.columns.sha256_hex_column
-                ),
-            })?;
-            objects.push(BackupObjectRef {
-                object_id: row_uuid(&row, &self.columns.object_id_column)?,
-                storage_key: row_string(&row, &self.columns.storage_key_column)?,
-                sha256_hex: digest,
-                size_bytes: row_optional_i64(&row, &self.columns.size_bytes_column)
-                    .and_then(|size| u64::try_from(size).ok())
-                    .unwrap_or(0),
-                mime_type: self
-                    .columns
-                    .mime_type_column
-                    .as_ref()
-                    .and_then(|column| row_optional_string(&row, column)),
-            });
-        }
-        Ok(objects)
+        Ok(Box::new(OrmFullExportObjectCollector {
+            columns: self.columns.clone(),
+            seen_table: false,
+            objects: Vec::new(),
+        }))
     }
 
     async fn list_objects_for_full_backup(&self) -> Result<Vec<BackupObjectRef>, BackupError> {
@@ -778,6 +800,119 @@ impl BackupObjectIndex for OrmBackupObjectIndex {
     ) -> Result<StorageByteStream, BackupError> {
         self.ensure_backup_allowed()?;
         load_blob_stream(self.store.as_ref(), &object.storage_key).await
+    }
+}
+
+/// Bridges a `graphql-orm-backup` [`BackupTableExportSource`] into
+/// `graphql-orm`'s [`BackupTableRowSource`] while retaining the exact typed
+/// [`BackupError`] if loading or decoding any table fails.
+struct OrmTableRowSource<'a> {
+    source: &'a mut dyn BackupTableExportSource,
+    source_error: Option<BackupError>,
+}
+
+impl<'a> OrmTableRowSource<'a> {
+    fn new(source: &'a mut dyn BackupTableExportSource) -> Self {
+        Self {
+            source,
+            source_error: None,
+        }
+    }
+
+    fn take_source_error(&mut self) -> Option<BackupError> {
+        self.source_error.take()
+    }
+}
+
+impl BackupTableRowSource for OrmTableRowSource<'_> {
+    fn table_names(&self) -> Vec<String> {
+        self.source.table_names()
+    }
+
+    async fn take_table_rows(
+        &mut self,
+        table_name: &str,
+    ) -> graphql_orm::Result<Option<Vec<OrmBackupRow>>> {
+        let Some(table) = (match self.source.take_table(table_name).await {
+            Ok(table) => table,
+            Err(err) => {
+                let message = err.to_string();
+                self.source_error = Some(err);
+                return Err(graphql_orm::sqlx::Error::Protocol(message));
+            }
+        }) else {
+            return Ok(None);
+        };
+        let rows = match table
+            .rows
+            .into_iter()
+            .map(orm_row_from_crate)
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                let message = err.to_string();
+                self.source_error = Some(err);
+                return Err(graphql_orm::sqlx::Error::Protocol(message));
+            }
+        };
+        Ok(Some(rows))
+    }
+}
+
+/// Per-table object-reference collector for [`OrmBackupObjectIndex`].
+struct OrmFullExportObjectCollector {
+    columns: OrmObjectIndexColumns,
+    seen_table: bool,
+    objects: Vec<BackupObjectRef>,
+}
+
+#[async_trait]
+impl FullExportObjectCollector for OrmFullExportObjectCollector {
+    async fn visit_table(&mut self, table: &BackupTableExport) -> Result<(), BackupError> {
+        if table.table_name != self.columns.table_name {
+            return Ok(());
+        }
+        self.seen_table = true;
+        self.objects.reserve(table.rows.len());
+        for row in &table.rows {
+            let row = orm_row_from_crate(row.clone())?;
+            // A missing or redacted checksum cannot establish that the live bytes
+            // belong to this snapshot. Require a recorded digest for full backup.
+            let digest = row_string(&row, &self.columns.sha256_hex_column)?.to_ascii_lowercase();
+            crate::manifest::validate_sha256_hex(&digest).map_err(|_| BackupError::Database {
+                message: format!(
+                    "object index column {}.{} requires a recorded SHA-256 digest",
+                    self.columns.table_name, self.columns.sha256_hex_column
+                ),
+            })?;
+            self.objects.push(BackupObjectRef {
+                object_id: row_uuid(&row, &self.columns.object_id_column)?,
+                storage_key: row_string(&row, &self.columns.storage_key_column)?,
+                sha256_hex: digest,
+                size_bytes: row_optional_i64(&row, &self.columns.size_bytes_column)
+                    .and_then(|size| u64::try_from(size).ok())
+                    .unwrap_or(0),
+                mime_type: self
+                    .columns
+                    .mime_type_column
+                    .as_ref()
+                    .and_then(|column| row_optional_string(&row, column)),
+            });
+        }
+        Ok(())
+    }
+
+    async fn finish(self: Box<Self>) -> Result<Vec<BackupObjectRef>, BackupError> {
+        if !self.seen_table {
+            return Err(BackupError::Database {
+                message: format!(
+                    "object index table {} is absent from the full export",
+                    self.columns.table_name
+                ),
+            });
+        }
+        Ok(self.objects)
     }
 }
 

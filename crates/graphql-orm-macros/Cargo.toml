@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm-macros"
-version = "0.323.0"
+version = "0.324.0"
 edition = "2024"
 authors = ["Toby Martin"]
 description = "Procedural macros for async-graphql and ORM-backed entities, relations, and CRUD operations."
@@ -24,12 +24,14 @@ method = "git-full-revision"
 proc-macro = true
 
 [features]
+chrono = []
 default = ["sqlite"]
 # Dedicated export builds only: Cargo unifies this feature across consumers.
 schema-export-only = []
 sqlite = []
 postgres = []
 mssql = []
+spatial = []
 time = []
 
 [dependencies]

@@ -78,17 +78,15 @@ impl CurrentPrincipalResolver for StaticResolver {
 }
 
 fn principal(subject: &str) -> AuthPrincipal {
-    AuthPrincipal::User(AuthUser {
-        user_id: subject.to_owned(),
-        session_id: Uuid::new_v4(),
-        roles: vec![],
-        scopes: vec![],
-        session: SessionContext::default(),
-        token_claims: AccessTokenMetadata {
-            tenant_id: Some("tenant-disposition".to_owned()),
-            ..AccessTokenMetadata::default()
-        },
-    })
+    AuthPrincipal::from(
+        AuthUser::new(subject.to_owned(), Uuid::new_v4())
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
+                tenant_id: Some("tenant-disposition".to_owned()),
+                ..AccessTokenMetadata::default()
+            }),
+    )
 }
 
 struct Fixture {
@@ -98,6 +96,7 @@ struct Fixture {
     owner: AuthPrincipal,
     active: Arc<AtomicBool>,
     clock: Arc<FixedClock>,
+    extended: bool,
 }
 
 async fn fixture_on(database: Database<SqliteBackend>, migrate: bool) -> Fixture {
@@ -224,6 +223,7 @@ async fn fixture_on_with_authorization(
         owner,
         active,
         clock,
+        extended,
     }
 }
 
@@ -281,7 +281,7 @@ async fn failed_run(
         .await
         .expect("claim should succeed")
         .expect("queued run should exist");
-    if fixture.owner.reference().expires_at.is_some() {
+    if fixture.extended {
         assert_eq!(
             claimed.principal_reference().expires_at,
             Some(fixture.clock.now() + Duration::minutes(75))

@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-10
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,6 +13,339 @@ supersedes: []
 This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
+
+## Unreleased - 0.324.0 (breaking release promotion)
+
+- **Breaking (Action needed, #1119):** Promotes `next/breaking` into `main` on
+  top of `workspace-2026.12.10.4` (`48cec4b4d753`), shipping `agql-auth`
+  `v0.28.1` (`1ea36861b9d0e553524dbfde36fb170d181d4045`) / `jsonwebtoken 12`,
+  opt-in `spatial` (`#1028`), opt-in `tool-media-image` (`#1035`), MSSQL search
+  and legacy attribute rejections (`#542`), `search_relation` static exposure
+  and internal-key FK refusals (`#1139`, `#1112`, `#905`), per-table streaming
+  backup export/restore + sink poisoning + newer-module refusal (`#1130`,
+  `#1148`, `#1097`), `#1063` AI disclosure/entity-ref/harness-env hardening,
+  capability broker v3 (`#551`), Codex consuming turn dispatch (`#828`), and
+  read snapshots (`#833`), while preserving 100% of `main` changes through
+  `workspace-2026.12.10.4` (`compose_schema_roots!`, `SortNormalizer` /
+  `IpAddrSortNormalizer`, opt-in `mssql-rustls`, SQLite rebuild
+  `foreign_key_check` scoping, static SQL templates, hoisted write pipelines,
+  and `serde >= 1.0.230`). Advances `graphql-orm` / `graphql-orm-macros` to
+  `0.324.0`, `graphql-orm-ai` to `0.398.0` (`AI_SCHEMA_MODULE_VERSION`
+  `"0.92.0"`), `graphql-orm-ai-harnesses` to `0.7.0`, `graphql-orm-backup` to
+  `0.44.0`, `graphql-orm-storage` to `0.34.0`, `graphql-orm-ai-tool-profiles`
+  to `0.53.0`, `graphql-orm-operation-catalog` to `0.24.0`, and
+  `graphql-orm-router` to `0.34.0` (`graphql-orm-router-protocol` remains
+  `0.7.0`).
+  [Migration](MIGRATION.md#03240-promote-nextbreaking-with-agql-auth-v0281-and-breaking-batch-1119)
+
+## Unreleased - ORM/macros 0.313.0 (breaking release)
+
+- **Action needed for direct `agql-auth` consumers (#1119).** Updated the
+  workspace's `agql-auth` pin from `v0.28.0` to published `v0.28.1` (locked to
+  commit `1ea36861b9d0e553524dbfde36fb170d181d4045`). `v0.28.1` is an additive
+  patch release with zero breaking API changes relative to `v0.28.0`, adding
+  ACR- and `context`-backed MFA assurance and `step_up_session` support without
+  `amr` (still failing closed on empty evidence), Phase 0 post-quantum
+  crypto-agility (RFC 9964 mixed-JWKS `kty: "AKP"` tolerance, `HS384`/`HS512`,
+  RFC 6238 SHA-256/SHA-512 TOTP), and dependency hygiene (`serde_json 1.0.157`,
+  `serde 1.0.230`, direct `base64 0.23.1` unifying with `jsonwebtoken 12`,
+  `uuid 1.29.3`). No database or data migration is needed.
+  [Migration](MIGRATION.md#adopt-agql-auth-v0281-1119)
+
+## Unreleased - ORM/macros 0.312.0 (breaking release)
+
+- **No action beyond the linked entries.** Syncs `main` through
+  `workspace-2026.12.07.4` (ORM/macros `0.289.0`–`0.311.0`, `serde_json 1.0.157`
+  across all 13 lockfiles, `#1171` `transient_input` subset +
+  `delete_expected_version`, `#1179` `schema_roots!` chunking /
+  `queries = false` / `generated_subscriptions`, `#1140` SQLite exact
+  `INTEGER -> REAL` live rebuild, `#724` sealed `write_pipeline`, `#771`
+  consolidated SQLite integration harnesses, and `#1030` 6 ORM/macros monolith
+  decompositions) into the breaking release while preserving every breaking
+  change (`agql-auth` `v0.28.0` / `jsonwebtoken = "=12.0.0"`, opt-in `spatial`
+  feature gating, `#542` MSSQL search and legacy attribute rejections, `#1139`
+  `search_relation` exposure checks, and `#1130` streaming backup restore).
+  [Migration](MIGRATION.md#sync-main-workspace-202612074-into-the-breaking-release)
+
+## Unreleased - ORM/macros 0.304.0 (breaking release)
+
+- **Action needed — Breaking (#1119).** Adopted published `agql-auth` `v0.28.0`
+  (locked to commit `9069f57107e24d671e163173268d8a18adc35e07`) and
+  `jsonwebtoken = "=12.0.0"` (`rust_crypto`) across the workspace (`0.298.0`–
+  `0.303.0` remain reserved on `main`). Updated the optional `auth-agql` bridge
+  for boxed `AuthPrincipal::User(Box<AuthUser>)`, `#[non_exhaustive]` auth
+  enums/models, and `revalidate_sensitive_principal_with_deadline` so effective
+  expiry clamping (such as a shorter delegation parent expiry) is enforced
+  alongside strict grant/assurance invariance. No database or data migration is
+  needed.
+  [Migration](MIGRATION.md#adopt-agql-auth-v0280-and-jsonwebtoken-12-1119)
+
+## Unreleased - ORM/macros 0.297.0 (breaking release)
+
+- **Action needed — Breaking (#542).** `graphql-orm-macros` now rejects full-text
+  search declarations on `backend = "mssql"` at compile time with spanned
+  diagnostics instead of silently generating no index maintenance or falling
+  back to unindexed scans. Rejected declarations include entity-level
+  `#[graphql_orm(search(...))]`, `query_shapes` containing `"search"`,
+  `operation_authorization` targeting category `"search"`, and field-level
+  `searchable(...)`, `search_json(...)`, `search_relation(...)`, and
+  `allow_search_document`. Also rejects remaining legacy/no-op attribute forms
+  at compile time with spanned diagnostics: unknown options in
+  `#[graphql_entity(...)]`, `#[repository_entity(...)]`, entity/field
+  `#[graphql_orm(...)]`, and `spatial(...)`; standalone `#[index]` /
+  `#[unique_index]` attributes; empty `#[graphql_orm()]`, `#[backup()]`,
+  `#[transform()]`, and `#[filterable()]`; malformed `#[db_column]` and
+  `#[filterable = "..."]` forms; and unexpected arguments on bare field marker
+  attributes (`#[primary_key]`, `#[sortable]`, `#[unique]`, `#[skip_db]`,
+  `#[date_field]`, `#[boolean_field]`, `#[json_field]`, `#[input_only]`).
+  SQLite and PostgreSQL search behavior is unchanged.
+  [Migration](MIGRATION.md#reject-sql-server-search-declarations-and-legacy-no-op-attribute-forms-542)
+## Unreleased - AI 0.206.0 / 0.205.0 (breaking release)
+
+- **Action needed — Breaking (#1035).** `graphql-orm-ai` gates `image`
+  (`=0.25.10`, JPEG/PNG codecs) behind the opt-in `tool-media-image` Cargo
+  feature (not in `default`) so non-media builds exclude `image`, `zune-jpeg`,
+  `png`, and `fdeflate` (0.205.0), and fails fast at startup in
+  `AiRuntimeBuilder::build` with `AiError::InvalidConfiguration` naming
+  `tool-media-image` whenever a tool declaring `result_media` or a
+  `tool_result_media_resolver` is configured while `tool-media-image` is
+  disabled (0.206.0). Runtime `AiError::Forbidden` guards on
+  `AiResolvedToolImage::new`, `AiResolvedToolImage::decode_bounded`,
+  media-declaring tool preflight, and retained image reopening remain in place
+  as defense-in-depth. Hosts using protected tool-result image decoding must
+  enable `features = ["tool-media-image"]` on `graphql-orm-ai`; no schema or
+  data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+  [Migration](MIGRATION.md#opt-in-tool-media-image-feature-for-protected-tool-result-image-decoding-1035)
+
+## Unreleased - ORM/macros 0.293.0 (breaking release)
+
+- **Action needed — Breaking (#1028).** Gated `geo`, `geo-types`, `geojson`,
+  `graphql_orm::graphql::orm::spatial`, and `#[graphql_orm(spatial(...))]`
+  macro support behind an explicit opt-in `spatial` feature on `graphql-orm`
+  (forwarding to `graphql-orm-macros/spatial`) instead of enabling geometry
+  dependencies unconditionally under `sqlite`. Non-spatial `sqlite`,
+  `postgres`, and `mssql` builds no longer pull `geo`, `geo-types`, `geojson`,
+  or `rstar` into their dependency graph, while hosts declaring spatial columns
+  or queries now enable `features = ["spatial"]` on `graphql-orm`. Extracted
+  the pure-Rust scalar fallback matchers into an internal module so non-spatial
+  SQLite `DatabaseFilter::matches_entity` continues to work without `spatial`.
+  [Migration](MIGRATION.md#opt-in-spatial-feature-for-spatial-columns-and-queries-1028)
+
+## Unreleased - ORM/macros 0.291.0 (breaking release)
+
+- **Action needed — Breaking (#1139).** `#[graphql_orm(search_relation(...))]`
+  now verifies at compile time that the relation field itself is statically
+  exposed in GraphQL output, not only `field_meta.graphql_readable()`. Plain
+  `GraphQLEntity` structs (whose generated `#[Object]` emits no relation
+  resolvers), externally owned relations with `#[graphql(skip)]` or
+  `#[graphql(skip_output)]` lacking a `GraphQLRelations` / bare
+  `#[graphql_complex_object]` compile-time exposure witness
+  (`__GOM_EXPOSED_RELATION_FIELDS`), `RepositoryEntity` relations with `skip`
+  or `skip_output`, and relations or structs with `#[graphql(visible = ...)]`,
+  custom `#[graphql(guard = "...")]`, `#[graphql(inaccessible)]`, or
+  `#[graphql(flatten)]` are rejected at compile time (while bare
+  `#[graphql_policy_object]` guards remain supported). `RelationMetadata::is_readable`
+  in both `GraphQLEntity` and `GraphQLRelations` also now rejects struct-level
+  `visible`/`guard` and field-level `visible`/`guard`/`inaccessible`/`flatten`
+  on generated relations.
+  [Migration](MIGRATION.md#require-statically-exposed-relation-fields-for-search_relation-1139)
+
+## Unreleased - ORM/macros 0.288.0, storage 0.31.0, AI 0.203.0, router 0.30.0 (breaking release)
+
+- **Action needed — Sync main (`workspace-2026.12.06.1`) into the breaking
+  release.** Merges main's ORM/macros 0.282.0 to 0.286.0 (hoisted repository
+  writes, default runtime GraphQL `max_depth` 20, SQLite migration rebuild fixes
+  #1143/#1144 and opt-in opaque-index replacement #1145), storage 0.29.0 (SMB
+  write pipelining #1131), AI 0.200.0 (including Train 7's usage rollups and
+  Train 8's scope-key, session-clock and subscription-wait follow-ups), router
+  0.28.0, router-protocol 0.7.0 and the `workspace-2026.12.06.1` upgrade notes
+  into the breaking line, keeping every breaking entry below (including #1130
+  per-table streaming backup restore and #1147).
+  `AI_SCHEMA_MODULE_VERSION` advances to `0.91.0`: hosts apply it once to pick
+  up the breaking line's `0.89.0` tool-call columns, `"failed"` adoption state
+  and session-triage tables together with main's `0.90.0` usage sub-channel and
+  external-usage tables.
+  [Migration](MIGRATION.md#sync-main-workspace-202612061-into-the-breaking-release)
+
+## Unreleased - ORM/macros 0.287.0 (breaking release)
+
+- **Action needed — Breaking (#1130).** Replaced the full-in-memory
+  `&BTreeMap<String, Vec<BackupRow>>` parameter on
+  `GraphqlOrmBackupRuntime::restore_backup_rows` and
+  `graphql_orm::graphql::orm::restore_backup_rows` with a per-table streaming
+  `source: &mut S where S: BackupTableRowSource + ?Sized` (with
+  `BTreeMap<String, Vec<BackupRow>>` implementing `BackupTableRowSource` by
+  moving rows out per table). Restore continues to execute every table's
+  emptiness check, row validation, incremental cross-table foreign-key
+  verification, self-cycle staging, row-count/row-hash verification, and runtime
+  search index reset inside one atomic write transaction while holding only one
+  table's rows in memory at a time.
+  [Migration](MIGRATION.md#per-table-streaming-backup-exportrestore-and-fail-closed-row-less-compaction-1130)
+
+## Unreleased - ORM/macros 0.284.0 (breaking release)
+
+- **Action needed — Breaking (#905).** Generated relation search documents
+  (`search_relation`) now enforce the same static GraphQL output readability
+  check as `searchable` and `search_json` on externally owned targets
+  (`#[graphql(complex)]`, `schema_only = true`, and `RepositoryEntity`):
+  fields marked `#[graphql(skip)]`, `#[graphql(skip_output)]`,
+  `#[graphql(visible = ...)]`, `#[graphql(guard = "...")]`,
+  `#[graphql(inaccessible)]`, or `#[graphql(flatten)]`—as well as fields on
+  target structs with struct-level `#[graphql(visible = ...)]` or a custom
+  `#[graphql(guard = "...")]`—are rejected at compile time alongside
+  `#[graphql_orm(private)]`, `#[graphql_orm(read = false)]`, and `#[input_only]`
+  unless the persisted target field opts in with
+  `#[graphql_orm(allow_search_document)]`. `allow_search_document` now requires
+  a persisted field and disqualifies a column from `internal_key` certification
+  (matching `server_only_key`).
+  [Migration](MIGRATION.md#reject-hidden-and-private-target-fields-in-search-documents-905)
+
+- **Action needed — Breaking (#1112).** Replace
+  `RelationMetadata::has_server_only_keys: bool` with per-pair
+  `RelationMetadata::key_visibility: &'static [RelationKeyVisibility]`
+  (`Public`, `ServerOnly`, or `Internal`) and helper methods
+  `has_non_public_keys()`, `has_server_only_keys()`, and `has_internal_keys()`.
+  Replace `RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey`
+  (`"server_only_relation_foreign_key"`) with
+  `RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey`
+  (`"non_public_relation_foreign_key"`). Static-to-runtime conversion,
+  `OwnedSchemaModel::with_static_entities`, and entity-driven `SchemaManager`
+  validation/planning now fail closed when `key_visibility` is empty or does not
+  match the relation's key-pair count, and refuse hand-built `RelationMetadata`
+  combining either `server_only_key` or `internal_key` (or both) with
+  `emit_foreign_key = true`, naming the declared option(s) in every refusal
+  message.
+  [Migration](MIGRATION.md#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112)
+
+## Unreleased - ORM/macros 0.283.0, operation catalog 0.24.0 (breaking release)
+
+- Merge main's ORM/macros 0.274.0 to 0.281.0, operation catalog 0.21.0 and
+  Backup 0.39.0 changes into the breaking line. The SQL Server temporal-storage
+  checks (#521) now run in the shared single-key repository write runtime, and
+  read-snapshot hook key reads (#833) keep their own path beside the
+  transaction-locked key fetch. Operation catalog 0.24.0 includes both the
+  compact semantic extension encoding and the 16-list nesting limit.
+  [Migration](MIGRATION.md#sync-main-02810-into-the-breaking-release)
+
+## Unreleased - ORM/macros 0.277.0 (breaking release)
+
+- **Breaking (#1082).** Refuse physical foreign-key emission on relations that
+  declare a `server_only_key`: to-one relations must set `emit_fk = false`,
+  `multiple` relations cannot set `emit_fk = true`, and static-to-runtime
+  conversion plus entity-driven schema validation and migration planning
+  (`SchemaManager::validate_against_entities`,
+  `SchemaManager::plan_migration_to_entities*`, and
+  `OwnedSchemaModel::with_static_entities`) refuse hand-built
+  `RelationMetadata` combining `has_server_only_keys` with
+  `emit_foreign_key = true`. Review deployed constraints on affected tuples for
+  removal; without the foreign key, the database no longer enforces referential
+  integrity or `on_delete` (`cascade`/`set_null` leave dependents untouched and
+  `restrict` allows deleting referenced targets), so enforce dependent deletes
+  in application code (such as a `Before` hook using `MutationContext`) and
+  remove stale `on_delete = "cascade"` / `"set_null"` declarations where
+  `StaticDependentDeletes` runs with `DependentDeleteGuard`.
+  [Migration](MIGRATION.md#disable-foreign-key-emission-for-server-only-relations-1082)
+
+## Unreleased - ORM/macros 0.266.0, operation catalog 0.24.0 (breaking release)
+
+- **Breaking (#1047).** Semantic type references enforce the catalogue's
+  16-list nesting limit: decoding stops before reading a deeper item,
+  `parse_graphql_type` and catalogue composition refuse a deeper type signature,
+  and serializing a deeper value built in code returns an error. Dropping,
+  cloning, comparing and formatting such a value no longer grow the stack with
+  its depth. `GraphqlSemanticTypeRef` now implements `Drop`, so its fields
+  cannot be moved out by value. Serialized bytes and fingerprints for valid
+  catalogue metadata stay the same.
+  [Migration](MIGRATION.md#limit-semantic-type-reference-nesting-1047)
+
+## Unreleased - AI 0.185.0, tool profiles 0.47.0 (breaking release)
+
+- **Breaking (#912).** AI 0.184.0 and tool profiles 0.46.0 require the
+  owning subgraph SDL for GraphQL tool manifest decoding and registration,
+  enforce a pre-parse GraphQL document delimiter nesting-depth limit
+  (`AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH = 128`, sized for a thread
+  stack of at least 1 MiB in debug builds), and bump
+  `AI_CAPABILITY_INDEX_VERSION` to `4` so pre-version-4 persisted capability
+  indexes are refused until recompiled. AI checks the active target pin
+  before offering or brokering GraphQL tools. Index entries whose capability
+  IDs are present in the bound tool catalog must belong to the index's target.
+  This guard does not check entries absent from that catalog, and they cannot
+  execute. `AiRuntime::bind_capability_broker` always binds the runtime's full
+  catalog. AI exposes `AiCapabilityDiscoveryBroker::with_active_targets`,
+  `AiCapabilityDiscoveryBroker::with_active_tool_catalog`, and
+  `GraphqlExecutionTargetRegistry::matches_schema` for direct broker hosts,
+  who should bind their complete catalog with `with_active_tool_catalog`.
+  The compilers refuse mapped transient arguments and nested input fields.
+  [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
+
+## Unreleased - ORM/macros 0.267.0 (breaking release)
+
+- **Breaking (#521).** Generated SQL Server insert, update and upsert bind
+  declared temporal columns natively on every pool. Date-annotated writable
+  String fields require a physical `mssql_type` declaration. Declared text
+  columns preserve the original input spelling.
+  The declaration applies to aliases as well. Generated write target and
+  readback lookups match the physical key precision, and upsert uses the
+  declared timestamp clock. Generated mutations report out-of-range temporal
+  inputs before mutation hooks run. Nested creates derive and preserve the
+  stored parent key before opening the transaction and refuse the write when
+  the child column would change it. Composite-key repository
+  `update_by_key`, `update_if`, `delete_by_key` and existing-row `upsert`
+  hooks report the stored key in both Before and After events. Insert
+  Before events report the supplied key, and After events report the stored
+  key.
+  [Migration](MIGRATION.md#declare-sql-server-temporal-storage-521)
+
+- **Breaking (#1004).** ORM/macros 0.261.0 emit `@changedWhere` on generated
+  Changed roots with opted-in scalar predicates, changing schema fingerprints.
+  Decimal Changed operands accept redundant fractional zeros within the
+  input byte bound, including at the SQL Server MONEY endpoints.
+  Operation catalogue 0.21.0 documents export from the owning subgraph.
+  [Migration](MIGRATION.md#refresh-changed-subscription-schema-pins-1004)
+
+- Integrate the grouped SQLite generated-root test harness into the breaking
+  release branch. [Migration](MIGRATION.md#02600-sqlite-generated-root-tests)
+
+- **Breaking (#768).** Chrono host integrations require the `chrono` feature.
+  `TemporalKind` is payload-free, and calendar predicates take the ORM's
+  `CalendarDate`. Runtime and backup timestamp codecs use the internal time
+  engine. [Migration](MIGRATION.md#opt-into-chrono-host-fields-768)
+
+- **Fixed (#942).** Batched relation loads preserve default ordering by
+  columns whose names contain escaped identifier delimiters. Owned PostgreSQL
+  and SQL Server regressions cover query and search ordering by escaped
+  primary-key columns. On SQL Server, runtime-schema default orders inferred
+  from primary keys use field IDs such as `table.id` in place of `table.[id]`.
+  [Migration](MIGRATION.md#10-validate-default-sorts-against-persisted-columns-542-942)
+
+- **Breaking (#542):** Entity derives validate `default_sort` against persisted
+  columns and render identifiers for the selected backend. Runtime schema
+  conversion uses structured sort terms. Changes to rendered sort SQL change
+  client interpretation fingerprints.
+  See the [migration guide](MIGRATION.md#10-validate-default-sorts-against-persisted-columns-542-942).
+
+- **Breaking (#905):** Generated relation search documents reject statically
+  unreadable target fields unless the target field opts in with
+  `#[graphql_orm(allow_search_document)]`.
+- **Breaking (#880):** SQL Server index introspection retains `INCLUDE`
+  columns for drift checks and migration plans. `IndexDef` and `IndexModel`
+  are non-exhaustive and expose the included columns separately.
+
+- **Breaking (#833):** `TransactionMode` is non-exhaustive. Its new
+  `ReadSnapshot` variant runs the same policy-aware, read-only transaction
+  as the dedicated snapshot methods. The general callback supports generated
+  transaction keysets and refuses access to the underlying pool.
+  See the [migration guide](MIGRATION.md#breaking-release-unreleased).
+
+- **Breaking (#521):** SQL Server pools that opt into native temporal text
+  binding refuse generated keyset orders on String-valued temporal fields.
+  Opted-in projection lookups bind annotated temporal strings natively.
+  PostgreSQL runtime queries and backup restores bind typed timestamps.
+
+- **Breaking (#793):** `db_column` declares one physical column. A name
+  with a literal dot must be explicitly delimited as a single identifier.
+  Generated DDL, reads, writes and row decoding use that column. Conditional
+  indexes on literal dotted predicate columns round-trip on SQLite and PostgreSQL.
 
 ## Unreleased - ORM/macros 0.323.0
 

@@ -298,6 +298,7 @@ where
 pub(in super::super) async fn ensure_transaction_entity_write_access<T: Entity, B: WriteBackend>(
     view: PolicyView<'_, B>,
 ) -> crate::Result<()> {
+    super::super::ensure_sql_write_allowed()?;
     let metadata = T::metadata();
     view.db
         .ensure_entity_access_as(

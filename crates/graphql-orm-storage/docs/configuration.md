@@ -35,7 +35,7 @@ process construction; do not serialize, log, or place secrets in source.
 
 | Type | Use | Defaults and limits |
 | --- | --- | --- |
-| [`S3StorageConfig`](../src/s3.rs) | `endpoint_url`, `region`, `bucket`, optional `key_prefix`, `access_key_id`, `secret_access_key`, and explicit `path_style`. | No defaults on the struct; secrets are redacted from `Debug` and zeroized on `S3StorageBackend` drop. `S3StorageBackend::new` refuses plaintext `http://` unless `with_allow_insecure_http(true)` is called and configures default 10 s connect, 60 s read, and 300 s per-attempt operation timeouts (overridable via builder methods). Multipart part size is internal (currently 8 MiB), not a host contract. |
+| [`S3StorageConfig`](../src/s3.rs) | `endpoint_url`, `region`, `bucket`, optional `key_prefix`, `access_key_id`, `secret_access_key`, and explicit `path_style`. | The `secrecy::SecretString` key is redacted from `Debug` and zeroized when the config, including any backend-held copy, is dropped. Serde can deserialize the config from a string-valued `secret_access_key` field. The config has no `Serialize` implementation. `S3StorageBackend::new` refuses plaintext `http://` unless `with_allow_insecure_http(true)` is called and configures default 10 s connect, 60 s read, and 300 s per-attempt operation timeouts (overridable via builder methods). Multipart part size is internal (currently 8 MiB), not a host contract. |
 | [`SmbStorageConfig`](../src/smb.rs) | `server`, `port`, `share`, optional `root_prefix`/`domain`, `username`, secret `password`, dialect, signing/encryption, timeouts, transfer concurrency, optional `expected_server_guid`, listing limits (`max_listing_depth`, `max_listing_entries`, `max_listing_bytes`, `listing_timeout`). | `new` defaults: port 445, SMB 3.1.1 minimum (lower it explicitly only for servers that cannot negotiate 3.1.1; see [dialect](native-smb.md#dialect)), signing on, encryption off, 10 s connect, 60 s operation, 8 transfers, server GUID pinned on first connection, listing depth 64, 1,000,000 listing entries, 256 MiB of listed names, 15 min listing deadline including its retry. Port, timeouts, concurrency and listing limits must be positive; a pinned GUID must not be nil; encryption requires SMB 3.0+. See [server identity](native-smb.md#server-identity) and [resource bounds](native-smb.md#resource-bounds). |
 | [`SmbProbeOptions`](../src/smb.rs) | `create_prefix` controls whether a probe creates a missing root prefix. | Defaults false. Use only a test-owned or operator-approved share. |
 | [`AzureBlobStorageConfig`](../src/azure.rs) | Future Azure declaration fields. | Not operational; all backend operations return `UnsupportedBackend`. |
@@ -44,6 +44,10 @@ process construction; do not serialize, log, or place secrets in source.
 | [`StoragePutStreamRequest`](../src/object.rs) | Streaming `namespace`, optional `file_name`/`mime_type`, and `body`. | No defaults; same generated metadata as buffered writes. |
 
 ## Safety rules
+
+The host is responsible for clearing plaintext S3 credentials in config
+text, environment variable values, and intermediate `String` buffers.
+Storage zeroizes the key held by each `S3StorageConfig` on drop.
 
 Keys are relative `/`-separated identifiers; validation rejects absolute paths,
 traversal, backslashes, NULs, and platform prefixes. `BlobStore` calls expose

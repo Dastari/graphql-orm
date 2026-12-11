@@ -3,12 +3,175 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-09
-review_by: 2027-06-08
+last_reviewed: 2026-12-10
+review_by: 2027-06-10
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.398.0 (**Action needed**; `AI_SCHEMA_MODULE_VERSION` advances from
+`0.91.0` to `0.92.0`) promotes the `next/breaking` batch onto `main` `0.397.0`
+(`workspace-2026.12.10.4`), adopting `agql-auth` `v0.28.1`
+(`1ea36861b9d0e553524dbfde36fb170d181d4045`, #1119), opt-in `tool-media-image`
+(#1035), `#1063` disclosure/entity-ref/harness-env hardening, backup
+schema-module preflight and per-table streaming restore (#1097, #1130),
+capability broker v3 (#551), and Codex consuming turn dispatch (#828), while
+preserving opt-in `mssql-rustls` (#1295) and `main` 0.209.0–0.397.0.
+See the [migration guide](MIGRATION.md#03980-promote-nextbreaking-with-agql-auth-v0281-and-schema-module-0920-1119).
+
+AI 0.209.0 uses published `agql-auth` `v0.28.1` (commit
+`1ea36861b9d0e553524dbfde36fb170d181d4045`) and ORM 0.313.0 (no schema or data
+migration; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) (#1119). Hosts that
+pass Auth types must adopt the same `agql-auth` Git tag.
+[Migration guide](MIGRATION.md#02090-adopt-agql-auth-v0281-1119)
+
+AI 0.208.0 combines the breaking release (`0.205.0`–`0.207.0`: opt-in
+`tool-media-image` + startup validation, `agql-auth` `v0.28.0`) with main's
+`0.202.0`–`0.204.0` SSE decoder fixes, set-based retention deletes, claim
+backoff, and batched approval listing (`AI_SCHEMA_MODULE_VERSION` remains
+`0.91.0`).
+[Migration guide](MIGRATION.md#02080-sync-main-02040-into-the-breaking-release)
+
+AI 0.207.0 uses published `agql-auth` `v0.28.0` (commit
+`9069f57107e24d671e163173268d8a18adc35e07`) and ORM 0.304.0 (no schema or data
+migration; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) (#1119). Hosts that
+pass Auth types must adopt the same `agql-auth` Git tag.
+[Migration guide](MIGRATION.md#adopt-agql-auth-v0280-1119)
+
+AI 0.206.0 fails fast at startup in `AiRuntimeBuilder::build` with
+`AiError::InvalidConfiguration` (naming `tool-media-image`) when
+`tool-media-image` is disabled and any registered tool declares `result_media`
+or any `tool_result_media_resolver` is configured, keeping runtime
+`AiError::Forbidden` guards as defense-in-depth (no schema or data migration;
+`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) (#1035).
+[Migration guide](MIGRATION.md#opt-in-tool-media-image-feature-for-protected-tool-result-image-decoding-1035)
+
+AI 0.205.0 gates `image` (`=0.25.10`, JPEG/PNG codecs) behind the opt-in
+`tool-media-image` Cargo feature so hosts not decoding protected tool-result
+images do not compile image codecs; builds without `tool-media-image` fail
+closed with `AiError::Forbidden` on image decode, media-tool preflight, and
+retained image reopening (no schema or data migration; `AI_SCHEMA_MODULE_VERSION`
+remains `0.91.0`; `0.204.0` is reserved for `main`) (#1035).
+[Migration guide](MIGRATION.md#opt-in-tool-media-image-feature-for-protected-tool-result-image-decoding-1035)
+
+AI 0.203.0 merges main's AI 0.200.0 (usage sub-channels, IANA rollups and
+external usage ingestion, scope key bounds, injectable session clock, and
+subscription-wait quarantine follow-ups) into the breaking line and advances
+`AI_SCHEMA_MODULE_VERSION` to `0.91.0`, combining the breaking line's `0.89.0`
+additions with main's `0.90.0` additions; `0.202.0` is reserved for main.
+[Migration guide](MIGRATION.md#sync-main-ai-02000-into-the-breaking-release)
+
+AI 0.201.0 updates `AiBackupRestorePreflight::restore_backup_rows` to take a
+per-table streaming `graphql_orm::graphql::orm::BackupTableRowSource` matching
+ORM 0.287.0 (no schema or data migration; `AI_SCHEMA_MODULE_VERSION` remains
+`0.89.0`) (#1130).
+[Migration guide](MIGRATION.md#per-table-streaming-source-for-aibackuprestorepreflightrestore_backup_rows-1130)
+
+AI 0.199.0 re-exports tool profiles 0.49.0's private `AiDisclosureSchema`
+fields with validated constructors and accessors, makes resolved
+entity-reference delivery default-off on all six built-in HTTP provider
+adapters (matching local-process adapters; opt in with
+`with_resolved_entity_reference_delivery`), and adds an empty-by-default
+`AiHarnessEnvironmentAllowlist` for local harness processes.
+[Migration guide](MIGRATION.md#private-disclosure-schema-fields-default-off-http-entity-references-and-local-harness-environment-allowlist-1063)
+
+AI 0.198.0 adds `AiBackupSchemaModuleIdentity` and `AiBackupRestorePreflight`
+(with opt-in `require_identity` strict mode) so hosts record the AI schema
+module ID, version, and compiled fingerprint in backup metadata and refuse
+backups taken by a newer AI schema module (or carrying a malformed identity, or
+lacking an identity under strict mode) with a typed error before any rows are
+imported, while routing older-module backups, same-version fingerprint
+mismatches, and default pre-identity backups through the existing
+reviewed-mismatch path. No schema or data migration is needed
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
+See the [migration guide](MIGRATION.md#backup-schema-module-identity-and-pre-import-newer-module-refusal-1097).
+
+AI 0.197.0 merges main's AI 0.189.0 and 0.190.0 changes (custody field-policy
+row-independence forwarding and per-principal session triage) into the breaking
+line, combining main's `0.88.0` triage tables with the breaking line's `0.87.0`
+additions under `AI_SCHEMA_MODULE_VERSION = "0.89.0"`.
+[Migration guide](MIGRATION.md#sync-main-ai-01900-into-the-breaking-release)
+
+AI 0.188.0 clamps the fixed broker's Changed predicate ceiling to the runtime's
+deployment egress boundary, closes audited egress-denied durable waits at
+queueing or adoption with terminal code `subscription_egress_denied` (advancing
+`AI_SCHEMA_MODULE_VERSION` to `0.89.0` for the persisted `"failed"` adoption
+state and requiring custom checkpoint adapters/wrappers to implement
+`subscription_adoption_egress_denied_closed`), and validates hidden and unknown
+predicate fields through the same pre-compilation path with uniform
+`InvalidInput` errors during wait registration.
+[Migration guide](MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
+
+AI 0.186.0 uses storage 0.26 for the `BlobStore` and `StorageByteStream` types
+in its public attachment APIs.
+[Migration guide](MIGRATION.md#align-storage-types-used-by-attachment-apis)
+
+AI 0.184.0 validates manifest and standalone GraphQL tools against the exact
+finished SDL during registration. Source it from the mounted owning schema
+or verify it against an independently provisioned active target pin.
+Compile typed capability catalogs and their broker indexes from that same
+SDL and logical target. The runtime rejects mismatched registrations and
+refuses broker metadata and execution from stale indexes.
+[Migration guide](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
+
+AI 0.183.0 carries main's explicit test backend selection into the breaking
+branch. See the
+[migration guide](MIGRATION.md#01820-to-01830-breaking-branch-test-backends).
+
+AI 0.182.0 shares capability field and aggregate summaries across grouped
+roots to reduce discovery index memory.
+[Migration guide](MIGRATION.md#share-ai-capability-entry-metadata-551)
+
+AI 0.181.0 lets generated read targets opt in to a reviewed resolver
+catalogue. Broker discovery and metadata replies use the effective provider
+output cap. [Migration guide](MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
+
+The next breaking graphql-orm-ai release changes the Codex app-server process
+trait to a consuming turn dispatch. The local harness, Grok ACP and Codex
+app-server support per-registration opt-in for resolved entity references
+with a freshness bound. Review process retention before enabling it.
+[Entity reference delivery](docs/entity-references.md#adapters-for-a-local-process) ·
+[Codex host migration](MIGRATION.md#breaking-release-unreleased)
+
+SQL Server hosts with a customized covering legacy approval index must review
+its replacement before applying the upgrade.
+[Approval index migration](MIGRATION.md#sql-server-covering-approval-lookup-index)
+
+The same release moves the fixed capability broker to version 3: a `browse`
+operation lists capabilities by namespace, capability and operation after
+host policy, and generated keyset roots return server-held continuation
+handles. Fixed-broker sessions rebind once.
+[Broker version 3](docs/capability-discovery-and-execution.md#broker-version-3-browsing-and-continuation-handles) ·
+[Question-to-execute benchmark](docs/capability-discovery-and-execution.md#question-to-execute-acceptance-benchmark) ·
+[migration](MIGRATION.md#capability-broker-version-3-551)
+
+AI 0.178.0 reduces allocations while building discovery policy batches.
+[Migration guide](MIGRATION.md#internal-discovery-batching-551)
+
+AI 0.176.0 lets fixed-broker hosts opt in to bounded discovery descriptions
+for scoped list and keyset ID reads.
+[Scoped discovery descriptions](docs/capability-discovery-and-execution.md#scoped-discovery-descriptions)
+
+AI 0.175.0 reduces discovery allocations by appending grouped roots directly
+to the existing policy batches.
+[Migration guide](MIGRATION.md#grouped-root-discovery-allocation-reduction-551)
+
+AI 0.174.0 reuses discovery ranking after fresh policy admission when all
+retained entities keep their grouped roots.
+[Migration guide](MIGRATION.md#capability-discovery-ranking-reuse-551)
+
+Under the classified native supervised coordinator, a fixed-broker session
+can also reach generated mutations, which are classified, rule-checked and
+approved as the resolved mutation. Apply AI schema module 0.91.0 (superseding unreleased 0.86.0, 0.87.0 and 0.89.0 and main's 0.90.0).
+[Generated mutations through the broker](docs/capability-discovery-and-execution.md#generated-mutations-through-the-fixed-broker) ·
+[migration](MIGRATION.md#generated-mutations-through-the-capability-broker-551)
+
+A fixed-broker session can also opt in to generated subscriptions, which the
+host registers as durable waits classified by the resolved subscription;
+the wait answers the provider's broker call.
+[Generated subscriptions through the broker](docs/capability-discovery-and-execution.md#generated-subscriptions-through-the-fixed-broker) ·
+[migration](MIGRATION.md#generated-subscriptions-through-the-capability-broker-551)
 
 AI 0.397.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.91.0`) splits
 the internal `orm_checkpoints/persist` monolith into a thin Rust 2018+ module
@@ -1039,6 +1202,8 @@ turn's `with_capability_delivery` binding. Broker operations remain read-only;
 reviewed static bootstrap mutations retain current policy, one-shot approval
 where required, and ordinary resolver authorization.
 
+For opt-in generated queries, see [reviewed resolver catalogues](docs/capability-discovery-and-execution.md#pin-a-reviewed-query-resolver-catalogue).
+
 ## Install
 
 Find the package manifest in the
@@ -1130,7 +1295,9 @@ the compiled test-backed recipe and the missing reusable bootstrap API.
 - Deterministic per-target compact capability indexes, one canonical
   collision-free multi-target index set, bounded shape-aware discovery,
   coordinator-selected eager/client-deferred/provider-deferred/fixed-broker
-  delivery, and short-lived current-authority loaded bindings. See
+  delivery, and short-lived current-authority loaded bindings. The fixed
+  broker can describe a compiler-checked ungrouped count example for a
+  single admitted generated aggregate. See
   [capability discovery and execution](docs/capability-discovery-and-execution.md).
 - One bounded owner-authorized conversation bootstrap combines the newest
   messages, durable watermark, active/recent runs, tool calls, provider
@@ -1194,8 +1361,18 @@ subscription observation. `OrmAiSubscriptionWaitService` binds that plan to an
 authenticated registered replay source and the existing run queue; it
 rehydrates current authority at open, event and adoption boundaries. For a
 direct subscription wait, the rule's `allowed_tool_fingerprints` allowlist
-matches the registered subscription capability fingerprint. See
-[durable bounded subscription waits](docs/durable-subscription-waits.md).
+matches the registered subscription capability fingerprint. Brokered
+waits require a host revocation version and final admission before provider
+dispatch. Stateless checkpoint adoption verifies each replayed tool turn
+against its original attempt, including when a later worker takes over.
+See [durable bounded subscription waits](docs/durable-subscription-waits.md).
+
+Eligible generated Changed subscriptions can carry a typed `where` argument
+for opted-in scalar fields. The broker offers only unguarded predicates within
+the provider's ceiling. The compiler checks each operand, and the resolver
+checks field access before matching events. Wait outcomes carry the highest
+classification of the selected and predicate fields. See
+[typed Changed filters](MIGRATION.md#refresh-subscriptions-with-changed-filters-1004).
 
 ## Actionable application refusals
 
@@ -1378,6 +1555,7 @@ See the [session reliability adoption contract](docs/session-reliability-adoptio
 | `provider-*` | No | Opt-in OpenAI, Anthropic, xAI, Ollama, or managed OpenAI-compatible adapters. |
 | `local-harness` | No | Installed sandboxed JSON-lines v2 driver; not a generic subprocess launcher. |
 | `provider-codex-app-server` | No | Experimental local adapter; deployment owns sandboxing, credentials, and network policy. |
+| `tool-media-image` | No | Opt-in JPEG/PNG decoding and validation (`image`) for protected tool-result images; disabled builds fail closed with `AiError::Forbidden`. |
 
 Provider features do not configure a model, authorize egress, or disclose
 data. Tool discovery and registration are not authorization. Every provider
@@ -1464,14 +1642,16 @@ contracts, and security checks.
 - [Recovery and restore](docs/recovery-and-restore.md)
 - [Migration guide](MIGRATION.md) and [changelog](CHANGELOG.md)
 
-### Discovery reuse across runs
+### Discovery cache
 
 A long-lived `AiCapabilityDiscoveryBroker` may enable `with_discovery_cache(ttl, maximum_searches)`
-to retain `dispatch_discover` results for the same principal and AI session across fixed-broker runs. This avoids
-repeating model-driven discovery when catalogue fingerprints are unchanged. Cached descriptions
-still rehydrate current principals and issue fresh run-bound execution handles. Permissions,
-loaded handles and application results are not cache entries. The cache is bounded, process-local,
-disabled by default, and expires entries after at most seven days; see [MIGRATION.md](MIGRATION.md).
+to retain `dispatch_discover` results beyond a run's own retained-search bound. Discover candidates
+are described by opaque `candidateReference` values bound to the principal, AI session, run, attempt
+and provider session that received them, so a cache entry answers only that run; a later run
+discovers again. Cached descriptions still rehydrate current principals and issue fresh run-bound
+execution handles. Permissions, loaded handles, browse results and application results are not
+cache entries. The cache is bounded, process-local, disabled by default, and expires entries after
+at most seven days; see [MIGRATION.md](MIGRATION.md#run-bound-discover-candidate-references).
 
 For concurrent chats with immutable provider/model/effort choices, use the
 [session execution selection contract](docs/session-execution-selection.md).

@@ -1,0 +1,5 @@
+error: expected #[filterable] or #[filterable(type = "...")]
+ --> tests/ui/legacy_noop_field_filterable_name_value.rs:8:5
+  |
+8 |     #[filterable = "int"]
+  |     ^^^^^^^^^^^^^^^^^^^^^

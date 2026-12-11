@@ -679,16 +679,25 @@ fn arguments_match(
 
 /// A semantic type as GraphQL spells it, for example `[Child!]!`.
 fn graphql_type_text(type_ref: &GraphqlSemanticTypeRef) -> String {
-    match type_ref {
-        GraphqlSemanticTypeRef::Named { name, nullable, .. } => {
-            format!("{name}{}", if *nullable { "" } else { "!" })
-        }
-        GraphqlSemanticTypeRef::List { item, nullable, .. } => {
-            format!(
-                "[{}]{}",
-                graphql_type_text(item),
-                if *nullable { "" } else { "!" }
-            )
+    let suffix = |nullable: bool| if nullable { "" } else { "!" };
+    let mut lists = Vec::new();
+    let mut current = type_ref;
+    loop {
+        match current {
+            GraphqlSemanticTypeRef::List { item, nullable, .. } => {
+                lists.push(*nullable);
+                current = item;
+            }
+            GraphqlSemanticTypeRef::Named { name, nullable, .. } => {
+                let mut text = "[".repeat(lists.len());
+                text.push_str(name);
+                text.push_str(suffix(*nullable));
+                for nullable in lists.into_iter().rev() {
+                    text.push(']');
+                    text.push_str(suffix(nullable));
+                }
+                return text;
+            }
         }
     }
 }
@@ -2802,5 +2811,30 @@ mod tests {
         let text = encoded.to_string();
         assert!(text.contains(GRAPHQL_RESOLVER_CATALOG_EXTENSION_NAME));
         assert!(text.contains(&resolvers.fingerprint));
+    }
+
+    #[test]
+    fn spells_nested_list_types_without_recursion() {
+        let text = graphql_type_text(&GraphqlSemanticTypeRef::list(
+            true,
+            None,
+            GraphqlSemanticTypeRef::list(false, None, scalar("String")),
+        ));
+        assert_eq!(text, "[[String!]!]");
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let deep = (0..100_000).fold(scalar("String"), |item, _| {
+                    GraphqlSemanticTypeRef::list(false, None, item)
+                });
+                let text = graphql_type_text(&deep);
+                assert_eq!(
+                    text,
+                    format!("{}String!{}", "[".repeat(100_000), "]!".repeat(100_000))
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

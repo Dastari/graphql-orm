@@ -717,3 +717,63 @@ async fn dropping_a_partial_stream_invokes_the_launcher_kill_on_drop_contract() 
             .dropped_before_exit
     );
 }
+
+#[test]
+fn registration_environment_allowlist_is_empty_by_default_and_opts_in_safely() {
+    let default_registration = registration("local/synthetic");
+    assert!(default_registration.environment_allowlist().is_empty());
+    assert!(
+        default_registration
+            .environment_allowlist()
+            .filter_environment([
+                ("LANG", "C.UTF-8"),
+                ("HOST_SECRET_TOKEN", "synthetic-secret"),
+            ])
+            .expect("empty allowlist filters cleanly")
+            .is_empty()
+    );
+
+    let opted_in = default_registration
+        .clone()
+        .with_environment_allowlist(["LANG", "TZ"])
+        .expect("explicit safe allowlist should validate");
+    assert_eq!(opted_in.environment_allowlist().len(), 2);
+    assert!(opted_in.environment_allowlist().contains("LANG"));
+    assert!(opted_in.environment_allowlist().contains("TZ"));
+    let filtered = opted_in
+        .environment_allowlist()
+        .filter_environment([
+            ("LANG", "C.UTF-8"),
+            ("TZ", "UTC"),
+            ("HOST_SECRET_TOKEN", "synthetic-secret"),
+        ])
+        .expect("filtering should succeed");
+    assert_eq!(filtered.len(), 2);
+    assert_eq!(filtered.get("LANG").map(String::as_str), Some("C.UTF-8"));
+    assert_eq!(filtered.get("TZ").map(String::as_str), Some("UTC"));
+    assert!(!filtered.contains_key("HOST_SECRET_TOKEN"));
+
+    // Debug output remains redacted and does not reveal allowlisted names.
+    let debug = format!("{opted_in:?}");
+    assert!(!debug.contains("LANG"));
+    assert!(debug.contains("environment_allowlist_count: 2"));
+
+    for bad in [
+        "",
+        "FOO=BAR",
+        "LD_PRELOAD",
+        "DYLD_INSERT_LIBRARIES",
+        "BASH_ENV",
+        "IFS",
+    ] {
+        assert!(
+            matches!(
+                default_registration
+                    .clone()
+                    .with_environment_allowlist([bad]),
+                Err(ProviderError::InvalidConfiguration(_))
+            ),
+            "with_environment_allowlist must reject {bad:?}"
+        );
+    }
+}

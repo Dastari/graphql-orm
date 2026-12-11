@@ -260,7 +260,7 @@ where
             )
         } else {
             let rows = Self::bounded(self.query.clone(), bound, offset)
-                .fetch_all_in_transaction(self.hook_ctx)
+                .fetch_read_query_in_transaction(self.hook_ctx)
                 .await?;
             let read = rows.len();
             (rows, read)
@@ -308,7 +308,7 @@ where
         // The scan budget applies only once a scan is needed.
         let mut budget = self
             .hook_ctx
-            .database()
+            .policy_database()
             .pagination_config()
             .with_read_scan_budget(self.max_scanned_rows)
             .max_scanned_rows;
@@ -392,7 +392,7 @@ where
         Self::ensure_read_access(self.hook_ctx.__policy().view(), self.scope).await?;
         let bound = self
             .hook_ctx
-            .database()
+            .policy_database()
             .pagination_config()
             .with_read_maximum(self.max_limit)
             .repository_bound(self.limit)?;
@@ -449,7 +449,7 @@ where
         Self::ensure_read_access(self.hook_ctx.__policy().view(), self.scope).await?;
         let bound = self
             .hook_ctx
-            .database()
+            .policy_database()
             .pagination_config()
             .with_read_maximum(self.max_limit)
             .repository_bound(self.limit)?
@@ -621,9 +621,10 @@ where
         self.origin
     }
 
-    pub fn database(&self) -> &crate::db::Database<B> {
+    /// Access the database for this write. A read snapshot refuses access.
+    pub fn database(&self) -> crate::Result<&crate::db::Database<B>> {
         if let Some(db) = self.database {
-            db
+            Ok(db)
         } else {
             self.mutation_ctx
                 .as_deref()
@@ -767,7 +768,7 @@ where
         let limit = match self.limit {
             Some(limit) => Some(
                 self.write_ctx
-                    .database()
+                    .database()?
                     .pagination_config()
                     .with_read_maximum(self.max_limit)
                     .checked_explicit_limit(limit)
@@ -796,7 +797,7 @@ where
         } else {
             query
                 .fetch_all_with_auth_and_pagination(
-                    self.write_ctx.database(),
+                    self.write_ctx.database()?,
                     None,
                     super::super::query::PaginationConfig::unbounded(),
                 )
@@ -811,7 +812,7 @@ where
         } else {
             Ok(query
                 .fetch_all_with_auth_and_pagination(
-                    self.write_ctx.database(),
+                    self.write_ctx.database()?,
                     None,
                     super::super::query::PaginationConfig::unbounded(),
                 )
@@ -826,7 +827,7 @@ where
         if let Some(hook_ctx) = self.write_ctx.mutation_ctx.as_deref_mut() {
             query.count_in_transaction(hook_ctx).await
         } else {
-            query.count(self.write_ctx.database()).await
+            query.count(self.write_ctx.database()?).await
         }
     }
 

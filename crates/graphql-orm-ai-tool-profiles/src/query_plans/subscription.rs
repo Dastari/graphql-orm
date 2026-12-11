@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{AiDisclosureSchema, AiError, AiToolDescriptor, AiToolId, GraphqlExecutionTargetId};
+use crate::{
+    AiDisclosureSchema, AiError, AiSharedTypePlanSchema, AiToolDescriptor, AiToolId,
+    DataClassification, GraphqlExecutionTargetId, execution::ValidatedSemanticCatalog,
+};
 
 use super::*;
 
@@ -27,6 +30,11 @@ pub struct AiGraphqlSubscriptionCapabilityLimits {
     pub maximum_duration_seconds: u32,
     /// Deployment maximum events examined by one observation.
     pub maximum_events: u32,
+    /// Effective inclusion-list limit of the GraphQL target's database.
+    /// Omit to publish equality predicates only. This is independent of the
+    /// database used to store AI state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_where_target_maximum_items: Option<u32>,
 }
 
 impl AiGraphqlSubscriptionCapabilityLimits {
@@ -55,6 +63,7 @@ impl AiGraphqlSubscriptionCapabilityLimits {
             query,
             maximum_duration_seconds,
             maximum_events,
+            changed_where_target_maximum_items: None,
         })
     }
 }
@@ -65,6 +74,7 @@ impl Default for AiGraphqlSubscriptionCapabilityLimits {
             query: AiGraphqlQueryCapabilityLimits::default(),
             maximum_duration_seconds: 3_600,
             maximum_events: 1_000,
+            changed_where_target_maximum_items: None,
         }
     }
 }
@@ -165,9 +175,25 @@ impl AiGraphqlSubscriptionCapability {
         self.base.fingerprint()
     }
 
+    /// Returns the fingerprint of this root's model-facing contract
+    /// ([`AiGraphqlQueryCapability::contract_fingerprint`]).
+    pub fn contract_fingerprint(&self) -> &str {
+        self.base.contract_fingerprint()
+    }
+
     /// Returns the exact public Subscription root field.
     pub fn field_name(&self) -> &str {
         self.base.field_name()
+    }
+
+    /// Returns the exact logical execution target.
+    pub fn target_id(&self) -> &GraphqlExecutionTargetId {
+        self.base.target_id()
+    }
+
+    /// Returns the active finished-SDL fingerprint.
+    pub fn finished_schema_fingerprint(&self) -> &str {
+        self.base.finished_schema_fingerprint()
     }
 
     /// Returns the exact semantic operation fingerprint.
@@ -180,6 +206,187 @@ impl AiGraphqlSubscriptionCapability {
         self.base.result_record_cost_estimate()
     }
 
+    /// Compact typed signature of this subscription's compact plan schema,
+    /// built exactly as for a query
+    /// ([`AiGraphqlQueryCapability::capability_signature`]).
+    ///
+    /// It renders the root arguments and selections only. The observation
+    /// bounds and completion condition a wait also takes are summarized by
+    /// [`Self::observation_summary`]. The value is a presentation: plans are
+    /// still validated against the unchanged closed schema and the
+    /// capability fingerprint is unaffected.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the compact schema cannot be rendered.
+    pub fn capability_signature(&self) -> Result<crate::AiCapabilitySignature, AiError> {
+        self.base.capability_signature()
+    }
+
+    fn visible_changed_where_fields<'a>(
+        &'a self,
+        root: &'a SchemaField,
+        ceiling: DataClassification,
+    ) -> Option<(&'a str, BTreeSet<&'a str>)> {
+        let argument = generated_changed_argument(root, &self.base.operation)?;
+        let ceiling = ceiling.min(DataClassification::Restricted);
+        let mut visible = BTreeSet::new();
+        if let Some(entity) = self.base.changed_where_entity()
+            && let Some(fields) =
+                self.compact_argument_schema()["properties"]["arguments"]["properties"]
+                    .get(argument)
+                    .and_then(|projected| projected.get("properties"))
+                    .and_then(Value::as_object)
+        {
+            for name in fields.keys() {
+                if entity.fields.iter().any(|field| {
+                    field.field_name == name.as_str()
+                        && classification(field.classification) <= ceiling
+                }) {
+                    visible.insert(name.as_str());
+                }
+            }
+        }
+        Some((argument, visible))
+    }
+
+    fn check_changed_where_ceiling_prevalidated(
+        &self,
+        plan: &Value,
+        ceiling: DataClassification,
+    ) -> Result<(), AiError> {
+        let root = self
+            .base
+            .schema
+            .operation_root_field(GraphqlOperationKind::Subscription, self.field_name())?;
+        if let Some((argument, visible)) = self.visible_changed_where_fields(root, ceiling)
+            && let Some(where_value) = plan
+                .get("arguments")
+                .and_then(Value::as_object)
+                .and_then(|arguments| arguments.get(argument))
+        {
+            let invalid = visible.is_empty()
+                || match where_value.as_object() {
+                    Some(predicates) => {
+                        predicates.keys().any(|key| !visible.contains(key.as_str()))
+                    }
+                    None => true,
+                };
+            if invalid {
+                let message = if plan.get("fields").is_some() && plan.get("selections").is_none() {
+                    "subscription plan does not match the capability schema"
+                } else {
+                    "compact subscription plan does not match the capability schema"
+                };
+                return Err(input_error(message));
+            }
+        }
+        Ok(())
+    }
+
+    /// Renders the compact signature and plan schema with Changed predicates
+    /// above the provider's class ceiling omitted. `Secret` is clamped to
+    /// `Restricted`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the projected schema cannot be rendered.
+    pub fn broker_projection(
+        &self,
+        ceiling: DataClassification,
+    ) -> Result<(crate::AiCapabilitySignature, Value), AiError> {
+        let mut compact = self.compact_argument_schema().clone();
+        let root = self
+            .base
+            .schema
+            .operation_root_field(GraphqlOperationKind::Subscription, self.field_name())?;
+        let mut names = self.base.input_type_names().as_ref().clone();
+        if let Some((argument, visible)) = self.visible_changed_where_fields(root, ceiling)
+            && let Some(arguments) =
+                compact["properties"]["arguments"]["properties"].as_object_mut()
+            && let Some(projected) = arguments.get_mut(argument)
+            && let Some(fields) = projected["properties"].as_object_mut()
+        {
+            fields.retain(|name, _| visible.contains(name.as_str()));
+            if fields.is_empty() {
+                arguments.remove(argument);
+            } else {
+                names.insert(
+                    AiSharedTypePlanSchema::type_name_key(projected),
+                    "ChangedWhereInput".to_owned(),
+                );
+            }
+        }
+        let signature = self.base.signature_for_plan_schema(&compact, &names)?;
+        Ok((signature, compact))
+    }
+
+    /// Checks a subscription plan's Changed predicate fields against the exact
+    /// predicate set visible under the provider's class ceiling. `Secret` is
+    /// clamped to `Restricted`.
+    ///
+    /// Hidden and unknown predicate fields follow the same check in the same
+    /// order and return the same error. The ordinary compiler still validates
+    /// the rest of the closed schema.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AiError::InvalidInput`] with the schema-mismatch error when
+    /// any Changed predicate field is absent from the ceiling-projected
+    /// predicate set, or when the JSON plan exceeds structural prevalidation
+    /// bounds.
+    pub fn check_changed_where_ceiling(
+        &self,
+        plan: &Value,
+        ceiling: DataClassification,
+    ) -> Result<(), AiError> {
+        prevalidate_json_plan(&self.base, plan)?;
+        self.check_changed_where_ceiling_prevalidated(plan, ceiling)
+    }
+
+    /// Largest observation timeout, in seconds, a plan may request.
+    pub const fn maximum_duration_seconds(&self) -> u32 {
+        self.maximum_duration_seconds
+    }
+
+    /// Largest number of events a plan may ask one wait to examine.
+    pub const fn maximum_events(&self) -> u32 {
+        self.maximum_events
+    }
+
+    /// Model-facing summary of the bounded observation one wait takes: the
+    /// largest timeout and event count, and each admitted completion
+    /// condition field with its operators.
+    ///
+    /// It is public schema metadata already present in the compact plan
+    /// schema, rendered compactly. It carries no authority and changes no
+    /// fingerprint.
+    pub fn observation_summary(&self) -> Value {
+        let conditions = self
+            .base
+            .operation
+            .subscription_observation
+            .as_ref()
+            .map(|observation| {
+                observation
+                    .condition_fields
+                    .iter()
+                    .map(|condition| {
+                        json!({
+                            "field": condition.field_name,
+                            "operators": condition.operators,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        json!({
+            "maximumTimeoutSeconds": self.maximum_duration_seconds,
+            "maximumEvents": self.maximum_events,
+            "conditions": conditions,
+        })
+    }
+
     /// Compiles one bounded plan into an immutable subscription contract.
     ///
     /// # Errors
@@ -188,10 +395,16 @@ impl AiGraphqlSubscriptionCapability {
     /// unbounded, or semantically unsupported plan.
     pub fn compile(&self, plan: Value) -> Result<AiCompiledGraphqlSubscription, AiError> {
         prevalidate_json_plan(&self.base, &plan)?;
+        self.compile_prevalidated(plan)
+    }
+
+    fn compile_prevalidated(&self, plan: Value) -> Result<AiCompiledGraphqlSubscription, AiError> {
         let validator = self
             .base
             .argument_plan_schema()
             .validator("subscription capability schema is invalid")?;
+        #[cfg(test)]
+        SUBSCRIPTION_SCHEMA_VALIDATIONS.with(|count| count.set(count.get() + 1));
         if !validator.is_valid(&plan) {
             return Err(input_error(
                 "subscription plan does not match the capability schema",
@@ -237,13 +450,46 @@ impl AiGraphqlSubscriptionCapability {
     /// stale/hidden/excessive selection.
     pub fn compile_compact(&self, plan: Value) -> Result<AiCompiledGraphqlSubscription, AiError> {
         prevalidate_json_plan(&self.base, &plan)?;
+        self.compile_compact_prevalidated(plan)
+    }
+
+    /// Compiles one compact bounded subscription after checking its Changed
+    /// predicate fields against the provider's class ceiling. `Secret` is
+    /// clamped to `Restricted`.
+    ///
+    /// Structural prevalidation runs once before the ceiling check and the
+    /// closed schema compiler, so predicate fields omitted by the ceiling and
+    /// unknown predicate fields follow the same validation path and return the
+    /// same error.
+    ///
+    /// # Errors
+    ///
+    /// Returns a safe error for an invalid condition, bound, public path,
+    /// stale/hidden/excessive selection, or a Changed predicate outside the
+    /// ceiling.
+    pub fn compile_compact_with_changed_where_ceiling(
+        &self,
+        plan: Value,
+        ceiling: DataClassification,
+    ) -> Result<AiCompiledGraphqlSubscription, AiError> {
+        prevalidate_json_plan(&self.base, &plan)?;
+        self.check_changed_where_ceiling_prevalidated(&plan, ceiling)?;
+        self.compile_compact_prevalidated(plan)
+    }
+
+    fn compile_compact_prevalidated(
+        &self,
+        plan: Value,
+    ) -> Result<AiCompiledGraphqlSubscription, AiError> {
         let validator = self
             .base
             .compact_argument_schema
             .validator("compact subscription schema is invalid")?;
+        #[cfg(test)]
+        COMPACT_SUBSCRIPTION_SCHEMA_VALIDATIONS.with(|count| count.set(count.get() + 1));
         if !validator.is_valid(&plan) {
             if plan.get("fields").is_some() && plan.get("selections").is_none() {
-                return self.compile(plan);
+                return self.compile_prevalidated(plan);
             }
             return Err(input_error(
                 "compact subscription plan does not match the capability schema",
@@ -357,10 +603,9 @@ impl AiGraphqlSubscriptionCapabilityCatalog {
         options: AiGraphqlQueryCapabilityOptions,
     ) -> Result<Self, AiError> {
         validate_public_token(subgraph_id, "subgraph ID")?;
-        semantic_catalog
-            .validate()
+        let shared_semantic_catalog = ValidatedSemanticCatalog::new(semantic_catalog)
             .map_err(|_| configuration_error("semantic catalogue is invalid"))?;
-        let limits = AiGraphqlSubscriptionCapabilityLimits::new(
+        AiGraphqlSubscriptionCapabilityLimits::new(
             limits.query,
             limits.maximum_duration_seconds,
             limits.maximum_events,
@@ -368,13 +613,11 @@ impl AiGraphqlSubscriptionCapabilityCatalog {
         if finished_sdl.len() > limits.query.maximum_schema_bytes as usize {
             return Err(configuration_error("finished GraphQL SDL is too large"));
         }
-        let schema = Arc::new(
-            FinishedSchema::parse(finished_sdl)?.bind_custom_input_disclosure(
-                options.custom_input_disclosure(),
-                semantic_catalog,
-            )?,
-        );
-        let shared_semantic_catalog = Arc::new(semantic_catalog.clone());
+        let mut schema = FinishedSchema::parse(finished_sdl)?
+            .bind_custom_input_disclosure(options.custom_input_disclosure(), semantic_catalog)?;
+        schema.changed_where_target_maximum_items = limits.changed_where_target_maximum_items;
+        schema.unguarded_changed_entities = options.unguarded_changed_entities.clone();
+        let schema = Arc::new(schema);
         validate_semantic_entities_against_schema(&schema, semantic_catalog)?;
         let schema_roots = schema.subscription_root_fields()?;
         let operations = semantic_catalog

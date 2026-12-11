@@ -45,9 +45,9 @@ pub use helpers::{
 pub use metadata::{
     BackupValueKind, ColumnBackupPolicy, ColumnDef, DeletePolicy, EntityMetadata, FieldMetadata,
     IndexDef, IndexDirection, IndexMetadata, IndexMethod, IndexPredicateDef,
-    RelationChangePropagation, RelationMetadata, SearchBackendStrategy, SearchFieldDef,
-    SearchIndexDef, SearchIndexStrategy, SearchJsonPathDef, SearchRelationFieldDef, SearchWeight,
-    SpatialColumnDef, SpatialGeometryType, SpatialKind,
+    RelationChangePropagation, RelationKeyVisibility, RelationMetadata, SearchBackendStrategy,
+    SearchFieldDef, SearchIndexDef, SearchIndexStrategy, SearchJsonPathDef, SearchRelationFieldDef,
+    SearchWeight, SpatialColumnDef, SpatialGeometryType, SpatialKind,
 };
 
 pub(super) use migration_types::PlanSettings;
@@ -117,12 +117,15 @@ pub use schema_snapshot::{
     backup_descriptors_from_entities, schema_snapshot_from_entities, stable_rls_schema_hash,
     stable_schema_hash, stable_schema_model_hash,
 };
+pub(super) use schema_snapshot::{
+    find_invalid_relation_metadata, validate_static_entity_relations,
+};
 
-#[cfg(feature = "_mssql")]
-pub(crate) use sql_value::MssqlParameterType;
 pub(crate) use sql_value::encode_hex_lower;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(crate) use sql_value::push_hex_lower;
+#[cfg(feature = "_mssql")]
+pub(crate) use sql_value::{MssqlParameterType, MssqlTemporalType, TemporalParameter};
 #[doc(hidden)]
 pub use sql_value::{MssqlTypedValue, binary_key_id, composite_key_id};
 pub use sql_value::{SqlValue, TemporalKind, TemporalValue};

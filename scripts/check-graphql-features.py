@@ -11,8 +11,8 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'crates/graphql-orm/tests/fixtures/graphql-features/Cargo.toml'
-AUTH_REV = '71a3acee5942bd5b6aac57dcaccbb6391b383880'
-AUTH_TAG = 'v0.27.0'
+AUTH_REV = '1ea36861b9d0e553524dbfde36fb170d181d4045'
+AUTH_TAG = 'v0.28.1'
 AUTH_SOURCE = f'https://github.com/Dastari/agql-auth.git?tag={AUTH_TAG}'
 FORBIDDEN = {'default', 'email-validator', 'graphiql', 'playground', 'tempfile'}
 
@@ -52,6 +52,8 @@ def main() -> None:
         'ai-none': 'ai',
         'combined': 'orm,sqlite,ai,profiles,auth,runtime,router,router-auth',
         'additive': 'orm,sqlite,ai,profiles,auth,runtime,router,router-auth,additive',
+        'orm-sqlite-spatial': 'orm,sqlite,spatial',
+        'orm-postgres-spatial': 'orm,postgres,spatial',
     }
     for backend in ('sqlite', 'postgres', 'mssql'):
         for mode in ('', ',runtime', ',auth', ',router'):
@@ -75,6 +77,11 @@ def main() -> None:
         assert not actual & prohibited, (name, 'unexpected defaults', actual & prohibited)
         assert not re.search(r'^(?:fast_chemail|ascii_utils) v', tree, re.M), name
         selected = set((features or 'orm,sqlite').split(','))
+        spatial_crates = sorted(set(re.findall(r'^(geo|geo-types|geojson|rstar) v', tree, re.M)))
+        if 'spatial' in selected:
+            assert {'geo', 'geo-types', 'geojson'} <= set(spatial_crates), (name, spatial_crates)
+        else:
+            assert not spatial_crates, (name, 'unexpected spatial crates without spatial feature', spatial_crates)
         has_orm = bool(selected & {'orm', 'ai', 'runtime', 'router'})
         required = {'dataloader', 'uuid', 'decimal'} if has_orm else set()
         assert required <= actual, (name, 'missing required', required - actual)
@@ -88,7 +95,7 @@ def main() -> None:
             assert auth, (name, 'missing Auth')
             for version, source in auth:
                 url, _, short = source.partition('#')
-                assert version == '0.27.0' and url == AUTH_SOURCE, (name, auth)
+                assert version == '0.28.1' and url == AUTH_SOURCE, (name, auth)
                 assert len(short) >= 7 and AUTH_REV.startswith(short), (name, auth)
         else:
             assert not auth, (name, 'unexpected Auth', auth)
@@ -114,6 +121,8 @@ def main() -> None:
         actual = set().union(*(set(value.split(',')) - {''} for value in flags))
         assert not actual & FORBIDDEN, (name, actual)
         assert not re.search(r'^(?:fast_chemail|ascii_utils) v', tree, re.M), name
+        spatial_crates = sorted(set(re.findall(r'^(geo|geo-types|geojson|rstar) v', tree, re.M)))
+        assert not spatial_crates, (name, 'unexpected spatial crates in non-spatial fixture', spatial_crates)
         assert {'dataloader', 'uuid', 'decimal'} <= actual, (name, actual)
         assert 'dynamic-schema' not in actual, (name, actual)
         results[name] = {'features': sorted(actual), 'command': command}
@@ -130,7 +139,7 @@ def main() -> None:
         auth = [p for p in packages if p['name'] == 'agql-auth']
         if not auth:
             continue
-        assert len(auth) == 1 and auth[0]['version'] == '0.27.0', (lock, auth)
+        assert len(auth) == 1 and auth[0]['version'] == '0.28.1', (lock, auth)
         assert auth[0]['source'] == f'git+{AUTH_SOURCE}#{AUTH_REV}', (lock, auth)
     if args.output:
         (args.output / 'results.json').write_text(json.dumps(results, indent=2) + '\n')

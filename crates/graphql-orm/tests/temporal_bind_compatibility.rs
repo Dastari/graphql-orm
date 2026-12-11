@@ -4,7 +4,12 @@
     all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
 ))]
 
-use graphql_orm::chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+#[cfg(any(feature = "chrono", feature = "postgres"))]
+use chrono::DateTime;
+#[cfg(feature = "postgres")]
+use chrono::Utc;
+#[cfg(feature = "chrono")]
+use chrono::{NaiveDate, NaiveDateTime};
 use graphql_orm::graphql::filters::DateFilter;
 use graphql_orm::graphql::orm::{DatabaseBackend, OrmBackend, SqlValue, WriteBackend};
 use graphql_orm::sqlx::Row;
@@ -44,22 +49,26 @@ async fn temporal_parameters_keep_the_previous_text_storage_and_comparison()
         "INSERT INTO temporal_values VALUES ($1)"
     };
     let examples = [
+        #[cfg(feature = "chrono")]
         (
             SqlValue::from("2026-04-09".parse::<NaiveDate>()?),
             "2026-04-09",
         ),
+        #[cfg(feature = "chrono")]
         (
             SqlValue::from("2026-04-09T12:34:56.125".parse::<NaiveDateTime>()?),
             "2026-04-09 12:34:56.125",
         ),
+        #[cfg(feature = "chrono")]
         (
             SqlValue::from(DateTime::parse_from_rfc3339(
                 "2026-04-09T12:34:56.125+05:30",
             )?),
             "2026-04-09 12:34:56.125 +05:30",
         ),
+        #[cfg(feature = "chrono")]
         (
-            SqlValue::from("2026-04-09T12:34:56.125Z".parse::<DateTime<Utc>>()?),
+            SqlValue::from("2026-04-09T12:34:56.125Z".parse::<DateTime<chrono::Utc>>()?),
             "2026-04-09 12:34:56.125 UTC",
         ),
         (
@@ -126,6 +135,7 @@ async fn temporal_parameters_keep_the_previous_text_storage_and_comparison()
     Ok(())
 }
 
+#[cfg(feature = "chrono")]
 #[derive(
     graphql_orm::prelude::RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize,
 )]
@@ -137,6 +147,7 @@ struct TemporalRow {
     stamp: Option<NaiveDateTime>,
 }
 
+#[cfg(feature = "chrono")]
 #[tokio::test]
 #[cfg_attr(feature = "postgres", ignore = "starts disposable PostgreSQL")]
 async fn generated_rows_use_the_native_chrono_decoder() -> Result<(), Box<dyn std::error::Error>> {
@@ -200,5 +211,48 @@ async fn generated_rows_use_the_native_chrono_decoder() -> Result<(), Box<dyn st
             "{timestamp_sql}"
         );
     }
+    Ok(())
+}
+
+#[cfg(all(feature = "sqlite", feature = "chrono"))]
+#[derive(
+    graphql_orm::prelude::RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize,
+)]
+#[repository_entity(table = "chrono_instant_rows")]
+struct ChronoInstantRow {
+    #[primary_key]
+    id: String,
+    utc_stamp: DateTime<chrono::Utc>,
+    offset_stamp: Option<DateTime<chrono::FixedOffset>>,
+}
+
+#[cfg(all(feature = "sqlite", feature = "chrono"))]
+#[tokio::test]
+async fn generated_sqlite_chrono_timestamps_read_compatibility_binds()
+-> Result<(), Box<dyn std::error::Error>> {
+    use graphql_orm::graphql::orm::FromSqlRow;
+
+    let pool = graphql_orm::sqlx::SqlitePool::connect("sqlite::memory:").await?;
+    let utc_stamp = "2026-04-09T12:34:56.125Z".parse::<DateTime<chrono::Utc>>()?;
+    let offset_stamp = utc_stamp.with_timezone(&chrono::FixedOffset::east_opt(30).unwrap());
+    let rows = Backend::fetch_rows(
+        &pool,
+        "SELECT 'present' AS id, ? AS utc_stamp, ? AS offset_stamp
+         UNION ALL SELECT 'null', 0, NULL",
+        &[SqlValue::from(utc_stamp), SqlValue::from(offset_stamp)],
+    )
+    .await?;
+
+    let present = ChronoInstantRow::from_row(&rows[0])?;
+    assert_eq!(present.utc_stamp, utc_stamp);
+    assert_eq!(present.offset_stamp, Some(offset_stamp));
+    assert_eq!(
+        present.offset_stamp.unwrap().offset(),
+        offset_stamp.offset()
+    );
+
+    let absent = ChronoInstantRow::from_row(&rows[1])?;
+    assert_eq!(absent.utc_stamp.timestamp(), 0);
+    assert_eq!(absent.offset_stamp, None);
     Ok(())
 }

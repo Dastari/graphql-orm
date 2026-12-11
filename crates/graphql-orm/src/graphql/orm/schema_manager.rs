@@ -84,6 +84,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
         self.database
             .check_restore_state_for_schema_validation()
             .await?;
+        super::core::validate_static_entity_relations(entities)?;
         let target = SchemaModel::from_entities(entities);
         let current =
             B::introspect_schema_including(self.database.pool(), &declared_tables([&target]))
@@ -358,6 +359,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
     where
         B: IntrospectionBackend,
     {
+        super::core::validate_static_entity_relations(entities)?;
         let target = SchemaModel::from_entities(entities);
         let current =
             B::introspect_schema_including(self.database.pool(), &declared_tables([&target]))

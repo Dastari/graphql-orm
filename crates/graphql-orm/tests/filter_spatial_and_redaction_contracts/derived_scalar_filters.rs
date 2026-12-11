@@ -1352,7 +1352,7 @@ mod round2_schema {
         expression = "CASE WHEN deadline_text <= '2023-11-14' THEN 'on_or_before' ELSE 'after' END",
     ))]
     #[cfg_attr(
-        any(feature = "postgres", feature = "_mssql"),
+        all(feature = "chrono", any(feature = "postgres", feature = "_mssql")),
         graphql_orm(derived_scalar(
             name = "chrono_state",
             expression = "CASE WHEN expires_utc <= :now THEN 'due' ELSE 'future' END",
@@ -1374,11 +1374,12 @@ mod round2_schema {
         #[filterable(type = "string")]
         #[sortable]
         pub code: Option<String>,
+        #[cfg_attr(feature = "_mssql", graphql_orm(mssql_type = "NVARCHAR(MAX)"))]
         #[filterable(type = "date")]
         pub deadline_text: String,
-        #[cfg(any(feature = "postgres", feature = "_mssql"))]
+        #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "_mssql")))]
         #[filterable(type = "date")]
-        pub expires_utc: graphql_orm::chrono::DateTime<graphql_orm::chrono::Utc>,
+        pub expires_utc: chrono::DateTime<chrono::Utc>,
         #[cfg(feature = "time")]
         #[graphql_orm(time_offset_datetime)]
         #[filterable(type = "date")]
@@ -2059,6 +2060,93 @@ async fn derived_scalar_relation_and_pinned_clock_regressions()
     Ok(())
 }
 
+#[allow(unused_mut, clippy::useless_vec)]
+fn r2_parity_table_ddl(mssql_deadline_len: usize) -> String {
+    let mut columns = match DefaultBackend::DIALECT {
+        DatabaseBackend::Postgres => vec![
+            "id VARCHAR(64) PRIMARY KEY".to_owned(),
+            "code TEXT NULL".to_owned(),
+            "deadline_text TEXT NOT NULL".to_owned(),
+        ],
+        DatabaseBackend::Mssql => vec![
+            "id VARCHAR(64) PRIMARY KEY".to_owned(),
+            "code NVARCHAR(255) NULL".to_owned(),
+            format!("deadline_text NVARCHAR({mssql_deadline_len}) NOT NULL"),
+        ],
+        _ => vec![
+            "id TEXT PRIMARY KEY".to_owned(),
+            "code TEXT NULL".to_owned(),
+            "deadline_text TEXT NOT NULL".to_owned(),
+        ],
+    };
+    #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "_mssql")))]
+    match DefaultBackend::DIALECT {
+        DatabaseBackend::Postgres => columns.push("expires_utc TIMESTAMPTZ NOT NULL".to_owned()),
+        DatabaseBackend::Mssql => columns.push("expires_utc DATETIME2(6) NOT NULL".to_owned()),
+        _ => {}
+    }
+    #[cfg(feature = "time")]
+    match DefaultBackend::DIALECT {
+        DatabaseBackend::Postgres => columns.push("expires_offset TIMESTAMPTZ NOT NULL".to_owned()),
+        DatabaseBackend::Mssql => {
+            columns.push("expires_offset DATETIMEOFFSET(6) NOT NULL".to_owned())
+        }
+        _ => columns.push("expires_offset TEXT NOT NULL".to_owned()),
+    }
+    format!("CREATE TABLE r2_parity_items ({})", columns.join(", "))
+}
+
+#[allow(unused_mut, clippy::useless_vec)]
+async fn insert_r2_parity_row(
+    db: &Database<DefaultBackend>,
+    id: &str,
+    code_val: SqlValue,
+    deadline_text: &str,
+    utc_str: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _ = utc_str;
+    let placeholder = |index: usize| match DefaultBackend::DIALECT {
+        DatabaseBackend::Postgres => format!("${index}"),
+        DatabaseBackend::Mssql => format!("@P{index}"),
+        _ => "?".to_owned(),
+    };
+    let mut cols = vec!["id", "code", "deadline_text"];
+    let mut placeholders = vec![placeholder(1), placeholder(2), placeholder(3)];
+    let mut binds = vec![
+        SqlValue::String(id.to_owned()),
+        code_val,
+        SqlValue::String(deadline_text.to_owned()),
+    ];
+    #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "_mssql")))]
+    {
+        use chrono::{DateTime, Utc};
+        let dt: DateTime<Utc> = DateTime::parse_from_rfc3339(utc_str)?.to_utc();
+        cols.push("expires_utc");
+        let idx = binds.len() + 1;
+        placeholders.push(match DefaultBackend::DIALECT {
+            DatabaseBackend::Postgres => format!("(${idx})::timestamptz"),
+            _ => placeholder(idx),
+        });
+        binds.push(SqlValue::from(dt));
+    }
+    #[cfg(feature = "time")]
+    {
+        let odt =
+            time::OffsetDateTime::parse(utc_str, &time::format_description::well_known::Rfc3339)?;
+        cols.push("expires_offset");
+        let idx = binds.len() + 1;
+        placeholders.push(placeholder(idx));
+        binds.push(SqlValue::from(odt));
+    }
+    let insert_sql = format!(
+        "INSERT INTO r2_parity_items ({}) VALUES ({})",
+        cols.join(", "),
+        placeholders.join(", ")
+    );
+    <DefaultBackend as WriteBackend>::execute_with_binds(db.pool(), &insert_sql, &binds).await?;
+    Ok(())
+}
+
 /// Finding 5: SQL vs Rust parity for String (case, trailing spaces, binary/C ordering)
 /// and temporal (`DateText` mixed ISO-8601/RFC 3339 spellings + `DateTime<Utc>`) sources
 /// across SQLite, owned PostgreSQL, and owned SQL Server.
@@ -2066,66 +2154,11 @@ async fn derived_scalar_relation_and_pinned_clock_regressions()
 #[cfg_attr(feature = "postgres", ignore = "starts disposable PostgreSQL")]
 #[cfg_attr(feature = "_mssql", ignore = "starts disposable SQL Server")]
 async fn derived_scalar_string_and_datetext_parity() -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(any(feature = "postgres", feature = "_mssql"))]
-    use graphql_orm::chrono::{DateTime, Utc};
     use round2_schema::*;
 
     let (db, mut owner) = setup_r2_db("derived-scalar-r2-parity").await?;
-    let ddl = match DefaultBackend::DIALECT {
-        DatabaseBackend::Postgres => {
-            if cfg!(feature = "time") {
-                "CREATE TABLE r2_parity_items (\
-                    id VARCHAR(64) PRIMARY KEY, \
-                    code TEXT NULL, \
-                    deadline_text TEXT NOT NULL, \
-                    expires_utc TIMESTAMPTZ NOT NULL, \
-                    expires_offset TIMESTAMPTZ NOT NULL\
-                )"
-            } else {
-                "CREATE TABLE r2_parity_items (\
-                    id VARCHAR(64) PRIMARY KEY, \
-                    code TEXT NULL, \
-                    deadline_text TEXT NOT NULL, \
-                    expires_utc TIMESTAMPTZ NOT NULL\
-                )"
-            }
-        }
-        DatabaseBackend::Mssql => {
-            if cfg!(feature = "time") {
-                "CREATE TABLE r2_parity_items (\
-                    id VARCHAR(64) PRIMARY KEY, \
-                    code NVARCHAR(255) NULL, \
-                    deadline_text NVARCHAR(64) NOT NULL, \
-                    expires_utc DATETIME2(6) NOT NULL, \
-                    expires_offset DATETIMEOFFSET(6) NOT NULL\
-                )"
-            } else {
-                "CREATE TABLE r2_parity_items (\
-                    id VARCHAR(64) PRIMARY KEY, \
-                    code NVARCHAR(255) NULL, \
-                    deadline_text NVARCHAR(64) NOT NULL, \
-                    expires_utc DATETIME2(6) NOT NULL\
-                )"
-            }
-        }
-        _ => {
-            if cfg!(feature = "time") {
-                "CREATE TABLE r2_parity_items (\
-                    id TEXT PRIMARY KEY, \
-                    code TEXT NULL, \
-                    deadline_text TEXT NOT NULL, \
-                    expires_offset TEXT NOT NULL\
-                )"
-            } else {
-                "CREATE TABLE r2_parity_items (\
-                    id TEXT PRIMARY KEY, \
-                    code TEXT NULL, \
-                    deadline_text TEXT NOT NULL\
-                )"
-            }
-        }
-    };
-    <DefaultBackend as WriteBackend>::execute_with_binds(db.pool(), ddl, &[]).await?;
+    let ddl = r2_parity_table_ddl(64);
+    <DefaultBackend as WriteBackend>::execute_with_binds(db.pool(), &ddl, &[]).await?;
 
     // Clock = 2026-01-01T00:00:00Z
     let clock = PolicyClock::parse_rfc3339("2026-01-01T00:00:00Z")?;
@@ -2151,96 +2184,7 @@ async fn derived_scalar_string_and_datetext_parity() -> Result<(), Box<dyn std::
             Some(s) => SqlValue::String(s.to_owned()),
             None => SqlValue::StringNull,
         };
-        #[cfg(feature = "sqlite")]
-        {
-            let _ = utc_str;
-            #[cfg(feature = "time")]
-            {
-                let odt = time::OffsetDateTime::parse(
-                    utc_str,
-                    &time::format_description::well_known::Rfc3339,
-                )?;
-                <DefaultBackend as WriteBackend>::execute_with_binds(
-                    db.pool(),
-                    "INSERT INTO r2_parity_items (id, code, deadline_text, expires_offset) VALUES (?, ?, ?, ?)",
-                    &[
-                        SqlValue::String(id.to_owned()),
-                        code_val,
-                        SqlValue::String(deadline_text.to_owned()),
-                        SqlValue::from(odt),
-                    ],
-                )
-                .await?;
-            }
-            #[cfg(not(feature = "time"))]
-            {
-                <DefaultBackend as WriteBackend>::execute_with_binds(
-                    db.pool(),
-                    "INSERT INTO r2_parity_items (id, code, deadline_text) VALUES (?, ?, ?)",
-                    &[
-                        SqlValue::String(id.to_owned()),
-                        code_val,
-                        SqlValue::String(deadline_text.to_owned()),
-                    ],
-                )
-                .await?;
-            }
-        }
-        #[cfg(any(feature = "postgres", feature = "_mssql"))]
-        {
-            let dt: DateTime<Utc> = DateTime::parse_from_rfc3339(utc_str)?.to_utc();
-            #[cfg(feature = "time")]
-            {
-                let odt = time::OffsetDateTime::parse(
-                    utc_str,
-                    &time::format_description::well_known::Rfc3339,
-                )?;
-                let insert_sql = match DefaultBackend::DIALECT {
-                    DatabaseBackend::Postgres => {
-                        "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc, expires_offset) VALUES ($1, $2, $3, ($4)::timestamptz, $5)"
-                    }
-                    DatabaseBackend::Mssql => {
-                        "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc, expires_offset) VALUES (@P1, @P2, @P3, @P4, @P5)"
-                    }
-                    _ => unreachable!(),
-                };
-                <DefaultBackend as WriteBackend>::execute_with_binds(
-                    db.pool(),
-                    insert_sql,
-                    &[
-                        SqlValue::String(id.to_owned()),
-                        code_val,
-                        SqlValue::String(deadline_text.to_owned()),
-                        SqlValue::from(dt),
-                        SqlValue::from(odt),
-                    ],
-                )
-                .await?;
-            }
-            #[cfg(not(feature = "time"))]
-            {
-                let insert_sql = match DefaultBackend::DIALECT {
-                    DatabaseBackend::Postgres => {
-                        "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc) VALUES ($1, $2, $3, ($4)::timestamptz)"
-                    }
-                    DatabaseBackend::Mssql => {
-                        "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc) VALUES (@P1, @P2, @P3, @P4)"
-                    }
-                    _ => unreachable!(),
-                };
-                <DefaultBackend as WriteBackend>::execute_with_binds(
-                    db.pool(),
-                    insert_sql,
-                    &[
-                        SqlValue::String(id.to_owned()),
-                        code_val,
-                        SqlValue::String(deadline_text.to_owned()),
-                        SqlValue::from(dt),
-                    ],
-                )
-                .await?;
-            }
-        }
+        insert_r2_parity_row(&db, id, code_val, deadline_text, utc_str).await?;
     }
 
     // Load all rows via ORM to get exact decoded Rust structs.
@@ -2271,7 +2215,7 @@ async fn derived_scalar_string_and_datetext_parity() -> Result<(), Box<dyn std::
     assert_eq!(by_id("04-a-space").eval_deadline_state(clock), "due");
     assert_eq!(by_id("05-a-bang").eval_deadline_state(clock), "future");
 
-    #[cfg(any(feature = "postgres", feature = "_mssql"))]
+    #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "_mssql")))]
     {
         assert_eq!(by_id("01-closed-cap").eval_chrono_state(clock), "due");
         assert_eq!(by_id("03-a-plain").eval_chrono_state(clock), "due");
@@ -2377,7 +2321,7 @@ async fn derived_scalar_string_and_datetext_parity() -> Result<(), Box<dyn std::
         vec![("deadlineState", |r: &R2ParityItem, c: PolicyClock| {
             r.eval_deadline_state(c)
         })];
-    #[cfg(any(feature = "postgres", feature = "_mssql"))]
+    #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "_mssql")))]
     temporal_checks.push(("chronoState", |r: &R2ParityItem, c: PolicyClock| {
         r.eval_chrono_state(c)
     }));
@@ -2475,8 +2419,6 @@ async fn derived_scalar_string_and_datetext_parity() -> Result<(), Box<dyn std::
 #[cfg_attr(feature = "_mssql", ignore = "starts disposable SQL Server")]
 async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
 -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(any(feature = "postgres", feature = "_mssql"))]
-    use graphql_orm::chrono::{DateTime, Utc};
     use round2_schema::*;
 
     #[cfg(feature = "sqlite")]
@@ -2507,61 +2449,8 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
         (Database::new(pool), owner)
     };
 
-    let ddl = match DefaultBackend::DIALECT {
-        DatabaseBackend::Postgres => {
-            if cfg!(feature = "time") {
-                "CREATE TABLE r2_parity_items (\
-                    id VARCHAR(64) PRIMARY KEY, \
-                    code TEXT NULL, \
-                    deadline_text TEXT NOT NULL, \
-                    expires_utc TIMESTAMPTZ NOT NULL, \
-                    expires_offset TIMESTAMPTZ NOT NULL\
-                )"
-            } else {
-                "CREATE TABLE r2_parity_items (\
-                    id VARCHAR(64) PRIMARY KEY, \
-                    code TEXT NULL, \
-                    deadline_text TEXT NOT NULL, \
-                    expires_utc TIMESTAMPTZ NOT NULL\
-                )"
-            }
-        }
-        DatabaseBackend::Mssql => {
-            if cfg!(feature = "time") {
-                "CREATE TABLE r2_parity_items (\
-                    id VARCHAR(64) PRIMARY KEY, \
-                    code NVARCHAR(255) NULL, \
-                    deadline_text NVARCHAR(128) NOT NULL, \
-                    expires_utc DATETIME2(6) NOT NULL, \
-                    expires_offset DATETIMEOFFSET(6) NOT NULL\
-                )"
-            } else {
-                "CREATE TABLE r2_parity_items (\
-                    id VARCHAR(64) PRIMARY KEY, \
-                    code NVARCHAR(255) NULL, \
-                    deadline_text NVARCHAR(128) NOT NULL, \
-                    expires_utc DATETIME2(6) NOT NULL\
-                )"
-            }
-        }
-        _ => {
-            if cfg!(feature = "time") {
-                "CREATE TABLE r2_parity_items (\
-                    id TEXT PRIMARY KEY, \
-                    code TEXT NULL, \
-                    deadline_text TEXT NOT NULL, \
-                    expires_offset TEXT NOT NULL\
-                )"
-            } else {
-                "CREATE TABLE r2_parity_items (\
-                    id TEXT PRIMARY KEY, \
-                    code TEXT NULL, \
-                    deadline_text TEXT NOT NULL\
-                )"
-            }
-        }
-    };
-    <DefaultBackend as WriteBackend>::execute_with_binds(db.pool(), ddl, &[]).await?;
+    let ddl = r2_parity_table_ddl(128);
+    <DefaultBackend as WriteBackend>::execute_with_binds(db.pool(), &ddl, &[]).await?;
 
     // Sub-millisecond clock: 2023-11-14T22:15:00.000400Z (T1 + 400us)
     let t1: i64 = 1_700_000_100;
@@ -2769,96 +2658,7 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
     ];
 
     for &(id, deadline_text, utc_str, _, _, _) in seed {
-        #[cfg(feature = "sqlite")]
-        {
-            let _ = utc_str;
-            #[cfg(feature = "time")]
-            {
-                let odt = time::OffsetDateTime::parse(
-                    utc_str,
-                    &time::format_description::well_known::Rfc3339,
-                )?;
-                <DefaultBackend as WriteBackend>::execute_with_binds(
-                    db.pool(),
-                    "INSERT INTO r2_parity_items (id, code, deadline_text, expires_offset) VALUES (?, ?, ?, ?)",
-                    &[
-                        SqlValue::String(id.to_owned()),
-                        SqlValue::StringNull,
-                        SqlValue::String(deadline_text.to_owned()),
-                        SqlValue::from(odt),
-                    ],
-                )
-                .await?;
-            }
-            #[cfg(not(feature = "time"))]
-            {
-                <DefaultBackend as WriteBackend>::execute_with_binds(
-                    db.pool(),
-                    "INSERT INTO r2_parity_items (id, code, deadline_text) VALUES (?, ?, ?)",
-                    &[
-                        SqlValue::String(id.to_owned()),
-                        SqlValue::StringNull,
-                        SqlValue::String(deadline_text.to_owned()),
-                    ],
-                )
-                .await?;
-            }
-        }
-        #[cfg(any(feature = "postgres", feature = "_mssql"))]
-        {
-            let dt: DateTime<Utc> = DateTime::parse_from_rfc3339(utc_str)?.to_utc();
-            #[cfg(feature = "time")]
-            {
-                let odt = time::OffsetDateTime::parse(
-                    utc_str,
-                    &time::format_description::well_known::Rfc3339,
-                )?;
-                let insert_sql = match DefaultBackend::DIALECT {
-                    DatabaseBackend::Postgres => {
-                        "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc, expires_offset) VALUES ($1, $2, $3, ($4)::timestamptz, $5)"
-                    }
-                    DatabaseBackend::Mssql => {
-                        "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc, expires_offset) VALUES (@P1, @P2, @P3, @P4, @P5)"
-                    }
-                    _ => unreachable!(),
-                };
-                <DefaultBackend as WriteBackend>::execute_with_binds(
-                    db.pool(),
-                    insert_sql,
-                    &[
-                        SqlValue::String(id.to_owned()),
-                        SqlValue::StringNull,
-                        SqlValue::String(deadline_text.to_owned()),
-                        SqlValue::from(dt),
-                        SqlValue::from(odt),
-                    ],
-                )
-                .await?;
-            }
-            #[cfg(not(feature = "time"))]
-            {
-                let insert_sql = match DefaultBackend::DIALECT {
-                    DatabaseBackend::Postgres => {
-                        "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc) VALUES ($1, $2, $3, ($4)::timestamptz)"
-                    }
-                    DatabaseBackend::Mssql => {
-                        "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc) VALUES (@P1, @P2, @P3, @P4)"
-                    }
-                    _ => unreachable!(),
-                };
-                <DefaultBackend as WriteBackend>::execute_with_binds(
-                    db.pool(),
-                    insert_sql,
-                    &[
-                        SqlValue::String(id.to_owned()),
-                        SqlValue::StringNull,
-                        SqlValue::String(deadline_text.to_owned()),
-                        SqlValue::from(dt),
-                    ],
-                )
-                .await?;
-            }
-        }
+        insert_r2_parity_row(&db, id, SqlValue::StringNull, deadline_text, utc_str).await?;
     }
 
     let all_rows = EntityQuery::<R2ParityItem, DefaultBackend>::new()
@@ -2881,7 +2681,7 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
             exp_range,
             "Rust eval_deadline_range_state mismatch for {id}"
         );
-        #[cfg(any(feature = "postgres", feature = "_mssql"))]
+        #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "_mssql")))]
         assert_eq!(
             row.eval_chrono_state(clock),
             exp_chrono,
@@ -2931,7 +2731,7 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
             |r, _| r.eval_deadline_literal_state(),
         ),
     ];
-    #[cfg(any(feature = "postgres", feature = "_mssql"))]
+    #[cfg(all(feature = "chrono", any(feature = "postgres", feature = "_mssql")))]
     fields.push(("chronoState", &["due", "future"], |r, c| {
         r.eval_chrono_state(c)
     }));

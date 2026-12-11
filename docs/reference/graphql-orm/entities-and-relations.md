@@ -167,9 +167,29 @@ is `None`). A matching hit reveals that the row's protected text contains the qu
 that grants a field only for particular rows must deny the record-less case. Allowing `None` there
 allows searching that field's text in every visible row.
 
-`search_relation(fields = [...])` names Rust fields of the target. Each name is checked at compile
-time against the target's persisted fields; an unknown or non-persisted name is a compile error
-that names the field and the target.
+`search_relation(fields = [...])` requires the relation field itself to be
+statically exposed in GraphQL output and names persisted Rust fields of the
+target. On the source entity, the derive rejects relations on plain
+`GraphQLEntity` structs (which emit no relation resolvers), relations marked
+`private`, `read = false`, or `input_only`, relations or structs restricted by
+`#[graphql(visible = ...)]`, custom `#[graphql(guard = "...")]`,
+`#[graphql(inaccessible)]`, or `#[graphql(flatten)]` (bare
+`#[graphql_policy_object]` guards remain allowed because search enforces
+`FieldPolicy` at runtime), and externally owned relations with
+`#[graphql(skip)]` or `#[graphql(skip_output)]` unless `GraphQLRelations`
+(and bare `#[graphql_complex_object]` when using `compose_complex_object`)
+exposes the relation field at compile time. On the target entity, the derive
+rejects unknown, non-persisted, or statically unreadable fields (`private`,
+`read = false`, `input_only`, and—on externally owned targets such as
+`#[graphql(complex)]`, `schema_only = true`, or `RepositoryEntity`—fields
+restricted by `#[graphql(skip)]`, `skip_output`, `visible`, `guard`,
+`inaccessible`, `flatten`, or struct-level `visible` / custom `guard`). A host
+can explicitly mark a persisted target field
+`#[graphql_orm(allow_search_document)]` to allow its text in generated relation
+search documents. A permitted search can expose the existence of matches on that
+text. The annotation requires a persisted field, leaves the target's ordinary
+read exposure and search source policy checks as declared, and disqualifies the
+column from serving as a `server_only_key` or `internal_key`.
 
 Persisted JSON fields can contribute selected string paths to the same search document with
 `search_json(...)`. Extraction happens in Rust from the entity value, so Postgres and SQLite keep the
@@ -821,6 +841,21 @@ Each `server_only_key` names one `from`/`to` pair of the relation, in the same
 position. Every other pair keeps the ordinary readability checks, and at least
 one pair must stay public. The macro also requires:
 
+- **No emitted foreign key.** Set `emit_fk = false` explicitly on to-one joins,
+  and do not set `emit_fk = true` on `multiple` joins. A foreign-key check
+  involving the server-only key can reveal whether a target row exists through
+  the result of a write. Because no physical foreign key is emitted, the
+  database does not enforce referential integrity or apply `on_delete` on that
+  tuple (`cascade` and `set_null` leave dependent rows untouched, and `restrict`
+  allows deleting a referenced target). `StaticDependentDeletes` only walks
+  single-column physical foreign keys (and `dependent_deletes` rejects composite
+  relations), and when `DependentDeleteGuard` is active it refuses target
+  deletes if a registered entity declares a non-FK to-one relation targeting
+  the deleted entity (or a reachable cascade target) with `on_delete = "cascade"`
+  or `"set_null"`. Enforce dependent deletes, reassignment, or restrictions in
+  application code instead (for example through `MutationContext` in a `Before`
+  hook) and omit non-default `on_delete` policies on `emit_fk = false`
+  relations.
 - **An exact key.** Every member of such a relation is an integer, string or
   UUID. Floating-point and boolean members are refused. Equality is the
   database's own comparison of the complete tuple. SQLite applies column
@@ -841,8 +876,8 @@ one pair must stay public. The macro also requires:
   canonical form on both sides.
 - **A server-only target column.** Eligibility belongs to the physical column,
   not to one Rust field. Names resolve as the generated SQL resolves them:
-  own-table qualifiers are dropped, quoting is honoured, and bare PostgreSQL
-  names are case-folded; SQL Server and SQLite names compare without ASCII
+  explicit identifier delimiters are honoured, and bare PostgreSQL
+  names are case-folded. SQL Server and SQLite names compare without ASCII
   case. A target certifies no column at all when its table name or any of
   its column names is non-ASCII, longer than 63 bytes (PostgreSQL truncates
   longer identifiers) or starts with the reserved `__gom_` prefix, because
@@ -897,13 +932,11 @@ the join outside the relation field or needs public subscribable keys.
 Converting such an entity into a runtime GraphQL schema reports the private
 column as unsupported, as for any statically unreadable column. The ORM cannot
 see surfaces the host writes itself. Handwritten resolvers and object fields,
-custom roots, trusted `order_expression` SQL, repository helpers, search
-documents and host-owned `SimpleObject` getters on metadata-only entities can
-still read, order by or publish the column, and keeping them private is the
-host's responsibility. In particular, a `search_relation(fields = [...])` on
-another relation that copies a server-only key column into a search document
-defeats its privacy: searching for the value reveals which rows hold it. (A
-column declared searchable on its own entity is never certified server-only.)
+custom roots, trusted `order_expression` SQL, repository helpers, handwritten
+search documents and host-owned `SimpleObject` getters on metadata-only
+entities can still read, order by or publish the column, and keeping them
+private is the host's responsibility. Generated relation search documents
+refuse server-only keys at compile time.
 
 `tests/server_only_relation_keys.rs` runs the matrix on SQLite and test-owned
 PostgreSQL and SQL Server in every `AuthorizationMode`, over the loader and
@@ -1263,8 +1296,10 @@ pub metadata: serde_json::Value,
 
 ## Spatial Fields
 
-Spatial fields are exposed through Rust and GraphQL as GeoJSON geometry objects. Postgres stores
-them as native PostGIS `geometry(<type>, <srid>)` columns. SQLite stores the same GeoJSON in `TEXT`
+Spatial fields require enabling the opt-in `spatial` feature on `graphql-orm`
+(`features = ["spatial"]`). Spatial fields are exposed through Rust and GraphQL
+as GeoJSON geometry objects. Postgres stores them as native PostGIS
+`geometry(<type>, <srid>)` columns. SQLite stores the same GeoJSON in `TEXT`
 columns and evaluates spatial predicates in Rust.
 
 ```rust

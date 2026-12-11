@@ -19,6 +19,7 @@ pub struct KeysetOrderColumn {
     pub column: &'static str,
     pub direction: KeysetDirection,
     pub nulls: KeysetNulls,
+    temporal_text: bool,
 }
 
 impl KeysetOrderColumn {
@@ -27,6 +28,7 @@ impl KeysetOrderColumn {
             column,
             direction: KeysetDirection::Asc,
             nulls: KeysetNulls::Last,
+            temporal_text: false,
         }
     }
 
@@ -35,12 +37,24 @@ impl KeysetOrderColumn {
             column,
             direction: KeysetDirection::Desc,
             nulls: KeysetNulls::Last,
+            temporal_text: false,
         }
     }
 
     pub const fn nulls_first(mut self) -> Self {
         self.nulls = KeysetNulls::First;
         self
+    }
+
+    /// Mark a String-valued temporal column for SQL Server keyset validation.
+    pub const fn temporal_text(mut self) -> Self {
+        self.temporal_text = true;
+        self
+    }
+
+    #[cfg(feature = "_mssql")]
+    pub(crate) const fn is_temporal_text(self) -> bool {
+        self.temporal_text
     }
 
     /// Reverses direction and null placement for a backward database read.

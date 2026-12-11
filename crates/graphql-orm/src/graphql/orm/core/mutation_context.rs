@@ -248,7 +248,7 @@ pub struct MutationContext<'tx, B: WriteBackend = DefaultWriteBackend> {
     pub(super) write_invocation: Option<std::sync::Arc<super::super::write_pipeline::Invocation>>,
     pub(super) db: &'tx crate::db::Database<B>,
     pub(in super::super) tx: WriteTransaction<'tx, B>,
-    mode: TransactionMode,
+    pub(super) mode: TransactionMode,
     pub(crate) runtime_state:
         std::sync::Arc<super::super::runtime_transaction::RuntimeTransactionState>,
     deferred_events: Vec<Box<dyn DeferredEventEmitter<B>>>,
@@ -362,7 +362,8 @@ where
             deferred_events: Vec::new(),
             deferred_actions: Vec::new(),
             hook_depth: Default::default(),
-            scoped_db: None,
+            scoped_db: (mode == TransactionMode::ReadSnapshot)
+                .then(|| Box::new(db.snapshot_policy_view())),
             hook_request: None,
             extensions: TransactionExtensions::default(),
             change_journal_verified_tables: Vec::new(),
@@ -407,6 +408,7 @@ where
             super::super::begin_change_journal_transaction(db, tx).await
         }
 
+        mode.require_write()?;
         super::super::ensure_sql_write_allowed()?;
         let tx = if let Some(begin) = B::begin_owned_write_transaction(db.pool(), mode) {
             let mut tx = begin.await?;
@@ -430,6 +432,7 @@ where
     /// portable state-machine isolation contract.
     #[doc(hidden)]
     pub fn require_state_machine(&self, operation: &'static str) -> crate::Result<()> {
+        self.mode.require_write()?;
         if self.mode == TransactionMode::StateMachine {
             return Ok(());
         }
@@ -443,18 +446,35 @@ where
         ))
     }
 
-    /// The database handle this transaction runs on. Inside a
-    /// [`Self::with_system_access`] scope it is that handle labelled with the
-    /// scope's [`SystemAccess`](crate::graphql::auth::SystemAccess).
+    /// Access the database handle in a write-capable transaction. Inside a
+    /// [`Self::with_system_access`] scope it carries the scope's access label.
     ///
-    /// This handle never presents a mutation hook's originating request
-    /// ([`HookRequestAuthority`](crate::graphql::auth::HookRequestAuthority)):
-    /// only operations made through this context do.
-    pub fn database(&self) -> &crate::db::Database<B> {
+    /// A read snapshot refuses access because the pool could run SQL outside
+    /// the pinned transaction. The refusal also causes the snapshot to fail.
+    /// The originating mutation hook request is available through this
+    /// context's operations.
+    pub fn database(&self) -> crate::Result<&crate::db::Database<B>> {
+        self.mode.require_write()?;
+        Ok(self.policy_database())
+    }
+
+    pub(crate) fn policy_database(&self) -> &crate::db::Database<B> {
         match &self.scoped_db {
             Some(scoped) => scoped,
             None => self.db,
         }
+    }
+
+    pub(crate) fn validate_keyset_order(
+        &self,
+        order: &[super::super::KeysetOrderColumn],
+    ) -> Result<(), crate::graphql::errors::OrmPublicError> {
+        B::validate_keyset_order(self.db.pool(), order)
+    }
+
+    #[doc(hidden)]
+    pub fn __keyset_pagination_config(&self) -> super::super::query::PaginationConfig {
+        self.policy_database().pagination_config()
     }
 
     /// The policy checks of this transaction's own operations.
@@ -466,12 +486,13 @@ where
     /// [`Self::with_system_access`] scope). It is not a `Database`: nothing
     /// can be written through it, it cannot be cloned, it borrows the
     /// transaction's lifetime so it cannot move into a spawned task, and it
-    /// dereferences to [`Self::database`], which carries no request. For
+    /// dereferences to a plain handle without the request or access to the
+    /// pool in a read snapshot. For
     /// generated code only.
     #[doc(hidden)]
     pub fn __policy(&self) -> TransactionPolicyHandle<'tx, B> {
         TransactionPolicyHandle {
-            db: self.database().clone(),
+            db: self.policy_database().clone(),
             // A named scope replaces the originating request.
             hook_request: match self.scoped_db {
                 Some(_) => None,
@@ -517,7 +538,7 @@ where
                 }
             }
         }
-        let scoped = Box::new(self.db.clone().with_system_access(access));
+        let scoped = Box::new(self.policy_database().clone().with_system_access(access));
         let previous = self.scoped_db.replace(scoped);
         let mut abandoned = Abandoned(self.runtime_state.clone(), true);
         let value = scope(self).await;
@@ -756,9 +777,20 @@ where
             .auth_subject()
     }
 
-    /// Fetch bound rows on this context's pinned transaction.
+    /// Run parameterized SQL on the pinned write transaction.
+    ///
+    /// Raw SQL is refused in read snapshots. Use the typed query and projection APIs there.
     #[doc(hidden)]
     pub async fn fetch_rows(
+        &mut self,
+        sql: &str,
+        values: &[SqlValue],
+    ) -> crate::Result<Vec<B::Row>> {
+        self.mode.require_write()?;
+        self.fetch_read_rows(sql, values).await
+    }
+
+    pub(crate) async fn fetch_read_rows(
         &mut self,
         sql: &str,
         values: &[SqlValue],
@@ -776,6 +808,7 @@ where
         sql: &str,
         values: &[SqlValue],
     ) -> crate::Result<B::WriteResult> {
+        self.mode.require_write()?;
         super::super::ensure_sql_write_allowed()?;
         let result = match &mut self.tx {
             WriteTransaction::Borrowed(tx) => B::execute_in_transaction(tx, sql, values).await?,
@@ -981,6 +1014,9 @@ where
         row: &(dyn std::any::Any + Send + Sync),
     ) -> async_graphql::Result<()> {
         // The written row and its reader use the transaction's current authority.
+        self.mode
+            .require_write()
+            .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
         let policy_handle = self.__policy();
         let view = policy_handle.view();
         let result = if let Some(policy) = view
@@ -1040,6 +1076,7 @@ where
         self,
         outcome: Option<&crate::graphql::errors::MutationOutcomeTracker>,
     ) -> crate::Result<()> {
+        self.mode.require_write()?;
         if self.runtime_state.write_refused() {
             self.rollback().await?;
             return Err(crate::graphql::errors::sqlx_error_from_public(

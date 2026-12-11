@@ -28,6 +28,14 @@ pub trait OrmBackend: Copy + Clone + Send + Sync + 'static {
         !Self::READ_ONLY
     }
 
+    #[doc(hidden)]
+    fn validate_keyset_order(
+        _pool: &Self::Pool,
+        _order: &[super::KeysetOrderColumn],
+    ) -> Result<(), crate::graphql::errors::OrmPublicError> {
+        Ok(())
+    }
+
     /// Execute a bound statement and return all rows.
     ///
     /// # Errors
@@ -753,12 +761,14 @@ impl WriteBackend for SqliteBackend {
         mode: super::core::TransactionMode,
     ) -> Option<BoxFuture<'_, crate::Result<Self::Transaction<'static>>>> {
         Some(Box::pin(async move {
+            mode.require_write()?;
             super::ensure_sql_write_allowed()?;
             match mode {
                 super::core::TransactionMode::Default => pool.begin().await,
                 super::core::TransactionMode::StateMachine => {
                     pool.begin_with("BEGIN IMMEDIATE").await
                 }
+                super::core::TransactionMode::ReadSnapshot => unreachable!("write mode checked"),
             }
         }))
     }
@@ -1153,6 +1163,7 @@ impl WriteBackend for PostgresBackend {
         mode: super::core::TransactionMode,
     ) -> Option<BoxFuture<'_, crate::Result<Self::Transaction<'static>>>> {
         Some(Box::pin(async move {
+            mode.require_write()?;
             super::ensure_sql_write_allowed()?;
             let mut transaction = pool.begin().await?;
             if mode == super::core::TransactionMode::StateMachine {
@@ -1259,6 +1270,23 @@ impl OrmBackend for MssqlBackend {
 
     fn pool_permits_entity_writes(pool: &Self::Pool) -> bool {
         pool.access_mode() == crate::db::mssql::MssqlAccessMode::ExternalWritable
+    }
+
+    fn validate_keyset_order(
+        pool: &Self::Pool,
+        order: &[super::KeysetOrderColumn],
+    ) -> Result<(), crate::graphql::errors::OrmPublicError> {
+        use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
+
+        if pool.options().get_typed_temporal_parameters()
+            && order.iter().any(|column| column.is_temporal_text())
+        {
+            return Err(OrmPublicError::with_message(
+                OrmErrorCode::InvalidInput,
+                "SQL Server keyset order cannot include a String temporal field with native temporal parameters enabled",
+            ));
+        }
+        Ok(())
     }
 
     fn fetch_rows<'a>(
@@ -1417,6 +1445,48 @@ fn bind_sqlite_value<'q>(
     }
 }
 
+/// Decode a chrono host timestamp, including the ORM's compatibility bind spelling.
+#[cfg(all(feature = "sqlite", feature = "chrono"))]
+#[doc(hidden)]
+pub fn sqlite_chrono_datetime<T>(
+    row: &sqlx::sqlite::SqliteRow,
+    column: &str,
+) -> crate::Result<Option<T>>
+where
+    T: for<'r> sqlx::Decode<'r, sqlx::Sqlite>
+        + sqlx::Type<sqlx::Sqlite>
+        + From<chrono::DateTime<chrono::FixedOffset>>,
+{
+    use sqlx::Row;
+
+    row.try_get::<Option<T>, _>(column).or_else(|error| {
+        row.try_get::<String, _>(column)
+            .ok()
+            .and_then(|text| parse_chrono_bind_text(&text))
+            .map(|value| Some(T::from(value)))
+            .ok_or(error)
+    })
+}
+
+#[cfg(all(feature = "sqlite", feature = "chrono"))]
+fn parse_chrono_bind_text(text: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    if let Ok(value) = text.parse() {
+        return Some(value);
+    }
+    // FixedOffset's Display includes seconds when the offset is not a whole minute.
+    let (local, zone) = text.rsplit_once(' ')?;
+    let local = chrono::NaiveDateTime::parse_from_str(local, "%Y-%m-%d %H:%M:%S%.f").ok()?;
+    let offset = time::UtcOffset::parse(
+        zone,
+        time::macros::format_description!(
+            "[offset_hour sign:mandatory]:[offset_minute]:[offset_second]"
+        ),
+    )
+    .ok()?;
+    let offset = chrono::FixedOffset::east_opt(offset.whole_seconds())?;
+    local.and_local_timezone(offset).single()
+}
+
 #[cfg(feature = "postgres")]
 async fn apply_postgres_auth_context(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -1534,7 +1604,8 @@ impl<'r> sqlx::Decode<'r, sqlx::Postgres> for CheckedOffsetDateTime {
                     return Err("infinite PostgreSQL timestamp".into());
                 }
                 // SQLx adds the binary timestamp to the PostgreSQL epoch unchecked.
-                crate::temporal::postgres_to_primitive_datetime(micros)
+                crate::temporal::PgTimestamp::decode_binary(micros)
+                    .and_then(|stamp| stamp.utc.to_time())
                     .map(time::PrimitiveDateTime::assume_utc)
             }
         }
@@ -1568,7 +1639,10 @@ pub(super) fn bind_postgres_value<'q>(
             if let Some(stamp) = value.time_offset() {
                 return query.bind(CheckedOffsetDateTime(stamp));
             }
-            query.bind(value.as_text())
+            match value.native_timestamp() {
+                Some(timestamp) => query.bind(timestamp),
+                None => query.bind(value.as_text()),
+            }
         }
         #[cfg(feature = "time")]
         SqlValue::OffsetDateTimeNull => query.bind(Option::<CheckedOffsetDateTime>::None),

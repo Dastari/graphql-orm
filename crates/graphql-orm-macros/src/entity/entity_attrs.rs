@@ -79,11 +79,7 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                     validate_semantic_classification(&lit.value(), lit.span())?;
                     metadata.classification = lit.value();
                 } else if meta.path.is_ident("default_sort") {
-                    let value = meta.value()?;
-                    let lit: syn::LitStr = value.parse()?;
-                    let sort = lit.value();
-                    validate_default_sort(&sort, lit.span())?;
-                    metadata.default_sort = Some(sort);
+                    metadata.default_sort = Some(meta.value()?.parse()?);
                 } else if meta.path.is_ident("schema_policy") {
                     let value = meta.value()?;
                     let lit: syn::LitStr = value.parse()?;
@@ -505,6 +501,7 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                         shapes.push(shape.to_owned());
                     }
                     shapes.sort();
+                    metadata.query_shapes_span = Some(lit.span());
                     metadata.query_shapes = Some(shapes);
                 } else if meta.path.is_ident("queries")
                     || meta.path.is_ident("mutations")
@@ -795,9 +792,23 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                         ));
                     }
                     metadata.indexes.push(index);
+                } else {
+                    return Err(meta.error(format!("unsupported {attribute_name} option")));
                 }
                 Ok(())
             })?;
+        } else if attr.path().is_ident("index") || attr.path().is_ident("unique_index") {
+            let name = attr
+                .path()
+                .get_ident()
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            return Err(syn::Error::new_spanned(
+                attr,
+                format!(
+                    "standalone #[{name}] is not supported; declare {name}(...) inside #[graphql_entity(...)] or #[repository_entity(...)]"
+                ),
+            ));
         } else if attr.path().is_ident("graphql_rls") {
             if metadata.rls.is_some() {
                 return Err(syn::Error::new(
@@ -807,13 +818,18 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
             }
             metadata.rls = Some(parse_rls_metadata(attr)?);
         } else if attr.path().is_ident("graphql_orm") {
+            let mut saw_option = false;
             attr.parse_nested_meta(|meta| {
+                saw_option = true;
                 if meta.path.is_ident("compose_complex_object") {
                     metadata.compose_complex_object = true;
                 } else if meta.path.is_ident("object_fields") {
                     metadata.object_fields = Some(meta.path.span());
                 } else if meta.path.is_ident("search") {
-                    let mut search = SearchEntityMetadata::default();
+                    let mut search = SearchEntityMetadata {
+                        span: meta.path.span(),
+                        ..SearchEntityMetadata::default()
+                    };
                     meta.parse_nested_meta(|search_meta| {
                         if search_meta.path.is_ident("index") {
                             let value = search_meta.value()?;
@@ -1034,9 +1050,17 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                         let _: syn::Expr = value.parse()?;
                         Ok(())
                     })?;
+                } else {
+                    return Err(meta.error("unsupported entity graphql_orm option"));
                 }
                 Ok(())
             })?;
+            if !saw_option {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "graphql_orm requires at least one entity option",
+                ));
+            }
         } else if attr.path().is_ident("graphql") {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("rename_fields") {
@@ -1178,25 +1202,6 @@ pub(super) fn validate_graphql_order_name(value: &str, span: proc_macro2::Span) 
         return Err(syn::Error::new(
             span,
             "order_expression name must be a non-reserved GraphQL name",
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn validate_default_sort(value: &str, span: proc_macro2::Span) -> syn::Result<()> {
-    if value.trim().is_empty()
-        || value.len() > 4096
-        || value
-            .chars()
-            .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
-        || value.contains(';')
-        || value.contains("--")
-        || value.contains("/*")
-        || value.contains("*/")
-    {
-        return Err(syn::Error::new(
-            span,
-            "default_sort must be a non-empty SQL ORDER BY clause without comments, statement separators, or control characters",
         ));
     }
     Ok(())
@@ -1344,6 +1349,64 @@ fn parse_projection_field_array(input: ParseStream<'_>) -> syn::Result<Vec<Strin
             )),
         })
         .collect()
+}
+
+pub(crate) fn validate_backend_search_declarations(
+    backend: crate::backend::BackendKind,
+    entity_meta: &EntityMetadata,
+    parsed_fields: &[super::metadata::ParsedField],
+) -> syn::Result<()> {
+    if backend != crate::backend::BackendKind::Mssql {
+        return Ok(());
+    }
+    if let Some(search) = &entity_meta.search {
+        return Err(syn::Error::new(
+            search.span,
+            "full-text search (`#[graphql_orm(search(...))]`) is not supported for backend = \"mssql\"; supported backends are \"sqlite\" and \"postgres\"",
+        ));
+    }
+    if entity_meta
+        .query_shapes
+        .as_ref()
+        .is_some_and(|shapes| shapes.iter().any(|shape| shape == "search"))
+    {
+        return Err(syn::Error::new(
+            entity_meta
+                .query_shapes_span
+                .unwrap_or_else(proc_macro2::Span::call_site),
+            "query_shapes = \"...search...\" is not supported for backend = \"mssql\"; full-text search is supported only for \"sqlite\" and \"postgres\"",
+        ));
+    }
+    for parsed in parsed_fields {
+        if let Some(search) = &parsed.meta.search {
+            return Err(syn::Error::new(
+                search.span,
+                "full-text search (`#[graphql_orm(searchable(...))]`) is not supported for backend = \"mssql\"; supported backends are \"sqlite\" and \"postgres\"",
+            ));
+        }
+        if let Some(search_json) = parsed.meta.search_json.first() {
+            return Err(syn::Error::new(
+                search_json.span,
+                "full-text search (`#[graphql_orm(search_json(...))]`) is not supported for backend = \"mssql\"; supported backends are \"sqlite\" and \"postgres\"",
+            ));
+        }
+        if let Some(search_relation) = &parsed.meta.search_relation {
+            return Err(syn::Error::new(
+                search_relation.span,
+                "full-text search (`#[graphql_orm(search_relation(...))]`) is not supported for backend = \"mssql\"; supported backends are \"sqlite\" and \"postgres\"",
+            ));
+        }
+        if parsed.meta.allow_search_document {
+            return Err(syn::Error::new(
+                parsed
+                    .meta
+                    .allow_search_document_span
+                    .unwrap_or_else(|| parsed.field.span()),
+                "full-text search (`#[graphql_orm(allow_search_document)]`) is not supported for backend = \"mssql\"; supported backends are \"sqlite\" and \"postgres\"",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn valid_search_language(language: &str) -> bool {

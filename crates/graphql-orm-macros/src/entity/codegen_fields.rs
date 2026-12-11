@@ -15,8 +15,9 @@ use super::policy_rls::option_lit_tokens;
 use super::row_decode::generate_row_field_assignment;
 use super::sql_types::{
     MSSQL_INDEXABLE_STRING, decimal_default_sql, decimal_definition_tokens, is_byte_vec_type,
-    is_option_type, is_plain_string_type, is_serde_json_value_or_option, is_string_type,
-    option_inner_type, rust_type_to_sql_type, type_path_last_ident,
+    is_mssql_string_type, is_option_type, is_plain_string_type, is_serde_json_value_or_option,
+    is_string_type, native_timestamp_column, option_inner_type, rust_type_to_sql_type,
+    type_path_last_ident,
 };
 use super::visibility::{
     graphql_output_is_statically_readable, relation_column_identity, scalar_output_is_readable,
@@ -67,6 +68,12 @@ pub(super) fn collect_entity_fields(
             return Err(syn::Error::new(
                 field.span(),
                 "graphql_orm(search_json(...)) requires a persisted JSON field",
+            ));
+        }
+        if field_meta.allow_search_document && (field_meta.is_relation || field_meta.skip_db) {
+            return Err(syn::Error::new(
+                field.span(),
+                "graphql_orm(allow_search_document) requires a persisted field",
             ));
         }
 
@@ -155,11 +162,11 @@ fn collect_persisted_field(
     let backend = ctx.backend;
     let backend_marker = &ctx.backend_marker;
     let entity_name_lit = &ctx.entity_name_lit;
-    let schema_only = ctx.schema_only;
     let graphql_rename_fields = ctx.entity_meta.graphql_rename_fields.as_deref();
     let serde_rename_all = ctx.entity_meta.serde_rename_all.as_deref();
     let entity_classification = ctx.entity_classification.as_str();
     let legacy_graphql_complex = ctx.legacy_graphql_complex;
+    let owns_graphql_output = ctx.owns_graphql_output;
     let raw_table_name = ctx.raw_table_name.as_str();
     let sql_table = &ctx.sql_table;
     let plain_object = ctx.plain_object;
@@ -177,6 +184,8 @@ fn collect_persisted_field(
         column_defs,
         constraint_defs,
         primary_key_cols,
+        primary_key_declarations,
+        persisted_columns,
         where_input_fields,
         order_by_fields,
         filter_to_sql,
@@ -202,6 +211,7 @@ fn collect_persisted_field(
         repository_field_policy_defs,
         sensitive_json_keys,
         persisted_field_rust_names,
+        search_document_field_names,
         semantic_field_defs,
         semantic_record_version,
         semantic_lifetime,
@@ -441,6 +451,16 @@ fn collect_persisted_field(
             }
         }
         persisted_field_rust_names.push(rust_name.clone());
+        if graphql_output_is_statically_readable(
+            field,
+            &field_meta,
+            owns_graphql_output,
+            &input.attrs,
+            true,
+        ) || field_meta.allow_search_document
+        {
+            search_document_field_names.push(rust_name.clone());
+        }
         repository_field_policy_defs.push(quote! {
             ::graphql_orm::graphql::orm::RepositoryFieldPolicyDef {
                 rust_name: #rust_name,
@@ -544,6 +564,9 @@ fn collect_persisted_field(
         .unwrap_or_else(|| rust_name.clone());
     let db_col_sql = backend_render_identifier_path(backend, &db_col);
     let db_col_identity = backend_quote_identifier_path(backend, &db_col);
+    if entity_meta.default_sort.is_some() {
+        persisted_columns.push(db_col.clone());
+    }
     let column_part = crate::backend::identifier_path_parts(backend, &db_col_sql)
         .last()
         .unwrap_or(&db_col_sql);
@@ -831,6 +854,12 @@ fn collect_persisted_field(
                 "spatial fields are currently supported for backend = \"postgres\" and backend = \"sqlite\"",
             ));
         }
+        if !cfg!(feature = "spatial") {
+            return Err(syn::Error::new(
+                field.span(),
+                "spatial fields require the graphql-orm spatial feature",
+            ));
+        }
         if !is_serde_json_value_or_option(field_type) {
             return Err(syn::Error::new(
                 field.span(),
@@ -875,8 +904,6 @@ fn collect_persisted_field(
         search_column_names.push(qualified_db_col_sql.clone());
         quote! { ::core::option::Option::None }
     };
-    let owns_graphql_output =
-        !schema_only && !legacy_graphql_complex && !has_repository_entity_attribute(&input.attrs);
     let search_tokens = if let Some(search) = &field_meta.search {
         if !is_string_type(field_type) {
             return Err(syn::Error::new(
@@ -1027,8 +1054,13 @@ fn collect_persisted_field(
             Some(
                 if field_meta.time_offset_datetime {
                     backend_current_offset_datetime_expr(backend)
-                } else if is_string_type(field_type) {
-                    backend_current_timestamp_expr(backend, field_meta.is_date_field)
+                } else if is_string_type(field_type)
+                    || field_meta
+                        .mssql_type
+                        .as_deref()
+                        .is_some_and(is_mssql_string_type)
+                {
+                    backend_current_timestamp_expr(backend, native_timestamp_column(&field_meta))
                 } else {
                     backend_current_epoch_expr(backend)
                 }
@@ -1085,16 +1117,14 @@ fn collect_persisted_field(
     });
     let is_effective_pk = field_meta.is_primary_key || (!has_explicit_pk && rust_name == "id");
     if is_effective_pk {
-        sort_key_pk_binds.push(
-            crate::operations::sql_binds::push_create_input_sql_value_tokens(
-                backend,
-                struct_name,
-                quote! { self.#field_name.clone() },
-                field_type,
-                &field_meta,
-                quote! { ::graphql_orm::sqlx::Error },
-            ),
-        );
+        sort_key_pk_binds.push(crate::operations::sql_binds::push_field_sql_value_tokens(
+            backend,
+            struct_name,
+            quote! { self.#field_name.clone() },
+            field_type,
+            &field_meta,
+            quote! { ::graphql_orm::sqlx::Error },
+        ));
     }
 
     let mut sort_key_order_col_sql: Option<String> = None;
@@ -1196,6 +1226,7 @@ fn collect_persisted_field(
 
     if field_meta.is_primary_key {
         primary_key_cols.push(db_col_identity.clone());
+        primary_key_declarations.push(db_col.clone());
     }
 
     // Generate WhereInput field for filterable fields

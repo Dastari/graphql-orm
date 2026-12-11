@@ -186,7 +186,9 @@ impl ModelRequest {
     }
 }
 
-pub(in crate::provider) fn tool_result_egress_bytes(request: &ModelRequest) -> Vec<u64> {
+pub(in crate::provider) fn tool_result_values(
+    request: &ModelRequest,
+) -> impl Iterator<Item = (bool, &str, &str, &serde_json::Value)> {
     let historical = request
         .continuation
         .as_ref()
@@ -201,32 +203,35 @@ pub(in crate::provider) fn tool_result_egress_bytes(request: &ModelRequest) -> V
                 tool_id,
                 output,
                 ..
-            } => Some((call_id, tool_id, output)),
+            } => Some((true, call_id.as_str(), tool_id.as_str(), output)),
             ModelConversationMessage::User { .. } | ModelConversationMessage::Assistant { .. } => {
                 None
             }
         });
-    historical
-        .chain(request.input.iter().filter_map(|block| match block {
-            ModelInputBlock::ToolResult {
-                call_id,
-                tool_id,
-                output,
-            } => Some((call_id, tool_id, output)),
-            ModelInputBlock::Text { .. }
-            | ModelInputBlock::Attachment { .. }
-            | ModelInputBlock::Json { .. } => None,
-        }))
-        .map(|(call_id, tool_id, output)| {
-            u64::try_from(
-                call_id
-                    .len()
-                    .saturating_add(tool_id.len())
-                    .saturating_add(output.to_string().len()),
-            )
-            .unwrap_or(u64::MAX)
-        })
-        .collect()
+    historical.chain(request.input.iter().filter_map(|block| match block {
+        ModelInputBlock::ToolResult {
+            call_id,
+            tool_id,
+            output,
+        } => Some((false, call_id.as_str(), tool_id.as_str(), output)),
+        ModelInputBlock::Text { .. }
+        | ModelInputBlock::Attachment { .. }
+        | ModelInputBlock::Json { .. } => None,
+    }))
+}
+
+pub(crate) fn tool_result_egress_bytes(
+    call_id: &str,
+    tool_id: &str,
+    output: &serde_json::Value,
+) -> u64 {
+    u64::try_from(
+        call_id
+            .len()
+            .saturating_add(tool_id.len())
+            .saturating_add(output.to_string().len()),
+    )
+    .unwrap_or(u64::MAX)
 }
 
 fn serialized_bytes(value: &impl Serialize) -> Option<u64> {

@@ -6,7 +6,7 @@ use super::super::{MutationContext, WriteBackend};
 use super::ReadProjection;
 use super::aggregate::residual_visibility_refused;
 use super::expressions::{
-    FilterExpression, RenderedQuery, SelectQuery, SortExpression, sort_clause_orders_by_column,
+    FilterExpression, RenderedQuery, SelectQuery, SortExpression, entity_sort_orders_by_column,
 };
 use super::filter_sql::{
     bind_count_mismatch, binds_pair_up, ensure_composable_sort, ensure_composable_sql,
@@ -175,10 +175,9 @@ where
             self.order_sorts.clone()
         };
         for primary_key in <P::Entity as DatabaseEntity>::PRIMARY_KEYS {
-            if !sorts
-                .iter()
-                .any(|sort| sort_clause_orders_by_column(B::DIALECT, &sort.clause, primary_key))
-            {
+            if !sorts.iter().any(|sort| {
+                entity_sort_orders_by_column::<P::Entity>(B::DIALECT, &sort.clause, primary_key)
+            }) {
                 sorts.push(SortExpression {
                     clause: format!("{} ASC", B::DIALECT.render_identifier_path(primary_key)),
                     values: Vec::new(),
@@ -562,7 +561,7 @@ where
         self.state.validate()?;
         let bound = self
             .state
-            .bound(self.context.database().pagination_config(), read)?;
+            .bound(self.context.policy_database().pagination_config(), read)?;
         let rendered = self.state.render(
             bound,
             self.state
@@ -571,10 +570,10 @@ where
         );
         let rows = self
             .context
-            .fetch_rows(&rendered.sql, &rendered.values)
+            .fetch_read_rows(&rendered.sql, &rendered.values)
             .await?;
         self.context
-            .database()
+            .policy_database()
             .observe_read(&rendered.sql, rows.len());
         bound.check_overflow(rows.len())?;
         ProjectionQueryState::<P, B>::decode(rows)

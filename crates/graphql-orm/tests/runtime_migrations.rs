@@ -754,6 +754,7 @@ fn build_system_metadata() -> EntityMetadata {
     metadata.relations = vec![RelationMetadata {
         has_source_condition: false,
         has_target_condition: false,
+        key_visibility: &[RelationKeyVisibility::Public],
         is_readable: true,
         field_name: "note",
         target_type: "owned_notes",
@@ -1279,6 +1280,7 @@ fn fk_target() -> OwnedSchemaModel {
     metadata.relations = vec![RelationMetadata {
         has_source_condition: false,
         has_target_condition: false,
+        key_visibility: &[RelationKeyVisibility::Public],
         is_readable: true,
         field_name: "parent",
         target_type: "owned_notes",

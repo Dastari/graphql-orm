@@ -6,6 +6,32 @@ use crate::operations::generate_graphql_operations;
 
 const ENTITY_SOURCE: &str = include_str!("../../../tests/ui/query_hygiene_entity.inc");
 
+fn entity_input() -> syn::DeriveInput {
+    let mut input: syn::DeriveInput = syn::parse_str(ENTITY_SOURCE).unwrap();
+    if cfg!(feature = "mssql") {
+        for attr in &mut input.attrs {
+            if attr.path().is_ident("graphql_entity")
+                && let syn::Meta::List(list) = &mut attr.meta
+            {
+                let existing = &list.tokens;
+                list.tokens = quote::quote! { #existing, schema_policy = "external_writable" };
+            }
+        }
+        if let syn::Data::Struct(data) = &mut input.data
+            && let syn::Fields::Named(fields) = &mut data.fields
+        {
+            for field in &mut fields.named {
+                if field.ident.as_ref().is_some_and(|ident| ident == "title") {
+                    field
+                        .attrs
+                        .retain(|attr| !attr.path().is_ident("graphql_orm"));
+                }
+            }
+        }
+    }
+    input
+}
+
 fn generated(composite: bool) -> syn::File {
     let input = if composite {
         parse_quote! {
@@ -18,7 +44,7 @@ fn generated(composite: bool) -> syn::File {
             }
         }
     } else {
-        syn::parse_str(ENTITY_SOURCE).unwrap()
+        entity_input()
     };
     syn::parse2(generate_graphql_operations(&input).unwrap()).unwrap()
 }
@@ -147,6 +173,7 @@ fn keyset_and_scan_resolvers_use_qualified_standard_library_names() {
     assert_resolver(&generated, "authorized_scan");
 }
 
+#[cfg(not(feature = "mssql"))]
 #[test]
 fn search_resolver_uses_qualified_standard_library_names() {
     assert_resolver(&generated(false), "search");
@@ -159,12 +186,7 @@ fn aggregate_resolver_uses_qualified_standard_library_names() {
 
 #[test]
 fn write_and_changed_resolvers_use_qualified_names() {
-    let mut input: syn::DeriveInput = syn::parse_str(ENTITY_SOURCE).unwrap();
-    if cfg!(feature = "mssql") {
-        input
-            .attrs
-            .push(parse_quote!(#[graphql_entity(schema_policy = "external_writable")]));
-    }
+    let input = entity_input();
     let file = syn::parse2(generate_graphql_operations(&input).unwrap()).unwrap();
     for method in [
         "create",
@@ -267,15 +289,26 @@ fn federation_and_generated_query_support_use_qualified_names() {
         assert_resolver(&file, name);
     }
 
-    for name in [
-        "RecordEdge",
-        "RecordConnection",
-        "RecordSearchEdge",
-        "RecordSearchConnection",
-        "RecordKeysetOrderByInput",
-        "RecordAuthorizedScanPage",
-        "RecordAggregateResultRow",
-    ] {
+    let support_types: &[&str] = if cfg!(feature = "mssql") {
+        &[
+            "RecordEdge",
+            "RecordConnection",
+            "RecordKeysetOrderByInput",
+            "RecordAuthorizedScanPage",
+            "RecordAggregateResultRow",
+        ]
+    } else {
+        &[
+            "RecordEdge",
+            "RecordConnection",
+            "RecordSearchEdge",
+            "RecordSearchConnection",
+            "RecordKeysetOrderByInput",
+            "RecordAuthorizedScanPage",
+            "RecordAggregateResultRow",
+        ]
+    };
+    for name in support_types {
         let definition = file
             .items
             .iter()
@@ -324,7 +357,7 @@ fn federation_and_generated_query_support_use_qualified_names() {
         assert_qualified(method.to_token_stream());
     }
 
-    let input = syn::parse_str(ENTITY_SOURCE).unwrap();
+    let input = entity_input();
     let (node_fields, names) = crate::entity::generate_complex_identity_fields(&input).unwrap();
     assert!(names.contains(&"NodeId"));
     let implementation: syn::ItemImpl = syn::parse2(quote::quote! {

@@ -18,7 +18,9 @@ pub use changed::{
     open_generated_changed_after, open_generated_changed_filtered,
 };
 #[doc(hidden)]
-pub use changed_where::{ChangedWhereField, ChangedWhereInput, ChangedWhereOperands};
+pub use changed_where::{
+    ChangedWhereField, ChangedWhereInput, ChangedWhereOperands, changed_where_directive,
+};
 
 pub(crate) mod replay;
 pub use replay::SUBSCRIPTION_REPLAY_RESET;
@@ -1566,7 +1568,6 @@ mod authority_timer_tests {
             AuthError::TokenCreation("private signing diagnostic".into()),
             AuthError::PasswordHashing("private hashing diagnostic".into()),
             AuthError::InvalidConfiguration("private configuration".into()),
-            AuthError::Config("private legacy configuration".into()),
             AuthError::InvalidOidcAuthorizationOptions("private options".into()),
             AuthError::JwksUnsupported,
         ] {

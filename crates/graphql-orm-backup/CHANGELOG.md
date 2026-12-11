@@ -3,12 +3,116 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-10
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.44.0
+
+- **Fixed (No action, #1148):** Pre-latch the failure state on built-in
+  `BackupTableExportSink` implementations (`StreamingTableUploadSink` in
+  `create_full_backup*` and `CollectingPlanSink` in `plan_full_backup`) before
+  returning each `write_table` future and clear it only on `Ok(())` completion
+  (replacing it with the underlying error detail on `Err`). Dropping or
+  cancelling a `write_table` future partway through or before its first poll
+  now leaves the sink poisoned so subsequent writes fail, finalization fails
+  closed even if `export_full` returns `Ok(())`, no partial snapshot manifest
+  is sealed, and partial snapshot payloads are cleaned up.
+  - [Migration](MIGRATION.md#0430-to-0440-cancel-safe-export-table-sinks-1148).
+
+## Unreleased - 0.43.0
+
+- **Breaking (Action needed, #1130):** Stream full backup export and restore one
+  table at a time instead of buffering every table in memory:
+  - Added `BackupTableExportSink` (implemented for `Vec<BackupTableExport>`) and
+    changed `GraphqlOrmBackupAdapter::export_full` to stream one
+    `BackupTableExport` at a time into `&mut dyn BackupTableExportSink`.
+    `create_full_backup*` derives object references, encodes JSONL+zstd with
+    `BackupCapacityLimits` enforcement, and uploads each table before requesting
+    the next, cleaning up written snapshot payloads if any later step fails.
+  - Added `BackupTableExportSource` (implemented for `Vec<BackupTableExport>`)
+    and changed `GraphqlOrmBackupAdapter::restore_full` to pull tables on demand
+    from `&mut dyn BackupTableExportSource` in foreign-key restore order while
+    keeping `OrmBackupAdapter` restores inside a single atomic write transaction
+    and preserving typed `BackupError` causes across the ORM boundary.
+    `restore_snapshot*` fails closed if `restore_full` returns `Ok(())` without
+    consuming every snapshot table.
+  - Added `FullExportObjectCollector` and `StaticFullExportObjectCollector` and
+    replaced `BackupObjectIndex::objects_from_full_export` with
+    `BackupObjectIndex::start_full_export_object_collection` (failing closed by
+    default).
+- **Breaking (Action needed, #1130):** `compact_chain` and
+  `compact_chain_with_options` now refuse incremental `Create` and `Update`
+  changes with `row: None` fail-closed with
+  `BackupError::MissingCompactionChangeRow` before writing any synthetic table
+  blobs or manifest.
+  - [Migration](MIGRATION.md#0420-to-0430-per-table-streaming-full-exportrestore-and-fail-closed-row-less-compaction-1130).
+
+## Unreleased - 0.42.0
+
+- **Breaking / Added (refs #1097):** neutral, bounded, opaque namespaced
+  key/value metadata on `BackupSnapshotManifest::metadata` covered by the
+  manifest checksum and HMAC-SHA256 seal (omitted when empty so existing
+  manifests keep identical canonical bytes and seals; explicit empty
+  `"metadata": {}` is rejected during deserialization):
+  - Marked `BackupSnapshotManifest` `#[non_exhaustive]` and added
+    `BackupSnapshotManifest::builder` / `BackupSnapshotManifestBuilder`.
+  - Added required `GraphqlOrmBackupAdapter::backup_metadata` and
+    `GraphqlOrmBackupAdapter::validate_restore_metadata` trait methods (with no
+    default bodies so delegating wrappers must forward them explicitly).
+  - Validation helpers and constants (`MAX_MANIFEST_METADATA_ENTRIES`,
+    `MAX_MANIFEST_METADATA_KEY_BYTES`, `MAX_MANIFEST_METADATA_VALUE_BYTES`,
+    `MAX_MANIFEST_METADATA_TOTAL_BYTES`, `validate_manifest_metadata`,
+    `validate_manifest_metadata_key`, `validate_manifest_metadata_value`),
+    bounded streaming deserialization rejecting duplicate keys and empty
+    `"metadata": {}`, chain equality enforcement on incrementals, and
+    preservation across `compact_chain`.
+  - `BackupSnapshotConfig`, `create_full_backup_with_config`,
+    `create_incremental_backup_with_config`, and
+    `OrmBackupAdapter::with_backup_metadata_entry` / `with_backup_metadata`.
+  - `RestoreMetadataValidator: Send + Sync + RefUnwindSafe` (preserving
+    `UnwindSafe` and `RefUnwindSafe` on `RestoreSnapshotConfig`),
+    `RestoreSnapshotConfig::with_metadata_validator`,
+    `OrmBackupAdapter::with_restore_metadata_validator`, and
+    `BackupError::InvalidManifestMetadata` /
+    `BackupError::RestoreMetadataRejected` (with
+    `BackupError::restore_metadata_rejected`,
+    `BackupError::restore_metadata_rejected_with_source`, and
+    `BackupError::is_restore_metadata_rejected`) enforced in
+    `RestoreFailurePhase::Validation` before payload verification or row
+    import.
+- **Breaking (Action needed):** Align repository and restore adapters that
+  expose `BlobStore` with `graphql-orm-storage` 0.30.0 (superseding unreleased
+  0.41.0's 0.27.0 pin).
+  [Migration](MIGRATION.md#0410-storage-027-compatibility)
+  - [Migration](MIGRATION.md#0410-to-0420-opaque-manifest-metadata-non_exhaustive-manifests-and-pre-restore-metadata-validation).
+
+## Unreleased - 0.41.0
+
+- **Breaking (Action needed):** Enforce authenticated format-3 manifest
+  `ObjectBackupEntry::size_bytes` read ceilings by default without opt-in across
+  `verify_manifest_and_objects*`, `restore_objects*` (both reads),
+  `restore_snapshot*` preflight, and `compact_chain*` (deduplicated chain
+  verification retaining per-manifest provenance and keeping the smallest
+  recorded size per `content_key` across enforcing manifests), failing with
+  `BackupError::CapacityExceeded` on oversized hints or trailing bytes (#1074).
+  - Trailing bytes past the recorded size (including at chunk-aligned
+    boundaries) fail verification, restore, and compaction on every enforcing
+    key, and compacted manifests record true measured sizes. Backup 0.39.0
+    already did this for opted-in keys.
+  - Add `ManifestAuthenticator::without_object_size_limits_for_key(&key)` as an
+    explicit per-key opt-out for host-sealed format-3 manifests with advisory
+    sizes; keep `ManifestAuthenticator::with_object_size_limits_for_key` as a
+    deprecated validated no-op. Historical format-1 and format-2 manifests keep
+    using `BackupCapacityLimits::object_bytes`.
+  - [Migration](MIGRATION.md#0390-to-0410-default-on-manifest-object-size-bounds-and-compaction-reads)
+- **Breaking (Action needed):** Upgrade to `graphql-orm-storage` 0.27.0 for
+  repository and restore adapters that expose `BlobStore`. Storage 0.26 and
+  later use `secrecy::SecretString` for S3 secret access keys.
+  [Migration](MIGRATION.md#0410-storage-027-compatibility)
 
 ## Unreleased - 0.40.0
 

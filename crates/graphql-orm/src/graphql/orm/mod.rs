@@ -95,10 +95,13 @@ mod set_delete;
 mod sort_keys;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use set_delete::{SetDeleteEntity, SetDeleteModel};
+#[cfg(any(feature = "sqlite", feature = "spatial"))]
+#[doc(hidden)]
+pub mod in_memory_filters;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(crate) mod repository_write;
-#[cfg(feature = "sqlite")]
-/// SQLite spatial predicate evaluation and GeoJSON helpers.
+#[cfg(feature = "spatial")]
+/// Spatial predicate evaluation and GeoJSON helpers (requires the `spatial` feature).
 pub mod spatial;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(crate) mod write_pipeline;
@@ -125,6 +128,7 @@ pub(crate) async fn begin_change_journal_transaction<B: WriteBackend>(
 ) -> crate::Result<()> {
     Ok(())
 }
+pub use crate::temporal::CalendarDate;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub use backup::*;
 pub(crate) use core::encode_hex_lower;

@@ -14,6 +14,17 @@ use super::filter_sql::default_filter_expression;
 use super::pagination::{ClientPaginationConfig, PaginationConfig};
 use std::any::Any;
 
+/// One default order term of a static entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DefaultSortTerm {
+    /// The column declaration as recorded in `FieldMetadata::name`.
+    pub column: &'static str,
+    /// The rendered column reference, including any table qualifier.
+    pub expression: &'static str,
+    /// Whether the values sort in descending order.
+    pub descending: bool,
+}
+
 pub trait DatabaseEntity {
     const TABLE_NAME: &'static str;
     const PLURAL_NAME: &'static str;
@@ -23,6 +34,10 @@ pub trait DatabaseEntity {
     const PRIMARY_KEYS: &'static [&'static str] = &[Self::PRIMARY_KEY];
     const SCHEMA_POLICY: Option<SchemaPolicy> = None;
     const DEFAULT_SORT: &'static str;
+    /// Structured counterparts of the SQL terms in `DEFAULT_SORT`.
+    /// Handwritten entities with a default order supply these for runtime conversion.
+    /// With no structured terms, query helpers use the order text directly.
+    const DEFAULT_SORT_TERMS: &'static [DefaultSortTerm] = &[];
 
     /// Explicit SQL Server column types keyed by rendered column name.
     #[doc(hidden)]
@@ -470,7 +485,7 @@ pub trait DatabaseFilter {
     fn matches_entity_at_clock(
         &self,
         entity: &(dyn Any + Send + Sync),
-        calendar_today: chrono::NaiveDate,
+        calendar_today: super::super::CalendarDate,
         _clock: Option<super::super::PolicyClock>,
     ) -> crate::Result<bool> {
         self.matches_entity_at(entity, calendar_today)
@@ -522,7 +537,7 @@ pub trait DatabaseFilter {
     fn matches_entity_at(
         &self,
         entity: &(dyn Any + Send + Sync),
-        _calendar_today: chrono::NaiveDate,
+        _calendar_today: super::super::CalendarDate,
     ) -> crate::Result<bool> {
         self.matches_entity(entity)
     }

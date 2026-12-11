@@ -9,7 +9,10 @@
 //! it carries no authority, changes no fingerprint, and plans are still
 //! validated against the unchanged closed schema.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use serde_json::{Map, Value, json};
 
@@ -51,6 +54,13 @@ pub struct AiCapabilitySignature {
     relationship_arguments: BTreeMap<String, Value>,
     relationship_maximum_items: BTreeMap<String, Value>,
     maximum_items: Option<(Value, bool)>,
+    relationship_targets: Option<RelationshipTargets>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RelationshipTargets {
+    root: String,
+    by_entity: Arc<BTreeMap<String, BTreeMap<String, String>>>,
 }
 
 impl AiCapabilitySignature {
@@ -72,14 +82,10 @@ impl AiCapabilitySignature {
             .schema()
             .as_object()
             .ok_or_else(|| invalid("capability plan schema is not an object"))?;
-        let properties = root
-            .get("properties")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
+        let properties = root.get("properties").and_then(Value::as_object);
+        let property = |name: &str| properties?.get(name);
         let required = required_names(root);
-        let selection_paths = properties
-            .get("selections")
+        let selection_paths = property("selections")
             .and_then(|selections| selections.get("items"))
             .and_then(|items| items.get("enum"))
             .and_then(Value::as_array)
@@ -92,8 +98,7 @@ impl AiCapabilitySignature {
             })
             .unwrap_or_default();
         let path_map = |key: &str| {
-            properties
-                .get(key)
+            property(key)
                 .and_then(|value| value.get("properties"))
                 .and_then(Value::as_object)
                 .map(|paths| {
@@ -106,18 +111,38 @@ impl AiCapabilitySignature {
         };
         let relationship_arguments = path_map("relationshipArguments");
         let relationship_maximum_items = path_map("relationshipMaximumItems");
-        let maximum_items = properties
-            .get("maximumItems")
+        let maximum_items = property("maximumItems")
             .map(|schema| (schema.clone(), required.contains("maximumItems")));
         Ok(Self {
             operation,
-            arguments: properties.get("arguments").cloned(),
+            arguments: property("arguments").cloned(),
             plan,
             selection_paths,
             relationship_arguments,
             relationship_maximum_items,
             maximum_items,
+            relationship_targets: None,
         })
+    }
+
+    pub(crate) fn bind_relationship_targets(
+        &mut self,
+        root: String,
+        by_entity: Arc<BTreeMap<String, BTreeMap<String, String>>>,
+    ) {
+        self.relationship_targets = Some(RelationshipTargets { root, by_entity });
+    }
+
+    fn relationship_target(&self, path: &str) -> Option<&str> {
+        let targets = self.relationship_targets.as_ref()?;
+        path.split('.')
+            .try_fold(targets.root.as_str(), |entity, field| {
+                targets
+                    .by_entity
+                    .get(entity)?
+                    .get(field)
+                    .map(String::as_str)
+            })
     }
 
     /// Public operation the signature describes.
@@ -226,6 +251,8 @@ impl AiCapabilitySignature {
                 .unwrap_or_default();
             let fields = properties
                 .iter()
+                .skip(offset)
+                .take(limit)
                 .map(|(field, schema)| {
                     let mut item = Map::new();
                     item.insert("name".to_owned(), json!(field));
@@ -238,10 +265,16 @@ impl AiCapabilitySignature {
                 })
                 .collect::<Vec<_>>();
             page.insert("kind".to_owned(), json!("input"));
-            insert_page(&mut page, "fields", fields, offset, limit);
+            insert_page(&mut page, "fields", fields, properties.len(), offset);
         } else if let Some(values) = definition.get("enum").and_then(Value::as_array) {
             page.insert("kind".to_owned(), json!("enum"));
-            insert_page(&mut page, "values", values.clone(), offset, limit);
+            insert_page(
+                &mut page,
+                "values",
+                values.iter().skip(offset).take(limit).cloned().collect(),
+                values.len(),
+                offset,
+            );
         } else {
             page.insert("kind".to_owned(), json!("scalar"));
             page.insert("definition".to_owned(), json!(self.render(definition, 0)));
@@ -260,8 +293,11 @@ impl AiCapabilitySignature {
         if children.is_empty() {
             return None;
         }
+        let total = children.len();
         let fields = children
             .into_iter()
+            .skip(offset)
+            .take(limit)
             .map(|(field, relationship)| {
                 let path = join_path(prefix, &field);
                 let mut item = Map::new();
@@ -272,6 +308,9 @@ impl AiCapabilitySignature {
                         json!(format!("{AI_CAPABILITY_SELECTION_TYPE}.{path}")),
                     );
                     item.insert("relationship".to_owned(), json!(true));
+                    if let Some(target) = self.relationship_target(&path) {
+                        item.insert("targetEntity".to_owned(), json!(target));
+                    }
                     if let Some(arguments) = self.relationship_arguments.get(&path) {
                         item.insert(
                             "arguments".to_owned(),
@@ -298,7 +337,7 @@ impl AiCapabilitySignature {
                  relationship.field."
             ),
         );
-        insert_page(&mut page, "fields", fields, offset, limit);
+        insert_page(&mut page, "fields", fields, total, offset);
         Some(Value::Object(page))
     }
 
@@ -519,15 +558,14 @@ fn insert_page(
     page: &mut Map<String, Value>,
     key: &str,
     items: Vec<Value>,
+    total: usize,
     offset: usize,
-    limit: usize,
 ) {
-    let total = items.len();
     let start = offset.min(total);
-    let end = start.saturating_add(limit).min(total);
+    let end = start + items.len();
     page.insert("total".to_owned(), json!(total));
     page.insert("offset".to_owned(), json!(start));
-    page.insert(key.to_owned(), Value::Array(items[start..end].to_vec()));
+    page.insert(key.to_owned(), Value::Array(items));
     page.insert(
         "nextOffset".to_owned(),
         if end < total { json!(end) } else { Value::Null },

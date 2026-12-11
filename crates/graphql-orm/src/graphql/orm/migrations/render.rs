@@ -429,6 +429,7 @@ pub(super) fn validate_step_rendering(
     backend: DatabaseBackend,
     step: &StepRef<'_>,
 ) -> crate::Result<()> {
+    validate_index_include_backend(backend, step)?;
     if backend == DatabaseBackend::Mssql {
         return validate_mssql_step(step);
     }
@@ -445,6 +446,9 @@ pub(super) fn validate_step_rendering(
 
 pub(super) fn refused_step_sql(backend: DatabaseBackend, error: sqlx::Error) -> &'static str {
     match (backend, error) {
+        (_, sqlx::Error::Protocol(message)) if message == UNSUPPORTED_INDEX_INCLUDE => {
+            UNSUPPORTED_INDEX_INCLUDE_SQL
+        }
         (DatabaseBackend::Mssql, sqlx::Error::Protocol(_)) => INVALID_MSSQL_APPEND_ONLY_SQL,
         (DatabaseBackend::Mssql, _) => INVALID_MSSQL_FILTER_SQL,
         (DatabaseBackend::Postgres, _) => {
@@ -454,6 +458,24 @@ pub(super) fn refused_step_sql(backend: DatabaseBackend, error: sqlx::Error) -> 
             "SELECT /* opaque index predicate cannot be recreated */ FROM"
         }
     }
+}
+
+// Infallible renderers return a failing statement before any of the plan's DDL.
+const UNSUPPORTED_INDEX_INCLUDE: &str = "index INCLUDE requires SQL Server";
+const UNSUPPORTED_INDEX_INCLUDE_SQL: &str = "GRAPHQL_ORM_ERROR: index INCLUDE requires SQL Server";
+
+fn validate_index_include_backend(
+    backend: DatabaseBackend,
+    step: &StepRef<'_>,
+) -> crate::Result<()> {
+    if backend != DatabaseBackend::Mssql
+        && created_indexes(step)
+            .iter()
+            .any(|index| !index.included_columns.is_empty())
+    {
+        return Err(sqlx::Error::Protocol(UNSUPPORTED_INDEX_INCLUDE.into()));
+    }
+    Ok(())
 }
 
 pub(super) fn validate_mssql_step(step: &StepRef<'_>) -> crate::Result<()> {
@@ -537,6 +559,27 @@ pub(super) fn mssql_closed_opaque_filter(filter: &str) -> bool {
     depth == 0
 }
 
+pub(super) fn index_predicates_match(
+    backend: DatabaseBackend,
+    current: Option<&crate::graphql::orm::owned_schema::IndexPredicateRef<'_>>,
+    target: Option<&crate::graphql::orm::owned_schema::IndexPredicateRef<'_>>,
+) -> bool {
+    if current == target {
+        return true;
+    }
+    if !matches!(backend, DatabaseBackend::Sqlite | DatabaseBackend::Postgres) {
+        return false;
+    }
+    let (Some(current), Some(target)) = (current, target) else {
+        return false;
+    };
+    // Both columns are now in declared form. A catalogue name that itself
+    // looks delimited is escaped before it can be decoded as SQL syntax.
+    current.values == target.values
+        && backend.identifier_part_name(current.column)
+            == backend.identifier_part_name(target.column)
+}
+
 /// The filter of a partial index, as `CREATE INDEX ... WHERE` takes it. The
 /// unique-index duplicate preflight probes with the same text, so it examines
 /// exactly the rows the index will cover.
@@ -598,6 +641,19 @@ pub(super) fn render_create_index_statement(
         })
         .collect::<Vec<_>>()
         .join(", ");
+    let include = if index.included_columns.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " INCLUDE ({})",
+            index
+                .included_columns
+                .iter()
+                .map(|column| backend.quote_identifier(column))
+                .collect::<Vec<_>>()
+                .join(", "),
+        )
+    };
     let predicate = index
         .predicate
         .as_ref()
@@ -605,7 +661,7 @@ pub(super) fn render_create_index_statement(
             format!(" WHERE {}", render_index_predicate(backend, predicate))
         });
     format!(
-        "CREATE {}INDEX {} ON {}{} ({}){}",
+        "CREATE {}INDEX {} ON {}{} ({}){include}{}",
         unique,
         backend.quote_identifier(index.name),
         backend.render_table_identifier_path(table_name),

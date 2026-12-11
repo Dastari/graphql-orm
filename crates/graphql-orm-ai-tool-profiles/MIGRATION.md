@@ -3,12 +3,20 @@ title: "graphql-orm-ai-tool-profiles migration guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-07
 review_by: 2027-06-06
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.53.0: sync main 0.52.0 into the breaking release
+
+**No action** beyond the sections below. 0.53.0 combines the breaking-release
+changes (`0.35.0`–`0.49.0`) with main's
+[0.50.0 plan-schema and index-cache sharing](#0500-plan-schema-sharing-lock-free-variable-schema-compilation-and-index-cache-sharing),
+[0.51.0 direct subscription capability compilation](#0510-subscription-capability-compilation-and-argument-schema-invariant-docs),
+and [0.52.0 internal `query_plans` decomposition](#0520-internal-query_plans-module-decomposition-and-black-box-test-extraction).
 
 ## 0.52.0 internal query_plans module decomposition and black-box test extraction
 
@@ -56,6 +64,305 @@ fingerprints, and search rankings are unchanged.
   index, and counts JSON bytes with a non-allocating `io::Write` sink.
 
 No schema or data migration is needed.
+
+## Breaking release (unreleased)
+
+### Private `AiDisclosureSchema` fields and validated constructors (#1063)
+
+**Action needed** in tool profiles 0.49.0 for callers that construct
+`AiDisclosureSchema` with a struct literal or read/mutate its fields directly.
+No database migration is needed.
+
+- `AiDisclosureSchema`'s fields (`version`, `root`, `fingerprint`) are now
+  private so every instance guarantees its non-empty version, recursive shape
+  invariants, and canonical SHA-256 fingerprint binding.
+- Construct instances with `AiDisclosureSchema::new(version, root)` (which
+  validates and computes the fingerprint) or
+  `AiDisclosureSchema::from_verified_parts(version, root, expected_fingerprint)`
+  (which validates and checks a pinned fingerprint). `Deserialize` uses the same
+  validation path.
+- Read fields through the immutable accessors `version()`, `root()`, and
+  `fingerprint()`.
+
+Before
+
+```rust
+let schema = AiDisclosureSchema {
+    version: "records-v1".to_owned(),
+    root,
+    fingerprint: expected_fingerprint,
+};
+let fp = schema.fingerprint.clone();
+let shape = &schema.root;
+```
+
+After
+
+```rust
+let schema = AiDisclosureSchema::from_verified_parts(
+    "records-v1",
+    root,
+    &expected_fingerprint,
+)?;
+let fp = schema.fingerprint().to_owned();
+let shape = schema.root();
+```
+
+### Uniform Changed predicate ceiling refusal (#1043)
+
+**Action needed** in tool profiles 0.48.0 for callers that match
+`AiError::EgressDenied` from
+`AiGraphqlSubscriptionCapability::check_changed_where_ceiling`. No database
+migration is needed.
+
+- `check_changed_where_ceiling` now prevalidates the JSON plan, clamps `Secret`
+  to `Restricted`, and checks Changed predicate fields against the exact
+  predicate set visible under `broker_projection`, returning
+  `AiError::InvalidInput` with the same schema-mismatch message and validation
+  path for hidden and unknown predicate fields (`"compact subscription plan
+  does not match the capability schema"` for compact plans, or `"subscription
+  plan does not match the capability schema"` for legacy plans).
+- `AiGraphqlSubscriptionCapability::compile_compact_with_changed_where_ceiling`
+  runs structural prevalidation once, checks the ceiling-projected predicate
+  set, and compiles the compact plan without re-running prevalidation.
+- `AiGraphqlSubscriptionCapability::broker_projection` also clamps `Secret` to
+  `Restricted`.
+
+### Validate AI tools against finished SDL (#912)
+
+**Action needed** in tool profiles 0.46.0. Manifest decoding and registration
+require the owning schema, persisted capability indexes must be recompiled for
+index format version 4, and GraphQL tool documents must stay within the
+128-level pre-parse delimiter nesting limit. No database migration is needed.
+
+Before
+
+```rust
+let manifest = AiGraphqlToolManifest::from_extension_payload(payload)?;
+manifest.register_into(&mut tools, operation_catalog, operation_policy)?;
+```
+
+After
+
+```rust
+let manifest = AiGraphqlToolManifest::from_extension_payload(payload, finished_sdl)?;
+manifest.register_into(finished_sdl, &mut tools, operation_catalog, operation_policy)?;
+```
+
+Source the exact finished SDL from the mounted owning schema, or verify its
+fingerprint against an independently provisioned active owner and target pin.
+Never load the SDL and manifest together from the same unverified bundle.
+Matching hashes establish consistency with the supplied bytes. The deployment
+establishes that those bytes describe the active schema.
+
+`register_into_with_finished_schema` accepts the same arguments as before.
+Federated hosts continue to pass active subgraph SDL to
+`AiGraphqlToolManifestSet::aggregate` before registering the set.
+
+Standalone GraphQL tools can still select interface fields and use fragments
+on interfaces or unions when another operation declares transient inputs.
+Registration checks the fields and fragments the tool uses. A variable that
+can carry a marked input-object member is refused, including through lists and
+non-null wrappers. Typed capabilities also refuse marked relationship
+arguments and reachable input-object members. Before invoking the recursive
+GraphQL parser, document checks enforce an iterative syntactic delimiter
+nesting limit of `AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH` (128,
+counting `[`, `{`, and `(` outside strings, block strings, and comments;
+exposed as `validate_graphql_document_nesting_depth`), returning a validation
+error on deeply nested inline list, object, or argument structures. After
+parsing, selection, named-fragment, and inline input walks are iterative and
+preserve first-error-wins ordering, so long acyclic fragment chains are checked
+instead of overflowing the stack. The nesting limit is sized for a thread stack
+of at least 1 MiB in debug builds.
+
+`AI_CAPABILITY_INDEX_VERSION` is bumped to `4` (updating index serialization
+and fingerprints). `AiCapabilityIndex::compile` refuses a query, mutation, or
+subscription catalogue whose capabilities name a different logical target than
+the index, and deserialization plus `AiCapabilityIndexSet::compile` refuse
+pre-version-4 persisted indexes with a recompile error. Recompile persisted
+capability indexes against the target each catalogue was compiled for.
+
+Implementations of `AiGraphqlToolManifestCatalog` now receive a borrowed
+`AiValidatedGraphqlToolManifestEntry`. Use `validated.entry()` to read the
+descriptor and disclosure schema.
+
+```rust
+// Before
+fn register_generated_manifest_entry(
+    &mut self,
+    descriptor: AiToolDescriptor,
+    disclosure: AiDisclosureSchema,
+    operations: &GraphqlOperationCatalog,
+    policy: &dyn AiGeneratedGraphqlOperationPolicy,
+) -> Result<(), AiError>;
+fn register_custom_manifest_entry(
+    &mut self,
+    descriptor: AiToolDescriptor,
+    disclosure: AiDisclosureSchema,
+) -> Result<(), AiError>;
+fn register_aggregated_manifest_entry(
+    &mut self,
+    descriptor: AiToolDescriptor,
+    disclosure: AiDisclosureSchema,
+) -> Result<(), AiError>;
+
+// After
+fn register_generated_manifest_entry(
+    &mut self,
+    validated: AiValidatedGraphqlToolManifestEntry<'_>,
+    operations: &GraphqlOperationCatalog,
+    policy: &dyn AiGeneratedGraphqlOperationPolicy,
+) -> Result<(), AiError>;
+fn register_custom_manifest_entry(
+    &mut self,
+    validated: AiValidatedGraphqlToolManifestEntry<'_>,
+) -> Result<(), AiError>;
+fn register_aggregated_manifest_entry(
+    &mut self,
+    validated: AiValidatedGraphqlToolManifestEntry<'_>,
+) -> Result<(), AiError>;
+```
+
+### 0.45.0 Changed predicate projection
+
+**Action needed** for catalogues compiled from subgraphs with opted-in
+Changed predicates. Regenerate the catalogue and pins as described in the
+[workspace migration](../../MIGRATION.md#refresh-changed-subscription-schema-pins-1004).
+Use `with_unguarded_changed_entities` to attest which entities have
+unconditional Changed read access on the target. Raw SDL is insufficient
+to establish that access. The compiler still excludes declared guarded
+fields and roots and classifies the wait using selected and predicate
+fields. Set `changed_where_target_maximum_items` to the target's effective
+database limit to offer `in`. Update explicit
+`AiGraphqlSubscriptionCapabilityLimits` literals to include this field
+or use `..Default::default()`. No data migration is needed.
+
+### 0.45.0 shared capability entry metadata
+
+**Action needed** for hosts that build or edit `AiCapabilityIndexEntry`.
+Convert the scalar and relationship vectors and aggregate value with
+`.into()`. Read slices through `.as_ref()` or `.iter()`. Use
+`Arc::make_mut` for copy-on-write edits, and build a new slice for
+length-changing edits. Serialized entries and fingerprints remain
+compatible. No data migration is needed.
+[Construction and mutation examples](../graphql-orm-ai/MIGRATION.md#share-ai-capability-entry-metadata-551)
+
+### 0.44.0 pinned query resolver catalogues
+
+Pinned discovery and both plan formats omit relationships without selectable
+leaves. Rebuild the index together with its executable catalogue.
+
+**Action needed** for opt-in targets. Compile with
+`AiGraphqlQueryCapabilityCatalog::compile_with_resolver_catalog` and
+build the query-only index from that catalogue. Supply the v1 export and
+its independently provisioned pin. Changing the export requires rediscovery
+of held capabilities. No data migration is needed.
+
+## 0.42.0 capability catalogue startup
+
+**No action.** Catalogue compilation encodes each schema once for both
+fingerprints. Existing execution and contract fingerprints remain compatible.
+Schema validation, exclusion diagnostics, and byte limits continue to apply.
+No data migration is needed.
+
+## 0.41.0 post-policy discovery ranking
+
+**No action.** Discovery reranks admitted roots using the same fixed weights
+and complete ordering, including input order for repeated matches with equal
+scores. Serialized indexes and fingerprints are compatible. No data migration
+is needed.
+
+## 0.40.0 capability discovery ranking
+
+**No action.** Index searches compute the same fixed scores and select the
+same candidates. The broker receives the complete ordered match list for
+current policy, including grouped roots. Serialized indexes and fingerprints
+are compatible. No data migration is needed.
+
+## 0.39.0 discovery ranking
+
+**No action.** Discovery uses dense scores for broad posting lists. Fixed
+weights and capability ID tie-breaking still apply. Host policy decides which
+grouped roots may be disclosed. No data migration is needed.
+
+## 0.38.0 capability plan compilation
+
+**No action.** Plan compilation reuses the semantic catalogue validated at
+catalogue construction. The compiler still validates each supplied plan and
+binds the exact GraphQL document. Broker signatures retain the same bytes.
+No fingerprint, schema, or data migration is needed.
+
+## 0.37.0 grouped-root iteration
+
+**No action.** Hosts can use `AiCapabilityRankedMatch::iter_grouped_roots`
+to visit grouped root matches in operation order without collecting them.
+`operations()` still returns the collected matches. Apply current host
+policy before using the matches for disclosure. No data migration is needed.
+
+## 0.36.0 brokered subscription indexes
+
+**No action** unless you serve brokered subscriptions. A fixed broker admits
+a generated subscription only from an index built in process with a typed
+subscription catalogue compiled against the finished SDL
+(`AiCapabilityIndex::subscriptions_checked_against_finished_schema`), so it
+can rely on the compiler's `@transientInput` refusal. A deserialized index
+offers no subscription through the broker. The new subscription signature
+and observation accessors are additive and preserve fingerprints and schemas.
+
+For opted-in Changed roots, see the [typed predicate projection in this batch](#0450-changed-predicate-projection).
+Rebuild affected capability indexes. No data migration is needed.
+
+## 0.35.0 brokered mutation indexes
+
+**Action needed** for hosts serving brokered mutations from a serialized
+index. Build the index in process with a typed mutation catalogue compiled
+against the finished SDL. This lets the broker rely on the mutation
+compiler's `@transientInput` refusal. No database migration is needed.
+
+## 0.34.0 capability contract fingerprints
+
+**Action needed** if you construct `AiCapabilityIndexEntry` or
+`AiCapabilityOperationMember` with a struct literal: set the new
+`contract_fingerprint` field, from the capability's `contract_fingerprint()`
+or, for a reviewed static tool, its descriptor fingerprint. Serialized
+entries without the field no longer deserialize.
+
+Index, index-set and entry fingerprints change once, because an entry
+fingerprint covers every entry field. Delivery modes that bind the index set
+(eager, client-deferred and provider-deferred) rebind once; fixed-broker
+sessions do not. Capability, plan, catalogue and semantic fingerprints are
+unchanged.
+
+The contract fingerprint identifies what a model was shown of one root and
+what its plans compile to: identity, target, semantic operation, plan
+schemas, limits, and the resolved output route and projection, injected
+root bound, keyset page argument, continuation page-info fields and
+relationship-argument depth. Operation assurance is not part of it, because
+assurance is enforced at execution. It is not execution authority:
+execution still binds the exact capability fingerprint. No schema or data
+migration is needed.
+
+## 0.33.0 mutation and subscription signatures
+
+**Action needed** only if you construct `AiCapabilitySearchCandidate` with a
+struct literal: set the new `approval` field from the index entry's
+`approval`. Deserializing a candidate without it yields `never`, which a
+broker treats as not admitted. Candidate JSON returned to the model is
+unchanged.
+
+The two signature methods are additive and model-facing only. Plans are
+still validated against the unchanged closed schemas, and no fingerprint
+changes. No schema or data migration is needed.
+
+## 0.32.0 continuable keyset pages
+
+**No action.** The additions are opt-in. `compile_compact` still compiles
+the first page of a keyset root without page info, and the model still
+cannot supply the keyset page argument. A page from `compile_compact_page`
+has its own document and plan fingerprint, and the same disclosure schema.
+Read its resolver response through `take_page_info` before disclosure: the
+page info is server state and not part of the disclosure schema. Keep the
+cursor server-side. No schema or data migration is needed.
 
 ## 0.34.0 disclosure schema and transient input hardening
 

@@ -1,5 +1,5 @@
 use super::queries;
-use super::sql_binds::push_create_input_sql_value_tokens;
+use super::sql_binds::push_field_sql_value_tokens;
 use crate::backend::{BackendKind, backend_render_key_where_clause};
 use crate::entity::{
     FieldMetadata, decimal_definition_tokens, is_bool_type, is_byte_vec_type, is_string_type,
@@ -414,7 +414,7 @@ pub(super) fn emit_key_condition_method(
             .iter()
             .map(|field| {
                 let field_name = &field.field_name;
-                push_create_input_sql_value_tokens(
+                push_field_sql_value_tokens(
                     backend,
                     struct_name,
                     quote! { key.#field_name.clone() },
@@ -425,7 +425,7 @@ pub(super) fn emit_key_condition_method(
             })
             .collect::<Vec<_>>()
     } else {
-        vec![push_create_input_sql_value_tokens(
+        vec![push_field_sql_value_tokens(
             backend,
             struct_name,
             quote! { key.clone() },

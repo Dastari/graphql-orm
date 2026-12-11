@@ -310,7 +310,7 @@ fn raw_expression_builder_preserves_empty_or_semantics_on_all_dialects() {
 #[cfg(feature = "sqlite")]
 #[test]
 fn empty_exclusion_is_also_a_noop_for_null_residual_values() {
-    use graphql_orm::graphql::orm::spatial::{
+    use graphql_orm::graphql::orm::in_memory_filters::{
         int_filter_matches, int64_filter_matches, string_filter_matches, uuid_filter_matches,
     };
     assert!(string_filter_matches(

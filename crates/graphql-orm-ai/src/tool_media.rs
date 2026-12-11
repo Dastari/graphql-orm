@@ -39,5 +39,5 @@ pub trait AiToolResultMediaResolver: Send + Sync {
 
 // Tests using the process-wide decoder pool must own this for their full lifetime,
 // including cancelled decode work which can outlive its awaiting future.
-#[cfg(test)]
+#[cfg(all(test, feature = "tool-media-image"))]
 pub(crate) static DECODE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

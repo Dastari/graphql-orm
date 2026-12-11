@@ -271,8 +271,8 @@ async fn generated_optional_undisclosed_members_preserve_readable_inputs() {
             .arguments[0]
             .type_ref
             .clone();
-        let input = match input {
-            GraphqlSemanticTypeRef::Named { name, .. } => name,
+        let input = match &input {
+            GraphqlSemanticTypeRef::Named { name, .. } => name.clone(),
             _ => unreachable!(),
         };
         for hidden in entity

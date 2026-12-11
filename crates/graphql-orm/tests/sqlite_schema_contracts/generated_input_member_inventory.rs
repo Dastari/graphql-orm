@@ -85,6 +85,7 @@ pub struct InputInventoryRecord {
     #[graphql(skip)]
     #[graphql_orm(json)]
     pub document: Option<serde_json::Value>,
+    #[cfg(feature = "spatial")]
     #[graphql(skip)]
     #[graphql_orm(spatial(kind = "geometry", geometry_type = "Point", srid = 4326))]
     #[filterable(type = "spatial")]
@@ -118,6 +119,7 @@ impl InputInventoryRecord {
     async fn document(&self) -> Option<graphql_orm::async_graphql::Json<serde_json::Value>> {
         self.document.clone().map(graphql_orm::async_graphql::Json)
     }
+    #[cfg(feature = "spatial")]
     async fn location(&self) -> Option<graphql_orm::async_graphql::Json<serde_json::Value>> {
         self.location.clone().map(graphql_orm::async_graphql::Json)
     }
@@ -420,7 +422,6 @@ async fn every_generated_input_member_has_an_owner_contract() {
         "Int64Filter",
         "DecimalFilter",
         "DateFilter",
-        "SpatialFilter",
         "StringFilter",
         "IntFilter",
         "UuidFilter",
@@ -428,6 +429,12 @@ async fn every_generated_input_member_has_an_owner_contract() {
         "BoolFilter",
     ] {
         assert!(audited.contains(name), "fixture must exercise {name}");
+    }
+    if cfg!(feature = "spatial") {
+        assert!(
+            audited.contains("SpatialFilter"),
+            "fixture must exercise SpatialFilter"
+        );
     }
     assert!(
         semantic

@@ -3,12 +3,30 @@ title: "graphql-orm-ai-harnesses"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-09
-review_by: 2027-06-09
+last_reviewed: 2026-12-10
+review_by: 2027-06-10
 supersedes: []
 ---
 
 # `graphql-orm-ai-harnesses`
+
+Version 0.7.0 uses published `agql-auth` `v0.28.1` (commit
+`1ea36861b9d0e553524dbfde36fb170d181d4045`) alongside `graphql-orm-ai` 0.398.0
+(#1119), while preserving 0.5.0's opt-in `mssql-rustls` SQL Server TLS
+pass-through feature (#1306), 0.4.0's selective harness discovery resolution
+(#1137), and 0.3.0's explicit environment allowlist (#1063). Hosts that pass
+Auth types must adopt the same `agql-auth` Git tag.
+[Migration guide](MIGRATION.md#070-adopt-agql-auth-v0281-1119).
+
+Version 0.6.0 combines 0.5.0's `agql-auth` `v0.28.0` adoption and 0.3.0's
+explicit environment allowlist with main's 0.4.0 selective harness discovery
+resolution (#1137).
+[Migration guide](MIGRATION.md#060-sync-main-040-into-the-breaking-release).
+
+Version 0.5.0 (skipping `0.4.0` on `main`) uses published `agql-auth` `v0.28.0`
+(commit `9069f57107e24d671e163173268d8a18adc35e07`) alongside `graphql-orm-ai`
+0.207.0 (#1119). Hosts that pass Auth types must adopt the same `agql-auth` Git
+tag. [Migration guide](MIGRATION.md#adopt-agql-auth-v0280-1119).
 
 Local-CLI AI harness control-plane drivers and optional local-transcript usage
 scanner implementing the Phase 1 contracts from `graphql-orm-ai`
@@ -19,14 +37,18 @@ Keeping concrete CLI drivers in this companion crate (`graphql-orm-ai-harnesses
 isolated from local executable probing, fixed-argv updater execution, and
 optional local-log scanning.
 
-## Scope and honest capability matrix (`0.5.0`)
+## Scope and honest capability matrix (`0.7.0`)
 
 Every built-in driver executes **only** subcommands verified via `--help`
 against a specific CLI version (recorded in `ReviewedCliCommands`), runs child
-processes in an isolated empty temporary working directory with `env_clear()`
-and process-group termination on timeout or cancellation, and refuses
-fail-closed when a capability is not verified or implemented rather than faking
-success.
+processes in an isolated empty temporary working directory with `env_clear()`,
+an empty-by-default host `environment_allowlist` (hosts opt in explicitly via
+`AiHarnessInstanceConfig::with_environment_allowlist`, while
+`TokioHarnessCommandRunner` validates every `request.env` entry and rejects
+`LD_*`/`DYLD_*` and shell/interpreter injection variables), and process-group
+termination on timeout or cancellation, and refuses fail-closed when a
+capability is not verified or implemented rather than faking success.
+[Migration guide](MIGRATION.md#explicit-environment-variable-allowlist-for-local-harness-subprocesses-1063)
 
 | Driver | Verified CLI version | Discovery & `--version` | Reviewed auto-update (`NativeInstaller` / `Mise`) | Read-only account & SHA-256 fingerprint | Vendor `logout` | Interactive login, standalone CLI models & standalone CLI quota | Opt-in `local-transcript-scan` |
 | --- | --- | --- | --- | --- | --- | --- | --- |

@@ -1,0 +1,5 @@
+error: query_shapes = "...search..." is not supported for backend = "mssql"; full-text search is supported only for "sqlite" and "postgres"
+ --> tests/ui/mssql_search_query_shapes.rs:4:72
+  |
+4 | #[graphql_entity(table = "articles", backend = "mssql", query_shapes = "list,search")]
+  |                                                                        ^^^^^^^^^^^^^

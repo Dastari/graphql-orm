@@ -267,7 +267,7 @@ pub(crate) struct AiSubscriptionWaitAdoptionRecord {
     #[backup(redact)]
     #[graphql_orm(json, read = false, filter = false, order = false, subscribe = false)]
     pub protected_outcome: Option<serde_json::Value>,
-    /// Queued/claimed/consumed/recovery-required lifecycle.
+    /// Queued/claimed/consumed/cancelled/failed/recovery-required lifecycle.
     #[filterable(type = "string")]
     pub state: String,
     /// Timestamp when the existing run queue became authoritative.

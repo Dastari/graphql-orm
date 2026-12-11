@@ -3,12 +3,17 @@ title: "graphql-orm-ai-tool-profiles"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-07
 review_by: 2027-06-06
 supersedes: []
 ---
 
 # `graphql-orm-ai-tool-profiles`
+
+AI tool profiles 0.53.0 combines the breaking release (`0.35.0`–`0.49.0`) with
+main's `0.50.0`–`0.52.0` plan-schema sharing, direct subscription capability
+compilation, and internal `query_plans/` decomposition.
+[Migration guide](MIGRATION.md#0530-sync-main-0520-into-the-breaking-release)
 
 AI tool profiles 0.52.0 (**No action**) decomposes `src/query_plans.rs` into
 focused private submodules under `src/query_plans/` and moves 45 black-box
@@ -34,6 +39,53 @@ without duplicating per-root entries, and measures JSON entry/schema sizes with
 a zero-allocation counting `io::Write` sink (#1035). Public APIs, schemas, and
 fingerprints are unchanged.
 See the [migration guide](MIGRATION.md#0500-plan-schema-sharing-lock-free-variable-schema-compilation-and-index-cache-sharing).
+
+Tool profiles 0.49.0 makes `AiDisclosureSchema` fields private with validated
+constructors (`new`, `from_verified_parts`) and immutable accessors
+(`version()`, `root()`, `fingerprint()`).
+[Migration guide](MIGRATION.md#private-aidisclosureschema-fields-and-validated-constructors-1063)
+
+Tool profiles 0.48.0 validates Changed predicate fields against the exact
+ceiling-projected predicate set in `check_changed_where_ceiling` and
+`compile_compact_with_changed_where_ceiling`, returning uniform `InvalidInput`
+schema-mismatch errors for hidden and unknown predicate fields and clamping
+`Secret` ceilings to `Restricted`.
+[Migration guide](MIGRATION.md#uniform-changed-predicate-ceiling-refusal-1043)
+
+Tool profiles 0.45.0 shares capability summaries with grouped root entries.
+[Migration guide](MIGRATION.md#0450-shared-capability-entry-metadata)
+
+The next breaking tool-profile release adds continuable keyset pages, compact mutation
+and subscription signatures, and capability contract fingerprints.
+See the [migration guide](MIGRATION.md).
+
+AI tool profiles 0.42.0 speeds up capability catalogue startup by reusing
+canonical schema bytes for both fingerprints.
+[Migration guide](MIGRATION.md#0420-capability-catalogue-startup)
+
+AI tool profiles 0.41.0 speeds up discovery reranking after host policy
+admits only some grouped roots.
+[Migration guide](MIGRATION.md#0410-post-policy-discovery-ranking)
+
+AI tool profiles 0.40.0 speeds up scoped discovery and bounded index search.
+[Migration guide](MIGRATION.md#0400-capability-discovery-ranking)
+
+AI tool profiles 0.39.0 speeds up broad discovery ranking and grouped-root
+metadata lookup.
+[Migration guide](MIGRATION.md#0390-discovery-ranking)
+
+AI tool profiles 0.38.0 reduces per-plan compiler work by reusing the validated
+semantic catalogue. See the [migration guide](MIGRATION.md#0380-capability-plan-compilation).
+
+AI tool profiles 0.37.0 adds a streaming iterator over the grouped root
+matches of a ranked entity.
+[Migration guide](MIGRATION.md#0370-grouped-root-iteration)
+
+AI tool profiles 0.36.0 records whether an index was built in process from a
+typed subscription catalogue, so the fixed broker admits subscriptions only
+from one whose compiler refused `@transientInput` roots, and summarizes a
+subscription's observation bounds for broker describe.
+See the [migration guide](MIGRATION.md#0360-brokered-subscription-indexes).
 
 AI tool profiles 0.34.0 validates `AiDisclosureSchema` shape invariants and
 recomputes its canonical SHA-256 fingerprint on deserialization, evaluation,
@@ -185,6 +237,8 @@ cannot reach an exportable scalar within its depth and cycle bounds. The
 GraphQL relationship and operator roots remain exposed under their existing
 authorization policies. No downstream catalogue filtering is needed.
 
+Generated query catalogues can [bind a reviewed resolver export](MIGRATION.md#0440-pinned-query-resolver-catalogues).
+
 ## Install
 
 Find the package manifest in the
@@ -220,9 +274,8 @@ extension payload. The canonical source is:
 
 It is executed by `cargo test -p graphql-orm-ai-tool-profiles --example custom_profile`.
 
-The manifest is a transportable static contract, not an execution permit.
-Before registering or executing it, validate it against the exact active
-finished SDL using `validate_against_finished_schema`.
+Use the exact active finished SDL to register a manifest. You can check it
+without registering by calling `validate_against_finished_schema`.
 
 ## Generated resolver admission
 
@@ -239,7 +292,9 @@ operations. Resolver discovery alone never admits a tool.
 `AiGraphqlQueryCapabilityCatalog::compile` consumes the complete finished SDL
 and its canonical `GraphqlSemanticCatalog`. Compilation is all-or-nothing: each
 public `Query` root becomes one stable finite capability, and an undeclared,
-stale, ambiguous, unsupported, or excessive root makes readiness fail.
+stale, ambiguous, unsupported, or excessive root makes readiness fail. An
+index built from that catalogue, or from a mutation or subscription catalogue,
+must use the same logical target.
 Pass the finished public application SDL (for example, ordinary `schema.sdl()`),
 not a Federation transport export containing `_service` or `_entities`. Install
 that same public-SDL fingerprint on the exact `GraphqlExecutionTargetRegistry`
@@ -355,6 +410,19 @@ variables, disclosure contract and all schema/catalogue/operation/plan
 fingerprints. This package does not maintain subscriptions, persist waiters,
 or resume an agent.
 
+Generated Changed roots can project a typed `where` argument from the owning
+subgraph's finished SDL. Both plan formats expose opted-in, exportable
+predicates on public roots only for entities with unconditional Changed read
+access attested by the host. The compiler omits declared field-policy-guarded
+operands and includes the classification of each supplied predicate in the
+compiled disclosure schema. To offer
+`in`, set `changed_where_target_maximum_items` from the target database
+configuration. The compiler applies the smallest of the target limit, the
+directive's ceiling, the compiler's list ceiling, and the broker's
+argument-leaf budget. With an unset or zero target limit, the compiler offers only `eq`. Apollo composition removes the local
+`@changedWhere` directive, so compiling from composed supergraph SDL omits
+the entire `where` argument.
+
 ## Building blocks and limits
 
 | Type / builder | Contract |
@@ -395,13 +463,22 @@ actual returned shape again before disclosure.
 
 ## Registration and serialization
 
+**SDL provenance is required.** Source the exact finished SDL from the mounted owning schema, or verify its
+fingerprint against an independently provisioned active owner and target pin.
+Never load the SDL and manifest together from the same unverified bundle.
+Matching hashes establish consistency with the supplied bytes. The deployment
+establishes that those bytes describe the active schema.
+
 Use `extension_payload` only after a successful build; it verifies manifest
 version, fingerprint, and entry consistency before returning JSON. On the
-consumer side use `AiGraphqlToolManifest::from_extension_payload`, aggregate
-active manifests with `AiGraphqlToolManifestSet::aggregate`, and register them
-through an `AiGraphqlToolManifestCatalog` implementation that remains
-default-deny. `register_into` never bypasses current-principal,
-owner/scope/tool/row/field, approval, egress, or output-bound checks.
+consumer side, call `AiGraphqlToolManifest::from_extension_payload(payload,
+finished_sdl)` with the exact owning subgraph SDL. To register one manifest,
+pass that SDL as the first argument to `manifest.register_into`. To register
+multiple subgraphs, pass their active SDL map to
+`AiGraphqlToolManifestSet::aggregate` and register the validated set.
+These paths refuse documents that map `@transientInput` arguments or
+input-object fields before passing entries to the default-deny catalog. Current-principal,
+owner/scope/tool/row/field, approval, egress, and output-bound checks apply.
 
 ## Errors, security, and migration
 

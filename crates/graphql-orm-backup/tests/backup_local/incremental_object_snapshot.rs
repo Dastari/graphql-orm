@@ -11,6 +11,17 @@ use uuid::Uuid;
 struct Database(Vec<BackupChangeExport>, Mutex<Vec<BackupChangeExport>>);
 #[async_trait]
 impl GraphqlOrmBackupAdapter for Database {
+    fn backup_metadata(&self) -> Result<std::collections::BTreeMap<String, String>, BackupError> {
+        Ok(std::collections::BTreeMap::new())
+    }
+
+    fn validate_restore_metadata(
+        &self,
+        _metadata: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), BackupError> {
+        Ok(())
+    }
+
     async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
         Ok(GraphqlOrmBackupSchema {
             backend: "sqlite".into(),
@@ -18,8 +29,8 @@ impl GraphqlOrmBackupAdapter for Database {
             schema_hash: "snapshot".into(),
         })
     }
-    async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError> {
-        Ok(vec![])
+    async fn export_full(&self, _sink: &mut dyn BackupTableExportSink) -> Result<(), BackupError> {
+        Ok(())
     }
     async fn export_incremental(&self, _: Uuid) -> Result<Vec<BackupChangeExport>, BackupError> {
         Ok(self.0.clone())
@@ -30,9 +41,12 @@ impl GraphqlOrmBackupAdapter for Database {
     async fn restore_full(
         &self,
         _: GraphqlOrmBackupSchema,
-        _: Vec<BackupTableExport>,
+        source: &mut dyn BackupTableExportSource,
         _: RestoreContext,
     ) -> Result<(), BackupError> {
+        for name in source.table_names() {
+            let _ = source.take_table(&name).await?;
+        }
         Ok(())
     }
     async fn restore_incremental(
@@ -47,11 +61,10 @@ impl GraphqlOrmBackupAdapter for Database {
 struct Objects;
 #[async_trait]
 impl BackupObjectIndex for Objects {
-    async fn objects_from_full_export(
+    async fn start_full_export_object_collection(
         &self,
-        _: &[BackupTableExport],
-    ) -> Result<Vec<BackupObjectRef>, BackupError> {
-        Ok(vec![])
+    ) -> Result<Box<dyn FullExportObjectCollector>, BackupError> {
+        Ok(Box::new(StaticFullExportObjectCollector::empty()))
     }
     async fn list_objects_for_full_backup(&self) -> Result<Vec<BackupObjectRef>, BackupError> {
         Ok(vec![])

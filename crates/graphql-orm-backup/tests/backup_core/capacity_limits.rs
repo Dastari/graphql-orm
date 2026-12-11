@@ -231,18 +231,10 @@ async fn verify_rejects_oversized_table_and_change_payloads_before_draining() {
     let authenticator =
         ManifestAuthenticator::new(ManifestKey::from_bytes(&[7; 32]).expect("test key"))
             .with_repository_identity(uuid::Uuid::from_u128(1));
-    let mut manifest = BackupSnapshotManifest {
-        format_version: BACKUP_FORMAT_VERSION,
+    let mut manifest = BackupSnapshotManifest::builder(
         snapshot_id,
-        parent_snapshot_id: None,
-        created_at: 1_700_000_000,
-        app_id: "app".to_string(),
-        app_version: "1.0.0".to_string(),
-        graphql_orm_schema_version: "1".to_string(),
-        graphql_orm_schema_hash: "hash".to_string(),
-        database_backend: "sqlite".to_string(),
-        backup_kind: BackupKind::Full,
-        database: DatabaseBackupManifest {
+        BackupKind::Full,
+        DatabaseBackupManifest {
             export_format: "jsonl".to_string(),
             compression: BackupCompression::None,
             row_count: 1,
@@ -255,11 +247,15 @@ async fn verify_rejects_oversized_table_and_change_payloads_before_draining() {
             }],
             changes: vec![],
         },
-        objects: Vec::new(),
-        tombstones: Vec::new(),
-        checksum: String::new(),
-        authentication: None,
-    };
+    )
+    .format_version(BACKUP_FORMAT_VERSION)
+    .created_at(1_700_000_000)
+    .app_id("app")
+    .app_version("1.0.0")
+    .graphql_orm_schema_version("1")
+    .graphql_orm_schema_hash("hash")
+    .database_backend("sqlite")
+    .build();
     authenticate_manifest(&authenticator, &mut manifest).expect("seal manifest");
 
     let polled = Arc::new(AtomicUsize::new(0));
@@ -302,18 +298,10 @@ async fn verify_rejects_oversized_table_and_change_payloads_before_draining() {
 
     // Also verify incremental change-log payloads are bounded by buffered_bytes.
     let change_id = uuid::Uuid::from_u128(43);
-    let mut change_manifest = BackupSnapshotManifest {
-        format_version: BACKUP_FORMAT_VERSION,
-        snapshot_id: change_id,
-        parent_snapshot_id: Some(snapshot_id),
-        created_at: 1_700_000_001,
-        app_id: "app".to_string(),
-        app_version: "1.0.0".to_string(),
-        graphql_orm_schema_version: "1".to_string(),
-        graphql_orm_schema_hash: "hash".to_string(),
-        database_backend: "sqlite".to_string(),
-        backup_kind: BackupKind::Incremental,
-        database: DatabaseBackupManifest {
+    let mut change_manifest = BackupSnapshotManifest::builder(
+        change_id,
+        BackupKind::Incremental,
+        DatabaseBackupManifest {
             export_format: "jsonl".to_string(),
             compression: BackupCompression::None,
             row_count: 1,
@@ -326,11 +314,16 @@ async fn verify_rejects_oversized_table_and_change_payloads_before_draining() {
                 sha256_hex: "0".repeat(64),
             }],
         },
-        objects: Vec::new(),
-        tombstones: Vec::new(),
-        checksum: String::new(),
-        authentication: None,
-    };
+    )
+    .format_version(BACKUP_FORMAT_VERSION)
+    .parent_snapshot_id(Some(snapshot_id))
+    .created_at(1_700_000_001)
+    .app_id("app")
+    .app_version("1.0.0")
+    .graphql_orm_schema_version("1")
+    .graphql_orm_schema_hash("hash")
+    .database_backend("sqlite")
+    .build();
     authenticate_manifest(&repo.authenticator, &mut change_manifest).expect("seal change manifest");
     polled.store(0, Ordering::SeqCst);
     let err = verify_manifest_and_objects_with_options(&repo, &change_manifest, &options)
@@ -352,9 +345,10 @@ async fn deduplicated_backup_object_source_stops_at_object_limit_without_drainin
     use async_trait::async_trait;
     use graphql_orm_backup::{
         BackupCapacityLimitKind, BackupCapacityLimits, BackupChangeExport, BackupObjectIndex,
-        BackupObjectRef, BackupRepository, BackupTableExport, FullBackupRequest,
-        GraphqlOrmBackupAdapter, GraphqlOrmBackupSchema, ManifestAuthenticator, ManifestKey,
-        RestoreContext, bytes_sha256_hex, create_full_backup,
+        BackupObjectRef, BackupRepository, BackupTableExportSink, BackupTableExportSource,
+        FullBackupRequest, FullExportObjectCollector, GraphqlOrmBackupAdapter,
+        GraphqlOrmBackupSchema, ManifestAuthenticator, ManifestKey, RestoreContext,
+        StaticFullExportObjectCollector, bytes_sha256_hex, create_full_backup,
     };
     use std::sync::{
         Arc, Mutex,
@@ -371,11 +365,12 @@ async fn deduplicated_backup_object_source_stops_at_object_limit_without_drainin
         async fn list_objects_for_full_backup(&self) -> Result<Vec<BackupObjectRef>, BackupError> {
             Ok(vec![self.object.clone()])
         }
-        async fn objects_from_full_export(
+        async fn start_full_export_object_collection(
             &self,
-            _: &[BackupTableExport],
-        ) -> Result<Vec<BackupObjectRef>, BackupError> {
-            Ok(vec![self.object.clone()])
+        ) -> Result<Box<dyn FullExportObjectCollector>, BackupError> {
+            Ok(Box::new(StaticFullExportObjectCollector::new(vec![
+                self.object.clone(),
+            ])))
         }
         async fn list_objects_for_incremental_backup(
             &self,
@@ -408,6 +403,17 @@ async fn deduplicated_backup_object_source_stops_at_object_limit_without_drainin
     struct EmptyDb;
     #[async_trait]
     impl GraphqlOrmBackupAdapter for EmptyDb {
+        fn backup_metadata(
+            &self,
+        ) -> Result<std::collections::BTreeMap<String, String>, BackupError> {
+            Ok(std::collections::BTreeMap::new())
+        }
+        fn validate_restore_metadata(
+            &self,
+            _metadata: &std::collections::BTreeMap<String, String>,
+        ) -> Result<(), BackupError> {
+            Ok(())
+        }
         async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
             Ok(GraphqlOrmBackupSchema {
                 backend: "sqlite".into(),
@@ -415,8 +421,11 @@ async fn deduplicated_backup_object_source_stops_at_object_limit_without_drainin
                 schema_hash: "schema".into(),
             })
         }
-        async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError> {
-            Ok(Vec::new())
+        async fn export_full(
+            &self,
+            _sink: &mut dyn BackupTableExportSink,
+        ) -> Result<(), BackupError> {
+            Ok(())
         }
         async fn export_incremental(
             &self,
@@ -427,9 +436,12 @@ async fn deduplicated_backup_object_source_stops_at_object_limit_without_drainin
         async fn restore_full(
             &self,
             _: GraphqlOrmBackupSchema,
-            _: Vec<BackupTableExport>,
+            source: &mut dyn BackupTableExportSource,
             _: RestoreContext,
         ) -> Result<(), BackupError> {
+            for name in source.table_names() {
+                let _ = source.take_table(&name).await?;
+            }
             Ok(())
         }
         async fn restore_incremental(

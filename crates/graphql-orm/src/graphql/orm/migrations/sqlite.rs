@@ -279,12 +279,13 @@ pub(in crate::graphql::orm) async fn introspect_owned_sqlite_connection_with_int
         let column_rows = sqlx::query(&pragma_table_info)
             .fetch_all(&mut *connection)
             .await?;
+        let column_name = |name: String| DatabaseBackend::Sqlite.raw_name_in_declared_form(&name);
         let mut ordered_keys = column_rows
             .iter()
             .map(|row| {
                 Ok((
                     row.try_get::<i64, _>("pk")?,
-                    row.try_get::<String, _>("name")?,
+                    column_name(row.try_get("name")?),
                 ))
             })
             .collect::<crate::Result<Vec<_>>>()?;
@@ -297,7 +298,7 @@ pub(in crate::graphql::orm) async fn introspect_owned_sqlite_connection_with_int
         let mut columns = column_rows
             .into_iter()
             .map(|row| {
-                let name: String = row.try_get("name")?;
+                let name = column_name(row.try_get("name")?);
                 let sql_type: String = row.try_get("type")?;
                 let nullable = row.try_get::<i64, _>("notnull")? == 0;
                 let default = row
@@ -372,7 +373,7 @@ pub(in crate::graphql::orm) async fn introspect_owned_sqlite_connection_with_int
                 custom_collation |= !index_row
                     .try_get::<String, _>("coll")?
                     .eq_ignore_ascii_case("BINARY");
-                index_columns.push((seqno, name, direction));
+                index_columns.push((seqno, column_name(name), direction));
             }
             index_columns.sort_by_key(|(seqno, ..)| *seqno);
             let column_names = index_columns
@@ -421,7 +422,10 @@ pub(in crate::graphql::orm) async fn introspect_owned_sqlite_connection_with_int
                     .as_deref()
                     .and_then(sqlite_unique_rebuild::index_filter);
                 let parsed = expression.and_then(|expression| {
-                    parse_closed_set_index_predicate(DatabaseBackend::Sqlite, expression)
+                    let mut predicate =
+                        parse_closed_set_index_predicate(DatabaseBackend::Sqlite, expression)?;
+                    predicate.column = column_name(predicate.column);
+                    Some(predicate)
                 });
                 Some(if custom_collation {
                     IndexPredicateModel::opaque_definition(index_sql.ok_or_else(|| {
@@ -444,6 +448,7 @@ pub(in crate::graphql::orm) async fn introspect_owned_sqlite_connection_with_int
                 name: index_name,
                 columns: column_names,
                 column_directions,
+                included_columns: Vec::new(),
                 is_unique: unique,
                 method: IndexMethod::Default,
                 is_spatial: false,
@@ -501,8 +506,8 @@ pub(in crate::graphql::orm) async fn introspect_owned_sqlite_connection_with_int
                 .iter()
                 .map(
                     |(_, source_column, _, target_column, _)| ForeignKeyColumnPairModel {
-                        source_column: source_column.clone(),
-                        target_column: target_column.clone(),
+                        source_column: column_name(source_column.clone()),
+                        target_column: column_name(target_column.clone()),
                     },
                 )
                 .collect();

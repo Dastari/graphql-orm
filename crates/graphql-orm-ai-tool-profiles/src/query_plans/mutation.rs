@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     AiDisclosureSchema, AiError, AiToolDescriptor, AiToolId, AiToolOperationKind,
-    GraphqlExecutionTargetId,
+    GraphqlExecutionTargetId, execution::ValidatedSemanticCatalog,
 };
 
 use super::*;
@@ -56,6 +56,17 @@ impl AiGraphqlMutationCapability {
         self.base.fingerprint()
     }
 
+    /// Returns the fingerprint of this root's model-facing contract
+    /// ([`AiGraphqlQueryCapability::contract_fingerprint`]) and its reviewed
+    /// execution classification. Never execution or approval authority.
+    pub fn contract_fingerprint(&self) -> String {
+        sha256_json(&json!({
+            "version": 1,
+            "contract": self.base.contract_fingerprint(),
+            "execution_policy": self.execution_policy,
+        }))
+    }
+
     /// Returns the exact public Mutation root field.
     pub fn field_name(&self) -> &str {
         self.base.field_name()
@@ -84,6 +95,20 @@ impl AiGraphqlMutationCapability {
     /// Returns the reviewed execution classification.
     pub const fn execution_policy(&self) -> AiMutationExecutionPolicy {
         self.execution_policy
+    }
+
+    /// Compact typed signature of this mutation for the capability broker.
+    ///
+    /// It renders [`Self::compact_argument_schema`] exactly as
+    /// [`AiGraphqlQueryCapability::capability_signature`] renders a query.
+    /// It is model-facing only: plans are still validated against the
+    /// unchanged closed schema and the fingerprint is unaffected.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the compact schema cannot be rendered.
+    pub fn capability_signature(&self) -> Result<crate::AiCapabilitySignature, AiError> {
+        self.base.capability_signature()
     }
 
     /// Returns the public entity this mutation was generated for, when it is
@@ -236,8 +261,7 @@ impl AiGraphqlMutationCapabilityCatalog {
         options: AiGraphqlQueryCapabilityOptions,
     ) -> Result<Self, AiError> {
         validate_public_token(subgraph_id, "subgraph ID")?;
-        semantic_catalog
-            .validate()
+        let shared_semantic_catalog = ValidatedSemanticCatalog::new(semantic_catalog)
             .map_err(|_| configuration_error("semantic catalogue is invalid"))?;
         if finished_sdl.len() > limits.maximum_schema_bytes as usize {
             return Err(configuration_error("finished GraphQL SDL is too large"));
@@ -249,7 +273,6 @@ impl AiGraphqlMutationCapabilityCatalog {
                 semantic_catalog,
             )?,
         );
-        let shared_semantic_catalog = Arc::new(semantic_catalog.clone());
         validate_semantic_entities_against_schema(&schema, semantic_catalog)?;
         let schema_mutation_roots = schema.mutation_root_fields()?;
         let semantic_mutations = semantic_catalog
@@ -286,15 +309,11 @@ impl AiGraphqlMutationCapabilityCatalog {
             .filter(|operation| classified_for_ai(operation))
         {
             let root = schema.mutation_root_field(&operation.field_name)?;
-            if root
-                .arguments
-                .values()
-                .any(|input| schema.input_has_transient(input))
-            {
-                return Err(configuration_error(
-                    "operation takes a transient argument and cannot be an AI capability",
-                ));
-            }
+            schema.check_transient_arguments(
+                schema.operation_root_name(GraphqlOperationKind::Mutation)?,
+                &operation.field_name,
+                root,
+            )?;
         }
         let executable = semantic_mutations
             .into_iter()
