@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.0; `graphql-orm-macros` 0.325.0; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.401.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.0**.
 
+- **No action** (AI 0.412.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
+  refs #506). Decomposes `src/orm_budget.rs` (2,909 -> 23 lines) into a thin
+  Rust 2018+ module root, 12 cohesive private production submodules under
+  `src/orm_budget/`, and split SQLite unit tests with no effective visibility
+  widened and no public Rust API, GraphQL SDL, persistence, or behavioral
+  changes.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04010-to-04120-internal-orm_budget-module-decomposition-506)
+
 - **No action** (router 0.37.0, #1470). Aligns `JwksAuthenticationProvider`
   ML-DSA bearer-token claim and expiry validation under opt-in `--features pqc`
   with the classical JWKS path so standard non-`agql-auth` OIDC/JWT issuers

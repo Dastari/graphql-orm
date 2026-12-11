@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.401.0 to 0.412.0: internal `orm_budget` module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- `src/orm_budget.rs` (2,909 -> 23 lines) is now a thin Rust 2018+ module root
+  with explicit visibility-preserving re-exports (no glob re-exports, no
+  `mod.rs`, no effective visibility widened), 12 cohesive private production
+  submodules under `src/orm_budget/` (`amounts`, `counters`, `periods`,
+  `policy`, `reconcile`, `records`, `reserve`, `service`, `settlement`, `types`,
+  `usage`, `validation`), and a split SQLite unit-test tree
+  (`src/orm_budget/tests.rs` with `reconciliation`, `reservation`, and
+  `support` under `src/orm_budget/tests/`).
+
 ## 0.400.0 to 0.401.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
