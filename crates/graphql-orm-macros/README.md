@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.325.1 stays aligned with
+[ORM 0.325.1](../../MIGRATION.md#03251-document-database-client-tls-key-exchange-1467)
+for the database client TLS key-exchange documentation (#1467; no macro change).
+
 Version 0.325.0 stays aligned with
 [ORM 0.325.0](../../MIGRATION.md#03250-adopt-agql-auth-v0290-and-opt-in-router-pqc-ml-dsa-1462)
 for the workspace `agql-auth` `v0.29.0` upgrade (#1462).

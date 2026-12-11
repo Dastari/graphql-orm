@@ -3,7 +3,7 @@ title: "PostgreSQL RLS"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-11
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -14,6 +14,10 @@ PostgreSQL support includes optional row-level security metadata for generated e
 database-level defense in depth. It does not replace GraphQL authorization: generated resolvers still
 enforce their selected generated auth mode and still evaluate configured entity, row, and field
 policies.
+
+PostgreSQL client connections use SQLx's rustls stack with the `ring` provider, so they negotiate
+classical TLS key exchange only and do not offer hybrid post-quantum `X25519MLKEM768`. See
+[Database client TLS and post-quantum key exchange](backends.md#database-client-tls-and-post-quantum-key-exchange).
 
 ## Entity Attribute
 
