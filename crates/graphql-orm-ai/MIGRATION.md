@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.401.0 to 0.407.0: internal module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, TLS/SSRF and streaming runtime behavior, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or
+API migration is needed.
+
+- `src/providers/chat_completions.rs` (2,251 -> 18 lines) is now a thin Rust
+  2018+ module root with explicit visibility-preserving re-exports (no glob
+  re-exports, no `mod.rs`, no effective visibility widened), four private
+  submodules (`config`, `normalizer`, `provider`, `request`), and dedicated
+  `#[cfg(test)]` test submodules (`tests/{delivery,normalizer,policy,streaming,support}`)
+  under `src/providers/chat_completions/`.
+
 ## 0.400.0 to 0.401.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature

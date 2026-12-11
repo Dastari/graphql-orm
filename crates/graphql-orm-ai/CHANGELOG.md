@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.407.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes `src/providers/chat_completions.rs` (2,251 -> 18
+  lines) into a thin Rust 2018+ module root with explicit visibility-preserving
+  re-exports (no glob re-exports, no `mod.rs`), four cohesive private
+  submodules (`config`, `normalizer`, `provider`, `request`), and dedicated
+  `#[cfg(test)]` test submodules (`tests/{delivery,normalizer,policy,streaming,support}`)
+  under `src/providers/chat_completions/`. No effective visibility widened, and
+  no public Rust API, SemVer, GraphQL SDL, serde, feature-gate, TLS/SSRF,
+  streaming, persistence, or behavioral changes.
+  [Migration](MIGRATION.md#04010-to-04070-internal-module-decomposition-506)
+
 ## Unreleased - 0.401.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

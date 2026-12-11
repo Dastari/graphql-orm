@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.407.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
+splits `src/providers/chat_completions.rs` into a thin Rust 2018+ module root,
+four cohesive private submodules (`config`, `normalizer`, `provider`,
+`request`), and dedicated `#[cfg(test)]` test submodules with no effective
+visibility widened and no public Rust API, GraphQL SDL, persistence, or
+behavioral changes (#506). See the
+[migration guide](MIGRATION.md#04010-to-04070-internal-module-decomposition-506).
+
 AI 0.401.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
 splits six oversized internal modules (`grok_acp_provider/registration`,
 `orm_provider_session/validation`, `orm_provider_session/service`,
