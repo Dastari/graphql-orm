@@ -10,6 +10,20 @@ supersedes: []
 
 # Migration Guide
 
+## 0.401.0 to 0.403.0: internal `entity_references` module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- `src/entity_references.rs` (1,787 -> 67 lines) is now a thin Rust 2018+
+  module root with explicit visibility-preserving re-exports (no glob
+  re-exports, no `mod.rs`, no effective visibility widened), 5 cohesive private
+  production submodules (`delivery`, `dispatch`, `envelopes`, `registry`,
+  `types`), and a dedicated unit-test submodule (`tests`) under
+  `src/entity_references/`.
+
 ## 0.400.0 to 0.401.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature

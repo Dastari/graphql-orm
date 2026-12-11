@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.403.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes `src/entity_references.rs` (1,787 -> 67 lines) into
+  a thin Rust 2018+ module root with explicit visibility-preserving re-exports
+  (no glob re-exports, no `mod.rs`), 5 cohesive private production submodules
+  (`delivery`, `dispatch`, `envelopes`, `registry`, `types`), and a dedicated
+  unit-test submodule (`tests`) under `src/entity_references/`. No effective
+  visibility widened, and no public Rust API, SemVer, GraphQL SDL, serde,
+  feature-gate, persistence, or behavioral changes.
+  [Migration](MIGRATION.md#04010-to-04030-internal-entity_references-module-decomposition-506)
+
 ## Unreleased - 0.401.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
