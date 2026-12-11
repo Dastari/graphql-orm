@@ -73,14 +73,25 @@ Changes merged to main after the latest workspace release.
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.325.1**; **`graphql-orm-macros` 0.325.1**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.404.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.0**.
 
 - **No action** (AI 0.404.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
-  refs #506). Decomposes four more oversized internal modules
-  (`orm_coordinator`, `providers/openai`, `orm_tools`, and `orm_approvals`)
-  into thin Rust 2018+ module roots and cohesive private submodules with no
-  effective visibility widened and no public Rust API, GraphQL SDL,
+  refs #506). Decomposes five more oversized internal modules
+  (`orm_coordinator`, `providers/openai`, `orm_tools`, `orm_approvals`, and
+  `orm_runs`) into thin Rust 2018+ module roots and cohesive private submodules
+  with no effective visibility widened and no public Rust API, GraphQL SDL,
   persistence, or intended behavioral changes. No function was split or
   rewritten and no helper was extracted; the edits beyond moves are
   module-internal `pub(super)` markers, import paths, doc-link targets, one
-  test-fixture path and the heartbeat test's `include!` path.
+  test-fixture path and the heartbeat test's `include!` path. Log targets:
+  `tracing` events without an explicit target now report the new submodule
+  path, for example `graphql_orm_ai::orm_runs::lifecycle::claim` instead of
+  `graphql_orm_ai::orm_runs`. The affected modules are `orm_runs` (two
+  `claim_next` warnings), `orm_coordinator` (one warning, now
+  `graphql_orm_ai::orm_coordinator::execution`) and, from 0.403.0,
+  `orm_supervised_coordinator` (one warning, now
+  `graphql_orm_ai::orm_supervised_coordinator::lifecycle`); the other
+  decomposed modules emit no `tracing` events. Filters that match by crate or
+  module prefix still work; only a filter on an exact module path needs
+  updating, so this stays **No action** for hosts that filter by crate or
+  module prefix.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04030-to-04040-internal-module-decomposition-506)
 
 - **No action** (AI 0.403.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,

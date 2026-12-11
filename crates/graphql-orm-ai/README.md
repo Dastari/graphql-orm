@@ -11,13 +11,19 @@ supersedes: []
 # graphql-orm-ai
 
 AI 0.404.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
-splits four more oversized internal modules (`orm_coordinator`,
-`providers/openai`, `orm_tools`, and `orm_approvals`) into thin Rust 2018+ module
-roots and cohesive private submodules with no effective visibility widened and no
-public Rust API, GraphQL SDL, persistence, or intended behavioral changes (#506).
-No function was split or rewritten and no helper was extracted; the edits beyond
-moves are module-internal `pub(super)` markers, import paths, doc-link targets,
-one test-fixture path and the heartbeat test's `include!` path, all listed in the
+splits five more oversized internal modules (`orm_coordinator`,
+`providers/openai`, `orm_tools`, `orm_approvals`, and `orm_runs`) into thin Rust
+2018+ module roots and cohesive private submodules with no effective visibility
+widened and no public Rust API, GraphQL SDL, persistence, or intended behavioral
+changes (#506). No function was split or rewritten and no helper was extracted;
+the edits beyond moves are module-internal `pub(super)` markers, import paths,
+doc-link targets, one test-fixture path and the heartbeat test's `include!`
+path, all listed in the migration guide. `tracing` events without an explicit
+target now report the new submodule path (for example
+`graphql_orm_ai::orm_runs::lifecycle::claim` instead of
+`graphql_orm_ai::orm_runs`; also `orm_coordinator` and, from 0.403.0,
+`orm_supervised_coordinator`), so filters on an exact module path need
+updating while crate and module-prefix filters still match. See the
 [migration guide](MIGRATION.md#04030-to-04040-internal-module-decomposition-506).
 
 AI 0.403.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
