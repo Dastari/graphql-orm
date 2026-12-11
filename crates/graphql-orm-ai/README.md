@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.420.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
+splits the oversized internal `orm_approvals` module into a thin Rust 2018+
+module root and cohesive private submodules with no effective visibility
+widened and no public Rust API, GraphQL SDL, persistence, or behavioral
+changes (#506). See the
+[migration guide](MIGRATION.md#04020-to-04200-internal-module-decomposition-of-orm_approvals-506).
+
 AI 0.402.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
 splits six more oversized internal modules (`orm_proposals`,
 `providers/ollama`, `entity_references`, `tools`, `providers/chat_completions`,

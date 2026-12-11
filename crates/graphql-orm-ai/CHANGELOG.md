@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.420.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes one oversized module into a thin Rust 2018+
+  module root with explicit visibility-preserving re-exports (no glob
+  re-exports, no `mod.rs`) and cohesive private submodules:
+  - `src/orm_approvals.rs` (6,139 -> 29 lines) is now a thin module root over 11 private production submodules (`binding`, `consume`, `context`, `decisions`, `limits`, `outcomes`, `request`, `service`, `wait_policy`, `wait_reconciliation`, `wait_snapshot`) and a `#[cfg(all(test, feature = "sqlite"))]` `unit_tests` submodule with 8 test files (`access`, `lifecycle`, `listing`, `principals`, `restore`, `support`, `wait_closure`, `wait_reconciliation`) under `src/orm_approvals/`. No file exceeds 673 lines.
+  The only non-move edits are visibility changes confined to the `src/orm_approvals/` tree (`pub(super)` on previously private fields, methods, functions, types, constants and test helpers that sibling submodules now share) and `map_protection`, declared `pub(crate)` in `binding.rs` and re-exported `pub(super)` from the root so its effective visibility is unchanged. No helper was extracted, and no logic, SQL, error text, check ordering, attribute, derive or doc comment changed.
+  No public Rust API, SemVer, GraphQL SDL, serde, feature-gate, authorization,
+  approval-decision, persistence, or behavioral changes.
+  [Migration](MIGRATION.md#04020-to-04200-internal-module-decomposition-of-orm_approvals-506)
+
 ## Unreleased - 0.402.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

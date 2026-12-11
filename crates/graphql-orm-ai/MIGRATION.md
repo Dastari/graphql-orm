@@ -10,6 +10,16 @@ supersedes: []
 
 # Migration Guide
 
+## 0.402.0 to 0.420.0: internal module decomposition of orm_approvals (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- `src/orm_approvals.rs` (6,139 -> 29 lines) is now a thin module root over 11 private production submodules (`binding`, `consume`, `context`, `decisions`, `limits`, `outcomes`, `request`, `service`, `wait_policy`, `wait_reconciliation`, `wait_snapshot`) and a `#[cfg(all(test, feature = "sqlite"))]` `unit_tests` submodule with 8 test files (`access`, `lifecycle`, `listing`, `principals`, `restore`, `support`, `wait_closure`, `wait_reconciliation`) under `src/orm_approvals/`. No file exceeds 673 lines.
+- The only non-move edits are visibility changes confined to the `src/orm_approvals/` tree (`pub(super)` on previously private fields, methods, functions, types, constants and test helpers that sibling submodules now share) and `map_protection`, declared `pub(crate)` in `binding.rs` and re-exported `pub(super)` from the root so its effective visibility is unchanged. No helper was extracted, and no logic, SQL, error text, check ordering, attribute, derive or doc comment changed.
+
 ## 0.401.0 to 0.402.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
