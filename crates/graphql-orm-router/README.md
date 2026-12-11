@@ -10,6 +10,18 @@ supersedes: []
 
 # graphql-orm-router
 
+Version 0.36.0 adopts published `agql-auth` `v0.29.0` (commit
+`b2083ad02642e9b338e85f71cb56ae620e4d716d`, with `pqc` off by default) and adds
+the opt-in `pqc` Cargo feature (`pqc = ["auth-agql", "agql-auth/pqc"]`) for RFC
+9964 ML-DSA (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`) bearer-token and signed
+role-scope catalogue verification alongside classical keys (#1462). Default and
+`auth-agql` builds pull zero `ml-dsa` crates; configuring an ML-DSA algorithm
+without `pqc` fails closed with `InvalidConfiguration`, while mixed RS256 + AKP
+JWKS documents continue to verify RS256 tokens. The opt-in `pqc` backend uses
+RustCrypto `ml-dsa` 0.1.3 via `agql-auth/pqc`, which is **not independently
+audited and not FIPS 140-validated**. See
+[MIGRATION.md](MIGRATION.md#0350-to-0360-adopt-agql-auth-v0290-and-opt-in-pqc-ml-dsa-verification-1462).
+
 Version 0.35.0 enables `rustls/prefer-post-quantum` so all outbound router TLS
 clients (schema fetches, JWKS fetches, byte-route upstreams, pinned clients,
 and Hive subgraph clients) prefer hybrid post-quantum `X25519MLKEM768` key

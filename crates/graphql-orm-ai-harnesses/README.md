@@ -3,12 +3,18 @@ title: "graphql-orm-ai-harnesses"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # `graphql-orm-ai-harnesses`
+
+Version 0.8.0 adopts published `agql-auth` `v0.29.0` (commit
+`b2083ad02642e9b338e85f71cb56ae620e4d716d`, with `pqc` off by default)
+alongside `graphql-orm-ai` `0.400.0` (#1462). Hosts that pass Auth types must
+adopt the same `agql-auth` Git tag.
+[Migration guide](MIGRATION.md#080-adopt-agql-auth-v0290-1462).
 
 Version 0.7.0 uses published `agql-auth` `v0.28.1` (commit
 `1ea36861b9d0e553524dbfde36fb170d181d4045`) alongside `graphql-orm-ai` 0.398.0

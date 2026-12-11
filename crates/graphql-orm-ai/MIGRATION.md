@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.399.0 to 0.400.0: adopt `agql-auth` `v0.29.0` (#1462)
+
+**Action needed** in `graphql-orm-ai` `0.400.0` for hosts with direct
+`agql-auth` dependencies. No database, GraphQL SDL, or AI schema-module
+migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`).
+
+- Align direct `agql-auth` dependencies on `tag = "v0.29.0", version = "0.29.0"`
+  (commit `b2083ad02642e9b338e85f71cb56ae620e4d716d`, `pqc` off by default)
+  alongside `graphql-orm` `0.325.0`, and refresh all lockfiles.
+- Update any host callsites affected by `agql-auth`'s `0.28.x -> 0.29.0`
+  public-API cleanup (`jsonwebtoken` types removed in favor of
+  `agql_auth::JwsAlgorithm` / `VerificationKey` / `ResolvedKey::new`,
+  `#[non_exhaustive]` `JwtSigningConfig`,
+  `JwtVerificationKey::public_key_pem() -> Option<&str>`).
+
+[Workspace migration guide](../../MIGRATION.md#03250-adopt-agql-auth-v0290-and-opt-in-router-pqc-ml-dsa-1462)
+
 ## 0.398.1 to 0.399.0: prefer hybrid post-quantum `X25519MLKEM768` TLS key exchange (#1463)
 
 **No action.** No public Rust API, GraphQL SDL, or persistence changes; no

@@ -11,8 +11,8 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'crates/graphql-orm/tests/fixtures/graphql-features/Cargo.toml'
-AUTH_REV = '1ea36861b9d0e553524dbfde36fb170d181d4045'
-AUTH_TAG = 'v0.28.1'
+AUTH_REV = 'b2083ad02642e9b338e85f71cb56ae620e4d716d'
+AUTH_TAG = 'v0.29.0'
 AUTH_SOURCE = f'https://github.com/Dastari/agql-auth.git?tag={AUTH_TAG}'
 FORBIDDEN = {'default', 'email-validator', 'graphiql', 'playground', 'tempfile'}
 
@@ -95,7 +95,7 @@ def main() -> None:
             assert auth, (name, 'missing Auth')
             for version, source in auth:
                 url, _, short = source.partition('#')
-                assert version == '0.28.1' and url == AUTH_SOURCE, (name, auth)
+                assert version == '0.29.0' and url == AUTH_SOURCE, (name, auth)
                 assert len(short) >= 7 and AUTH_REV.startswith(short), (name, auth)
         else:
             assert not auth, (name, 'unexpected Auth', auth)
@@ -139,7 +139,7 @@ def main() -> None:
         auth = [p for p in packages if p['name'] == 'agql-auth']
         if not auth:
             continue
-        assert len(auth) == 1 and auth[0]['version'] == '0.28.1', (lock, auth)
+        assert len(auth) == 1 and auth[0]['version'] == '0.29.0', (lock, auth)
         assert auth[0]['source'] == f'git+{AUTH_SOURCE}#{AUTH_REV}', (lock, auth)
     if args.output:
         (args.output / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
