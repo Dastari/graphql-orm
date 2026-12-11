@@ -10,6 +10,28 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
+## 0.36.0 to 0.37.0: align ML-DSA JWKS bearer claim and expiry validation with classical path (#1470)
+
+**No action.** Non-breaking minor release. Refresh the consumer lockfile with
+`graphql-orm-router` `0.37.0`.
+
+- Under `--features pqc`, `JwksAuthenticationProvider` now verifies RFC 9964
+  ML-DSA (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`) bearer tokens against the same
+  standard RFC 7519 claim profile as classical JWKS keys (`iss`, `sub`, `aud`,
+  `exp`, optional `nbf` with configured `leeway`, standard `scope` / opt-in
+  legacy `scopes`, and optional `authorization_roles` expansion) instead of
+  requiring `agql-auth`-specific claims (`iat`, UUID `sid`, `roles`, access
+  `typ`/`purpose`). Both `agql-auth`-issued ML-DSA tokens and standard
+  non-`agql-auth` OIDC/JWT ML-DSA tokens authenticate cleanly from one mixed
+  JWKS.
+- Expired ML-DSA bearer tokens now report the explicit `"bearer credential is
+  expired"` detail, matching expired classical tokens.
+- `pqc` remains opt-in and OFF by default (default and `auth-agql` builds pull
+  zero `ml-dsa` crates). Deployments requiring strict `agql-auth` access-token
+  claim semantics (`sid`, `iat`, `typ`/`purpose`, `cnf`) continue to use
+  `AgqlAuthenticationProvider`; signed role-scope catalogues continue to verify
+  through `agql-auth`.
+
 ## 0.35.0 to 0.36.0: adopt `agql-auth` `v0.29.0` and opt-in `pqc` ML-DSA verification (#1462)
 
 **Action needed** in `graphql-orm-router` `0.36.0` for hosts enabling

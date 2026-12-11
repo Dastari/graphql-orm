@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm-router"
-version = "0.36.0"
+version = "0.37.0"
 edition = "2024"
 description = "Federated GraphQL router for graphql-orm and project-neutral subgraphs"
 license = "MIT"
@@ -15,10 +15,9 @@ method = "git-full-revision"
 default = []
 auth-agql = ["dep:agql-auth", "dep:time"]
 # Opt-in RFC 9964 ML-DSA (FIPS 204) JWT and role-scope catalogue verification.
-# Off by default: delegates to `agql-auth`'s `pqc` feature backed by RustCrypto
-# `ml-dsa` 0.1.3, which has not had an independent audit and is not FIPS 140
-# validated.
-pqc = ["auth-agql", "agql-auth/pqc"]
+# Off by default: uses `agql-auth/pqc` and the same RustCrypto `ml-dsa` 0.1.3
+# crate (which has not had an independent audit and is not FIPS 140 validated).
+pqc = ["auth-agql", "agql-auth/pqc", "dep:ml-dsa"]
 
 [dependencies]
 agql-auth = { workspace = true, optional = true }
@@ -34,6 +33,7 @@ graphql-composition = { workspace = true }
 graphql-orm-router-protocol = { workspace = true }
 hive-router = { workspace = true }
 jsonwebtoken = { workspace = true }
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc"], optional = true }
 opentelemetry = { version = "=0.32.0", default-features = false, features = ["metrics"] }
 reqwest = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }

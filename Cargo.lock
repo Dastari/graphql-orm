@@ -3340,7 +3340,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-router"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "agql-auth",
  "arc-swap",
@@ -3353,6 +3353,7 @@ dependencies = [
  "graphql-orm-router-protocol",
  "hive-router",
  "jsonwebtoken 12.0.0",
+ "ml-dsa",
  "opentelemetry",
  "proptest",
  "rcgen",
