@@ -3,12 +3,18 @@ title: graphql-orm-router
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-11
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router
+
+Version 0.35.0 enables `rustls/prefer-post-quantum` so all outbound router TLS
+clients (schema fetches, JWKS fetches, byte-route upstreams, pinned clients,
+and Hive subgraph clients) prefer hybrid post-quantum `X25519MLKEM768` key
+exchange with classical `X25519` fallback (#1463). See
+[MIGRATION.md](MIGRATION.md#0340-to-0350-prefer-hybrid-post-quantum-x25519mlkem768-tls-key-exchange-1463).
 
 Version 0.34.0 updates the optional `auth-agql` feature to published `agql-auth`
 `v0.28.1` (commit `1ea36861b9d0e553524dbfde36fb170d181d4045`, zero breaking API

@@ -3,7 +3,7 @@ title: "AI configuration and limits catalogue"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-11
 review_by: 2027-06-09
 supersedes: []
 ---
@@ -24,9 +24,9 @@ authority.
 | `postgres` | No | PostgreSQL schema and runtime lane. |
 | `mssql` | No | Durable AI services on an [externally provisioned SQL Server schema](backend-capability-matrix.md#sql-server-deployment) using `native-tls`. |
 | `mssql-rustls` | No | Durable AI services on an [externally provisioned SQL Server schema](backend-capability-matrix.md#sql-server-deployment) using `rustls` with `ring` (mutually exclusive with `mssql`). |
-| `provider-openai`, `provider-anthropic`, `provider-xai`, `provider-ollama`, `provider-openai-compatible`, `provider-chat-completions` | No | Explicit provider adapters with the rustls/aws-lc-rs TLS stack; each still needs host egress, secret, and budget policy. |
+| `provider-openai`, `provider-anthropic`, `provider-xai`, `provider-ollama`, `provider-openai-compatible`, `provider-chat-completions` | No | Explicit provider adapters with the rustls/aws-lc-rs TLS stack (`prefer-post-quantum`, offering hybrid `X25519MLKEM768` first with classical fallback); each still needs host egress, secret, and budget policy. |
 | `provider-openai-core`, `provider-anthropic-core`, `provider-xai-core`, `provider-ollama-core`, `provider-openai-compatible-core`, `provider-chat-completions-core` | No | The same adapters without a TLS stack; combine with exactly one `provider-tls-*` feature. |
-| `provider-tls-aws-lc`, `provider-tls-ring`, `provider-tls-native` | No | Provider HTTP TLS stack: rustls with aws-lc-rs, rustls with an explicit `ring` provider and the platform verifier, or the platform's native TLS. Exactly one is required by any adapter. |
+| `provider-tls-aws-lc`, `provider-tls-ring`, `provider-tls-native` | No | Provider HTTP TLS stack: rustls with aws-lc-rs and `prefer-post-quantum` (`X25519MLKEM768` preferred, recommended), rustls with an explicit `ring` provider and the platform verifier (cannot negotiate post-quantum key exchange), or the platform's native TLS. Exactly one is required by any adapter. |
 | `local-harness` | No | Installed, deployment-sandboxed JSON-lines driver; never a generic subprocess launcher. |
 | `provider-codex-app-server` | No | Experimental local Codex/app-server boundary; deployment owns installation, sandboxing, and credentials. |
 | `tool-media-image` | No | Opt-in JPEG/PNG decoding and validation (`image`) for protected tool-result images; disabled builds fail fast at startup (`AiError::InvalidConfiguration`) if media tools or resolvers are registered and fail closed with `AiError::Forbidden` at runtime. |
@@ -44,9 +44,13 @@ too; any other value fails the build. These variables replaced the
 
 ### Provider TLS stack
 
-Each `provider-*` feature keeps today's stack, rustls with the aws-lc-rs crypto
-provider, which builds `aws-lc-sys` (C and cmake). A host that already ships a
-different stack selects `-core` adapters and exactly one TLS feature instead:
+Each `provider-*` feature uses `provider-tls-aws-lc` (rustls with the
+`aws-lc-rs` crypto provider and `rustls/prefer-post-quantum`), which offers the
+hybrid post-quantum `X25519MLKEM768` key exchange group first and falls back to
+classical `X25519` when a server does not support it. This is the recommended
+TLS stack for provider egress (it builds `aws-lc-sys`, which needs C and
+cmake). A host that must ship a different stack selects `-core` adapters and
+exactly one TLS feature instead:
 
 ```toml
 graphql-orm-ai = { workspace = true, features = [
@@ -59,10 +63,13 @@ graphql-orm-ai = { workspace = true, features = [
 `provider-tls-ring` builds each provider client from an explicit `ring`
 `CryptoProvider` and the platform certificate verifier. It never reads or
 installs the process-wide default rustls provider, so a host's own default is
-unaffected. Zero or several `provider-tls-*` features with an adapter fail at
-compile time. `scripts/check-ai-provider-tls.sh` verifies, for the Linux,
-Windows and macOS targets, that this crate's ring build contains no
-`aws-lc-rs`, `aws-lc-sys`, `quinn` or `jni`.
+unaffected. Because `ring` has no ML-KEM implementation, `provider-tls-ring`
+**cannot negotiate post-quantum key exchange (`X25519MLKEM768`)** and negotiates
+classical key exchange only; prefer `provider-tls-aws-lc` whenever hybrid
+post-quantum TLS key exchange is desired. Zero or several `provider-tls-*`
+features with an adapter fail at compile time. `scripts/check-ai-provider-tls.sh`
+verifies, for the Linux, Windows and macOS targets, that this crate's ring build
+contains no `aws-lc-rs`, `aws-lc-sys`, `quinn` or `jni`.
 
 The ring stack verifies servers with the operating system's certificate store
 (`rustls-platform-verifier`). On Linux that store must be installed in the

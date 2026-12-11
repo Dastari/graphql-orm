@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -71,6 +71,21 @@ changelog to decide.
 Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.324.0**; **`graphql-orm-macros` 0.324.0**; **`graphql-orm-operation-catalog` 0.24.0**; **`graphql-orm-storage` 0.34.0**; **`graphql-orm-backup` 0.44.0**; **`graphql-orm-ai-tool-profiles` 0.53.0**; **`graphql-orm-ai` 0.398.0**; **`graphql-orm-ai-harnesses` 0.7.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.34.0**.
+
+- **No action** (AI 0.399.0, storage 0.35.0, router 0.35.0, #1463). Enables
+  `rustls/prefer-post-quantum` across the workspace's `aws-lc-rs` TLS client
+  paths (`graphql-orm-ai` `provider-tls-aws-lc`, `graphql-orm-storage` `s3`,
+  and `graphql-orm-router` outbound clients) so TLS 1.3 handshakes prefer
+  hybrid post-quantum `X25519MLKEM768` key exchange with classical `X25519`
+  fallback. Preserves `provider-tls-ring` (`aws-lc`-free) and
+  `provider-tls-native` (`rustls`-free) builds, documents that
+  `provider-tls-ring` cannot negotiate post-quantum key exchange (`ring` has no
+  ML-KEM; `provider-tls-aws-lc` is recommended), and adds in-process loopback
+  TLS regression tests. No database or AI schema-module migration is needed
+  (`AI_SCHEMA_MODULE_VERSION` remains `0.92.0`).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#03980-to-03990-prefer-hybrid-post-quantum-x25519mlkem768-tls-key-exchange-1463) ·
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0340-to-0350-prefer-hybrid-post-quantum-x25519mlkem768-tls-key-exchange-1463) ·
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0340-to-0350-prefer-hybrid-post-quantum-x25519mlkem768-tls-key-exchange-1463)
 
 - **Action needed** (ORM/macros 0.324.0, operation catalog 0.24.0, storage
   0.34.0, backup 0.44.0, AI tool profiles 0.53.0, AI 0.398.0, AI harnesses

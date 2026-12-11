@@ -3,12 +3,22 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.399.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
+enables `rustls/prefer-post-quantum` under `provider-tls-aws-lc` so outbound
+provider TLS clients prefer hybrid post-quantum `X25519MLKEM768` key exchange
+with classical `X25519` fallback (#1463). `provider-tls-ring` remains free of
+`aws-lc-rs`, but cannot negotiate post-quantum key exchange because `ring` has
+no ML-KEM implementation; prefer `provider-tls-aws-lc` when post-quantum TLS
+key exchange is required. See the
+[migration guide](MIGRATION.md#03980-to-03990-prefer-hybrid-post-quantum-x25519mlkem768-tls-key-exchange-1463)
+and [TLS stack configuration](docs/configuration.md#provider-tls-stack).
 
 AI 0.398.0 (**Action needed**; `AI_SCHEMA_MODULE_VERSION` advances from
 `0.91.0` to `0.92.0`) promotes the `next/breaking` batch onto `main` `0.397.0`

@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm-router"
-version = "0.34.0"
+version = "0.35.0"
 edition = "2024"
 description = "Federated GraphQL router for graphql-orm and project-neutral subgraphs"
 license = "MIT"
@@ -31,6 +31,7 @@ hive-router = { workspace = true }
 jsonwebtoken = { workspace = true }
 opentelemetry = { version = "=0.32.0", default-features = false, features = ["metrics"] }
 reqwest = { workspace = true }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -57,5 +58,6 @@ todo = "warn"
 
 [dev-dependencies]
 proptest = { workspace = true }
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
 sha1 = { workspace = true }
 time = "0.3"

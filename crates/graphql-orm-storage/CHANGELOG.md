@@ -3,12 +3,23 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-11
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.35.0
+
+- **No action (#1463):** Explicitly enables `rustls/prefer-post-quantum` under
+  the optional `s3` feature so `S3StorageBackend`'s `aws-lc-rs` TLS client
+  declares hybrid post-quantum `X25519MLKEM768` key-exchange preference
+  directly (independent of transitive SDK feature defaults) while retaining
+  classical `X25519` fallback, and adds in-process loopback TLS regression
+  tests verifying both `X25519MLKEM768` negotiation and `X25519` fallback.
+  `local`, `smb`, and `azure` builds remain free of `rustls`.
+  [Migration](MIGRATION.md#0340-to-0350-prefer-hybrid-post-quantum-x25519mlkem768-tls-key-exchange-1463)
 
 ## Unreleased - 0.34.0 (breaking release)
 

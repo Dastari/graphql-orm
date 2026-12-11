@@ -3,12 +3,18 @@ title: "graphql-orm-storage"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-11
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # graphql-orm-storage
+
+Version 0.35.0 explicitly enables `rustls/prefer-post-quantum` under the `s3`
+feature so `S3StorageBackend` prefers hybrid post-quantum `X25519MLKEM768` TLS
+key exchange with classical `X25519` fallback, and adds in-process loopback TLS
+regression tests (#1463). No public API changes.
+[Migration](MIGRATION.md#0340-to-0350-prefer-hybrid-post-quantum-x25519mlkem768-tls-key-exchange-1463).
 
 Version 0.34.0 combines 0.30.0's zeroized S3 secret with main's 0.32.0
 `missing_docs` lint restoration and 0.33.0 local multipart commit batching and

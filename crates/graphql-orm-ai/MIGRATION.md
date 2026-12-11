@@ -3,12 +3,29 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.398.0 to 0.399.0: prefer hybrid post-quantum `X25519MLKEM768` TLS key exchange (#1463)
+
+**No action.** No public Rust API, GraphQL SDL, or persistence changes; no
+schema or data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains
+`"0.92.0"`).
+
+- `provider-tls-aws-lc` (and every `provider-*` feature that enables it) now
+  enables `rustls/prefer-post-quantum` so outbound provider HTTPS clients offer
+  hybrid post-quantum `X25519MLKEM768` key exchange first and fall back to
+  classical `X25519` against servers that do not support it.
+- `provider-tls-ring` continues to build without `aws-lc-rs` or `aws-lc-sys`,
+  and `provider-tls-native` continues to build without `rustls`. Because `ring`
+  has no ML-KEM implementation, `provider-tls-ring` **cannot negotiate
+  post-quantum key exchange (`X25519MLKEM768`)**; hosts that want hybrid
+  post-quantum TLS key exchange should select `provider-tls-aws-lc` (or the
+  default `provider-*` features).
 
 ## 0.398.0: promote `next/breaking` with `agql-auth` `v0.28.1` and schema module `0.92.0` (#1119)
 
