@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.398.1"
+version = "0.399.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -2726,7 +2726,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-router"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "arc-swap",
  "base64 0.22.1",
@@ -2741,6 +2741,7 @@ dependencies = [
  "opentelemetry",
  "reqwest 0.13.5",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2762,7 +2763,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-storage"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "async-trait",
  "bytes",

@@ -3,12 +3,27 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.399.0
+
+- **No action (#1463):** Enables `rustls/prefer-post-quantum` under
+  `provider-tls-aws-lc` (and every default `provider-*` feature that activates
+  it) so outbound provider TLS clients offer hybrid post-quantum
+  `X25519MLKEM768` key exchange first while retaining classical `X25519`
+  fallback. Keeps `provider-tls-ring` free of `aws-lc-rs` / `aws-lc-sys` and
+  `provider-tls-native` free of `rustls`, documents that `provider-tls-ring`
+  cannot negotiate post-quantum key exchange (`ring` has no ML-KEM
+  implementation; `provider-tls-aws-lc` is recommended), and adds in-process
+  loopback TLS regression tests for `X25519MLKEM768` preference and `X25519`
+  fallback. No schema or data migration is needed (`AI_SCHEMA_MODULE_VERSION`
+  remains `"0.92.0"`).
+  [Migration](MIGRATION.md#03981-to-03990-prefer-hybrid-post-quantum-x25519mlkem768-tls-key-exchange-1463)
 
 ## Unreleased - 0.398.1
 

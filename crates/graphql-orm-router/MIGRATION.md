@@ -3,12 +3,27 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-11
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.34.0 to 0.35.0: prefer hybrid post-quantum `X25519MLKEM768` TLS key exchange (#1463)
+
+**No action.** No public API or configuration changes. Refresh the consumer
+lockfile with `graphql-orm-router` `0.35.0`.
+
+- `graphql-orm-router` now enables `rustls/prefer-post-quantum` with
+  `aws-lc-rs`, so all outbound router TLS clients (schema fetches, JWKS
+  fetches, byte-route upstream calls, pinned dynamic clients, and Hive subgraph
+  HTTP/WebSocket clients initialized through
+  `hive_router::init_rustls_crypto_provider`) prefer hybrid post-quantum
+  `X25519MLKEM768` key exchange and fall back cleanly to classical `X25519`
+  against servers that do not support it.
+- The router's own public, administrative, and Prometheus listeners continue to
+  bind plain HTTP behind deployment-owned TLS termination.
 
 ## 0.34.0: adopt `agql-auth` `v0.28.1` (#1119)
 

@@ -3,12 +3,23 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-11
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.34.0 to 0.35.0: prefer hybrid post-quantum `X25519MLKEM768` TLS key exchange (#1463)
+
+**No action.** No public API or stored data format changes. Refresh the
+consumer lockfile with storage `0.35.0`.
+
+- The optional `s3` feature now explicitly enables `rustls/prefer-post-quantum`
+  alongside `aws-lc-rs` so `S3StorageBackend` prefers hybrid post-quantum
+  `X25519MLKEM768` key exchange over HTTPS with classical `X25519` fallback
+  without relying solely on transitive SDK feature defaults. `local`-only,
+  `smb`-only, and `azure`-only feature selections do not pull `rustls`.
 
 ## 0.34.0: sync main 0.33.0 into the breaking release
 

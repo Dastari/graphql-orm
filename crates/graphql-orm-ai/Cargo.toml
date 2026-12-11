@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm-ai"
-version = "0.398.1"
+version = "0.399.0"
 edition = "2024"
 authors = ["Toby Martin <toby@dastari.net>"]
 description = "Project-agnostic AI agent runtime for graphql-orm applications"
@@ -45,10 +45,19 @@ provider-ollama-core = ["dep:base64", "dep:reqwest"]
 provider-openai-compatible-core = ["dep:base64", "dep:reqwest"]
 provider-chat-completions-core = ["dep:reqwest"]
 # Provider HTTP TLS stacks; exactly one is required by any adapter.
-provider-tls-aws-lc = ["reqwest?/rustls"]
+# `provider-tls-aws-lc` enables rustls `prefer-post-quantum` (`X25519MLKEM768`).
+# `provider-tls-ring` uses `ring`, which has no ML-KEM implementation and
+# cannot negotiate post-quantum key exchange; prefer `provider-tls-aws-lc`.
+provider-tls-aws-lc = [
+  "reqwest?/rustls",
+  "dep:rustls",
+  "rustls?/aws-lc-rs",
+  "rustls?/prefer-post-quantum",
+]
 provider-tls-ring = [
   "reqwest?/rustls-no-provider",
   "dep:rustls",
+  "rustls?/ring",
   "dep:rustls-platform-verifier",
 ]
 provider-tls-native = ["reqwest?/native-tls"]
@@ -76,7 +85,7 @@ hmac = { version = "0.12", optional = true }
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-fat", "tzdb-bundle-always"] }
 jsonschema = { version = "0.47", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["http2", "json", "stream"], optional = true }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"], optional = true }
 rustls-platform-verifier = { version = "0.7", optional = true }
 rust_decimal = { workspace = true }
 secrecy = "0.10"
