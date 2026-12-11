@@ -10,6 +10,24 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.402.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes six oversized modules into thin Rust 2018+ module
+  roots with explicit visibility-preserving re-exports (no glob re-exports, no
+  `mod.rs`) and cohesive private submodules:
+  - `src/orm_proposals.rs` (1,510 -> 16 lines): 6 private production submodules (`outcome`, `review`, `service`, `staging`, `types`, `validation`) and 2 `#[cfg(all(test, feature = "sqlite"))]` test submodules (`tests`, `tests_support`) under `src/orm_proposals/`.
+  - `src/providers/ollama.rs` (1,885 -> 10 lines): 3 private submodules (`provider`, `request`, `stream`) and a `#[cfg(test)]` `tests` submodule (`tests/{fixtures,provider,stream}.rs`) under `src/providers/ollama/`.
+  - `src/entity_references.rs` (1,787 -> 67 lines): 5 private production submodules (`delivery`, `dispatch`, `envelopes`, `registry`, `types`) and a `#[cfg(test)]` `tests` submodule under `src/entity_references/`.
+  - `src/tools.rs` (2,163 -> 19 lines): 6 private submodules (`authorization`, `capabilities`, `catalog`, `registration`, `target_policy`, `validation`) and a `#[cfg(test)]` `tests` submodule under `src/tools/`.
+  - `src/providers/chat_completions.rs` (2,251 -> 18 lines): 4 private submodules (`config`, `normalizer`, `provider`, `request`) and `#[cfg(test)]` test submodules (`tests/{delivery,normalizer,policy,streaming,support}.rs`) under `src/providers/chat_completions/`.
+  - `src/orm_context_compaction.rs` (2,065 -> 20 lines): 5 private production submodules (`prepare`, `service`, `storage`, `types`, `validation`) and `#[cfg(test)]` submodules (`test_support`, `tests`) under `src/orm_context_compaction/`.
+  No effective visibility widened, and no public Rust API, SemVer, GraphQL SDL,
+  serde, feature-gate, authorization, TLS/SSRF, streaming, persistence, or
+  behavioral changes. Supersedes the separate decomposition PRs #1474, #1475,
+  #1476, #1477, #1478 and #1479.
+  [Migration](MIGRATION.md#04010-to-04020-internal-module-decomposition-506)
+
 ## Unreleased - 0.401.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
