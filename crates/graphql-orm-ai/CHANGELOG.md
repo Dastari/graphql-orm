@@ -10,6 +10,30 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.422.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes `src/orm_runs.rs` (12,382 -> 65 lines) into a thin
+  Rust 2018+ module root with explicit re-exports (no glob re-exports, no
+  `mod.rs`) and cohesive private submodules under `src/orm_runs/`:
+  `approval_handoff/{claim,reconcile}`,
+  `approvals/{consume,request}`,
+  `checkpoints/{adoption,context,coordinator,provider_output}`,
+  `dependents/{approvals,candidates,close,dispatch,quarantine}`,
+  `events/{metadata,proposal,stream_events,terminal,ui_intent}`, `fencing`,
+  `lifecycle/{claim,completion,lease,service}`, `prepared`,
+  `recovery/{budget_settlement,classification,filtering,lease_recovery,progress}`,
+  `tool_calls/{finish,native_approvals,start}`, and `types`.
+  The existing `native_checkpoints` and `tool_media` submodules keep their
+  bodies and only replace `use super::*` with explicit imports. Inline tests move
+  to `checkpoint_parity`, `tests_support`, and `tests_{completion,lifecycle,
+  native_approvals,native_checkpoints,recovery,recovery_policy}`.
+  Every item is a pure move: no function was split and no helper was extracted.
+  Three private doc links now name the moved item's path. No visibility widens
+  beyond `orm_runs`, and there are no public Rust API, SemVer, GraphQL SDL,
+  feature-gate, leasing, fencing, persistence, or behavioral changes.
+  [Migration](MIGRATION.md#04020-to-04220-internal-module-decomposition-of-orm_runs-506)
+
 ## Unreleased - 0.402.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

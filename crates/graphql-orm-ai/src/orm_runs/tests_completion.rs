@@ -6,11 +6,9 @@ use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionError, Tran
 use time::Duration;
 
 use super::checkpoint_parity::{Fixture, attempt_outcomes, fixture, run_record, seed_queued};
+use super::events::TERMINAL_EVENT_METADATA_FORMAT_V2;
 use super::tests_support::{inbox_events, session_events};
-use super::{
-    AiRunCompletion, TERMINAL_EVENT_METADATA_FORMAT_V2, canonical_second,
-    open_terminal_event_metadata, retry_transaction,
-};
+use super::{AiRunCompletion, canonical_second, open_terminal_event_metadata, retry_transaction};
 use crate::orm_support::map_transaction;
 use crate::persistence::{
     AiSessionRecord, AiSessionRecordWhereInput, AiStoredProviderResponseRecord,

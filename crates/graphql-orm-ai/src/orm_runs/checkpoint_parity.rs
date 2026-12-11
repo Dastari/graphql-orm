@@ -15,9 +15,10 @@ use graphql_orm::graphql::orm::{OrmSchemaModule, TransactionMode};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use super::fencing::retry_backoff_delay;
 use super::{
     AiRunServiceLimits, OrmAiRunService, PreparedProviderBlock, PreparedProviderOutput,
-    canonical_second, final_output_checkpoint_hash, retry_backoff_delay,
+    canonical_second, final_output_checkpoint_hash,
 };
 use crate::persistence::{
     AiBudgetReservationRecord, AiRunAttemptOutcomeRecord, AiRunRecord, AiSessionRecord,

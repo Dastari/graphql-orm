@@ -8,9 +8,10 @@ use super::checkpoint_parity::{Fixture, fixture, run_record, seed_queued};
 use super::tests_native_approvals::{native_budget, native_call, native_candidate};
 use super::{
     AiRunCompletion, AiRunLease, PreparedCoordinatorCheckpoint, PreparedNativeCheckpointBinding,
-    PreparedToolCallFinish, coordinator_checkpoint_hash, native_checkpoints,
+    PreparedToolCallFinish, coordinator_checkpoint_hash,
 };
 use crate::orm_native_approvals::PreparedNativeApprovalReceipt;
+use crate::orm_runs::native_checkpoints;
 use crate::persistence::{
     AiBudgetReservationRecord, AiEgressEventRecord, AiNativeApprovalCandidateRecord,
     AiRunCheckpointRecord, AiSessionRecord, AiToolCallRecord, CreateAiEgressEventRecordInput,

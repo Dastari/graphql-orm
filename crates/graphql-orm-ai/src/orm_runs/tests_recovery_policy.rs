@@ -10,12 +10,14 @@ use time::Duration;
 use uuid::Uuid;
 
 use super::checkpoint_parity::{Fixture, fixture, run_record};
+use super::recovery::{
+    BackendRowSecurity, filtering_excluded_decision, stamp_reservation_settlement_progress,
+};
 use super::tests_support::seed_queued_with_id;
 use super::{
-    AiRunServiceLimits, BackendRowSecurity, OrmAiRunService, filtering_excluded_decision,
-    native_checkpoints, recovery_filtering_excluded, stamp_reservation_settlement_progress,
-    stamp_run_recovery_progress,
+    AiRunServiceLimits, OrmAiRunService, recovery_filtering_excluded, stamp_run_recovery_progress,
 };
+use crate::orm_runs::native_checkpoints;
 use crate::persistence::{
     AiBudgetReservationRecord, AiRunRecord, CreateAiBudgetReservationRecordInput,
     UpdateAiRunRecordInput,

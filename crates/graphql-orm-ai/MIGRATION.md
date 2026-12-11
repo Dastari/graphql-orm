@@ -10,6 +10,25 @@ supersedes: []
 
 # Migration Guide
 
+## 0.402.0 to 0.422.0: internal module decomposition of `orm_runs` (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, feature gates, runtime behavior,
+run leasing and fencing, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- `src/orm_runs.rs` (12,382 -> 65 lines) is now a thin Rust 2018+ module root
+  with explicit re-exports and private submodules under `src/orm_runs/`:
+  `approval_handoff/{claim,reconcile}`,
+  `approvals/{consume,request}`,
+  `checkpoints/{adoption,context,coordinator,provider_output}`,
+  `dependents/{approvals,candidates,close,dispatch,quarantine}`,
+  `events/{metadata,proposal,stream_events,terminal,ui_intent}`, `fencing`,
+  `lifecycle/{claim,completion,lease,service}`, `prepared`,
+  `recovery/{budget_settlement,classification,filtering,lease_recovery,progress}`,
+  `tool_calls/{finish,native_approvals,start}`, and `types`.
+  Items moved unchanged, and no visibility widens beyond `orm_runs`.
+
 ## 0.401.0 to 0.402.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
