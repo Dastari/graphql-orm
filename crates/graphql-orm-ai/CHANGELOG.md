@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.416.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes `src/orm_restore.rs` (3,905 -> 18 lines) into a
+  thin Rust 2018+ module root with explicit visibility-preserving re-exports
+  (no glob re-exports, no `mod.rs`), 7 private production submodules
+  (`attachment_audit`, `attachment_validation`, `collector`, `facts`, `limits`,
+  `paging`, `policy_audit`), and a private SQLite unit-test tree (`tests.rs`
+  plus `tests/{attachment_audits,core_collection,fixtures,policy_audits,schema_compatibility}.rs`)
+  under `src/orm_restore/`. No effective visibility widened, and no public Rust
+  API, SemVer, GraphQL SDL, serde, feature-gate, persistence, or behavioral
+  changes.
+  [Migration](MIGRATION.md#04010-to-04160-internal-module-decomposition-of-orm_restore-506)
+
 ## Unreleased - 0.401.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
