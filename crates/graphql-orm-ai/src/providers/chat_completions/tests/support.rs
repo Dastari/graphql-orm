@@ -202,9 +202,12 @@ pub(super) async fn serve(
     oneshot::Receiver<String>,
     tokio::task::JoinHandle<()>,
 ) {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("loopback listener should bind");
+    let listener = TcpListener::bind(std::net::SocketAddr::from((
+        std::net::Ipv4Addr::LOCALHOST,
+        0,
+    )))
+    .await
+    .expect("loopback listener should bind");
     let address = listener.local_addr().expect("listener should have address");
     let endpoint = format!("http://{address}/v1/chat/completions");
     let (request_tx, request_rx) = oneshot::channel();
