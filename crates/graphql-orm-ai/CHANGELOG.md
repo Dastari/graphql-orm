@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.401.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes six oversized modules into thin Rust 2018+ module
+  roots with explicit visibility-preserving re-exports (no glob re-exports, no
+  `mod.rs`) and cohesive private submodules:
+  - `src/providers/grok_acp_provider/registration.rs` (403 -> 8 lines): 4 private submodules (`accessors`, `builders`, `types`, `validation`) under `src/providers/grok_acp_provider/registration/`.
+  - `src/orm_provider_session/validation.rs` (399 -> 16 lines): 4 private submodules (`claims`, `projections`, `query`, `record`) under `src/orm_provider_session/validation/`.
+  - `src/harness_control_plane/catalog.rs` (417 -> 13 lines): 4 private submodules (`entry`, `option_descriptor`, `option_types`, `service`) under `src/harness_control_plane/catalog/`.
+  - `src/harness_control_plane/maintenance.rs` (440 -> 17 lines): 6 private submodules (`advisory`, `executable_policy`, `origin`, `outcome`, `plan`, `service`) under `src/harness_control_plane/maintenance/`.
+  - `src/orm_provider_session/service.rs` (384 -> 7 lines): 3 private submodules (`access`, `provider_session_service`, `types`) under `src/orm_provider_session/service/`.
+  - `src/telemetry/lifecycle.rs` (377 -> 3 lines): 3 private submodules (`restore`, `retention`, `runs`) under `src/telemetry/lifecycle/`.
+  No effective visibility widened, and no public Rust API, SemVer, GraphQL SDL,
+  serde, feature-gate, persistence, or behavioral changes. Supersedes the
+  separate decomposition PRs #1445, #1448, #1451, #1452, #1455 and #1457.
+  [Migration](MIGRATION.md#04000-to-04010-internal-module-decomposition-506)
+
 ## Unreleased - 0.400.0 (breaking release)
 
 - **Action needed for direct `agql-auth` consumers (#1462):** Adopts published
