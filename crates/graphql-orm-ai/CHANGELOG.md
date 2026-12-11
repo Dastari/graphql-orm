@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.414.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes `src/orm_runtime_recovery.rs` (3,168 -> 41 lines)
+  into a thin Rust 2018+ module root with explicit visibility-preserving
+  re-exports (no glob re-exports, no `mod.rs`), 8 cohesive private production
+  submodules (`acknowledge`, `anchor`, `closure`, `fence`, `ledger`,
+  `reconcile`, `service`, `types`), and 5 private test/helper submodules
+  (`test_epochs`, `tests_anchor`, `tests_epochs_and_upgrade`,
+  `tests_restore_and_fencing`, `tests_support`) under
+  `src/orm_runtime_recovery/`. No effective visibility widened, and no public
+  Rust API, SemVer, GraphQL SDL, serde, feature-gate, persistence, or
+  behavioral changes.
+  [Migration](MIGRATION.md#04010-to-04140-internal-module-decomposition-506)
+
 ## Unreleased - 0.401.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

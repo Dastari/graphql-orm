@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.414.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
+splits `src/orm_runtime_recovery.rs` into a thin Rust 2018+ module root and
+cohesive private production and test submodules under
+`src/orm_runtime_recovery/` with no effective visibility widened and no public
+Rust API, GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#04010-to-04140-internal-module-decomposition-506).
+
 AI 0.401.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
 splits six oversized internal modules (`grok_acp_provider/registration`,
 `orm_provider_session/validation`, `orm_provider_session/service`,
