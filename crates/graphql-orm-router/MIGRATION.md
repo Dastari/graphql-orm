@@ -27,10 +27,12 @@ supersedes: []
 - Expired ML-DSA bearer tokens now report the explicit `"bearer credential is
   expired"` detail, matching expired classical tokens.
 - `pqc` remains opt-in and OFF by default (default and `auth-agql` builds pull
-  zero `ml-dsa` crates). Deployments requiring strict `agql-auth` access-token
-  claim semantics (`sid`, `iat`, `typ`/`purpose`, `cnf`) continue to use
-  `AgqlAuthenticationProvider`; signed role-scope catalogues continue to verify
-  through `agql-auth`.
+  zero `ml-dsa` crates). `JwksAuthenticationProvider` does not interpret `cnf`,
+  `typ`/`purpose`, or `sid` for any algorithm (matching the classical JWKS path
+  and relaxing `0.36.0`'s ML-DSA-only refusal of sender-constrained or
+  non-access tokens); issuers that sign sender-constrained or non-access JWTs
+  with the same key, issuer, and audience must use `AgqlAuthenticationProvider`.
+  Signed role-scope catalogues continue to verify through `agql-auth`.
 
 ## 0.35.0 to 0.36.0: adopt `agql-auth` `v0.29.0` and opt-in `pqc` ML-DSA verification (#1462)
 

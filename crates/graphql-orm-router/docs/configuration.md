@@ -412,8 +412,11 @@ claim validation (`iss`, `sub`, `aud`, `exp`, optional `nbf` with `leeway`,
 `scope`/`scopes`, optional `authorization_roles`, and explicit `"bearer
 credential is expired"` classification) and protected-header checks (`crit` and
 `b64: false` refusal) as classical JWKS keys, so both `agql-auth` and standard
-non-`agql-auth` OIDC/JWT issuers are supported; `AgqlAuthenticationProvider`
-and signed role-scope catalogues retain `agql-auth`'s strict claim validation.
+non-`agql-auth` OIDC/JWT issuers are supported. `JwksAuthenticationProvider`
+does not interpret `cnf`, `typ`/`purpose`, or `sid` for any algorithm; issuers
+that sign sender-constrained or non-access JWTs with the same key, issuer, and
+audience must use `AgqlAuthenticationProvider`, and signed role-scope catalogues
+retain `agql-auth`'s strict validation.
 Symmetric `kty: "oct"`, private key material (`"priv"`, `"d"`), and malformed
 classical or allowed AKP keys always fail closed. Deployments running router
 artifacts built before `#486` must upgrade before any issuer adds a

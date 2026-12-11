@@ -21,7 +21,9 @@ supersedes: []
     opt-in `pqc`, with zero `ml-dsa` crates in default or `auth-agql` builds),
     enforcing exact FIPS 204 public-key and signature lengths before lattice
     arithmetic, the empty RFC 9964 §5 JOSE context string, strict per-key
-    algorithm pinning, and single-pass `crit`/`b64`/`typ` header checks, then
+    algorithm pinning, and single-pass `crit`/`b64`/`typ` header checks (now
+    also refusing non-boolean/`false` `b64` and duplicate `typ`/`b64` across
+    all algorithms), then
     runs the shared classical claim validation (`iss`, `sub`, `aud`, `exp`,
     optional `nbf` with `leeway`, `scope`/`scopes`, and optional
     `authorization_roles` expansion). `AgqlAuthenticationProvider` and
