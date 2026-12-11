@@ -10,6 +10,16 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.405.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
+decomposes `src/orm_context_compaction.rs` (2,065 -> 20 lines) into a thin
+Rust 2018+ module root with explicit visibility-preserving re-exports, 5
+cohesive private production submodules (`prepare`, `service`, `storage`,
+`types`, `validation`), and 2 `#[cfg(test)]` submodules (`test_support`,
+`tests`) under `src/orm_context_compaction/` with no effective visibility
+widened and no public Rust API, GraphQL SDL, persistence, or behavioral
+changes (#506). See the
+[migration guide](MIGRATION.md#04010-to-04050-internal-orm_context_compaction-module-decomposition-506).
+
 AI 0.401.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
 splits six oversized internal modules (`grok_acp_provider/registration`,
 `orm_provider_session/validation`, `orm_provider_session/service`,

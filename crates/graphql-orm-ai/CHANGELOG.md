@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.405.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes the 2,065-line `src/orm_context_compaction.rs`
+  monolith into a 20-line Rust 2018+ module root with explicit
+  visibility-preserving re-exports (no glob re-exports, no `mod.rs`), 5
+  cohesive private production submodules (`prepare`, `service`, `storage`,
+  `types`, `validation`), and 2 `#[cfg(test)]` submodules (`test_support`,
+  `tests`) under `src/orm_context_compaction/`. No effective visibility
+  widened, and no public Rust API, SemVer, GraphQL SDL, serde, feature-gate,
+  persistence, or behavioral changes.
+  [Migration](MIGRATION.md#04010-to-04050-internal-orm_context_compaction-module-decomposition-506)
+
 ## Unreleased - 0.401.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
