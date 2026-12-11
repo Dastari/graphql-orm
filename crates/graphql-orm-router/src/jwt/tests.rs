@@ -2178,8 +2178,15 @@ fn single_pass_protected_header_validation_rejects_crit_duplicates_and_oversized
 
     let ok = parse_protected_header(&encode_header(r#"{"alg":"RS256","kid":"k1","typ":"JWT"}"#))
         .expect("valid RS256 header");
-    assert_eq!(ok.alg, Algorithm::RS256);
+    assert_eq!(ok.alg, JwsAlgorithm::Rs256);
     assert_eq!(ok.kid.as_deref(), Some("k1"));
+
+    let ok_pq = parse_protected_header(&encode_header(
+        r#"{"alg":"ML-DSA-65","kid":"pq1","typ":"JWT"}"#,
+    ))
+    .expect("valid ML-DSA-65 header");
+    assert_eq!(ok_pq.alg, JwsAlgorithm::MlDsa65);
+    assert_eq!(ok_pq.kid.as_deref(), Some("pq1"));
 
     for rejected in [
         r#"{"alg":"RS256","kid":"k1","crit":null}"#,
@@ -2555,4 +2562,594 @@ fn pq_sized_16kb_authorization_header_and_mixed_rotation_jwks_pass_size_guards()
             .kind(),
         AuthenticationErrorKind::InvalidCredential
     );
+}
+
+#[cfg(not(feature = "pqc"))]
+#[test]
+fn ml_dsa_configuration_and_tokens_fail_closed_without_pqc_feature() {
+    for alg in [
+        JwsAlgorithm::MlDsa44,
+        JwsAlgorithm::MlDsa65,
+        JwsAlgorithm::MlDsa87,
+    ] {
+        let config = JwksAuthenticationConfig::new(
+            "https://issuer.test/jwks",
+            "https://issuer.test",
+            ["graphql-router"],
+        )
+        .unwrap()
+        .with_allowed_algorithms([JwsAlgorithm::Rs256, alg]);
+        let error = JwksAuthenticationProvider::new(config).unwrap_err();
+        assert_eq!(error.kind(), RouterErrorKind::InvalidConfiguration);
+        assert!(
+            error.to_string().contains("pqc"),
+            "error for {alg} must state that `pqc` feature is required, got: {error}"
+        );
+    }
+
+    // With `pqc` off, a mixed RS256 + AKP JWKS keeps RS256 working while
+    // refusing any ML-DSA-65 bearer token and failing closed on AKP-only JWKS.
+    let fixture = JwksFixture::start(
+        json!({
+            "keys": [
+                rsa_jwk("rsa-key-1"),
+                rfc9964_akp_jwk("mldsa-key-1"),
+            ]
+        })
+        .to_string(),
+    );
+    let clock = Arc::new(TestClock::at(1_000));
+    let provider = provider(&fixture, clock, LegacyScopeClaims::Reject);
+    initialize(&provider).unwrap();
+
+    assert_eq!(
+        provider
+            .authenticate_bearer(&token("rsa-key-1", claims(1_100)))
+            .unwrap()
+            .subject(),
+        "user-7"
+    );
+
+    // An ML-DSA-65 compact JWS fails closed.
+    let pq_header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(r#"{"alg":"ML-DSA-65","typ":"JWT","kid":"mldsa-key-1"}"#);
+    let pq_payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(serde_json::to_vec(&claims(1_100)).unwrap());
+    let pq_sig = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0u8; 3309]);
+    let pq_token = format!("{pq_header}.{pq_payload}.{pq_sig}");
+    assert_eq!(
+        provider.authenticate_bearer(&pq_token).unwrap_err().kind(),
+        AuthenticationErrorKind::InvalidCredential
+    );
+}
+
+#[cfg(feature = "pqc")]
+mod pqc_tests {
+    use super::*;
+    use std::future::Future;
+    use std::pin::Pin;
+
+    use agql_auth::{
+        AccessTokenOnlyRequest, AdditionalTokenRolesProvider, AuthConfig, AuthService, AuthUser,
+        FixedClock, JwtSigningConfig, MlDsaParameterSet, RefreshTokenRevocationReason,
+        RefreshTokenStore, SessionContext, SessionIssueRequest, StoredRefreshToken, StoredUser,
+        UserStore,
+    };
+
+    /// Test-only synthetic ML-DSA-65 PKCS#8 seed PEM matching
+    /// `OPENSSL_ML_DSA_65_SIGNED_CATALOGUE_JWS` below. Protects nothing.
+    const TEST_ML_DSA_65_SEED_PEM: &str = "-----BEGIN PRIVATE KEY-----\n\
+MDQCAQAwCwYJYIZIAWUDBAMSBCKAIEye0OArogCIInsaNxvnU4zpxC1VVUnysB6T\n\
+gcbP8qiO\n\
+-----END PRIVATE KEY-----\n";
+
+    /// Compact JWS over `RoleScopeCatalogueClaims` (`revision-mldsa-65`,
+    /// `inventory-operator` -> `inventory.read`, `inventory.write`, `iat=1700000000`,
+    /// `exp=1700000300`, `iss="https://issuer.test"`, `aud="role-catalogue-clients"`,
+    /// `kid="mldsa65-cat-1"`), signed with OpenSSL 3.5.5 pure ML-DSA-65.
+    const OPENSSL_ML_DSA_65_SIGNED_CATALOGUE_JWS: &str = "eyJhbGciOiJNTC1EU0EtNjUiLCJ0eXAiOiJKV1QiLCJraWQiOiJtbGRzYTY1LWNhdC0xIn0.eyJjYXRhbG9ndWUiOnsidmVyc2lvbiI6InJldmlzaW9uLW1sZHNhLTY1Iiwic2NvcGVzIjpbeyJzY29wZSI6ImludmVudG9yeS5yZWFkIiwiZXhhY3RPbmx5IjpmYWxzZX0seyJzY29wZSI6ImludmVudG9yeS53cml0ZSIsImV4YWN0T25seSI6ZmFsc2V9XSwicm9sZXMiOlt7ImlkIjoiaW52ZW50b3J5LW9wZXJhdG9yIiwibmFtZSI6IkludmVudG9yeSBvcGVyYXRvciIsInNjb3BlcyI6WyJpbnZlbnRvcnkucmVhZCIsImludmVudG9yeS53cml0ZSJdfV0sImV4YWN0T25seVNjb3BlUGF0dGVybnMiOltdfSwicHVycG9zZSI6InJvbGVfc2NvcGVfY2F0YWxvZ3VlIiwiaXNzIjoiaHR0cHM6Ly9pc3N1ZXIudGVzdCIsImF1ZCI6InJvbGUtY2F0YWxvZ3VlLWNsaWVudHMiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6MTcwMDAwMDMwMH0.krixdhOCZbWfNVIhFIZAmRAgThKlRkfllFwoRcMyPKeAA5QPgWD-xzzjGW09MeoDsDQCfGfbRWKpsps-s3oifdzzPdCNpWmgU9CZZXWa4noDFEdZmH83wezyMMQ3W4xxPQfMTOwRkGGBxoDpPwULrr1R8cTmbEJmlMh7h3sRMpJAH6j5cuqlA70itN_Z3Kf-5tXRjOC3TKiiCVnbW3IBtr-A5UYX_oz5QqWd_Vyq_8mClF2h4b1S_c_QFC30c5VIIvlJG3LtjjyF7tBbk1zZrp-2QTDjwIev59ceXpUSckGyS6JFGN1DbHXgizu-lZhvdNtD_jCERZSIY0dtfUTktPdcNLjP0YOJUMN8guDN2tw09_RP38Mz64LCN5QY_Oq2GRs6SjTPwu_6fkume7Uiis3RXbO505iJEADkogi9JRGtu-IjnUlSx3alR0AJPDmvAmTCHLOdWZd2eucxleRkly9i77aakdS8JXSs5E-qn1fetyR4fRbKF6Lxjh7uyDH4_jLpq8oRU9tKc2kNzXdRgoerSrCks8bTMmVfW270iXGFUkWEzjOk0_nqyHoL2c1y7pz68zDABeQg8YBEAaTHgMgsoA9hysFZBf_xU9RlrvLLzIdjhpUXmNzhwygoloP5epgWGdk4b33qRHJC_YsZr69hrsPO5bkS8f-kKvCLuFz1Esix8PsfZfAE06cyMdYKWgFy4gIgqL9UggL5LrSnp2NKTrepW1f_i3qC2SxrkAQ6lBUUV7kfUzEOV9EcwS7gavHK-mZeqflmdZVaktZGZJfGzs0ojlzOp0V6gqiXDloQG0KsWjkY_Fl3qC9bADI4m2aoRsOkuponygaFJJmJezGltCRajP5wF5WlTU6cOCLApYiV9XMx6O9MEojJQjXGVgMkV_POEXfm_9epVXty-SwQyQZAhZq5_xWV51d_Bj7voiPxHobZmUjpTSwg0Yap6foglCVn4LcpySQ8drw0IS1l8s3hrO5ZEJzACpaLDZxLmZdmslltEFzMEYX7ppSEk5PFgKy2lnih1AsEYRAOF-2IWNYYDgtN0TdsSGpCEyKVPUopgHZ6UsmtkSZinSFuOYxlUtUaur80zWjTGwt-UuZPUJ57-UklzfSrV3jLiFPzF8NPA_yxk6FkBYJnURVr-ZXSbxyHFm7bPWf6wZhJbqvA2wi1Nlw_IdhDEj_Ka8MTNlWX-1rAovfIWtZIBaV-vqLPumWyimumHfO0HDVfXrbc3sGUhQnkNxea8SshRz90ZIYeODna6ozqLnN77BqAnPNa0weul7eQItMvx5koOzeilUIWamifLCAmONhGLlDKYpPg712-WrVxYZVz8Mn9hbkLVlXqeSDZio5rEw2vOekpqLbhnez348BtvrIsW2v_9tu9jRKaBEzIPOx2jMrbOAQv4MFltMLAAZQW3KZ83YqWP_lTjbAjbLY_Bxabr0iFBVqS2V4WXeebUTL6YngKaMIfR1T-b2rai8_NF2Djg0Un8I-kgd66DXh0PsparGHJwy5oqxi5WDovrstYxmXGaRcwQq3LIZBi4uVVSAxiVTv4nQ0gXBUn5xKEo5L8WXNFhB04acyU2WA4FplxGTLpK0KFsZn3IH9eRFNlBBvFv5oGkn0EeuV9P0cRKJZCV3wddqr_80Tn01ldsOUuNc6_gaMOSbgt-KA4T9SUJhjsqXeZmn08vKjP-RN4V-d6KXviV2epyjibJGgavN4w6bUFz_mCFf63EWlvr3PlSTE_BGwmyVe9twTcP57OAASdKSK3NsihUSqE2-A35_Js_meBuR0qsCvcxIe8VGicJ2X10sNPHkyt2TmiJh3jymxTmMogTsnw1-9Q0zq_aceys3GSeZbqamcFA78isvxmEc8ErtnCafZj4nPAsTwKi_DgYlps6mlnrx5ZEVQwb95j0NVMOIwVI9yTIUkya0S4e7-n_kLnK_ekre9WNku_T_oHmRXz__k2zf_SkFo2DOoODl2MGhNTxKq-L6RKHYEaNVK1uWY_Xj7fNuLcX7cP_PKyoE6oMY_aOEeY_fPjdS1w6A1ZGrd_dFSIgxB-yW5hzFgxMrmfWJsQGatmMICQBi2jv8svovPsQknP_Fq_iImNjBlBdjKXFRkh2x7W7BNrpwfplOl9BcM0ovrS7vMYmdg7NzL_tb-ZOc2-POhNkemG6Sap33SSqqogEqlLrHUDqUhQt77mUlwEL9-K8ANzLiJ5Cj7Dig2Z24Qz-wG201X69pUYdFX45AbScM1HutHDr2GeGRJhdZDgwPUIGl3SwTePDMiekZDVeqq2O5vfgVjp85OLinbfIH_TR8Yv8WJAFwNFjWDbD5niIAcp-vnfNShuvrxI_vAMTCrnWdSUjz083npJUWkHCCUeEVSsLTONfvEBs2ixY4RTbaamd5CU3ksLBtq8KDIUw2Iai3RHsadUoxbQZq2QjNAxjmM4fkRahUGOqeWF-yMB_V134G3a9AYCbMLrqosUl9RkADozH_oJ9B1TisctcYzBHcEcJ9BbFN2tNLV6xQ8CHcA12x94pBKhDTYXehxodd3kAmXhBN8i073Rjgw16SH3vCe-UiZL_cZ1lYyrI25Q1bhWRz6nLUMfMUomQmQ1hmfyd0ZW9c-FPFfv6wMhy62H_xKLphxnAlRRqp_fcTIgo71o4igfqvcS0-v1R7-pQtMSXqu_Qaplt0icuXaJgD6BZ39f-lQpNvtXHPv06vdpY5Bu6fL28jUmPibdn4LQ0qEZR3nLuwQfkYMcaVMDN66I-b_t6nBiC7JYFMyI50wRqxs2gp4z5hjYRHiSGwq4bPNkus_kSsGQKrWR5B158XXoqURRrTylttN7D2XPE83weOlmvaQy4XZFlqy9Xl6q30XDNcG63auWrvSaTvrvw3jqi0WKAr_0IFqmgkqCOQ5tAdDVJS4ScL4LwG4oFcHll-rBiFcFs_VTBkZZCQgrkQYrsJ4zWIiuvxVQsr5D1L5Ox28u_Iag88eAxfs3z9Dnd3MjxvSvYYD-4FyqfBIcUUZeDST0tN1T780xj6M8EWe94KhKsYmnm5KasWvAsackwA5pxfVuMOOIeiLJGfvFbYGkcZWynzo3m2jdZy41LOi2HegjPefZAXgzS76EQ59qlminGiXBvmBVhjjmYIHUAQX7YQND7H_ZKvMlNGyhnzMG9hm-bgwtKnLsCBBpF_p5uKOamMJNz0cLxIemu50WfObQy8hQbE1eJIrWAnEMOmL_kgrbJndHP7T3jxUylKFVtCZx2mTUoFZmJy24mYkHuaBZQaJauxCo6poSzJBCOatPlgO8tH8v_GLShNJPqRj01jpxvhotnUdApOaHjj2Ug8oszKQdQC2eQsDerkVfEQE4dEtTue6O-c514KSDMIJOZ4krzfNnHh4kMVaXZ5EW9nLQckQFC2cjD73UeqnZmCW2JvBNlgvIJOBbLURm3SHztfLUf0Ef43y9gIr_38-T12pDe_QRtEcAaeeqRQk1ZWOu-Bb3jFq30O-1H_9ZfdIIAril_t7gq4vhe4yLOBDdWNFahEYRUBLcEAm2jBc2-87ZaW6eDDOHOxdBTnUw2YRtrDs2Ia78ibv8Xzn6l4jJ6ei8HRTsydKjdV_gTZwX_W0L7BudVx7XH9Hc2S__S0Izsnm-V5TAuGGVza35QxOHWn0jKkPmEsTsstplBRelr0-gJNacd-emBdCu-jw4T-pXx76NhQU33iFJfc1eybHPax-O51lv4JA2cORylqNHhVE23wrjR-HSZ-xHryqnskaMHAm7P7pHOwz_YMdHB1fupXnXjQKkhw4YW6w2fZ0FRS99k5VCwSZLWk-nOT0QQ9240CGfOJM75DCPzMRlu3-6umuwN8Uui40plAlYLXinZXDJ1DcoFpU5bG-gxLqpOaPmSsdupIXhkDQfE7A9L2nBW1Bme8yp-8ZnbY9OvFfQPIoaMIxdczsEwJIgu_TM0SXCNUIcDpWRCC0MSxPBnQTyZreObLPtCH-2w-N590vGyxjKgx0XY-psT08by7hQUmPkeI3gZqiokf05RYPkuom-LMaIc3cLHPJzeC130Cbd9-olRQABJcPHMMySZ9i2rNvyYPv2VOkqVLo-4rvk4l1Bnj8fzTkciFOVIWGz8rTdg8ecF1gP_VRED5Eb5iFtMOTkuQ5pdPEAt8ZXdpBd-KvS9aj0zWiC8tg_88J7HdLNUQ0DMCK5Bbijpg089Ecf81tgT9jmuwimDBQTyQy-o8cnEjWyEakN4wIJnO1r8Ty3ayIfZoosUXDZCxJeG9cD8o0PrKs8nlv__rxVfFE4RcoohIfJAmozohpE4N8YOhmu3I08cqfF8PaWVjN2LJ8rbqkVKS08Zc_eHihRYaXG5SE7WGikssQGCxtFdn2yCh0_Q4b-AAAAAAAAAAAAAAAAAAAAAAAAAwoRGB8l";
+
+    #[derive(Default)]
+    struct NoopStore;
+
+    impl UserStore for NoopStore {
+        fn find_user_by_principal<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _principal: &'life1 str,
+        ) -> Pin<Box<dyn Future<Output = AuthResult<Option<StoredUser>>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn find_user_by_id<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _user_id: &'life1 str,
+        ) -> Pin<Box<dyn Future<Output = AuthResult<Option<StoredUser>>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    impl RefreshTokenStore for NoopStore {
+        fn insert_refresh_token<'life0, 'async_trait>(
+            &'life0 self,
+            _token: StoredRefreshToken,
+        ) -> Pin<Box<dyn Future<Output = AuthResult<()>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn find_refresh_token_by_hash<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _token_hash: &'life1 str,
+        ) -> Pin<
+            Box<dyn Future<Output = AuthResult<Option<StoredRefreshToken>>> + Send + 'async_trait>,
+        >
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn revoke_refresh_token<'life0, 'async_trait>(
+            &'life0 self,
+            _token_id: uuid::Uuid,
+            _revoked_at: time::OffsetDateTime,
+            _replaced_by_token_id: Option<uuid::Uuid>,
+            _reason: RefreshTokenRevocationReason,
+        ) -> Pin<Box<dyn Future<Output = AuthResult<()>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn revoke_refresh_token_family<'life0, 'async_trait>(
+            &'life0 self,
+            _session_family_id: uuid::Uuid,
+            _revoked_at: time::OffsetDateTime,
+            _reason: RefreshTokenRevocationReason,
+        ) -> Pin<Box<dyn Future<Output = AuthResult<()>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn revoke_refresh_tokens_for_user<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _user_id: &'life1 str,
+            _revoked_at: time::OffsetDateTime,
+            _reason: RefreshTokenRevocationReason,
+        ) -> Pin<Box<dyn Future<Output = AuthResult<u64>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(0) })
+        }
+
+        fn rotate_refresh_token<'life0, 'async_trait>(
+            &'life0 self,
+            _previous_token_id: uuid::Uuid,
+            _replacement: StoredRefreshToken,
+            _rotated_at: time::OffsetDateTime,
+            _replaced_by_ip: Option<String>,
+            _replaced_by_user_agent: Option<String>,
+        ) -> Pin<Box<dyn Future<Output = AuthResult<bool>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(false) })
+        }
+    }
+
+    struct StaticRolesProvider(Vec<String>);
+
+    impl AdditionalTokenRolesProvider for StaticRolesProvider {
+        fn additional_token_roles<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _user: &'life1 AuthUser,
+        ) -> Pin<Box<dyn Future<Output = AuthResult<Vec<String>>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            let roles = self.0.clone();
+            Box::pin(async move { Ok(roles) })
+        }
+    }
+
+    fn ml_dsa_issuer(
+        signing: JwtSigningConfig,
+        now_unix: i64,
+    ) -> AuthService<NoopStore, NoopStore> {
+        let store = Arc::new(NoopStore);
+        let config = AuthConfig::from_jwt_signing(signing)
+            .with_issuer("https://issuer.test")
+            .with_audience("graphql-router")
+            .with_access_token_ttl(time::Duration::seconds(300));
+        let now = time::OffsetDateTime::from_unix_timestamp(now_unix).unwrap();
+        AuthService::new(config, store.clone(), store)
+            .unwrap()
+            .with_clock(Arc::new(FixedClock::new(now)))
+    }
+
+    fn issue_ml_dsa_token(
+        issuer: &AuthService<NoopStore, NoopStore>,
+        subject: &str,
+        scopes: &[&str],
+    ) -> String {
+        let request = AccessTokenOnlyRequest::new(
+            subject,
+            vec![],
+            scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+            SessionContext::default(),
+        );
+        issuer
+            .issue_access_token_only(request)
+            .unwrap()
+            .access_token
+    }
+
+    fn issue_ml_dsa_session_token_with_roles(
+        signing: JwtSigningConfig,
+        now_unix: i64,
+        subject: &str,
+        authorization_roles: &[&str],
+    ) -> String {
+        let issuer = ml_dsa_issuer(signing, now_unix).with_additional_token_roles_provider(
+            Arc::new(StaticRolesProvider(
+                authorization_roles
+                    .iter()
+                    .map(|role| (*role).to_owned())
+                    .collect(),
+            )),
+        );
+        let subject = subject.to_owned();
+        ntex::rt::System::build()
+            .name("pqc-issue-session")
+            .build(ntex::rt::DefaultRuntime)
+            .block_on(async move {
+                issuer
+                    .issue_session(SessionIssueRequest::for_session_context(
+                        subject,
+                        SessionContext::default(),
+                    ))
+                    .await
+                    .unwrap()
+                    .access_token
+                    .clone()
+            })
+    }
+
+    fn first_jwk(issuer: &AuthService<NoopStore, NoopStore>) -> JsonValue {
+        issuer.jwks().unwrap()["keys"][0].clone()
+    }
+
+    #[test]
+    fn pqc_authenticates_ml_dsa_44_65_87_alongside_rs256_in_mixed_jwks_and_enforces_invariants() {
+        let now_unix = 1_700_000_000_i64;
+        let issuer_44 = ml_dsa_issuer(
+            JwtSigningConfig::generate_ml_dsa(MlDsaParameterSet::MlDsa44, "mldsa-44-k1").unwrap(),
+            now_unix,
+        );
+        let issuer_65 = ml_dsa_issuer(
+            JwtSigningConfig::generate_ml_dsa(MlDsaParameterSet::MlDsa65, "mldsa-65-k1").unwrap(),
+            now_unix,
+        );
+        let issuer_87 = ml_dsa_issuer(
+            JwtSigningConfig::generate_ml_dsa(MlDsaParameterSet::MlDsa87, "mldsa-87-k1").unwrap(),
+            now_unix,
+        );
+        let jwk_44 = first_jwk(&issuer_44);
+        let jwk_65 = first_jwk(&issuer_65);
+        let jwk_87 = first_jwk(&issuer_87);
+        assert_eq!(jwk_44["kty"], "AKP");
+        assert_eq!(jwk_65["alg"], "ML-DSA-65");
+        assert_eq!(jwk_87["alg"], "ML-DSA-87");
+
+        let mixed_jwks = json!({
+            "keys": [
+                rsa_jwk("rsa-k1"),
+                jwk_44.clone(),
+                jwk_65.clone(),
+                jwk_87.clone(),
+            ]
+        });
+        let fixture = JwksFixture::start(mixed_jwks.to_string());
+        let clock = Arc::new(TestClock::at(now_unix as u64));
+        let config =
+            JwksAuthenticationConfig::new(fixture.url(), "https://issuer.test", ["graphql-router"])
+                .unwrap()
+                .with_allowed_algorithms([
+                    JwsAlgorithm::Rs256,
+                    JwsAlgorithm::MlDsa44,
+                    JwsAlgorithm::MlDsa65,
+                    JwsAlgorithm::MlDsa87,
+                ])
+                .with_cache_ttl(Duration::from_secs(60))
+                .with_refresh_interval(Duration::from_secs(5))
+                .with_clock(clock.clone())
+                .allow_insecure_loopback_http_for_development(true);
+        let provider = JwksAuthenticationProvider::new(config).unwrap();
+        initialize(&provider).unwrap();
+
+        let tok_rs256 = token("rsa-k1", claims(now_unix as u64 + 120));
+        let tok_44 = issue_ml_dsa_token(&issuer_44, "user-44", &["orders.read"]);
+        let tok_65 = issue_ml_dsa_token(&issuer_65, "user-65", &["orders.write"]);
+        let tok_87 = issue_ml_dsa_token(&issuer_87, "user-87", &["orders.admin"]);
+
+        // All four keys (RS256 + ML-DSA-44/65/87) authenticate from one mixed JWKS.
+        assert_eq!(
+            provider.authenticate_bearer(&tok_rs256).unwrap().subject(),
+            "user-7"
+        );
+        let p44 = provider.authenticate_bearer(&tok_44).unwrap();
+        assert_eq!(p44.subject(), "user-44");
+        assert_eq!(p44.scopes(), &["orders.read"]);
+        let p65 = provider.authenticate_bearer(&tok_65).unwrap();
+        assert_eq!(p65.subject(), "user-65");
+        assert_eq!(p65.scopes(), &["orders.write"]);
+        let p87 = provider.authenticate_bearer(&tok_87).unwrap();
+        assert_eq!(p87.subject(), "user-87");
+        assert_eq!(p87.scopes(), &["orders.admin"]);
+
+        // Tampered ML-DSA-65 signature fails closed.
+        let mut tampered_bytes = tok_65.as_bytes().to_vec();
+        let last = tampered_bytes.last_mut().unwrap();
+        *last = if *last == b'A' { b'B' } else { b'A' };
+        let tampered = String::from_utf8(tampered_bytes).unwrap();
+        assert_eq!(
+            provider.authenticate_bearer(&tampered).unwrap_err().kind(),
+            AuthenticationErrorKind::InvalidCredential
+        );
+
+        // Mismatched header `alg` vs cached key `alg` fails closed (e.g. header
+        // claims ML-DSA-44 for the ML-DSA-65 key, or ML-DSA-65 for the RS256 key).
+        let parts: Vec<&str> = tok_65.split('.').collect();
+        let mismatched_pq_header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(r#"{"alg":"ML-DSA-44","typ":"JWT","kid":"mldsa-65-k1"}"#);
+        let mismatched_pq = format!("{mismatched_pq_header}.{}.{}", parts[1], parts[2]);
+        assert_eq!(
+            provider
+                .authenticate_bearer(&mismatched_pq)
+                .unwrap_err()
+                .kind(),
+            AuthenticationErrorKind::InvalidCredential
+        );
+        let mismatched_rsa_header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(r#"{"alg":"ML-DSA-65","typ":"JWT","kid":"rsa-k1"}"#);
+        let mismatched_rsa = format!("{mismatched_rsa_header}.{}.{}", parts[1], parts[2]);
+        assert_eq!(
+            provider
+                .authenticate_bearer(&mismatched_rsa)
+                .unwrap_err()
+                .kind(),
+            AuthenticationErrorKind::InvalidCredential
+        );
+
+        // AKP key carrying `"priv"` fails closed and preserves last-known-good keys.
+        let mut leaked_akp = jwk_65.clone();
+        leaked_akp["priv"] = json!("A".repeat(43));
+        fixture.replace(json!({"keys": [rsa_jwk("rsa-k1"), leaked_akp]}).to_string());
+        assert_eq!(
+            refresh(&provider).unwrap_err().kind(),
+            AuthenticationErrorKind::Unavailable
+        );
+        assert_eq!(
+            provider.authenticate_bearer(&tok_65).unwrap().subject(),
+            "user-65"
+        );
+
+        // Truncated/wrong-length `pub` on an allowed ML-DSA-65 AKP key fails closed.
+        let mut bad_pub_akp = jwk_65.clone();
+        bad_pub_akp["pub"] = json!("AAAA");
+        fixture.replace(json!({"keys": [rsa_jwk("rsa-k1"), bad_pub_akp]}).to_string());
+        assert_eq!(
+            refresh(&provider).unwrap_err().kind(),
+            AuthenticationErrorKind::Unavailable
+        );
+
+        // Rotating to a new ML-DSA-65 key advances verification_generation and
+        // rejects tokens from the retired key (AKP-only JWKS succeeds when allowed).
+        let issuer_65_next = ml_dsa_issuer(
+            JwtSigningConfig::generate_ml_dsa(MlDsaParameterSet::MlDsa65, "mldsa-65-k2").unwrap(),
+            now_unix,
+        );
+        let tok_65_next = issue_ml_dsa_token(&issuer_65_next, "user-65-next", &["orders.read"]);
+        fixture.replace(json!({"keys": [first_jwk(&issuer_65_next)]}).to_string());
+        refresh(&provider).unwrap();
+        assert_eq!(provider.verification_generation(), Some(2));
+        assert_eq!(
+            provider.authenticate_bearer(&tok_65).unwrap_err().kind(),
+            AuthenticationErrorKind::InvalidCredential
+        );
+        assert_eq!(
+            provider
+                .authenticate_bearer(&tok_65_next)
+                .unwrap()
+                .subject(),
+            "user-65-next"
+        );
+
+        // Disabling ML-DSA-65 in allowed_algorithms refuses ML-DSA-65 tokens
+        // while keeping RS256 working against the same mixed JWKS.
+        fixture.replace(json!({"keys": [rsa_jwk("rsa-k1"), jwk_65]}).to_string());
+        let rs256_only_config =
+            JwksAuthenticationConfig::new(fixture.url(), "https://issuer.test", ["graphql-router"])
+                .unwrap()
+                .with_allowed_algorithms([JwsAlgorithm::Rs256])
+                .with_cache_ttl(Duration::from_secs(60))
+                .with_refresh_interval(Duration::from_secs(5))
+                .with_clock(clock)
+                .allow_insecure_loopback_http_for_development(true);
+        let rs256_only = JwksAuthenticationProvider::new(rs256_only_config).unwrap();
+        initialize(&rs256_only).unwrap();
+        assert_eq!(
+            rs256_only
+                .authenticate_bearer(&tok_rs256)
+                .unwrap()
+                .subject(),
+            "user-7"
+        );
+        assert_eq!(
+            rs256_only.authenticate_bearer(&tok_65).unwrap_err().kind(),
+            AuthenticationErrorKind::InvalidCredential
+        );
+    }
+
+    #[test]
+    fn pqc_signed_role_scope_catalogue_verifies_under_both_rs256_and_ml_dsa_65() {
+        let now_unix = 1_700_000_000_i64;
+        let ml_dsa_signing =
+            JwtSigningConfig::ml_dsa_from_pkcs8_pem(TEST_ML_DSA_65_SEED_PEM, "mldsa65-cat-1")
+                .unwrap();
+        let issuer = ml_dsa_issuer(ml_dsa_signing.clone(), now_unix);
+        let ml_dsa_jwk = first_jwk(&issuer);
+
+        let keys = JwksFixture::start(
+            json!({
+                "keys": [
+                    rsa_jwk("rsa-cat-1"),
+                    ml_dsa_jwk,
+                ]
+            })
+            .to_string(),
+        );
+
+        let ml_dsa_catalogue_model = RoleScopeCatalogue::new(
+            "revision-mldsa-65",
+            [
+                RoleScopeDefinition::new("inventory.read"),
+                RoleScopeDefinition::new("inventory.write"),
+            ],
+            [RoleScopeGrant::new(
+                "inventory-operator",
+                "Inventory operator",
+                ["inventory.read", "inventory.write"],
+            )],
+        );
+        let ml_dsa_envelope_json = serde_json::to_string(&SignedRoleScopeCatalogue::new(
+            ml_dsa_catalogue_model,
+            OPENSSL_ML_DSA_65_SIGNED_CATALOGUE_JWS,
+        ))
+        .unwrap();
+
+        let rs256_envelope_json =
+            signed_catalogue_with_role("rsa-cat-1", now_unix, now_unix + 300, "inventory-operator");
+
+        // Start with an RS256-signed role-scope catalogue.
+        let catalogue = JwksFixture::start(rs256_envelope_json);
+        let role_scope = RoleScopeCatalogueConfig::new(catalogue.url(), "role-catalogue-clients")
+            .unwrap()
+            .with_cache_ttl(Duration::from_secs(10))
+            .allow_insecure_loopback_http_for_development(true);
+        let clock = Arc::new(TestClock::at(now_unix as u64));
+        let config =
+            JwksAuthenticationConfig::new(keys.url(), "https://issuer.test", ["graphql-router"])
+                .unwrap()
+                .with_allowed_algorithms([JwsAlgorithm::Rs256, JwsAlgorithm::MlDsa65])
+                .with_cache_ttl(Duration::from_secs(100))
+                .with_refresh_interval(Duration::from_secs(5))
+                .with_clock(clock.clone())
+                .allow_insecure_loopback_http_for_development(true)
+                .with_role_scope_catalogue(role_scope);
+        let provider = JwksAuthenticationProvider::new(config).unwrap();
+        initialize(&provider).unwrap();
+        refresh_catalogue(&provider).unwrap();
+
+        // Both RS256 and ML-DSA-65 bearer tokens expand roles against the RS256 catalogue.
+        let rs256_bearer = token(
+            "rsa-cat-1",
+            json!({
+                "sub": "user-rs256",
+                "iss": "https://issuer.test",
+                "aud": "graphql-router",
+                "exp": now_unix + 120,
+                "authorization_roles": ["inventory-operator"],
+            }),
+        );
+        let ml_dsa_bearer = issue_ml_dsa_session_token_with_roles(
+            ml_dsa_signing,
+            now_unix,
+            "user-mldsa",
+            &["inventory-operator"],
+        );
+        assert_eq!(
+            provider
+                .authenticate_bearer(&rs256_bearer)
+                .unwrap()
+                .scopes(),
+            &["inventory.read", "inventory.write"]
+        );
+        assert_eq!(
+            provider
+                .authenticate_bearer(&ml_dsa_bearer)
+                .unwrap()
+                .scopes(),
+            &["inventory.read", "inventory.write"]
+        );
+
+        // Cross-algorithm rotation: switch the catalogue endpoint to the OpenSSL 3.5.5
+        // ML-DSA-65 signed envelope and refresh!
+        catalogue.replace(ml_dsa_envelope_json.clone());
+        refresh_catalogue(&provider).unwrap();
+        assert_eq!(provider.authority_generation(), Some(2));
+        assert_eq!(
+            provider
+                .authenticate_bearer(&rs256_bearer)
+                .unwrap()
+                .scopes(),
+            &["inventory.read", "inventory.write"]
+        );
+        assert_eq!(
+            provider
+                .authenticate_bearer(&ml_dsa_bearer)
+                .unwrap()
+                .scopes(),
+            &["inventory.read", "inventory.write"]
+        );
+
+        // A provider that allows only RS256 refuses the ML-DSA-65 signed catalogue.
+        let rs256_only_role_scope =
+            RoleScopeCatalogueConfig::new(catalogue.url(), "role-catalogue-clients")
+                .unwrap()
+                .with_cache_ttl(Duration::from_secs(10))
+                .allow_insecure_loopback_http_for_development(true);
+        let rs256_only_provider = JwksAuthenticationProvider::new(
+            JwksAuthenticationConfig::new(keys.url(), "https://issuer.test", ["graphql-router"])
+                .unwrap()
+                .with_allowed_algorithms([JwsAlgorithm::Rs256])
+                .with_cache_ttl(Duration::from_secs(100))
+                .with_refresh_interval(Duration::from_secs(5))
+                .with_clock(clock)
+                .allow_insecure_loopback_http_for_development(true)
+                .with_role_scope_catalogue(rs256_only_role_scope),
+        )
+        .unwrap();
+        initialize(&rs256_only_provider).unwrap();
+        assert_eq!(
+            refresh_catalogue(&rs256_only_provider).unwrap_err().kind(),
+            AuthenticationErrorKind::Unavailable
+        );
+    }
 }

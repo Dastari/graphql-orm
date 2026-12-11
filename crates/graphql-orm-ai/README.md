@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.400.0 (**Action needed** for direct `agql-auth` consumers;
+`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`) adopts published `agql-auth`
+`v0.29.0` (commit `b2083ad02642e9b338e85f71cb56ae620e4d716d`, with `pqc` off by
+default) alongside `graphql-orm` `0.325.0` (#1462). Hosts that pass Auth types
+must adopt the same `agql-auth` Git tag. See the
+[migration guide](MIGRATION.md#03990-to-04000-adopt-agql-auth-v0290-1462).
+
 AI 0.399.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
 enables `rustls/prefer-post-quantum` under `provider-tls-aws-lc` so outbound
 provider TLS clients prefer hybrid post-quantum `X25519MLKEM768` key exchange

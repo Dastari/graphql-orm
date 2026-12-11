@@ -150,6 +150,30 @@ def check():
             f"(found forbidden dependencies: {', '.join(sorted(forbidden)) or 'none'})"
         )
 
+    pqc_crates = {"ml-dsa", "module-lattice", "shake", "sponge-cursor"}
+    for label, tree_args in [
+        ("ORM sqlite+auth-agql", ("-p", "graphql-orm", "--no-default-features", "--features", "sqlite,auth-agql")),
+        ("AI sqlite", ("-p", "graphql-orm-ai", "--no-default-features", "--features", "sqlite")),
+        ("AI harnesses sqlite", ("-p", "graphql-orm-ai-harnesses", "--no-default-features", "--features", "sqlite")),
+        ("router default", ("-p", "graphql-orm-router")),
+        ("router auth-agql", ("-p", "graphql-orm-router", "--features", "auth-agql")),
+    ]:
+        graph = packages(*tree_args)
+        leaked = pqc_crates & graph.keys()
+        if leaked:
+            errors.append(
+                f"{label} must keep unaudited PQC crates strictly behind the opt-in `pqc` feature "
+                f"(found: {', '.join(sorted(leaked))})"
+            )
+
+    graph = packages("-p", "graphql-orm-router", "--features", "pqc")
+    missing = pqc_crates - graph.keys()
+    if missing:
+        errors.append(
+            "router `pqc` feature must resolve the ML-DSA backend crates "
+            f"(missing: {', '.join(sorted(missing))})"
+        )
+
     for error in errors:
         print(error)
     if not errors:

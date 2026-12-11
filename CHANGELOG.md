@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,6 +13,22 @@ supersedes: []
 This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
+
+## Unreleased - 0.325.0 (breaking release)
+
+- **Breaking (Action needed, #1462):** Adopts published `agql-auth` `v0.29.0`
+  (locked to commit `b2083ad02642e9b338e85f71cb56ae620e4d716d`, with `pqc` OFF
+  by default across every workspace crate) across `graphql-orm` /
+  `graphql-orm-macros` `0.325.0`, `graphql-orm-ai` `0.400.0`
+  (`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`), `graphql-orm-ai-harnesses`
+  `0.8.0`, and `graphql-orm-router` `0.36.0`, and adds the opt-in
+  `graphql-orm-router` `pqc` Cargo feature for RFC 9964 ML-DSA (`ML-DSA-44`,
+  `ML-DSA-65`, `ML-DSA-87`) JWT and signed role-scope catalogue verification.
+  `agql-auth` `v0.29.0` removes `jsonwebtoken` types from its public API
+  (`JwsAlgorithm`, `VerificationKey`, `ResolvedKey::new`, `#[non_exhaustive]`
+  `JwtSigningConfig`, `JwtVerificationKey::public_key_pem() -> Option<&str>`).
+  No database or AI schema-module migration is needed.
+  [Migration](MIGRATION.md#03250-adopt-agql-auth-v0290-and-opt-in-router-pqc-ml-dsa-1462)
 
 ## Unreleased - 0.324.0 (breaking release promotion)
 

@@ -616,10 +616,13 @@ jobs:
           cargo test -p graphql-orm-router-protocol --locked
           cargo test -p graphql-orm-router --locked
           cargo test -p graphql-orm-router --features auth-agql --locked
+          cargo test -p graphql-orm-router --features pqc --locked
           cargo clippy -p graphql-orm-router-protocol --all-targets --locked -- -D warnings
           cargo clippy -p graphql-orm-router --all-targets --features auth-agql --locked -- -D warnings
+          cargo clippy -p graphql-orm-router --all-targets --features pqc --locked -- -D warnings
           RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-router-protocol --no-deps --locked
           RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm-router --no-deps --features auth-agql --locked
+          RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-router --no-deps --features pqc --locked
 
   router-msrv:
     if: inputs.validation_profile == 'full'

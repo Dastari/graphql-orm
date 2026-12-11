@@ -18,9 +18,13 @@ use sha2::{Digest as _, Sha256};
 
 #[cfg(feature = "auth-agql")]
 use agql_auth::{
-    AccessTokenKeyResolver, AuthError, AuthResult, ResolvedKey,
+    AccessTokenKeyResolver, AuthError, AuthResult, JwsAlgorithm as AgqlJwsAlgorithm, ResolvedKey,
     RoleScopeCatalogueValidationOptions, RoleScopeExpansionError, RoleScopeExpansionProvider,
-    SignedRoleScopeCatalogue, StaticRoleScopeExpansion, effective_scopes,
+    SignedRoleScopeCatalogue, StaticRoleScopeExpansion, VerificationKey, effective_scopes,
+};
+#[cfg(feature = "pqc")]
+use agql_auth::{
+    AccessTokenValidator, LegacyScopeClaims as AgqlLegacyScopeClaims, StaticVerificationKey,
 };
 use futures::future::BoxFuture;
 use jsonwebtoken::{
@@ -284,9 +288,14 @@ impl AuthenticationClock for SystemAuthenticationClock {
 /// and signed role-scope catalogues.
 ///
 /// Defaults to [`Self::Rs256`]. Symmetric HMAC algorithms are never accepted on
-/// public-key JWKS paths. Future releases adopting `agql-auth` 0.29 with the
-/// opt-in post-quantum feature will add ML-DSA variants here without breaking
-/// callers.
+/// public-key JWKS paths.
+///
+/// The RFC 9964 ML-DSA variants ([`Self::MlDsa44`], [`Self::MlDsa65`], and
+/// [`Self::MlDsa87`]) require the opt-in `pqc` Cargo feature (off by default,
+/// backed by RustCrypto `ml-dsa` 0.1.3 via `agql-auth/pqc`, which has not had
+/// an independent audit and is not FIPS 140-validated). Configuring an ML-DSA
+/// algorithm without the `pqc` feature fails closed with
+/// [`RouterErrorKind::InvalidConfiguration`].
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[non_exhaustive]
 pub enum JwsAlgorithm {
@@ -308,6 +317,18 @@ pub enum JwsAlgorithm {
     Es384,
     /// EdDSA using Ed25519 (`EdDSA`).
     EdDsa,
+    /// RFC 9964 ML-DSA-44 (FIPS 204, NIST security category 2).
+    ///
+    /// Requires the opt-in `pqc` Cargo feature.
+    MlDsa44,
+    /// RFC 9964 ML-DSA-65 (FIPS 204, NIST security category 3).
+    ///
+    /// Requires the opt-in `pqc` Cargo feature.
+    MlDsa65,
+    /// RFC 9964 ML-DSA-87 (FIPS 204, NIST security category 5).
+    ///
+    /// Requires the opt-in `pqc` Cargo feature.
+    MlDsa87,
 }
 
 impl JwsAlgorithm {
@@ -323,11 +344,19 @@ impl JwsAlgorithm {
             Self::Es256 => "ES256",
             Self::Es384 => "ES384",
             Self::EdDsa => "EdDSA",
+            Self::MlDsa44 => "ML-DSA-44",
+            Self::MlDsa65 => "ML-DSA-65",
+            Self::MlDsa87 => "ML-DSA-87",
         }
     }
 
-    /// Parses a JOSE `alg` header identifier into a supported asymmetric
-    /// algorithm.
+    /// Returns whether this is a post-quantum ML-DSA signature algorithm.
+    pub const fn is_post_quantum(self) -> bool {
+        matches!(self, Self::MlDsa44 | Self::MlDsa65 | Self::MlDsa87)
+    }
+
+    /// Parses an exact, case-sensitive JOSE `alg` header identifier into a
+    /// supported asymmetric algorithm.
     pub(crate) fn from_jws_name(name: &str) -> Option<Self> {
         match name {
             "RS256" => Some(Self::Rs256),
@@ -339,36 +368,48 @@ impl JwsAlgorithm {
             "ES256" => Some(Self::Es256),
             "ES384" => Some(Self::Es384),
             "EdDSA" => Some(Self::EdDsa),
+            "ML-DSA-44" => Some(Self::MlDsa44),
+            "ML-DSA-65" => Some(Self::MlDsa65),
+            "ML-DSA-87" => Some(Self::MlDsa87),
             _ => None,
         }
     }
 
-    pub(crate) const fn to_jsonwebtoken(self) -> Algorithm {
+    pub(crate) const fn to_jsonwebtoken(self) -> Option<Algorithm> {
         match self {
-            Self::Rs256 => Algorithm::RS256,
-            Self::Rs384 => Algorithm::RS384,
-            Self::Rs512 => Algorithm::RS512,
-            Self::Ps256 => Algorithm::PS256,
-            Self::Ps384 => Algorithm::PS384,
-            Self::Ps512 => Algorithm::PS512,
-            Self::Es256 => Algorithm::ES256,
-            Self::Es384 => Algorithm::ES384,
-            Self::EdDsa => Algorithm::EdDSA,
+            Self::Rs256 => Some(Algorithm::RS256),
+            Self::Rs384 => Some(Algorithm::RS384),
+            Self::Rs512 => Some(Algorithm::RS512),
+            Self::Ps256 => Some(Algorithm::PS256),
+            Self::Ps384 => Some(Algorithm::PS384),
+            Self::Ps512 => Some(Algorithm::PS512),
+            Self::Es256 => Some(Algorithm::ES256),
+            Self::Es384 => Some(Algorithm::ES384),
+            Self::EdDsa => Some(Algorithm::EdDSA),
+            Self::MlDsa44 | Self::MlDsa65 | Self::MlDsa87 => None,
         }
     }
 
-    pub(crate) const fn from_jsonwebtoken(algorithm: Algorithm) -> Option<Self> {
-        match algorithm {
-            Algorithm::RS256 => Some(Self::Rs256),
-            Algorithm::RS384 => Some(Self::Rs384),
-            Algorithm::RS512 => Some(Self::Rs512),
-            Algorithm::PS256 => Some(Self::Ps256),
-            Algorithm::PS384 => Some(Self::Ps384),
-            Algorithm::PS512 => Some(Self::Ps512),
-            Algorithm::ES256 => Some(Self::Es256),
-            Algorithm::ES384 => Some(Self::Es384),
-            Algorithm::EdDSA => Some(Self::EdDsa),
-            _ => None,
+    #[cfg(feature = "auth-agql")]
+    pub(crate) const fn to_agql(self) -> Option<AgqlJwsAlgorithm> {
+        match self {
+            Self::Rs256 => Some(AgqlJwsAlgorithm::Rs256),
+            Self::Rs384 => Some(AgqlJwsAlgorithm::Rs384),
+            Self::Rs512 => Some(AgqlJwsAlgorithm::Rs512),
+            Self::Ps256 => Some(AgqlJwsAlgorithm::Ps256),
+            Self::Ps384 => Some(AgqlJwsAlgorithm::Ps384),
+            Self::Ps512 => Some(AgqlJwsAlgorithm::Ps512),
+            Self::Es256 => Some(AgqlJwsAlgorithm::Es256),
+            Self::Es384 => Some(AgqlJwsAlgorithm::Es384),
+            Self::EdDsa => Some(AgqlJwsAlgorithm::EdDsa),
+            #[cfg(feature = "pqc")]
+            Self::MlDsa44 => Some(AgqlJwsAlgorithm::MlDsa44),
+            #[cfg(feature = "pqc")]
+            Self::MlDsa65 => Some(AgqlJwsAlgorithm::MlDsa65),
+            #[cfg(feature = "pqc")]
+            Self::MlDsa87 => Some(AgqlJwsAlgorithm::MlDsa87),
+            #[cfg(not(feature = "pqc"))]
+            Self::MlDsa44 | Self::MlDsa65 | Self::MlDsa87 => None,
         }
     }
 }
@@ -555,6 +596,16 @@ impl JwksAuthenticationConfig {
                 "authentication must configure at least one allowed JWS algorithm",
             ));
         }
+        #[cfg(not(feature = "pqc"))]
+        if let Some(algorithm) = self
+            .allowed_algorithms
+            .iter()
+            .find(|algorithm| algorithm.is_post_quantum())
+        {
+            return Err(invalid_configuration(format!(
+                "authentication algorithm `{algorithm}` requires the `pqc` feature"
+            )));
+        }
         if self.cache_ttl.is_zero() {
             return Err(invalid_configuration(
                 "authentication JWKS cache TTL must be greater than zero",
@@ -690,7 +741,9 @@ impl JwksAuthenticationProvider {
         })?;
         let mut bearer_validations = BTreeMap::new();
         for &algorithm in &config.allowed_algorithms {
-            let jwt_algorithm = algorithm.to_jsonwebtoken();
+            let Some(jwt_algorithm) = algorithm.to_jsonwebtoken() else {
+                continue;
+            };
             let mut validation = Validation::new(jwt_algorithm);
             validation.algorithms = vec![jwt_algorithm];
             validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
@@ -743,7 +796,7 @@ impl JwksAuthenticationProvider {
                 None,
             )
             .await?;
-        let (keys, fingerprint) = parse_jwks(&body, &self.config.allowed_algorithms)?;
+        let (keys, fingerprint) = parse_jwks(&body, &self.config)?;
         let loaded_at = self.config.clock.now();
         self.commit_key_set(keys, fingerprint, loaded_at)
     }
@@ -835,18 +888,11 @@ impl JwksAuthenticationProvider {
         })?;
         // Bounded, with no critical extension (RFC 7515 4.1.11), decoded once
         // before delegating cryptographic verification and binding to
-        // `agql-auth`. When `agql-auth 0.29.0` adopts `JwsAlgorithm` and
-        // ML-DSA verifying keys on `AccessTokenKeyResolver`, this
-        // `verify_with_key_resolver` call picks up ML-DSA automatically.
+        // `agql-auth`.
         let header = parse_protected_header(&envelope.signature).map_err(|_| {
             AuthenticationError::unavailable("role-scope catalogue signature header is invalid")
         })?;
-        let Some(algorithm) = JwsAlgorithm::from_jsonwebtoken(header.alg) else {
-            return Err(AuthenticationError::unavailable(
-                "role-scope catalogue signature algorithm is invalid",
-            ));
-        };
-        if !self.bearer_validations.contains_key(&algorithm) {
+        if !self.config.allowed_algorithms.contains(&header.alg) {
             return Err(AuthenticationError::unavailable(
                 "role-scope catalogue signature algorithm is invalid",
             ));
@@ -1035,11 +1081,10 @@ impl JwksAuthenticationProvider {
         // 7515 4.1.11), and extract `alg`/`kid` in a single decode before any
         // key lookup.
         let header = parse_protected_header(token).map_err(|_| invalid_token())?;
-        let algorithm = JwsAlgorithm::from_jsonwebtoken(header.alg).ok_or_else(invalid_token)?;
-        let validation = self
-            .bearer_validations
-            .get(&algorithm)
-            .ok_or_else(invalid_token)?;
+        let algorithm = header.alg;
+        if !self.config.allowed_algorithms.contains(&algorithm) {
+            return Err(invalid_token());
+        }
         let kid = header.kid.as_deref().ok_or_else(invalid_token)?;
         if kid.is_empty() {
             return Err(invalid_token());
@@ -1049,30 +1094,77 @@ impl JwksAuthenticationProvider {
         if key.algorithm != algorithm {
             return Err(invalid_token());
         }
-        let claims = decode::<JwtClaims>(token, &key.decoding_key, validation)
-            .map_err(|_| invalid_token())?
-            .claims;
-        // `iss` is one string (RFC 7519 4.1.1). The library also accepts an
-        // array that contains the issuer; the typed claim refuses one.
-        if claims.iss != self.config.issuer {
-            return Err(invalid_token());
+        match &key.material {
+            CachedKeyMaterial::Classical { decoding_key, .. } => {
+                let validation = self
+                    .bearer_validations
+                    .get(&algorithm)
+                    .ok_or_else(invalid_token)?;
+                let claims = decode::<JwtClaims>(token, decoding_key, validation)
+                    .map_err(|_| invalid_token())?
+                    .claims;
+                // `iss` is one string (RFC 7519 4.1.1). The library also accepts an
+                // array that contains the issuer; the typed claim refuses one.
+                if claims.iss != self.config.issuer {
+                    return Err(invalid_token());
+                }
+                validate_time_claims(&claims, self.config.clock.as_ref(), self.config.leeway)?;
+                let scopes =
+                    parse_scope_claims(&claims.additional, self.config.legacy_scope_claims)?;
+                #[cfg(feature = "auth-agql")]
+                let (scopes, authority_valid_until) =
+                    self.expand_roles(&claims.authorization_roles, scopes)?;
+                let expires_at = UNIX_EPOCH.checked_add(Duration::from_secs(claims.exp));
+                let expires_at = expires_at.ok_or_else(invalid_token)?;
+                let principal = AuthenticatedPrincipal::new(claims.sub, scopes, Some(expires_at))?;
+                #[cfg(feature = "auth-agql")]
+                let principal = match authority_valid_until {
+                    Some((deadline, generation)) => principal
+                        .with_authority_valid_until(deadline)
+                        .with_authority_generation(generation),
+                    None => principal,
+                };
+                Ok((principal, key_generation))
+            }
+            #[cfg(feature = "pqc")]
+            CachedKeyMaterial::MlDsa { validator, .. } => {
+                let now =
+                    u64::try_from(unix_timestamp(self.config.clock.as_ref())?).map_err(|_| {
+                        AuthenticationError::unavailable("authentication clock precedes unix epoch")
+                    })?;
+                let user =
+                    validator
+                        .authenticate_access_token(token)
+                        .map_err(|error| match error {
+                            AuthError::AuthServiceUnavailable => AuthenticationError::unavailable(
+                                "authentication service unavailable",
+                            ),
+                            _ => invalid_token(),
+                        })?;
+                let expires_at_odt = user.token_claims.expires_at.ok_or_else(invalid_token)?;
+                let exp =
+                    u64::try_from(expires_at_odt.unix_timestamp()).map_err(|_| invalid_token())?;
+                if exp.saturating_add(self.config.leeway.as_secs()) <= now {
+                    return Err(AuthenticationError::invalid_credential(
+                        "bearer credential is expired",
+                    ));
+                }
+                let expires_at = UNIX_EPOCH
+                    .checked_add(Duration::from_secs(exp))
+                    .ok_or_else(invalid_token)?;
+                let (scopes, authority_valid_until) =
+                    self.expand_roles(&user.token_claims.authorization_roles, user.scopes)?;
+                let principal =
+                    AuthenticatedPrincipal::new(user.user_id, scopes, Some(expires_at))?;
+                let principal = match authority_valid_until {
+                    Some((deadline, generation)) => principal
+                        .with_authority_valid_until(deadline)
+                        .with_authority_generation(generation),
+                    None => principal,
+                };
+                Ok((principal, key_generation))
+            }
         }
-        validate_time_claims(&claims, self.config.clock.as_ref(), self.config.leeway)?;
-        let scopes = parse_scope_claims(&claims.additional, self.config.legacy_scope_claims)?;
-        #[cfg(feature = "auth-agql")]
-        let (scopes, authority_valid_until) =
-            self.expand_roles(&claims.authorization_roles, scopes)?;
-        let expires_at = UNIX_EPOCH.checked_add(Duration::from_secs(claims.exp));
-        let expires_at = expires_at.ok_or_else(invalid_token)?;
-        let principal = AuthenticatedPrincipal::new(claims.sub, scopes, Some(expires_at))?;
-        #[cfg(feature = "auth-agql")]
-        let principal = match authority_valid_until {
-            Some((deadline, generation)) => principal
-                .with_authority_valid_until(deadline)
-                .with_authority_generation(generation),
-            None => principal,
-        };
-        Ok((principal, key_generation))
     }
 
     /// Returns the key with the generation of the key set it was read from.
@@ -1354,7 +1446,7 @@ impl Drop for ClearOnDrop {
 
 /// Adapts the router's bounded, clock-controlled JWKS cache to `agql-auth`'s
 /// [`AccessTokenKeyResolver`] contract for signed role-scope catalogue
-/// verification (and the future `agql-auth` 0.29 ML-DSA verifying-key seam).
+/// verification across classical and (with `pqc`) RFC 9964 ML-DSA keys.
 #[cfg(feature = "auth-agql")]
 struct RouterJwksKeyResolver<'a> {
     provider: &'a JwksAuthenticationProvider,
@@ -1386,23 +1478,45 @@ impl AccessTokenKeyResolver for RouterJwksKeyResolver<'_> {
                 crate::AuthenticationErrorKind::Unavailable => AuthError::AuthServiceUnavailable,
                 crate::AuthenticationErrorKind::InvalidCredential => AuthError::InvalidAccessToken,
             })?;
-        Ok(ResolvedKey {
-            decoding_key: key.decoding_key,
-            algorithm: key.algorithm.to_jsonwebtoken(),
-            kid: Some(kid.to_owned()),
-        })
+        let algorithm = key
+            .algorithm
+            .to_agql()
+            .ok_or(AuthError::InvalidAccessToken)?;
+        ResolvedKey::new(key.agql_key(), algorithm, Some(kid.to_owned()))
+            .map_err(|_| AuthError::InvalidAccessToken)
     }
 
-    fn known_algorithms(&self) -> Option<Vec<Algorithm>> {
-        Some(
-            self.provider
-                .config
-                .allowed_algorithms
-                .iter()
-                .copied()
-                .map(JwsAlgorithm::to_jsonwebtoken)
-                .collect(),
-        )
+    fn known_algorithms(&self) -> Option<Vec<AgqlJwsAlgorithm>> {
+        let algorithms = self
+            .provider
+            .config
+            .allowed_algorithms
+            .iter()
+            .copied()
+            .filter_map(JwsAlgorithm::to_agql)
+            .collect::<Vec<_>>();
+        (!algorithms.is_empty()).then_some(algorithms)
+    }
+}
+
+#[cfg(feature = "pqc")]
+#[derive(Debug)]
+struct RouterAgqlClock(Arc<dyn AuthenticationClock>);
+
+#[cfg(feature = "pqc")]
+impl agql_auth::Clock for RouterAgqlClock {
+    fn now(&self) -> time::OffsetDateTime {
+        match self.0.now().duration_since(UNIX_EPOCH) {
+            Ok(duration) => i128::try_from(duration.as_nanos())
+                .ok()
+                .and_then(|nanos| time::OffsetDateTime::from_unix_timestamp_nanos(nanos).ok())
+                .unwrap_or(time::OffsetDateTime::UNIX_EPOCH),
+            Err(before) => i128::try_from(before.duration().as_nanos())
+                .ok()
+                .and_then(|nanos| nanos.checked_neg())
+                .and_then(|nanos| time::OffsetDateTime::from_unix_timestamp_nanos(nanos).ok())
+                .unwrap_or(time::OffsetDateTime::UNIX_EPOCH),
+        }
     }
 }
 
@@ -1416,9 +1530,34 @@ struct RawJwkSet {
 }
 
 #[derive(Clone)]
+enum CachedKeyMaterial {
+    Classical {
+        decoding_key: Arc<DecodingKey>,
+        #[cfg(feature = "auth-agql")]
+        agql_key: VerificationKey,
+    },
+    #[cfg(feature = "pqc")]
+    MlDsa {
+        agql_key: VerificationKey,
+        validator: Arc<AccessTokenValidator>,
+    },
+}
+
+#[derive(Clone)]
 struct CachedVerificationKey {
     algorithm: JwsAlgorithm,
-    decoding_key: Arc<DecodingKey>,
+    material: CachedKeyMaterial,
+}
+
+#[cfg(feature = "auth-agql")]
+impl CachedVerificationKey {
+    fn agql_key(&self) -> VerificationKey {
+        match &self.material {
+            CachedKeyMaterial::Classical { agql_key, .. } => agql_key.clone(),
+            #[cfg(feature = "pqc")]
+            CachedKeyMaterial::MlDsa { agql_key, .. } => agql_key.clone(),
+        }
+    }
 }
 
 type DecodingKeyMap = BTreeMap<String, CachedVerificationKey>;
@@ -1504,7 +1643,7 @@ pub(crate) const MAX_BEARER_TOKEN_BYTES: usize = 32 * 1024;
 pub(crate) const MAX_PROTECTED_HEADER_BYTES: usize = 8 * 1024;
 
 struct ParsedProtectedHeader {
-    alg: Algorithm,
+    alg: JwsAlgorithm,
     kid: Option<String>,
 }
 
@@ -1524,7 +1663,7 @@ impl<'de> serde::Deserialize<'de> for ParsedProtectedHeader {
                 mut map: M,
             ) -> Result<Self::Value, M::Error> {
                 use serde::de::Error as _;
-                let mut alg: Option<Algorithm> = None;
+                let mut alg: Option<JwsAlgorithm> = None;
                 let mut kid: Option<Option<String>> = None;
                 while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
                     match key.as_ref() {
@@ -1537,7 +1676,12 @@ impl<'de> serde::Deserialize<'de> for ParsedProtectedHeader {
                             if alg.is_some() {
                                 return Err(M::Error::duplicate_field("alg"));
                             }
-                            alg = Some(map.next_value()?);
+                            let raw = map.next_value::<std::borrow::Cow<'de, str>>()?;
+                            let parsed =
+                                JwsAlgorithm::from_jws_name(raw.as_ref()).ok_or_else(|| {
+                                    M::Error::custom("unsupported JWS signature algorithm")
+                                })?;
+                            alg = Some(parsed);
                         }
                         "kid" => {
                             if kid.is_some() {
@@ -1636,11 +1780,11 @@ pub(crate) fn refuse_bearer_token(token: &str) -> bool {
 
 fn parse_jwks(
     body: &[u8],
-    allowed_algorithms: &[JwsAlgorithm],
+    config: &JwksAuthenticationConfig,
 ) -> Result<(DecodingKeyMap, [u8; 32]), AuthenticationError> {
     let document = serde_json::from_slice::<RawJwkSet>(body)
         .map_err(|_| AuthenticationError::unavailable("JWKS document is malformed"))?;
-    validate_jwks(document, allowed_algorithms)
+    validate_jwks(document, &config.allowed_algorithms, Some(config))
 }
 
 #[cfg(any(test, graphql_orm_router_fuzzing))]
@@ -1650,7 +1794,7 @@ impl JwksAuthenticationProvider {
         &self,
         document: &str,
     ) -> Result<(), AuthenticationError> {
-        let (keys, fingerprint) = parse_jwks(document.as_bytes(), &self.config.allowed_algorithms)?;
+        let (keys, fingerprint) = parse_jwks(document.as_bytes(), &self.config)?;
         let loaded_at = self.config.clock.now();
         self.commit_key_set(keys, fingerprint, loaded_at)
     }
@@ -1661,17 +1805,58 @@ impl JwksAuthenticationProvider {
 pub(crate) fn key_set_from_document_for_harness(
     document: &[u8],
 ) -> Result<usize, AuthenticationError> {
-    parse_jwks(document, &[JwsAlgorithm::Rs256]).map(|(keys, _)| keys.len())
+    let parsed = serde_json::from_slice::<RawJwkSet>(document)
+        .map_err(|_| AuthenticationError::unavailable("JWKS document is malformed"))?;
+    validate_jwks(parsed, &[JwsAlgorithm::Rs256], None).map(|(keys, _)| keys.len())
+}
+
+#[cfg(feature = "pqc")]
+fn build_pqc_key_validator(
+    config: &JwksAuthenticationConfig,
+    resolved: ResolvedKey,
+) -> Result<AccessTokenValidator, AuthenticationError> {
+    let algorithm = resolved.algorithm;
+    let legacy_scope_claims = match config.legacy_scope_claims {
+        LegacyScopeClaims::Reject => AgqlLegacyScopeClaims::Reject,
+        LegacyScopeClaims::Accept => AgqlLegacyScopeClaims::Accept,
+    };
+    AccessTokenValidator::builder()
+        .issuer(config.issuer.clone())
+        .audiences(config.audiences.iter().cloned())
+        .leeway_seconds(config.leeway.as_secs())
+        .allowed_algorithms([algorithm])
+        .key_resolver(Arc::new(StaticVerificationKey::new(resolved)))
+        .legacy_scope_claims(legacy_scope_claims)
+        .clock(Arc::new(RouterAgqlClock(config.clock.clone())))
+        .build()
+        .map_err(|_| AuthenticationError::unavailable("JWKS document contains an unusable AKP key"))
+}
+
+#[cfg(feature = "auth-agql")]
+fn parse_agql_verification_key(
+    raw: &JsonValue,
+    expected_algorithm: JwsAlgorithm,
+    error_message: &'static str,
+) -> Result<VerificationKey, AuthenticationError> {
+    let jwk_json =
+        serde_json::to_string(raw).map_err(|_| AuthenticationError::unavailable(error_message))?;
+    let resolved = ResolvedKey::from_jwk_json(&jwk_json)
+        .map_err(|_| AuthenticationError::unavailable(error_message))?;
+    if Some(resolved.algorithm) != expected_algorithm.to_agql() {
+        return Err(AuthenticationError::unavailable(error_message));
+    }
+    Ok(resolved.key)
 }
 
 /// Keeps every usable public verification key matching `allowed_algorithms`
 /// with a key ID and cleanly skips non-signing keys and valid public future
-/// key types (such as RFC 9964 `kty: "AKP"` for ML-DSA).
+/// key types (such as RFC 9964 `kty: "AKP"` for ML-DSA when `pqc` is disabled
+/// or the key's ML-DSA parameter set is not configured).
 ///
-/// Matches `agql-auth` 0.28.1 fail-closed semantics while preserving the #486
+/// Matches `agql-auth` 0.29.0 fail-closed semantics while preserving the #486
 /// mixed-JWKS availability guarantee:
 /// - Every entry must be a JSON object carrying a non-blank string `kty`
-///   (matching `agql-auth` 0.28.1 `JwkSet` parsing and RFC 7517 §4.1).
+///   (matching `agql-auth` 0.29.0 `JwkSet` parsing and RFC 7517 §4.1).
 /// - Hard fail-closed refusals run on every entry (including non-signing
 ///   entries): symmetric `kty: "oct"`, HMAC `alg` (`HS256`/`HS384`/`HS512`),
 ///   non-string `alg`, and any leaked private key material (`"priv"`, `"d"`,
@@ -1684,13 +1869,16 @@ pub(crate) fn key_set_from_document_for_harness(
 /// - Every remaining signing candidate is validated strictly: non-blank string
 ///   `kid`, duplicate signing `kid` refusal across all key types (including
 ///   skipped `AKP` and other unknown `kty` keys), strict RSA/EC/OKP validation
-///   (including 2048-bit RSA minimum), required `pub` on `AKP`, refusal of
-///   known classical/non-PQ `alg` values (including encryption `alg`s and
-///   `"none"`) on `AKP` and other unknown `kty` keys, and refusal of documents
-///   with zero usable verification keys.
+///   (including 2048-bit RSA minimum), required `pub` on `AKP` (with exact
+///   FIPS 204 length and decoding validation when `pqc` is enabled and the
+///   ML-DSA parameter set is allowed), refusal of known classical/non-PQ `alg`
+///   values (including encryption `alg`s and `"none"`) on `AKP` and other
+///   unknown `kty` keys, and refusal of documents with zero usable verification
+///   keys.
 fn validate_jwks(
     document: RawJwkSet,
     allowed_algorithms: &[JwsAlgorithm],
+    #[allow(unused_variables)] pqc_config: Option<&JwksAuthenticationConfig>,
 ) -> Result<(DecodingKeyMap, [u8; 32]), AuthenticationError> {
     if document.keys.is_empty() || document.keys.len() > MAX_JWKS_KEYS {
         return Err(AuthenticationError::unavailable(
@@ -1706,7 +1894,7 @@ fn validate_jwks(
     let allow_okp = allowed_algorithms.contains(&JwsAlgorithm::EdDsa);
 
     for value in document.keys {
-        // Consistent with `agql-auth` 0.28.1 `JwkSet` deserialization and
+        // Consistent with `agql-auth` 0.29.0 `JwkSet` deserialization and
         // RFC 7517 §4.1: every entry must be a JSON object with a non-blank
         // string `kty`.
         let Some(object) = value.as_object() else {
@@ -1780,20 +1968,70 @@ fn validate_jwks(
         };
 
         if kty.eq_ignore_ascii_case("akp") {
-            let has_pub = object
+            let Some(pub_b64) = object
                 .get("pub")
                 .and_then(JsonValue::as_str)
-                .is_some_and(|public_key| !public_key.trim().is_empty());
-            if !has_pub {
+                .filter(|public_key| !public_key.trim().is_empty())
+            else {
                 return Err(AuthenticationError::unavailable(
                     "JWKS document contains a malformed AKP key",
                 ));
-            }
-            if declared_alg.is_some_and(is_incompatible_unknown_kty_alg) {
+            };
+            if declared_alg.is_some_and(is_incompatible_akp_alg) {
                 return Err(AuthenticationError::unavailable(
                     "JWKS document contains an AKP key with an incompatible algorithm",
                 ));
             }
+            #[cfg(feature = "pqc")]
+            if let Some(algorithm) = declared_alg
+                .and_then(JwsAlgorithm::from_jws_name)
+                .filter(|algorithm| algorithm.is_post_quantum())
+                && allowed_algorithms.contains(&algorithm)
+            {
+                if kty != "AKP" {
+                    return Err(AuthenticationError::unavailable(
+                        "JWKS document contains a malformed AKP key",
+                    ));
+                }
+                let jwk_json = serde_json::to_string(&value).map_err(|_| {
+                    AuthenticationError::unavailable("JWKS document contains a malformed AKP key")
+                })?;
+                let resolved = ResolvedKey::from_jwk_json(&jwk_json).map_err(|_| {
+                    AuthenticationError::unavailable("JWKS document contains a malformed AKP key")
+                })?;
+                if Some(resolved.algorithm) != algorithm.to_agql() {
+                    return Err(AuthenticationError::unavailable(
+                        "JWKS document contains an AKP key with an incompatible algorithm",
+                    ));
+                }
+                let Some(kid) = raw_kid else {
+                    continue;
+                };
+                if !seen_signing_kids.insert(kid.clone()) {
+                    return Err(AuthenticationError::unavailable(
+                        "JWKS document contains duplicate key IDs",
+                    ));
+                }
+                let config = pqc_config.ok_or_else(|| {
+                    AuthenticationError::unavailable("JWKS document contains an unusable AKP key")
+                })?;
+                let agql_key = resolved.key.clone();
+                let validator = build_pqc_key_validator(config, resolved)?;
+                keys.insert(
+                    kid.clone(),
+                    CachedVerificationKey {
+                        algorithm,
+                        material: CachedKeyMaterial::MlDsa {
+                            agql_key,
+                            validator: Arc::new(validator),
+                        },
+                    },
+                );
+                material.insert(kid, (algorithm, vec![pub_b64.to_owned()]));
+                continue;
+            }
+            #[cfg(not(feature = "pqc"))]
+            let _ = pub_b64;
             if let Some(kid) = raw_kid
                 && !seen_signing_kids.insert(kid)
             {
@@ -1805,7 +2043,7 @@ fn validate_jwks(
         }
 
         if kty.eq_ignore_ascii_case("rsa") {
-            let jwk = serde_json::from_value::<Jwk>(value).map_err(|_| {
+            let jwk = serde_json::from_value::<Jwk>(value.clone()).map_err(|_| {
                 AuthenticationError::unavailable("JWKS document contains a malformed RSA key")
             })?;
             let AlgorithmParameters::RSA(rsa) = &jwk.algorithm else {
@@ -1829,11 +2067,21 @@ fn validate_jwks(
             if !allowed_algorithms.contains(&algorithm) {
                 continue;
             }
+            #[cfg(feature = "auth-agql")]
+            let agql_key = parse_agql_verification_key(
+                &value,
+                algorithm,
+                "JWKS document contains a malformed RSA key",
+            )?;
             keys.insert(
                 kid.clone(),
                 CachedVerificationKey {
                     algorithm,
-                    decoding_key: Arc::new(decoding_key),
+                    material: CachedKeyMaterial::Classical {
+                        decoding_key: Arc::new(decoding_key),
+                        #[cfg(feature = "auth-agql")]
+                        agql_key,
+                    },
                 },
             );
             material.insert(kid, (algorithm, vec![rsa.n.clone(), rsa.e.clone()]));
@@ -1851,7 +2099,7 @@ fn validate_jwks(
                 }
                 continue;
             }
-            let jwk = serde_json::from_value::<Jwk>(value).map_err(|_| {
+            let jwk = serde_json::from_value::<Jwk>(value.clone()).map_err(|_| {
                 AuthenticationError::unavailable("JWKS document contains a malformed EC key")
             })?;
             let AlgorithmParameters::EllipticCurve(ec) = &jwk.algorithm else {
@@ -1876,11 +2124,21 @@ fn validate_jwks(
             if !allowed_algorithms.contains(&algorithm) {
                 continue;
             }
+            #[cfg(feature = "auth-agql")]
+            let agql_key = parse_agql_verification_key(
+                &value,
+                algorithm,
+                "JWKS document contains a malformed EC key",
+            )?;
             keys.insert(
                 kid.clone(),
                 CachedVerificationKey {
                     algorithm,
-                    decoding_key: Arc::new(decoding_key),
+                    material: CachedKeyMaterial::Classical {
+                        decoding_key: Arc::new(decoding_key),
+                        #[cfg(feature = "auth-agql")]
+                        agql_key,
+                    },
                 },
             );
             material.insert(kid, (algorithm, vec![ec.x.clone(), ec.y.clone()]));
@@ -1898,7 +2156,7 @@ fn validate_jwks(
                 }
                 continue;
             }
-            let jwk = serde_json::from_value::<Jwk>(value).map_err(|_| {
+            let jwk = serde_json::from_value::<Jwk>(value.clone()).map_err(|_| {
                 AuthenticationError::unavailable("JWKS document contains a malformed OKP key")
             })?;
             let AlgorithmParameters::OctetKeyPair(okp) = &jwk.algorithm else {
@@ -1924,11 +2182,21 @@ fn validate_jwks(
             if !allowed_algorithms.contains(&algorithm) {
                 continue;
             }
+            #[cfg(feature = "auth-agql")]
+            let agql_key = parse_agql_verification_key(
+                &value,
+                algorithm,
+                "JWKS document contains a malformed OKP key",
+            )?;
             keys.insert(
                 kid.clone(),
                 CachedVerificationKey {
                     algorithm,
-                    decoding_key: Arc::new(decoding_key),
+                    material: CachedKeyMaterial::Classical {
+                        decoding_key: Arc::new(decoding_key),
+                        #[cfg(feature = "auth-agql")]
+                        agql_key,
+                    },
                 },
             );
             material.insert(kid, (algorithm, vec![okp.x.clone()]));
@@ -1937,7 +2205,7 @@ fn validate_jwks(
 
         // Apply the same incompatible-algorithm refusal and signing `kid`
         // collision tracking consistently across all unrecognized future key
-        // types (not only `AKP`), matching `agql-auth` 0.28.1.
+        // types (not only `AKP`), matching `agql-auth` 0.29.0.
         if declared_alg.is_some_and(is_incompatible_unknown_kty_alg) {
             return Err(AuthenticationError::unavailable(
                 "JWKS document contains a key with an incompatible algorithm",
@@ -2001,6 +2269,14 @@ fn is_encryption_alg_name(alg: &str) -> bool {
             | "PBES2-HS384+A192KW"
             | "PBES2-HS512+A256KW"
     )
+}
+
+fn is_incompatible_akp_alg(alg: &str) -> bool {
+    JwsAlgorithm::from_jws_name(alg).is_some_and(|algorithm| !algorithm.is_post_quantum())
+        || is_symmetric_alg_name(alg)
+        || is_encryption_alg_name(alg)
+        || alg.eq_ignore_ascii_case("none")
+        || matches!(alg, "ES512" | "ES256K")
 }
 
 fn is_incompatible_unknown_kty_alg(alg: &str) -> bool {

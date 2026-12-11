@@ -3,7 +3,7 @@ title: "agql-auth Bridge Guide"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-11
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -16,8 +16,8 @@ supersedes: []
 ## Accepted request and current authority
 
 Enable `auth-agql` and use the same published `agql-auth` selector as the workspace:
-`git = "https://github.com/Dastari/agql-auth.git", tag = "v0.28.1", version = "0.28.1"`.
-The tag peels to `1ea36861b9d0e553524dbfde36fb170d181d4045`.
+`git = "https://github.com/Dastari/agql-auth.git", tag = "v0.29.0", version = "0.29.0"`.
+The tag peels to `b2083ad02642e9b338e85f71cb56ae620e4d716d`.
 The host lockfile must select that tag and full commit. Matching only the commit is
 not enough: Cargo treats a revision, tag and path as different sources, which
 can split principal types. Refresh the host lockfile and verify one Auth source

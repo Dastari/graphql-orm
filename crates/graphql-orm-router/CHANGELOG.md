@@ -10,6 +10,41 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.36.0 (breaking release)
+
+- **Action needed for direct `agql-auth` consumers (#1462, Stages 3 and 4).**
+  Adopts published `agql-auth` `v0.29.0` (commit
+  `b2083ad02642e9b338e85f71cb56ae620e4d716d`, with `pqc` OFF by default) and
+  adds opt-in RFC 9964 ML-DSA (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`) JWT and
+  signed role-scope catalogue verification behind the new `pqc` Cargo feature:
+  - **Stage 3 (`agql-auth` `v0.29.0`):** Migrates `auth-agql` key resolution and
+    tests to `agql_auth::JwsAlgorithm`, `VerificationKey`, and
+    `ResolvedKey::new`, decoupling `jsonwebtoken` from `agql-auth`'s public API.
+    Default and `--features auth-agql` builds pull zero `ml-dsa` /
+    `module-lattice` / `shake` / `sponge-cursor` crates.
+  - **Stage 4 (opt-in `pqc` feature, OFF by default):** Adds
+    `pqc = ["auth-agql", "agql-auth/pqc"]` and extends `JwsAlgorithm` /
+    `authentication.allowedAlgorithms` with case-sensitive `MlDsa44`
+    (`"ML-DSA-44"`), `MlDsa65` (`"ML-DSA-65"`), and `MlDsa87` (`"ML-DSA-87"`),
+    plus `JwsAlgorithm::is_post_quantum()`.
+    - **With `pqc` enabled:** `JwksAuthenticationProvider` parses and caches
+      valid RFC 9964 `kty: "AKP"` signing keys alongside classical keys (validating
+      exact FIPS 204 `pub` lengths and failing closed on `"priv"`, blank or
+      duplicate `kid`s, incompatible `alg`s, and mismatched header/key
+      algorithms), delegates ML-DSA bearer verification to
+      `agql_auth::AccessTokenValidator`, and verifies `SignedRoleScopeCatalogue`
+      envelopes under both classical and ML-DSA keys (including cross-algorithm
+      rotation).
+    - **With `pqc` OFF (default and `auth-agql` without `pqc`):** Configuring
+      any ML-DSA algorithm via `with_allowed_algorithms` or `allowedAlgorithms`
+      fails closed with `RouterErrorKind::InvalidConfiguration` stating that the
+      `pqc` feature is required; ML-DSA tokens are refused; mixed RS256 + AKP
+      JWKS documents keep RS256 usable; AKP-only JWKS documents fail closed.
+    - **Cryptographic posture:** Delegates to `agql-auth/pqc`'s RustCrypto
+      `ml-dsa` 0.1.3 backend (pure Rust, constant-time by design, **not
+      independently audited and not FIPS 140-validated**).
+  [Migration](MIGRATION.md#0350-to-0360-adopt-agql-auth-v0290-and-opt-in-pqc-ml-dsa-verification-1462)
+
 ## Unreleased - 0.35.0
 
 - **No action (#1463).** Enables `rustls/prefer-post-quantum` alongside

@@ -697,6 +697,8 @@ jobs:
       - run: cargo test -p graphql-orm-router --locked --doc
       - run: cargo nextest run -p graphql-orm-router --locked --features auth-agql
       - run: cargo test -p graphql-orm-router --locked --features auth-agql --doc
+      - run: cargo nextest run -p graphql-orm-router --locked --features pqc
+      - run: cargo test -p graphql-orm-router --locked --features pqc --doc
       - name: Check standalone router production graph with auth-agql
         run: cargo check -p graphql-orm-router --features auth-agql --locked
       - name: Validate a fresh standalone router consumer without an input lockfile
@@ -705,9 +707,11 @@ jobs:
       - run: cargo clippy -p graphql-orm-router-protocol --all-targets --locked -- -D warnings
       - run: cargo clippy -p graphql-orm-router --all-targets --locked -- -D warnings
       - run: cargo clippy -p graphql-orm-router --all-targets --locked --features auth-agql -- -D warnings
+      - run: cargo clippy -p graphql-orm-router --all-targets --locked --features pqc -- -D warnings
       - run: RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-router-protocol --no-deps --locked
       - run: RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm-router --no-deps --locked
       - run: RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-router --no-deps --locked --features auth-agql
+      - run: RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-router --no-deps --locked --features pqc
 
   # Keep the existing check context while enforcing the workspace floor.
   # Always verify MSRV metadata (scripts/check-msrv.py) and the workspace-wide

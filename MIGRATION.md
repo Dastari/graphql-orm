@@ -3,12 +3,58 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.325.0: adopt `agql-auth` `v0.29.0` and opt-in router `pqc` ML-DSA (#1462)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` `0.325.0`,
+`graphql-orm-ai` `0.400.0`, `graphql-orm-ai-harnesses` `0.8.0`, and
+`graphql-orm-router` `0.36.0` for hosts with direct `agql-auth` dependencies.
+No database or AI schema-module migration is needed (`AI_SCHEMA_MODULE_VERSION`
+remains `"0.92.0"`).
+
+1. **Align direct `agql-auth` dependencies and lockfiles (`pqc` stays OFF by default):**
+
+   ```toml
+   agql-auth = { git = "https://github.com/Dastari/agql-auth.git", tag = "v0.29.0", version = "0.29.0" }
+   ```
+
+   Tag `v0.29.0` peels to full commit
+   `b2083ad02642e9b338e85f71cb56ae620e4d716d`. Refresh your root and any nested
+   `Cargo.lock` files so the host, ORM, AI, AI harnesses, and router share one
+   `agql-auth` type universe. Default builds across every workspace crate pull
+   zero `ml-dsa` / `module-lattice` / `shake` / `sponge-cursor` crates.
+2. **Migrate direct `agql-auth` `0.28.x` callsites to `0.29.0`:**
+   - `jsonwebtoken` types are removed from `agql-auth`'s public API: replace
+     `jsonwebtoken::Algorithm` with `agql_auth::JwsAlgorithm`,
+     `Arc<jsonwebtoken::DecodingKey>` with `agql_auth::VerificationKey`,
+     `ResolvedKey` struct literals with `ResolvedKey::new` /
+     `ResolvedKey::from_jwk_json`, `AccessTokenValidatorBuilder::allowed_algorithms`
+     arguments with `agql_auth::JwsAlgorithm`, and
+     `AccessTokenKeyResolver::known_algorithms` return types with
+     `Option<Vec<agql_auth::JwsAlgorithm>>`.
+   - `JwtSigningConfig` is now `#[non_exhaustive]` (add a wildcard arm or use
+     `JwtSigningConfig::algorithm()`).
+   - `JwtVerificationKey::public_key_pem()` now returns `Option<&str>`.
+   - Hosts that neither name `jsonwebtoken` types on `agql-auth` surfaces nor
+     exhaustively match `JwtSigningConfig` need only the dependency selector
+     update.
+3. **Opt-in ML-DSA verification in `graphql-orm-router` (`pqc` feature, OFF by default):**
+   - Enable `features = ["pqc"]` (which enables `auth-agql` and `agql-auth/pqc`)
+     and add `"ML-DSA-44"`, `"ML-DSA-65"`, or `"ML-DSA-87"` to
+     `authentication.allowedAlgorithms` / `with_allowed_algorithms` to verify
+     RFC 9964 ML-DSA bearer tokens and signed role-scope catalogues.
+   - Without `pqc`, configuring any ML-DSA algorithm fails closed with
+     `InvalidConfiguration`, ML-DSA tokens are refused, and mixed RS256 + AKP
+     JWKS documents keep RS256 usable.
+   - The `ml-dsa` 0.1.3 backend is pure Rust and constant-time by design, but
+     **not independently audited and not FIPS 140-validated**; see
+     [router migration guide](crates/graphql-orm-router/MIGRATION.md#0350-to-0360-adopt-agql-auth-v0290-and-opt-in-pqc-ml-dsa-verification-1462).
 
 ## 0.324.0: promote `next/breaking` with `agql-auth` `v0.28.1` and breaking batch (#1119)
 
