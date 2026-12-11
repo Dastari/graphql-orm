@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.410.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes `src/providers/anthropic.rs` (2,758 -> 25 lines)
+  into a thin Rust 2018+ module root with explicit visibility-preserving
+  re-exports (no glob re-exports, no `mod.rs`), 8 cohesive private production
+  submodules (`config`, `dispatch`, `normalizer`, `normalizer/content_blocks`,
+  `provider`, `request`, `sse`, `wire`), and 6 cohesive test submodules
+  (`tests_dns`, `tests_entity_references`, `tests_normalizer`,
+  `tests_provider`, `tests_request`, `tests_support`) under
+  `src/providers/anthropic/`. No effective visibility widened, and no public
+  Rust API, SemVer, GraphQL SDL, serde, feature-gate, persistence, or
+  behavioral changes.
+  [Migration](MIGRATION.md#04010-to-04100-internal-module-decomposition-506)
+
 ## Unreleased - 0.401.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

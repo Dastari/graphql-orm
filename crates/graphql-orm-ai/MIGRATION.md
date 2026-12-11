@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.401.0 to 0.410.0: internal module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- `src/providers/anthropic.rs` (2,758 -> 25 lines) is now a thin Rust 2018+
+  module root with explicit visibility-preserving re-exports (no glob
+  re-exports, no `mod.rs`, no effective visibility widened), 8 private
+  production submodules (`config`, `dispatch`, `normalizer`,
+  `normalizer/content_blocks`, `provider`, `request`, `sse`, `wire`), and 6
+  test submodules (`tests_dns`, `tests_entity_references`, `tests_normalizer`,
+  `tests_provider`, `tests_request`, `tests_support`) under
+  `src/providers/anthropic/`.
+
 ## 0.400.0 to 0.401.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
