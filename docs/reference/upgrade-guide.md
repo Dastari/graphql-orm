@@ -72,6 +72,13 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.0; `graphql-orm-macros` 0.325.0; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.401.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.36.0.
 
+- **No action** (AI 0.409.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
+  refs #506). Decomposes internal `src/runtime.rs` (2,738 -> 28 lines) into a
+  thin Rust 2018+ module root and cohesive private submodules under
+  `src/runtime/` with no effective visibility widened and no public Rust API,
+  GraphQL SDL, persistence, or behavioral changes.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04010-to-04090-internal-runtime-module-decomposition-506)
+
 - **No action** (AI 0.401.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
   refs #506). Decomposes six oversized internal modules
   (`grok_acp_provider/registration`, `orm_provider_session/validation`,

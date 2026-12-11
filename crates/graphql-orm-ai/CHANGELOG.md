@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.409.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes `src/runtime.rs` (2,738 -> 28 lines) into a thin
+  Rust 2018+ module root with explicit visibility-preserving re-exports (no
+  glob re-exports, no `mod.rs`) and cohesive private submodules under
+  `src/runtime/` (`accessors`, `builder`, `builder/build`, `compaction`,
+  `egress`, `mutation_capabilities`, `provider_dispatch`, `provider_lifecycle`,
+  `query_capabilities`, `readiness`, `subscriptions`, `tool_execution`,
+  `types`, plus `mutation_binding_tests` alongside existing
+  `dependent_effect_guard_tests`). No effective visibility widened, and no
+  public Rust API, SemVer, GraphQL SDL, serde, feature-gate, persistence, or
+  behavioral changes.
+  [Migration](MIGRATION.md#04010-to-04090-internal-runtime-module-decomposition-506)
+
 ## Unreleased - 0.401.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

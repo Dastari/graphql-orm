@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.401.0 to 0.409.0: internal runtime module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- `src/runtime.rs` (2,738 -> 28 lines) is now a thin Rust 2018+ module root
+  with explicit visibility-preserving re-exports and cohesive private
+  submodules under `src/runtime/` (`accessors`, `builder`, `builder/build`,
+  `compaction`, `egress`, `mutation_capabilities`, `provider_dispatch`,
+  `provider_lifecycle`, `query_capabilities`, `readiness`, `subscriptions`,
+  `tool_execution`, `types`, plus `mutation_binding_tests` alongside existing
+  `dependent_effect_guard_tests`; no glob re-exports, no `mod.rs`, no
+  effective visibility widened).
+
 ## 0.400.0 to 0.401.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
