@@ -10,13 +10,15 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.325.1 documents that database client TLS connections use classical key
-exchange only: `postgres` (SQLx rustls with `ring`), `mssql-rustls` (Tiberius
-rustls with `ring`) and `mssql` (platform native TLS) do not negotiate hybrid
-post-quantum `X25519MLKEM768`, unlike the outbound HTTPS, AI provider, S3 and
-router clients that prefer it since #1463. The documentation also names
-network-layer mitigations (#1467; documentation only, no API or behavior
-change). [Migration](../../MIGRATION.md#03251-document-database-client-tls-key-exchange-1467) ·
+Version 0.325.1 documents the current database client TLS key-exchange posture:
+`postgres` (SQLx rustls with `ring`) and `mssql-rustls` (Tiberius rustls with
+`ring`) use classical key exchange only and do not offer hybrid post-quantum
+`X25519MLKEM768`, while `mssql` (`native-tls`) leaves key-exchange group
+selection to the platform TLS library (neither configured nor tested for
+`X25519MLKEM768` by `graphql-orm`), unlike the outbound HTTPS, AI provider, S3
+and router clients that prefer `X25519MLKEM768` since #1463. The documentation
+also names network-layer mitigations (#1467; documentation only, no API or
+behavior change). [Migration](../../MIGRATION.md#03251-document-database-client-tls-key-exchange-1467) ·
 [Database client TLS](../../docs/reference/graphql-orm/backends.md#database-client-tls-and-post-quantum-key-exchange).
 
 Version 0.325.0 updates the optional `auth-agql` bridge and tests to published

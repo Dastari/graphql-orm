@@ -16,10 +16,12 @@ supersedes: []
 changes documentation only: no API, SDL, schema, dependency or runtime behavior
 changes, and no database or AI schema-module migration is needed.
 
-The ORM documentation now states that database client TLS uses classical key
-exchange only. `postgres` (SQLx rustls with `ring`), `mssql-rustls` (Tiberius
-rustls with `ring`) and `mssql` (platform native TLS) do not negotiate hybrid
-post-quantum `X25519MLKEM768`. Hosts that need post-quantum protection for
+The ORM documentation now states the current database client TLS key-exchange
+posture: `postgres` (SQLx rustls with `ring`) and `mssql-rustls` (Tiberius
+rustls with `ring`) use classical key exchange only and do not offer hybrid
+post-quantum `X25519MLKEM768`, while `mssql` (`native-tls`) leaves key-exchange
+group selection to the platform TLS library (neither configured nor tested for
+`X25519MLKEM768` by `graphql-orm`). Hosts that need post-quantum protection for
 database traffic should use a network-layer control (private network,
 WireGuard or IPsec configured for post-quantum resistance, or a
 post-quantum-capable TLS proxy). See

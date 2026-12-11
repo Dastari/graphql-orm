@@ -87,9 +87,11 @@ generated repository helpers and runtime query APIs now return `graphql_orm::Res
 
 ## Database client TLS and post-quantum key exchange
 
-Database client connections from `graphql-orm` use **classical TLS key exchange
-only**. They do not negotiate the hybrid post-quantum `X25519MLKEM768` group.
-This applies to every database transport the crate offers:
+Rustls database client connections from `graphql-orm` (`postgres` and
+`mssql-rustls`) use **classical TLS key exchange only** and do not negotiate
+the hybrid post-quantum `X25519MLKEM768` group, while `mssql` (`native-tls`)
+leaves group selection to the platform TLS library and is neither configured
+nor tested for `X25519MLKEM768` by `graphql-orm`:
 
 | Feature | TLS stack | Locked crates | Hybrid `X25519MLKEM768` |
 | --- | --- | --- | --- |
@@ -125,9 +127,9 @@ If your threat model requires post-quantum protection for database traffic
 today, do not rely on database-client TLS alone. Protect the network path with a
 layer that provides it: a private network or VPC, a loopback connection to a
 co-located database, a WireGuard or IPsec tunnel configured for post-quantum
-resistance, or a post-quantum-capable TLS proxy in front of the database. Keep database-client TLS and certificate validation
-enabled as well. It still authenticates the server and protects the session
-against classical attackers.
+resistance, or a post-quantum-capable TLS proxy in front of the database. Keep
+database-client TLS and certificate validation enabled as well. It still
+authenticates the server and protects the session against classical attackers.
 
 ## Spatial Support
 

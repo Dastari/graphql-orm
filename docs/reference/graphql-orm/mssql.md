@@ -316,9 +316,11 @@ With the `mssql-rustls` feature, SQL Server uses `rustls` with `ring` (honoring
 any process-installed `CryptoProvider::install_default()`), pulling no
 `aws-lc-sys`, `openssl-sys`, or `native-tls`.
 
-Neither SQL Server TLS feature negotiates hybrid post-quantum `X25519MLKEM768`
-key exchange. `mssql-rustls` is `ring`-only (`ring` has no ML-KEM), and `mssql`
-leaves group selection to the platform library. See
+`graphql-orm` does not configure or guarantee hybrid post-quantum
+`X25519MLKEM768` key exchange on either SQL Server TLS feature: `mssql-rustls`
+is `ring`-only (`ring` has no ML-KEM, so it uses classical key exchange only),
+and `mssql` leaves group selection to the platform TLS library (neither
+configured nor tested for `X25519MLKEM768`). See
 [Database client TLS and post-quantum key exchange](backends.md#database-client-tls-and-post-quantum-key-exchange).
 
 ### Transport security

@@ -402,14 +402,21 @@ minutes; insecure HTTP is an explicit loopback-only development setting.
 Without `--features pqc`, configuring an ML-DSA algorithm fails closed with
 `InvalidConfiguration`, valid public RFC 9964 `kty: "AKP"` keys in a mixed JWKS
 are skipped while usable signing keys remain active, and AKP-only sets fail
-closed. With `--features pqc` (`pqc = ["auth-agql", "agql-auth/pqc"]`, backed by
-RustCrypto `ml-dsa` 0.1.3 — **not independently audited and not FIPS
+closed. With `--features pqc` (`pqc = ["auth-agql", "agql-auth/pqc", "dep:ml-dsa"]`,
+backed by RustCrypto `ml-dsa` 0.1.3 — **not independently audited and not FIPS
 140-validated**), allowed ML-DSA `kty: "AKP"` keys are validated strictly
 (exact FIPS 204 public-key length, per-key algorithm pinning) and verify both
-bearer tokens and signed role-scope catalogues alongside classical keys (ML-DSA
-bearer verification delegates to `agql_auth::AccessTokenValidator`, requiring
-`agql-auth`'s access-token claims `iat`, UUID `sid`, access `typ`/`purpose`,
-and no `cnf`).
+bearer tokens and signed role-scope catalogues alongside classical keys. ML-DSA
+bearer tokens on `JwksAuthenticationProvider` use the same standard RFC 7519
+claim validation (`iss`, `sub`, `aud`, `exp`, optional `nbf` with `leeway`,
+`scope`/`scopes`, optional `authorization_roles`, and explicit `"bearer
+credential is expired"` classification) and protected-header checks (`crit` and
+`b64: false` refusal) as classical JWKS keys, so both `agql-auth` and standard
+non-`agql-auth` OIDC/JWT issuers are supported. `JwksAuthenticationProvider`
+does not interpret `cnf`, `typ`/`purpose`, or `sid` for any algorithm; issuers
+that sign sender-constrained or non-access JWTs with the same key, issuer, and
+audience must use `AgqlAuthenticationProvider`, and signed role-scope catalogues
+retain `agql-auth`'s strict validation.
 Symmetric `kty: "oct"`, private key material (`"priv"`, `"d"`), and malformed
 classical or allowed AKP keys always fail closed. Deployments running router
 artifacts built before `#486` must upgrade before any issuer adds a
