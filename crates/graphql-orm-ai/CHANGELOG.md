@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.411.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes the 2,906-line `src/orm_sessions.rs` module into a
+  23-line Rust 2018+ module root with explicit visibility-preserving re-exports
+  (no glob re-exports, no `mod.rs`), 12 cohesive private production submodules
+  under `src/orm_sessions/` (`access`, `bootstrap`, `entity_references`,
+  `execution_selection`, `lifecycle`, `limits`, `message_reads`, `rename`,
+  `send_message` with `prepare` and `persist`, `service`, `session_reads`, and
+  `support`), and 2 unit-test submodules (`bootstrap_snapshot_tests` and
+  `bootstrap_window_tests`). No effective visibility widened, and no public Rust
+  API, SemVer, GraphQL SDL, serde, feature-gate, persistence, or behavioral
+  changes.
+  [Migration](MIGRATION.md#04010-to-04110-internal-orm_sessions-module-decomposition-506)
+
 ## Unreleased - 0.401.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

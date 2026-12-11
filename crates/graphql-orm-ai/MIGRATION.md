@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.401.0 to 0.411.0: internal `orm_sessions` module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- `src/orm_sessions.rs` (2,906 -> 23 lines) is now a thin Rust 2018+ module root
+  with explicit visibility-preserving re-exports (no glob re-exports, no
+  `mod.rs`, no effective visibility widened), 12 cohesive private production
+  submodules under `src/orm_sessions/` (`access`, `bootstrap`,
+  `entity_references`, `execution_selection`, `lifecycle`, `limits`,
+  `message_reads`, `rename`, `send_message` with `prepare` and `persist`,
+  `service`, `session_reads`, and `support`), and 2 unit-test submodules
+  (`bootstrap_snapshot_tests` and `bootstrap_window_tests`).
+
 ## 0.400.0 to 0.401.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
