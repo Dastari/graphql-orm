@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.402.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes the 1,510-line `src/orm_proposals.rs` monolith
+  into a 16-line Rust 2018+ module root with explicit visibility-preserving
+  re-exports (no glob re-exports, no `mod.rs`), 6 cohesive private production
+  submodules (`types`, `service`, `staging`, `review`, `outcome`, `validation`),
+  and 2 `#[cfg(all(test, feature = "sqlite"))]` unit-test submodules (`tests`,
+  `tests_support`) under `src/orm_proposals/`. No effective visibility widened,
+  and no public Rust API, SemVer, GraphQL SDL, serde, feature-gate,
+  persistence, or behavioral changes.
+  [Migration](MIGRATION.md#04010-to-04020-internal-orm_proposals-module-decomposition-506)
+
 ## Unreleased - 0.401.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

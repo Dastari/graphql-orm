@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.401.0 to 0.402.0: internal `orm_proposals` module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- `src/orm_proposals.rs` (1,510 -> 16 lines) is now a thin Rust 2018+ module
+  root with explicit visibility-preserving re-exports (`OrmAiProposalService`,
+  `AiPersistedProposal`, `AiProposalServiceLimits`), 6 private production
+  submodules (`types`, `service`, `staging`, `review`, `outcome`, `validation`),
+  and 2 `#[cfg(all(test, feature = "sqlite"))]` unit-test submodules (`tests`,
+  `tests_support`) under `src/orm_proposals/` (no glob re-exports, no `mod.rs`,
+  no effective visibility widened).
+
 ## 0.400.0 to 0.401.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
