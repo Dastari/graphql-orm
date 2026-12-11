@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.0; `graphql-orm-macros` 0.325.0; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.401.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.0**.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.0; `graphql-orm-macros` 0.325.0; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.402.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.0**.
 
 - **No action** (router 0.37.0, #1470). Aligns `JwksAuthenticationProvider`
   ML-DSA bearer-token claim and expiry validation under opt-in `--features pqc`
@@ -80,6 +80,15 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   retaining strict `agql-auth` validation on `AgqlAuthenticationProvider` and
   signed role-scope catalogues.
   [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0360-to-0370-align-ml-dsa-jwks-bearer-claim-and-expiry-validation-with-classical-path-1470)
+
+- **No action** (AI 0.402.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
+  refs #506). Decomposes six more oversized internal modules (`orm_proposals`,
+  `providers/ollama`, `entity_references`, `tools`,
+  `providers/chat_completions`, and `orm_context_compaction`) into thin Rust
+  2018+ module roots and cohesive private submodules with no effective
+  visibility widened and no public Rust API, GraphQL SDL, persistence, or
+  behavioral changes.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04010-to-04020-internal-module-decomposition-506)
 
 - **No action** (AI 0.401.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
   refs #506). Decomposes six oversized internal modules

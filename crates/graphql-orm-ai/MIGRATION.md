@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.401.0 to 0.402.0: internal module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- Six modules are now thin Rust 2018+ module roots with explicit
+  visibility-preserving re-exports and private submodules (no glob re-exports,
+  no `mod.rs`, no effective visibility widened):
+  - `src/orm_proposals.rs` (1,510 -> 16 lines): 6 private production submodules (`outcome`, `review`, `service`, `staging`, `types`, `validation`) and 2 `#[cfg(all(test, feature = "sqlite"))]` test submodules (`tests`, `tests_support`) under `src/orm_proposals/`.
+  - `src/providers/ollama.rs` (1,885 -> 10 lines): 3 private submodules (`provider`, `request`, `stream`) and a `#[cfg(test)]` `tests` submodule (`tests/{fixtures,provider,stream}.rs`) under `src/providers/ollama/`.
+  - `src/entity_references.rs` (1,787 -> 67 lines): 5 private production submodules (`delivery`, `dispatch`, `envelopes`, `registry`, `types`) and a `#[cfg(test)]` `tests` submodule under `src/entity_references/`.
+  - `src/tools.rs` (2,163 -> 19 lines): 6 private submodules (`authorization`, `capabilities`, `catalog`, `registration`, `target_policy`, `validation`) and a `#[cfg(test)]` `tests` submodule under `src/tools/`.
+  - `src/providers/chat_completions.rs` (2,251 -> 18 lines): 4 private submodules (`config`, `normalizer`, `provider`, `request`) and `#[cfg(test)]` test submodules (`tests/{delivery,normalizer,policy,streaming,support}.rs`) under `src/providers/chat_completions/`.
+  - `src/orm_context_compaction.rs` (2,065 -> 20 lines): 5 private production submodules (`prepare`, `service`, `storage`, `types`, `validation`) and `#[cfg(test)]` submodules (`test_support`, `tests`) under `src/orm_context_compaction/`.
+
 ## 0.400.0 to 0.401.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
