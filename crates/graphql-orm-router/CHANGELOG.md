@@ -18,7 +18,9 @@ supersedes: []
   ntex 4. Rust signatures, configuration and defaults are unchanged.
   - **Embedding hosts:** a program that awaits `RouterConfig::prepare` or
     `PreparedRouter::run*` on its own ntex runtime must move its `ntex`
-    dependency to 4. `run`, `run_with_listener` and the binary are unaffected.
+    dependency to 4. On any other runtime they return a
+    `RouterErrorKind::Runtime` error that says so. `run`, `run_with_listener`
+    and the binary are unaffected.
   - **Kept as before:** Hive 0.3 and ntex 4 changed several defaults. The router
     sets the earlier value for each one: literals in a client's operation are
     not turned into subgraph variables, unknown input fields and large integers
@@ -28,13 +30,23 @@ supersedes: []
   - **Security:** ntex 4 reads any UTF-8 header value as text. The router checks
     for visible ASCII itself, so a bearer token, internal secret or connection
     token outside that range is still refused before it reaches an
-    authentication provider.
+    authentication provider. This covers HTTP requests, byte routes, the
+    administrative API and the `connection_init` message of a WebSocket.
   - **Stricter requests:** a missing, empty or repeated `Host`, an unencoded
     non-ASCII request target, and unsupported transfer codings are refused. An
     `Accept` header that rules out every response type gets `406`
     `NOT_ACCEPTABLE`. A missing required input field, a `@oneOf` input with the
     wrong number of fields, and a nested scalar of the wrong type are refused by
     the router instead of the subgraph.
+  - **Subgraph requests:** an operation that asks only for `__typename`, or
+    whose fields are all skipped, is answered without calling a subgraph. Every
+    subgraph request carries
+    `accept: application/graphql-response+json, application/json;q=0.9`.
+  - **Newly accepted requests:** a query or mutation sent with
+    `Accept: text/event-stream` or `multipart/mixed` now returns data. Valid
+    chunked trailers are accepted but never become headers, so an
+    `Authorization` trailer has no effect. A request line with a higher HTTP/1
+    minor version, such as `HTTP/1.2`, is served as HTTP/1.1.
   - **Error paths:** an error from an entity fetch no longer has a `path`
     beginning `_entities`. `extensions.affectedPath` still names the field.
   - **Dependencies:** the router no longer uses `jsonwebtoken` 11, `rsa` 0.9,

@@ -20,8 +20,10 @@ with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
 1. **Move your own `ntex` dependency to 4.** A prepared router runs on the ntex
    runtime around it, and that must be the ntex the router is built with. Change
    `ntex = "3"` to `ntex = "=4.11.1"`. With ntex 3 still in place, the program
-   either fails to compile (`ntex-io` 3.13) or compiles and panics at startup
-   with `there is no reactor running`. `graphql_orm_router::run` and
+   either fails to compile (`ntex-io` 3.13), or compiles and gets a
+   `RouterErrorKind::Runtime` error from `prepare()` or the `run` methods that
+   names the fix. A plain Tokio program can await `prepare()`, for example to
+   check a graph, but not the `run` methods. `graphql_orm_router::run` and
    `run_with_listener`, and the `graphql-orm-router` binary, start the right
    runtime themselves and need no change.
 2. **Check hand-written HTTP clients, probes and proxies.** The listeners now
@@ -33,10 +35,17 @@ with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
      `Upgrade: websocket` and `Connection: upgrade`
 
    Repeated header fields now each count towards the limit of 96 headers (`431`).
+
+   Two kinds of request that were refused before are now accepted. Valid trailers
+   after a chunked body are read and dropped: they never become headers, so an
+   `Authorization` trailer has no effect. A request line with a higher HTTP/1
+   minor version, such as `HTTP/1.2`, is served as HTTP/1.1. If a proxy in front
+   of the router relies on the router to refuse either, refuse it in the proxy.
 3. **Check `Accept` headers.** A request whose `Accept` header rules out every
    response type the router can send gets `406` with the code `NOT_ACCEPTABLE`
    instead of `415` with `UNSUPPORTED_CONTENT_TYPE`.
-   Quality values and wildcards follow RFC 9110.
+   Quality values and wildcards follow RFC 9110. A query or mutation sent with
+   `Accept: text/event-stream` or `multipart/mixed` now returns data.
 4. **Check alerts that match error text.** The router now refuses a missing or
    null required input field, a `@oneOf` input with the wrong number of fields,
    and a nested scalar of the wrong type, with the code `BAD_USER_INPUT`. The
@@ -49,7 +58,13 @@ with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
 5. **Check tight subgraph timeouts.** `subgraphRequestTimeoutMs` now also covers
    the wait for a free connection and reading the response body. Raise it if a
    slow, large subgraph response used to finish after the limit.
-6. **Expect two maintenance notices in audits.** ntex 4 depends on `backoff`
+6. **Check subgraph stubs and probes.** An operation that asks only for
+   `__typename`, or whose fields are all removed by `@skip` or `@include`, is
+   answered by the router without calling a subgraph. Use a real field to check
+   that a subgraph is reachable. Every subgraph request now carries
+   `accept: application/graphql-response+json, application/json;q=0.9`, so a
+   subgraph that negotiates may answer with the first type.
+7. **Expect two maintenance notices in audits.** ntex 4 depends on `backoff`
    0.4.0 (RUSTSEC-2025-0012) and, through it, `instant` 0.1.13
    (RUSTSEC-2024-0384). Both are unmaintained notices, not vulnerabilities.
    Findings for `jsonwebtoken` 11, `rsa` 0.9.10, `crypto-bigint` 0.5.5,

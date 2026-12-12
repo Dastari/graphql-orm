@@ -22,7 +22,7 @@
   {
     "finding": "RUSTSEC-2026-0253:lru:0.16.4",
     "review_by": "2027-02-23",
-    "reason": "Rechecked 2026-11-23: fixture async-graphql 7.2.1 requires lru ^0.16.2; pinned Hive 0.3.27 owners datadog-opentelemetry 0.5.2 and libdd-sampling 6.0.0 require ^0.16.3. Fixed 0.18.2 needs Rust 1.85 but is outside those ranges. Generated DataLoader::new selects NoCache, the cross-crate cache test selects HashMapCache, and build_hive_config supplies no Datadog exporter. Host-installed LRU caches with panicking key destructors remain outside this exception."
+    "reason": "Rechecked 2026-12-12: fixture async-graphql 7.2.1, the latest stable release, requires lru ^0.16.2; pinned Hive 0.3.27 owners datadog-opentelemetry 0.5.2 and libdd-sampling 6.0.0 require ^0.16.3, as does the latest libdd-sampling 10.0.0. Fixed 0.18.2 needs Rust 1.85 but is outside those ranges. Generated DataLoader::new selects NoCache, the cross-crate cache test selects HashMapCache, and build_hive_config supplies no Datadog exporter. Host-installed LRU caches with panicking key destructors remain outside this exception."
   },
   {
     "finding": "RUSTSEC-2026-0387:crypto-bigint:0.5.5",

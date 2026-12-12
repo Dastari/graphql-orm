@@ -116,10 +116,13 @@ long-`GET`-target, and client-disconnect behaviour.
 - HTTP/1 parsing is strict. A request with a missing, empty or repeated `Host`,
   or with unencoded non-ASCII characters in its target, gets HTTP 400. An
   unsupported transfer coding gets HTTP 501. Repeated header fields each count
-  towards the limit of 96 headers.
+  towards the limit of 96 headers. A higher minor version, such as `HTTP/1.2`,
+  is served as HTTP/1.1. Valid chunked trailers are read and dropped; they never
+  become headers.
 - A client that closes its connection cancels the operation it was waiting for,
   including the subgraph requests in flight. Closing only the sending side of
-  the connection has the same effect.
+  the connection has the same effect. Request headers, including `Upgrade`, do
+  not change this.
 - Subgraph responses have no byte limit of their own; `subgraphRequestTimeoutMs`
   bounds them. Subgraph URLs are deployment-owned or trusted registrations.
 

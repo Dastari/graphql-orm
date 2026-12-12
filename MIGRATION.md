@@ -3,12 +3,33 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## Breaking release (unreleased)
+
+### 1. Move hosts that run the router themselves to ntex 4 (#1496)
+
+**Action needed** in `graphql-orm-router` `0.38.0` for a program that awaits
+`RouterConfig::prepare` or `PreparedRouter::run*` on its own ntex runtime. The
+router now uses `hive-router` 0.3.27 and ntex 4, so change that program's own
+dependency from `ntex = "3"` to `ntex = "=4.11.1"`. Otherwise it fails to compile
+or gets a `RouterErrorKind::Runtime` error that names the fix. A program that
+also depends on `hive-router` directly must move it to `=0.3.27`.
+
+`graphql_orm_router::run`, `run_with_listener` and the `graphql-orm-router`
+binary start the right runtime themselves. No configuration, Rust signature,
+database or AI schema module changes.
+
+Every router deployment should also check its HTTP clients, proxies, alerts and
+subgraph timeouts: the router refuses some malformed requests and invalid input
+that it accepted before, and some error codes and paths changed. The
+[router migration guide](crates/graphql-orm-router/MIGRATION.md#0370-to-0380-hive-router-0327-and-ntex-4-1496)
+lists each change.
 
 ## 0.325.1: document database client TLS key exchange (#1467)
 
