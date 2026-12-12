@@ -22,6 +22,8 @@ lockfile with `graphql-orm-router` `0.37.1`.
   followed, is bounded. An over-nested operation receives a 400 response with
   the code `OPERATION_LIMIT_EXCEEDED`, or an `error` message with that code over
   the WebSocket gateway. A larger `requestLimits.maxDepth` raises this limit.
+- The WebSocket gateway now always closes its private connection when a client
+  disconnects during setup.
 - The manifest requires `sonic-rs` 0.5.12 or a later 0.5 release, a JSON parser
   version with a nesting limit. A consumer that pins an older `sonic-rs` must
   remove that pin.

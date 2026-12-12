@@ -1155,7 +1155,10 @@ fn spawn_expiry(
 ) {
     let delay = expires_at.duration_since(now).unwrap_or_default();
     rt::spawn(async move {
-        hive_router::tokio::time::sleep(delay).await;
+        hive_router::tokio::select! {
+            _ = hive_router::tokio::time::sleep(delay) => {}
+            _ = sink.on_disconnect() => return,
+        }
         let Some(state) = state.upgrade() else {
             return;
         };
@@ -1530,6 +1533,18 @@ async fn connect_internal(
     let client = builder.build(SharedCfg::default()).await.map_err(|_| ())?;
     let connection = client.connect().await.map_err(|_| ())?;
     let internal_sink = connection.sink();
+    // The public connection may have ended during the connect, when there was
+    // no private sink for its termination to close. Nothing below awaits before
+    // the sink is stored, so a later termination finds it.
+    if state.borrow().phase == ConnectionPhase::Closed {
+        send_best_effort(
+            &internal_sink,
+            close_message(1000, "Client disconnected"),
+            &gateway.metrics,
+        )
+        .await;
+        return Err(());
+    }
     // ntex's receiver() uses an unbounded queue. Keep the bridge bounded and
     // attribute a full queue to the subscription named by the dropped frame.
     let (tx, receiver) = hive_router::tokio::sync::mpsc::channel(gateway.bridge_queue_capacity());
@@ -3409,6 +3424,189 @@ mod tests {
             "cancelled connect must drop its PendingConnectionGuard and clear the map"
         );
         drop(silent_listener);
+    }
+
+    /// A private endpoint that finishes one WebSocket handshake only when told
+    /// to, then reports whether the router closes that connection.
+    struct HeldPrivateEndpoint {
+        address: SocketAddr,
+        requested: hive_router::tokio::sync::oneshot::Receiver<()>,
+        accept: std::sync::mpsc::Sender<()>,
+        closed: hive_router::tokio::sync::oneshot::Receiver<bool>,
+    }
+
+    impl HeldPrivateEndpoint {
+        fn start() -> Self {
+            use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let (requested_tx, requested) = hive_router::tokio::sync::oneshot::channel();
+            let (accept, accept_rx) = std::sync::mpsc::channel();
+            let (closed_tx, closed) = hive_router::tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut key = None;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim_end().is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("sec-websocket-key")
+                    {
+                        key = Some(value.trim().to_owned());
+                    }
+                }
+                requested_tx.send(()).unwrap();
+                accept_rx.recv().unwrap();
+                let accept = ntex_ws::hash_key(key.unwrap().as_bytes()).unwrap();
+                // The router may have dropped the connection already.
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\
+                     Connection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\
+                     Sec-WebSocket-Protocol: {GRAPHQL_TRANSPORT_WS}\r\n\r\n"
+                );
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let ended = match reader.read_to_end(&mut Vec::new()) {
+                    Ok(_) => true,
+                    Err(error) => error.kind() == io::ErrorKind::ConnectionReset,
+                };
+                let _ = closed_tx.send(ended);
+            });
+            Self {
+                address,
+                requested,
+                accept,
+                closed,
+            }
+        }
+    }
+
+    #[ntex::test]
+    async fn closes_the_private_connection_when_the_client_disconnects_during_setup() {
+        #[derive(Debug)]
+        struct AcceptingAuthentication;
+
+        impl AuthenticationProvider for AcceptingAuthentication {
+            fn authenticate_bearer(
+                &self,
+                _token: &str,
+            ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
+                crate::AuthenticatedPrincipal::new(
+                    "subject",
+                    ["scope"],
+                    SystemTime::now().checked_add(Duration::from_secs(60)),
+                )
+            }
+        }
+
+        // A client text frame with an all-zero mask.
+        fn client_text(message: &Value) -> Vec<u8> {
+            let payload = message.to_string();
+            let length = u8::try_from(payload.len()).unwrap();
+            assert!(length < 126);
+            let mut frame = vec![0x81, 0x80 | length, 0, 0, 0, 0];
+            frame.extend_from_slice(payload.as_bytes());
+            frame
+        }
+
+        let limit = Duration::from_secs(10);
+        // The public connection ends either in its transport or by a refusal.
+        for refused in [false, true] {
+            let private = HeldPrivateEndpoint::start();
+            let endpoint = InternalSubscriptionEndpoint::generate().unwrap();
+            let gateway = SubscriptionGateway::new(
+                SubscriptionConfig::default(),
+                Arc::new(AcceptingAuthentication),
+                endpoint.clone(),
+                private.address,
+                Arc::new(RouterMetrics::default()),
+                None,
+                false,
+                20,
+            );
+
+            let (client, server) = hive_router::ntex::io::testing::IoTest::create();
+            client.remote_buffer_cap(64 * 1024);
+            let io = hive_router::ntex::io::Io::new(server, SharedCfg::default());
+            let codec = ntex_ws::Codec::new();
+            let service = create_connection_service(
+                PublicWsSink::new(io.get_ref(), codec.clone()),
+                gateway.clone(),
+                gateway.try_reserve_pending_connection().unwrap(),
+                true,
+            )
+            .await
+            .unwrap();
+            rt::spawn(async move {
+                let _ = Dispatcher::new(io, codec, service).await;
+            });
+
+            client.write(client_text(&json!({
+                "type": "connection_init",
+                "payload": {"authorization": "Bearer token"}
+            })));
+            hive_router::tokio::time::timeout(limit, private.requested)
+                .await
+                .expect("the router should open its private connection")
+                .unwrap();
+            assert_eq!(gateway.active_connections.load(Ordering::Acquire), 1);
+
+            if refused {
+                client.write(client_text(&json!({"type": "subscribe", "id": "1"})));
+            } else {
+                client.close().await;
+            }
+            hive_router::tokio::time::timeout(limit, async {
+                while gateway.active_connections.load(Ordering::Acquire) != 0 {
+                    hive_router::tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the public connection should end");
+
+            private.accept.send(()).unwrap();
+            let closed = hive_router::tokio::time::timeout(limit, private.closed)
+                .await
+                .expect("the private endpoint should report")
+                .unwrap();
+            assert!(
+                closed,
+                "the private connection stayed open (refused: {refused})"
+            );
+            assert_eq!(endpoint.pending_connection_count(), 0);
+        }
+    }
+
+    #[ntex::test]
+    async fn expiry_timer_ends_with_its_connection() {
+        let state = operation_test_state(test_gateway());
+        let (client, server) = hive_router::ntex::io::testing::IoTest::create();
+        let io = hive_router::ntex::io::Io::new(server, SharedCfg::default());
+        let now = SystemTime::now();
+        spawn_expiry(
+            Rc::downgrade(&state),
+            PublicWsSink::new(io.get_ref(), ntex_ws::Codec::new()),
+            now + Duration::from_secs(3_600),
+            now,
+        );
+        hive_router::tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(Rc::weak_count(&state), 1);
+
+        drop((client, io));
+        hive_router::tokio::time::timeout(Duration::from_secs(5), async {
+            while Rc::weak_count(&state) != 0 {
+                hive_router::tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the timer should end when the connection does");
     }
 
     #[ntex::test]

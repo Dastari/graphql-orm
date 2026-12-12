@@ -98,7 +98,8 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
 - **No action** (router 0.37.1); upgrading is recommended for every router
   deployment. Bounds nesting in request JSON and GraphQL operations, and
   requires a JSON parser version with a nesting limit; over-nested requests
-  receive a 400 response.
+  receive a 400 response. The WebSocket gateway now always closes its private
+  connection when a client disconnects during setup.
   [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0370-to-0371-bound-request-nesting)
 
 - **No action** (AI 0.404.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,

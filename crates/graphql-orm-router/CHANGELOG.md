@@ -16,8 +16,9 @@ supersedes: []
   requires a JSON parser version with a nesting limit. Over-nested requests
   receive a 400 response, and an over-nested WebSocket operation receives an
   `OPERATION_LIMIT_EXCEEDED` error message. The WebSocket gateway now reads
-  operations with the same GraphQL parser as the HTTP path. Upgrading is
-  recommended for every router deployment.
+  operations with the same GraphQL parser as the HTTP path. The WebSocket
+  gateway now always closes its private connection when a client disconnects
+  during setup. Upgrading is recommended for every router deployment.
   [Migration](MIGRATION.md#0370-to-0371-bound-request-nesting)
 
 ## Unreleased - 0.37.0
