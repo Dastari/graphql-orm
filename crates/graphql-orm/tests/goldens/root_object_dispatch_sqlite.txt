@@ -1,0 +1,550 @@
+## denied caller, invalid argument
+{ picked: rootItem(id: "not-a-uuid") { id } }
+{
+  "data": null,
+  "errors": [
+    {
+      "locations": [
+        {
+          "column": 24,
+          "line": 1
+        }
+      ],
+      "message": "Failed to parse \"UUID\": invalid character: found `n` at 0",
+      "path": [
+        "picked"
+      ]
+    }
+  ]
+}
+calls: []
+
+## denied caller
+{ rootItem(id: "11111111-1111-4111-8111-111111111111") { id name } }
+{
+  "data": null,
+  "errors": [
+    {
+      "extensions": {
+        "code": "UNAUTHENTICATED"
+      },
+      "locations": [
+        {
+          "column": 3,
+          "line": 1
+        }
+      ],
+      "message": "unauthenticated",
+      "path": [
+        "rootItem"
+      ]
+    }
+  ]
+}
+calls: []
+
+## missing scope precedes assurance
+{ rootItem(id: "11111111-1111-4111-8111-111111111111") { id name } }
+{
+  "data": null,
+  "errors": [
+    {
+      "extensions": {
+        "code": "FORBIDDEN"
+      },
+      "locations": [
+        {
+          "column": 3,
+          "line": 1
+        }
+      ],
+      "message": "forbidden",
+      "path": [
+        "rootItem"
+      ]
+    }
+  ]
+}
+calls: []
+
+## assurance precedes policy
+{ rootItem(id: "11111111-1111-4111-8111-111111111111") { id name } }
+{
+  "data": null,
+  "errors": [
+    {
+      "locations": [
+        {
+          "column": 3,
+          "line": 1
+        }
+      ],
+      "message": "assurance refused",
+      "path": [
+        "rootItem"
+      ]
+    }
+  ]
+}
+calls: ["assurance rootItem.assured"]
+
+## policy refusal
+{ rootItem(id: "11111111-1111-4111-8111-111111111111") { id name } }
+{
+  "data": null,
+  "errors": [
+    {
+      "extensions": {
+        "code": "FORBIDDEN"
+      },
+      "locations": [
+        {
+          "column": 3,
+          "line": 1
+        }
+      ],
+      "message": "forbidden",
+      "path": [
+        "rootItem"
+      ]
+    }
+  ]
+}
+calls: ["assurance rootItem.assured", "policy RootItem Some(\"item.read\") Read GraphqlQuery"]
+
+## allowed point read
+{ rootItem(id: "11111111-1111-4111-8111-111111111111") { id name } }
+{
+  "data": {
+    "rootItem": {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "lamp"
+    }
+  }
+}
+calls: ["assurance rootItem.assured", "policy RootItem Some(\"item.read\") Read GraphqlQuery"]
+
+## invalid argument from a variable
+query($number: Int!) { rootPart(tenant: "west", number: $number) { label } }
+{
+  "data": null,
+  "errors": [
+    {
+      "locations": [
+        {
+          "column": 57,
+          "line": 1
+        }
+      ],
+      "message": "Failed to parse \"Int\": Only integers from -2147483648 to 2147483647 are accepted.",
+      "path": [
+        "rootPart"
+      ]
+    }
+  ]
+}
+calls: []
+
+## two invalid arguments
+mutation { createRootItem(proof: { nonce: "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn" }, input: { tenant: "west", code: 99999999999, name: "x" }) { success } }
+{
+  "data": null,
+  "errors": [
+    {
+      "locations": [
+        {
+          "column": 256,
+          "line": 1
+        }
+      ],
+      "message": "Failed to parse \"Int\": Only integers from -2147483648 to 2147483647 are accepted. (occurred while parsing \"CreateRootItemInput\")",
+      "path": [
+        "createRootItem"
+      ]
+    }
+  ]
+}
+calls: []
+
+## invalid transient argument precedes authorization
+mutation { createRootItem(input: { tenant: "west", code: 1, name: "x" }, proof: { nonce: "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn" }) { success } }
+{
+  "data": null,
+  "errors": [
+    {
+      "locations": [
+        {
+          "column": 81,
+          "line": 1
+        }
+      ],
+      "message": "Failed to parse \"ItemProof\": transient input exceeds its size limit",
+      "path": [
+        "createRootItem"
+      ]
+    }
+  ]
+}
+calls: []
+
+## invalid mutation key precedes authorization
+mutation { deleteRootItem(id: "nope") { success error } }
+{
+  "data": null,
+  "errors": [
+    {
+      "locations": [
+        {
+          "column": 31,
+          "line": 1
+        }
+      ],
+      "message": "Failed to parse \"UUID\": invalid character: found `n` at 0",
+      "path": [
+        "deleteRootItem"
+      ]
+    }
+  ]
+}
+calls: []
+
+## denied mutation
+mutation { deleteRootItem(id: "11111111-1111-4111-8111-111111111111") { success error } }
+{
+  "data": null,
+  "errors": [
+    {
+      "extensions": {
+        "code": "UNAUTHENTICATED"
+      },
+      "locations": [
+        {
+          "column": 12,
+          "line": 1
+        }
+      ],
+      "message": "unauthenticated",
+      "path": [
+        "deleteRootItem"
+      ]
+    }
+  ]
+}
+calls: []
+
+## mutation assurance refusal
+mutation { deleteRootItem(id: "11111111-1111-4111-8111-111111111111") { success error } }
+{
+  "data": null,
+  "errors": [
+    {
+      "locations": [
+        {
+          "column": 12,
+          "line": 1
+        }
+      ],
+      "message": "assurance refused",
+      "path": [
+        "deleteRootItem"
+      ]
+    }
+  ]
+}
+calls: ["assurance deleteRootItem.assured"]
+
+## hidden placeholder refuses
+mutation { gomRootPartWritesUnavailable }
+{
+  "data": null,
+  "errors": [
+    {
+      "extensions": {
+        "code": "FORBIDDEN"
+      },
+      "locations": [
+        {
+          "column": 12,
+          "line": 1
+        }
+      ],
+      "message": "forbidden",
+      "path": [
+        "gomRootPartWritesUnavailable"
+      ]
+    }
+  ]
+}
+calls: []
+
+## upsert and typename
+mutation { __typename upsertRootNote(input: { slug: "one", body: "second" }) { success rootNote { slug body } } }
+{
+  "data": {
+    "__typename": "Mutation",
+    "upsertRootNote": {
+      "rootNote": {
+        "body": "second",
+        "slug": "one"
+      },
+      "success": true
+    }
+  }
+}
+calls: ["policy RootNote None Write GraphqlMutation", "policy RootNote None Read GraphqlMutation"]
+
+## aliases and fragments
+query { __typename ...Parts ... on Query { one: rootPart(tenant: "west", number: 1) { __typename label } } none: rootPart(tenant: "east", number: 1) { label } rootNotes { edges { node { slug } } } } fragment Parts on Query { again: rootPart(number: 1, tenant: "west") { number } }
+{
+  "data": {
+    "__typename": "Query",
+    "again": {
+      "number": 1
+    },
+    "none": null,
+    "one": {
+      "__typename": "RootPart",
+      "label": "bolt"
+    },
+    "rootNotes": {
+      "edges": [
+        {
+          "node": {
+            "slug": "one"
+          }
+        }
+      ]
+    }
+  }
+}
+calls: ["policy RootPart None Read GraphqlQuery", "policy RootPart None Read GraphqlQuery", "policy RootPart None Read GraphqlQuery", "policy RootNote None Read GraphqlQuery"]
+
+## one failing field leaves its siblings
+query { rootPart(tenant: "west", number: 1) { label } rootItems { edges { cursor } } bad: rootItem(id: "x") { id } }
+{
+  "data": {
+    "rootPart": {
+      "label": "bolt"
+    }
+  },
+  "errors": [
+    {
+      "extensions": {
+        "code": "UNAUTHENTICATED"
+      },
+      "locations": [
+        {
+          "column": 55,
+          "line": 1
+        }
+      ],
+      "message": "unauthenticated",
+      "path": [
+        "rootItems"
+      ]
+    },
+    {
+      "locations": [
+        {
+          "column": 104,
+          "line": 1
+        }
+      ],
+      "message": "Failed to parse \"UUID\": invalid character: found `x` at 0",
+      "path": [
+        "bad"
+      ]
+    }
+  ]
+}
+calls: ["policy RootPart None Read GraphqlQuery"]
+
+## unknown field
+{ rootMissing { id } }
+{
+  "data": null,
+  "errors": [
+    {
+      "locations": [
+        {
+          "column": 3,
+          "line": 1
+        }
+      ],
+      "message": "Unknown field \"rootMissing\" on type \"Query\"."
+    }
+  ]
+}
+calls: []
+
+## unknown argument
+{ rootParts(nope: 1) { edges { cursor } } }
+{
+  "data": null,
+  "errors": [
+    {
+      "locations": [
+        {
+          "column": 13,
+          "line": 1
+        }
+      ],
+      "message": "Unknown argument \"nope\" on field \"rootParts\" of type \"Query\"."
+    }
+  ]
+}
+calls: []
+
+## missing argument
+{ rootPart(tenant: "west") { label } }
+{
+  "data": null,
+  "errors": [
+    {
+      "locations": [
+        {
+          "column": 3,
+          "line": 1
+        }
+      ],
+      "message": "Field \"rootPart\" argument \"number\" of type \"Query\" is required but not provided"
+    }
+  ]
+}
+calls: []
+
+## entity without typename
+query($r: [_Any!]!) { _entities(representations: $r) { ... on RootItem { id name } } }
+{
+  "data": null,
+  "errors": [
+    {
+      "locations": [
+        {
+          "column": 23,
+          "line": 1
+        }
+      ],
+      "message": "\"__typename\" must be an existing string."
+    }
+  ]
+}
+calls: []
+
+## entity of another type
+query($r: [_Any!]!) { _entities(representations: $r) { ... on RootItem { id name } } }
+{
+  "data": null,
+  "errors": [
+    {
+      "locations": [
+        {
+          "column": 23,
+          "line": 1
+        }
+      ],
+      "message": "Entity not found."
+    }
+  ]
+}
+calls: []
+
+## entity with an unparsable key
+query($r: [_Any!]!) { _entities(representations: $r) { ... on RootItem { id name } } }
+{
+  "data": null,
+  "errors": [
+    {
+      "locations": [
+        {
+          "column": 23,
+          "line": 1
+        }
+      ],
+      "message": "Entity not found."
+    }
+  ]
+}
+calls: []
+
+## entity with half a key
+query($r: [_Any!]!) { _entities(representations: $r) { ... on RootItem { id name } } }
+{
+  "data": null,
+  "errors": [
+    {
+      "locations": [
+        {
+          "column": 23,
+          "line": 1
+        }
+      ],
+      "message": "Entity not found."
+    }
+  ]
+}
+calls: []
+
+## entity by two keys
+query($r: [_Any!]!) { _entities(representations: $r) { ... on RootItem { id name } } }
+{
+  "data": {
+    "_entities": [
+      {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "name": "lamp"
+      }
+    ]
+  }
+}
+calls: ["assurance rootItem.assured", "assurance rootItems.assured", "policy RootItem Some(\"item.read\") Read GraphqlQuery"]
+
+## entity by id
+query($r: [_Any!]!) { _entities(representations: $r) { ... on RootItem { id name } } }
+{
+  "data": {
+    "_entities": [
+      {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "name": "lamp"
+      }
+    ]
+  }
+}
+calls: ["assurance rootItem.assured", "assurance rootItems.assured", "policy RootItem Some(\"item.read\") Read GraphqlQuery"]
+
+## entity by foreign NodeId
+query($r: [_Any!]!) { _entities(representations: $r) { ... on RootItem { id name } } }
+{
+  "data": {
+    "_entities": [
+      null
+    ]
+  }
+}
+calls: []
+
+## denied entity
+query($r: [_Any!]!) { _entities(representations: $r) { ... on RootItem { id name } } }
+{
+  "data": null,
+  "errors": [
+    {
+      "extensions": {
+        "code": "UNAUTHENTICATED"
+      },
+      "locations": [
+        {
+          "column": 23,
+          "line": 1
+        }
+      ],
+      "message": "unauthenticated",
+      "path": [
+        "_entities"
+      ]
+    }
+  ]
+}
+calls: []
+

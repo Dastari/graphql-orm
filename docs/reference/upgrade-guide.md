@@ -95,6 +95,13 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   module prefix.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04040-to-04050-internal-module-decomposition-506)
 
+- **No action** (ORM/macros 0.326.0, refs #677). Entity derives emit the
+  generated query and mutation root objects directly instead of expanding
+  async-graphql's `#[Object]`, which lowers the peak memory of compiling an
+  entity crate by 7–9%. SDL, catalogues, public Rust items, error text and
+  check order are unchanged.
+  [Migration](../../MIGRATION.md#03260-hand-emitted-query-and-mutation-roots-677)
+
 - **No action** (AI 0.404.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
   refs #506). Decomposes five more oversized internal modules
   (`orm_coordinator`, `providers/openai`, `orm_tools`, `orm_approvals`, and

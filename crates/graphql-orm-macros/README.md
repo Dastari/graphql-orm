@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.326.0 emits the generated query and mutation root objects directly
+instead of expanding async-graphql's `#[Object]` for each entity (#677). It
+needs [ORM 0.326.0](../../MIGRATION.md#03260-hand-emitted-query-and-mutation-roots-677).
+
 Version 0.325.1 stays aligned with
 [ORM 0.325.1](../../MIGRATION.md#03251-document-database-client-tls-key-exchange-1467)
 for the database client TLS key-exchange documentation (#1467; no macro change).

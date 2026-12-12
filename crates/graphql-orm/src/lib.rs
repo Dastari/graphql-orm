@@ -474,6 +474,14 @@ pub mod __private {
     }
 
     #[doc(hidden)]
+    pub mod root_object {
+        pub use crate::graphql::root_object::{
+            GeneratedRootObject, RootArgument, RootEntityKey, RootEntityKeyArgument, RootField,
+            RootResolution, argument, create_type_info, representation, resolve, resolve_field,
+        };
+    }
+
+    #[doc(hidden)]
     pub mod scalar_object {
         pub use crate::graphql::wrapper_object::{
             ContextScalarFieldAuth, ContextScalarObjectField, GeneratedContextScalarObjectFields,
