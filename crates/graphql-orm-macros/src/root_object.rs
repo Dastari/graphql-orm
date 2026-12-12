@@ -30,7 +30,7 @@ pub(crate) fn expand_roots(tokens: TokenStream) -> syn::Result<TokenStream> {
     let mut output = TokenStream::new();
     for mut item in file.items {
         if let Item::Impl(implementation) = &mut item
-            && take_object_attribute(implementation)
+            && take_object_attribute(implementation)?
         {
             output.extend(expand(implementation)?);
         } else {
@@ -41,18 +41,50 @@ pub(crate) fn expand_roots(tokens: TokenStream) -> syn::Result<TokenStream> {
 }
 
 /// Remove the bare `#[..::async_graphql::Object]` attribute, if present.
-fn take_object_attribute(implementation: &mut ItemImpl) -> bool {
-    let before = implementation.attrs.len();
-    implementation.attrs.retain(|attr| {
-        let segments = &attr.path().segments;
-        !(segments
-            .iter()
-            .any(|segment| segment.ident == "async_graphql")
-            && segments
-                .last()
-                .is_some_and(|segment| segment.ident == "Object"))
+///
+/// The attribute takes arguments, such as a guard for every field, that the
+/// emitted impls do not carry, so an argument list is refused.
+fn take_object_attribute(implementation: &mut ItemImpl) -> syn::Result<bool> {
+    let (object, kept) = std::mem::take(&mut implementation.attrs)
+        .into_iter()
+        .partition::<Vec<_>, _>(is_object_attribute);
+    implementation.attrs = kept;
+    for attr in &object {
+        if !matches!(attr.meta, Meta::Path(_)) {
+            return Err(unsupported(
+                attr,
+                "unsupported generated root object attribute",
+            ));
+        }
+    }
+    Ok(!object.is_empty())
+}
+
+fn is_object_attribute(attr: &Attribute) -> bool {
+    let segments = &attr.path().segments;
+    segments
+        .iter()
+        .any(|segment| segment.ident == "async_graphql")
+        && segments
+            .last()
+            .is_some_and(|segment| segment.ident == "Object")
+}
+
+/// The field table and dispatch arms do not carry a resolver's conditions.
+fn refuse_conditional(method: &ImplItemFn) -> syn::Result<()> {
+    let arguments = method.sig.inputs.iter().flat_map(|input| match input {
+        FnArg::Receiver(receiver) => &receiver.attrs,
+        FnArg::Typed(argument) => &argument.attrs,
     });
-    implementation.attrs.len() != before
+    for attr in method.attrs.iter().chain(arguments) {
+        if attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr") {
+            return Err(unsupported(
+                attr,
+                "unsupported generated root method attribute",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A field or argument's `#[graphql(...)]` arguments.
@@ -107,6 +139,7 @@ fn expand(implementation: &mut ItemImpl) -> syn::Result<TokenStream> {
         let ImplItem::Fn(method) = item else {
             continue;
         };
+        refuse_conditional(method)?;
         let args = take_graphql_args(&mut method.attrs)?;
         let arguments = take_arguments(method)?;
         if args.skip {
@@ -667,6 +700,68 @@ mod tests {
             })
             .contains("return async_graphql::Result")
         );
+    }
+
+    /// Upstream applies the attribute's own arguments to the whole object, and
+    /// a guard there protects every field.
+    #[test]
+    fn object_attribute_arguments_are_refused() {
+        for attribute in [
+            quote!(Object(guard = "Admin")),
+            quote!(Object(name = "Other")),
+            quote!(Object(serial)),
+            quote!(Object()),
+            quote!(Object = "Other"),
+        ] {
+            let error = expand_roots(quote! {
+                #[::graphql_orm::async_graphql::#attribute]
+                impl RecordQueries {
+                    #[graphql(name = "record")]
+                    async fn record(&self, ctx: &Context<'_>) -> Result<bool> { todo() }
+                }
+            })
+            .expect_err("the root is refused");
+            assert!(
+                error
+                    .to_string()
+                    .contains("unsupported generated root object attribute"),
+                "{attribute}: {error}"
+            );
+        }
+    }
+
+    /// Upstream repeats a method's `cfg` on its registry entry and dispatch.
+    #[test]
+    fn conditional_root_methods_are_refused() {
+        for attribute in [
+            quote!(cfg(feature = "extra")),
+            quote!(cfg_attr(feature = "extra", graphql(guard = "Admin"))),
+        ] {
+            for method in [
+                quote! {
+                    #[#attribute]
+                    #[graphql(name = "record")]
+                    async fn record(&self, ctx: &Context<'_>) -> Result<bool> { todo() }
+                },
+                quote! {
+                    #[graphql(entity)]
+                    #[#attribute]
+                    async fn record(&self, ctx: &Context<'_>, id: i32) -> Result<bool> { todo() }
+                },
+                quote! {
+                    #[graphql(name = "record")]
+                    async fn record(
+                        &self, ctx: &Context<'_>, #[#attribute] #[graphql(name = "id")] id: i32,
+                    ) -> Result<bool> { todo() }
+                },
+            ] {
+                let error = refused(method);
+                assert!(
+                    error.contains("unsupported generated root method attribute"),
+                    "{attribute}: {error}"
+                );
+            }
+        }
     }
 
     /// No generated query or mutation root expands `#[Object]` in the host

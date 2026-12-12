@@ -32,12 +32,20 @@
 //! each request reached, so it pins the order of argument parsing,
 //! authentication, scopes, assurance and policies, and every error's text,
 //! path and code. `UPDATE_ROOT_OBJECT_GOLDENS=1` rewrites them.
+//!
+//! The goldens are a recording. [`parity`] compares the generated roots with
+//! real `#[Object]` twins built from the resolved async-graphql, so a change
+//! in the attribute macro fails here.
 
 use std::fmt::Write as _;
 
 use async_graphql::registry::{MetaDirectiveInvocation, MetaType, Registry};
 use async_graphql::{InputObject, OutputType};
 use graphql_orm::prelude::*;
+
+// A `#[path]` module, so the contract keeps one target for CI to name.
+#[path = "root_object_contracts/parity.rs"]
+mod parity;
 
 /// Typed request-only input: its argument is `secret` and carries a directive.
 #[derive(InputObject, Clone)]
@@ -305,22 +313,27 @@ mod dispatch {
         entities: [RootItem, RootPart, RootNote],
     }
 
-    const ITEM: &str = "11111111-1111-4111-8111-111111111111";
+    pub(super) const ITEM: &str = "11111111-1111-4111-8111-111111111111";
     const READ: &[&str] = &["items.read", "items.use"];
     const WRITE: &[&str] = &["items.write"];
 
     /// Which callbacks a request reached, in order.
     #[derive(Clone, Debug, Default)]
-    struct Calls(Arc<Mutex<Vec<String>>>);
+    pub(super) struct Calls(Arc<Mutex<Vec<String>>>);
 
     impl Calls {
         fn push(&self, call: String) {
             self.0.lock().unwrap().push(call);
         }
+
+        /// The calls since the last time this was asked.
+        pub(super) fn take(&self) -> Vec<String> {
+            std::mem::take(&mut *self.0.lock().unwrap())
+        }
     }
 
     /// Request data: the entity policy refuses.
-    struct PolicyRefuses;
+    pub(super) struct PolicyRefuses;
     /// Request data: assurance refuses.
     struct AssuranceRefuses;
 
@@ -355,7 +368,7 @@ mod dispatch {
         }
     }
 
-    async fn database(calls: &Calls) -> Database {
+    pub(super) async fn database(calls: &Calls) -> Database {
         let mut db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
         let plan = db
             .schema()
@@ -412,7 +425,7 @@ mod dispatch {
         AssuranceEnforcement::new(Arc::new(registry.build().unwrap()), Arc::new(calls.clone()))
     }
 
-    fn subject(scopes: &[&str]) -> AuthSubject {
+    pub(super) fn subject(scopes: &[&str]) -> AuthSubject {
         AuthSubject::builder("reader")
             .scopes(scopes.iter().map(ToString::to_string).collect())
             .build()
@@ -445,10 +458,10 @@ mod dispatch {
             request: impl Into<Request>,
         ) -> (Response, Vec<String>) {
             let request = request.into();
-            self.calls.0.lock().unwrap().clear();
+            self.calls.take();
             writeln!(self.transcript, "## {name}\n{}", request.query.trim()).unwrap();
             let response = self.schema.execute(request).await;
-            let calls = std::mem::take(&mut *self.calls.0.lock().unwrap());
+            let calls = self.calls.take();
             writeln!(
                 self.transcript,
                 "{}",
