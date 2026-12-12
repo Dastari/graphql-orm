@@ -18,8 +18,8 @@ supersedes: []
   `reconciliation_examine_after` and `reconciliation_failure_kinds`, the
   generated index on the first, and two queue indexes,
   `idx_graphql_orm_ai_provider_background_submissions_claim` and
-  `idx_graphql_orm_ai_provider_background_submissions_expiry`. All steps are
-  additive. The
+  `idx_graphql_orm_ai_provider_background_submissions_expiry`. SQL Server also
+  gets the generated index on `reconciled_at`. All steps are additive. The
   [migration guide](MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518)
   covers both versions.
 - **Fixed (#1518): one defective background submission no longer blocks the
@@ -58,7 +58,9 @@ supersedes: []
   `claim_next` does.
 - **Performance (#1518): background reconciliation reads its queue in index
   order** instead of sorting every eligible submission, or on SQL Server the
-  whole table. Cancelling a run now clears the submission's next-attempt time.
+  whole table. SQL Server cannot have the state in an index, so its scans find
+  open submissions by `reconciled_at` and the next-attempt time, and never read
+  finished ones. Cancelling a run now clears the submission's next-attempt time.
 - **Fixed (#1514): queries with several sort keys use the intended precedence.**
   One generated `OrderByInput` value with several fields sorts in the entity's
   field declaration order, so five internal queries sorted by the wrong key

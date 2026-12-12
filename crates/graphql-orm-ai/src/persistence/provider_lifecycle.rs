@@ -7,10 +7,13 @@ use graphql_orm::prelude::*;
 /// The claim and expiry indexes give the reconciliation queue its rows in
 /// order, without reading finished submissions. On SQLite and PostgreSQL they
 /// start with the state. On SQL Server `state` is `NVARCHAR(MAX)`, which cannot
-/// be an index key. There, finished rows stay out of both indexes' ranges
-/// because finishing a submission clears its next-attempt time. The claim index
-/// ends with the deadline, so a claim passes expired submissions without reading
-/// their rows.
+/// be an index key, so they start with `reconciled_at` instead: an open
+/// submission has none. The other finished ones have no next-attempt time.
+///
+/// Each index holds every column its scans compare, so that only the rows of the
+/// result are looked up. On SQL Server that includes the expiry index's own
+/// condition: without its column the optimizer expects to look up many rows
+/// that the condition would reject, and reads the whole table instead.
 #[derive(GraphQLEntity, GraphQLOperations)]
 #[cfg_attr(
     feature = "sqlite",
@@ -59,8 +62,8 @@ use graphql_orm::prelude::*;
         default_sort = "created_at ASC",
         index(
         name = "idx_graphql_orm_ai_provider_background_submissions_claim",
-        columns = ["reconciliation_examine_after", "reconciliation_next_attempt_at", "created_at", "id", "reconciliation_deadline"],
-        directions = ["asc", "asc", "asc", "asc", "asc"]
+        columns = ["reconciled_at", "reconciliation_examine_after", "reconciliation_next_attempt_at", "created_at", "id", "reconciliation_deadline"],
+        directions = ["asc", "asc", "asc", "asc", "asc", "asc"]
     ),
         schema_policy = "external_writable",
         exact_string_filters = true
@@ -68,7 +71,7 @@ use graphql_orm::prelude::*;
 )]
 #[cfg_attr(feature = "_mssql", graphql_orm(conditional_index(
     name = "idx_graphql_orm_ai_provider_background_submissions_expiry",
-    columns = ["reconciliation_examine_after", "reconciliation_deadline", "created_at", "id"],
+    columns = ["reconciled_at", "reconciliation_examine_after", "reconciliation_deadline", "created_at", "id", "reconciliation_next_attempt_at"],
     predicate_field = "reconciliation_next_attempt_at",
     predicate_not_null = true
 )))]
@@ -171,7 +174,9 @@ pub(crate) struct AiProviderBackgroundSubmissionRecord {
     /// last claimed. It holds no defect detail.
     #[graphql_orm(default = "0")]
     pub reconciliation_failure_kinds: i64,
-    /// Local time when the complete terminal graph committed.
+    /// Local time when the complete terminal graph committed, or when the run was
+    /// cancelled.
+    #[cfg_attr(feature = "_mssql", filterable(type = "int64"))]
     pub reconciled_at: Option<i64>,
     /// Current allow decision authorizing exact response retrieval.
     pub retrieval_egress_decision_id: Option<graphql_orm::uuid::Uuid>,

@@ -271,16 +271,19 @@ them cannot be decoded, for example after a manual change in SQLite, every pass
 that loads it fails until the row is repaired. Both methods return
 `PersistenceFailed`, and there is no audit row.
 
-**On SQL Server, `close_expired` skips one defect silently.** Its expiry index
-leaves out rows with no next-attempt time. This crate never writes such a row in
-the states `waiting_provider` or `reconciling`. If something else does, the
-submission stays open without an audit or an error. SQLite and PostgreSQL
-postpone and audit it. This finds them:
+**On SQL Server, two defects are skipped silently.** The state cannot be in an
+index there, so both methods recognize an open submission by its next-attempt time
+and by having no `reconciled_at`. This crate always writes both that way. If
+something else changes one of them in a submission that is `waiting_provider` or
+`reconciling`, the submission stays open without an audit or an error. SQLite and
+PostgreSQL postpone and audit it at the latest after its deadline. This finds
+them:
 
 ```sql
 SELECT id, run_id FROM dbo.graphql_orm_ai_provider_background_submissions
 WHERE state IN (N'waiting_provider', N'reconciling')
-  AND reconciliation_next_attempt_at IS NULL;
+  AND (reconciliation_next_attempt_at IS NULL OR reconciliation_next_attempt_at <= 0
+       OR reconciled_at IS NOT NULL);
 ```
 
 The submission continues at its next check once its cause is fixed, for example

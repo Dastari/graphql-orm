@@ -1,7 +1,7 @@
 //! Ordered, bounded reads of the reconciliation queue.
 
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
-use graphql_orm::graphql::filters::{Int64Filter, StringFilter};
+use graphql_orm::graphql::filters::Int64Filter;
 use graphql_orm::graphql::orm::{MutationContext, OrderDirection, TransactionMode};
 use uuid::Uuid;
 
@@ -96,12 +96,35 @@ const LIVE_STATES: [BackgroundSubmissionState; 2] = [
     BackgroundSubmissionState::Reconciling,
 ];
 
-/// The states of each scan. SQLite and PostgreSQL seek one state at a time and
-/// keep the index order. On SQL Server the state is not in the index.
-#[cfg(not(feature = "_mssql"))]
-const SCANNED_STATES: &[&[BackgroundSubmissionState]] = &[&[LIVE_STATES[0]], &[LIVE_STATES[1]]];
-#[cfg(feature = "_mssql")]
-const SCANNED_STATES: &[&[BackgroundSubmissionState]] = &[&LIVE_STATES];
+/// The filter that keeps each scan of a class to open submissions. SQLite and
+/// PostgreSQL seek one state at a time and keep the index order.
+///
+/// SQL Server cannot have the state in an index, and a filter on it would need a
+/// look at every row. One scan covers both states there: a submission in either
+/// has a next-attempt time and is not reconciled. A finished one has been
+/// reconciled, also one that was cancelled before 0.407.0 and kept that time,
+/// or it has no next-attempt time, which every scan requires.
+fn open_submissions() -> Vec<AiProviderBackgroundSubmissionRecordWhereInput> {
+    #[cfg(not(feature = "_mssql"))]
+    return LIVE_STATES
+        .iter()
+        .map(|state| AiProviderBackgroundSubmissionRecordWhereInput {
+            state: Some(graphql_orm::graphql::filters::StringFilter {
+                eq: Some(state.as_str().to_owned()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .collect();
+    #[cfg(feature = "_mssql")]
+    return vec![AiProviderBackgroundSubmissionRecordWhereInput {
+        reconciled_at: Some(Int64Filter {
+            is_null: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }];
+}
 
 /// Submissions with no open defect in `[0]`, postponed ones that are due for
 /// another check in `[1]`. Each class has its own window, so submissions that
@@ -113,25 +136,10 @@ pub(super) fn queue_scans(pass: QueuePass, now: i64) -> [Vec<QueueScan>; 2] {
         ..Default::default()
     };
     [false, true].map(|postponed| {
-        SCANNED_STATES
-            .iter()
-            .map(|states| QueueScan {
+        open_submissions()
+            .into_iter()
+            .map(|open| QueueScan {
                 filter: AiProviderBackgroundSubmissionRecordWhereInput {
-                    state: Some(match states {
-                        [state] => StringFilter {
-                            eq: Some(state.as_str().to_owned()),
-                            ..Default::default()
-                        },
-                        states => StringFilter {
-                            in_list: Some(
-                                states
-                                    .iter()
-                                    .map(|state| state.as_str().to_owned())
-                                    .collect(),
-                            ),
-                            ..Default::default()
-                        },
-                    }),
                     reconciliation_examine_after: Some(if postponed {
                         Int64Filter {
                             gt: Some(0),
@@ -145,12 +153,14 @@ pub(super) fn queue_scans(pass: QueuePass, now: i64) -> [Vec<QueueScan>; 2] {
                     }),
                     reconciliation_next_attempt_at: match pass {
                         QueuePass::Claim => Some(at_or_before_now()),
-                        // Repeats the condition of SQL Server's filtered index.
-                        // A live submission always has this time. One without
+                        // Implies the condition of SQL Server's filtered index.
+                        // `IS NOT NULL` would too, but the optimizer then
+                        // counts the rows it excludes as rows to look up. An
+                        // open submission always has this time. One without
                         // it fails validation, so no backend closes it, but
                         // only the others postpone and report it.
                         QueuePass::Expiry => cfg!(feature = "_mssql").then(|| Int64Filter {
-                            is_null: Some(false),
+                            gt: Some(0),
                             ..Default::default()
                         }),
                     },
@@ -161,7 +171,7 @@ pub(super) fn queue_scans(pass: QueuePass, now: i64) -> [Vec<QueueScan>; 2] {
                         },
                         QueuePass::Expiry => at_or_before_now(),
                     }),
-                    ..Default::default()
+                    ..open
                 },
                 order: match (pass, postponed) {
                     (QueuePass::Claim, false) => &[

@@ -73,23 +73,10 @@ your own reviewed maintenance.
      - `idx_graphql_orm_ai_provider_background_submissions_expiry`;
      - `idx_graphql_orm_ai_provider_background_submiss_0586a31d24b4c53c`, the
        generated index on `reconciliation_examine_after`;
+     - on SQL Server, `idx_graphql_orm_ai_provider_background_submiss_f7daba86b0168cb8`,
+       the generated index on `reconciled_at`;
      - on SQLite and PostgreSQL, `idx_graphql_orm_ai_usage_entries_scope_created`.
-4. **SQL Server only: clear an old time once.** Before 0.407.0, cancelling a run
-   left the next-attempt time on its submission. SQL Server's queue indexes
-   cannot contain the state, so every pass would read over these rows for good.
-   Finished submissions never use the time again:
-
-   ```sql
-   UPDATE dbo.graphql_orm_ai_provider_background_submissions
-   SET reconciliation_next_attempt_at = NULL
-   WHERE state = N'cancelled' AND reconciliation_next_attempt_at IS NOT NULL;
-   ```
-
-   Like every write to a table with a filtered index, it needs
-   `QUOTED_IDENTIFIER` on; for `sqlcmd` that is the `-I` option. You can also run
-   it later. SQLite and PostgreSQL do not need it. If you go back to 0.405.0 and cancel runs there, run it again after
-   the next upgrade.
-5. **Start 0.407.0** and take a new full backup.
+4. **Start 0.407.0** and take a new full backup.
 
 **Large tables.** The waiter table holds one row for each registered wait, until
 retention removes it. The submission table holds one row for each background run
@@ -142,14 +129,18 @@ GO
 CREATE INDEX idx_graphql_orm_ai_provider_background_submiss_0586a31d24b4c53c
     ON dbo.graphql_orm_ai_provider_background_submissions (reconciliation_examine_after)
     WITH (ONLINE = ON);
+CREATE INDEX idx_graphql_orm_ai_provider_background_submiss_f7daba86b0168cb8
+    ON dbo.graphql_orm_ai_provider_background_submissions (reconciled_at)
+    WITH (ONLINE = ON);
 CREATE INDEX idx_graphql_orm_ai_provider_background_submissions_claim
     ON dbo.graphql_orm_ai_provider_background_submissions
-    (reconciliation_examine_after, reconciliation_next_attempt_at, created_at, id,
-     reconciliation_deadline)
+    (reconciled_at, reconciliation_examine_after, reconciliation_next_attempt_at,
+     created_at, id, reconciliation_deadline)
     WITH (ONLINE = ON);
 CREATE INDEX idx_graphql_orm_ai_provider_background_submissions_expiry
     ON dbo.graphql_orm_ai_provider_background_submissions
-    (reconciliation_examine_after, reconciliation_deadline, created_at, id)
+    (reconciled_at, reconciliation_examine_after, reconciliation_deadline, created_at,
+     id, reconciliation_next_attempt_at)
     WHERE reconciliation_next_attempt_at IS NOT NULL
     WITH (ONLINE = ON);
 ```
@@ -247,8 +238,8 @@ path.
 - Cancelling a run now clears its submission's next-attempt time.
 
 The [background guide](docs/openai-background.md#defective-submissions) has the
-details, including what can still stop a pass and one case that SQL Server does
-not report.
+details, including what can still stop a pass and what SQL Server does not
+report.
 
 **What changes for restores.** `reconcile_restore` now also closes every open
 background submission, as `recovery_required` with one audit row each, and
