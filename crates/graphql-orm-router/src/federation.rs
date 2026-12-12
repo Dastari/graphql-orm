@@ -204,7 +204,10 @@ pub(crate) fn build_active_graph(
     inputs: &[CandidateSubgraph],
     version: u64,
 ) -> Result<Arc<ActiveGraph>, FederationError> {
-    build_active_graph_with_options(inputs, version, SupergraphOptions::default(), None)
+    // As `build_graph_options` does: subgraphs receive literals as written.
+    let mut options = SupergraphOptions::default();
+    options.query_planner.arguments_to_variables = false;
+    build_active_graph_with_options(inputs, version, options, None)
 }
 
 /// Compose `inputs`, plus the router-hosted `Node` subgraph when node lookup is
@@ -737,7 +740,7 @@ mod tests {
 
     fn assert_plan_builds(graph: &ActiveGraph, operation: &str) {
         let parsed = safe_parse_operation(operation).expect("operation should parse");
-        let normalized = normalize_operation(&graph.hive.planner.supergraph, &parsed, None)
+        let normalized = normalize_operation(graph.hive.planner.supergraph(), &parsed, None)
             .expect("operation should normalize");
         graph
             .hive
@@ -930,14 +933,17 @@ mod tests {
 
         let snapshot = graph.hive.snapshot();
         let Some(SupergraphDefinition::Object(query)) =
-            snapshot.planner.supergraph.definitions.get("Query")
+            snapshot.planner.supergraph().definitions.get("Query")
         else {
             panic!("composed graph should contain the Query object");
         };
         assert!(!query.fields["viewer"].authenticated.is_empty());
         assert!(!query.fields["reports"].requires_scopes.is_empty());
-        let Some(SupergraphDefinition::Object(subscription)) =
-            snapshot.planner.supergraph.definitions.get("Subscription")
+        let Some(SupergraphDefinition::Object(subscription)) = snapshot
+            .planner
+            .supergraph()
+            .definitions
+            .get("Subscription")
         else {
             panic!("composed graph should contain the Subscription object");
         };
@@ -1039,7 +1045,7 @@ mod tests {
 
     fn plan_text(graph: &ActiveGraph, operation: &str) -> String {
         let parsed = safe_parse_operation(operation).expect("operation should parse");
-        let normalized = normalize_operation(&graph.hive.planner.supergraph, &parsed, None)
+        let normalized = normalize_operation(graph.hive.planner.supergraph(), &parsed, None)
             .expect("operation should normalize");
         graph
             .hive

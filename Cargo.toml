@@ -57,7 +57,7 @@ graphql-orm-backup = { path = "crates/graphql-orm-backup", version = "0.44.0", d
 graphql-orm-operation-catalog = { path = "crates/graphql-orm-operation-catalog", version = "0.24.0" }
 graphql-orm-router-protocol = { path = "crates/graphql-orm-router-protocol", version = "0.7.0" }
 graphql-orm-storage = { path = "crates/graphql-orm-storage", version = "0.35.0", default-features = false }
-hive-router = "=0.2.19"
+hive-router = "=0.3.27"
 jsonwebtoken = { version = "=12.0.0", features = ["rust_crypto"] }
 proc-macro2 = "1"
 # Bounded, seeded property suites (#725). No fork/timeout runners.

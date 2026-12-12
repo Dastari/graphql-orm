@@ -862,7 +862,7 @@ mod tests {
         let catalog = directive_catalog(&graph);
         let document = hive_router::query_planner::utils::parsing::parse_operation(query);
         let operation = hive_router::query_planner::ast::normalization::normalize_operation(
-            &graph.hive.snapshot().planner.supergraph,
+            graph.hive.snapshot().planner.supergraph(),
             &document,
             None,
         )
@@ -1212,7 +1212,7 @@ mod tests {
             .unwrap()
             .load();
         let nested = NestedAuthorization::build(
-            &graph.hive.snapshot().planner.supergraph,
+            graph.hive.snapshot().planner.supergraph(),
             &graph.scope_requirements,
         )
         .unwrap();
@@ -1273,7 +1273,7 @@ mod tests {
         let catalog = public_catalog(graph).unwrap();
         let document = hive_router::query_planner::utils::parsing::parse_operation(query);
         let operation = hive_router::query_planner::ast::normalization::normalize_operation(
-            &graph.hive.snapshot().planner.supergraph,
+            graph.hive.snapshot().planner.supergraph(),
             &document,
             None,
         )
@@ -1455,7 +1455,8 @@ mod tests {
             check_graph(&graph, "{ status }", Some(&[])),
             vec![refused("FORBIDDEN", &["status"])]
         );
-        let state = &graph.hive.snapshot().planner.supergraph;
+        let snapshot = graph.hive.snapshot();
+        let state = snapshot.planner.supergraph();
         let site = |field: &str| ("Query".to_owned(), Some(field.to_owned()));
         let mismatched = [
             // Missing declarations.

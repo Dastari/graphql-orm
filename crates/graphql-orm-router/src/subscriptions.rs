@@ -12,13 +12,13 @@ use std::{
 };
 
 use hive_router::ntex::{
-    SharedCfg, chain,
+    self, SharedCfg,
     http::{StatusCode, body::BodySize, h1, header},
-    io::{DispatchItem, Dispatcher, IoConfig, IoRef, OnDisconnect, Reason},
+    io::{DispatchItem, Dispatcher, IoRef, Reason, Waiter},
     rt,
-    service::{Service, ServiceCtx, fn_service, fn_shutdown},
+    service::{Ctx, Pipeline, Service, fn_service, service},
     time::Seconds,
-    web::{self, HttpRequest, HttpResponse, ws},
+    web::{HttpRequest, HttpResponse, ws},
     ws as ntex_ws,
 };
 use serde_json::{Value, json};
@@ -624,7 +624,7 @@ impl PublicWsSink {
         });
     }
 
-    fn on_disconnect(&self) -> OnDisconnect {
+    fn on_disconnect(&self) -> Waiter<'static> {
         self.io.on_disconnect()
     }
 }
@@ -874,29 +874,29 @@ type SharedConnectionState = Rc<RefCell<ConnectionState>>;
 pub(crate) async fn websocket_index(
     req: HttpRequest,
     gateway: Arc<SubscriptionGateway>,
-) -> Result<HttpResponse, web::Error> {
+) -> Result<HttpResponse, ntex_ws::error::HandshakeError> {
     // Reject requests carrying duplicate Authorization headers consistently
     // with the HTTP GraphQL, admin, and byte-route endpoints.
     let mut authorizations = req.headers().get_all(header::AUTHORIZATION);
     if authorizations.next().is_some() && authorizations.next().is_some() {
         gateway.metrics.websocket_rejected();
-        return Ok(HttpResponse::Unauthorized().finish());
+        return Ok(HttpResponse::Unauthorized().build());
     }
     if !gateway.try_reserve_connection_attempt() {
         gateway.metrics.websocket_rejected();
         return Ok(HttpResponse::TooManyRequests()
             .set_header("retry-after", "1")
-            .finish());
+            .build());
     }
     // Refuse early when authenticated capacity is already full; checking it
     // uses no budget. The upgrade itself holds only a pre-authentication slot.
     if gateway.authenticated_capacity_reached() {
         gateway.metrics.websocket_rejected();
-        return Ok(HttpResponse::ServiceUnavailable().finish());
+        return Ok(HttpResponse::ServiceUnavailable().build());
     }
     let Some(permit) = gateway.try_reserve_pending_connection() else {
         gateway.metrics.websocket_rejected();
-        return Ok(HttpResponse::ServiceUnavailable().finish());
+        return Ok(HttpResponse::ServiceUnavailable().build());
     };
     let accepted = ws::subprotocols(&req)
         .any(|protocol| protocol == GRAPHQL_TRANSPORT_WS)
@@ -904,10 +904,13 @@ pub(crate) async fn websocket_index(
     start_websocket(req, accepted, gateway, permit).await
 }
 
-thread_local! {
-    static WS_IO_CFG: SharedCfg = SharedCfg::new("WS")
-        .add(IoConfig::new().set_keepalive_timeout(Seconds::ZERO))
-        .into();
+/// Codec of the public socket. One bound covers a frame and a whole message,
+/// because a fragmented message is refused at its first fragment. Ntex 4 adds
+/// a separate 4 MiB message default that would undercut a larger setting.
+fn public_codec(max_client_message_bytes: usize) -> ntex_ws::Codec {
+    ntex_ws::Codec::new()
+        .max_size(max_client_message_bytes)
+        .max_message_size(max_client_message_bytes)
 }
 
 /// Starts the public WebSocket dispatcher with `ws::Codec` bounded to the
@@ -918,12 +921,12 @@ async fn start_websocket(
     subprotocol: Option<&str>,
     gateway: Arc<SubscriptionGateway>,
     permit: ConnectionPermit,
-) -> Result<HttpResponse, web::Error> {
+) -> Result<HttpResponse, ntex_ws::error::HandshakeError> {
     let mut res = ntex_ws::handshake(req.head())?;
     if let Some(protocol) = subprotocol {
         res.set_header(header::SEC_WEBSOCKET_PROTOCOL, protocol);
     }
-    let res = res.finish().into_parts().0;
+    let res = res.build().into_parts().0;
     let item = req
         .head()
         .take_io()
@@ -933,15 +936,18 @@ async fn start_websocket(
     io.encode(h1::Message::Item((res, BodySize::Empty)), &h1_codec)
         .map_err(|_| ntex_ws::error::HandshakeError::NoWebsocketUpgrade)?;
 
-    let codec = ntex_ws::Codec::new().max_size(gateway.config.max_client_message_bytes);
+    let codec = public_codec(gateway.config.max_client_message_bytes);
     let sink = PublicWsSink::new(io.get_ref(), codec.clone());
     let service =
-        create_connection_service(sink.clone(), gateway, permit, subprotocol.is_some()).await?;
-    io.set_config(WS_IO_CFG.with(Clone::clone));
-    io.stop_timer();
-
+        create_connection_service(sink.clone(), gateway, permit, subprotocol.is_some()).await;
+    // The socket outlives this request, so the HTTP dispatcher and a graceful
+    // worker shutdown never wait for it. It has no transport keep-alive, and
+    // the client may stay silent; the router's own timers bound it instead.
     rt::spawn(async move {
-        let _ = Dispatcher::new(io, codec, service).await;
+        let _ = Dispatcher::new(io, codec, Pipeline::new((), service))
+            .keepalive_timeout(Seconds::ZERO)
+            .skip_first_frame_timeout()
+            .await;
     });
     Ok(HttpResponse::new(StatusCode::OK))
 }
@@ -952,32 +958,20 @@ struct WebSocketDispatchService<S> {
     state: SharedConnectionState,
 }
 
-impl<S> Service<DispatchItem<ntex_ws::Codec>> for WebSocketDispatchService<S>
+impl<S> Service<(), DispatchItem<ntex_ws::Codec>> for WebSocketDispatchService<S>
 where
-    S: Service<ws::Frame, Response = Option<ws::Message>, Error = io::Error>,
+    S: Service<(), ws::Frame, Res = Option<ws::Message>, Error = io::Error>,
 {
-    type Response = Option<ws::Message>;
+    type Res = Option<ws::Message>;
     type Error = ntex_ws::error::WsError<io::Error>;
 
-    async fn ready(&self, ctx: ServiceCtx<'_, Self>) -> Result<(), Self::Error> {
-        ctx.ready(&self.srv)
-            .await
-            .map_err(ntex_ws::error::WsError::Service)
-    }
-
-    fn poll(&self, cx: &mut std::task::Context<'_>) -> Result<(), Self::Error> {
-        self.srv.poll(cx).map_err(ntex_ws::error::WsError::Service)
-    }
-
-    async fn shutdown(&self) {
-        self.srv.shutdown().await;
-    }
+    ntex::forward!((), srv, map_err = ntex_ws::error::WsError::Service);
 
     async fn call(
         &self,
         req: DispatchItem<ntex_ws::Codec>,
-        ctx: ServiceCtx<'_, Self>,
-    ) -> Result<Self::Response, Self::Error> {
+        ctx: Ctx<'_, Self, ()>,
+    ) -> Result<Self::Res, Self::Error> {
         match req {
             DispatchItem::Item(item) => {
                 let close_after = matches!(item, ws::Frame::Close(_));
@@ -1008,7 +1002,16 @@ where
                 self.state.borrow_mut().terminate_and_close_internal();
                 Err(ntex_ws::error::WsError::Protocol(error))
             }
-            DispatchItem::Stop(Reason::KeepAliveTimeout) => {
+            // The dispatcher already holds the service error it reports here.
+            DispatchItem::Stop(Reason::Service) => {
+                self.state.borrow_mut().terminate_and_close_internal();
+                Ok(None)
+            }
+            DispatchItem::Stop(Reason::WriteTimeout) => {
+                self.state.borrow_mut().terminate_and_close_internal();
+                Err(ntex_ws::error::WsError::WriteTimeout)
+            }
+            DispatchItem::Stop(Reason::KeepAlive) => {
                 self.state.borrow_mut().terminate_and_close_internal();
                 Err(ntex_ws::error::WsError::KeepAlive)
             }
@@ -1029,14 +1032,12 @@ async fn create_connection_service(
     gateway: Arc<SubscriptionGateway>,
     permit: ConnectionPermit,
     accepted_subprotocol: bool,
-) -> Result<
-    impl Service<
-        DispatchItem<ntex_ws::Codec>,
-        Response = Option<ws::Message>,
-        Error = ntex_ws::error::WsError<io::Error>,
-    >,
-    web::Error,
-> {
+) -> impl Service<
+    (),
+    DispatchItem<ntex_ws::Codec>,
+    Res = Option<ws::Message>,
+    Error = ntex_ws::error::WsError<io::Error>,
+> + use<> {
     let state = Rc::new(RefCell::new(ConnectionState {
         gateway: gateway.clone(),
         phase: ConnectionPhase::WaitingForInit,
@@ -1081,13 +1082,13 @@ async fn create_connection_service(
 
     let service_state = state.clone();
     let service_sink = sink.clone();
-    let service = fn_service(move |frame| {
+    let frames = fn_service(move |frame| {
         let state = service_state.clone();
         let sink = service_sink.clone();
         async move { handle_frame(frame, sink, state).await }
     });
     let shutdown_state = state.clone();
-    let shutdown = fn_shutdown(async move || {
+    let shutdown = async move |(): &()| {
         let termination = shutdown_state.borrow_mut().terminate();
         if let Some(internal) = termination.internal_sink {
             let metrics = shutdown_state.borrow().gateway.metrics.clone();
@@ -1098,12 +1099,12 @@ async fn create_connection_service(
             )
             .await;
         }
-    });
-    Ok(WebSocketDispatchService {
-        srv: chain(service).and_then(shutdown),
+    };
+    WebSocketDispatchService {
+        srv: service(frames).shutdown(shutdown),
         sink,
         state,
-    })
+    }
 }
 
 fn spawn_connection_init_timeout(
@@ -1459,6 +1460,26 @@ fn enqueue_subscription_frame(
     None
 }
 
+/// Client settings of the private loopback socket to the engine.
+fn internal_client_config(
+    address: SocketAddr,
+    max_frame_bytes: usize,
+    handshake_timeout: Duration,
+    headers: [(&str, &str); 3],
+) -> Result<ntex_ws::WsClientConfig, ()> {
+    let mut config = ntex_ws::WsClientConfig::new()
+        .set_address(address)
+        .set_max_frame_size(max_frame_bytes)
+        .set_max_message_size(max_frame_bytes)
+        .set_handshake_timeout(handshake_timeout)
+        .set_protocols([GRAPHQL_TRANSPORT_WS])
+        .map_err(|_| ())?;
+    for (name, value) in headers {
+        config = config.set_header(name, value).map_err(|_| ())?;
+    }
+    Ok(config)
+}
+
 async fn connect_internal(
     gateway: &Arc<SubscriptionGateway>,
     token: &str,
@@ -1467,27 +1488,33 @@ async fn connect_internal(
 ) -> Result<(), ()> {
     let (connection_token, connection_continuity, _pending_guard) =
         gateway.internal.register_connection()?;
-    let mut builder = hive_router::ntex::ws::WsClient::builder(&gateway.internal_url);
-    builder
-        .address(gateway.connect_address)
-        .protocols([GRAPHQL_TRANSPORT_WS])
-        .max_frame_size(if gateway.persisted_documents.is_some() {
+    let client_config = internal_client_config(
+        gateway.connect_address,
+        if gateway.persisted_documents.is_some() {
             crate::persisted::INTERNAL_FRAME_BYTES
         } else {
             gateway.config.max_client_message_bytes
-        })
-        .timeout(gateway.config.connection_init_timeout)
-        .set_header(
-            INTERNAL_SUBSCRIPTION_HEADER,
-            gateway.internal.secret.as_str(),
-        )
-        .set_header(
-            INTERNAL_SUBSCRIPTION_CONNECTION_HEADER,
-            connection_token.as_str(),
-        )
-        .set_header("authorization", format!("Bearer {token}"));
-    let client = builder.build(SharedCfg::default()).await.map_err(|_| ())?;
-    let connection = client.connect().await.map_err(|_| ())?;
+        },
+        gateway.config.connection_init_timeout,
+        [
+            (
+                INTERNAL_SUBSCRIPTION_HEADER,
+                gateway.internal.secret.as_str(),
+            ),
+            (
+                INTERNAL_SUBSCRIPTION_CONNECTION_HEADER,
+                connection_token.as_str(),
+            ),
+            ("authorization", format!("Bearer {token}").as_str()),
+        ],
+    )?;
+    let connection = ntex_ws::WsClient::new(
+        gateway.internal_url.as_str(),
+        SharedCfg::new("graphql-orm-router-bridge").add(client_config),
+    )
+    .connect()
+    .await
+    .map_err(|_| ())?;
     let internal_sink = connection.sink();
     // ntex's receiver() uses an unbounded queue. Keep the bridge bounded and
     // attribute a full queue to the subscription named by the dropped frame.
@@ -2658,7 +2685,7 @@ fn spawn_continuity_watch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hive_router::ntex;
+    use hive_router::ntex::{self, web};
 
     /// The pre-parse test entry point: frames arrive as text.
     fn public_server_message(bytes: &[u8], state: &SharedConnectionState) -> Option<String> {
@@ -3334,12 +3361,12 @@ mod tests {
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = web::HttpServer::new(async move || {
+        let server = web::HttpServer::new(async move |()| {
             let private_path = private_path.clone();
             let expected_secret = expected_secret.clone();
             let server_endpoint = server_endpoint.clone();
             let frame_tx = frame_tx.clone();
-            web::App::new().route(
+            web::App::<()>::new().route(
                 private_path.as_str(),
                 web::get().to(move |req: HttpRequest| {
                     let expected_secret = expected_secret.clone();
@@ -3365,7 +3392,7 @@ mod tests {
                         let res = ntex_ws::handshake(req.head())
                             .unwrap()
                             .set_header(header::SEC_WEBSOCKET_PROTOCOL, GRAPHQL_TRANSPORT_WS)
-                            .finish()
+                            .build()
                             .into_parts()
                             .0;
                         let (io, h1_codec) = req.head().take_io().unwrap();
@@ -3376,10 +3403,11 @@ mod tests {
                         let ack_codec = codec.clone();
                         rt::spawn(async move {
                             let _held_slot = slot;
-                            let _ =
-                                Dispatcher::new(
-                                    io,
-                                    codec,
+                            let _ = Dispatcher::new(
+                                io,
+                                codec,
+                                Pipeline::new(
+                                    (),
                                     fn_service(move |item: DispatchItem<ntex_ws::Codec>| {
                                         let frame_tx = frame_tx.clone();
                                         let sink = sink.clone();
@@ -3408,16 +3436,17 @@ mod tests {
                                             >(None)
                                         }
                                     }),
-                                )
-                                .await;
+                                ),
+                            )
+                            .await;
                         });
-                        Ok::<HttpResponse, web::Error>(HttpResponse::new(StatusCode::OK))
+                        HttpResponse::new(StatusCode::OK)
                     }
                 }),
             )
         })
         .workers(1)
-        .listen(listener)
+        .listen(listener, SharedCfg::default())
         .unwrap()
         .run();
 
@@ -4269,12 +4298,12 @@ mod tests {
             config.max_client_message_bytes
         );
 
-        let client_codec = ntex_ws::Codec::new().client_mode();
-        let server_codec = ntex_ws::Codec::new().max_size(config.max_client_message_bytes);
+        let client_codec = ntex_ws::Codec::new().set_client_mode();
+        let server_codec = public_codec(config.max_client_message_bytes);
         let encode_client_frame = |text: String| {
             let mut pages = BytePages::new(BytePageSize::default());
             client_codec
-                .encodev(ws::Message::Text(text.into()), &mut pages)
+                .encode(ws::Message::Text(text.into()), &mut pages)
                 .expect("client codec should encode test frame");
             let mut wire = BytesMut::with_capacity(pages.len());
             while let Some(page) = pages.take() {

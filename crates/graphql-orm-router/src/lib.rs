@@ -34,6 +34,7 @@ mod server;
 mod subgraph_errors;
 mod subscription_continuity;
 mod subscriptions;
+mod transport;
 
 pub use byte_route::ByteRoute;
 pub use config::{

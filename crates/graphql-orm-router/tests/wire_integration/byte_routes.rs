@@ -1405,3 +1405,28 @@ fn duplicate_authorization_headers_are_rejected_on_graphql_admin_and_byte_routes
     }
     assert_eq!(fixture.upstream.request_count(), 0);
 }
+
+/// Bearer credentials are ASCII. The test provider would accept this one, so
+/// anything but `401` means the router handed it over.
+#[test]
+fn bearer_credentials_outside_ascii_never_reach_the_authentication_provider() {
+    let fixture = Fixture::start();
+    let bearer = [("authorization", "Bearer op\u{e9}rator")];
+
+    let (status, body) = fixture.router.graphql_response_at(
+        "/api/graphql",
+        json!({"query": r#"{ product(id: "p1") { id } }"#}),
+        &bearer,
+    );
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(body["errors"][0]["extensions"]["code"], "UNAUTHENTICATED");
+
+    let admin = raw_http(fixture.admin, "GET", "/_router/status", &bearer, None).unwrap();
+    assert_eq!(admin.status, 401);
+
+    for path in ["/files/echo", "/public/echo"] {
+        let response = fixture.get(path, &bearer);
+        assert_eq!(response.status, 401, "{path}: {}", response.text());
+    }
+    assert_eq!(fixture.upstream.request_count(), 0);
+}

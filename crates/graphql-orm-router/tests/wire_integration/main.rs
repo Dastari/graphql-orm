@@ -43,6 +43,7 @@ use graphql_orm_router::{
 };
 
 mod byte_routes;
+mod engine_contract;
 
 /// Wire-level protocol boundary for internal persisted subscription frames (64 KiB).
 const INTERNAL_FRAME_BYTES: usize = 64 * 1024;
@@ -222,6 +223,7 @@ fn router_child_entrypoint() {
                         | "auth-subscriptions-clock-past"
                         | "auth-subscriptions-clock-ahead"
                         | "auth-subscriptions-clock-error"
+                        | "auth-subscriptions-graceful"
                 )
             ) {
                 let authenticated =
@@ -234,6 +236,7 @@ fn router_child_entrypoint() {
                             | "auth-subscriptions-clock-past"
                             | "auth-subscriptions-clock-ahead"
                             | "auth-subscriptions-clock-error"
+                            | "auth-subscriptions-graceful"
                     )
                 );
                 let polling = matches!(
@@ -454,7 +457,7 @@ fn router_child_entrypoint() {
                     return;
                 }
 
-                if mode == "graceful" {
+                if mode == "graceful" || mode == "auth-subscriptions-graceful" {
                     // Shut down once the parent closes stdin, after its request.
                     let (closed, stdin_closed) = futures::channel::oneshot::channel::<()>();
                     std::thread::spawn(move || {
@@ -681,6 +684,11 @@ impl AuthenticationProvider for TestAuthenticationProvider {
         let (subject, scopes) = match token {
             "product-p1" => ("test-subject", vec!["products.p1.read"]),
             "product-admin" => ("test-subject", vec!["products.admin"]),
+            // Accepted here to show that the router refuses it first.
+            "op\u{e9}rator" => (
+                "operator",
+                vec!["products.admin", "products.p1.read", "router.status"],
+            ),
             "product-writer" => ("test-subject", vec!["products.write"]),
             "product-prefix" => ("test-subject", vec!["products.*"]),
             "product-nested" => ("test-subject", vec!["products.p1.x.read"]),
@@ -2485,7 +2493,9 @@ fn authenticated_admin_registration_binds_identity_destinations_and_restart_stat
     .unwrap();
     assert_eq!(public_oversized.status, 413);
 
-    let oversized = vec![b' '; 257];
+    // Valid JSON that would register, so that only its size can refuse it.
+    let mut oversized = registration.clone();
+    oversized.resize(257, b' ');
     let bounded = raw_http(
         admin_address,
         "POST",
@@ -2494,7 +2504,12 @@ fn authenticated_admin_registration_binds_identity_destinations_and_restart_stat
         Some(&oversized),
     )
     .unwrap();
-    assert!(matches!(bounded.status, 400 | 413));
+    assert_eq!(
+        bounded.status,
+        413,
+        "{}",
+        String::from_utf8_lossy(&bounded.body)
+    );
 
     router.stop();
 
@@ -6625,6 +6640,12 @@ impl TestRouter {
             .env(REVIEWS_PROTOCOL_ENDPOINT_ENV, reviews_protocol_endpoint)
             .env("RUST_TEST_THREADS", "1")
             .env("RUST_LOG", "error")
+            // The graceful child shuts down when the parent closes this pipe.
+            .stdin(if mode == "auth-subscriptions-graceful" {
+                Stdio::piped()
+            } else {
+                Stdio::inherit()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
