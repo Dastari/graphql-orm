@@ -14,6 +14,23 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.325.1
+
+- **No action (#1467):** Documents in the `graphql-orm` backend, PostgreSQL and
+  SQL Server references the current database client TLS key-exchange posture:
+  `postgres` (SQLx rustls with `ring`) and `mssql-rustls` (Tiberius rustls with
+  `ring`) use classical key exchange only and do not offer hybrid post-quantum
+  `X25519MLKEM768`, while `mssql` (`native-tls`) leaves key-exchange group
+  selection to the platform TLS library (neither configured nor tested for
+  `X25519MLKEM768` by `graphql-orm`), unlike the outbound HTTPS, JWKS, AI
+  provider, S3 and router clients that prefer `X25519MLKEM768` since #1463.
+  Names network-layer mitigations for hosts that need post-quantum protection
+  for database traffic today. Version bump to `graphql-orm` /
+  `graphql-orm-macros` `0.325.1` only; no API, SDL, schema or behavior change.
+  Adopting a post-quantum provider for the database drivers remains open in
+  #1467.
+  [Migration](MIGRATION.md#03251-document-database-client-tls-key-exchange-1467)
+
 ## Unreleased - 0.325.0 (breaking release)
 
 - **Breaking (Action needed, #1462):** Adopts published `agql-auth` `v0.29.0`

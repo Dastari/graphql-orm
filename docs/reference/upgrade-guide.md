@@ -70,7 +70,33 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.0; `graphql-orm-macros` 0.325.0; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.402.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.0**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.325.1**; **`graphql-orm-macros` 0.325.1**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.403.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.0**.
+
+- **No action** (AI 0.403.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
+  refs #506). Decomposes ten more oversized internal modules
+  (`providers/anthropic`, `remote_execution`, `runtime`, `orm_checkpoints`,
+  `orm_sessions`, `orm_budget`, `orm_configuration`, `orm_restore`,
+  `orm_supervised_coordinator`, and `orm_runtime_recovery`) into thin Rust
+  2018+ module roots and cohesive private submodules with no effective
+  visibility widened and no public Rust API, GraphQL SDL, persistence, or
+  intended behavioral changes. Three extractions are not pure moves:
+  `verify_stateless_replay_evidence` out of the checkpoint `adopt`, the
+  `execute_turn_step` phase helpers in the supervised coordinator, and the
+  `send_message` prepare/persist split; the migration guide lists every
+  non-move edit.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04020-to-04030-internal-module-decomposition-506)
+
+- **No action** (ORM/macros 0.325.1, refs #1467). Documents the current database
+  client TLS key-exchange posture: `postgres` (SQLx rustls with `ring`) and
+  `mssql-rustls` (Tiberius rustls with `ring`) use classical key exchange only
+  and do not offer hybrid post-quantum `X25519MLKEM768`, while `mssql`
+  (`native-tls`) leaves key-exchange group selection to the platform TLS
+  library (neither configured nor tested for `X25519MLKEM768` by
+  `graphql-orm`), unlike the outbound HTTPS, AI, S3 and router clients that
+  prefer `X25519MLKEM768` since #1463. Names network-layer mitigations for
+  hosts that need post-quantum protection for database traffic today. No API,
+  SDL, schema or behavior change.
+  [Migration](../../MIGRATION.md#03251-document-database-client-tls-key-exchange-1467)
 
 - **No action** (router 0.37.0, #1470). Aligns `JwksAuthenticationProvider`
   ML-DSA bearer-token claim and expiry validation under opt-in `--features pqc`

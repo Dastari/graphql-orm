@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.325.1: document database client TLS key exchange (#1467)
+
+**No action** in `graphql-orm` / `graphql-orm-macros` `0.325.1`. This release
+changes documentation only: no API, SDL, schema, dependency or runtime behavior
+changes, and no database or AI schema-module migration is needed.
+
+The ORM documentation now states the current database client TLS key-exchange
+posture: `postgres` (SQLx rustls with `ring`) and `mssql-rustls` (Tiberius
+rustls with `ring`) use classical key exchange only and do not offer hybrid
+post-quantum `X25519MLKEM768`, while `mssql` (`native-tls`) leaves key-exchange
+group selection to the platform TLS library (neither configured nor tested for
+`X25519MLKEM768` by `graphql-orm`). Hosts that need post-quantum protection for
+database traffic should use a network-layer control (private network,
+WireGuard or IPsec configured for post-quantum resistance, or a
+post-quantum-capable TLS proxy). See
+[Database client TLS and post-quantum key exchange](docs/reference/graphql-orm/backends.md#database-client-tls-and-post-quantum-key-exchange).
+
 ## 0.325.0: adopt `agql-auth` `v0.29.0` and opt-in router `pqc` ML-DSA (#1462)
 
 **Action needed** in `graphql-orm` / `graphql-orm-macros` `0.325.0`,

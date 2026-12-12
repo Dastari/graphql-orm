@@ -10,6 +10,74 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.403.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes ten oversized modules into thin Rust 2018+ module
+  roots with explicit visibility-preserving re-exports (no glob re-exports, no
+  `mod.rs`) and cohesive private submodules:
+  - `src/providers/anthropic.rs` (2,758 -> 25 lines): 7 private submodules (`config`, `dispatch`, `normalizer` with a nested `content_blocks`, `provider`, `request`, `sse`, `wire`) and 6 `#[cfg(test)]` test submodules (`tests_dns`, `tests_entity_references`, `tests_normalizer`, `tests_provider`, `tests_request`, `tests_support`) under `src/providers/anthropic/`.
+  - `src/remote_execution.rs` (2,443 -> 25 lines): 6 private submodules (`adapter`, `authority`, `capability`, `delegation`, `policy`, `validation`) and 4 `#[cfg(test)]` test submodules (`tests_authority`, `tests_delegation`, `tests_mutations`, `tests_support`) under `src/remote_execution/`.
+  - `src/runtime.rs` (2,738 -> 28 lines): 12 private submodules (`accessors`, `builder` with a nested `build`, `compaction`, `egress`, `mutation_capabilities`, `provider_dispatch`, `provider_lifecycle`, `query_capabilities`, `readiness`, `subscriptions`, `tool_execution`, `types`) and 2 test submodules (`dependent_effect_guard_tests`, `mutation_binding_tests`) under `src/runtime/`.
+  - `src/orm_checkpoints.rs` (2,917 -> 51 lines): 11 new private submodules (`adoption`, `payloads`, `persist`, `service`, `stateless_replay`, `supervised_adopt`, `supervised_persist`, `supervised_turn`, `tool_batch_adopt`, `types`, `validation`) beside the unchanged `native` and `tool_media` under `src/orm_checkpoints/`.
+  - `src/orm_sessions.rs` (2,906 -> 23 lines): 12 private production submodules (`access`, `bootstrap`, `entity_references`, `execution_selection`, `lifecycle`, `limits`, `message_reads`, `rename`, `send_message`, `service`, `session_reads`, `support`) and 2 test submodules (`bootstrap_snapshot_tests`, `bootstrap_window_tests`) under `src/orm_sessions/`.
+  - `src/orm_budget.rs` (2,909 -> 23 lines): 12 private production submodules (`amounts`, `counters`, `periods`, `policy`, `reconcile`, `records`, `reserve`, `service`, `settlement`, `types`, `usage`, `validation`) and a `#[cfg(all(test, feature = "sqlite"))]` `tests` submodule under `src/orm_budget/`.
+  - `src/orm_configuration.rs` (3,313 -> 31 lines): 12 private production submodules (`audit`, `budget_capacity`, `budget_policies`, `budget_reclamation`, `content_protection`, `credentials`, `provider_profile_policy`, `provider_profiles`, `retention`, `secret_cleanup`, `service`, `types`) and a `#[cfg(test)]` `tests` submodule under `src/orm_configuration/`; the existing `orm_configuration_provider_profile_tests.rs` is unchanged.
+  - `src/orm_restore.rs` (3,905 -> 18 lines): 7 private production submodules (`attachment_audit`, `attachment_validation`, `collector`, `facts`, `limits`, `paging`, `policy_audit`) and a `#[cfg(all(test, feature = "sqlite"))]` `tests` submodule under `src/orm_restore/`.
+  - `src/orm_supervised_coordinator.rs` (5,480 -> 46 lines): 10 new private production submodules (`boundaries`, `completion`, `coordinator`, `execution`, `heartbeat`, `lifecycle`, `mutations`, `plan`, `replan`, `types`) beside the unchanged `native`, and 4 `#[cfg(test)]` test submodules (`tests_guards_and_refusals`, `tests_heartbeats_and_planning`, `tests_lifecycle`, `tests_support`) under `src/orm_supervised_coordinator/`.
+  - `src/orm_runtime_recovery.rs` (3,168 -> 41 lines): 8 private production submodules (`acknowledge`, `anchor`, `closure`, `fence`, `ledger`, `reconcile`, `service`, `types`) and 5 test submodules (`test_epochs`, `tests_anchor`, `tests_epochs_and_upgrade`, `tests_restore_and_fencing`, `tests_support`) under `src/orm_runtime_recovery/`.
+  Not pure moves (each reviewed as behavior-equivalent; compile, Clippy and
+  tests are covered by CI, not by the reviews):
+  - `orm_checkpoints`: the stateless-replay evidence validation block inside
+    `OrmAiCoordinatorCheckpointService::adopt` is extracted into the private
+    helper `verify_stateless_replay_evidence` (`stateless_replay.rs`). The
+    `historical_turn_budgets` bookkeeping moves with it, the shared
+    `durable_ids` and `provider_call_ids` dedup state is passed as `&mut`, and
+    the call stays at the same point, before the current-policy and
+    reauthorization checks.
+  - `orm_supervised_coordinator`: the roughly 1,265-line `execute_turn_step` is
+    restructured, not only moved. A runner (`execution/runner.rs`) drives three
+    heap-boxed phases: preflight (`prepare_turn_preflight` and
+    `revalidate_rules_after_consume`), provider (`execute_provider_phase`) and
+    observation (`observe_and_finish_turn` and `complete_provider_turn`), plus
+    the mutation helpers `handle_tool_call_turn`,
+    `finalize_native_pending_approval`, `execute_automatic_mutation_turn` and
+    `stage_supervised_approval_turn` (`mutations/`). New private carrier types
+    (`PreparedTurn`, `PreflightOutcome`, `ExecutedProviderTurn`,
+    `ProviderPhaseOutcome` and the `ReclaimedSession` alias) pass state between
+    phases, and the three identical post-consume revalidation blocks
+    (supervised, automatic, subscription) now share one helper that takes the
+    same changed and denied codes. Error and recovery codes, their order,
+    cancellation checks, retained-response recording, session cleanup and the
+    explicit drops before the replan callback are preserved. Some locals now
+    drop at the end of the provider phase instead of the end of the turn; none
+    has a `Drop` implementation.
+  - `orm_sessions`: `send_message` is split into `prepare_message_submission`
+    and `persist_message_submission` linked by a private
+    `PreparedMessageSubmission` struct, and each `AiSessionService` method
+    forwards to a `<name>_impl` function. Three side-effect-free local
+    assignments moved relative to `now_unix_seconds()`.
+  - `orm_configuration`: the twelve `AiConfigurationService` method bodies
+    became `pub(super)` free functions taking `&OrmAiConfigurationService`,
+    and the trait implementation forwards to them.
+  - `orm_restore` and `remote_execution`: reads of private limit and request
+    fields across the new module boundary now use the existing `const fn`
+    accessors (for example `limits.maximum_runs()`), which return the same
+    fields unchanged.
+  - `providers/anthropic`: `dispatch_body` (which never used `self`) became a
+    free `pub(super)` function, and `visible_text_bytes` has separate
+    `#[cfg(test)]` and non-test field declarations.
+  - Test-only and doc-only: explicit imports replace `use super::*` in
+    several test modules, a few intra-doc links gained a `crate::` or `super::`
+    path, `orm_runtime_recovery` test helpers carry their `cfg` on the `mod`
+    declaration, and `GENERATED_QUERY_SDL` in the `remote_execution` tests
+    lost four columns of indentation.
+  No effective visibility widened, and no public Rust API, SemVer, GraphQL SDL,
+  serde, feature-gate, authorization, TLS/SSRF, streaming, persistence, or
+  intended behavioral changes. Supersedes the separate decomposition PRs #1481,
+  #1482, #1483, #1485, #1486, #1487, #1488, #1489, #1490 and #1491.
+  [Migration](MIGRATION.md#04020-to-04030-internal-module-decomposition-506)
+
 ## Unreleased - 0.402.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
