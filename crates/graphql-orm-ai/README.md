@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.423.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
+splits the oversized internal `providers/codex_app_server` module into a thin
+Rust 2018+ module root and cohesive private submodules with no effective
+visibility widened and no public Rust API, GraphQL SDL, persistence, or
+behavioral changes (#506). See the
+[migration guide](MIGRATION.md#04020-to-04230-internal-module-decomposition-of-providerscodex_app_server-506).
+
 AI 0.402.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
 splits six more oversized internal modules (`orm_proposals`,
 `providers/ollama`, `entity_references`, `tools`, `providers/chat_completions`,

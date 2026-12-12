@@ -2,16 +2,14 @@
 
 use serde_json::{Value, json};
 
+use super::constants::MAXIMUM_TEXT_BLOCKS;
 use super::tests::{
     active_protocol_actor, deleting_protocol_actor, dynamic_model_request,
     initialized_protocol_actor, lifecycle_notification, start_bound_dynamic_thread,
     start_bound_dynamic_turn, thread_started_notification, thread_status_notification, turn,
     turn_started_notification,
 };
-use super::{
-    AiCodexAppServerInbound, AiCodexAppServerProtocolActor, AiCodexAppServerTurnInput,
-    MAXIMUM_TEXT_BLOCKS,
-};
+use super::{AiCodexAppServerInbound, AiCodexAppServerProtocolActor, AiCodexAppServerTurnInput};
 use crate::ProviderError;
 
 #[test]

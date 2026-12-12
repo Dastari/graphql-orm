@@ -2,11 +2,11 @@
 
 use serde_json::{Value, json};
 
-use super::tests::{initialized_protocol_actor, thread_started_notification, turn};
-use super::{
-    ALL_THREAD_SOURCE_KINDS, AiCodexAppServerInbound, MAXIMUM_THREAD_STATE_INDEX_PAGES,
-    THREAD_STATE_INDEX_PAGE_SIZE,
+use super::AiCodexAppServerInbound;
+use super::constants::{
+    ALL_THREAD_SOURCE_KINDS, MAXIMUM_THREAD_STATE_INDEX_PAGES, THREAD_STATE_INDEX_PAGE_SIZE,
 };
+use super::tests::{initialized_protocol_actor, thread_started_notification, turn};
 use crate::ProviderError;
 
 #[test]

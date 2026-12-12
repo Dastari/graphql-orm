@@ -10,6 +10,18 @@ supersedes: []
 
 # Migration Guide
 
+## 0.402.0 to 0.423.0: internal module decomposition of `providers/codex_app_server` (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- The Codex app-server provider is now a thin Rust 2018+ module root with
+  explicit visibility-preserving re-exports and private submodules (no glob
+  re-exports, no `mod.rs`, no effective visibility widened):
+  - `src/providers/codex_app_server.rs` (19,235 -> 102 lines): 23 private production submodules (`constants`, `dynamic_tool_counter`, `launch_profile`, `process`, `protocol_accept`, `protocol_actor`, `protocol_envelopes`, `protocol_items`, `protocol_notifications`, `protocol_threads`, `protocol_turns`, `protocol_types`, `protocol_writer`, `provider`, `registration`, `run_limits`, `run_pool`, `run_pool_threads`, `run_pool_turns`, `schema_projection`, `turn_input`, `validation`, `web_search`) and 18 `#[cfg(test)]` modules (`tests`, `tests_cleanup`, `tests_item_timing`, `tests_live`, `tests_native_controls`, `tests_protocol_dynamic_tools`, `tests_protocol_lifecycle`, `tests_protocol_notifications`, `tests_protocol_threads`, `tests_protocol_writer`, `tests_provider`, `tests_read_state`, `tests_registration`, `tests_run_pool`, `tests_run_pool_lifecycle`, `tests_schema_projection`, `tests_version_readiness`, `tests_web_search`) under `src/providers/codex_app_server/`.
+
 ## 0.401.0 to 0.402.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature

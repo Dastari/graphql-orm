@@ -2,6 +2,8 @@
 
 use serde_json::{Value, json};
 
+use super::constants::{MAXIMUM_ITEM_TIMING_MS, MAXIMUM_TEXT_BLOCKS};
+use super::protocol_items::validate_item_timing;
 use super::tests::{
     active_protocol_actor, active_web_search_protocol_actor, actor_after_native_control_replies,
     dynamic_tool, initialized_protocol_actor, lifecycle_notification, model_request,
@@ -9,7 +11,7 @@ use super::tests::{
 };
 use super::{
     AiCodexAppServerBootstrapInstructions, AiCodexAppServerInbound, AiCodexAppServerProtocolActor,
-    AiCodexAppServerTurnInput, MAXIMUM_ITEM_TIMING_MS, MAXIMUM_TEXT_BLOCKS, validate_item_timing,
+    AiCodexAppServerTurnInput,
 };
 use crate::{ModelContinuationMode, ModelRequest, ModelWebSearchDomainPolicy, ProviderError};
 

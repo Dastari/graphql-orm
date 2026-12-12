@@ -10,6 +10,25 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.423.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes the Codex app-server provider into a thin Rust
+  2018+ module root with explicit visibility-preserving re-exports (no glob
+  re-exports, no `mod.rs`) and cohesive private submodules:
+  - `src/providers/codex_app_server.rs` (19,235 -> 102 lines): 23 private production submodules (`constants`, `dynamic_tool_counter`, `launch_profile`, `process`, `protocol_accept`, `protocol_actor`, `protocol_envelopes`, `protocol_items`, `protocol_notifications`, `protocol_threads`, `protocol_turns`, `protocol_types`, `protocol_writer`, `provider`, `registration`, `run_limits`, `run_pool`, `run_pool_threads`, `run_pool_turns`, `schema_projection`, `turn_input`, `validation`, `web_search`) and 18 `#[cfg(test)]` modules (`tests`, `tests_cleanup`, `tests_item_timing`, `tests_live`, `tests_native_controls`, `tests_protocol_dynamic_tools`, `tests_protocol_lifecycle`, `tests_protocol_notifications`, `tests_protocol_threads`, `tests_protocol_writer`, `tests_provider`, `tests_read_state`, `tests_registration`, `tests_run_pool`, `tests_run_pool_lifecycle`, `tests_schema_projection`, `tests_version_readiness`, `tests_web_search`) under `src/providers/codex_app_server/`.
+  - No function was split, merged, or rewritten, and no helper was extracted.
+    The inherent `impl` blocks of `AiCodexAppServerProtocolActor` and
+    `AiCodexAppServerRunPool` are now several blocks because they span files.
+    The only other edits are module paths, imports, `pub(super)` inside the
+    module, and explicit targets on seven rustdoc links.
+  - The two opt-in live checks in the provider-session guide now run from
+    `tests_live`; the guide's `--exact` test paths are updated.
+  No effective visibility widened, and no public Rust API, SemVer, GraphQL SDL,
+  serde, feature-gate, process launch, sandbox, environment, protocol,
+  approval, persistence, or behavioral changes.
+  [Migration](MIGRATION.md#04020-to-04230-internal-module-decomposition-of-providerscodex_app_server-506)
+
 ## Unreleased - 0.402.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

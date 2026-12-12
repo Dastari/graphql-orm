@@ -81,6 +81,13 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   signed role-scope catalogues.
   [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0360-to-0370-align-ml-dsa-jwks-bearer-claim-and-expiry-validation-with-classical-path-1470)
 
+- **No action** (AI 0.423.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
+  refs #506). Decomposes the oversized internal `providers/codex_app_server`
+  module into a thin Rust 2018+ module root and cohesive private submodules
+  with no effective visibility widened and no public Rust API, GraphQL SDL,
+  persistence, or behavioral changes.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04020-to-04230-internal-module-decomposition-of-providerscodex_app_server-506)
+
 - **No action** (AI 0.402.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
   refs #506). Decomposes six more oversized internal modules (`orm_proposals`,
   `providers/ollama`, `entity_references`, `tools`,

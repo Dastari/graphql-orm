@@ -12,6 +12,7 @@ use graphql_orm::graphql::orm::{
 };
 use serde_json::{Value, json};
 
+use super::schema_projection::{project_codex_dynamic_tools, project_codex_schema_node};
 use super::tests::{
     dynamic_tool, exportable_scalar_field, generated_relational_query_surface,
     initialized_protocol_actor, lifecycle_notification, model_request, named_semantic_type,
@@ -20,7 +21,6 @@ use super::tests::{
 };
 use super::{
     AiCodexAppServerBootstrapInstructions, AiCodexAppServerInbound, AiCodexAppServerTurnInput,
-    project_codex_dynamic_tools, project_codex_schema_node,
 };
 use crate::{
     AiGraphqlMutationCapabilityCatalog, AiGraphqlQueryCapabilityCatalog,

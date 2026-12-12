@@ -8,15 +8,14 @@ use std::time::Duration;
 use futures::StreamExt;
 use serde_json::{Value, json};
 
+use super::protocol_types::ThreadAbsenceScanState;
+use super::provider::codex_dispatch_outcome;
 use super::tests::{
     Counters, active_protocol_actor, binding, deleting_protocol_actor, initialized_protocol_actor,
     lifecycle_notification, pool, registration, token_usage_notification,
     turn_completed_notification,
 };
-use super::{
-    AiCodexAppServerInbound, AiCodexAppServerProtocolActor, ThreadAbsenceScanState,
-    codex_dispatch_outcome,
-};
+use super::{AiCodexAppServerInbound, AiCodexAppServerProtocolActor};
 use crate::{
     AiProviderDispatchOutcome, AiProviderFailureCategory, ProviderError, ProviderEvent,
     ProviderEventStream,

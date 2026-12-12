@@ -2,15 +2,16 @@
 
 use serde_json::{Value, json};
 
+use super::constants::MAXIMUM_WEB_SEARCH_RESULT_BYTES_PER_CALL;
 use super::tests::{
     active_web_search_protocol_actor, bootstrap_instructions, dynamic_tool,
     initialized_protocol_actor, lifecycle_notification, model_request, thread_started_notification,
     turn, web_search_model_request, web_search_turn,
 };
-use super::{
-    AiCodexAppServerInbound, AiCodexAppServerTurnInput, AiCodexAppServerWebSearchAction,
-    MAXIMUM_WEB_SEARCH_RESULT_BYTES_PER_CALL, parse_web_search_action, parse_web_search_results,
+use super::web_search::{
+    AiCodexAppServerWebSearchAction, parse_web_search_action, parse_web_search_results,
 };
+use super::{AiCodexAppServerInbound, AiCodexAppServerTurnInput};
 use crate::{
     ModelBuiltinTool, ModelContinuationMode, ModelRequest, ModelWebSearchDomainPolicy,
     ProviderError,

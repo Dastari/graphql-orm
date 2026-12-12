@@ -2,6 +2,12 @@
 
 use serde_json::{Value, json};
 
+use super::constants::{
+    DEPRECATION_NOTICE, MAXIMUM_IDENTIFIER_BYTES, MAXIMUM_RUNTIME_WARNING_BYTES_PER_WINDOW,
+    MAXIMUM_RUNTIME_WARNING_MESSAGE_BYTES, MAXIMUM_RUNTIME_WARNINGS_PER_WINDOW,
+    REMOTE_CONTROL_STATUS_CHANGED, RUNTIME_WARNING, THREAD_TOKEN_USAGE_UPDATED,
+};
+use super::protocol_types::ThreadLifecyclePhase;
 use super::tests::{
     active_protocol_actor, initialized_protocol_actor, lifecycle_notification,
     thread_started_notification, token_usage_notification, trusted_bootstrap, turn,
@@ -9,10 +15,6 @@ use super::tests::{
 };
 use super::{
     AiCodexAppServerBootstrapInstructions, AiCodexAppServerInbound, AiCodexAppServerProtocolActor,
-    DEPRECATION_NOTICE, MAXIMUM_IDENTIFIER_BYTES, MAXIMUM_RUNTIME_WARNING_BYTES_PER_WINDOW,
-    MAXIMUM_RUNTIME_WARNING_MESSAGE_BYTES, MAXIMUM_RUNTIME_WARNINGS_PER_WINDOW,
-    REMOTE_CONTROL_STATUS_CHANGED, RUNTIME_WARNING, THREAD_TOKEN_USAGE_UPDATED,
-    ThreadLifecyclePhase,
 };
 use crate::{ModelReasoningEffort, ProviderError};
 

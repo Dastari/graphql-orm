@@ -11,11 +11,12 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::constants::{MAXIMUM_FRAME_BYTES, MAXIMUM_THREAD_STATE_INDEX_PAGES};
 use super::tests::{bootstrap_instructions, dynamic_model_request, dynamic_tool};
+use super::validation::{nested_reference, valid_reference};
 use super::{
     AiCodexAppServerInbound, AiCodexAppServerLaunchProfile, AiCodexAppServerModelToolMode,
-    AiCodexAppServerProtocolActor, AiCodexAppServerTurnInput, MAXIMUM_FRAME_BYTES,
-    MAXIMUM_THREAD_STATE_INDEX_PAGES, nested_reference, valid_reference,
+    AiCodexAppServerProtocolActor, AiCodexAppServerTurnInput,
 };
 use crate::{
     ModelBuiltinTool, ModelInputBlock, ModelReasoningEffort, ModelWebSearchDomainPolicy,

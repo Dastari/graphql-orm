@@ -10,13 +10,14 @@ use super::super::{
     AiCodexAppServerSupportedVersions, AiCodexAppServerVersionObservation,
     AiCodexAppServerVersionReadiness,
 };
+use super::provider::codex_dispatch_outcome;
 use super::tests::{
     Counters, FakeFactory, binding, capability_session_binding, dynamic_registration,
     initialized_protocol_actor, pool, registration,
 };
 use super::{
     AiCodexAppServerLaunchedProcess, AiCodexAppServerRegistration, AiCodexAppServerRunLimits,
-    AiCodexAppServerRunPool, AiCodexAppServerRunProcessFactory, codex_dispatch_outcome,
+    AiCodexAppServerRunPool, AiCodexAppServerRunProcessFactory,
 };
 use crate::{AiProviderDispatchOutcome, ModelReasoningEffort, ProviderError};
 

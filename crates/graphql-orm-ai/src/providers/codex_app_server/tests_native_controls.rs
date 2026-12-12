@@ -7,14 +7,13 @@ use std::time::Duration;
 use futures::StreamExt;
 use serde_json::{Value, json};
 
+use super::constants::{MAXIMUM_FRAME_BYTES, MAXIMUM_TEXT_BLOCKS};
 use super::tests::{
     Counters, actor_after_native_control_replies, binding, dynamic_model_request,
     lifecycle_notification, pool, registration, sleep_notification, token_usage_notification,
     turn_completed_notification,
 };
-use super::{
-    AiCodexAppServerInbound, AiCodexAppServerTurnInput, MAXIMUM_FRAME_BYTES, MAXIMUM_TEXT_BLOCKS,
-};
+use super::{AiCodexAppServerInbound, AiCodexAppServerTurnInput};
 use crate::{
     AiProviderFailureCategory, ModelInputBlock, ProviderError, ProviderEvent, ProviderEventStream,
 };

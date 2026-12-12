@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use super::constants::DYNAMIC_TOOLS_ONLY_DISABLED_FEATURES;
 use super::tests::{
     dynamic_model_request, dynamic_tool, initialized_protocol_actor, lifecycle_notification,
     start_bound_dynamic_thread, start_bound_dynamic_turn, thread_started_notification,
@@ -9,7 +10,7 @@ use super::tests::{
 };
 use super::{
     AiCodexAppServerBootstrapInstructions, AiCodexAppServerInbound, AiCodexAppServerProtocolActor,
-    AiCodexAppServerTurnInput, DYNAMIC_TOOLS_ONLY_DISABLED_FEATURES,
+    AiCodexAppServerTurnInput,
 };
 use crate::{ModelReasoningEffort, ProviderDynamicToolResult, ProviderError};
 
