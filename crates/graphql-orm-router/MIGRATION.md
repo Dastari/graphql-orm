@@ -3,12 +3,28 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.37.0 to 0.37.1: bound request nesting
+
+**No action.** Upgrading is recommended for every router deployment. The
+release has no API, configuration or wire-format change. Refresh the consumer
+lockfile with `graphql-orm-router` `0.37.1`.
+
+- Nesting in request JSON is bounded. An over-nested request receives a 400
+  response with the code `BAD_REQUEST`.
+- Nesting in a GraphQL operation, counted after its fragment spreads are
+  followed, is bounded. An over-nested operation receives a 400 response with
+  the code `OPERATION_LIMIT_EXCEEDED`, or an `error` message with that code over
+  the WebSocket gateway. A larger `requestLimits.maxDepth` raises this limit.
+- The manifest requires `sonic-rs` 0.5.12 or a later 0.5 release, a JSON parser
+  version with a nesting limit. A consumer that pins an older `sonic-rs` must
+  remove that pin.
 
 ## 0.36.0 to 0.37.0: align ML-DSA JWKS bearer claim and expiry validation with classical path (#1470)
 

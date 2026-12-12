@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm-router"
-version = "0.37.0"
+version = "0.37.1"
 edition = "2024"
 description = "Federated GraphQL router for graphql-orm and project-neutral subgraphs"
 license = "MIT"
@@ -40,6 +40,10 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", 
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+# Hive accepts any sonic-rs 0.5 release. The router requires one that limits
+# nesting in every decoder, and states the minimum here so that it also applies
+# to consumers, which resolve their own lockfiles.
+sonic-rs = { version = "0.5.12", default-features = false }
 subtle = "2.6"
 thiserror = { workspace = true }
 time = { version = "0.3", optional = true }
