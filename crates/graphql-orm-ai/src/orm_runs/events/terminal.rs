@@ -29,7 +29,7 @@ use crate::{
 /// error is a durable defect of the run's stored linkage: an unreadable
 /// principal reference, a missing session, or a session that does not match
 /// the run's owner, scope or tenant.
-pub(in crate::orm_runs) async fn terminal_event_session(
+pub(crate) async fn terminal_event_session(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     run: &AiRunRecord,
 ) -> Result<Result<AiSessionRecord, OrmPublicError>, OrmPublicError> {

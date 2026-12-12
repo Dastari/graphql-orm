@@ -57,6 +57,7 @@ pub(crate) async fn query_plan(
              CROSS APPLY sys.dm_exec_text_query_plan(q.plan_handle,
                 q.statement_start_offset, q.statement_end_offset) AS p
              WHERE CHARINDEX(@P1, s.text) > 0 AND s.text NOT LIKE N'%dm_exec_query_stats%'
+                AND p.query_plan IS NOT NULL
              ORDER BY q.last_execution_time DESC",
             &[graphql_orm::graphql::orm::SqlValue::String(sql.to_owned())],
         )

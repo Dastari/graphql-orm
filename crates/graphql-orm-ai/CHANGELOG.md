@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-06-10
 supersedes: []
 ---
@@ -12,10 +12,43 @@ supersedes: []
 
 ## Unreleased - 0.407.0
 
+- **Action needed: schema migration `0.92.0` -> `0.93.0` (#1518).** The same
+  unreleased module version as 0.406.0 below: migrate once.
+  `graphql_orm_ai_provider_background_submissions` gains two defaulted columns,
+  `reconciliation_examine_after` and `reconciliation_failure_kinds`, the
+  generated index on the first, and two queue indexes,
+  `idx_graphql_orm_ai_provider_background_submissions_claim` and
+  `idx_graphql_orm_ai_provider_background_submissions_expiry`. All steps are
+  additive. The
+  [migration guide](MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518)
+  covers both versions.
+- **Fixed (#1518): one defective background submission no longer blocks the
+  others.** A submission that failed validation, or whose bound rows did not
+  match, made every `claim_next` and `close_expired` pass that reached it fail.
+  Both now postpone it by `maximum_retry_delay` and go on. It is never claimed
+  or closed while the defect exists, and is checked in full again after the
+  delay, so a corrected configuration is enough to continue. Postponed
+  submissions have their own scan window and cannot crowd out others.
+  - The first failed claim and the first failed close write one
+    `postpone_provider_background_reconciliation` audit row and one warning
+    each. The audited kinds are stored on the submission, so this bound holds
+    across passes, workers and restarts until the submission is claimed.
+  - Database errors, a closed runtime epoch and lasting contention still fail
+    the pass, and postpone nothing.
+  - A defective submission stays open after its deadline, with its budget
+    uncertain, until the cause is fixed or the run is cancelled.
+- **Changed (#1518): `close_expired` closes each submission in its own
+  transaction and requires a live runtime epoch.** Submissions closed before a
+  failure stay closed. Without a live epoch it returns `RuntimeNotReady`, as
+  `claim_next` does.
+- **Performance (#1518): background reconciliation reads its queue in index
+  order** instead of sorting every eligible submission, or on SQL Server the
+  whole table. Cancelling a run now clears the submission's next-attempt time.
 - **Fixed (#1514): queries with several sort keys use the intended precedence.**
   One generated `OrderByInput` value with several fields sorts in the entity's
   field declaration order, so five internal queries sorted by the wrong key
-  first. No public API, GraphQL, schema, eligibility, lease or fencing change.
+  first. The sort fix changes no public API, GraphQL, schema, eligibility, lease
+  or fencing.
   - A background reconciliation claim now takes the submission that has been due
     longest (next-attempt time, creation time, ID). It took the lowest eligible
     ID, so a submission with a high ID could wait until its deadline under
@@ -38,7 +71,7 @@ supersedes: []
   `graphql_orm_ai_usage_entries` gains one index on SQLite and PostgreSQL,
   `idx_graphql_orm_ai_usage_entries_scope_created`
   (`scope_kind, scope_id, created_at DESC, id DESC`). All steps are additive. The
-  [migration guide](MIGRATION.md#04050-to-04060-subscription-wait-claims-and-usage-scope-index-1127-1128)
+  [migration guide](MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518)
   has the steps and the locking to expect.
 - **Fixed (#1128): failed subscription-wait claims are audited at most once per
   failure kind and episode.** 0.405.0 kept the audited kinds in the memory of

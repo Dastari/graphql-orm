@@ -1,7 +1,10 @@
-//! Backend-parity ordering tests for the reconciliation queue.
+//! Backend-parity tests for the reconciliation queue.
 //!
-//! Each test assigns due times that run against the database's own ID order,
-//! so a queue ordered by ID cannot pass.
+//! The ordering tests assign due times that run against the database's own ID
+//! order, so a queue ordered by ID cannot pass.
+
+mod defects;
+mod query_plans;
 
 use std::sync::Arc;
 
@@ -32,6 +35,10 @@ use crate::{AiOrmBackend, AiRunState};
 
 const NOW: i64 = 1_800_000_000;
 const SUBMITTED_AT: i64 = NOW - 200;
+/// `maximum_retry_delay` of every test service.
+const RETRY_DELAY: i64 = 60;
+const MAXIMUM_RETRIES: u32 = 8;
+const TRANSACTION_RETRIES: usize = 8;
 const SUBMISSIONS: &str = "graphql_orm_ai_provider_background_submissions";
 const RECEIPTS: &str = "graphql_orm_ai_provider_webhook_receipts";
 
@@ -110,15 +117,25 @@ impl Queue {
     }
 
     fn service(&self, maximum_candidate_scan: usize) -> OrmAiOpenAiBackgroundReconciliationService {
+        self.service_at(NOW, maximum_candidate_scan, MAXIMUM_RETRIES)
+    }
+
+    /// A new service instance, as another worker or a restart would build.
+    fn service_at(
+        &self,
+        now: i64,
+        maximum_candidate_scan: usize,
+        maximum_retries: u32,
+    ) -> OrmAiOpenAiBackgroundReconciliationService {
         let limits = AiOpenAiBackgroundReconciliationLimits::new(
             Duration::seconds(60),
-            Duration::seconds(60),
+            Duration::seconds(RETRY_DELAY),
             maximum_candidate_scan,
-            8,
-            3,
+            maximum_retries,
+            TRANSACTION_RETRIES,
         )
         .expect("limits should validate");
-        let now = OffsetDateTime::from_unix_timestamp(NOW).expect("test time should be valid");
+        let now = OffsetDateTime::from_unix_timestamp(now).expect("test time should be valid");
         OrmAiOpenAiBackgroundReconciliationService::new(
             self.database.clone(),
             Arc::new(FixedClock::new(now)),
@@ -319,6 +336,8 @@ impl Queue {
                             reconciliation_next_attempt_at: None,
                             reconciliation_retry_count: 0,
                             reconciliation_deadline: None,
+                            reconciliation_examine_after: 0,
+                            reconciliation_failure_kinds: 0,
                             reconciled_at: None,
                             retrieval_egress_decision_id: None,
                             terminal_message_id: None,

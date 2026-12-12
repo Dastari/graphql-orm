@@ -3,29 +3,24 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
 
-## 0.406.0 to 0.407.0: query sort precedence (#1514)
-
-**No action.** There is no API, GraphQL, schema-module, data or configuration
-change; the module stays at `0.93.0`. Background reconciliation claims and
-expiry, receipt matching and both run-checkpoint retention scans now apply their
-sort keys in the documented order. Workers that upgrade one at a time are safe:
-claim fencing, leases and eligibility are unchanged, and only the choice among
-already eligible rows differs.
-
-## 0.405.0 to 0.406.0: subscription-wait claims and usage scope index (#1127, #1128)
+## 0.405.0 to 0.407.0: subscription waits, usage index and background reconciliation (#1127, #1128, #1514, #1518)
 
 **Action needed.** Apply AI schema module `0.93.0` (from `0.92.0`) before you
-start 0.406.0 workers. The upgrade adds one column and one index to
-`graphql_orm_ai_subscription_waiters` and, on SQLite and PostgreSQL only, one
-index to `graphql_orm_ai_usage_entries`. It changes nothing else. No data
-migration, Rust change or GraphQL change is needed.
+start the new version. 0.406.0 and 0.407.0 ship in the same release, so follow
+this section once; it covers both. The upgrade adds three columns and, depending
+on the backend, four or five indexes to these tables. No data migration, Rust
+change or GraphQL change is needed.
+
+- `graphql_orm_ai_subscription_waiters`
+- `graphql_orm_ai_provider_background_submissions`
+- `graphql_orm_ai_usage_entries` (SQLite and PostgreSQL only)
 
 **PostgreSQL only: check for oversized usage scopes first.** An index row cannot
 exceed 2,704 bytes. Current scopes are far below that, but usage written before
@@ -45,9 +40,12 @@ your own reviewed maintenance.
 
 1. **Take a full backup** with the version you run now, as for every module
    upgrade. See "Backups" below.
-2. **Stop the AI workers and the hosts that register subscription waits.**
-   0.406.0 reads the new column, so it fails on a `0.92.0` table.
-3. **Plan and apply the managed migration** with the 0.406.0 entities:
+2. **Stop the AI workers and the hosts that register subscription waits or start
+   OpenAI background runs.** The new version reads the new columns, so it fails
+   on a `0.92.0` table. A host that only settles or reclaims budgets can keep
+   running 0.405.0, but it also writes usage rows. On PostgreSQL its writes wait
+   while the usage index builds, so stop it too, or build that index ahead.
+3. **Plan and apply the managed migration** with the 0.407.0 entities:
 
    ```rust
    use graphql_orm::graphql::orm::{ApplyOptions, OrmSchemaModule};
@@ -65,53 +63,102 @@ your own reviewed maintenance.
    From `0.92.0` the plan has exactly these additive steps. Stop and review it
    if it contains anything else.
 
-   - `AddColumn` for `claim_failure_kinds` (64-bit integer, `NOT NULL DEFAULT 0`);
-   - `CreateIndex` for `idx_graphql_orm_ai_subscription_waiters_overdue`;
-   - on SQLite and PostgreSQL, `CreateIndex` for
-     `idx_graphql_orm_ai_usage_entries_scope_created`.
-4. **Start 0.406.0** and take a new full backup.
+   - `AddColumn`, each a 64-bit integer, `NOT NULL DEFAULT 0`:
+     - `claim_failure_kinds` on the waiter table;
+     - `reconciliation_examine_after` and `reconciliation_failure_kinds` on the
+       submission table.
+   - `CreateIndex`:
+     - `idx_graphql_orm_ai_subscription_waiters_overdue`;
+     - `idx_graphql_orm_ai_provider_background_submissions_claim`;
+     - `idx_graphql_orm_ai_provider_background_submissions_expiry`;
+     - `idx_graphql_orm_ai_provider_background_submiss_0586a31d24b4c53c`, the
+       generated index on `reconciliation_examine_after`;
+     - on SQLite and PostgreSQL, `idx_graphql_orm_ai_usage_entries_scope_created`.
+4. **Start 0.407.0** and take a new full backup.
 
-**Large tables.** The waiter table holds one row for each registered wait until
-retention removes it, so its index build is short for most deployments. The
-usage table holds one row for each settled provider call and is never pruned, so
-its index can take much longer. Work on the tables waits while the indexes build:
+**Large tables.** The waiter table holds one row for each registered wait and the
+submission table one row for each background run, until retention removes them,
+so their index builds are short for most deployments. The usage table holds one
+row for each settled provider call and is never pruned, so its index can take
+much longer. Work on the tables waits while the indexes build:
 
-| Backend | Waiter column | Waiter index | Usage index |
+| Backend | New columns | Waiter and submission indexes | Usage index |
 |---|---|---|---|
-| SQLite | No row is rewritten. | Holds the database write lock until the migration commits. | The same. |
-| PostgreSQL | No row is rewritten, but `ALTER TABLE` takes an `ACCESS EXCLUSIVE` lock. | Runs in the same transaction, so **reads and writes** of the waiter table wait until the migration commits. | Takes a `SHARE` lock: **writes** of the usage table wait until the migration commits, reads continue. |
-| SQL Server | Takes a schema lock. Enterprise edition and Azure SQL Database change only metadata; other editions update every row. | An offline build blocks writes, not reads. | Not created: the scope columns are `NVARCHAR(MAX)`, which cannot be an index key. |
+| SQLite | No row is rewritten. | Hold the database write lock until the migration commits. | The same. |
+| PostgreSQL | No row is rewritten, but `ALTER TABLE` takes an `ACCESS EXCLUSIVE` lock. | Run in the same transaction, so **reads and writes** of both tables wait until the migration commits. | Takes a `SHARE` lock: **writes** of the usage table wait until the migration commits, reads continue. |
+| SQL Server | Take a schema lock. Enterprise edition and Azure SQL Database change only metadata; other editions update every row. | An offline build blocks writes, not reads. | Not created: the scope columns are `NVARCHAR(MAX)`, which cannot be an index key. |
 
 To keep that time short on a large PostgreSQL or SQL Server table, build the
-indexes yourself before step 2, while 0.405.0 still runs. They use only existing
-columns, and the plan in step 3 then contains the column alone:
+indexes yourself before step 2, while 0.405.0 still runs. You can do this for one
+table and leave the others to step 3. The submission indexes need one of the new
+columns first. 0.405.0 ignores that column, and adding it takes the short lock
+shown above. The plan in step 3 then omits everything you already created.
 
 ```sql
 -- PostgreSQL, outside a transaction
 CREATE INDEX CONCURRENTLY idx_graphql_orm_ai_subscription_waiters_overdue
     ON graphql_orm_ai_subscription_waiters (state, claim_expires_at, expires_at, id);
+
 CREATE INDEX CONCURRENTLY idx_graphql_orm_ai_usage_entries_scope_created
     ON graphql_orm_ai_usage_entries (scope_kind, scope_id, created_at DESC, id DESC);
 
+ALTER TABLE graphql_orm_ai_provider_background_submissions
+    ADD COLUMN reconciliation_examine_after BIGINT NOT NULL DEFAULT 0;
+CREATE INDEX CONCURRENTLY idx_graphql_orm_ai_provider_background_submiss_0586a31d24b4c53c
+    ON graphql_orm_ai_provider_background_submissions (reconciliation_examine_after);
+CREATE INDEX CONCURRENTLY idx_graphql_orm_ai_provider_background_submissions_claim
+    ON graphql_orm_ai_provider_background_submissions
+    (state, reconciliation_examine_after, reconciliation_next_attempt_at, created_at, id,
+     reconciliation_deadline);
+CREATE INDEX CONCURRENTLY idx_graphql_orm_ai_provider_background_submissions_expiry
+    ON graphql_orm_ai_provider_background_submissions
+    (state, reconciliation_examine_after, reconciliation_deadline, created_at, id);
+```
+
+```sql
 -- SQL Server editions with online index operations
 CREATE INDEX idx_graphql_orm_ai_subscription_waiters_overdue
     ON dbo.graphql_orm_ai_subscription_waiters (state, claim_expires_at, expires_at, id)
     WITH (ONLINE = ON);
+
+ALTER TABLE dbo.graphql_orm_ai_provider_background_submissions
+    ADD reconciliation_examine_after BIGINT NOT NULL DEFAULT 0;
+GO
+CREATE INDEX idx_graphql_orm_ai_provider_background_submiss_0586a31d24b4c53c
+    ON dbo.graphql_orm_ai_provider_background_submissions (reconciliation_examine_after)
+    WITH (ONLINE = ON);
+CREATE INDEX idx_graphql_orm_ai_provider_background_submissions_claim
+    ON dbo.graphql_orm_ai_provider_background_submissions
+    (reconciliation_examine_after, reconciliation_next_attempt_at, created_at, id,
+     reconciliation_deadline)
+    WITH (ONLINE = ON);
+CREATE INDEX idx_graphql_orm_ai_provider_background_submissions_expiry
+    ON dbo.graphql_orm_ai_provider_background_submissions
+    (reconciliation_examine_after, reconciliation_deadline, created_at, id)
+    WHERE reconciliation_next_attempt_at IS NOT NULL
+    WITH (ONLINE = ON);
 ```
 
-Use these exact names, columns and directions. If a concurrent PostgreSQL build fails, it
-leaves an invalid index behind: drop it and build it again before step 3.
+SQL Server builds the filtered expiry index only with `QUOTED_IDENTIFIER` on; for
+`sqlcmd` that is the `-I` option.
 
-**Backups.** The module version and fingerprint change. A 0.406.0 backup is
+Use these exact names, columns and directions. If a concurrent PostgreSQL build
+fails, it leaves an invalid index behind: drop it and build it again before
+step 3. If a 0.405.0 host plans and applies its own schema at startup, do not
+restart it after you build these indexes: its plan removes everything that
+0.405.0 does not know. Switch that off first, or build the indexes after you stop
+the hosts in step 2.
+
+**Backups.** The module version and fingerprint change. A 0.407.0 backup is
 refused by `AiBackupRestorePreflight` on older builds, with no rows written. A
-backup from an older module is reported as `OlderModule`, and its waiter rows do
-not have the new column, so the ORM refuses to import them into a `0.93.0`
-table. Restore such a backup with the release that made it, into that release's
-schema, and then follow the steps above. The
+backup from an older module is reported as `OlderModule`, and its waiter and
+submission rows do not have the new columns, so the ORM refuses to import them
+into `0.93.0` tables. Restore such a backup with the release that made it, into
+that release's schema, and then follow the steps above. The
 [recovery guide](docs/recovery-and-restore.md) describes the reviewed-mismatch
 path.
 
-**What changes at run time:**
+**What changes for subscription waits and usage:**
 
 - A waiter whose claims fail writes at most one
   `ai.subscription_wait.claim_candidate_failed` and one
@@ -132,12 +179,55 @@ path.
 - Expiry filters for subscription waits, title work, background reconciliation
   and stranded-budget settlement are 64-bit and keep working after 2038-01-19.
 
-To go back to 0.405.0, stop the 0.406.0 workers and start the old version. It
-ignores the additional column and indexes, so leave them in place and do not
-apply a schema migration planned by the old version, which would drop them.
-0.405.0 does not maintain `claim_failure_kinds`. A waiter whose claims were
-failing at the moment of the rollback can therefore keep an old value, and after
-you upgrade again, one later failure of that kind may go without an audit row.
+**What changes for OpenAI background reconciliation:**
+
+- `claim_next` takes the submission that has been due longest, and
+  `close_expired` closes the oldest deadlines first (#1514).
+- **One defective submission no longer blocks the others (#1518).** A submission
+  that fails validation, or whose run, session, attempt, budget, egress decision
+  or receipt does not match, is still never claimed or closed. Both methods now
+  leave it alone for `maximum_retry_delay` (5 minutes by default) and go on with
+  the next one. Then they check it again in full, so once you fix the cause, for
+  example a `maximum_retries` that was set too low, it continues without a
+  manual repair.
+- **New audit action.** The first failed claim and the first failed close of a
+  submission each write one audit row and one warning. The action is
+  `postpone_provider_background_reconciliation`, the outcome `failed`, and the
+  reason `background_submission_claim_invalid` or
+  `background_submission_expiry_invalid`. Later failures write nothing more,
+  across all workers and restarts, until the submission has been claimed. Alert
+  on this action: it needs an operator.
+- **After its deadline, a defective submission stays open.** It keeps its state,
+  its run stays `waiting_provider`, and its budget stays uncertain. Fix the cause
+  and the next check closes it, or cancel the run.
+- **Return values.** `claim_next` returns an error for a defective submission
+  only if it could claim nothing else in that pass, and `close_expired` only if
+  it closed nothing. Between two checks of the same submission both return
+  `Ok`. Database errors and lasting contention still fail the whole pass and
+  postpone nothing.
+- **`close_expired` closes each submission in its own transaction.** It used one
+  transaction for the batch. If a pass fails halfway, the submissions it already
+  closed stay closed.
+- **`close_expired` now needs a live runtime epoch**, as `claim_next` already
+  did, and otherwise returns `RuntimeNotReady`. A host that expires submissions
+  before it has opened its epoch must open it first.
+- Each pass examines up to `maximum_candidate_scan` submissions without a known
+  defect and up to the same number of postponed ones.
+- On SQL Server, submissions cancelled before the upgrade keep their old
+  next-attempt time. Passes read over them until retention removes them. Newly
+  cancelled ones clear it.
+
+**Run-checkpoint retention (#1514).** Both scans now go oldest first. Expired
+checkpoints are no longer left in place behind a recent one with a lower ID, so
+the first passes after the upgrade can delete more than usual.
+
+**Rollback.** To go back to 0.405.0, stop the new workers and start the old
+version. It ignores the additional columns and indexes, so leave them in place
+and do not apply a schema migration planned by the old version, which would drop
+them. 0.405.0 again lets one defective submission block the background queue. It
+also does not maintain the new columns: a waiter or submission that was failing
+at the moment of the rollback can keep an old value, and after you upgrade again,
+one later failure of that kind may go without an audit row.
 
 ## 0.404.0 to 0.405.0: internal module decomposition (#506)
 

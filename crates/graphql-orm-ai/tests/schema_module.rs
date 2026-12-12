@@ -432,6 +432,44 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
                 .any(|index| index.columns == [indexed_column] && !index.is_unique)
         );
     }
+    for defaulted_column in [
+        "reconciliation_examine_after",
+        "reconciliation_failure_kinds",
+    ] {
+        assert!(background_submission.columns.iter().any(|column| {
+            column.name == defaulted_column
+                && !column.nullable
+                && column.default.as_deref() == Some("0")
+        }));
+    }
+    // The state is the first column only where it can be an index key.
+    let state: &[&str] = if cfg!(feature = "mssql") {
+        &[]
+    } else {
+        &["state"]
+    };
+    for (queue, columns) in [
+        (
+            "claim",
+            &[
+                "reconciliation_next_attempt_at",
+                "created_at",
+                "id",
+                "reconciliation_deadline",
+            ][..],
+        ),
+        ("expiry", &["reconciliation_deadline", "created_at", "id"]),
+    ] {
+        let columns = [state, &["reconciliation_examine_after"], columns].concat();
+        assert!(
+            background_submission.indexes.iter().any(|index| {
+                index.name == format!("idx_graphql_orm_ai_provider_background_submissions_{queue}")
+                    && index.columns == columns
+                    && !index.is_unique
+            }),
+            "{queue}"
+        );
+    }
     for indexed_column in [
         "scope_kind",
         "scope_id",

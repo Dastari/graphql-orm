@@ -39,6 +39,8 @@ pub(crate) use dependents::{
     run_consequential_tool_dispatch_possible, run_produced_assistant_output,
     run_provider_dispatch_possible,
 };
+#[cfg(feature = "provider-openai-core")]
+pub(crate) use events::terminal_event_session;
 pub(crate) use events::{
     PROVIDER_SESSION_REBOUND_EVENT, PROVIDER_SESSION_RESET_EVENT, append_attempt_outcome,
     append_terminal_run_event, open_metadata_only_event, open_terminal_event_metadata,

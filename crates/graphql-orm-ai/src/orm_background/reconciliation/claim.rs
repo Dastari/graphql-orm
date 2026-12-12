@@ -1,37 +1,37 @@
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
-use graphql_orm::graphql::filters::{Int64Filter, StringFilter};
-use graphql_orm::graphql::orm::{
-    ConditionalUpdateOutcome, OrderDirection, TransactionError, TransactionMode,
-};
+use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionError, TransactionMode};
 use time::OffsetDateTime;
 
 use super::super::graph::{
-    claim_from_records, load_background_claim_graph, validate_active_reconciliation_record,
-    validate_claimable_submission,
+    claim_from_records, exact_background_state, is_submission_invalid, load_background_claim_graph,
+    submission_invalid, validate_active_reconciliation_record, validate_claimable_submission,
 };
 use super::super::receipts::match_background_receipt;
 use super::super::types::{AiOpenAiBackgroundReconciliationClaim, BackgroundSubmissionState};
+use super::queue::{QueueCandidate, QueuePass};
 use super::service::OrmAiOpenAiBackgroundReconciliationService;
 use crate::AiError;
-use crate::orm_read_bounds::InternalReadBound as _;
-use crate::orm_runs::{canonical_second, validate_worker_id};
+use crate::orm_runs::{canonical_second, retry_transaction, validate_worker_id};
 use crate::orm_support::map_transaction;
 use crate::persistence::{
-    AiAuditEventRecord, AiProviderBackgroundSubmissionRecord,
-    AiProviderBackgroundSubmissionRecordOrderField as Field,
-    AiProviderBackgroundSubmissionRecordWhereInput, CreateAiAuditEventRecordInput,
+    AiAuditEventRecord, AiProviderBackgroundSubmissionRecord, CreateAiAuditEventRecordInput,
     UpdateAiProviderBackgroundSubmissionRecordInput,
 };
 
 impl OrmAiOpenAiBackgroundReconciliationService {
-    /// Claims the oldest eligible accepted submission or reclaims an expired
-    /// reconciliation lease.
+    /// Claims the longest-due eligible submission, or reclaims one whose
+    /// reconciliation lease expired.
     ///
-    /// The generated state-machine transaction revalidates the exact
-    /// submission, run, session, original attempt, uncertain budget, and
-    /// original egress allow before it CAS-increments the reconciliation
+    /// Each candidate has its own state-machine transaction. It revalidates
+    /// the exact submission, run, session, original attempt, uncertain budget,
+    /// and original egress allow before it CAS-increments the reconciliation
     /// generation. A verified webhook is not required and grants no priority
     /// or authority at this boundary.
+    ///
+    /// A candidate with a stored defect is never claimed. It is postponed by
+    /// `maximum_retry_delay`, audited once for the defect, and the pass goes
+    /// on with the next candidate. A database error, a closed runtime epoch or
+    /// lasting contention ends the pass and postpones nothing.
     ///
     /// The returned claim still grants no provider retrieval authority. The
     /// future retrieval service must rehydrate current authority and audit a
@@ -39,79 +39,62 @@ impl OrmAiOpenAiBackgroundReconciliationService {
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid worker ID, malformed or conflicting
-    /// durable bindings, generation/time overflow, or persistence failure.
+    /// Returns an error for an invalid worker ID, a closed runtime epoch, time
+    /// overflow, persistence failure, or when the pass found submissions with a
+    /// stored defect and none it could claim.
     pub async fn claim_next(
         &self,
         worker_id: &str,
     ) -> Result<Option<AiOpenAiBackgroundReconciliationClaim>, AiError> {
         validate_worker_id(worker_id)?;
-        let now = canonical_second(self.clock.now());
-        for retry in 0..=self.limits.maximum_transaction_retries {
-            match self.claim_once(worker_id.to_owned(), now).await {
-                Ok(claim) => return Ok(claim),
-                Err(TransactionError::Retryable(_))
-                    if retry < self.limits.maximum_transaction_retries =>
-                {
-                    tokio::task::yield_now().await;
+        let scanned_at = canonical_second(self.clock.now());
+        let queue = self
+            .load_queue(QueuePass::Claim, scanned_at.unix_timestamp())
+            .await?;
+        let mut first_defect = None;
+        for candidate in queue {
+            // Read again for each candidate: a long pass must not grant a lease
+            // that has partly run out, or claim past a deadline.
+            let now = canonical_second(self.clock.now());
+            let claimed = retry_transaction(self.limits.maximum_transaction_retries, || {
+                self.claim_candidate_once(worker_id.to_owned(), candidate, now)
+            })
+            .await;
+            match claimed {
+                Ok(Some(claim)) => return Ok(Some(claim)),
+                Ok(None) => {}
+                Err(error) if is_submission_invalid(error.public_error()) => {
+                    self.postpone_invalid_submission(QueuePass::Claim, candidate, worker_id, now)
+                        .await?;
+                    first_defect.get_or_insert(map_transaction(error));
                 }
                 Err(error) => return Err(map_transaction(error)),
             }
         }
-        Err(AiError::PersistenceFailed)
+        first_defect.map_or(Ok(None), Err)
     }
 
+    /// Claims `candidate`, or returns `None` if it changed since the scan.
     #[allow(
         clippy::result_large_err,
         reason = "background claim retries use the ORM transaction failure to distinguish contention from rejection"
     )]
-    async fn claim_once(
+    async fn claim_candidate_once(
         &self,
         worker_id: String,
+        candidate: QueueCandidate,
         now: OffsetDateTime,
     ) -> Result<Option<AiOpenAiBackgroundReconciliationClaim>, TransactionError> {
         let database = self.worker_database.clone();
         let limits = self.limits;
-        let filter_time = now.unix_timestamp();
         database
             .transaction(TransactionMode::StateMachine, move |tx| {
                 Box::pin(async move {
                     crate::orm_runtime_recovery::require_live_epoch(tx).await?;
-                    let candidates = tx
-                        .query::<AiProviderBackgroundSubmissionRecord>()
-                        .filter(AiProviderBackgroundSubmissionRecordWhereInput {
-                            state: Some(StringFilter {
-                                in_list: Some(vec![
-                                    BackgroundSubmissionState::WaitingProvider
-                                        .as_str()
-                                        .to_owned(),
-                                    BackgroundSubmissionState::Reconciling.as_str().to_owned(),
-                                ]),
-                                ..Default::default()
-                            }),
-                            reconciliation_next_attempt_at: Some(Int64Filter {
-                                lte: Some(filter_time),
-                                ..Default::default()
-                            }),
-                            reconciliation_deadline: Some(Int64Filter {
-                                gt: Some(filter_time),
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        })
-                        .order_by_fields([
-                            (Field::ReconciliationNextAttemptAt, OrderDirection::Asc),
-                            (Field::CreatedAt, OrderDirection::Asc),
-                            (Field::Id, OrderDirection::Asc),
-                        ])
-                        .internal_limit(
-                            i64::try_from(limits.maximum_candidate_scan)
-                                .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?,
-                        )
-                        .fetch_all()
-                        .await
-                        .map_err(OrmPublicError::from)?;
-                    let Some(current) = candidates.into_iter().next() else {
+                    let Some(current) = candidate
+                        .reload(tx, QueuePass::Claim, now.unix_timestamp())
+                        .await?
+                    else {
                         return Ok(None);
                     };
                     validate_claimable_submission(&current, now, limits.maximum_retries)?;
@@ -119,31 +102,25 @@ impl OrmAiOpenAiBackgroundReconciliationService {
                     let generation = current
                         .reconciliation_generation
                         .checked_add(1)
-                        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+                        .ok_or_else(submission_invalid)?;
                     let configured_expiry = now
                         .checked_add(limits.lease_ttl)
                         .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?
                         .unix_timestamp();
                     let deadline = current
                         .reconciliation_deadline
-                        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+                        .ok_or_else(submission_invalid)?;
                     let expiry = configured_expiry.min(deadline);
                     if expiry <= now.unix_timestamp() {
                         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                     }
                     let previous_state = BackgroundSubmissionState::from_persisted(&current.state)
-                        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+                        .ok_or_else(submission_invalid)?;
                     let outcome = tx
                         .compare_and_swap::<AiProviderBackgroundSubmissionRecord>(
                             &current.id,
                             current.row_version,
-                            AiProviderBackgroundSubmissionRecordWhereInput {
-                                state: Some(StringFilter {
-                                    eq: Some(current.state.clone()),
-                                    ..Default::default()
-                                }),
-                                ..Default::default()
-                            },
+                            exact_background_state(&current.state),
                             UpdateAiProviderBackgroundSubmissionRecordInput {
                                 state: Some(
                                     BackgroundSubmissionState::Reconciling.as_str().to_owned(),
@@ -153,16 +130,17 @@ impl OrmAiOpenAiBackgroundReconciliationService {
                                 reconciliation_lease_expires_at: Some(Some(expiry)),
                                 reconciliation_next_attempt_at: Some(Some(expiry)),
                                 retrieval_egress_decision_id: Some(None),
+                                // Every check passed, so an earlier defect is
+                                // gone and a later one is audited again.
+                                reconciliation_examine_after: Some(0),
+                                reconciliation_failure_kinds: Some(0),
                                 ..Default::default()
                             },
                         )
                         .await
                         .map_err(OrmPublicError::from)?;
-                    let updated = match outcome {
-                        ConditionalUpdateOutcome::Updated(updated) => updated,
-                        ConditionalUpdateOutcome::NotFound | ConditionalUpdateOutcome::Conflict => {
-                            return Err(OrmPublicError::new(OrmErrorCode::Conflict));
-                        }
+                    let ConditionalUpdateOutcome::Updated(updated) = outcome else {
+                        return Ok(None);
                     };
                     validate_active_reconciliation_record(
                         &updated, &worker_id, generation, None, now,
@@ -201,7 +179,7 @@ impl OrmAiOpenAiBackgroundReconciliationService {
                     .map_err(OrmPublicError::from)?;
                     claim_from_records(&updated, graph, matched_receipt)
                         .map(Some)
-                        .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))
+                        .map_err(|_| submission_invalid())
                 })
             })
             .await

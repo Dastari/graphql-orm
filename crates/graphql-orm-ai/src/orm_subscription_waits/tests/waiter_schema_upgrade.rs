@@ -1,5 +1,5 @@
 //! Upgrade of a populated 0.92.0 store to 0.93.0, and the plans of the
-//! claim-candidate statements on the upgraded store.
+//! subscription-wait claim statements on the upgraded store.
 use super::super::claiming::{CandidateScan, candidate_scans};
 use super::*;
 use graphql_orm::graphql::orm::PageInput;
@@ -17,8 +17,71 @@ const WAITERS: &str = "graphql_orm_ai_subscription_waiters";
 const OVERDUE_INDEX: &str = "idx_graphql_orm_ai_subscription_waiters_overdue";
 const USAGE: &str = "graphql_orm_ai_usage_entries";
 /// Absent on SQL Server, where the scope columns cannot be index keys.
+#[cfg(not(feature = "_mssql"))]
 const USAGE_INDEX: &str = "idx_graphql_orm_ai_usage_entries_scope_created";
-const NEW_COLUMN: &str = "claim_failure_kinds";
+const SUBMISSIONS: &str = "graphql_orm_ai_provider_background_submissions";
+/// The index every filterable column has, under its generated name.
+const EXAMINE_AFTER_INDEX: &str = "idx_graphql_orm_ai_provider_background_submiss_0586a31d24b4c53c";
+const SUBMISSION_CLAIM_INDEX: &str = "idx_graphql_orm_ai_provider_background_submissions_claim";
+const SUBMISSION_EXPIRY_INDEX: &str = "idx_graphql_orm_ai_provider_background_submissions_expiry";
+/// Every column 0.93.0 adds. All are 64-bit integers, zero for existing rows.
+const NEW_COLUMNS: [(&str, &str); 3] = [
+    (WAITERS, "claim_failure_kinds"),
+    (SUBMISSIONS, "reconciliation_examine_after"),
+    (SUBMISSIONS, "reconciliation_failure_kinds"),
+];
+/// Every index 0.93.0 adds, as the migration guide lists them.
+#[cfg(not(feature = "_mssql"))]
+const NEW_INDEXES: &[(&str, &str, &str)] = &[
+    (
+        WAITERS,
+        OVERDUE_INDEX,
+        "state, claim_expires_at, expires_at, id",
+    ),
+    (
+        USAGE,
+        USAGE_INDEX,
+        "scope_kind, scope_id, created_at DESC, id DESC",
+    ),
+    (
+        SUBMISSIONS,
+        EXAMINE_AFTER_INDEX,
+        "reconciliation_examine_after",
+    ),
+    (
+        SUBMISSIONS,
+        SUBMISSION_CLAIM_INDEX,
+        "state, reconciliation_examine_after, reconciliation_next_attempt_at, created_at, id, reconciliation_deadline",
+    ),
+    (
+        SUBMISSIONS,
+        SUBMISSION_EXPIRY_INDEX,
+        "state, reconciliation_examine_after, reconciliation_deadline, created_at, id",
+    ),
+];
+#[cfg(feature = "_mssql")]
+const NEW_INDEXES: &[(&str, &str, &str)] = &[
+    (
+        WAITERS,
+        OVERDUE_INDEX,
+        "state, claim_expires_at, expires_at, id",
+    ),
+    (
+        SUBMISSIONS,
+        EXAMINE_AFTER_INDEX,
+        "reconciliation_examine_after",
+    ),
+    (
+        SUBMISSIONS,
+        SUBMISSION_CLAIM_INDEX,
+        "reconciliation_examine_after, reconciliation_next_attempt_at, created_at, id, reconciliation_deadline",
+    ),
+    (
+        SUBMISSIONS,
+        SUBMISSION_EXPIRY_INDEX,
+        "reconciliation_examine_after, reconciliation_deadline, created_at, id",
+    ),
+];
 const ROWS: i64 = 5_000;
 const WINDOW: usize = 50;
 const CLAIM_INDEX: &str = "idx_graphql_orm_ai_subscription_waiters_claim";
@@ -48,11 +111,10 @@ fn schema_0_92_0() -> SchemaModel {
     let module = crate::AiSchemaModule;
     let mut descriptors = backup_descriptors_from_entities(module.entities());
     for entity in &mut descriptors {
-        if entity.table_name.trim_matches(['[', ']']) == WAITERS {
-            entity
-                .columns
-                .retain(|column| column.column_name != NEW_COLUMN);
-        }
+        let table = entity.table_name.trim_matches(['[', ']']).to_owned();
+        entity
+            .columns
+            .retain(|column| !NEW_COLUMNS.contains(&(table.as_str(), column.column_name.as_str())));
     }
     assert_eq!(
         stable_schema_module_fingerprint(
@@ -65,15 +127,20 @@ fn schema_0_92_0() -> SchemaModel {
             module.restore_hooks(),
         ),
         RELEASED_0_92_0_FINGERPRINT,
-        "removing the new column must leave exactly the released 0.92.0 module"
+        "removing the new columns must leave exactly the released 0.92.0 module"
     );
     let mut model = SchemaModel::from_entities(module.entities());
-    let waiters = table_mut(&mut model, WAITERS);
-    waiters.columns.retain(|column| column.name != NEW_COLUMN);
-    waiters.indexes.retain(|index| index.name != OVERDUE_INDEX);
-    table_mut(&mut model, USAGE)
-        .indexes
-        .retain(|index| index.name != USAGE_INDEX);
+    for (table, new) in NEW_COLUMNS {
+        table_mut(&mut model, table)
+            .columns
+            .retain(|column| column.name != new);
+    }
+    for (table, new, _) in NEW_INDEXES {
+        let indexes = &mut table_mut(&mut model, table).indexes;
+        let before = indexes.len();
+        indexes.retain(|index| index.name != *new);
+        assert_eq!(indexes.len() + 1, before, "{new}");
+    }
     model
 }
 
@@ -131,6 +198,57 @@ fn usage_value(position: usize, column: &ColumnModel) -> Option<String> {
         "created_at" => Some(format!("{TEST_NOW} - i")),
         _ => None,
     }
+}
+
+/// Every fifth submission still waits for the provider; the others finished.
+fn submission_value(position: usize, column: &ColumnModel) -> Option<String> {
+    let text = |prefix: &str| {
+        if cfg!(feature = "sqlite") {
+            format!("printf('{prefix}-%d', i)")
+        } else {
+            format!("CONCAT('{prefix}-', i)")
+        }
+    };
+    let value = match column.name.as_str() {
+        "id"
+        | "run_id"
+        | "session_id"
+        | "attempt_id"
+        | "budget_reservation_id"
+        | "egress_decision_id" => row_uuid(position),
+        "submission_key" => text("submission"),
+        "provider_response_id" => text("response"),
+        "state" => "CASE WHEN i % 5 = 0 THEN 'waiting_provider' ELSE 'completed' END".to_owned(),
+        "reconciliation_next_attempt_at" => {
+            format!("CASE WHEN i % 5 = 0 THEN {TEST_NOW} + i END")
+        }
+        "reconciliation_deadline" => format!("{TEST_NOW} + 100000 + i"),
+        "created_at" => format!("{TEST_NOW} - i"),
+        _ => return None,
+    };
+    Some(value)
+}
+
+/// Creates one of [`NEW_INDEXES`] the way the migration guide documents it.
+async fn create_index(
+    database: &Database<AiOrmBackend>,
+    (table, index, columns): (&str, &str, &str),
+) {
+    let concurrently = if cfg!(feature = "postgres") {
+        "CONCURRENTLY "
+    } else {
+        ""
+    };
+    let condition = if cfg!(feature = "_mssql") && index == SUBMISSION_EXPIRY_INDEX {
+        " WHERE reconciliation_next_attempt_at IS NOT NULL"
+    } else {
+        ""
+    };
+    execute(
+        database,
+        &format!("CREATE INDEX {concurrently}{index} ON {table} ({columns}){condition}"),
+    )
+    .await;
 }
 
 fn sorts(plan: &str) -> bool {
@@ -221,19 +339,21 @@ async fn database_parity_populated_0_92_0_store_upgrades_additively_and_seeks_ti
     seed_rows(&database, WAITERS, &waiter_columns, ROWS, waiter_value).await;
     let usage_columns = table_mut(&mut legacy, USAGE).columns.clone();
     seed_rows(&database, USAGE, &usage_columns, ROWS, usage_value).await;
+    let submission_columns = table_mut(&mut legacy, SUBMISSIONS).columns.clone();
+    seed_rows(
+        &database,
+        SUBMISSIONS,
+        &submission_columns,
+        ROWS,
+        submission_value,
+    )
+    .await;
 
     let upgrade = database
         .schema()
         .plan_migration_to_entities("ai-0-93-0", "AI 0.93.0", module.entities())
         .await
         .expect("0.93.0 should plan");
-    let has_usage_index = !cfg!(feature = "_mssql");
-    assert_eq!(
-        upgrade.steps.len(),
-        2 + usize::from(has_usage_index),
-        "{:?}",
-        upgrade.steps
-    );
     assert!(
         upgrade
             .steps
@@ -242,30 +362,28 @@ async fn database_parity_populated_0_92_0_store_upgrades_additively_and_seeks_ti
         "{:?}",
         upgrade.steps
     );
-    assert!(upgrade.steps.iter().any(|step| matches!(
-        &step.step,
-        MigrationStep::AddColumn { column, .. }
-            if column.name == NEW_COLUMN && column.default.is_some()
-    )));
-    assert!(upgrade.steps.iter().any(|step| matches!(
-        &step.step,
-        MigrationStep::CreateIndex { index, .. }
-            if index.name == OVERDUE_INDEX
-                && index.columns == ["state", "claim_expires_at", "expires_at", "id"]
-                && !index.is_unique
-    )));
-    assert_eq!(
-        upgrade.steps.iter().any(|step| matches!(
-            &step.step,
-            MigrationStep::CreateIndex { index, .. }
-                if index.name == USAGE_INDEX
-                    && index.columns == ["scope_kind", "scope_id", "created_at", "id"]
-                    && !index.is_unique
-        )),
-        has_usage_index,
-        "{:?}",
-        upgrade.steps
-    );
+    let mut steps = upgrade
+        .steps
+        .iter()
+        .map(|step| match &step.step {
+            MigrationStep::AddColumn {
+                table_name, column, ..
+            } if column.default.as_deref() == Some("0") && !column.nullable => {
+                (table_name.trim_matches(['[', ']']), column.name.as_str())
+            }
+            MigrationStep::CreateIndex {
+                table_name, index, ..
+            } if !index.is_unique => (table_name.trim_matches(['[', ']']), index.name),
+            other => panic!("unexpected step: {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    steps.sort_unstable();
+    let mut expected = NEW_COLUMNS
+        .into_iter()
+        .chain(NEW_INDEXES.iter().map(|(table, index, _)| (*table, *index)))
+        .collect::<Vec<_>>();
+    expected.sort_unstable();
+    assert_eq!(steps, expected);
     #[cfg(feature = "sqlite")]
     database
         .schema()
@@ -305,6 +423,16 @@ async fn database_parity_populated_0_92_0_store_upgrades_additively_and_seeks_ti
             440,
         ),
         (USAGE, "input_tokens = 1 AND tenant_id IS NULL", ROWS),
+        (
+            SUBMISSIONS,
+            "reconciliation_examine_after = 0 AND reconciliation_failure_kinds = 0",
+            ROWS,
+        ),
+        (
+            SUBMISSIONS,
+            "state = 'waiting_provider' AND reconciliation_next_attempt_at IS NOT NULL",
+            ROWS / 5,
+        ),
     ] {
         let rows = AiOrmBackend::fetch_rows(
             database.pool(),
@@ -369,37 +497,15 @@ async fn database_parity_populated_0_92_0_store_upgrades_additively_and_seeks_ti
         assert!(!sorts(&plans[scan]), "{}", plans[scan]);
     }
 
-    // Indexes built by hand before the upgrade, as the migration guide allows
-    // for large tables, are accepted as the module's own.
-    let concurrently = if cfg!(feature = "postgres") {
-        "CONCURRENTLY "
-    } else {
-        ""
-    };
-    let mut prebuilt = vec![(
-        OVERDUE_INDEX,
-        WAITERS,
-        "state, claim_expires_at, expires_at, id",
-    )];
-    if has_usage_index {
-        prebuilt.push((
-            USAGE_INDEX,
-            USAGE,
-            "scope_kind, scope_id, created_at DESC, id DESC",
-        ));
-    }
-    for (index, table, columns) in prebuilt {
+    // Indexes built by hand are accepted as the module's own.
+    for (table, index, columns) in NEW_INDEXES {
         let on_table = if cfg!(feature = "_mssql") {
             format!(" ON {table}")
         } else {
             String::new()
         };
         execute(&database, &format!("DROP INDEX {index}{on_table}")).await;
-        execute(
-            &database,
-            &format!("CREATE INDEX {concurrently}{index} ON {table} ({columns})"),
-        )
-        .await;
+        create_index(&database, (table, index, columns)).await;
     }
     let replan = database
         .schema()
@@ -407,4 +513,72 @@ async fn database_parity_populated_0_92_0_store_upgrades_additively_and_seeks_ti
         .await
         .expect("replan should succeed");
     assert!(replan.steps.is_empty(), "{:?}", replan.statements);
+}
+
+/// The optional preparation of the migration guide, done while 0.405.0 still
+/// runs: the migration then only adds the remaining columns.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_schema_prepared_ahead_of_0_93_0_is_accepted() {
+    #[cfg(feature = "sqlite")]
+    let database = Database::<AiOrmBackend>::connect_sqlite("sqlite::memory:")
+        .await
+        .expect("SQLite opens");
+    #[cfg(not(feature = "sqlite"))]
+    let (server, database) = crate::durable_database::owned_database()
+        .await
+        .expect("owned database is required for the prepared upgrade");
+    let install = database
+        .schema()
+        .plan_migration(
+            "ai-0-92-0",
+            "AI 0.92.0",
+            &SchemaModel::from_entities(&[]),
+            &schema_0_92_0(),
+        )
+        .expect("0.92.0 should plan");
+    #[cfg(feature = "sqlite")]
+    database
+        .schema()
+        .apply_migration(&install, ApplyOptions::default())
+        .await
+        .expect("0.92.0 should apply");
+    #[cfg(not(feature = "sqlite"))]
+    crate::durable_database::apply_parity_migration(&server, &database, &install).await;
+
+    let (add, integer) = if cfg!(feature = "_mssql") {
+        ("ADD", "BIGINT")
+    } else if cfg!(feature = "postgres") {
+        ("ADD COLUMN", "BIGINT")
+    } else {
+        ("ADD COLUMN", "INTEGER")
+    };
+    execute(
+        &database,
+        &format!(
+            "ALTER TABLE {SUBMISSIONS} {add} reconciliation_examine_after {integer} NOT NULL DEFAULT 0"
+        ),
+    )
+    .await;
+    for index in NEW_INDEXES {
+        create_index(&database, *index).await;
+    }
+    let upgrade = database
+        .schema()
+        .plan_migration_to_entities("ai-0-93-0", "AI 0.93.0", crate::AiSchemaModule.entities())
+        .await
+        .expect("0.93.0 should plan");
+    let mut columns = upgrade
+        .steps
+        .iter()
+        .map(|step| match &step.step {
+            MigrationStep::AddColumn { column, .. } => column.name.as_str(),
+            other => panic!("unexpected step: {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    columns.sort_unstable();
+    assert_eq!(
+        columns,
+        ["claim_failure_kinds", "reconciliation_failure_kinds"]
+    );
 }

@@ -4,7 +4,7 @@ use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, MutationContext};
 use time::OffsetDateTime;
 
-use crate::orm_runs::{append_terminal_run_event, exact_state};
+use crate::orm_runs::{append_terminal_run_event, exact_state, terminal_event_session};
 use crate::persistence::{
     AiAuditEventRecord, AiProviderBackgroundSubmissionRecord, AiRunAttemptOutcomeRecord,
     AiRunRecord, CreateAiAuditEventRecordInput, CreateAiRunAttemptOutcomeRecordInput,
@@ -15,6 +15,7 @@ use crate::{AiOrmBackend, AiRunState};
 use super::super::receipts::close_matched_receipt_recovery;
 use super::super::types::BackgroundSubmissionState;
 use super::claim_graph::BackgroundClaimGraph;
+use super::defect::{submission_invalid, submission_link_missing};
 use super::identity::exact_background_state;
 
 pub(in crate::orm_background) async fn close_background_recovery(
@@ -28,7 +29,7 @@ pub(in crate::orm_background) async fn close_background_recovery(
         .find_by_id::<AiRunRecord>(&submission.run_id)
         .await
         .map_err(OrmPublicError::from)?
-        .ok_or_else(OrmPublicError::not_found)?;
+        .ok_or_else(submission_link_missing)?;
     if run.state != AiRunState::WaitingProvider.as_str()
         || run.attempt_id != Some(submission.attempt_id)
         || run.lease_generation != submission.lease_generation
@@ -38,8 +39,13 @@ pub(in crate::orm_background) async fn close_background_recovery(
         || run.next_attempt_at.is_some()
         || run.error_code.is_some()
     {
-        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        return Err(submission_invalid());
     }
+    // The terminal event below refuses the same linkage, but as an error this
+    // path could not tell from an operational one.
+    terminal_event_session(tx, &run)
+        .await?
+        .map_err(|_| submission_invalid())?;
     let submission_update = tx
         .compare_and_swap::<AiProviderBackgroundSubmissionRecord>(
             &submission.id,
@@ -55,6 +61,8 @@ pub(in crate::orm_background) async fn close_background_recovery(
                 reconciliation_owner: Some(None),
                 reconciliation_lease_expires_at: Some(None),
                 reconciliation_next_attempt_at: Some(None),
+                reconciliation_examine_after: Some(0),
+                reconciliation_failure_kinds: Some(0),
                 ..Default::default()
             },
         )

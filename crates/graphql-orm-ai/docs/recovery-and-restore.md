@@ -3,7 +3,7 @@ title: "Recovery, Retention, Backup, and Restore"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-21
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -355,15 +355,15 @@ The ledger is enforced in three places:
   `OrmAiRuntimeRecoveryService::readiness_proof` mints it from a live current
   epoch for the compiled module fingerprint. A host-built
   `AiRuntimeReadinessReport` cannot open the gate.
-- Run claims, approved-wait claims, expired-lease recovery, and the
-  subscription-wait, OpenAI background and session-title claim paths read the
-  current epoch inside their own state-machine transactions and refuse with
-  `RuntimeNotReady` when it is not live. A granted run lease records the
-  epoch in `recovery_epoch_id`. Every lease-fenced write, approval
+- Run claims, approved-wait claims, expired-lease recovery, OpenAI background
+  expiry, and the subscription-wait, OpenAI background and session-title claim
+  paths read the current epoch inside their own state-machine transactions and
+  refuse with `RuntimeNotReady` when it is not live. A granted run lease
+  records the epoch in `recovery_epoch_id`. Every lease-fenced write, approval
   consumption included, requires that epoch to be the store's current live
-  epoch inside its transaction. The budget reservation, the last durable
-  fence before provider transport, requires the run's epoch to be live, and
-  the egress decision audit refuses while the store's epoch is not live.
+  epoch inside its transaction. The budget reservation, the last durable fence
+  before provider transport, requires the run's epoch to be live, and the
+  egress decision audit refuses while the store's epoch is not live.
 - Gate-guarded tool, provider and OpenAI background services require the
   lease's epoch, or for a background reconciliation claim the store's live
   epoch, to equal `AiRuntimeStartGate::epoch_id`. A gate opened with a proof

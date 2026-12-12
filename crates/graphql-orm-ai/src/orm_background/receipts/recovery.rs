@@ -13,6 +13,7 @@ use crate::persistence::{
     UpdateAiProviderWebhookReceiptRecordInput,
 };
 
+use super::super::graph::submission_invalid;
 use super::query::{BACKGROUND_RECEIPT_ORDER, background_receipt_filter};
 use super::validation::validate_background_receipt;
 
@@ -25,7 +26,7 @@ pub(in crate::orm_background) async fn close_matched_receipt_recovery(
     let provider_response_id = submission
         .provider_response_id
         .as_deref()
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
     let matched = tx
         .query::<AiProviderWebhookReceiptRecord>()
         .filter(background_receipt_filter(
@@ -43,7 +44,7 @@ pub(in crate::orm_background) async fn close_matched_receipt_recovery(
     let receipt = match matched.as_slice() {
         [] => return Ok(()),
         [receipt] => receipt,
-        _ => return Err(OrmPublicError::new(OrmErrorCode::InternalError)),
+        _ => return Err(submission_invalid()),
     };
     validate_background_receipt(receipt, submission, "matched_pending", true)?;
     let key = AiProviderWebhookReceiptRecordKey {

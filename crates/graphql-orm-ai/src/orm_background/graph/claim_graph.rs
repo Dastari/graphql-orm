@@ -19,6 +19,7 @@ use crate::sha256::valid_sha256_any_case;
 use crate::{AiBudgetReservationId, AiError, AiRunId, AiRunState, AiScope, DataClassification};
 
 use super::super::types::{AiOpenAiBackgroundReconciliationClaim, MatchedBackgroundReceipt};
+use super::defect::{submission_invalid, submission_link_missing};
 
 pub(in crate::orm_background) fn claim_scope(
     claim: &AiOpenAiBackgroundReconciliationClaim,
@@ -64,15 +65,15 @@ pub(in crate::orm_background) async fn load_background_claim_graph(
         .find_by_id::<AiRunRecord>(&submission.run_id)
         .await
         .map_err(OrmPublicError::from)?
-        .ok_or_else(OrmPublicError::not_found)?;
+        .ok_or_else(submission_link_missing)?;
     let principal_reference: PrincipalReference =
         serde_json::from_value(run.principal_reference.clone())
-            .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+            .map_err(|_| submission_invalid())?;
     let session = tx
         .find_by_id::<AiSessionRecord>(&submission.session_id)
         .await
         .map_err(OrmPublicError::from)?
-        .ok_or_else(OrmPublicError::not_found)?;
+        .ok_or_else(submission_link_missing)?;
     let attempts = tx
         .query::<AiRunAttemptRecord>()
         .filter(AiRunAttemptRecordWhereInput {
@@ -87,13 +88,13 @@ pub(in crate::orm_background) async fn load_background_claim_graph(
         .await
         .map_err(OrmPublicError::from)?;
     let [attempt] = attempts.as_slice() else {
-        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        return Err(submission_invalid());
     };
     let budget = tx
         .find_by_id::<AiBudgetReservationRecord>(&submission.budget_reservation_id)
         .await
         .map_err(OrmPublicError::from)?
-        .ok_or_else(OrmPublicError::not_found)?;
+        .ok_or_else(submission_link_missing)?;
     let egress_events = tx
         .query::<AiEgressEventRecord>()
         .filter(AiEgressEventRecordWhereInput {
@@ -108,12 +109,12 @@ pub(in crate::orm_background) async fn load_background_claim_graph(
         .await
         .map_err(OrmPublicError::from)?;
     let [egress] = egress_events.as_slice() else {
-        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        return Err(submission_invalid());
     };
     let provider_response_id = submission
         .provider_response_id
         .as_deref()
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
     let retrieval_egress = match submission.retrieval_egress_decision_id {
         Some(decision_id) => {
             let events = tx
@@ -130,7 +131,7 @@ pub(in crate::orm_background) async fn load_background_claim_graph(
                 .await
                 .map_err(OrmPublicError::from)?;
             let [event] = events.as_slice() else {
-                return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+                return Err(submission_invalid());
             };
             Some(event.clone())
         }
@@ -245,10 +246,10 @@ pub(in crate::orm_background) async fn load_background_claim_graph(
                 || retrieval.estimated_tokens != 0
         })
     {
-        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        return Err(submission_invalid());
     }
-    let original_maximum_classification = persisted_classification(&egress.classification)
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+    let original_maximum_classification =
+        persisted_classification(&egress.classification).ok_or_else(submission_invalid)?;
     Ok(BackgroundClaimGraph {
         principal_reference,
         attempt_worker_id: attempt.worker_id.clone(),

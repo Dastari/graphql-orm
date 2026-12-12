@@ -248,6 +248,8 @@ pub(super) async fn cancel_background_submission(
                     safe_error_code: Some(Some("run_cancelled".to_owned())),
                     reconciliation_owner: Some(None),
                     reconciliation_lease_expires_at: Some(None),
+                    reconciliation_next_attempt_at: Some(None),
+                    reconciliation_examine_after: Some(0),
                     reconciled_at: Some(Some(now)),
                     ..Default::default()
                 },
