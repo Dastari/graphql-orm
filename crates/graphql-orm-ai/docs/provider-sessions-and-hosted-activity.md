@@ -293,7 +293,7 @@ GRAPHQL_ORM_AI_CODEX_LIVE_HOME=/absolute/path/to/disposable/home \
 GRAPHQL_ORM_AI_CODEX_LIVE_MODEL=<model> \
 GRAPHQL_ORM_AI_CODEX_LIVE_SCENARIO=reasoning \
 cargo test -p graphql-orm-ai --features provider-codex-app-server --lib -- --ignored --exact \
-  providers::codex_app_server::tests::live_codex_turn_reaches_authoritative_completion_through_strict_actor
+  providers::codex_app_server::tests_live::live_codex_turn_reaches_authoritative_completion_through_strict_actor
 ```
 
 The generated 0.148.0 server-notification union makes the outer `emittedAtMs`
@@ -628,7 +628,7 @@ GRAPHQL_ORM_AI_CODEX_LIVE_BIN=/absolute/path/to/codex \
 GRAPHQL_ORM_AI_CODEX_LIVE_HOME=/absolute/path/to/disposable/home \
 GRAPHQL_ORM_AI_CODEX_ABSENT_THREAD=synthetic-already-deleted-thread \
 cargo test -p graphql-orm-ai --features provider-codex-app-server --lib -- --ignored --exact \
-  providers::codex_app_server::tests::live_codex_cleanup_confirms_absence_after_rejected_delete
+  providers::codex_app_server::tests_live::live_codex_cleanup_confirms_absence_after_rejected_delete
 ```
 
 To check the whole cycle after a real turn, set `GRAPHQL_ORM_AI_CODEX_LIVE_CLEANUP=1` on the
