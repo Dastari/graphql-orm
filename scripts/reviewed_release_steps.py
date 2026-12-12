@@ -129,5 +129,7 @@ PUBLISHER_STEPS = GIT_AUTH + r'''  - name: Restore release tag visibility
       subject-path: BUNDLE_PATH/*
 '''
 
-# The steps that follow. check-replay-release-positive.py pins what they run.
+# The steps that follow. check-replay-release-positive.py compares those of `release`
+# with the qualified release. check-workflow-supply-chain.py requires those of
+# `release-scoped` to equal them, apart from the directory.
 PUBLISHER_FINAL_STEPS = ["Create annotated release tags", "Publish immutable workspace release"]

@@ -6,6 +6,7 @@ one hardening rule, and requires the checker to report it. The unmodified copy
 must pass, so every failure is caused by the single reverted rule.
 """
 
+import hashlib
 import importlib.util
 import shutil
 import json
@@ -464,8 +465,10 @@ LANE_REF = "          ref: ${{ inputs.ref }}\n"
 LANE_CHECKOUT = f"      - uses: {CHECKOUT}\n        with:\n          persist-credentials: false\n{LANE_REF}"
 ROUTER_TEST = "          cargo test -p graphql-orm-router-protocol --locked\n"
 NOT_YAML = "not in the reviewed YAML subset"
-GUARD_CHANGED = "guard: steps differ from the reviewed release proofs"
-PUBLISHER_CHANGED = "release: steps differ from the reviewed bundle verification"
+GUARD_CHANGED = "guard: steps differ from the reviewed release proofs, GUARD_STEPS in scripts/reviewed_release_steps.py"
+PUBLISHER_CHANGED = ("release: steps differ from the reviewed bundle verification,"
+                     " PUBLISHER_STEPS in scripts/reviewed_release_steps.py")
+SCOPED_FINAL = "release-scoped: the tag and publish steps must equal those of release"
 TLS = ".github/workflows/lane-ai-provider-tls.yml"
 TLS_RUN = "        run: scripts/check-ai-provider-tls.sh all\n"
 DISK_ACTION = ".github/actions/reclaim-runner-disk/action.yml"
@@ -553,7 +556,7 @@ REVIEW_MISSED = [
     ("inputs.ref in a lane command", S3, None, S3_RUN, "        run: cargo check ${{ inputs.ref }}\n",
      "shared lane may only switch literals on inputs.ci: ${{ inputs.ref }}"),
     ("ci: true from a release caller", RELEASE, "s3-security", "      ci: false\n", "      ci: true\n",
-     "s3-security: release lane must not select the CI mode"),
+     "s3-security: release lane must select the release mode with ci: false"),
 ]
 # The same weaknesses in another place or spelling.
 VARIANTS = [
@@ -673,7 +676,7 @@ SECOND_REVIEW = [
      "guard: must first check out the commit it is given"),
     # Environment variables.
     ("BASH_ENV in a lane workflow", TLS, None, "\nenv:\n", "\nenv:\n  BASH_ENV: scripts/x.sh\n",
-     "shared lane: may not set the variable BASH_ENV"),
+     "shared lane: may not set the variable BASH_ENV; reviewed names are in LANE_ENV in scripts/check-workflow-supply-chain.py"),
     ("BASH_ENV in a lane job", TLS, None, "    timeout-minutes: 45\n", "    timeout-minutes: 45\n    env:\n      BASH_ENV: scripts/x.sh\n",
      "ai-provider-tls: may not set the variable BASH_ENV"),
     ("BASH_ENV in a lane step", TLS, None, TLS_RUN, "        env:\n          BASH_ENV: scripts/x.sh\n" + TLS_RUN,
@@ -689,7 +692,7 @@ SECOND_REVIEW = [
     ("BASH_ENV in an inline release step", RELEASE, "ai-graphql-naming", "        env:\n", "        env:\n          BASH_ENV: scripts/x.sh\n",
      "ai-graphql-naming: may not set the variable BASH_ENV"),
     ("BASH_ENV in the validator", RELEASE, "validate", "        env:\n", "        env:\n          BASH_ENV: scripts/x.sh\n",
-     "validate: may not set the variable BASH_ENV"),
+     "validate: may not set the variable BASH_ENV; reviewed names are in RELEASE_STEP_ENV in"),
     ("BASH_ENV in the bundle job", RELEASE, "release-bundle", "        env:\n", "        env:\n          BASH_ENV: scripts/x.sh\n",
      "release-bundle: may not set the variable BASH_ENV"),
     ("BASH_ENV in a local action", POSTGRES_ACTION, None, "      env:\n", "      env:\n        BASH_ENV: scripts/x.sh\n",
@@ -702,7 +705,7 @@ SECOND_REVIEW = [
     ("the audit runs only its own tests", AUDIT, None, "run: python3 scripts/check-dependency-audit.py",
      "run: python3 scripts/test-dependency-audit.py", "dependency-audit: " + NOT_RUN + "python3 scripts/check-dependency-audit.py"),
     ("schema export is only named", ".github/workflows/lane-schema-export.yml", None, "run: scripts/check-schema-export.sh",
-     "run: echo scripts/check-schema-export.sh", "schema-export: " + NOT_RUN),
+     "run: echo scripts/check-schema-export.sh", "schema-export: " + NOT_RUN + "scripts/check-schema-export.sh (LANE_COMMANDS in"),
     ("AI harnesses lose their suite", RELEASE, "ai-harnesses", "          cargo test -p graphql-orm-ai-harnesses --locked\n", "",
      "ai-harnesses: " + NOT_RUN),
     ("AI harnesses lose PascalCase", RELEASE, "ai-harnesses", "GRAPHQL_ORM_FIELD_CASE: PascalCase", "GRAPHQL_ORM_FIELD_CASE: camelCase",
@@ -723,7 +726,7 @@ SECOND_REVIEW = [
      "release validation lane is missing: ai-provider-tls"),
     # Local actions.
     ("a lane uses an unreviewed local action", TLS, None, TLS_RUN, "        uses: ./tools/anything\n",
-     "ai-provider-tls: uses an unreviewed local action: ./tools/anything"),
+     "ai-provider-tls: uses an unreviewed local action: ./tools/anything; reviewed ones are in LOCAL_ACTIONS in"),
     ("CI uses an unreviewed action directory", CI, "orm", "./.github/actions/ci-rust-test-tools", "./.github/actions/other",
      "orm: uses an unreviewed local action: ./.github/actions/other"),
     ("a local action uses an unreviewed one", POSTGRES_ACTION, None, "./.github/actions/reclaim-runner-disk", "./tools/anything",
@@ -799,6 +802,41 @@ SECOND_REVIEW = [
     ("CI tolerates the whole job", CI, "workspace-integrity", "    timeout-minutes: 45\n",
      "    timeout-minutes: 45\n    continue-on-error: true\n", "workspace-integrity: must run and pass for every change"),
 ]
+# The third review: constructs, values and steps that the rules above still let through.
+THIRD_REVIEW = [
+    ("an empty loop skips a lane", TLS, None, TLS_RUN,
+     "        run: |\n          for x in  ; do\n          scripts/check-ai-provider-tls.sh all\n          done\n", HIDDEN),
+    ("an open expansion holds a lane as text", TLS, None, TLS_RUN,
+     "        run: |\n          echo ${x:-\n          scripts/check-ai-provider-tls.sh all\n          echo a}\n", HIDDEN),
+    ("printf replaces PATH", TLS, None, TLS_RUN,
+     "        run: |\n          printf -v PATH '%s' \"$PWD/scripts/fake:$PATH\"\n          scripts/check-ai-provider-tls.sh all\n", HIDDEN),
+    ("ANSI-C quoting hides an operator", TLS, None, TLS_RUN,
+     "        run: scripts/check-ai-provider-tls.sh all $'\\'' || true \\'\n", HIDDEN),
+    ("a lane unsets its naming", CASES, None, "      - run: cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked "
+     "--no-default-features --features sqlite --test write_assurance_contracts",
+     "      - run: |\n          unset GRAPHQL_ORM_FIELD_CASE\n          cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked "
+     "--no-default-features --features sqlite --test write_assurance_contracts", HIDDEN),
+    ("rustdoc skips the doctests", TLS, None, "\nenv:\n", "\nenv:\n  RUSTDOCFLAGS: --no-run\n",
+     "shared lane: RUSTDOCFLAGS may only deny lints: --no-run"),
+    ("rustdoc skips the doctests of a release", RELEASE, None, "\nenv:\n", "\nenv:\n  RUSTDOCFLAGS: -D warnings --test-runtool true\n",
+     "release workflow: RUSTDOCFLAGS may only deny lints: -D warnings --test-runtool true"),
+    ("rustdoc loses its flags", TLS, None, "\nenv:\n", "\nenv:\n  RUSTDOCFLAGS:\n", "shared lane: RUSTDOCFLAGS may only deny lints"),
+    ("a release caller leaves the mode open", RELEASE, "s3-security", "      ci: false\n", "",
+     "s3-security: release lane must select the release mode with ci: false"),
+    ("the scoped publisher pushes another ref", RELEASE, "release-scoped", "git push --atomic origin ",
+     "git push --atomic origin HEAD:refs/heads/x ", SCOPED_FINAL),
+    ("the scoped publisher verifies no tag", RELEASE, "release-scoped", "            --verify-tag \\\n", "", SCOPED_FINAL),
+    ("the scoped publisher uploads another file", RELEASE, "release-scoped", "            target/scoped-dist/*\n",
+     "            target/scoped-dist/* README.md\n", SCOPED_FINAL),
+    ("the scoped publisher calls the API", RELEASE, "release-scoped", "          prerelease_flag=()\n",
+     "          gh api -X DELETE repos/x\n          prerelease_flag=()\n", SCOPED_FINAL),
+    ("the scoped publisher uses the other directory", RELEASE, "release-scoped", "            target/scoped-dist/*\n",
+     "            release-dist/*\n", SCOPED_FINAL),
+    ("the scoped tag step gains a variable", RELEASE, "release-scoped",
+     "          RELEASE_ID: ${{ inputs.release_id }}\n        run: |\n          set -euo pipefail\n          git config user.name",
+     "          RELEASE_ID: ${{ inputs.release_id }}\n          GH_TOKEN: ${{ github.token }}\n        run: |\n"
+     "          set -euo pipefail\n          git config user.name", SCOPED_FINAL),
+]
 
 
 class MutationTests(unittest.TestCase):
@@ -838,7 +876,7 @@ class MutationTests(unittest.TestCase):
         self.assertEqual(self.messages(), [])
 
     def test_mutations_are_reported(self):
-        for label, file, job, old, new, message in REVIEW_CAUGHT + REVIEW_MISSED + VARIANTS + SECOND_REVIEW:
+        for label, file, job, old, new, message in REVIEW_CAUGHT + REVIEW_MISSED + VARIANTS + SECOND_REVIEW + THIRD_REVIEW:
             with self.subTest(label):
                 self.assertMutationReported(file, job, old, new, message)
 
@@ -889,6 +927,18 @@ class MutationTests(unittest.TestCase):
                         supply_chain.LANE_COMMANDS, {lane: [command + " --changed"]}):
                     self.assertTrue(any(f"{lane}: {NOT_RUN}{command} --changed" in found for found in self.messages()))
 
+    def test_a_changed_setup_script_reports_its_new_digest(self):
+        script = workflow_yaml.parse((ROOT / DISK_ACTION).read_text())["runs"]["steps"][0]["run"]
+        digest = hashlib.sha256((script + "exit 0\n").encode()).hexdigest()
+        path = self.root / DISK_ACTION
+        original = path.read_text()
+        path.write_text(original.rstrip("\n") + "\n        exit 0\n")
+        try:
+            self.assertTrue(any(f"LOCAL_ACTIONS in scripts/check-workflow-supply-chain.py to {digest}" in found
+                                for found in self.messages()))
+        finally:
+            path.write_text(original)
+
     def test_a_missing_local_action_is_reported(self):
         path = self.root / DISK_ACTION
         moved = path.with_name("action.yaml")
@@ -923,12 +973,23 @@ class MutationTests(unittest.TestCase):
                        "cargo te\\\nst || true", "scripts/lane.sh all |\\\n| true",
                        # Bash starts a comment only at the start of a word.
                        "scripts/lane.sh all#x || true", "scripts/lane.sh all#x; true", "cargo test a#b & true",
-                       "BASH_ENV=scripts/x.sh scripts/lane.sh", "PATH=/tmp cargo test", "CARGO_BUILD_JOBS=1 LD_PRELOAD=x cargo test"]:
+                       "BASH_ENV=scripts/x.sh scripts/lane.sh", "PATH=/tmp cargo test", "CARGO_BUILD_JOBS=1 LD_PRELOAD=x cargo test",
+                       # Loops, expansions and quoting that skip or rewrite what follows.
+                       "for x in  ; do\nscripts/lane.sh all\ndone", "for x in ; do\nscripts/lane.sh all\ndone", "for x in a  ; do\ndone",
+                       "echo ${x:-\nscripts/lane.sh all\necho a}", "echo ${x:-a}", "echo $[\nscripts/lane.sh all\necho ]",
+                       "scripts/lane.sh all $'\\'' || true \\'",
+                       "printf -v PATH '%s' \"$PWD/scripts/fake:$PATH\"\ncargo test", 'printf "-v" PATH x', "printf '-v' PATH x",
+                       "printf {-v,PATH} x", "for x in -v; do\nprintf $x PATH a\ndone", "printf ''-v PATH x",
+                       "unset GRAPHQL_ORM_FIELD_CASE", "unset -f cargo", "unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER PATH",
+                       "RUSTDOCFLAGS=--no-run cargo test", 'RUSTDOCFLAGS="-D warnings --test-runtool true" cargo test',
+                       "RUSTDOCFLAGS= cargo doc", 'RUSTDOCFLAGS="$X" cargo doc']:
             with self.subTest(script):
                 self.assertIsNotNone(supply_chain.command_problem(script))
         for script in ["cargo test -p a -- --ignored", 'RUSTDOCFLAGS="-D warnings" cargo doc', "bash scripts/a.sh x \\\n  y",
                        'for backend in postgres mssql; do\n  cargo check --features "$backend"\ndone',
                        "# a || comment\ncargo check", "# note \\\ncargo check", "cargo che\\\nck", "scripts/lane.sh a#x",
+                       "unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+                       'RUSTDOCFLAGS="-D warnings -D rustdoc::broken_intra_doc_links" cargo doc', 'echo "${a}$b"',
                        "set -euo pipefail\nvalue=$(scripts/a.sh --list)\n"
                        "printf 'value=%s\\n' \"${value}\" >> \"${GITHUB_OUTPUT}\""]:
             with self.subTest(script):

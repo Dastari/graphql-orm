@@ -74,6 +74,9 @@ IMAGE_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 LOCAL_WORKFLOW = re.compile(r"\./\.github/workflows/[A-Za-z0-9_-]+\.ya?ml")
 # The one step a shared lane may run for CI only: it installs test tools.
 CI_ONLY_STEP = "./.github/actions/ci-rust-test-tools"
+# Where a reviewed change to a pinned workflow part needs its matching edit.
+THIS_SCRIPT = "scripts/check-workflow-supply-chain.py"
+REVIEWED_STEPS = "scripts/reviewed_release_steps.py"
 OWNED_POSTGRES_ACTION = "./.github/actions/owned-postgres-complete"
 # The reviewed local actions. The two that only prepare a runner need shell that a
 # lane may not use, so the SHA-256 of their script is pinned instead.
@@ -103,6 +106,11 @@ LANE_ENV = {
     "GRAPHQL_ORM_AI_CASE", "GRAPHQL_ORM_ARGUMENT_CASE", "GRAPHQL_ORM_FIELD_CASE", "GRAPHQL_ORM_RESOLVER_CASE",
     "GRAPHQL_ORM_TEST_MSSQL_PULL", "INSTALL_NEXTEST", "PROVIDER", "REPLAY_TOOLCHAIN", "RUSTDOCFLAGS",
 }
+# Other rustdoc flags can skip the doctests.
+DENIED_LINTS = re.compile(r"-D [a-z_:]+( -D [a-z_:]+)*")
+# A lane may unset only the linker choice that CI's test tools make. Unsetting another
+# variable, such as a naming choice, would change what the next command tests.
+UNSETTABLE = {"CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"}
 # The guard, validators, bundle jobs and publishers also pass these to their steps.
 RELEASE_STEP_ENV = LANE_ENV | {
     "ARTIFACT_DIGEST", "ARTIFACT_ID", "BUNDLE_DIR", "EXPECTED_CHECKSUMS_SHA256", "GH_TOKEN",
@@ -545,7 +553,8 @@ def check_steps_use_reviewed_names(path, document, fail):
         for step in job_steps:
             target = step.get("uses", "")
             if target.startswith("./") and target not in LOCAL_ACTIONS:
-                fail(path, f"{job_name}: uses an unreviewed local action: {target}")
+                fail(path, f"{job_name}: uses an unreviewed local action: {target}; reviewed ones are in"
+                     f" LOCAL_ACTIONS in {THIS_SCRIPT}")
             # GitHub ignores case, so `Ref` would override the checked `ref`.
             for key in step.get("with") or {}:
                 if key != key.lower():
@@ -624,16 +633,20 @@ def command_problem(script):
 
     Steps run under `bash -e`, which ignores a failure inside `||`, `&&`, a
     condition, a pipeline or a substitution. Lanes need none of those, so only
-    plain commands, `for` loops and a checked assignment are accepted.
+    plain commands, `for` loops and a checked assignment are accepted. Quoting and
+    expansions that `shlex` does not read as bash does are rejected too.
     """
     lines = shell_lines(script)
     if lines is None:
         return "unclear line continuation"
     for line in lines:
         if (not line or line in {"done", "set -euo pipefail"}
-                or re.fullmatch(r"for [a-z_]+ in [A-Za-z0-9_, -]+; do", line)
+                or re.fullmatch(r"for [a-z_]+ in( [A-Za-z0-9_,-]+)+; do", line)
                 or re.fullmatch(r"[a-z_]+=\$\([A-Za-z0-9_./ -]+\)", line)):
             continue
+        # `$'..'` has its own escapes, and an open `${` or `$[` continues over lines.
+        if re.search(r"\$['{\[]", re.sub(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", "", line)):
+            return line
         command = re.sub(r' >> "\$\{GITHUB_OUTPUT\}"$', "", line)
         try:
             lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
@@ -647,15 +660,20 @@ def command_problem(script):
         if any(word.startswith("#") for word in words):
             return line
         while words and (variable := re.match(r"([A-Z][A-Z0-9_]*)=", words[0])):
-            if variable[1] not in LANE_ENV:
+            value = words.pop(0).partition("=")[2]
+            if variable[1] not in LANE_ENV or variable[1] == "RUSTDOCFLAGS" and not DENIED_LINTS.fullmatch(value):
                 return line
-            words.pop(0)
         if "`" in line or "$(" in line or any(word and not word.strip("();<>|&") for word in words):
             return line
         program = words.pop(0) if words else ""
         if program in {"bash", "python3"}:
             program = words[0] if words else ""
-        elif program in {"cargo", "echo", "printf", "unset"}:
+        elif program in {"cargo", "echo"}:
+            continue
+        # `printf -v` would set a variable, so the format must be plain text.
+        elif program == "printf" and re.match(r"printf '[^'-][^']*'( |$)", line):
+            continue
+        elif program == "unset" and set(words) <= UNSETTABLE:
             continue
         if not re.fullmatch(r"scripts/[A-Za-z0-9_./-]+", program):
             return line
@@ -669,10 +687,14 @@ def variables(node):
 
 def check_env(path, owner, node, allowed, fail):
     """A workflow, job or step sets only reviewed variables."""
+    constant = "LANE_ENV" if allowed is LANE_ENV else "RELEASE_STEP_ENV"
     if isinstance(node.get("env"), str):
         fail(path, f"{owner}: env must list its variables")
     for name in sorted(variables(node).keys() - allowed):
-        fail(path, f"{owner}: may not set the variable {name}")
+        fail(path, f"{owner}: may not set the variable {name}; reviewed names are in {constant} in {THIS_SCRIPT}")
+    flags = variables(node).get("RUSTDOCFLAGS", "-D warnings")
+    if not DENIED_LINTS.fullmatch(flags or ""):
+        fail(path, f"{owner}: RUSTDOCFLAGS may only deny lints: {flags}")
 
 
 def check_steps(path, name, job_steps, fail, conditions=(), setup_script=None):
@@ -695,8 +717,10 @@ def check_steps(path, name, job_steps, fail, conditions=(), setup_script=None):
                 fail(path, f"{name}: verification step may not set {key}")
         script = step.get("run") or ""
         if setup_script and script:
-            if hashlib.sha256(script.encode()).hexdigest() != setup_script:
-                fail(path, f"{name}: setup script differs from the reviewed one")
+            digest = hashlib.sha256(script.encode()).hexdigest()
+            if digest != setup_script:
+                fail(path, f"{name}: setup script differs from the reviewed one; after review, set its digest"
+                     f" in LOCAL_ACTIONS in {THIS_SCRIPT} to {digest}")
             continue
         for group in (1, 2):
             expanded = CI_SWITCH.sub(lambda match: match[group], script)
@@ -766,8 +790,9 @@ def check_workflow_calls(path, document, documents, fail):
         for key in given:
             if key != key.lower():
                 fail(path, f"{name}: input name must be lower-case: {key}")
-        if release and given.get("ci", "false") != "false":
-            fail(path, f"{name}: release lane must not select the CI mode")
+        inputs = ((triggers(lane or {}).get("workflow_call") or {}).get("inputs") or {}).keys()
+        if release and ("ci" in inputs or "ci" in given) and given.get("ci") != "false":
+            fail(path, f"{name}: release lane must select the release mode with ci: false")
 
 
 def is_shared_lane(document):
@@ -832,7 +857,15 @@ def check_publisher_steps(path, name, job, fail):
     last = 1 + len(reviewed)
     if (without_versions(job_steps[1:last]) != reviewed
             or [step.get("name") for step in job_steps[last:]] != reviewed_release_steps.PUBLISHER_FINAL_STEPS):
-        fail(path, f"{name}: steps differ from the reviewed bundle verification")
+        fail(path, f"{name}: steps differ from the reviewed bundle verification, PUBLISHER_STEPS in {REVIEWED_STEPS}")
+
+
+def check_final_publisher_steps(path, all_jobs, fail):
+    """Both publishers tag and publish alike, from their own directory."""
+    final = {name: repr(((all_jobs.get(name) or {}).get("steps") or [])[-2:]) for name in PUBLISHERS}
+    directories = [PUBLISHERS[name][1] for name in ("release", "release-scoped")]
+    if final["release"].replace(*directories) != final["release-scoped"]:
+        fail(path, "release-scoped: the tag and publish steps must equal those of release, apart from the directory")
 
 
 def check_release_workflow(path, document, fail):
@@ -850,7 +883,7 @@ def check_release_workflow(path, document, fail):
         check_keys(path, "guard: step", step, STEP_KEYS, fail)
     check_checkout(path, "guard", guard_steps, "${{ inputs.target_ref }}", fail)
     if without_versions(guard_steps[1:]) != reviewed_steps(reviewed_release_steps.GUARD_STEPS):
-        fail(path, "guard: steps differ from the reviewed release proofs")
+        fail(path, f"guard: steps differ from the reviewed release proofs, GUARD_STEPS in {REVIEWED_STEPS}")
     check_env(path, "release workflow", document, LANE_ENV, fail)
 
     profiles = {condition: {} for condition in RELEASE_VALIDATORS}
@@ -873,6 +906,7 @@ def check_release_workflow(path, document, fail):
         else:
             fail(path, f"{name}: release job must run for exactly one validation profile")
 
+    check_final_publisher_steps(path, all_jobs, fail)
     for condition, validator_name in RELEASE_VALIDATORS.items():
         profile = profiles[condition]
         validator = profile.get(validator_name)
@@ -937,7 +971,8 @@ def check_lane_commands(path, document, documents, fail):
         scripts = [CI_SWITCH.sub(lambda match: match[2], script_lines(step)) for step in job_steps]
         for command in commands:
             if not any(f"\n{command}\n" in f"\n{script}\n" for script in scripts):
-                fail(path, f"{lane}: full release validation does not run {command}")
+                fail(path, f"{lane}: full release validation does not run {command}"
+                     f" (LANE_COMMANDS in {THIS_SCRIPT})")
         case, target = LANE_NAMING.get(lane, (None, ""))
         if case and not any(target in script and all(step["env"].get(name) == case for name in NAMING_ENV)
                             for step, script in zip(job_steps, scripts)):
