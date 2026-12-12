@@ -316,6 +316,7 @@ impl OrmAiSubscriptionWaitService {
                                 claim_owner: None,
                                 claim_generation: 0,
                                 claim_expires_at: None,
+                                claim_failure_kinds: 0,
                             },
                         )
                         .await

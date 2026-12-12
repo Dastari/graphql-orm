@@ -1,5 +1,5 @@
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
-use graphql_orm::graphql::filters::{IntFilter, StringFilter};
+use graphql_orm::graphql::filters::{Int64Filter, StringFilter};
 use graphql_orm::graphql::orm::{OrderDirection, TransactionError, TransactionMode};
 use time::OffsetDateTime;
 
@@ -33,10 +33,8 @@ impl OrmAiOpenAiBackgroundReconciliationService {
     /// duplicate outcomes, or persistence failure.
     pub async fn close_expired(&self) -> Result<usize, AiError> {
         let now = canonical_second(self.clock.now());
-        let filter_time =
-            i32::try_from(now.unix_timestamp()).map_err(|_| AiError::PersistenceFailed)?;
         for retry in 0..=self.limits.maximum_transaction_retries {
-            match self.close_expired_once(now, filter_time).await {
+            match self.close_expired_once(now).await {
                 Ok(closed) => return Ok(closed),
                 Err(TransactionError::Retryable(_))
                     if retry < self.limits.maximum_transaction_retries =>
@@ -53,13 +51,10 @@ impl OrmAiOpenAiBackgroundReconciliationService {
         clippy::result_large_err,
         reason = "expiry cleanup preserves the transaction failure so the caller can retry the whole scan and close"
     )]
-    async fn close_expired_once(
-        &self,
-        now: OffsetDateTime,
-        filter_time: i32,
-    ) -> Result<usize, TransactionError> {
+    async fn close_expired_once(&self, now: OffsetDateTime) -> Result<usize, TransactionError> {
         let database = self.worker_database.clone();
         let limits = self.limits;
+        let filter_time = now.unix_timestamp();
         database
             .transaction(TransactionMode::StateMachine, move |tx| {
                 Box::pin(async move {
@@ -75,7 +70,7 @@ impl OrmAiOpenAiBackgroundReconciliationService {
                                 ]),
                                 ..Default::default()
                             }),
-                            reconciliation_deadline: Some(IntFilter {
+                            reconciliation_deadline: Some(Int64Filter {
                                 lte: Some(filter_time),
                                 ..Default::default()
                             }),

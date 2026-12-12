@@ -8,6 +8,10 @@ use graphql_orm::prelude::*;
 /// Typed variables, projection, condition and the opaque replay cursor are
 /// protected and unavailable through generated reads. Portable backups redact
 /// the cursor, so only same-database restart may reclaim a live waiter.
+///
+/// No query reads `idx_graphql_orm_ai_subscription_waiters_expiry` since AI
+/// 0.406.0. It stays for a rollback to 0.405.0, and a later schema version can
+/// remove it.
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
 )]
@@ -28,6 +32,11 @@ use graphql_orm::prelude::*;
         name = "idx_graphql_orm_ai_subscription_waiters_expiry",
         columns = ["state", "expires_at", "id"],
         directions = ["asc", "asc", "asc"]
+    ),
+        index(
+        name = "idx_graphql_orm_ai_subscription_waiters_overdue",
+        columns = ["state", "claim_expires_at", "expires_at", "id"],
+        directions = ["asc", "asc", "asc", "asc"]
     )
     )
 )]
@@ -48,6 +57,11 @@ use graphql_orm::prelude::*;
         name = "idx_graphql_orm_ai_subscription_waiters_expiry",
         columns = ["state", "expires_at", "id"],
         directions = ["asc", "asc", "asc"]
+    ),
+        index(
+        name = "idx_graphql_orm_ai_subscription_waiters_overdue",
+        columns = ["state", "claim_expires_at", "expires_at", "id"],
+        directions = ["asc", "asc", "asc", "asc"]
     )
     )
 )]
@@ -69,6 +83,11 @@ use graphql_orm::prelude::*;
         columns = ["state", "expires_at", "id"],
         directions = ["asc", "asc", "asc"]
     ),
+        index(
+        name = "idx_graphql_orm_ai_subscription_waiters_overdue",
+        columns = ["state", "claim_expires_at", "expires_at", "id"],
+        directions = ["asc", "asc", "asc", "asc"]
+    ),
         schema_policy = "external_writable",
         exact_string_filters = true
     )
@@ -78,6 +97,7 @@ pub(crate) struct AiSubscriptionWaiterRecord {
     #[primary_key]
     #[graphql_orm(auto_generated = false)]
     #[filterable(type = "uuid")]
+    #[sortable]
     pub id: graphql_orm::uuid::Uuid,
     /// Exact suspended run; at most one waiter exists for a run.
     #[unique]
@@ -173,7 +193,8 @@ pub(crate) struct AiSubscriptionWaiterRecord {
     /// Positive immutable event ceiling.
     pub maximum_events: i64,
     /// Exclusive waiter expiry.
-    #[filterable(type = "number")]
+    #[filterable(type = "int64")]
+    #[sortable]
     pub expires_at: i64,
     /// Waiting/claimed/adopted/cancelled/expired/recovery-required lifecycle.
     #[filterable(type = "string")]
@@ -182,11 +203,26 @@ pub(crate) struct AiSubscriptionWaiterRecord {
     pub claim_owner: Option<String>,
     /// Monotonic waiter-worker fencing generation.
     pub claim_generation: i64,
-    /// Exclusive waiter-worker lease expiry.
-    #[filterable(type = "number")]
-    pub claim_expires_at: Option<i64>,
-    /// Creation timestamp.
+    /// Lease expiry or failure stamp, depending on `state`.
+    ///
+    /// - `claimed`: exclusive expiry of the waiter-worker lease held by
+    ///   `claim_owner`.
+    /// - `waiting`, not null: the time at which the last claim attempt failed.
+    ///   The row is unowned, so this is never a lease: it marks an open
+    ///   failure episode and rotates the waiter behind its peers.
+    /// - `waiting`, null: no claim has failed since the waiter was registered
+    ///   or last released.
+    /// - Every other state: null.
+    #[filterable(type = "int64")]
     #[sortable]
+    pub claim_expires_at: Option<i64>,
+    /// Bit set of the claim-failure kinds already audited in the open failure
+    /// episode. It holds no failure detail. A successful claim resets it to
+    /// zero. It only has meaning on a `waiting` row whose `claim_expires_at` is
+    /// set, and is ignored on any other row.
+    #[graphql_orm(default = "0")]
+    pub claim_failure_kinds: i64,
+    /// Creation timestamp.
     pub created_at: i64,
     /// Last durable cursor/lifecycle update timestamp.
     #[sortable]

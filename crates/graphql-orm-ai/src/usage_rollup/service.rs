@@ -29,10 +29,11 @@ pub trait AiUsageRollupService: Send + Sync {
     /// Returns one bounded keyset page of 5-channel usage detail facts under
     /// current [`crate::AiUsageAccessPolicy`] authority.
     ///
-    /// For ORM-sourced rows, `idx_graphql_orm_ai_usage_entries_created_id`
-    /// indexes `(created_at DESC, id DESC)` without a scope prefix, so callers
-    /// should supply `created_from` and/or `created_to` in `filter` to keep
-    /// database scans bounded on sparse scopes.
+    /// Callers should supply `created_from` and `created_to` in `filter`. With
+    /// them, SQLite and PostgreSQL read ORM-sourced rows from that interval of
+    /// the requested scope only, and SQL Server reads the interval across all
+    /// scopes. Without them, a page costs as much as the whole scope, or the
+    /// whole table on SQL Server.
     ///
     /// # Errors
     ///

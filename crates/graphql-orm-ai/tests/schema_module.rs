@@ -10,7 +10,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
 
     assert_eq!(catalog.modules().len(), 1);
     assert_eq!(catalog.modules()[0].version, AI_SCHEMA_MODULE_VERSION);
-    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.92.0");
+    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.93.0");
     assert_eq!(catalog.entities().len(), 53);
     // The stored-response ledger keeps its identifiers in backups so a
     // restored deletion debt is not lost.
@@ -343,6 +343,12 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     assert!(usage.indexes.iter().any(|index| {
         index.name == "idx_graphql_orm_ai_usage_entries_created_id"
             && index.columns == ["created_at", "id"]
+            && !index.is_unique
+    }));
+    // Without the tenant: see the entity.
+    assert!(usage.indexes.iter().any(|index| {
+        index.name == "idx_graphql_orm_ai_usage_entries_scope_created"
+            && index.columns == ["scope_kind", "scope_id", "created_at", "id"]
             && !index.is_unique
     }));
     let external_usage = schema
@@ -843,6 +849,13 @@ fn sql_server_run_state_has_an_ordered_candidate_index() {
             }),
             "MSSQL {legacy_string_col} must stay NVARCHAR(MAX) so 0.88.0 -> 0.90.0 is strictly additive"
         );
+        assert!(
+            !usage
+                .indexes
+                .iter()
+                .any(|index| index.columns.contains(&legacy_string_col)),
+            "MSSQL cannot index NVARCHAR(MAX) {legacy_string_col}"
+        );
     }
     assert!(usage.indexes.iter().any(|index| {
         index.name == "idx_graphql_orm_ai_usage_entries_created_id"
@@ -993,7 +1006,7 @@ fn schema_module_0_89_0_advertises_new_version_and_refuses_downgrade_by_fingerpr
     let current = &current_catalog.modules()[0];
     let legacy = &legacy_catalog.modules()[0];
 
-    assert_eq!(current.version, "0.92.0");
+    assert_eq!(current.version, "0.93.0");
     assert_eq!(legacy.version, "0.86.0");
     assert_ne!(
         current.fingerprint, legacy.fingerprint,

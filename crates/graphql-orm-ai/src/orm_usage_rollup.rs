@@ -9,6 +9,8 @@ mod limits;
 mod normalization;
 mod rollup;
 mod service;
+#[cfg(all(test, not(feature = "_mssql")))]
+mod tests;
 mod validation;
 
 pub use ingestion::OrmAiExternalUsageIngestionService;

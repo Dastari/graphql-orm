@@ -13,14 +13,17 @@ const HARD_MAX_SCAN_PAGE_SIZE: i64 = 2_000;
 /// than `max_rows_scanned` rows, the service fails closed with
 /// [`AiError::InvalidInput`] rather than returning silently partial totals.
 ///
-/// Note on database indexing: `idx_graphql_orm_ai_usage_entries_created_id`
-/// indexes `(created_at DESC, id DESC)` without a scope prefix, so ORM-table
-/// rollup and detail queries read rows across scopes inside the requested time
-/// window before applying scope/principal filters. Rollup queries always
-/// require a bounded `[created_from, created_to)` interval (`<= 366 days`);
-/// callers of `usage_details` (`aiUsageDetails`) should likewise supply
-/// `created_from`/`created_to` to avoid scanning the full table for sparse
-/// scopes.
+/// Note on database indexing: rollup queries always require a bounded
+/// `[created_from, created_to)` interval (`<= 366 days`). On SQLite and
+/// PostgreSQL, `idx_graphql_orm_ai_usage_entries_scope_created` lets a query
+/// with such an interval read only that interval of the requested scope
+/// (`scope_kind`, `scope_id`); tenant, principal and provider filters apply to
+/// the rows read. SQL Server has no such index, because its scope columns are
+/// `NVARCHAR(MAX)` and cannot be index keys: there a query reads the interval
+/// across all scopes. Callers of `usage_details` (`aiUsageDetails`) should
+/// likewise supply `created_from`/`created_to` on every backend. Without them,
+/// each page reads and sorts every matching row of the scope on SQLite and
+/// PostgreSQL, and may scan the full table on SQL Server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AiUsageRollupLimits {
     max_rows_scanned: usize,

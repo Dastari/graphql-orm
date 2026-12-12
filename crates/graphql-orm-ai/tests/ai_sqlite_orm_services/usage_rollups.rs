@@ -11,7 +11,7 @@ use agql_auth::{
 };
 use async_graphql::{EmptyMutation, EmptySubscription, Request, Schema};
 use async_trait::async_trait;
-use graphql_orm::db::Database;
+use graphql_orm::db::{ConnectionOptions, Database};
 use graphql_orm::graphql::orm::{
     ApplyOptions, GraphqlOrmBackupRuntime, MigrationRisk, OrmSchemaModule, RestoreContext,
     SchemaModuleCatalog,
@@ -164,6 +164,10 @@ async fn setup_db() -> Database<SqliteBackend> {
     let database = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
         .await
         .expect("in-memory SQLite should open");
+    migrate(database).await
+}
+
+async fn migrate(database: Database<SqliteBackend>) -> Database<SqliteBackend> {
     let module = AiSchemaModule;
     let plan = database
         .schema()
@@ -1887,6 +1891,100 @@ fn user_opt_tenant(subject: &str, tenant_id: Option<&str>) -> AuthPrincipal {
                 ..AccessTokenMetadata::default()
             }),
     )
+}
+
+/// Writers on separate connections to one database file, so their transactions
+/// really overlap. The PostgreSQL and SQL Server race is in `durable_parity`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_duplicate_ingestion_on_separate_connections_counts_usage_once() {
+    const WRITERS: usize = 4;
+    const RECORDS: usize = 6;
+    const ROUNDS: usize = 5;
+
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let database = migrate(
+        Database::<SqliteBackend>::connect_sqlite_with_options(
+            &format!(
+                "sqlite://{}?mode=rwc",
+                directory.path().join("race.db").display()
+            ),
+            ConnectionOptions::default().max_connections(8),
+        )
+        .await
+        .expect("file-backed SQLite should open"),
+    )
+    .await;
+    let ingestion = Arc::new(OrmAiExternalUsageIngestionService::new(
+        database.clone(),
+        TestHarnessDiscovery::new(vec![harness_view(
+            "codex-race",
+            "codex",
+            true,
+            AiHarnessUsageAccess::Allowed,
+        )]),
+    ));
+    let alice = user_opt_tenant("alice", Some("tenant-a"));
+    let scope = AiScope::new("tenant", "ws-race").with_tenant_id("tenant-a");
+    let ts = utc_ts(2026, Month::May, 10, 12, 0, 0);
+
+    for round in 0..ROUNDS {
+        let batch = (0..RECORDS)
+            .map(|index| {
+                AiExternalUsageRecordInput::new(
+                    format!("race-{round}-{index}"),
+                    AiHarnessDriverKind::new("codex").unwrap(),
+                    AiHarnessInstanceId::new("codex-race").unwrap(),
+                    ProviderKind::OpenAi,
+                    "ext-sess-race",
+                    "gpt-5.4",
+                    ts + index as i64,
+                )
+                .with_tokens(100, 0, 0, 50, 0)
+            })
+            .collect::<Vec<_>>();
+        let barrier = Arc::new(tokio::sync::Barrier::new(WRITERS));
+        let mut writers = tokio::task::JoinSet::new();
+        for _ in 0..WRITERS {
+            let (ingestion, barrier) = (ingestion.clone(), barrier.clone());
+            let request =
+                AiExternalUsageIngestionRequest::new(scope.clone(), alice.clone(), batch.clone());
+            writers.spawn(async move {
+                barrier.wait().await;
+                ingestion.ingest_external_usage(request).await
+            });
+        }
+        let (mut inserted, mut skipped) = (0, 0);
+        while let Some(outcome) = writers.join_next().await {
+            let outcome = outcome
+                .expect("writer should not panic")
+                .expect("an exact duplicate batch should succeed");
+            inserted += outcome.inserted_count;
+            skipped += outcome.duplicate_skipped_count;
+        }
+        assert_eq!((inserted, skipped), (RECORDS, RECORDS * (WRITERS - 1)));
+    }
+
+    let rollup = OrmAiUsageRollupService::new(
+        database.clone(),
+        Arc::new(FixedUsageAccess(AiUsageReadAccess::WholeScope)),
+    )
+    .usage_rollup(
+        &alice,
+        scope,
+        AiUsageRollupQuery::try_from(
+            AiUsageRollupQueryInput::new(ts - 60, ts + 3600)
+                .with_timezone("UTC")
+                .with_source(AiUsageSourceFilter::ExternalOnly),
+        )
+        .unwrap(),
+    )
+    .await
+    .expect("rollup should succeed");
+    assert_eq!(rollup.totals.record_count, (RECORDS * ROUNDS) as i64);
+    assert_eq!(
+        rollup.totals.uncached_input_tokens,
+        100 * (RECORDS * ROUNDS) as i64
+    );
 }
 
 #[tokio::test]

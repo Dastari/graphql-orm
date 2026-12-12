@@ -10,6 +10,16 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.406.0 (**Action needed**; schema module `0.92.0` to `0.93.0`) stores which
+kinds of claim failure a subscription wait has already audited, so each failure
+episode writes at most one audit row per kind across workers and restarts. It
+also adds an index so claim passes read their candidates in order instead of
+sorting them, and compares the runtime's expiry times as 64-bit integers so they
+keep working after 2038 (#1128). On SQLite and PostgreSQL, a second index lets
+usage reads with a time range read only the requested scope (#1127). The
+migration adds one defaulted column and these indexes.
+See the [migration guide](MIGRATION.md#04050-to-04060-subscription-wait-claims-and-usage-scope-index-1127-1128).
+
 AI 0.405.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
 splits four more oversized internal modules (`providers/codex_app_server`,
 `provider_calls`, `orm_subscription_waits`, and `capability_delivery`) into thin

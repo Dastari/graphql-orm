@@ -455,6 +455,7 @@ pub(super) async fn seed_purged_adopted_waiter(
             claim_owner: None,
             claim_generation: 1,
             claim_expires_at: None,
+            claim_failure_kinds: 0,
         },
     )
     .await
