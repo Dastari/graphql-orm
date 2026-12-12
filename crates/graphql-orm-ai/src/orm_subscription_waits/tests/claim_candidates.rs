@@ -136,3 +136,93 @@ async fn a_live_claim_never_hides_an_expired_claim_after_2038() {
         "live claims are never taken over"
     );
 }
+
+/// One waiter's scan-relevant columns, as offsets from now.
+#[derive(Clone, Copy, Debug)]
+struct Waiter {
+    state: &'static str,
+    claim_expires_in: Option<i64>,
+    expires_in: i64,
+}
+
+const fn waiting(claim_failed_ago: Option<i64>, expires_in: i64) -> Waiter {
+    Waiter {
+        state: "waiting",
+        claim_expires_in: match claim_failed_ago {
+            Some(seconds) => Some(-seconds),
+            None => None,
+        },
+        expires_in,
+    }
+}
+
+const fn claimed(claim_expires_in: Option<i64>) -> Waiter {
+    Waiter {
+        state: "claimed",
+        claim_expires_in,
+        expires_in: 3_600,
+    }
+}
+
+/// Each target is behind three peers that were updated earlier, so only the
+/// scan for its own class can load it into a window of one.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_every_eligible_class_reaches_a_window_of_one() {
+    let fixture = wait_fixture_with_limits(single_candidate_limits()).await;
+    let mut waiters = Vec::new();
+    for _ in 0..4 {
+        waiters.push(fixture.register().await.waiter_id().0);
+    }
+    let (target_id, peer_ids) = waiters.split_first().expect("registered waiters");
+    for (case, target, peer) in [
+        ("timing out now", waiting(None, 0), waiting(None, 3_600)),
+        (
+            "failed and timed out",
+            waiting(Some(60), -30),
+            waiting(Some(600), 3_600),
+        ),
+        (
+            "failed and timing out now",
+            waiting(Some(60), 0),
+            waiting(Some(600), 3_600),
+        ),
+        ("lease lapsing now", claimed(Some(0)), claimed(Some(60))),
+        ("lease missing", claimed(None), claimed(Some(60))),
+    ] {
+        for (position, (waiter_id, waiter)) in peer_ids
+            .iter()
+            .map(|peer_id| (peer_id, peer))
+            .chain([(target_id, target)])
+            .enumerate()
+        {
+            update_waiter(
+                &fixture,
+                *waiter_id,
+                UpdateAiSubscriptionWaiterRecordInput {
+                    state: Some(waiter.state.to_owned()),
+                    claim_expires_at: Some(waiter.claim_expires_in.map(|offset| TEST_NOW + offset)),
+                    expires_at: Some(TEST_NOW + waiter.expires_in),
+                    ..Default::default()
+                },
+            )
+            .await;
+            set_updated_at(&fixture, *waiter_id, position as i64).await;
+        }
+        let candidates = fixture
+            .service
+            .load_claim_candidates(
+                OffsetDateTime::from_unix_timestamp(TEST_NOW).expect("test time"),
+            )
+            .await
+            .expect("candidates should load");
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|waiter| waiter.id)
+                .collect::<Vec<_>>(),
+            [*target_id],
+            "{case}"
+        );
+    }
+}

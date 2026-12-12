@@ -8,6 +8,10 @@ use graphql_orm::prelude::*;
 /// Typed variables, projection, condition and the opaque replay cursor are
 /// protected and unavailable through generated reads. Portable backups redact
 /// the cursor, so only same-database restart may reclaim a live waiter.
+///
+/// No query reads `idx_graphql_orm_ai_subscription_waiters_expiry` since AI
+/// 0.406.0. It stays for a rollback to 0.405.0, and a later schema version can
+/// remove it.
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
 )]
@@ -213,9 +217,9 @@ pub(crate) struct AiSubscriptionWaiterRecord {
     #[sortable]
     pub claim_expires_at: Option<i64>,
     /// Bit set of the claim-failure kinds already audited in the open failure
-    /// episode. It holds no failure detail. It only has meaning on a `waiting`
-    /// row whose `claim_expires_at` is set; on any other row it is left over
-    /// from an earlier episode and is ignored.
+    /// episode. It holds no failure detail. A successful claim resets it to
+    /// zero. It only has meaning on a `waiting` row whose `claim_expires_at` is
+    /// set, and is ignored on any other row.
     #[graphql_orm(default = "0")]
     pub claim_failure_kinds: i64,
     /// Creation timestamp.

@@ -18,7 +18,7 @@ pub(crate) async fn query_plan(
     database: &Database<PlanBackend>,
     sql: &str,
     literals: &[String],
-) -> String {
+) -> Option<String> {
     use graphql_orm::sqlx::Row as _;
 
     let mut bound = sql.to_owned();
@@ -30,22 +30,24 @@ pub(crate) async fn query_plan(
     } else {
         ("EXPLAIN (ANALYZE, TIMING OFF, SUMMARY OFF)", "QUERY PLAN")
     };
-    PlanBackend::fetch_rows(database.pool(), &format!("{explain} {bound}"), &[])
+    let plan = PlanBackend::fetch_rows(database.pool(), &format!("{explain} {bound}"), &[])
         .await
         .unwrap_or_else(|error| panic!("{bound}: {error}"))
         .iter()
         .map(|row| row.try_get::<String, _>(detail).expect("plan line"))
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    Some(plan)
 }
 
-/// Reads the plan SQL Server cached when it last ran exactly `sql`.
+/// Reads the plan SQL Server cached when it last ran exactly `sql`, or `None`
+/// if the server has evicted it since: run the statement again and retry.
 #[cfg(feature = "_mssql")]
 pub(crate) async fn query_plan(
     database: &Database<PlanBackend>,
     sql: &str,
     _literals: &[String],
-) -> String {
+) -> Option<String> {
     database
         .pool()
         .fetch_rows(
@@ -61,7 +63,5 @@ pub(crate) async fn query_plan(
         .await
         .expect("plan cache should read")
         .first()
-        .expect("the candidate statement should have a cached plan")
-        .try_get(0)
-        .expect("plan text")
+        .map(|row| row.try_get(0).expect("plan text"))
 }

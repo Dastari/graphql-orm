@@ -12,15 +12,17 @@ supersedes: []
 
 ## Unreleased - 0.406.0
 
-- **Action needed: schema migration `0.92.0` -> `0.93.0` (#1128).**
+- **Action needed: schema migration `0.92.0` -> `0.93.0` (#1127, #1128).**
   `graphql_orm_ai_subscription_waiters` gains one defaulted column,
   `claim_failure_kinds`, and one index,
   `idx_graphql_orm_ai_subscription_waiters_overdue`
-  (`state, claim_expires_at, expires_at, id`). Both are additive on SQLite,
-  PostgreSQL and SQL Server. The
-  [migration guide](MIGRATION.md#04050-to-04060-subscription-wait-claim-auditing-and-candidate-index-1128)
+  (`state, claim_expires_at, expires_at, id`), on all three backends.
+  `graphql_orm_ai_usage_entries` gains one index on SQLite and PostgreSQL,
+  `idx_graphql_orm_ai_usage_entries_scope_created`
+  (`scope_kind, scope_id, created_at DESC, id DESC`). All steps are additive. The
+  [migration guide](MIGRATION.md#04050-to-04060-subscription-wait-claims-and-usage-scope-index-1127-1128)
   has the steps and the locking to expect.
-- **Fixed (#1128): failed subscription-wait claims are audited exactly once per
+- **Fixed (#1128): failed subscription-wait claims are audited at most once per
   failure kind and episode.** 0.405.0 kept the audited kinds in the memory of
   one service instance. A waiter that alternated between its two failure kinds
   could therefore write another audit row after every worker restart, and a
@@ -28,13 +30,21 @@ supersedes: []
   are now stored on the waiter row and updated together with it, so each episode
   writes at most one `ai.subscription_wait.claim_candidate_failed` and one
   `ai.subscription_wait.claim_quarantine_failed` row, whatever workers see the
-  failures. The warning limit (one per waiter, minute and service instance) is
-  unchanged.
+  failures. A successful claim resets them. The warning limit (one per waiter,
+  minute and service instance) is unchanged.
 - **Performance (#1128): claim candidates are read in index order.** Claim
   passes no longer sort every failing, overdue or, on PostgreSQL, healthy waiter
   to pick one scan window, and a timed-out waiter is found without reading past
-  overdue waiters whose claims keep failing. Which waiters are eligible, and
+  overdue waiters whose claims keep failing. PostgreSQL may still sort claims
+  whose lease has lapsed, which are few. Which waiters are eligible, and
   how a pass orders the candidates it loaded, are unchanged.
+- **Performance (#1127): usage reads with a time range read only their scope.**
+  On SQLite and PostgreSQL, rollups and usage details with
+  `created_from`/`created_to` find that range of the requested scope in the new
+  index instead of reading the range across all scopes, or the whole scope. Scope
+  and tenant filters are unchanged. SQL Server has no such index, because its
+  scope columns are `NVARCHAR(MAX)` and cannot be index keys. Details without a
+  time range still read and sort every matching row of the scope (#1517).
 - **Fixed (#1128): expiry filters work after 2038.** Subscription waits, title
   work, background reconciliation and stranded-budget settlement compare expiry
   times as 64-bit integers. After 2038-01-19, title work and background

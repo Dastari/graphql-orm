@@ -1,22 +1,23 @@
 //! Upgrade of a populated 0.92.0 store to 0.93.0, and the plans of the
 //! claim-candidate statements on the upgraded store.
-use std::sync::Mutex;
-
 use super::super::claiming::{CandidateScan, candidate_scans};
 use super::*;
 use graphql_orm::graphql::orm::PageInput;
 use graphql_orm::graphql::orm::{
     ColumnModel, MigrationRisk, MigrationStep, OrmBackend, OrmSchemaModule, ReadQueryObserver,
-    SchemaModel, SchemaModuleDescriptor, WriteBackend, backup_descriptors_from_entities,
+    SchemaModel, SchemaModuleDescriptor, TableModel, backup_descriptors_from_entities,
     stable_schema_module_fingerprint,
 };
 use graphql_orm::graphql::orm::{EntityQuery, OrderDirection};
 
-#[path = "../../../tests/support/query_plan.rs"]
-mod query_plan;
+use crate::query_plan;
+use crate::seeded_rows::{execute, refresh_statistics, row_uuid, seed_rows};
 
 const WAITERS: &str = "graphql_orm_ai_subscription_waiters";
 const OVERDUE_INDEX: &str = "idx_graphql_orm_ai_subscription_waiters_overdue";
+const USAGE: &str = "graphql_orm_ai_usage_entries";
+/// Absent on SQL Server, where the scope columns cannot be index keys.
+const USAGE_INDEX: &str = "idx_graphql_orm_ai_usage_entries_scope_created";
 const NEW_COLUMN: &str = "claim_failure_kinds";
 const ROWS: i64 = 5_000;
 const WINDOW: usize = 50;
@@ -42,7 +43,7 @@ impl ReadQueryObserver for WaiterReads {
     }
 }
 
-/// The current schema without the two 0.93.0 additions.
+/// The current schema without the 0.93.0 additions.
 fn schema_0_92_0() -> SchemaModel {
     let module = crate::AiSchemaModule;
     let mut descriptors = backup_descriptors_from_entities(module.entities());
@@ -67,28 +68,21 @@ fn schema_0_92_0() -> SchemaModel {
         "removing the new column must leave exactly the released 0.92.0 module"
     );
     let mut model = SchemaModel::from_entities(module.entities());
-    let waiters = waiter_table(&mut model);
+    let waiters = table_mut(&mut model, WAITERS);
     waiters.columns.retain(|column| column.name != NEW_COLUMN);
     waiters.indexes.retain(|index| index.name != OVERDUE_INDEX);
+    table_mut(&mut model, USAGE)
+        .indexes
+        .retain(|index| index.name != USAGE_INDEX);
     model
 }
 
-fn waiter_table(model: &mut SchemaModel) -> &mut graphql_orm::graphql::orm::TableModel {
+fn table_mut<'a>(model: &'a mut SchemaModel, name: &str) -> &'a mut TableModel {
     model
         .tables
         .iter_mut()
-        .find(|table| table.table_name.trim_matches(['[', ']']) == WAITERS)
-        .expect("waiter table")
-}
-
-fn row_uuid(column: usize) -> String {
-    if cfg!(feature = "sqlite") {
-        format!("printf('%08x-0000-4000-8000-%012x', i, {column})")
-    } else if cfg!(feature = "postgres") {
-        "gen_random_uuid()".to_owned()
-    } else {
-        "NEWID()".to_owned()
-    }
+        .find(|table| table.table_name.trim_matches(['[', ']']) == name)
+        .expect("module table")
 }
 
 /// Value of one column of seeded row `i`:
@@ -102,8 +96,8 @@ fn row_uuid(column: usize) -> String {
 /// | 4521-4550 | claimed, lease live                                          |
 /// | 4551-4560 | claimed, lease lapsed                                        |
 /// | 4561-5000 | finished                                                     |
-fn row_value(position: usize, column: &ColumnModel) -> String {
-    match column.name.as_str() {
+fn waiter_value(position: usize, column: &ColumnModel) -> Option<String> {
+    let value = match column.name.as_str() {
         "id"
         | "run_id"
         | "session_id"
@@ -126,28 +120,17 @@ fn row_value(position: usize, column: &ColumnModel) -> String {
         ),
         "claim_generation" => "i".to_owned(),
         "created_at" | "updated_at" => format!("{TEST_NOW} - i"),
-        _ if column.nullable => "NULL".to_owned(),
-        _ if column.sql_type.to_ascii_uppercase().contains("INT") => "1".to_owned(),
-        _ => "'{}'".to_owned(),
+        _ => return None,
+    };
+    Some(value)
+}
+
+fn usage_value(position: usize, column: &ColumnModel) -> Option<String> {
+    match column.name.as_str() {
+        "id" | "budget_reservation_id" => Some(row_uuid(position)),
+        "created_at" => Some(format!("{TEST_NOW} - i")),
+        _ => None,
     }
-}
-
-async fn execute(database: &Database<AiOrmBackend>, sql: &str) {
-    AiOrmBackend::execute_with_binds(database.pool(), sql, &[])
-        .await
-        .unwrap_or_else(|error| panic!("{sql}: {error}"));
-}
-
-async fn refresh_statistics(database: &Database<AiOrmBackend>) {
-    execute(
-        database,
-        &if cfg!(feature = "_mssql") {
-            format!("UPDATE STATISTICS {WAITERS} WITH FULLSCAN")
-        } else {
-            format!("ANALYZE {WAITERS}")
-        },
-    )
-    .await;
 }
 
 fn sorts(plan: &str) -> bool {
@@ -163,42 +146,46 @@ async fn scan_plan(
     reads: &WaiterReads,
     scan: &CandidateScan,
 ) -> String {
-    reads.0.lock().expect("captured SQL").clear();
-    EntityQuery::<AiSubscriptionWaiterRecord, AiOrmBackend>::new()
-        .filter(&scan.filter)
-        .order_by_fields(scan.order.iter().map(|field| (*field, OrderDirection::Asc)))
-        .paginate(&PageInput {
-            limit: Some(WINDOW as i64),
-            ..Default::default()
-        })
-        .fetch_all(database)
-        .await
-        .expect("candidate scan should run");
-    let sql = reads
-        .0
-        .lock()
-        .expect("captured SQL")
-        .pop()
-        .expect("the scan should be observed");
     let state = scan
         .filter
         .state
         .as_ref()
         .and_then(|state| state.eq.as_deref())
         .expect("every scan fixes the state");
-    // Binds appear in the order the filter renders them.
-    let mut values = vec![format!("'{state}'"), TEST_NOW.to_string()];
-    if sql.find("expires_at <=") < sql.find("(state =") && sql.contains("expires_at <=") {
-        values.reverse();
+    // SQL Server can evict a plan before it is read: run the scan again then.
+    for _ in 0..5 {
+        reads.0.lock().expect("captured SQL").clear();
+        EntityQuery::<AiSubscriptionWaiterRecord, AiOrmBackend>::new()
+            .filter(&scan.filter)
+            .order_by_fields(scan.order.iter().map(|field| (*field, OrderDirection::Asc)))
+            .paginate(&PageInput {
+                limit: Some(WINDOW as i64),
+                ..Default::default()
+            })
+            .fetch_all(database)
+            .await
+            .expect("candidate scan should run");
+        let sql = reads
+            .0
+            .lock()
+            .expect("captured SQL")
+            .pop()
+            .expect("the scan should be observed");
+        // Binds appear in the order the filter renders them.
+        let mut values = vec![format!("'{state}'"), TEST_NOW.to_string()];
+        if sql.find("expires_at <=") < sql.find("(state =") && sql.contains("expires_at <=") {
+            values.reverse();
+        }
+        if let Some(plan) = query_plan::query_plan(database, &sql, &values).await {
+            return plan;
+        }
     }
-    let plan = query_plan::query_plan(database, &sql, &values).await;
-    println!("{}\n{plan}\n", &sql[sql.find(" WHERE ").expect("filter")..]);
-    plan
+    panic!("the server kept no plan for a candidate scan");
 }
 
 #[tokio::test]
 #[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
-async fn database_parity_populated_0_92_0_waiters_upgrade_additively_and_seek_timeouts() {
+async fn database_parity_populated_0_92_0_store_upgrades_additively_and_seeks_timeouts() {
     #[cfg(feature = "sqlite")]
     let database = Database::<AiOrmBackend>::connect_sqlite("sqlite::memory:")
         .await
@@ -230,39 +217,23 @@ async fn database_parity_populated_0_92_0_waiters_upgrade_additively_and_seek_ti
     #[cfg(not(feature = "sqlite"))]
     crate::durable_database::apply_parity_migration(&server, &database, &install).await;
 
-    let columns = waiter_table(&mut legacy).columns.clone();
-    let names = columns
-        .iter()
-        .map(|column| column.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let values = columns
-        .iter()
-        .enumerate()
-        .map(|(position, column)| row_value(position, column))
-        .collect::<Vec<_>>()
-        .join(", ");
-    // One digit table per decimal place: portable, and bounded by construction.
-    let digits = "(SELECT 0 AS d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 \
-                  UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 \
-                  UNION ALL SELECT 8 UNION ALL SELECT 9)";
-    execute(
-        &database,
-        &format!(
-            "INSERT INTO {WAITERS} ({names}) SELECT {values} FROM \
-             (SELECT a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 1 AS i FROM {digits} a \
-              CROSS JOIN {digits} b CROSS JOIN {digits} c CROSS JOIN {digits} e) n WHERE i <= {ROWS}"
-        ),
-    )
-    .await;
+    let waiter_columns = table_mut(&mut legacy, WAITERS).columns.clone();
+    seed_rows(&database, WAITERS, &waiter_columns, ROWS, waiter_value).await;
+    let usage_columns = table_mut(&mut legacy, USAGE).columns.clone();
+    seed_rows(&database, USAGE, &usage_columns, ROWS, usage_value).await;
 
     let upgrade = database
         .schema()
         .plan_migration_to_entities("ai-0-93-0", "AI 0.93.0", module.entities())
         .await
         .expect("0.93.0 should plan");
-    println!("== upgrade\n{:#?}\n", upgrade.statements);
-    assert_eq!(upgrade.steps.len(), 2, "{:?}", upgrade.steps);
+    let has_usage_index = !cfg!(feature = "_mssql");
+    assert_eq!(
+        upgrade.steps.len(),
+        2 + usize::from(has_usage_index),
+        "{:?}",
+        upgrade.steps
+    );
     assert!(
         upgrade
             .steps
@@ -283,6 +254,18 @@ async fn database_parity_populated_0_92_0_waiters_upgrade_additively_and_seek_ti
                 && index.columns == ["state", "claim_expires_at", "expires_at", "id"]
                 && !index.is_unique
     )));
+    assert_eq!(
+        upgrade.steps.iter().any(|step| matches!(
+            &step.step,
+            MigrationStep::CreateIndex { index, .. }
+                if index.name == USAGE_INDEX
+                    && index.columns == ["scope_kind", "scope_id", "created_at", "id"]
+                    && !index.is_unique
+        )),
+        has_usage_index,
+        "{:?}",
+        upgrade.steps
+    );
     #[cfg(feature = "sqlite")]
     database
         .schema()
@@ -299,21 +282,38 @@ async fn database_parity_populated_0_92_0_waiters_upgrade_additively_and_seek_ti
     assert!(replan.steps.is_empty(), "{:?}", replan.statements);
 
     // Every row keeps its values, and none claims an already audited failure.
-    for (filter, expected) in [
-        ("claim_failure_kinds = 0", ROWS),
-        ("state = 'waiting' AND claim_expires_at IS NULL", 1_470),
-        ("state = 'waiting' AND claim_expires_at IS NOT NULL", 3_050),
-        ("state = 'claimed' AND claim_expires_at IS NOT NULL", 40),
-        ("state = 'adopted' AND claim_expires_at IS NULL", 440),
+    for (table, filter, expected) in [
+        (WAITERS, "claim_failure_kinds = 0", ROWS),
+        (
+            WAITERS,
+            "state = 'waiting' AND claim_expires_at IS NULL",
+            1_470,
+        ),
+        (
+            WAITERS,
+            "state = 'waiting' AND claim_expires_at IS NOT NULL",
+            3_050,
+        ),
+        (
+            WAITERS,
+            "state = 'claimed' AND claim_expires_at IS NOT NULL",
+            40,
+        ),
+        (
+            WAITERS,
+            "state = 'adopted' AND claim_expires_at IS NULL",
+            440,
+        ),
+        (USAGE, "input_tokens = 1 AND tenant_id IS NULL", ROWS),
     ] {
         let rows = AiOrmBackend::fetch_rows(
             database.pool(),
-            &format!("SELECT id FROM {WAITERS} WHERE {filter}"),
+            &format!("SELECT id FROM {table} WHERE {filter}"),
             &[],
         )
         .await
         .expect("upgraded rows should read");
-        assert_eq!(rows.len() as i64, expected, "{filter}");
+        assert_eq!(rows.len() as i64, expected, "{table}: {filter}");
     }
 
     crate::orm_runtime_recovery::open_test_epoch(&database).await;
@@ -356,7 +356,7 @@ async fn database_parity_populated_0_92_0_waiters_upgrade_additively_and_seek_ti
             .all(|waiter| waiter.claim_expires_at.is_none() && waiter.expires_at <= TEST_NOW)
     );
 
-    refresh_statistics(&database).await;
+    refresh_statistics(&database, WAITERS).await;
     let mut plans = Vec::new();
     for scan in &candidate_scans(TEST_NOW) {
         plans.push(scan_plan(&database, &reads, scan).await);
@@ -369,31 +369,38 @@ async fn database_parity_populated_0_92_0_waiters_upgrade_additively_and_seek_ti
         assert!(!sorts(&plans[scan]), "{}", plans[scan]);
     }
 
-    // An index built by hand before the upgrade, as the migration guide
-    // allows for large tables, is accepted as the module's own.
-    let on_waiters = if cfg!(feature = "_mssql") {
-        format!(" ON {WAITERS}")
-    } else {
-        String::new()
-    };
-    execute(
-        &database,
-        &format!("DROP INDEX {OVERDUE_INDEX}{on_waiters}"),
-    )
-    .await;
+    // Indexes built by hand before the upgrade, as the migration guide allows
+    // for large tables, are accepted as the module's own.
     let concurrently = if cfg!(feature = "postgres") {
         "CONCURRENTLY "
     } else {
         ""
     };
-    execute(
-        &database,
-        &format!(
-            "CREATE INDEX {concurrently}{OVERDUE_INDEX} ON {WAITERS} \
-             (state, claim_expires_at, expires_at, id)"
-        ),
-    )
-    .await;
+    let mut prebuilt = vec![(
+        OVERDUE_INDEX,
+        WAITERS,
+        "state, claim_expires_at, expires_at, id",
+    )];
+    if has_usage_index {
+        prebuilt.push((
+            USAGE_INDEX,
+            USAGE,
+            "scope_kind, scope_id, created_at DESC, id DESC",
+        ));
+    }
+    for (index, table, columns) in prebuilt {
+        let on_table = if cfg!(feature = "_mssql") {
+            format!(" ON {table}")
+        } else {
+            String::new()
+        };
+        execute(&database, &format!("DROP INDEX {index}{on_table}")).await;
+        execute(
+            &database,
+            &format!("CREATE INDEX {concurrently}{index} ON {table} ({columns})"),
+        )
+        .await;
+    }
     let replan = database
         .schema()
         .plan_migration_to_entities("ai-0-93-0-prebuilt", "prebuilt", module.entities())

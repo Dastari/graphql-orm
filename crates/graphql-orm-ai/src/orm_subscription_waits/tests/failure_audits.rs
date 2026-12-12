@@ -4,6 +4,8 @@ use crate::{
     AiAccessDecision, AiAccessPolicy, AiSessionId, AiSessionTriageService,
     OrmAiSessionTriageService, SettleAiSessionInput,
 };
+#[cfg(feature = "sqlite")]
+use graphql_orm::graphql::orm::{OrmBackend, SqlValue, WriteBackend};
 
 const CLAIM_FAILED: &str = "ai.subscription_wait.claim_candidate_failed";
 const QUARANTINE_FAILED: &str = "ai.subscription_wait.claim_quarantine_failed";
@@ -194,5 +196,43 @@ async fn a_successful_claim_starts_a_new_failure_episode() {
 
     failure.fail(&worker, CLAIM_FAILED).await;
     failure.fail(&worker, CLAIM_FAILED).await;
+    assert_eq!(failure.audit_counts().await, (2, 0));
+}
+
+/// 0.405.0 stamps a failed claim without touching `claim_failure_kinds`, so a
+/// kind left over from before a rollback would hide a later failure.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_failure_after_a_rollback_to_0_405_0_is_audited() {
+    let fixture = wait_fixture().await;
+    let waiter_id = fixture.register().await.waiter_id().0;
+    let failure = AlternatingFailure {
+        waiter_id,
+        refuse: Arc::new(AtomicBool::new(true)),
+        fixture,
+    };
+    let worker = failure.fresh_worker();
+    failure.fail(&worker, CLAIM_FAILED).await;
+    failure.refuse.store(false, Ordering::SeqCst);
+    let claim = worker
+        .claim_next("recovered-worker")
+        .await
+        .expect("the waiter recovered")
+        .expect("the waiter is claimable");
+    worker.release_claim(&claim).await.expect("release");
+
+    let [stamp, id] = [1, 2].map(AiOrmBackend::placeholder);
+    AiOrmBackend::execute_with_binds(
+        failure.fixture.database.pool(),
+        &format!(
+            "UPDATE graphql_orm_ai_subscription_waiters SET claim_expires_at = {stamp}, \
+             row_version = row_version + 1 WHERE id = {id}"
+        ),
+        &[SqlValue::Int(TEST_NOW), SqlValue::Uuid(waiter_id)],
+    )
+    .await
+    .expect("the old version should record its failure");
+
+    failure.fail(&failure.fresh_worker(), CLAIM_FAILED).await;
     assert_eq!(failure.audit_counts().await, (2, 0));
 }

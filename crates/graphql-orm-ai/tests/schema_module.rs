@@ -345,6 +345,12 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
             && index.columns == ["created_at", "id"]
             && !index.is_unique
     }));
+    // Without the tenant: see the entity.
+    assert!(usage.indexes.iter().any(|index| {
+        index.name == "idx_graphql_orm_ai_usage_entries_scope_created"
+            && index.columns == ["scope_kind", "scope_id", "created_at", "id"]
+            && !index.is_unique
+    }));
     let external_usage = schema
         .tables
         .iter()
@@ -842,6 +848,13 @@ fn sql_server_run_state_has_an_ordered_candidate_index() {
                 column.name == legacy_string_col && column.sql_type == "NVARCHAR(MAX)"
             }),
             "MSSQL {legacy_string_col} must stay NVARCHAR(MAX) so 0.88.0 -> 0.90.0 is strictly additive"
+        );
+        assert!(
+            !usage
+                .indexes
+                .iter()
+                .any(|index| index.columns.contains(&legacy_string_col)),
+            "MSSQL cannot index NVARCHAR(MAX) {legacy_string_col}"
         );
     }
     assert!(usage.indexes.iter().any(|index| {

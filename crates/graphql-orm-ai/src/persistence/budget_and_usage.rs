@@ -321,6 +321,11 @@ pub(crate) struct AiBudgetReservationRecord {
 }
 
 /// Append-oriented provider/model usage and cost fact.
+///
+/// The scope index exists on SQLite and PostgreSQL only: on SQL Server the
+/// scope columns are `NVARCHAR(MAX)`, which cannot be an index key. It leaves
+/// out `tenant_id` on purpose. With the tenant in the key, PostgreSQL could not
+/// use the index order for a null tenant once keyset reads can use it (#1517).
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
 )]
@@ -337,6 +342,11 @@ pub(crate) struct AiBudgetReservationRecord {
         name = "idx_graphql_orm_ai_usage_entries_created_id",
         columns = ["created_at", "id"],
         directions = ["desc", "desc"]
+    ),
+        index(
+        name = "idx_graphql_orm_ai_usage_entries_scope_created",
+        columns = ["scope_kind", "scope_id", "created_at", "id"],
+        directions = ["asc", "asc", "desc", "desc"]
     )
     )
 )]
@@ -353,6 +363,11 @@ pub(crate) struct AiBudgetReservationRecord {
         name = "idx_graphql_orm_ai_usage_entries_created_id",
         columns = ["created_at", "id"],
         directions = ["desc", "desc"]
+    ),
+        index(
+        name = "idx_graphql_orm_ai_usage_entries_scope_created",
+        columns = ["scope_kind", "scope_id", "created_at", "id"],
+        directions = ["asc", "asc", "desc", "desc"]
     )
     )
 )]

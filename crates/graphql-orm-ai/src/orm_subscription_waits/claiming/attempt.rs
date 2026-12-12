@@ -204,6 +204,10 @@ impl OrmAiSubscriptionWaitService {
                                 claim_owner: Some(Some(worker_id.clone())),
                                 claim_generation: Some(generation),
                                 claim_expires_at: Some(Some(claim_expires_at.unix_timestamp())),
+                                // The failure episode ends here. Leave nothing
+                                // behind that a later one could mistake for its
+                                // own audits.
+                                claim_failure_kinds: Some(0),
                                 ..Default::default()
                             },
                         )
