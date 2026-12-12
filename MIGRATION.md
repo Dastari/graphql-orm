@@ -10,10 +10,10 @@ supersedes: []
 
 # Migration Guide
 
-## 0.328.0: let an index supply the order of keyset reads (#1517)
+## 0.328.0: let an index supply the order of keyset reads (#1517, #1520)
 
-**Action needed** only if one of the two cases below applies to you; otherwise
-**No action** in `graphql-orm` / `graphql-orm-macros` `0.328.0`. GraphQL SDL,
+**Action needed** on PostgreSQL and SQL Server for filtered keyset reads without
+a fitting index (case 1), and on any backend for cases 2 and 3. GraphQL SDL,
 schema targets, cursor format, order fingerprints and cursor binding are
 unchanged, and a cursor issued by an earlier version continues at the same row.
 No database or AI schema-module migration is needed.
@@ -21,37 +21,84 @@ No database or AI schema-module migration is needed.
 Generated keyset pages, authorized scans, transaction keyset pages,
 runtime-schema reads and runtime relation pages rendered a null rank
 (`CASE WHEN column IS NULL THEN 1 ELSE 0 END`) and null checks for every order
-column, so no plain index could supply the order and each page sorted every
-matching row. They now leave both out for a column whose metadata is
-`nullable: false`. Row order, cursor values, caller filters and authorization
-predicates do not change. Nullable columns, stored sort keys, derived scalars and
-handwritten `KeysetOrderColumn` values keep their previous SQL.
+column. No plain index could supply that order, so each page sorted every
+matching row. For columns whose metadata is `nullable: false`:
 
-1. **A column that is declared `NOT NULL` but accepts `NULL` in the live
-   database.** This can happen with an externally managed or hand-altered schema.
-   Keyset reads now require the constraint the metadata declares. A row holding
-   `NULL` there takes the backend's native null position and no cursor predicate
-   matches it, so a traversal can end without returning it. Before this release
-   such a read failed on PostgreSQL and SQL Server when it reached the row; SQLite
-   decoded the `NULL` as the type's zero value and could already repeat or omit
-   rows. `SchemaManager::validate_against_entities` and `validate_target` report
-   the difference as a `NullabilityMismatch` error. Run one of them, then either
-   add the constraint or declare the field as `Option<T>`. For a runtime schema,
-   set `nullable: true` on the field or add the constraint.
-2. **An expression index built for the previous order.** If you created an index
+- `ORDER BY` names the column alone, so a matching index supplies the order.
+- The cursor predicate starts with a bound on the first order column, as in
+  `a <= x AND (a < x OR (a = x AND b < y))`. A page starts at its position in the
+  index instead of reading the rows before it.
+
+Row order, caller filters and authorization predicates do not change. Nullable
+columns, stored sort keys, derived scalars and handwritten `KeysetOrderColumn`
+values keep their previous SQL; an order that starts with one gets no such bound.
+
+1. **A filtered keyset read without a fitting index, on PostgreSQL or SQL
+   Server.** Earlier versions always filtered first and sorted the result. The
+   database can now also walk an index that starts with the order columns, the
+   primary key's included, and apply the filter to each row. It does so when it
+   expects to find the matches soon. If they sit at the far end of the order, it
+   reads most of the table.
+
+   Measured through the ORM with 300,000 rows, 1,500 matches that hold the oldest
+   keys, page size 100, an index on the filter column and one on the order:
+
+   | Backend | 0.327.0 | 0.328.0 | 0.328.0 with a fitting index |
+   |---|---|---|---|
+   | PostgreSQL 17 | 3.2 ms | 36.6 ms | 2.6 ms |
+   | SQL Server 2022 | 28.6 ms | 297 ms | 17.2 ms |
+   | SQLite | 3.7 ms | 3.5 ms | 2.1 ms |
+
+   The cost grows with the table. A separate measurement saw 5.9 ms become
+   202.6 ms at this size, and 4.7 ms become 485.5 ms with 1,000,000 rows. When the
+   matches are spread evenly, the new order is the faster one.
+
+   What to do: for each filtered keyset read on a large table, add an index on the
+   columns filtered by equality followed by the keyset order, such as
+   `(scope, created_at DESC, id DESC)`. To find affected reads on PostgreSQL, run
+   `EXPLAIN (ANALYZE)` on the statement. An `Index Scan` whose `Filter` names your
+   filter column, with a large `Rows Removed by Filter`, is this case; with a
+   fitting index the column moves into `Index Cond`. On SQL Server, look for a scan
+   or seek of the order index with the filter as a residual predicate and many more
+   rows read than returned.
+2. **A column that is declared `NOT NULL` but accepts `NULL` in the live
+   database.** This can happen with an externally managed or hand-altered schema. A
+   traversal that selects a row holding `NULL` in such an order column now fails or
+   returns the row; it does not end without it. A row that the caller's filter or a
+   row policy's SQL predicate excludes cannot cause the failure. A row that only a
+   row callback would hide can where the row does not decode, because the callback
+   cannot judge it; that was so before. On earlier versions PostgreSQL
+   and SQL Server reads and runtime-schema reads failed with a decode error when
+   they reached the row. Generated SQLite reads decode a `NULL` as the type's zero
+   value (#1522); a cursor taken from such a row can still repeat rows, or pass over
+   negative values. `SchemaManager::validate_against_entities` and
+   `validate_target` report the difference as a `NullabilityMismatch` error. Run one
+   of them, then either add the constraint or declare the field as `Option<T>`. For
+   a runtime schema, set `nullable: true` on the field or add the constraint.
+3. **An expression index built for the previous order.** If you created an index
    over the null-rank expressions, the rendered order no longer matches it. Replace
-   it with a plain index on the filter columns followed by the order columns, such
-   as `(scope, created_at DESC, id DESC)`.
+   it with a plain index as in case 1.
+
+The check for case 2 costs one more statement on PostgreSQL and SQLite, and only
+for the page that ends a resumed traversal in the direction that sorts `NULL`
+last: ascending on PostgreSQL, descending on SQLite. First and intermediate pages
+do not run it. It took about 0.5 ms with a fitting index on PostgreSQL 16 and 17.
+Without one, PostgreSQL 16 and earlier search the filtered rows for it, which added
+2.7 ms for 15,000 matches. An observer sees the statement. SQL Server needs none.
+
+A resumed page binds its first order value once more than before. Runtime reads
+that sit exactly at `max_bind_parameters` need that limit raised by one for each
+cursor.
 
 `KeysetOrderColumn::not_null()` is new. Use it in a handwritten
-`AuthorizedKeysetEntity::KEYSET_ORDER`, or with `order_sql` and
-`render_keyset_after`/`render_keyset_before`, for a column whose constraint the
-database enforces. `KeysetOrderColumn` implements `PartialEq`, and the marker is
-part of the value: code that compares a generated `KEYSET_ORDER` with its own
-`KeysetOrderColumn` values must add `.not_null()` to the matching columns.
+`AuthorizedKeysetEntity::KEYSET_ORDER` for a column whose constraint the database
+enforces. With `order_sql` and `render_keyset_after`/`render_keyset_before`, your
+own statement has no check for case 2 on PostgreSQL and SQLite.
+`KeysetOrderColumn` implements `PartialEq`, and the marker is part of the value:
+code that compares a generated `KEYSET_ORDER` with its own `KeysetOrderColumn`
+values must add `.not_null()` to the matching columns.
 
-See [Indexes for keyset orders](docs/reference/graphql-orm/pagination-migration.md#indexes-for-keyset-orders)
-for what an index does and does not bound.
+See [Indexes for keyset orders](docs/reference/graphql-orm/pagination-migration.md#indexes-for-keyset-orders).
 
 ## 0.327.0: document the core ORM API and enforce `missing_docs` (#545)
 

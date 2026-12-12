@@ -75,9 +75,11 @@ impl KeysetOrderColumn {
     ///
     /// Generated orders set this from the column metadata. The constructors leave
     /// it unset, which renders explicit null handling. Set it only for a column
-    /// whose `NOT NULL` constraint the database enforces: if the column holds
-    /// `NULL`, its rows take the backend's native null position and a cursor
-    /// predicate never matches them, so a traversal can omit them.
+    /// whose `NOT NULL` constraint the database enforces. If the column holds
+    /// `NULL` anyway, its rows take the backend's native null position. The reads
+    /// this crate executes then fail or return the row. A statement built by hand
+    /// from [`Self::order_sql`] and [`render_keyset_after`] has no such check on
+    /// PostgreSQL and SQLite when this is its first column, and can omit the row.
     pub const fn not_null(mut self) -> Self {
         self.not_null = true;
         self
@@ -178,10 +180,71 @@ fn keyset_scalar_binds(
         .collect()
 }
 
+/// Whether a keyset term can be `NULL`, and who says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::graphql::orm) enum KeysetTermNulls {
+    /// `NULL` is an ordinary value, placed by an explicit null rank.
+    Nullable,
+    /// The metadata declares the column `NOT NULL`. The live column can differ,
+    /// so a read must not pass over a `NULL` without reporting it.
+    DeclaredNotNull,
+    /// A derived expression that yields no `NULL`.
+    NeverNull,
+}
+
+impl KeysetTermNulls {
+    pub(in crate::graphql::orm) const fn derived(nullable: bool) -> Self {
+        if nullable {
+            Self::Nullable
+        } else {
+            Self::NeverNull
+        }
+    }
+}
+
+/// Whether `ORDER BY column <direction>` places `NULL` after every value.
+pub(in crate::graphql::orm) fn native_nulls_last(
+    backend: DatabaseBackend,
+    ascending: bool,
+) -> bool {
+    ascending == (backend == DatabaseBackend::Postgres)
+}
+
+/// Whether the bound on the first order column can accept `NULL` at no cost.
+///
+/// SQL Server removes `IS NULL` on an enforced `NOT NULL` column and still
+/// seeks. PostgreSQL and SQLite keep it inside an `OR` and then read every
+/// earlier row, so they look for such a row once a traversal ends instead.
+fn leading_bound_accepts_null(backend: DatabaseBackend) -> bool {
+    backend == DatabaseBackend::Mssql
+}
+
+/// The predicate for rows that a bounded read running to the end of `terms` has
+/// not reached: their first column is declared `NOT NULL`, holds `NULL`, and
+/// natively sorts last. `None` when the read reaches or reports such rows itself.
+pub(in crate::graphql::orm) fn unreached_null_predicate(
+    backend: DatabaseBackend,
+    terms: &[ResolvedKeysetTerm],
+    before: bool,
+) -> Option<String> {
+    let first = terms.first()?;
+    let ascending = matches!(first.direction, KeysetDirection::Asc) != before;
+    (first.nulls_kind == KeysetTermNulls::DeclaredNotNull
+        && native_nulls_last(backend, ascending)
+        && !leading_bound_accepts_null(backend))
+    .then(|| format!("{} IS NULL", first.expr))
+}
+
+/// The error the PostgreSQL and SQL Server decoders report for such a row.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+pub(in crate::graphql::orm) fn null_in_not_null_column() -> sqlx::Error {
+    sqlx::Error::Decode(Box::new(sqlx::error::UnexpectedNullError))
+}
+
 pub(in crate::graphql::orm) struct ResolvedKeysetTerm {
     pub(in crate::graphql::orm) expr: String,
     pub(in crate::graphql::orm) binds: Vec<SqlValue>,
-    pub(in crate::graphql::orm) nullable: bool,
+    pub(in crate::graphql::orm) nulls_kind: KeysetTermNulls,
     pub(in crate::graphql::orm) direction: KeysetDirection,
     pub(in crate::graphql::orm) nulls: KeysetNulls,
 }
@@ -191,7 +254,11 @@ impl ResolvedKeysetTerm {
         Self {
             expr: column.column.to_string(),
             binds: Vec::new(),
-            nullable: !column.not_null,
+            nulls_kind: if column.not_null {
+                KeysetTermNulls::DeclaredNotNull
+            } else {
+                KeysetTermNulls::Nullable
+            },
             direction: column.direction,
             nulls: column.nulls,
         }
@@ -201,7 +268,7 @@ impl ResolvedKeysetTerm {
         Self {
             expr: self.expr.clone(),
             binds: self.binds.clone(),
-            nullable: self.nullable,
+            nulls_kind: self.nulls_kind,
             direction: match self.direction {
                 KeysetDirection::Asc => KeysetDirection::Desc,
                 KeysetDirection::Desc => KeysetDirection::Asc,
@@ -218,7 +285,7 @@ impl ResolvedKeysetTerm {
             KeysetDirection::Asc => "ASC",
             KeysetDirection::Desc => "DESC",
         };
-        if !self.nullable {
+        if self.nulls_kind != KeysetTermNulls::Nullable {
             return SortExpression {
                 clause: format!("{} {}", self.expr, direction),
                 values: self.binds.clone(),
@@ -254,15 +321,22 @@ fn render_keyset_bound(
         .copied()
         .map(ResolvedKeysetTerm::physical)
         .collect::<Vec<_>>();
-    render_keyset_bound_terms(backend, &terms, cursor, start_index, before)
+    render_keyset_bound_terms(backend, &terms, cursor, start_index, before, false)
 }
 
+/// Render the rows after (or `before`) a cursor position, with the position
+/// itself when `inclusive`.
+///
+/// When the first column is declared `NOT NULL`, the predicate starts with a
+/// bound on that column alone. The lexicographic part implies it, so it selects
+/// the same rows, and it is the part an index can seek to.
 pub(in crate::graphql::orm) fn render_keyset_bound_terms(
     backend: DatabaseBackend,
     terms: &[ResolvedKeysetTerm],
     cursor: &[Option<SqlValue>],
     start_index: usize,
     before: bool,
+    inclusive: bool,
 ) -> Result<(String, Vec<SqlValue>), crate::graphql::errors::OrmPublicError> {
     use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
     if terms.len() != cursor.len() || terms.is_empty() {
@@ -279,6 +353,36 @@ pub(in crate::graphql::orm) fn render_keyset_bound_terms(
     };
     let mut branches = Vec::new();
     let mut values = Vec::new();
+    // Whether the rendered order puts a drifted NULL of this term last, where
+    // the comparison has to name it.
+    let nulls_follow = |term: &ResolvedKeysetTerm| {
+        let ascending = matches!(term.direction, KeysetDirection::Asc) != before;
+        term.nulls_kind == KeysetTermNulls::DeclaredNotNull && native_nulls_last(backend, ascending)
+    };
+    let leading = match (&terms[0], &cursor[0]) {
+        // A single strict comparison already is that bound.
+        (first, Some(value))
+            if first.nulls_kind == KeysetTermNulls::DeclaredNotNull
+                && (terms.len() > 1 || inclusive) =>
+        {
+            let operator = if matches!(first.direction, KeysetDirection::Asc) != before {
+                ">="
+            } else {
+                "<="
+            };
+            let placeholder = backend.placeholder(start_index);
+            values.push(value.clone());
+            let bound = format!("{} {operator} {placeholder}", first.expr);
+            Some(
+                if nulls_follow(first) && leading_bound_accepts_null(backend) {
+                    format!("({} IS NULL OR {bound})", first.expr)
+                } else {
+                    bound
+                },
+            )
+        }
+        _ => None,
+    };
     for index in 0..terms.len() {
         let mut branch_terms = Vec::new();
         for prior in 0..index {
@@ -304,7 +408,7 @@ pub(in crate::graphql::orm) fn render_keyset_bound_terms(
             ResolvedKeysetTerm {
                 expr: terms[index].expr.clone(),
                 binds: terms[index].binds.clone(),
-                nullable: terms[index].nullable,
+                nulls_kind: terms[index].nulls_kind,
                 direction: terms[index].direction,
                 nulls: terms[index].nulls,
             }
@@ -322,11 +426,18 @@ pub(in crate::graphql::orm) fn render_keyset_bound_terms(
                     KeysetDirection::Asc => ">",
                     KeysetDirection::Desc => "<",
                 };
-                if !term.nullable {
+                if term.nulls_kind != KeysetTermNulls::Nullable {
                     let expr = emit_expr(&term, &mut values);
                     let placeholder = backend.placeholder(start_index + values.len());
                     values.push(value.clone());
-                    format!("{expr} {operator} {placeholder}")
+                    let scalar = format!("{expr} {operator} {placeholder}");
+                    if nulls_follow(&terms[index])
+                        && (index > 0 || leading_bound_accepts_null(backend))
+                    {
+                        format!("({expr} IS NULL OR {scalar})")
+                    } else {
+                        scalar
+                    }
                 } else {
                     let null_expr = emit_expr(&term, &mut values);
                     let cmp_expr = emit_expr(&term, &mut values);
@@ -344,5 +455,27 @@ pub(in crate::graphql::orm) fn render_keyset_bound_terms(
         branches.push(format!("({})", branch_terms.join(" AND ")));
     }
 
-    Ok((format!("({})", branches.join(" OR ")), values))
+    if inclusive {
+        let mut equal = Vec::with_capacity(terms.len());
+        for (term, value) in terms.iter().zip(cursor) {
+            let expr = emit_expr(term, &mut values);
+            equal.push(match value {
+                Some(value) => {
+                    let placeholder = backend.placeholder(start_index + values.len());
+                    values.push(value.clone());
+                    format!("{expr} = {placeholder}")
+                }
+                None => format!("{expr} IS NULL"),
+            });
+        }
+        branches.push(format!("({})", equal.join(" AND ")));
+    }
+    let position = format!("({})", branches.join(" OR "));
+    Ok((
+        match leading {
+            Some(bound) => format!("({bound} AND {position})"),
+            None => position,
+        },
+        values,
+    ))
 }

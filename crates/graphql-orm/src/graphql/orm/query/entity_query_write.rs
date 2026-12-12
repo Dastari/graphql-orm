@@ -264,7 +264,7 @@ where
                     Ok(super::keyset::ResolvedKeysetTerm {
                         expr,
                         binds,
-                        nullable,
+                        nulls_kind: super::keyset::KeysetTermNulls::derived(nullable),
                         direction: part.direction,
                         nulls: part.nulls,
                     })
@@ -273,6 +273,7 @@ where
                 }
             })
             .collect::<Result<Vec<_>, OrmPublicError>>()?;
+        let unbounded = cursor.is_some().then(|| query.clone());
         if let Some(values) = cursor {
             let binds_cursor = values
                 .iter()
@@ -289,6 +290,7 @@ where
                 &binds_cursor,
                 query.values.len() + 1,
                 backward,
+                false,
             )?;
             query = query.where_values(&predicate, binds);
         }
@@ -310,6 +312,24 @@ where
             })
             .fetch_read_query_in_transaction(context)
             .await?;
+        // See `refuse_unreached_null`: the same check on this transaction.
+        if (rows.len() as i64) < fetch
+            && let Some(unbounded) = unbounded
+            && let Some(predicate) =
+                super::keyset::unreached_null_predicate(B::DIALECT, &resolved_terms, backward)
+        {
+            let unreached = unbounded
+                .where_values(&predicate, Vec::new())
+                .paginate(&PageInput {
+                    limit: Some(1),
+                    offset: Some(0),
+                })
+                .fetch_read_query_in_transaction(context)
+                .await?;
+            if !unreached.is_empty() {
+                return Err(super::keyset::null_in_not_null_column().into());
+            }
+        }
         Ok((rows, total_count))
     }
 

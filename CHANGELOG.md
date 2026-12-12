@@ -16,18 +16,22 @@ for historical context.
 
 ## Unreleased - 0.328.0
 
-- **Action needed only for a live column that accepts `NULL` although its metadata
-  declares `NOT NULL`, or for an expression index built on the previous null-rank
-  order (#1517):** Keyset reads no longer render a null rank or null checks for
-  `NOT NULL` order columns, so a matching index can supply the order and the first
-  page reads only its own rows instead of sorting every match. This covers
-  configured and runtime-selected orders of generated entities, authorized scans,
-  transaction keyset pages, runtime-schema reads and runtime relation pages,
+- **Action needed on PostgreSQL and SQL Server for filtered keyset reads without an
+  index on the filter columns followed by the order, which can become much slower.
+  Also for a live column that accepts `NULL` although its metadata declares
+  `NOT NULL`, and for an expression index on the previous null-rank order (#1517,
+  #1520):** Keyset reads no longer render a null rank for `NOT NULL` order columns,
+  so a matching index supplies the order instead of a sort of every match. The
+  cursor predicate starts with a bound on the first order column, so a page deep in
+  the order starts at its position instead of reading the rows before it. This
+  covers configured and runtime-selected orders of generated entities, authorized
+  scans, transaction keyset pages, runtime-schema reads and runtime relation pages,
   forward and backward. Nullable columns, stored sort keys, derived scalars and
   handwritten orders keep their SQL. Row order, cursor format, fingerprints, SDL
-  and authorization predicates are unchanged, and earlier cursors continue. Adds
-  the opt-in `KeysetOrderColumn::not_null()`.
-  [Migration](MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517)
+  and authorization predicates are unchanged, and earlier cursors continue. A
+  traversal that selects a `NULL` in a column declared `NOT NULL` fails or returns
+  the row. Adds the opt-in `KeysetOrderColumn::not_null()`.
+  [Migration](MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520)
 
 ## Unreleased - 0.327.0
 

@@ -721,18 +721,34 @@ page ordered by one sorts its matches. Runtime-schema fields follow their
 `nullable` flag. Runtime string fields are ordered with `COLLATE "C"` on
 PostgreSQL, so an index for them needs that collation.
 
-With a matching index, the first page reads its own rows. The cursor predicate
-of a later page is `(a < x) OR (a = x AND b < y)`, which a database usually
-applies as a filter while it walks the index: the page needs no sort, but it can
-step over the rows before its position. The check for rows on the other side of a
-page has the same shape, and for the first page it can walk the whole index range
-to find that there are none.
+With a matching index, a page reads its own rows, wherever it lies in the order.
+The cursor predicate starts with a bound on the first order column, as in
+`a <= x AND (a < x OR (a = x AND b < y))`, and the index search starts there. Rows
+that share the cursor's first value are still read and filtered, so put a column
+with many distinct values first.
+
+Without one, the read is correct but its cost depends on the planner. PostgreSQL
+and SQL Server can choose to walk an index that starts with the order columns, the
+primary key included, and apply the filter to each row. That is fast when matches
+are spread evenly and slow when they sit at the far end: on PostgreSQL, 1,500
+matches with the oldest keys among 300,000 rows took 36.6 ms instead of 2.6 ms with
+the matching index. In `EXPLAIN (ANALYZE)` it shows as an `Index Scan` with the
+filter column under `Filter` and a large `Rows Removed by Filter`. The matching
+index moves that column into `Index Cond`.
 
 Keyset reads rely on the `NOT NULL` constraint that the metadata declares. If the
-live column accepts `NULL`, a row that holds one can be left out of a traversal
-without an error. `SchemaManager::validate_against_entities` and
-`validate_target` report that as a `NullabilityMismatch` error; run one of them at
-start-up when another tool manages the schema.
+live column accepts `NULL`, a traversal that selects a row holding one fails with a
+decode error, or returns the row. It does not end without it, and a row that the
+filter or a row policy excludes does not affect it. A row policy that needs a
+callback cannot judge a row that does not decode, so there the read fails for any
+such candidate. Generated SQLite reads do decode it, so there the callback decides. `SchemaManager::validate_against_entities` and `validate_target`
+report the difference as a `NullabilityMismatch` error; run one of them at start-up
+when another tool manages the schema.
+
+PostgreSQL and SQLite look for such a row with one extra statement when a resumed
+traversal ends in the direction that sorts `NULL` last, ascending on PostgreSQL and
+descending on SQLite. It uses the same filter, row policies and auth context as the
+page.
 
 ### Decimal keyset ordering
 

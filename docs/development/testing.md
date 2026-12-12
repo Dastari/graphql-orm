@@ -473,8 +473,9 @@ PostgreSQL and SQL Server. The `postgres` lane includes the same test binary.
 `scripts/run-owned-database-lanes.sh keyset-index-order` runs
 `keyset_index_order` on SQLite, an owned PostgreSQL container and an owned SQL
 Server container: keyset pages against a fully null-ranked reference, cursors
-issued by an earlier version, the exact SQL difference, and the plan a matching
-index gives. The three backend lanes include the same test binary.
+issued by an earlier version, rows deleted between pages, `NULL` in a column
+declared `NOT NULL`, the exact SQL difference, and the plan and rows read that a
+matching index gives for first and deep pages. The three backend lanes include the same test binary.
 
 `scripts/run-owned-database-lanes.sh unique-index-preflight` runs the conditional
 unique-index regressions on SQLite and test-owned PostgreSQL: a newly added

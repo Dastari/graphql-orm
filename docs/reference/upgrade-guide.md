@@ -72,13 +72,16 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.405.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.0.
 
-- **Action needed** — ORM/macros 0.328.0 (#1517): only if a live column accepts
-  `NULL` although its metadata declares `NOT NULL` (schema validation reports a
-  `NullabilityMismatch`), or if you built an expression index on the previous
-  null-rank order. Keyset reads leave the null rank and null checks out for
-  `NOT NULL` order columns, so a matching index can supply the order. Cursors, row
-  order, SDL and authorization predicates are unchanged.
-  [Migration](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517)
+- **Action needed** — ORM/macros 0.328.0 (#1517, #1520), PostgreSQL and SQL Server:
+  give filtered keyset reads on large tables an index on the filter columns
+  followed by the keyset order. Without one, such a read can walk the order and
+  filter, which measured 3.2 ms before and 36.6 ms after on PostgreSQL 17, and 29 ms
+  before and 297 ms after on SQL Server, with 300,000 rows. All backends: also act
+  if a live column accepts `NULL` although its metadata declares `NOT NULL` (schema
+  validation reports a `NullabilityMismatch`), or if you built an expression index
+  on the previous null-rank order. With a fitting index, first and deep pages read
+  only their own rows. Cursors, row order, SDL and authorization predicates are
+  unchanged. [Migration](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520)
 
 - **No action** (ORM/macros 0.327.0, refs #545). Documents the public filter
   types, the core ORM runtime modules (`helpers`, `metadata`,

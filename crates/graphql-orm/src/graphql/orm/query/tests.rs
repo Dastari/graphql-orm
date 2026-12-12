@@ -792,8 +792,10 @@ mod keyset_null_handling {
         );
     }
 
-    /// Order and cursor predicate drop the null handling of the same columns, and
-    /// the marker changes neither the binds nor the reversal.
+    /// The order drops the null rank of the same columns whose comparisons drop
+    /// theirs. A later marked column keeps a check for a drifted `NULL` where the
+    /// rendered direction sorts it last, and the marker changes neither the binds
+    /// nor the reversal.
     #[test]
     fn marked_columns_render_only_the_column() {
         let columns = [
@@ -824,7 +826,8 @@ mod keyset_null_handling {
             render_keyset_after(DatabaseBackend::Postgres, &columns, &cursor, 4).unwrap();
         assert_eq!(
             after,
-            "((a IS NOT NULL) OR (a IS NULL AND b < $4) OR (a IS NULL AND b = $5 AND c > $6))"
+            "((a IS NOT NULL) OR (a IS NULL AND b < $4) \
+             OR (a IS NULL AND b = $5 AND (c IS NULL OR c > $6)))"
         );
         assert_eq!(
             binds,
@@ -836,7 +839,58 @@ mod keyset_null_handling {
             render_keyset_before(DatabaseBackend::Postgres, &columns, &cursor, 4)
                 .unwrap()
                 .0,
-            "((1 = 0) OR (a IS NULL AND b > $4) OR (a IS NULL AND b = $5 AND c < $6))"
+            "((1 = 0) OR (a IS NULL AND (b IS NULL OR b > $4)) OR (a IS NULL AND b = $5 AND c < $6))"
+        );
+    }
+
+    /// A marked first column gets an inclusive bound of its own. Only SQL Server
+    /// names `NULL` in it: the other backends would stop seeking.
+    #[test]
+    fn a_marked_first_column_is_bounded_on_its_own() {
+        let columns = [
+            KeysetOrderColumn::desc("a").not_null(),
+            KeysetOrderColumn::asc("b").not_null(),
+        ];
+        let cursor = [KeysetValue::Int(1), KeysetValue::Int(2)];
+        let after = |backend| render_keyset_after(backend, &columns, &cursor, 3).unwrap();
+        let before = |backend| render_keyset_before(backend, &columns, &cursor, 3).unwrap();
+        assert_eq!(
+            [
+                after(DatabaseBackend::Postgres).0,
+                before(DatabaseBackend::Postgres).0,
+                after(DatabaseBackend::Sqlite).0,
+                before(DatabaseBackend::Sqlite).0,
+                after(DatabaseBackend::Mssql).0,
+                before(DatabaseBackend::Mssql).0,
+            ],
+            [
+                "(a <= $3 AND ((a < $4) OR (a = $5 AND (b IS NULL OR b > $6))))",
+                "(a >= $3 AND ((a > $4) OR (a = $5 AND b < $6)))",
+                "(a <= ? AND ((a < ?) OR (a = ? AND b > ?)))",
+                "(a >= ? AND ((a > ?) OR (a = ? AND (b IS NULL OR b < ?))))",
+                "((a IS NULL OR a <= @P3) AND (((a IS NULL OR a < @P4)) OR (a = @P5 AND b > @P6)))",
+                "(a >= @P3 AND ((a > @P4) OR (a = @P5 AND (b IS NULL OR b < @P6))))",
+            ]
+        );
+        assert_eq!(
+            after(DatabaseBackend::Sqlite).1,
+            [1, 1, 1, 2].map(crate::graphql::orm::SqlValue::Int)
+        );
+        // One strict comparison is that bound already, and a nullable first
+        // column gets none: no index supplies its order.
+        let single = [KeysetOrderColumn::desc("a").not_null()];
+        assert_eq!(
+            render_keyset_after(DatabaseBackend::Postgres, &single, &cursor[..1], 1)
+                .unwrap()
+                .0,
+            "((a < $1))"
+        );
+        let nullable = [KeysetOrderColumn::desc("a"), columns[1]];
+        assert_eq!(
+            render_keyset_before(DatabaseBackend::Postgres, &nullable, &cursor, 1)
+                .unwrap()
+                .0,
+            "(((a IS NOT NULL AND a > $1)) OR (a = $2 AND b < $3))"
         );
     }
 }

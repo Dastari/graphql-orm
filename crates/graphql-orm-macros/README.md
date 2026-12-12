@@ -12,7 +12,7 @@ supersedes: []
 
 Version 0.328.0 marks the `NOT NULL` columns of generated keyset orders with
 `KeysetOrderColumn::not_null()`, so
-[ORM 0.328.0](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517)
+[ORM 0.328.0](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520)
 renders them without null handling (#1517). Generated SDL, order fingerprints and
 cursors are unchanged.
 

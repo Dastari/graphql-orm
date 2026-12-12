@@ -190,8 +190,8 @@ pub(super) fn runtime_keyset_order<T: AuthorizedKeysetEntity>(
         if T::KEYSET_TEMPORAL_COLUMNS.contains(&part.column) {
             *part = part.temporal_text();
         }
-        // Entity metadata decides, not the caller: a wrong claim would let a
-        // page omit rows whose value is NULL.
+        // Entity metadata decides, not the caller: a wrong claim would place
+        // NULL values differently and fail the reads that reach them.
         part.not_null = T::KEYSET_NOT_NULL_COLUMNS.contains(&part.column);
     }
     // Generated identifiers cannot contain separators unescaped: serialize the

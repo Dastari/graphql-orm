@@ -84,6 +84,11 @@ macro_rules! event_entity {
 
 event_entity!(KeysetEvent, "KeysetEvents", "occurred desc, id desc");
 event_entity!(
+    KeysetAscendingEvent,
+    "KeysetAscendingEvents",
+    "occurred asc, id asc"
+);
+event_entity!(
     KeysetMixedEvent,
     "KeysetMixedEvents",
     "priority asc nulls first, occurred desc, id asc"
@@ -137,11 +142,11 @@ struct KeysetHost {
 }
 
 #[cfg(feature = "sqlite")]
-schema_roots! { backend: "sqlite", query_custom_ops: [], entities: [KeysetEvent, KeysetMixedEvent, KeysetHost] }
+schema_roots! { backend: "sqlite", query_custom_ops: [], entities: [KeysetEvent, KeysetAscendingEvent, KeysetMixedEvent, KeysetHost] }
 #[cfg(feature = "postgres")]
-schema_roots! { backend: "postgres", query_custom_ops: [], entities: [KeysetEvent, KeysetMixedEvent, KeysetHost] }
+schema_roots! { backend: "postgres", query_custom_ops: [], entities: [KeysetEvent, KeysetAscendingEvent, KeysetMixedEvent, KeysetHost] }
 #[cfg(feature = "_mssql")]
-schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [KeysetEvent, KeysetMixedEvent, KeysetHost] }
+schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [KeysetEvent, KeysetAscendingEvent, KeysetMixedEvent, KeysetHost] }
 
 const DIALECT: DatabaseBackend = <DefaultBackend as OrmBackend>::DIALECT;
 /// Cursors that `graphql-orm` 0.327.0 issued for `seed_small`, each after the
@@ -718,6 +723,129 @@ async fn cursors_keep_their_format_and_resume_after_the_upgrade() {
     owned.finish();
 }
 
+/// Rows can disappear between two pages, the cursor's own row included.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "requires a disposable database container"
+)]
+async fn pages_stay_exact_when_rows_are_deleted_between_them() {
+    let owned = Owned::start().await;
+    let db = &owned.db;
+    let mut seeded = false;
+    for order in [
+        vec![desc("occurred"), desc("id")],
+        vec![asc("occurred"), asc("id")],
+        vec![asc("label"), desc("occurred"), asc("id")],
+        vec![asc("priority"), desc("occurred"), asc("id")],
+    ] {
+        for size in [1, 2, 5, 11] {
+            for backward in [false, true] {
+                for delete_rest in [false, true] {
+                    if seeded {
+                        execute(db, "DROP TABLE keyset_events").await;
+                    }
+                    seed_small(db).await;
+                    seeded = true;
+                    let mut position: Option<String> = None;
+                    for step in 0.. {
+                        let input = if backward {
+                            KeysetConnectionInput {
+                                last: Some(size),
+                                before: position.clone(),
+                                ..Default::default()
+                            }
+                        } else {
+                            KeysetConnectionInput {
+                                first: Some(size),
+                                after: position.clone(),
+                                ..Default::default()
+                            }
+                        };
+                        let page =
+                            page::<KeysetEvent, _>(db, &event_filter(), Some(&order), input).await;
+                        let ids: Vec<_> = page.edges.iter().map(|e| e.node.id.clone()).collect();
+                        let values = position
+                            .as_deref()
+                            .map(|cursor| cursor_values(cursor, order.len()));
+                        // The page with its look-ahead row, and the whole order.
+                        let mut expected = reference_ids(
+                            db,
+                            &order,
+                            values.as_deref().map(|values| (values, backward)),
+                            backward,
+                            size + 1,
+                        )
+                        .await;
+                        let more = expected.len() as i64 > size;
+                        if more && backward {
+                            expected.remove(0);
+                        } else if more {
+                            expected.pop();
+                        }
+                        let context = format!(
+                            "{order:?}, size {size}, backward {backward}, \
+                             delete_rest {delete_rest}, step {step}"
+                        );
+                        assert_eq!(ids, expected, "{context}");
+                        let all = reference_ids(db, &order, None, false, 100).await;
+                        // Rows on the side the traversal came from: those outside
+                        // the page, or at and behind the cursor of an empty one.
+                        let behind = if let (Some(first), Some(last)) = (ids.first(), ids.last()) {
+                            if backward {
+                                all.last() != Some(last)
+                            } else {
+                                all.first() != Some(first)
+                            }
+                        } else {
+                            !all.is_empty()
+                        };
+                        let flags = (
+                            page.page_info.has_next_page,
+                            page.page_info.has_previous_page,
+                        );
+                        assert_eq!(
+                            flags,
+                            if backward {
+                                (behind, more)
+                            } else {
+                                (more, behind)
+                            },
+                            "{context}"
+                        );
+                        position = if backward {
+                            page.page_info.start_cursor
+                        } else {
+                            page.page_info.end_cursor
+                        };
+                        let Some(cursor) = &position else { break };
+                        // Delete the next row or everything that is left, and the
+                        // cursor's own row on every other page. When everything
+                        // goes after the first page, its row stays: it is then all
+                        // that an empty page has behind it.
+                        let values = cursor_values(cursor, order.len());
+                        let mut gone =
+                            reference_ids(db, &order, Some((&values, backward)), backward, 100)
+                                .await;
+                        if backward {
+                            gone.reverse();
+                        }
+                        gone.truncate(if delete_rest { 100 } else { 1 });
+                        if (step % 2 == 0) != delete_rest {
+                            gone.extend(if backward { ids.first() } else { ids.last() }.cloned());
+                        }
+                        for id in gone {
+                            execute(db, &format!("DELETE FROM keyset_events WHERE id = '{id}'"))
+                                .await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    owned.finish();
+}
+
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Vec<String>>>);
 
@@ -734,6 +862,47 @@ impl Capture {
 }
 
 struct ScopePolicy;
+
+/// Hides the drifted row with a row callback, which no statement carries.
+struct HidingPolicy;
+
+impl RowPolicy for HidingPolicy {
+    fn read_visibility<'a>(
+        &'a self,
+        _: Option<&'a async_graphql::Context<'_>>,
+        _: &'a Database,
+        _: &'static str,
+        _: Option<&'static str>,
+        _: EntityAccessSurface,
+    ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<ReadVisibility>> {
+        Box::pin(async { Ok(ReadVisibility::CallbackOnly) })
+    }
+
+    fn can_read_row<'a>(
+        &'a self,
+        _: Option<&'a async_graphql::Context<'_>>,
+        _: &'a Database,
+        _: &'static str,
+        _: Option<&'static str>,
+        _: EntityAccessSurface,
+        row: &'a (dyn std::any::Any + Send + Sync),
+    ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
+        let row = row.downcast_ref::<KeysetEvent>().unwrap();
+        Box::pin(async move { Ok(row.id != "c") })
+    }
+
+    fn can_write_row<'a>(
+        &'a self,
+        _: Option<&'a async_graphql::Context<'_>>,
+        _: &'a Database,
+        _: &'static str,
+        _: Option<&'static str>,
+        _: EntityAccessSurface,
+        _: &'a (dyn std::any::Any + Send + Sync),
+    ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
+}
 
 impl RowPolicy for ScopePolicy {
     fn read_visibility<'a>(
@@ -777,31 +946,23 @@ impl RowPolicy for ScopePolicy {
     }
 }
 
-/// Remove the null rank and the null checks of `columns` from conservative SQL.
-fn without_null_handling(sql: &str, columns: &[&str]) -> String {
-    let mut sql = sql.to_string();
-    for column in columns {
-        for rank in [(1, 0), (0, 1)] {
-            sql = sql.replace(
-                &format!(
-                    "CASE WHEN {column} IS NULL THEN {} ELSE {} END ASC, ",
-                    rank.0, rank.1
-                ),
-                "",
-            );
-        }
-        for check in [
-            format!("({column} IS NULL OR {column} "),
-            format!("({column} IS NOT NULL AND {column} "),
-        ] {
-            while let Some(start) = sql.find(&check) {
-                let end = start + sql[start..].find(')').unwrap();
-                sql.remove(end);
-                sql.replace_range(start..start + check.len(), &format!("{column} "));
-            }
-        }
+/// `sql` with its numbered placeholders replaced by `?`: the bound on the first
+/// order column repeats one bind, which renumbers every later placeholder.
+fn without_bind_numbers(sql: &str) -> String {
+    let mut text = String::new();
+    let mut rest = sql;
+    let mark = match DIALECT {
+        DatabaseBackend::Postgres => "$",
+        DatabaseBackend::Mssql => "@P",
+        _ => return sql.to_string(),
+    };
+    while let Some((before, after)) = rest.split_once(mark) {
+        text.push_str(before);
+        text.push('?');
+        rest = after.trim_start_matches(|digit: char| digit.is_ascii_digit());
     }
-    sql
+    text.push_str(rest);
+    text
 }
 
 #[tokio::test]
@@ -809,7 +970,7 @@ fn without_null_handling(sql: &str, columns: &[&str]) -> String {
     not(feature = "sqlite"),
     ignore = "requires a disposable database container"
 )]
-async fn statements_differ_only_in_the_null_rank_and_null_checks() {
+async fn statements_differ_only_in_the_order_and_the_cursor_predicate() {
     let owned = Owned::start().await;
     seed_small(&owned.db).await;
     let capture = Capture::default();
@@ -826,12 +987,18 @@ async fn statements_differ_only_in_the_null_rank_and_null_checks() {
     let visibility = ReadVisibility::Complete(
         ReadPredicate::from_filter::<DefaultBackend, _>(&event_filter()).unwrap(),
     );
-    let (id, occurred) = (column("id"), column("occurred"));
-    for (order, not_null) in [
-        (vec![desc("occurred"), desc("id")], vec![occurred, id]),
+    for (order, marked) in [
+        (
+            vec![desc("occurred"), desc("id")],
+            vec![desc("occurred").not_null(), desc("id").not_null()],
+        ),
         (
             vec![asc("priority"), desc("occurred"), asc("id")],
-            vec![occurred, id],
+            vec![
+                asc("priority"),
+                desc("occurred").not_null(),
+                asc("id").not_null(),
+            ],
         ),
     ] {
         let first = page::<KeysetEvent, _>(
@@ -879,15 +1046,32 @@ async fn statements_differ_only_in_the_null_rank_and_null_checks() {
             .unwrap();
             let conservative = capture.take().remove(0);
             assert_ne!(rendered, conservative);
-            assert_eq!(rendered, without_null_handling(&conservative, &not_null));
-            for column in not_null.iter() {
-                assert!(!rendered.contains(&format!("{column} IS ")), "{rendered}");
-            }
-            // The nullable column keeps its rank.
-            assert_eq!(
-                rendered.contains(&format!("CASE WHEN {} IS NULL", column("priority"))),
-                order.len() == 3
+
+            // Replace the order and the cursor predicate of the conservative
+            // statement. Everything else, both filters included, is the same.
+            let order_sql = |order: &[KeysetOrderColumn]| {
+                order
+                    .iter()
+                    .map(|part| if backward { part.reversed() } else { *part }.order_sql())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let mut expected = without_bind_numbers(
+                &conservative.replace(&order_sql(&order), &order_sql(&marked)),
             );
+            if let Some(values) = &values {
+                let predicate = |order: &[KeysetOrderColumn]| {
+                    let render = if backward {
+                        graphql_orm::graphql::orm::render_keyset_before
+                    } else {
+                        graphql_orm::graphql::orm::render_keyset_after
+                    };
+                    without_bind_numbers(&render(DIALECT, order, values, 1).unwrap().0)
+                };
+                assert!(expected.contains(&predicate(&order)), "{expected}");
+                expected = expected.replace(&predicate(&order), &predicate(&marked));
+            }
+            assert_eq!(without_bind_numbers(&rendered), expected);
         }
     }
     owned.finish();
@@ -934,6 +1118,8 @@ struct Plan {
     text: String,
     sorts: bool,
     uses_index: bool,
+    /// Whether the index search starts at the cursor's first order value.
+    seeks: bool,
     #[cfg_attr(feature = "sqlite", allow(dead_code))]
     read: Option<i64>,
 }
@@ -953,6 +1139,7 @@ async fn plan(db: &Database, sql: &str, _values: &[SqlValue]) -> Plan {
     Plan {
         sorts: text.contains("TEMP B-TREE"),
         uses_index: text.contains("INDEX keyset_events_order (scope=?"),
+        seeks: text.contains("(scope=? AND occurred_at"),
         read: None,
         text,
     }
@@ -985,6 +1172,7 @@ async fn plan(db: &Database, sql: &str, values: &[SqlValue]) -> Plan {
     Plan {
         sorts: text.contains("Sort"),
         uses_index: text.contains("keyset_events_order"),
+        seeks: text.contains("AND (occurred_at"),
         read: Some(read),
         text,
     }
@@ -1008,6 +1196,7 @@ async fn plan(db: &Database, sql: &str, _values: &[SqlValue]) -> Plan {
     Plan {
         sorts: text.contains("PhysicalOp=\"Sort\"") || text.contains("LogicalOp=\"TopN Sort\""),
         uses_index: text.contains("Index=\"[keyset_events_order]\""),
+        seeks: text.contains("ScanType=\"LE\"") || text.contains("ScanType=\"GE\""),
         read: Some(rows[0].try_get::<i64, _>("pages").unwrap()),
         text,
     }
@@ -1047,27 +1236,104 @@ async fn a_matching_index_supplies_the_order_without_a_sort() {
     #[cfg(feature = "_mssql")]
     assert!(first_plan.read.unwrap() <= 50, "{first_plan:?}");
 
-    // A resumed page keeps the index order too. It may still step over the rows
-    // before its position, so only the absence of a sort is asserted.
-    let last = first.edges.last().unwrap();
+    // A page deep in the scope starts at its position. It does not step over the
+    // 210 rows before it, in either direction.
+    let mut skipped = first.clone();
+    for _ in 0..2 {
+        skipped = KeysetEvent::keyset_page(
+            &db,
+            event_filter(),
+            KeysetPageInput {
+                limit: Some(100),
+                after: skipped.page_info.end_cursor,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let last = skipped.edges.last().unwrap();
     let (occurred, id) = (
         SqlValue::Int(last.node.occurred),
         SqlValue::String(last.node.id.clone()),
     );
+    let binds = [
+        scope.clone(),
+        occurred.clone(),
+        occurred.clone(),
+        occurred,
+        id,
+    ];
+    for backward in [false, true] {
+        capture.take();
+        let cursor = skipped.page_info.end_cursor.clone();
+        let page = KeysetEvent::keyset_connection_page(
+            &db,
+            event_filter(),
+            if backward {
+                KeysetConnectionInput {
+                    last: Some(10),
+                    before: cursor,
+                    ..Default::default()
+                }
+            } else {
+                KeysetConnectionInput {
+                    first: Some(10),
+                    after: cursor,
+                    ..Default::default()
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.edges.len(), 10);
+        let statements = capture.take();
+        // The page and the probe for rows on its other side, and no other read:
+        // the look-ahead row shows that the traversal has not ended.
+        assert_eq!(statements.len(), 2, "{statements:?}");
+        let deep = plan(&db, &statements[0], &binds).await;
+        assert!(
+            !deep.sorts && deep.uses_index && deep.seeks,
+            "backward {backward}: {deep:?}"
+        );
+        // Three rows tie on each value: up to three to step over, then the page
+        // and its look-ahead row.
+        #[cfg(feature = "postgres")]
+        assert!(deep.read.unwrap() <= 14, "backward {backward}: {deep:?}");
+        #[cfg(feature = "_mssql")]
+        assert!(deep.read.unwrap() <= 50, "backward {backward}: {deep:?}");
+    }
+
+    // The probe before a first page starts at that page's first row too.
+    capture.take();
     KeysetEvent::keyset_page(
         &db,
         event_filter(),
         KeysetPageInput {
             limit: Some(10),
-            after: first.page_info.end_cursor.clone(),
             ..Default::default()
         },
     )
     .await
     .unwrap();
-    let sql = capture.take().remove(0);
-    let resumed = plan(&db, &sql, &[scope.clone(), occurred.clone(), occurred, id]).await;
-    assert!(!resumed.sorts && resumed.uses_index, "{resumed:?}");
+    let probe = capture.take().remove(1);
+    let (occurred, id) = (
+        SqlValue::Int(first.edges[0].node.occurred),
+        SqlValue::String(first.edges[0].node.id.clone()),
+    );
+    let binds = [
+        scope.clone(),
+        occurred.clone(),
+        occurred.clone(),
+        occurred,
+        id,
+    ];
+    let probe = plan(&db, &probe, &binds).await;
+    assert!(probe.uses_index && probe.seeks, "{probe:?}");
+    #[cfg(feature = "postgres")]
+    assert!(probe.read.unwrap() <= 3, "{probe:?}");
+    #[cfg(feature = "_mssql")]
+    assert!(probe.read.unwrap() <= 20, "{probe:?}");
 
     // The reverse order is the same index read backward.
     KeysetEvent::keyset_connection_page(
@@ -1112,10 +1378,12 @@ async fn a_matching_index_supplies_the_order_without_a_sort() {
 mod runtime_schema {
     use super::*;
     use graphql_orm::graphql::orm::{
-        CollectionId, FieldId, RuntimeCollection, RuntimeCollectionHandle, RuntimeField,
-        RuntimeFieldHandle, RuntimeNullPlacement, RuntimeOrder, RuntimeOrderDirection,
-        RuntimeOrderInput, RuntimeOrderTerm, RuntimePageRequest, RuntimeQueryLimits,
-        RuntimeScalarOperator, RuntimeSchema, RuntimeValue, RuntimeValueKind,
+        CollectionId, FieldId, RelationCardinality, RelationId, RelationKeyPair, RuntimeCollection,
+        RuntimeCollectionHandle, RuntimeConnection, RuntimeField, RuntimeFieldHandle,
+        RuntimeNullPlacement, RuntimeOrder, RuntimeOrderDirection, RuntimeOrderInput,
+        RuntimeOrderTerm, RuntimePageRequest, RuntimeQueryErrorCode, RuntimeQueryLimits,
+        RuntimeRelation, RuntimeRelationErrorCode, RuntimeRelationLimits, RuntimeRelationSelection,
+        RuntimeRelationValue, RuntimeScalarOperator, RuntimeSchema, RuntimeValue, RuntimeValueKind,
         ValidatedRuntimeSchema,
     };
 
@@ -1130,6 +1398,12 @@ mod runtime_schema {
 
     impl Events {
         fn new() -> Self {
+            Self::build(false)
+        }
+
+        /// `related` adds a parent collection with a to-many relation to the
+        /// events. It changes the schema fingerprint that cursors carry.
+        fn build(related: bool) -> Self {
             let field = |id: &str, column: &str, value_kind, nullable| RuntimeField {
                 description: None,
                 classification: None,
@@ -1149,38 +1423,72 @@ mod runtime_schema {
                 auto_actor: None,
             };
             let id = FieldId::new("id").unwrap();
+            let mut collections = vec![RuntimeCollection {
+                node_identity: None,
+                live_subscriptions: None,
+                description: None,
+                classification: None,
+                id: CollectionId::new("events").unwrap(),
+                api_type_name: "Event".to_string(),
+                api_plural_name: "Events".to_string(),
+                physical_table: "keyset_events".to_string(),
+                primary_key: vec![id.clone()],
+                append_only: false,
+                retention_purge: false,
+                fields: vec![
+                    field("id", "id", RuntimeValueKind::String, false),
+                    field("scope", "scope", RuntimeValueKind::Integer, false),
+                    field("occurred", "occurred_at", RuntimeValueKind::Integer, false),
+                    field("label", "label", RuntimeValueKind::String, false),
+                    field("priority", "priority", RuntimeValueKind::Integer, true),
+                ],
+                relations: vec![],
+                indexes: vec![],
+                composite_unique: vec![],
+                default_order: vec![RuntimeOrderTerm {
+                    field: id,
+                    direction: RuntimeOrderDirection::Asc,
+                }],
+                label_fields: Vec::new(),
+                search: None,
+            }];
+            if related {
+                let mut scopes = collections[0].clone();
+                let key = FieldId::new("scope_id").unwrap();
+                scopes.id = CollectionId::new("scopes").unwrap();
+                scopes.api_type_name = "Scope".to_string();
+                scopes.api_plural_name = "Scopes".to_string();
+                scopes.physical_table = "keyset_scopes".to_string();
+                scopes.primary_key = vec![key.clone()];
+                scopes.fields = vec![field(
+                    "scope_id",
+                    "scope_id",
+                    RuntimeValueKind::Integer,
+                    false,
+                )];
+                scopes.default_order[0].field = key.clone();
+                scopes.relations = vec![RuntimeRelation {
+                    description: None,
+                    classification: None,
+                    export: None,
+                    id: RelationId::new("scope_events").unwrap(),
+                    api_name: "scopeEvents".to_string(),
+                    target: CollectionId::new("events").unwrap(),
+                    key_pairs: vec![RelationKeyPair {
+                        source: key,
+                        target: FieldId::new("scope").unwrap(),
+                    }],
+                    cardinality: RelationCardinality::Many,
+                    enforce_foreign_key: false,
+                    on_delete: None,
+                    join: None,
+                }];
+                collections.push(scopes);
+            }
             let schema = RuntimeSchema {
                 repository_only: false,
                 format_version: 1,
-                collections: vec![RuntimeCollection {
-                    node_identity: None,
-                    live_subscriptions: None,
-                    description: None,
-                    classification: None,
-                    id: CollectionId::new("events").unwrap(),
-                    api_type_name: "Event".to_string(),
-                    api_plural_name: "Events".to_string(),
-                    physical_table: "keyset_events".to_string(),
-                    primary_key: vec![id.clone()],
-                    append_only: false,
-                    retention_purge: false,
-                    fields: vec![
-                        field("id", "id", RuntimeValueKind::String, false),
-                        field("scope", "scope", RuntimeValueKind::Integer, false),
-                        field("occurred", "occurred_at", RuntimeValueKind::Integer, false),
-                        field("label", "label", RuntimeValueKind::String, false),
-                        field("priority", "priority", RuntimeValueKind::Integer, true),
-                    ],
-                    relations: vec![],
-                    indexes: vec![],
-                    composite_unique: vec![],
-                    default_order: vec![RuntimeOrderTerm {
-                        field: id,
-                        direction: RuntimeOrderDirection::Asc,
-                    }],
-                    label_fields: Vec::new(),
-                    search: None,
-                }],
+                collections,
             }
             .validate()
             .unwrap();
@@ -1225,6 +1533,15 @@ mod runtime_schema {
             order: &RuntimeOrder,
             page: RuntimePageRequest,
         ) -> (Vec<String>, Option<String>, Option<String>, bool) {
+            self.try_page(db, order, page).await.unwrap()
+        }
+
+        async fn try_page(
+            &self,
+            db: &Database,
+            order: &RuntimeOrder,
+            page: RuntimePageRequest,
+        ) -> Result<RuntimePage, RuntimeQueryErrorCode> {
             let limits = RuntimeQueryLimits::default();
             let backward = matches!(page, RuntimePageRequest::Last { .. });
             let filter = self
@@ -1253,7 +1570,14 @@ mod runtime_schema {
                     limits,
                 )
                 .unwrap();
-            let page = db.execute_runtime_read(&request, None).await.unwrap();
+            let page = db
+                .execute_runtime_read(&request, None)
+                .await
+                .map_err(|error| error.code())?;
+            Ok(self.summary(page, backward))
+        }
+
+        fn summary(&self, page: RuntimeConnection, backward: bool) -> RuntimePage {
             let id = self.field("id");
             (
                 page.edges
@@ -1269,7 +1593,137 @@ mod runtime_schema {
                 },
             )
         }
+
+        /// The same page through the relation of scope 1, with every other scope
+        /// of the parent page read along.
+        async fn try_related(
+            &self,
+            db: &Database,
+            order: &RuntimeOrder,
+            page: RuntimePageRequest,
+        ) -> Result<RuntimePage, RuntimeRelationErrorCode> {
+            let limits = RuntimeQueryLimits::default();
+            let backward = matches!(page, RuntimePageRequest::Last { .. });
+            let scopes = self
+                .schema
+                .resolve_collection(&CollectionId::new("scopes").unwrap())
+                .unwrap();
+            let relation = self
+                .schema
+                .resolve_relation(&scopes, &RelationId::new("scope_events").unwrap())
+                .unwrap();
+            let key = self
+                .schema
+                .resolve_field(&scopes, &FieldId::new("scope_id").unwrap())
+                .unwrap();
+            let only_first = self
+                .schema
+                .runtime_compare(
+                    &scopes,
+                    &key,
+                    RuntimeScalarOperator::Eq,
+                    RuntimeValue::Integer(1),
+                    limits,
+                )
+                .unwrap();
+            let request = self
+                .schema
+                .runtime_read_request_with_relation_keys(
+                    &scopes,
+                    &self.schema.resolve_projection(&scopes, &[key]).unwrap(),
+                    Some(only_first),
+                    self.schema.runtime_order(&scopes, None, limits).unwrap(),
+                    RuntimePageRequest::first(5, None),
+                    false,
+                    std::slice::from_ref(&relation),
+                    limits,
+                )
+                .unwrap();
+            let parents = db
+                .execute_runtime_anchored_read(&request, None)
+                .await
+                .unwrap()
+                .relation_parents(&relation)
+                .unwrap();
+            assert_eq!(parents.len(), 1);
+            let batch = self
+                .schema
+                .runtime_relation_batch_request(
+                    &relation,
+                    parents,
+                    &self
+                        .schema
+                        .resolve_projection(&self.collection, &[self.field("id")])
+                        .unwrap(),
+                    None,
+                    order.clone(),
+                    RuntimeRelationSelection::ToMany {
+                        pages: vec![page],
+                        include_count: false,
+                    },
+                    RuntimeRelationLimits::default(),
+                )
+                .unwrap();
+            let mut batch = db
+                .execute_runtime_relation_batch(&batch, None)
+                .await
+                .map_err(|error| error.code())?;
+            let RuntimeRelationValue::ToMany(page) = batch.results.remove(0).value else {
+                panic!("a to-many relation");
+            };
+            Ok(self.summary(page, backward))
+        }
+
+        /// Every id of a traversal, or `None` when one of its pages failed.
+        async fn traverse(
+            &self,
+            db: &Database,
+            order: &RuntimeOrder,
+            size: i64,
+            backward: bool,
+            related: bool,
+        ) -> Option<Vec<String>> {
+            let mut seen = Vec::new();
+            let mut position = None;
+            for _ in 0..50 {
+                let request = if backward {
+                    RuntimePageRequest::last(size, position)
+                } else {
+                    RuntimePageRequest::first(size, position)
+                };
+                let (ids, start, end, more) = if related {
+                    match self.try_related(db, order, request).await {
+                        Ok(page) => page,
+                        Err(code) => {
+                            assert_eq!(code, RuntimeRelationErrorCode::Decode);
+                            return None;
+                        }
+                    }
+                } else {
+                    match self.try_page(db, order, request).await {
+                        Ok(page) => page,
+                        Err(code) => {
+                            assert_eq!(code, RuntimeQueryErrorCode::Decode);
+                            return None;
+                        }
+                    }
+                };
+                if backward {
+                    seen.splice(0..0, ids);
+                    position = start;
+                } else {
+                    seen.extend(ids);
+                    position = end;
+                }
+                if !more {
+                    return Some(seen);
+                }
+            }
+            panic!("the traversal does not end: {seen:?}");
+        }
     }
+
+    type RuntimePage = (Vec<String>, Option<String>, Option<String>, bool);
 
     #[tokio::test]
     #[cfg_attr(
@@ -1280,7 +1734,14 @@ mod runtime_schema {
         let owned = Owned::start().await;
         let db = &owned.db;
         seed_small(db).await;
+        execute(
+            db,
+            "CREATE TABLE keyset_scopes (scope_id BIGINT NOT NULL PRIMARY KEY)",
+        )
+        .await;
+        execute(db, "INSERT INTO keyset_scopes (scope_id) VALUES (1), (2)").await;
         let events = Events::new();
+        let scopes = Events::build(true);
         for terms in [
             vec![("occurred", desc("occurred")), ("id", desc("id"))],
             vec![("occurred", asc("occurred")), ("id", asc("id"))],
@@ -1333,6 +1794,16 @@ mod runtime_schema {
                         seen, expected,
                         "size {size}, backward {backward}, {terms:?}"
                     );
+                    if size <= 8 || size >= 23 {
+                        assert_eq!(
+                            scopes
+                                .traverse(db, &scopes.order(&terms), size, backward, true)
+                                .await
+                                .as_ref(),
+                            Some(&expected),
+                            "related, size {size}, backward {backward}, {terms:?}"
+                        );
+                    }
                 }
             }
         }
@@ -1368,10 +1839,322 @@ mod runtime_schema {
         }
         owned.finish();
     }
+
+    #[tokio::test]
+    #[cfg_attr(
+        not(feature = "sqlite"),
+        ignore = "requires a disposable database container"
+    )]
+    async fn runtime_traversals_never_pass_over_a_drifted_null() {
+        let owned = Owned::start().await;
+        let db = &owned.db;
+        seed_drifted(db).await;
+        execute(
+            db,
+            "CREATE TABLE keyset_scopes (scope_id BIGINT NOT NULL PRIMARY KEY)",
+        )
+        .await;
+        execute(db, "INSERT INTO keyset_scopes (scope_id) VALUES (1), (2)").await;
+        let events = Events::build(true);
+        for drifted in [false, true] {
+            if drifted {
+                execute(db, DRIFTED_ROW).await;
+            }
+            for terms in [
+                vec![("occurred", asc("occurred"))],
+                vec![("occurred", desc("occurred"))],
+                vec![("label", asc("label")), ("occurred", asc("occurred"))],
+                vec![("label", asc("label")), ("occurred", desc("occurred"))],
+                vec![("priority", asc("priority")), ("occurred", asc("occurred"))],
+                vec![
+                    ("priority", asc("priority")),
+                    ("occurred", desc("occurred")),
+                ],
+            ] {
+                let order = events.order(&terms);
+                for size in [1, 2, 3] {
+                    for backward in [false, true] {
+                        for related in [false, true] {
+                            assert_not_silent(
+                                events.traverse(db, &order, size, backward, related).await,
+                                drifted,
+                                &format!(
+                                    "{terms:?}, size {size}, backward {backward}, related {related}"
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        owned.finish();
+    }
+}
+
+/// Six rows of scope 1 and, in a column that accepts `NULL` although the metadata
+/// declares it `NOT NULL`, a `NULL` in a row of scope 2 that no read here selects.
+async fn seed_drifted(db: &Database) {
+    create_table(db, "NULL").await;
+    execute(
+        db,
+        "INSERT INTO keyset_events (id, scope, occurred_at, label, priority) VALUES \
+         ('a', 1, 1, 'l', NULL), ('b', 1, 2, 'l', NULL), ('d', 1, 2, 'l', NULL), \
+         ('e', 1, 4, 'l', NULL), ('f', 1, 5, 'm', 1), ('g', 1, 6, 'm', 1), \
+         ('y', 2, NULL, 'l', NULL), ('z', 2, 3, 'l', NULL)",
+    )
+    .await;
+}
+
+/// The same drift in a row of scope 1.
+const DRIFTED_ROW: &str = "INSERT INTO keyset_events (id, scope, occurred_at, label, priority) \
+                           VALUES ('c', 1, NULL, 'l', NULL)";
+
+/// A traversal (`None` when it did not end normally) must not end without the drifted row,
+/// and must not fail because of a row it does not select.
+fn assert_not_silent(traversal: Option<Vec<String>>, drifted: bool, context: &str) {
+    let Some(mut seen) = traversal else {
+        assert!(drifted, "a row outside the read failed it: {context}");
+        return;
+    };
+    seen.sort();
+    seen.dedup();
+    let expected: &[&str] = if drifted {
+        &["a", "b", "c", "d", "e", "f", "g"]
+    } else {
+        &["a", "b", "d", "e", "f", "g"]
+    };
+    assert_eq!(seen, expected, "{context}");
+}
+
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "requires a disposable database container"
+)]
+async fn generated_traversals_never_pass_over_a_drifted_null() {
+    let owned = Owned::start().await;
+    let db = owned
+        .db
+        .clone()
+        .with_authorized_scan_config(AuthorizedScanConfig::new([7; 32], 2, 100));
+    seed_drifted(&db).await;
+    for drifted in [false, true] {
+        if drifted {
+            execute(&db, DRIFTED_ROW).await;
+        }
+        for size in [1, 2, 3] {
+            for order in [
+                None,
+                Some(vec![asc("occurred")]),
+                Some(vec![desc("occurred")]),
+                Some(vec![asc("label"), asc("occurred")]),
+                Some(vec![asc("label"), desc("occurred")]),
+                Some(vec![asc("priority"), asc("occurred")]),
+                Some(vec![asc("priority"), desc("occurred")]),
+            ] {
+                for backward in [false, true] {
+                    let context = format!("{order:?}, size {size}, backward {backward}");
+                    let traversal = traverse(size, backward, async |input| {
+                        EntityQuery::<KeysetEvent>::new()
+                            .filter(&event_filter())
+                            .fetch_authorized_keyset_connection_with_order(
+                                &db,
+                                None,
+                                None,
+                                input,
+                                order.clone(),
+                            )
+                            .await
+                            .ok()
+                    })
+                    .await;
+                    assert_not_silent(traversal, drifted, &context);
+                }
+            }
+            for backward in [false, true] {
+                let traversal = traverse(size, backward, async |input| {
+                    db.transaction(TransactionMode::StateMachine, |tx| {
+                        Box::pin(async move {
+                            tx.keyset_connection_page::<KeysetEvent>(event_filter(), input)
+                                .await
+                        })
+                    })
+                    .await
+                    .ok()
+                })
+                .await;
+                assert_not_silent(
+                    traversal,
+                    drifted,
+                    &format!("transaction, size {size}, backward {backward}"),
+                );
+            }
+            // A scan runs forward in the configured order only.
+            let traversal = scan::<KeysetEvent>(&db, size, |row| &row.id).await;
+            assert_not_silent(traversal, drifted, &format!("descending scan, size {size}"));
+            let traversal = scan::<KeysetAscendingEvent>(&db, size, |row| &row.id).await;
+            assert_not_silent(traversal, drifted, &format!("ascending scan, size {size}"));
+        }
+    }
+
+    // A drifted row that a row policy hides changes nothing: here the statement
+    // carries the policy, and the caller does not filter at all.
+    execute(&db, "DROP TABLE keyset_events").await;
+    seed_drifted(&db).await;
+    let mut restricted = db.clone();
+    restricted.set_row_policy(ScopePolicy);
+    for order in [vec![asc("occurred")], vec![desc("occurred")]] {
+        for backward in [false, true] {
+            let traversal = traverse(2, backward, async |input| {
+                EntityQuery::<KeysetEvent>::new()
+                    .fetch_authorized_keyset_connection_with_order(
+                        &restricted,
+                        None,
+                        None,
+                        input,
+                        Some(order.clone()),
+                    )
+                    .await
+                    .ok()
+            })
+            .await;
+            assert_not_silent(traversal, false, &format!("policy, {order:?}, {backward}"));
+        }
+    }
+    // A row callback judges the decoded row. PostgreSQL and SQL Server cannot
+    // decode this one, so there the scan fails, as it does for any such row.
+    execute(&db, DRIFTED_ROW).await;
+    let mut restricted = db.clone();
+    restricted.set_row_policy(HidingPolicy);
+    let traversal = scan::<KeysetEvent>(&restricted, 2, |row| &row.id).await;
+    if cfg!(feature = "sqlite") {
+        assert_not_silent(traversal, false, "a hidden row in a scan");
+    } else {
+        assert_eq!(traversal, None);
+    }
+
+    // The drifted row is all that precedes a resumed page: the probe for rows
+    // before it must not report that there are none.
+    for order in [vec![asc("occurred")], vec![desc("occurred")]] {
+        execute(&db, "DROP TABLE keyset_events").await;
+        seed_drifted(&db).await;
+        let first = KeysetConnectionInput {
+            first: Some(1),
+            ..Default::default()
+        };
+        let first = page::<KeysetEvent, _>(&db, &event_filter(), Some(&order), first).await;
+        let id = &first.edges[0].node.id;
+        execute(&db, &format!("DELETE FROM keyset_events WHERE id = '{id}'")).await;
+        execute(&db, DRIFTED_ROW).await;
+        let resumed = EntityQuery::<KeysetEvent>::new()
+            .filter(&event_filter())
+            .fetch_authorized_keyset_connection_with_order(
+                &db,
+                None,
+                None,
+                KeysetConnectionInput {
+                    first: Some(2),
+                    after: first.page_info.end_cursor,
+                    ..Default::default()
+                },
+                Some(order.clone()),
+            )
+            .await;
+        assert!(
+            resumed.is_err() || {
+                let info = resumed.unwrap().page_info;
+                // Or the row sorts last, and a later page reaches it.
+                info.has_previous_page || info.has_next_page && !null_sorts_first(&order[0])
+            },
+            "{order:?}"
+        );
+    }
+    owned.finish();
+}
+
+/// Every id of a scan, or `None` when one of its pages failed.
+async fn scan<T>(db: &Database, size: i64, id: impl Fn(&T) -> &str) -> Option<Vec<String>>
+where
+    T: AuthorizedKeysetEntity + FromSqlRow<DefaultBackend> + Clone + Send + Sync + 'static,
+{
+    let mut seen = Vec::new();
+    let mut after = None;
+    loop {
+        let page = EntityQuery::<T>::new()
+            .filter(&event_filter())
+            .fetch_authorized_scan(
+                db,
+                None,
+                None,
+                AuthorizedScanInput {
+                    limit: Some(size),
+                    after,
+                    ..Default::default()
+                },
+            )
+            .await
+            .ok()?;
+        seen.extend(page.nodes.iter().map(|row| id(row).to_string()));
+        assert!(seen.len() < 50, "the scan does not end: {seen:?}");
+        after = page.page_info.continuation;
+        if after.is_none() {
+            return Some(seen);
+        }
+    }
+}
+
+/// Where the backend itself places `NULL` in this order.
+fn null_sorts_first(part: &KeysetOrderColumn) -> bool {
+    (part.direction == KeysetDirection::Desc) == cfg!(feature = "postgres")
+}
+
+/// Every id of a traversal, or `None` when it reported the drift instead of ending.
+async fn traverse(
+    size: i64,
+    backward: bool,
+    mut page: impl AsyncFnMut(KeysetConnectionInput) -> Option<Connection<KeysetEvent>>,
+) -> Option<Vec<String>> {
+    let mut seen = Vec::new();
+    let mut position = None;
+    for _ in 0..50 {
+        let input = if backward {
+            KeysetConnectionInput {
+                last: Some(size),
+                before: position,
+                ..Default::default()
+            }
+        } else {
+            KeysetConnectionInput {
+                first: Some(size),
+                after: position,
+                ..Default::default()
+            }
+        };
+        let page = page(input).await?;
+        let ids = page.edges.into_iter().map(|edge| edge.node.id);
+        let more = if backward {
+            seen.splice(0..0, ids);
+            position = page.page_info.start_cursor;
+            page.page_info.has_previous_page
+        } else {
+            seen.extend(ids);
+            position = page.page_info.end_cursor;
+            page.page_info.has_next_page
+        };
+        if !more {
+            return Some(seen);
+        }
+    }
+    // SQLite decodes the NULL as 0, so a cursor after that row does not lead past
+    // it and the read returns the row again: wrong, but not silent.
+    if cfg!(not(feature = "sqlite")) {
+        panic!("the traversal does not end: {seen:?}");
+    }
+    None
 }
 
 /// `NOT NULL` metadata over a column that accepts `NULL` is a schema mismatch
-/// that validation reports. Keyset reads require that it is corrected.
+/// that validation reports.
 #[tokio::test]
 #[cfg_attr(
     not(feature = "sqlite"),
