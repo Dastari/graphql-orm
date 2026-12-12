@@ -72,17 +72,17 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.405.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.0.
 
-- **Action needed** — ORM/macros 0.328.0 (#1517, #1520), PostgreSQL and SQL Server:
+- **Action needed** — ORM/macros 0.328.0 (#1517, #1520), PostgreSQL:
   give filtered keyset reads on large tables an index on the filter columns
-  followed by the keyset order. Without one, such a read can walk the order and
-  filter. With 300,000 rows that measured 3.5 ms before and 17.3 ms after for a first
-  page on PostgreSQL 17, and 40 ms before and 340 ms after for a page with a cursor on
-  SQL Server, until it chose another plan. All backends: also act
+  followed by the keyset order. Without one, the first or the last page of such a
+  read can walk the order and filter. With 300,000 rows on PostgreSQL 17 that measured
+  4.4 ms before and 19 ms after for a first page. All backends: also act
   if a live column accepts `NULL` although its metadata declares `NOT NULL` (schema
   validation reports a `NullabilityMismatch`), or if you built an expression index
   on the previous null-rank order. With a fitting index, first and deep pages read
   only their own rows. A page without a cursor always reports `false` for rows
-  before it and saves a statement. Cursors, row order, SDL and authorization predicates are
+  before it and saves a statement. A page with a cursor only asks whether a row is
+  behind it, so one that does not decode no longer fails it. Cursors, row order, SDL and authorization predicates are
   unchanged. [Migration](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520)
 
 - **No action** (ORM/macros 0.327.0, refs #545). Documents the public filter

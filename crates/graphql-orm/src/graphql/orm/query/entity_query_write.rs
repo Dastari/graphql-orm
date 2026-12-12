@@ -320,11 +320,9 @@ where
         {
             let unreached = unbounded
                 .where_values(&predicate, Vec::new())
-                .paginate(&PageInput {
-                    limit: Some(1),
-                    offset: Some(0),
-                })
-                .fetch_read_query_in_transaction(context)
+                .render_exists()?;
+            let unreached = context
+                .fetch_read_rows(&unreached.sql, &unreached.values)
                 .await?;
             if !unreached.is_empty() {
                 return Err(super::keyset::null_in_not_null_column().into());

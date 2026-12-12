@@ -2,8 +2,8 @@ use super::super::core::{DbAuthContext, SqlValue};
 use super::super::{OrmBackend, SqlxBackend};
 use super::aggregate::AggregateFunction;
 use super::entity_query::EntityQuery;
-use super::expressions::{DeleteQuery, FilterExpression};
-use super::pagination::PaginationConfig;
+use super::expressions::{DeleteQuery, FilterExpression, RenderedQuery};
+use super::pagination::{PaginationConfig, PaginationRequest};
 use super::render::{
     SelectLock, render_aggregate_query, render_delete_query, render_select_query,
     render_select_query_parts,
@@ -312,6 +312,44 @@ where
         provider.observe_read(&rendered.sql, rows.len());
         let row = rows.first().ok_or(sqlx::Error::RowNotFound)?;
         B::try_get_i64(row, "count")
+    }
+
+    /// The statement that asks whether the filter selects any row. It names no
+    /// column of `T` in its select list and no order, so no row is decoded and the
+    /// planner may take whichever it finds first. The filter must not need in-memory
+    /// evaluation, which this statement cannot apply.
+    pub(super) fn render_exists(&self) -> crate::Result<RenderedQuery> {
+        if self.requires_in_memory_filtering() {
+            return Err(sqlx::Error::Protocol(
+                "an existence read needs a filter that SQL can evaluate".into(),
+            ));
+        }
+        let mut query = self.build_select_query()?;
+        query.columns = vec!["1 AS found".to_string()];
+        query.sorts.clear();
+        query.pagination = Some(PaginationRequest {
+            limit: Some(1),
+            offset: 0,
+        });
+        Ok(render_select_query(B::DIALECT, &query))
+    }
+
+    /// Whether the filter selects any row, passing `auth` to the database as its
+    /// authorization context. Like [`Self::count_with_auth`] it applies no entity,
+    /// field or row read policy beyond the visibility attached to this query.
+    pub(crate) async fn exists_with_auth<P>(
+        &self,
+        provider: &P,
+        auth: Option<&DbAuthContext>,
+    ) -> crate::Result<bool>
+    where
+        P: PoolProvider<B> + ?Sized,
+    {
+        let rendered = self.render_exists()?;
+        let rows =
+            B::fetch_rows_with_auth(provider.pool(), &rendered.sql, &rendered.values, auth).await?;
+        provider.observe_read(&rendered.sql, rows.len());
+        Ok(!rows.is_empty())
     }
 
     /// [`Self::count_column`] that also passes `auth` to the database as its

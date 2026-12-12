@@ -1277,6 +1277,305 @@ async fn a_page_without_a_cursor_does_not_look_before_itself() {
     owned.finish();
 }
 
+/// A page with a cursor only asks whether a row lies behind it, so any row will
+/// do. Only a row callback needs one fixed row to judge.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "requires a disposable database container"
+)]
+async fn a_page_with_a_cursor_asks_only_whether_a_row_is_behind_it() {
+    // Like a string column, but with a value that no read can decode.
+    let unreadable = if cfg!(feature = "sqlite") {
+        "CAST(X'FF' AS TEXT)"
+    } else {
+        "NULL"
+    };
+    let text = if cfg!(feature = "_mssql") {
+        "NVARCHAR(40)"
+    } else {
+        "VARCHAR(40)"
+    };
+    let owned = Owned::start().await;
+    let capture = Capture::default();
+    let db = owned.db.clone().with_read_query_observer(capture.clone());
+    let mut restricted = db.clone();
+    restricted.set_row_policy(ScopePolicy);
+    let mut judged = db.clone();
+    judged.set_row_policy(CallbackPolicy::default());
+    let order = [desc("occurred"), desc("id")];
+
+    for backward in [false, true] {
+        let input = |size: i64, cursor: Option<String>| {
+            if backward {
+                KeysetConnectionInput {
+                    last: Some(size),
+                    before: cursor,
+                    ..Default::default()
+                }
+            } else {
+                KeysetConnectionInput {
+                    first: Some(size),
+                    after: cursor,
+                    ..Default::default()
+                }
+            }
+        };
+        let read = async |db: &Database, filter: KeysetEventWhereInput, input| {
+            EntityQuery::<KeysetEvent>::new()
+                .filter(&filter)
+                .fetch_authorized_keyset_connection_with_order(
+                    db,
+                    None,
+                    None,
+                    input,
+                    Some(order.to_vec()),
+                )
+                .await
+        };
+        // Whether a row is behind the page, in the direction it came from.
+        let behind = |page: &Connection<KeysetEvent>| {
+            if backward {
+                page.page_info.has_next_page
+            } else {
+                page.page_info.has_previous_page
+            }
+        };
+        execute(
+            &db,
+            &format!(
+                "CREATE TABLE keyset_events (id {text} NOT NULL PRIMARY KEY, \
+                 scope BIGINT NOT NULL, occurred_at BIGINT NOT NULL, label {text} NULL, \
+                 priority BIGINT NULL)"
+            ),
+        )
+        .await;
+        execute(
+            &db,
+            "INSERT INTO keyset_events (id, scope, occurred_at, label, priority) VALUES \
+             ('a', 1, 1, 'l', NULL), ('b', 1, 2, 'l', NULL), ('c', 1, 3, 'l', NULL), \
+             ('d', 1, 4, 'l', NULL), ('e', 1, 5, 'l', NULL), ('f', 1, 6, 'l', NULL)",
+        )
+        .await;
+        let everything = KeysetEventWhereInput::default;
+        let edge = |page: Connection<KeysetEvent>| {
+            if backward {
+                page.page_info.start_cursor
+            } else {
+                page.page_info.end_cursor
+            }
+        };
+        // A cursor belongs to its filter.
+        let filtered = edge(read(&db, event_filter(), input(2, None)).await.unwrap());
+        let unfiltered = edge(read(&db, everything(), input(2, None)).await.unwrap());
+
+        let columns = |sql: &str| sql.contains(column("label"));
+        for (db, (filter, start), callback, name) in [
+            (&db, (event_filter(), &filtered), false, "no policy"),
+            (
+                &restricted,
+                (everything(), &unfiltered),
+                false,
+                "SQL policy",
+            ),
+            (&judged, (event_filter(), &filtered), true, "callback"),
+        ] {
+            // With rows, and with none: the second probe includes the cursor's row.
+            for size in [2, 4] {
+                let mut cursor = start.clone();
+                if size == 4 {
+                    cursor = edge(read(db, filter.clone(), input(size, cursor)).await.unwrap());
+                }
+                capture.take();
+                let page = read(db, filter.clone(), input(2, cursor)).await.unwrap();
+                assert_eq!(page.edges.len(), if size == 4 { 0 } else { 2 });
+                assert!(behind(&page), "{name}");
+                let statements = capture.take();
+                // The probe comes last: it finds a row, so no search follows it.
+                let probe = statements.last().unwrap();
+                if callback {
+                    let fixed = order.map(|part| part.not_null().order_sql()).join(", ");
+                    assert!(probe.contains(&format!("ORDER BY {fixed}")), "{probe}");
+                    assert!(columns(probe), "{probe}");
+                } else {
+                    assert!(probe.starts_with("SELECT 1 AS found FROM "), "{probe}");
+                    // SQL Server requires the clause for `FETCH`; this one has no order.
+                    let probe = probe.replace(" ORDER BY (SELECT 1) OFFSET", " OFFSET");
+                    assert!(!probe.contains("ORDER BY"), "{probe}");
+                    assert!(!columns(&probe), "{probe}");
+                }
+                // A search for a misplaced NULL reads no column and has no order either.
+                for sql in &statements[1..statements.len() - 1] {
+                    assert!(sql.starts_with("SELECT 1 AS found FROM "), "{sql}");
+                    let sql = sql.replace(" ORDER BY (SELECT 1) OFFSET", " OFFSET");
+                    assert!(!sql.contains("ORDER BY"), "{sql}");
+                }
+            }
+        }
+
+        // The generated GraphQL root takes the same path. It pages forward only.
+        if !backward {
+            let schema = schema_builder(restricted.clone())
+                .data(restricted.clone())
+                .finish();
+            capture.take();
+            let response = schema
+                .execute(format!(
+                    "{{ keysetEventsKeyset(page: {{limit: 2, after: \"{}\"}}) \
+                       {{ edges {{ node {{ id }} }} pageInfo {{ hasPreviousPage }} }} }}",
+                    KeysetEvent::keyset_page(
+                        &restricted,
+                        everything(),
+                        KeysetPageInput {
+                            limit: Some(2),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .page_info
+                    .end_cursor
+                    .unwrap()
+                ))
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let data = response.data.into_json().unwrap();
+            assert_eq!(
+                data["keysetEventsKeyset"]["pageInfo"]["hasPreviousPage"],
+                true
+            );
+            let probe = capture.take().pop().unwrap();
+            assert!(probe.starts_with("SELECT 1 AS found FROM "), "{probe}");
+        }
+
+        // A row that does not decode, the farthest behind the page, does not fail
+        // it. With a callback the probe decodes the first such row in order: this
+        // one for a forward page, the nearest one for a backward page.
+        let far = if backward { -9 } else { 99 };
+        execute(
+            &db,
+            &format!(
+                "INSERT INTO keyset_events (id, scope, occurred_at, label, priority) \
+                 VALUES ('u', 1, {far}, {unreadable}, NULL)"
+            ),
+        )
+        .await;
+        for (db, filter, cursor) in [
+            (&db, event_filter(), &filtered),
+            (&restricted, everything(), &unfiltered),
+        ] {
+            let page = read(db, filter, input(2, cursor.clone())).await.unwrap();
+            assert_eq!(page.edges.len(), 2);
+            assert!(behind(&page));
+        }
+        let judged_page = read(&judged, event_filter(), input(2, filtered.clone())).await;
+        assert_eq!(judged_page.is_err(), !backward);
+        // The row is not hidden either: a page that reaches it fails.
+        assert!(read(&db, event_filter(), input(2, None)).await.is_err());
+
+        // Nothing but rows that the caller may not see is behind the page.
+        let gone = if backward { "('a', 'b')" } else { "('e', 'f')" };
+        execute(
+            &db,
+            &format!("DELETE FROM keyset_events WHERE id = 'u' OR id IN {gone}"),
+        )
+        .await;
+        execute(
+            &db,
+            &format!(
+                "INSERT INTO keyset_events (id, scope, occurred_at, label, priority) \
+                 VALUES ('v', 2, {far}, 'l', NULL), ('w', 2, {far}, {unreadable}, NULL)"
+            ),
+        )
+        .await;
+        for (db, filter, cursor, name) in [
+            (&db, event_filter(), &filtered, "filter"),
+            (&restricted, everything(), &unfiltered, "SQL policy"),
+            (&judged, event_filter(), &filtered, "callback"),
+        ] {
+            let page = read(db, filter, input(2, cursor.clone())).await.unwrap();
+            assert_eq!(page.edges.len(), 2, "{name}");
+            assert!(!behind(&page), "{name}");
+        }
+        // Without the policy and the filter they are what the probe finds.
+        let page = read(&db, everything(), input(2, unfiltered)).await.unwrap();
+        assert!(behind(&page));
+        execute(&db, "DROP TABLE keyset_events").await;
+    }
+    owned.finish();
+}
+
+/// The existence reads carry the database authorization context: row-level
+/// security decides what they find.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "requires a disposable database container"]
+async fn existence_reads_apply_row_level_security() {
+    let owned = Owned::start().await;
+    seed_drifted(&owned.db).await;
+    for sql in [
+        // One row of scope 2 before every row of scope 1. Its last row holds NULL.
+        "INSERT INTO keyset_events (id, scope, occurred_at, label, priority) \
+         VALUES ('0', 2, -9, 'l', NULL)",
+        "CREATE ROLE keyset_reader NOLOGIN NOSUPERUSER NOBYPASSRLS",
+        "GRANT SELECT ON keyset_events TO keyset_reader",
+        "ALTER TABLE keyset_events ENABLE ROW LEVEL SECURITY",
+        "CREATE POLICY keyset_scope ON keyset_events FOR SELECT TO keyset_reader \
+         USING (scope::text = current_setting('app.tenant_id', true))",
+    ] {
+        execute(&owned.db, sql).await;
+    }
+    let pool = graphql_orm::sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                graphql_orm::sqlx::Executor::execute(connection, "SET ROLE keyset_reader").await?;
+                Ok(())
+            })
+        })
+        .connect(&owned.owner.url)
+        .await
+        .unwrap();
+    let reader = Database::new(pool.clone());
+    let auth = DbAuthContext::from_parts("reader", vec![], vec![], Some("1".into()));
+    let read = async |size: i64, after: Option<String>| {
+        EntityQuery::<KeysetEvent>::new()
+            .fetch_authorized_keyset_connection_with_order(
+                &reader,
+                None,
+                Some(&auth),
+                KeysetConnectionInput {
+                    first: Some(size),
+                    after,
+                    ..Default::default()
+                },
+                Some(vec![asc("occurred")]),
+            )
+            .await
+    };
+    let first = read(1, None).await.unwrap();
+    assert_eq!(first.edges[0].node.id, "a");
+    let cursor = first.page_info.end_cursor;
+    let second = read(1, cursor.clone()).await.unwrap();
+    assert!(second.page_info.has_previous_page);
+    // To the end: the NULL that the role may not see does not fail the page.
+    let rest = read(10, cursor.clone()).await.unwrap();
+    assert_eq!(rest.edges.len(), 5);
+    assert!(rest.page_info.has_previous_page && !rest.page_info.has_next_page);
+
+    // Only the hidden row is left before the page.
+    execute(&owned.db, "DELETE FROM keyset_events WHERE id = 'a'").await;
+    let rest = read(10, cursor.clone()).await.unwrap();
+    assert_eq!(rest.edges.len(), 5);
+    assert!(!rest.page_info.has_previous_page);
+
+    // A NULL that the role may see still fails the page that ends without it.
+    execute(&owned.db, DRIFTED_ROW).await;
+    assert!(read(10, cursor).await.is_err());
+    pool.close().await;
+    owned.finish();
+}
+
 /// 20 scopes of 400 rows and the index that matches filter plus order.
 async fn seed_indexed(db: &Database) {
     create_table(db, "NOT NULL").await;

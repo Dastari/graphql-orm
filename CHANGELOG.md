@@ -16,8 +16,9 @@ for historical context.
 
 ## Unreleased - 0.328.0
 
-- **Action needed on PostgreSQL and SQL Server for filtered keyset reads without an
-  index on the filter columns followed by the order, which can become much slower.
+- **Action needed on PostgreSQL for filtered keyset reads without an index on the
+  filter columns followed by the order, whose first and last pages can become much
+  slower.
   Also for a live column that accepts `NULL` although its metadata declares
   `NOT NULL`, and for an expression index on the previous null-rank order (#1517,
   #1520):** Keyset reads no longer render a null rank for `NOT NULL` order columns,
@@ -32,7 +33,10 @@ for historical context.
   traversal that selects a `NULL` in a column declared `NOT NULL` fails or returns
   the row. A generated keyset page without a cursor no longer runs a statement to
   look before itself: `hasPreviousPage`, or `hasNextPage` on a `last` page, is
-  `false` there, also when a row is written during the read. Adds the opt-in `KeysetOrderColumn::not_null()`.
+  `false` there, also when a row is written during the read. With a cursor and no row
+  callback, that statement only asks whether a row exists: it reads no column, so a
+  row behind the page that does not decode no longer fails it. Adds the opt-in
+  `KeysetOrderColumn::not_null()`.
   [Migration](MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520)
 
 ## Unreleased - 0.327.0

@@ -12,8 +12,8 @@ supersedes: []
 
 ## 0.328.0: let an index supply the order of keyset reads (#1517, #1520)
 
-**Action needed** on PostgreSQL and SQL Server for filtered keyset reads without
-a fitting index (case 1), and on any backend for cases 2 and 3. GraphQL SDL,
+**Action needed** on PostgreSQL for filtered keyset reads without a fitting index
+(case 1), and on any backend for cases 2 and 3. GraphQL SDL,
 schema targets, cursor format, order fingerprints and cursor binding are
 unchanged, and a cursor issued by an earlier version continues at the same row.
 No database or AI schema-module migration is needed.
@@ -33,38 +33,39 @@ Row order, caller filters and authorization predicates do not change. Nullable
 columns, stored sort keys, derived scalars and handwritten `KeysetOrderColumn`
 values keep their previous SQL; an order that starts with one gets no such bound.
 
-1. **A filtered keyset read without a fitting index, on PostgreSQL or SQL
-   Server.** Earlier versions always filtered first and sorted the result. The
-   database can now also walk an index that starts with the order columns, the
-   primary key's included, and apply the filter to each row. It does so when it
-   expects to find the matches soon. If they sit at the far end of the order, it
-   reads most of the table.
+1. **A filtered keyset read without a fitting index, on PostgreSQL.** Earlier
+   versions always filtered first and sorted the result. The database can now also
+   walk an index that starts with the order columns, the primary key's included, and
+   apply the filter to each row. It does so when it expects to find the matches soon.
+   If they sit at the far end of the order, it reads most of the table. This affects
+   a first page, and a page near the end of the traversal that has to pass the rest
+   of the table to fill up.
 
    Measured through the ORM with 300,000 rows, 1,500 matches that hold the oldest
    keys, page size 100, an index on the filter column and one on the order:
 
    | Read | 0.327.0 | 0.328.0 | 0.328.0 with a fitting index |
    |---|---|---|---|
-   | PostgreSQL 17, first page | 3.5 ms | 17.3 ms | 2.2 ms |
-   | PostgreSQL 17, page with a cursor | 4 ms | 22 ms | 4 ms |
-   | SQL Server 2022, first page | 30 ms | 14 ms | 2.7 ms |
-   | SQL Server 2022, page with a cursor | 40 ms | 340 ms, then 24 ms | 5 ms |
-   | SQLite, first page | 3.9 ms | 2.5 ms | 1.9 ms |
+   | PostgreSQL 17, first page, newest first | 4.4 ms | 19.0 ms | 1.9 ms |
+   | PostgreSQL 17, later page, newest first | 4.2 ms | 3.3 ms | 2.7 ms |
+   | PostgreSQL 17, last page, oldest first | 2.8 ms | 19.7 ms | 2.1 ms |
+   | SQL Server 2022, first page, newest first | 31.5 ms | 16.5 ms | 3.4 ms |
+   | SQL Server 2022, later page, newest first | 42.7 ms | 6.9 ms | 4.9 ms |
+   | SQLite, first page, newest first | 4.6 ms | 4.1 ms | 3.6 ms |
 
-   SQL Server chose a better plan by itself after about 15 runs of the same page. Do
-   not rely on that. The cost grows with the table. With 1,000,000 rows, PostgreSQL
-   went from 4 to 63 ms for the first page and to 72 ms with a cursor, and SQL Server
-   from 11 ms to 1.05 s with a cursor until it changed the plan. Other data can be
-   worse. When the matches are spread evenly, the new order is the faster one.
+   The cost on PostgreSQL grows with the table: with 1,000,000 rows, the first page
+   went from 4 to 57 ms and the last page from 3 to 59 ms. Other data can be worse.
+   When the matches are spread evenly, the new order is the faster one.
+
+   SQL Server can choose the same kind of plan, but no read of this data took longer
+   there than on 0.327.0. A fitting index makes these reads faster there too.
 
    What to do: for each filtered keyset read on a large table, add an index on the
    columns filtered by equality followed by the keyset order, such as
    `(scope, created_at DESC, id DESC)`. To find affected reads on PostgreSQL, run
    `EXPLAIN (ANALYZE)` on the statement. An `Index Scan` whose `Filter` names your
    filter column, with a large `Rows Removed by Filter`, is this case; with a
-   fitting index the column moves into `Index Cond`. On SQL Server, look for a scan
-   or seek of the order index with the filter as a residual predicate and many more
-   rows read than returned.
+   fitting index the column moves into `Index Cond`.
 2. **A column that is declared `NOT NULL` but accepts `NULL` in the live
    database.** This can happen with an externally managed or hand-altered schema. A
    traversal that selects a row holding `NULL` in such an order column now fails or
@@ -86,9 +87,11 @@ values keep their previous SQL; an order that starts with one gets no such bound
 The check for case 2 costs one more statement on PostgreSQL and SQLite, and only
 for the page that ends a resumed traversal in the direction that sorts `NULL`
 last: ascending on PostgreSQL, descending on SQLite. First and intermediate pages
-do not run it. It took about 0.5 ms with a fitting index on PostgreSQL 16 and 17.
-Without one, PostgreSQL 16 and earlier search the filtered rows for it, which added
-2.7 ms for 15,000 matches. An observer sees the statement. SQL Server needs none.
+do not run it. It asks only whether such a row exists; an authorized scan with a row
+callback reads up to 100 such rows for the callback to judge. It took about 0.5 ms
+with a fitting index on PostgreSQL 16 and 17. Without one, PostgreSQL 16 and earlier
+search the filtered rows for it, which added about 3 ms for 15,000 matches. An
+observer sees the statement. SQL Server needs none.
 
 A resumed page binds its first order value once more than before. Runtime reads
 that sit exactly at `max_bind_parameters` need that limit raised by one for each
@@ -99,7 +102,7 @@ ran one more statement for `hasPreviousPage`, or for `hasNextPage` on a `last`
 page. They now run it only when the request has an `after` or `before` cursor.
 Without one, the flag is `false`, because such a page starts at the end of the
 order. Transaction, runtime-schema and relation pages already worked this way, and
-authorized scans have no such flag. Pages with a cursor do not change.
+authorized scans have no such flag.
 
 Rows that the caller's filter or a row policy hides never made this flag `true`,
 and a callback that hides a row of the page still fails a repository read. The flag
@@ -113,6 +116,21 @@ could be `true` without a cursor in these cases, and is `false` now:
   `NOT NULL` column on SQLite.
 
 An observer sees one statement less for each first page.
+
+**A page with a cursor only asks whether a row lies behind it.** The same statement
+read the first such row in order. It now reads no column and has no order:
+`SELECT 1 AS found … LIMIT 1`, with the same caller filter, row policy, cursor bound
+and auth context. The flag has the same value, with one difference: a row behind the
+page that cannot be decoded no longer fails the page. A page that returns that row
+still fails.
+
+When a row callback applies, the statement still reads the first row in order, and
+the callback has to allow it, as before.
+
+Without the order, PostgreSQL may scan the table from its start until it finds a
+row. It did so for a page near the start of a read that filters few rows out: the
+second page of 300,000 unfiltered rows took 12 ms, of 1,000,000 rows 36 ms. On
+0.327.0 the page for 300,000 rows took 97 ms.
 
 `KeysetOrderColumn::not_null()` is new. Use it in a handwritten
 `AuthorizedKeysetEntity::KEYSET_ORDER` for a column whose constraint the database

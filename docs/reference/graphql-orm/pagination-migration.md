@@ -727,12 +727,12 @@ The cursor predicate starts with a bound on the first order column, as in
 that share the cursor's first value are still read and filtered, so put a column
 with many distinct values first.
 
-Without one, the read is correct but its cost depends on the planner. PostgreSQL
-and SQL Server can choose to walk an index that starts with the order columns, the
-primary key included, and apply the filter to each row. That is fast when matches
-are spread evenly and slow when they sit at the far end: on PostgreSQL, a first page
-of 1,500 matches with the oldest keys among 300,000 rows took 17.3 ms instead of
-2.2 ms with the matching index. On SQL Server it affects pages with a cursor most. In `EXPLAIN (ANALYZE)` it shows as an `Index Scan` with the
+Without one, the read is correct but its cost depends on the planner. The database
+can choose to walk an index that starts with the order columns, the primary key
+included, and apply the filter to each row. That is fast when matches are spread
+evenly and slow when they sit at the far end: on PostgreSQL, a first page of 1,500
+matches with the oldest keys among 300,000 rows took 19.0 ms instead of 1.9 ms with
+the matching index. In `EXPLAIN (ANALYZE)` it shows as an `Index Scan` with the
 filter column under `Filter` and a large `Rows Removed by Filter`. The matching
 index moves that column into `Index Cond`.
 
@@ -1108,7 +1108,11 @@ revisited. Inserts before the cursor are omitted, deletions disappear, and
 updates to sort keys can move rows across the position. Stable data and stable
 permissions give duplicate-free traversal without skipped candidates.
 A keyset page without a cursor runs no probe: nothing comes before it, so
-`hasPreviousPage` is `false`, and `hasNextPage` for a `last` page.
+`hasPreviousPage` is `false`, and `hasNextPage` for a `last` page. With a cursor, a
+second statement asks whether a row lies behind the page. It uses the same filter, row
+policies and auth context, and reads no column. Only a row callback needs a row to
+judge: the statement then reads the first one in order, and a row that the callback
+hides, or that does not decode, fails the page.
 Counts and probes are separate statements and can differ under concurrent
 writes according to backend isolation; they always include the same SQL
 visibility restriction. A permission change during one request has the same

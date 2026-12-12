@@ -274,30 +274,19 @@ where
         Ok(self)
     }
 
-    /// Up to `limit` rows that a bounded read running to the end of the order
-    /// passed over: their first order column is declared `NOT NULL` and holds
-    /// `NULL`. Where the backend's decoder rejects that, this is its error.
+    /// The rows that a bounded read running to the end of the order passed over:
+    /// their first order column is declared `NOT NULL` and holds `NULL`. `None`
+    /// where the cursor bound itself reaches them.
     ///
-    /// `self` carries the same visibility, caller filter and auth context as the
-    /// read, without its cursor bound, so a row outside them is never found.
-    async fn unreached_nulls(
+    /// `self` carries the same visibility and caller filter as the read, without
+    /// its cursor bound, so a row outside them is never found.
+    fn unreached_nulls(
         &self,
-        db: &Database<B>,
-        auth: Option<&DbAuthContext>,
         terms: &[super::super::query::ResolvedKeysetTerm],
         before: bool,
-        limit: i64,
-    ) -> async_graphql::Result<Vec<T>> {
-        let Some(predicate) =
-            super::super::query::unreached_null_predicate(B::DIALECT, terms, before)
-        else {
-            return Ok(Vec::new());
-        };
-        let mut query = self.clone().where_values(&predicate, Vec::new());
-        // Any row decides; an order could make the planner walk its index.
-        query.order_clauses.clear();
-        query.order_values.clear();
-        query.bounded_rows(db, auth, limit).await
+    ) -> Option<Self> {
+        super::super::query::unreached_null_predicate(B::DIALECT, terms, before)
+            .map(|predicate| self.clone().where_values(&predicate, Vec::new()))
     }
 
     /// Fail when a bounded read ended without a row it should have reached.
@@ -308,15 +297,15 @@ where
         terms: &[super::super::query::ResolvedKeysetTerm],
         before: bool,
     ) -> async_graphql::Result<()> {
-        if self
-            .unreached_nulls(db, auth, terms, before, 1)
-            .await?
-            .is_empty()
+        if let Some(unreached) = self.unreached_nulls(terms, before)
+            && unreached
+                .exists_with_auth(db, auth)
+                .await
+                .map_err(query_error)?
         {
-            Ok(())
-        } else {
-            Err(query_error(super::super::query::null_in_not_null_column()))
+            return Err(query_error(super::super::query::null_in_not_null_column()));
         }
+        Ok(())
     }
 
     /// [`Self::refuse_unreached_null`] for a scan, which steps over rows a row
@@ -333,9 +322,12 @@ where
         if !visibility.requires_residual_checks() {
             return self.refuse_unreached_null(db, auth, terms, false).await;
         }
-        let rows = self
-            .unreached_nulls(db, auth, terms, false, CANDIDATES as i64)
-            .await?;
+        // The callback judges decoded rows. Where the backend's decoder rejects the
+        // `NULL`, this read fails with its error.
+        let rows = match self.unreached_nulls(terms, false) {
+            Some(unreached) => unreached.bounded_rows(db, auth, CANDIDATES as i64).await?,
+            None => Vec::new(),
+        };
         // More candidates than this stay unjudged, so the scan is not complete.
         let mut unreached = rows.len() == CANDIDATES;
         for row in &rows {
@@ -614,17 +606,28 @@ where
                     .await?;
             }
             let values = nodes.first().map(values_for).transpose()?.unwrap_or(cursor);
-            let probe = base
-                .clone()
-                .keyset_bound_with_order(order, &values, !backward, nodes.is_empty())?
-                .bounded_rows(db, auth, 1)
-                .await?;
-            Self::check_repository_candidates(db, &visibility, &probe).await?;
-            if probe.is_empty() {
+            let probe = base.clone().keyset_bound_with_order(
+                order,
+                &values,
+                !backward,
+                nodes.is_empty(),
+            )?;
+            let found = if visibility.requires_residual_checks() {
+                // The row callback has to allow one fixed row: the first in order.
+                let rows = probe.bounded_rows(db, auth, 1).await?;
+                Self::check_repository_candidates(db, &visibility, &rows).await?;
+                !rows.is_empty()
+            } else {
+                probe
+                    .exists_with_auth(db, auth)
+                    .await
+                    .map_err(query_error)?
+            };
+            if !found {
                 base.refuse_unreached_null(db, auth, &resolved_terms, !backward)
                     .await?;
             }
-            !probe.is_empty()
+            found
         } else {
             false
         };
