@@ -37,7 +37,7 @@ use url::Url;
 
 use graphql_orm_router::{
     AdminConfig, AuthenticatedPrincipal, AuthenticationError, AuthenticationProvider,
-    NetworkPolicy, RequestLimits, RouterConfig, RouterErrorKind, RouterFileConfig,
+    NetworkPolicy, RequestLimits, RouterConfig, RouterError, RouterErrorKind, RouterFileConfig,
     RouterTelemetryConfig, ScopeMatcher, StaticSubgraph, SubgraphErrorLogConfig,
     SubgraphErrorMasking, SubscriptionConfig, TrustedSubgraph,
 };

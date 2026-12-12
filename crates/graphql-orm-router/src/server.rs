@@ -75,8 +75,8 @@ static PLUGIN_RUNTIMES: OnceLock<Mutex<BTreeMap<u64, PluginRuntime>>> = OnceLock
 ///
 /// Embedders that already manage an Ntex runtime can instead await
 /// [`RouterConfig::prepare`] and [`PreparedRouter::run`] directly. It must be
-/// Ntex 4, which this crate is built with. The router panics on another major
-/// version.
+/// Ntex 4, which this crate is built with. On any other runtime they return
+/// [`RouterErrorKind::Runtime`].
 pub fn run(config: RouterConfig) -> Result<(), RouterError> {
     run_on_owned_runtime(config, None)
 }
@@ -240,9 +240,23 @@ pub struct PreparedRouter {
     composition_warnings: Vec<String>,
 }
 
+/// The host awaited the router on a runtime it cannot use.
+fn unsupported_host_runtime(found: &str) -> RouterError {
+    RouterError::new(
+        RouterErrorKind::Runtime,
+        format!(
+            "{found}; a host that awaits the router itself must do so on an ntex 4 system, \
+             so move its own `ntex` dependency to 4, or call `graphql_orm_router::run`"
+        ),
+    )
+}
+
 impl RouterConfig {
     /// Fetches every configured SDL and builds the complete graph without
     /// opening the public listener.
+    ///
+    /// Fails with [`RouterErrorKind::Runtime`] outside a Tokio runtime. An
+    /// Ntex 4 system provides one.
     pub async fn prepare(self) -> Result<PreparedRouter, RouterError> {
         PreparedRouter::prepare(self).await
     }
@@ -251,6 +265,11 @@ impl RouterConfig {
 impl PreparedRouter {
     async fn prepare(config: RouterConfig) -> Result<Self, RouterError> {
         let config = config.validate()?;
+        // Nothing here needs an Ntex system, so a plain Tokio host can check
+        // its graph. An Ntex 3 host may have no Tokio runtime at all.
+        if hive_router::tokio::runtime::Handle::try_current().is_err() {
+            return Err(unsupported_host_runtime("no Tokio runtime is running"));
+        }
         if let Some(provider) = &config.authentication {
             provider.initialize().await.map_err(|error| {
                 RouterError::new(
@@ -354,6 +373,9 @@ impl PreparedRouter {
 
     /// Runs the public GraphQL, liveness, and readiness HTTP server until it
     /// is stopped by the surrounding Ntex runtime.
+    ///
+    /// This and the other `run` methods fail with [`RouterErrorKind::Runtime`]
+    /// unless an Ntex 4 system is running.
     pub async fn run(self) -> Result<(), RouterError> {
         self.run_until_shutdown(futures::future::pending()).await
     }
@@ -416,6 +438,9 @@ impl PreparedRouter {
     where
         F: Future<Output = ()>,
     {
+        if hive_router::ntex::rt::System::try_current().is_none() {
+            return Err(unsupported_host_runtime("no Ntex 4 system is running"));
+        }
         hive_router::init_rustls_crypto_provider();
         let runtime_id = NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed);
         let internal_subscription = if self.config.subscriptions.is_some() {
@@ -1836,8 +1861,8 @@ fn invalid_bearer_response(
 
 /// The text of a credential header, or `None` unless it is visible ASCII.
 ///
-/// Ntex 4's own `to_str` accepts any UTF-8. A credential outside ASCII must
-/// stay refused before it reaches an authentication provider.
+/// Ntex 4's own `to_str` accepts any UTF-8. The internal secret and connection
+/// token need this too; [`strict_bearer_token`] checks bearer tokens itself.
 pub(crate) fn credential_text(
     value: &hive_router::ntex::http::header::HeaderValue,
 ) -> Option<&str> {
@@ -1847,13 +1872,15 @@ pub(crate) fn credential_text(
         .filter(|text| text.bytes().all(|byte| matches!(byte, b' '..=b'~')))
 }
 
+/// The token of a `Bearer` credential, or `None` unless it is one visible
+/// ASCII word. Every path that reaches an authentication provider uses this.
 pub(crate) fn strict_bearer_token(authorization: &str) -> Option<&str> {
     let mut parts = authorization.split(' ');
     let scheme = parts.next()?;
     let token = parts.next()?;
     if !scheme.eq_ignore_ascii_case("bearer")
         || token.is_empty()
-        || token.bytes().any(|byte| byte.is_ascii_whitespace())
+        || !token.bytes().all(|byte| byte.is_ascii_graphic())
         || parts.next().is_some()
     {
         return None;

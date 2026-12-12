@@ -140,16 +140,25 @@ impl Fixture {
         stream
     }
 
-    fn send_slow_query(&self) -> TcpStream {
+    /// Sends a query that the subgraph never answers, and waits for it there.
+    fn send_slow_query(&self, method: &str, headers: &str) -> TcpStream {
         let mut client = self.connect();
-        let body = br#"{"query":"{ product(id: \"slow\") { id } }"}"#;
-        write!(
-            client,
-            "POST /api/graphql HTTP/1.1\r\nHost: router.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-            body.len()
-        )
-        .unwrap();
-        client.write_all(body).unwrap();
+        if method == "GET" {
+            write!(
+                client,
+                "GET /api/graphql?query=%7Bproduct(id:%22slow%22)%7Bid%7D%7D HTTP/1.1\r\nHost: router.test\r\n{headers}\r\n"
+            )
+            .unwrap();
+        } else {
+            let body = br#"{"query":"{ product(id: \"slow\") { id } }"}"#;
+            write!(
+                client,
+                "POST /api/graphql HTTP/1.1\r\nHost: router.test\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            client.write_all(body).unwrap();
+        }
         let (_, request) = self.products.next_request();
         assert!(request["query"].as_str().unwrap().contains("slow"));
         client
@@ -159,23 +168,34 @@ impl Fixture {
 /// An abandoned operation must stop its subgraph request at once. Nothing else
 /// ends it before the 30-second subgraph timeout, which the 10-second wait
 /// here does not reach.
+///
+/// Some ordinary clients offer `Upgrade: h2c` on every request. That header
+/// must not keep the operation running.
 #[test]
 fn client_disconnect_cancels_the_subgraph_request_in_flight() {
     let fixture = Fixture::start();
-    for half_close in [false, true] {
-        let client = fixture.send_slow_query();
-        if half_close {
-            client.shutdown(std::net::Shutdown::Write).unwrap();
-        } else {
-            drop(client);
+    for (method, headers) in [
+        ("POST", ""),
+        ("POST", "Connection: Upgrade\r\nUpgrade: h2c\r\n"),
+        ("GET", ""),
+    ] {
+        for half_close in [false, true] {
+            let client = fixture.send_slow_query(method, headers);
+            if half_close {
+                client.shutdown(std::net::Shutdown::Write).unwrap();
+            } else {
+                drop(client);
+            }
+            fixture
+                .products
+                .closed
+                .recv_timeout(TEST_TIMEOUT)
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "{method} {headers:?} half_close={half_close}: the abandoned subgraph request kept running"
+                    )
+                });
         }
-        fixture
-            .products
-            .closed
-            .recv_timeout(TEST_TIMEOUT)
-            .unwrap_or_else(|_| {
-                panic!("half_close={half_close}: the abandoned subgraph request kept running")
-            });
     }
 
     // The worker that dropped those requests still serves others.
@@ -185,6 +205,51 @@ fn client_disconnect_cancels_the_subgraph_request_in_flight() {
         &[],
     );
     assert_eq!(response["data"]["product"]["id"], "p1", "{response}");
+}
+
+/// Awaiting a router on a runtime it cannot use is an error that says what the
+/// host has to change. Only serving needs ntex, so a Tokio host can prepare.
+#[test]
+fn unsupported_host_runtimes_are_reported_as_errors() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let config = || {
+        RouterConfig::new("127.0.0.1:0".parse().unwrap())
+            .allow_anonymous_development(true)
+            .with_subgraph(
+                StaticSubgraph::new("products", products.endpoint(), products_sdl.endpoint())
+                    .with_schema_header("authorization", "Bearer schema-secret"),
+            )
+    };
+    let assert_reported = |error: RouterError| {
+        assert_eq!(error.kind(), RouterErrorKind::Runtime, "{error}");
+        assert!(
+            error.to_string().contains("`ntex` dependency to 4"),
+            "{error}"
+        );
+    };
+
+    assert_reported(
+        futures::executor::block_on(config().prepare())
+            .err()
+            .expect("preparation needs a Tokio runtime"),
+    );
+
+    let tokio = hive_router::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let prepare = || {
+        tokio
+            .block_on(config().prepare())
+            .expect("a Tokio host can prepare")
+    };
+    assert_reported(tokio.block_on(prepare().run()).unwrap_err());
+    assert_reported(
+        tokio
+            .block_on(prepare().run_until_shutdown(std::future::ready(())))
+            .unwrap_err(),
+    );
 }
 
 /// The header limit, 64 KiB by default, is the only bound on a `GET` target.
@@ -341,57 +406,103 @@ fn input_values_and_literals_reach_the_subgraph_as_the_client_wrote_them() {
     );
 }
 
-/// An open public subscription does not hold a graceful shutdown until its
-/// deadline (30 seconds by default).
+/// A router that serves subscriptions from a products subgraph that stays quiet.
+struct SubscriptionFixture {
+    products: LoopbackSubgraph,
+    router: TestRouter,
+    _endpoints: Box<dyn std::any::Any>,
+}
+
+impl SubscriptionFixture {
+    fn start(mode: &str) -> Self {
+        let products = LoopbackSubgraph::start(SubgraphKind::Products);
+        products.quiet.enabled.store(true, Ordering::Release);
+        let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+        let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+        let reviews_sdl = LoopbackSdl::start(REVIEWS);
+        let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+            "products",
+            products.endpoint(),
+            products_sdl.endpoint(),
+            authenticated_product_operations(false),
+        ));
+        let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+            "reviews",
+            reviews.endpoint(),
+            reviews_sdl.endpoint(),
+            Vec::new(),
+        ));
+        let mut router = TestRouter::spawn_authenticated_mode(
+            mode,
+            products.endpoint(),
+            reviews.endpoint(),
+            products_sdl.endpoint(),
+            reviews_sdl.endpoint(),
+            products_protocol.endpoint(),
+            reviews_protocol.endpoint(),
+        );
+        router.wait_until_ready();
+        Self {
+            products,
+            router,
+            _endpoints: Box::new((
+                reviews,
+                products_sdl,
+                reviews_sdl,
+                products_protocol,
+                reviews_protocol,
+            )),
+        }
+    }
+
+    fn connect(&self) -> TestWebSocket {
+        TestWebSocket::connect_at(self.router.address, "/api/graphql")
+    }
+}
+
+/// The test provider would accept this token, so an acknowledgement means the
+/// router handed it over.
+#[test]
+fn connection_init_refuses_a_bearer_outside_ascii() {
+    let fixture = SubscriptionFixture::start("auth-subscriptions");
+    let mut socket = fixture.connect();
+    socket.send_json(&json!({
+        "type": "connection_init",
+        "payload": {"authorization": "Bearer op\u{e9}rator"}
+    }));
+    let (opcode, payload) = read_websocket_frame(&mut socket.stream).expect("router reply");
+    assert_eq!(opcode, 0x8, "{}", String::from_utf8_lossy(&payload));
+    assert_eq!(u16::from_be_bytes([payload[0], payload[1]]), 4401);
+}
+
+/// Neither an open subscription nor a silent socket holds a graceful shutdown
+/// until its deadline (30 seconds by default).
 #[test]
 fn graceful_shutdown_ends_open_subscriptions() {
-    let products = LoopbackSubgraph::start(SubgraphKind::Products);
-    products.quiet.enabled.store(true, Ordering::Release);
-    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
-    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
-    let reviews_sdl = LoopbackSdl::start(REVIEWS);
-    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
-        "products",
-        products.endpoint(),
-        products_sdl.endpoint(),
-        authenticated_product_operations(false),
-    ));
-    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
-        "reviews",
-        reviews.endpoint(),
-        reviews_sdl.endpoint(),
-        Vec::new(),
-    ));
-    let mut router = TestRouter::spawn_authenticated_mode(
-        "auth-subscriptions-graceful",
-        products.endpoint(),
-        reviews.endpoint(),
-        products_sdl.endpoint(),
-        reviews_sdl.endpoint(),
-        products_protocol.endpoint(),
-        reviews_protocol.endpoint(),
-    );
-    router.wait_until_ready();
-    let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+    let fixture = SubscriptionFixture::start("auth-subscriptions-graceful");
+    let mut silent = fixture.connect();
+    silent.connection_init_bearer("product-events");
+    let mut socket = fixture.connect();
     socket.connection_init_bearer("product-events");
     socket.subscribe(
         "quiet",
         "subscription { productChanged(id: \"p1\") { id } }",
     );
+    let quiet = &fixture.products.quiet;
     wait_until("the subscription to reach its subgraph", || {
-        products.quiet.active.load(Ordering::Acquire) == 1
+        quiet.active.load(Ordering::Acquire) == 1
     });
 
     let started = Instant::now();
-    let mut child = lock_child(&router.child).take().unwrap();
+    let mut child = lock_child(&fixture.router.child).take().unwrap();
     // Closing stdin is the child's shutdown signal.
     drop(child.stdin.take());
     let status = child.wait().expect("graceful child should exit");
     let elapsed = started.elapsed();
     assert!(status.success());
     assert!(elapsed < TEST_TIMEOUT, "shutdown took {elapsed:?}");
-    println!("graceful shutdown with an open subscription took {elapsed:?}");
+    println!("graceful shutdown with open sockets took {elapsed:?}");
     wait_until("the upstream subscription to end", || {
-        products.quiet.active.load(Ordering::Acquire) == 0
+        quiet.active.load(Ordering::Acquire) == 0
     });
 }

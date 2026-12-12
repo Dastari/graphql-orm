@@ -940,9 +940,12 @@ async fn start_websocket(
     let sink = PublicWsSink::new(io.get_ref(), codec.clone());
     let service =
         create_connection_service(sink.clone(), gateway, permit, subprotocol.is_some()).await;
-    // The socket outlives this request, so the HTTP dispatcher and a graceful
-    // worker shutdown never wait for it. It has no transport keep-alive, and
-    // the client may stay silent; the router's own timers bound it instead.
+    // The dispatcher gets a task of its own, so the HTTP request ends here and
+    // its disconnect guard never drops a dispatcher that is still closing the
+    // upstream connection. Nothing else depends on this: a graceful shutdown
+    // takes as long, and releases as much, if the request awaits the socket.
+    // The socket has no transport keep-alive, and the client may stay silent;
+    // the router's own timers bound it instead.
     rt::spawn(async move {
         let _ = Dispatcher::new(io, codec, Pipeline::new((), service))
             .keepalive_timeout(Seconds::ZERO)
@@ -4282,6 +4285,35 @@ mod tests {
         assert_eq!(make(256), 256);
         assert_eq!(make(1024), 1024);
         assert_eq!(make(100_000), MAX_BRIDGE_QUEUE_CAPACITY);
+    }
+
+    /// Configuration stops at 64 KiB today. The codec must follow whatever is
+    /// configured, not Ntex's own 4 MiB message default.
+    #[test]
+    fn public_codec_takes_its_message_limit_from_the_configuration_alone() {
+        use hive_router::ntex::{
+            codec::{Decoder as _, Encoder as _},
+            util::{BytePageSize, BytePages, BytesMut},
+        };
+
+        let limit = 5 * 1024 * 1024;
+        let decode = |length: usize| {
+            let mut pages = BytePages::new(BytePageSize::default());
+            ntex_ws::Codec::new()
+                .set_client_mode()
+                .encode(ws::Message::Text("a".repeat(length).into()), &mut pages)
+                .unwrap();
+            let mut wire = BytesMut::with_capacity(pages.len());
+            while let Some(page) = pages.take() {
+                wire.extend_from_slice(&page.freeze());
+            }
+            public_codec(limit).decode(&mut wire)
+        };
+        assert!(matches!(decode(limit), Ok(Some(ws::Frame::Text(text))) if text.len() == limit));
+        assert!(matches!(
+            decode(limit + 1),
+            Err(ntex_ws::error::ProtocolError::Overflow)
+        ));
     }
 
     #[ntex::test]

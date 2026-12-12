@@ -73,6 +73,10 @@ pub(crate) fn listener_config(name: &'static str) -> SharedCfg {
 /// Dropping the handler here restores the earlier behaviour. The connection
 /// task is woken for the end of input and polls this future with it, so no
 /// timer is needed.
+///
+/// No request is exempt. A request header such as `Upgrade` must not decide
+/// this, and a WebSocket needs no exemption because its dispatcher runs on a
+/// task of its own.
 pub(crate) struct DisconnectGuard;
 
 impl<S, St> Middleware<S, St> for DisconnectGuard {
@@ -115,14 +119,8 @@ where
         request: WebRequest<()>,
         ctx: Ctx<'_, Self, St>,
     ) -> Result<Self::Res, Self::Error> {
-        // An upgraded connection belongs to its own dispatcher, which handles
-        // the disconnect and runs the subscription cleanup.
-        let connection = if request.head().upgrade() {
-            None
-        } else {
-            request.io().cloned()
-        };
-        let Some(connection) = connection else {
+        // Only a request that no connection carries has none.
+        let Some(connection) = request.io().cloned() else {
             return ctx.call(&self.service, request).await;
         };
         let mut handler = pin!(ctx.call(&self.service, request));
