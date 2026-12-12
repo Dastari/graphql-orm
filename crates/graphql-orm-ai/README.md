@@ -10,6 +10,24 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.405.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
+splits four more oversized internal modules (`providers/codex_app_server`,
+`provider_calls`, `orm_subscription_waits`, and `capability_delivery`) into thin
+Rust 2018+ module roots and cohesive private submodules with no effective
+visibility widened and no public Rust API, GraphQL SDL, persistence, or
+intended behavioral changes (#506). No function was split or rewritten and no
+helper was extracted; the edits beyond moves are module-internal `pub(super)`
+markers, import paths, doc-link targets, two re-export adjustments and the live
+Codex test paths in the provider-session guide, all listed in the migration
+guide. `tracing` events without an explicit target now report the new
+submodule path: the ignored-notification warning in `codex_app_server` reports
+`graphql_orm_ai::providers::codex_app_server::protocol_notifications`, and the
+four `claim_next` events in `orm_subscription_waits` report
+`graphql_orm_ai::orm_subscription_waits::claiming::claim_next`
+(`provider_calls` and `capability_delivery` emit none), so filters on an exact
+module path need updating while crate and module-prefix filters still match.
+See the [migration guide](MIGRATION.md#04040-to-04050-internal-module-decomposition-506).
+
 AI 0.404.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
 splits five more oversized internal modules (`orm_coordinator`,
 `providers/openai`, `orm_tools`, `orm_approvals`, and `orm_runs`) into thin Rust
