@@ -7,14 +7,19 @@ use super::pagination::PaginationConfig;
 use super::traits::{DatabaseFilter, Entity};
 use std::marker::PhantomData;
 
+/// SQL aggregate function rendered by [`render_aggregate_query`](super::render::render_aggregate_query).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AggregateFunction {
+    /// `COUNT`.
     Count,
+    /// `MAX`.
     Max,
+    /// `MIN`.
     Min,
 }
 
 impl AggregateFunction {
+    /// The SQL function name: `"COUNT"`, `"MAX"` or `"MIN"`.
     pub fn as_sql(self) -> &'static str {
         match self {
             Self::Count => "COUNT",
@@ -24,11 +29,18 @@ impl AggregateFunction {
     }
 }
 
+/// A single-aggregate query over one table, rendered by
+/// [`render_aggregate_query`](super::render::render_aggregate_query).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AggregateQuery {
+    /// Table name, rendered as a quoted identifier path.
     pub table: &'static str,
+    /// Aggregate to compute.
     pub function: AggregateFunction,
+    /// Aggregated column, spliced into the SQL as given and not quoted. `None` renders
+    /// `*`, which only `COUNT` accepts.
     pub column: Option<String>,
+    /// Optional `WHERE` filter.
     pub filter: Option<FilterExpression>,
 }
 

@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use super::super::query::{DatabaseEntity, Entity, EntityQuery, FromSqlRow};
 use super::super::{DefaultWriteBackend, OrmBackend, WriteBackend};
 use super::auth_context::DbAuthContext;

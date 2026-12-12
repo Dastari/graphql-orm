@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use super::super::dialect::DatabaseBackend;
 use super::decimal::DecimalDef;
 use super::metadata::{BackupValueKind, ColumnBackupPolicy, DeletePolicy, EntityMetadata};

@@ -4,8 +4,6 @@
 //! the server side. GraphQL clients receive only a stable code and a safe
 //! message unless an application deliberately maps additional extensions.
 
-#![deny(missing_docs)]
-
 use async_graphql::ErrorExtensions;
 use std::fmt;
 

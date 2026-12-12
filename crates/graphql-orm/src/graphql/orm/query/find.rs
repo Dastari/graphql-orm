@@ -21,6 +21,12 @@ impl<B: OrmBackend> PoolProvider<B> for PoolRef<'_, B> {
     }
 }
 
+/// Pool-bound read builder behind generated `find()` helpers for entity `T` with
+/// filter `W` and ordering `O`.
+/// It is a trusted repository read: it applies no entity, field or row read policy
+/// and passes no database authorization context. A page limit is checked against
+/// [`PaginationConfig::DEFAULT_MAX_LIMIT`] (or [`Self::with_max_limit`]) and is exact
+/// or refused, never reduced.
 pub struct FindQuery<'a, T, W, O, B: OrmBackend = DefaultBackend>
 where
     T: DatabaseEntity + FromSqlRow<B> + Clone + Send + Sync + 'static,
@@ -77,6 +83,7 @@ where
     T: DatabaseEntity + FromSqlRow<B> + Clone + Send + Sync + 'static,
     W: DatabaseFilter + Clone + Send + Sync + 'static,
 {
+    /// Start an unfiltered, unordered, unpaged read over `pool`.
     pub fn new(pool: &'a B::Pool) -> Self {
         Self {
             pool,
@@ -86,11 +93,15 @@ where
         }
     }
 
+    /// Add a filter. Repeated calls combine with `AND`. Predicates SQL cannot express are
+    /// re-checked in memory on the fetched rows.
     pub fn filter(mut self, filter: W) -> Self {
         self.query = self.query.filter_with_entity_matching(&filter);
         self
     }
 
+    /// Add an ordering term. Terms apply in call order. An invalid ordering makes the
+    /// fetch fail rather than this call.
     pub fn order_by(mut self, order: O) -> Self
     where
         O: DatabaseOrderBy,
@@ -154,6 +165,7 @@ where
         Ok(())
     }
 
+    /// Skip `offset` rows before the first returned row.
     pub fn offset(mut self, offset: i64) -> Self {
         let mut page = self.query.page.unwrap_or_default();
         page.offset = Some(offset);
@@ -161,6 +173,9 @@ where
         self
     }
 
+    /// Fetch every matching row, or at most [`Self::limit`] rows. A limit above the
+    /// maximum page limit fails with `PAGE_LIMIT_EXCEEDED` and a negative one with
+    /// `INVALID_INPUT`, before any SQL runs. Without a limit the read is unbounded.
     pub async fn fetch_all(self) -> crate::Result<Vec<T>> {
         self.check_limit()?;
         // The limit is checked above, so the read applies it exactly.
@@ -173,6 +188,8 @@ where
             .await
     }
 
+    /// [`Self::fetch_all`] on a caller-supplied SQLx executor (a pool, a connection or
+    /// a transaction).
     pub async fn fetch_all_on<'e, E>(self, executor: E) -> crate::Result<Vec<T>>
     where
         B: SqlxBackend,
@@ -184,10 +201,15 @@ where
             .await
     }
 
+    /// The first row [`Self::fetch_all`] returns, or `None`. It reads the whole result
+    /// the query selects, so set [`Self::limit`] to one when only one row is needed.
     pub async fn fetch_one(self) -> crate::Result<Option<T>> {
         Ok(self.fetch_all().await?.into_iter().next())
     }
 
+    /// The first row [`Self::fetch_all_on`] returns, or `None`. It reads the whole
+    /// result the query selects, so set [`Self::limit`] to one when only one row is
+    /// needed.
     pub async fn fetch_one_on<'e, E>(self, executor: E) -> crate::Result<Option<T>>
     where
         B: SqlxBackend,
@@ -202,10 +224,15 @@ where
             .next())
     }
 
+    /// Count the rows the filter selects, ignoring ordering and page. A filter with
+    /// in-memory predicates makes the count fetch and count every matching row.
     pub async fn count(self) -> crate::Result<i64> {
         self.query.count(&PoolRef { pool: self.pool }).await
     }
 
+    /// Count the non-`NULL` values of `column` among the rows the filter selects. An
+    /// unknown column fails with `sqlx::Error::ColumnNotFound`, and a filter with
+    /// in-memory predicates fails with a protocol error.
     pub async fn count_column(self, column: &str) -> crate::Result<i64>
     where
         T: DatabaseSchema,
@@ -215,6 +242,8 @@ where
             .await
     }
 
+    /// Largest value of `column` among the selected rows, or `None` when there are none
+    /// or every value is `NULL`. Errors are as for [`Self::count_column`].
     pub async fn max_i64(self, column: &str) -> crate::Result<Option<i64>>
     where
         T: DatabaseSchema,
@@ -224,6 +253,8 @@ where
             .await
     }
 
+    /// Smallest value of `column` among the selected rows, or `None` when there are none
+    /// or every value is `NULL`. Errors are as for [`Self::count_column`].
     pub async fn min_i64(self, column: &str) -> crate::Result<Option<i64>>
     where
         T: DatabaseSchema,
@@ -233,6 +264,8 @@ where
             .await
     }
 
+    /// Largest value of `column` among the selected rows as a float, or `None` when
+    /// there are none or every value is `NULL`. Errors are as for [`Self::count_column`].
     pub async fn max_f64(self, column: &str) -> crate::Result<Option<f64>>
     where
         T: DatabaseSchema,
@@ -242,6 +275,8 @@ where
             .await
     }
 
+    /// Smallest value of `column` among the selected rows as a float, or `None` when
+    /// there are none or every value is `NULL`. Errors are as for [`Self::count_column`].
     pub async fn min_f64(self, column: &str) -> crate::Result<Option<f64>>
     where
         T: DatabaseSchema,
@@ -251,6 +286,8 @@ where
             .await
     }
 
+    /// [`Self::count`] on a caller-supplied SQLx executor (a pool, a connection or a
+    /// transaction).
     pub async fn count_on<'e, E>(self, executor: E) -> crate::Result<i64>
     where
         B: SqlxBackend,
@@ -259,10 +296,14 @@ where
         self.query.count_on(executor).await
     }
 
+    /// Whether at least one row matches. It counts every matching row rather than
+    /// stopping at the first.
     pub async fn exists(self) -> crate::Result<bool> {
         Ok(self.count().await? > 0)
     }
 
+    /// [`Self::exists`] on a caller-supplied SQLx executor (a pool, a connection or a
+    /// transaction).
     pub async fn exists_on<'e, E>(self, executor: E) -> crate::Result<bool>
     where
         B: SqlxBackend,
@@ -272,6 +313,8 @@ where
     }
 }
 
+/// Pool-bound count of the rows of entity `T` that match filter `W`. A trusted
+/// repository read that applies no entity, field or row read policy.
 pub struct EntityCountQuery<'a, T, W, B: OrmBackend = DefaultBackend>
 where
     T: DatabaseEntity + FromSqlRow<B> + Clone + Send + Sync + 'static,
@@ -287,6 +330,7 @@ where
     T: DatabaseEntity + FromSqlRow<B> + Clone + Send + Sync + 'static,
     W: DatabaseFilter + Clone + Send + Sync + 'static,
 {
+    /// Start an unfiltered count over `pool`.
     pub fn new(pool: &'a B::Pool) -> Self {
         Self {
             pool,
@@ -295,15 +339,21 @@ where
         }
     }
 
+    /// Add a filter. Repeated calls combine with `AND`. Predicates SQL cannot express are
+    /// re-checked in memory on the fetched rows.
     pub fn filter(mut self, filter: &W) -> Self {
         self.query = self.query.filter_with_entity_matching(filter);
         self
     }
 
+    /// Count the matching rows. A filter with in-memory predicates makes the count fetch
+    /// and count every matching row.
     pub async fn count(self) -> crate::Result<i64> {
         self.query.count(&PoolRef { pool: self.pool }).await
     }
 
+    /// [`Self::count`] on a caller-supplied SQLx executor (a pool, a connection or a
+    /// transaction).
     pub async fn count_on<'e, E>(self, executor: E) -> crate::Result<i64>
     where
         B: SqlxBackend,
@@ -313,6 +363,8 @@ where
     }
 }
 
+/// Pool-bound count over a named table with typed filter `W`, without an entity. A
+/// trusted repository read that applies no read policy.
 pub struct CountQuery<'a, W, B: OrmBackend = DefaultBackend> {
     pool: &'a B::Pool,
     table: &'static str,
@@ -327,6 +379,8 @@ where
     B: OrmBackend,
     W: DatabaseFilter,
 {
+    /// Start an unfiltered count over `table`, which is quoted as an identifier path
+    /// when rendered.
     pub fn new(pool: &'a B::Pool, table: &'static str) -> Self {
         Self {
             pool,
@@ -338,6 +392,8 @@ where
         }
     }
 
+    /// Add a filter. Repeated calls combine with `AND`. Only the filter's SQL conditions
+    /// are used, so predicates SQL cannot express are not applied.
     pub fn filter(mut self, filter: &W) -> Self {
         self.filter_is_valid &= filter.validate().is_ok();
         let (conds, values) = filter.to_sql_conditions();
@@ -346,6 +402,8 @@ where
         self
     }
 
+    /// Count the matching rows. An invalid filter fails with `INVALID_INPUT` before any
+    /// SQL runs, and a missing count row fails with `sqlx::Error::RowNotFound`.
     pub async fn count(self) -> crate::Result<i64> {
         if !self.filter_is_valid {
             return Err(invalid_filter_input());
@@ -366,6 +424,8 @@ where
         B::try_get_i64(row, "count")
     }
 
+    /// [`Self::count`] on a caller-supplied SQLx executor (a pool, a connection or a
+    /// transaction).
     pub async fn count_on<'e, E>(self, executor: E) -> crate::Result<i64>
     where
         B: SqlxBackend,

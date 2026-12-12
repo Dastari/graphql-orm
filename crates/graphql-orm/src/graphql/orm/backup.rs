@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use super::{
     BackupValueKind, ColumnBackupPolicy, DatabaseBackend, EntityBackupDescriptor, EntityMetadata,
     GraphqlOrmSchemaSnapshot, OrmBackend, RuntimeDateTime, SqlValue,

@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use super::decimal::{DecimalDef, DecimalValue};
 use crate::temporal::{CalendarDate, CivilDateTime};
 

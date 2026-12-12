@@ -33,7 +33,22 @@ for historical context.
   `@transientInput` directive function now sits in a private module that carries
   the allow, because `async_graphql::TypeDirective` generates its items without
   doc comments; it is re-exported at its original path and its expansion and
-  SDL are unchanged. The exported SDL
+  SDL are unchanged. The rest of the public API is documented in the same
+  release: the pagination, loader, query builder and renderer modules
+  (`query/*`, `authorized_pagination/*`, `graphql::pagination`,
+  `graphql::loaders`), `execution`, `migrations`, `schema_manager`,
+  `runtime_relation`, `runtime_key_read`, `runtime_backup`, `search`, and the
+  `runtime-graphql` module tree (`graphql::runtime`). One crate-wide
+  `#![deny(missing_docs)]` in `lib.rs` replaces the per-module attributes and
+  the module-level `#![allow(missing_docs)]` in `graphql::federation`; the crate
+  passes it on `sqlite`, `postgres`, `mssql`, `mssql-rustls` and with every
+  optional feature enabled. `PageInfo`, `KeysetPageInput`, `AuthorizedScanInput`,
+  `ScanStatus` and `ScanPageInfo` carry the narrow allow and are described in
+  module documentation, like the filter types. The `@changedWhere`,
+  `@federation__authenticated` and `@federation__requiresScopes` directive
+  functions sit in private modules that carry the allow and are re-exported at
+  their original paths. A few struct-variant enums were reflowed onto
+  multiple lines so their fields can carry docs. The exported SDL
   (plain and Federation) is byte-identical before and after on `sqlite`,
   `postgres` and `mssql`, and the generated-surface comparison is unchanged.
   Version bump to `graphql-orm` / `graphql-orm-macros` `0.327.0` only; no API,

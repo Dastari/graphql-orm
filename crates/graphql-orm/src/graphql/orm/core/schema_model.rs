@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use super::metadata::{
     DeletePolicy, EntityMetadata, IndexMetadata, SearchIndexStrategy, SearchWeight,
     SpatialColumnDef,

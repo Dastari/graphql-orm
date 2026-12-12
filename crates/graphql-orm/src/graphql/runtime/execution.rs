@@ -15,9 +15,14 @@ use std::{
 /// All client-requested capabilities for one selected layer, before protected I/O.
 #[non_exhaustive]
 pub struct RuntimeReadCheck<'a> {
+    /// The validated runtime schema the layer belongs to.
     pub schema: &'a ValidatedRuntimeSchema,
+    /// The collection this layer reads.
     pub collection: &'a RuntimeCollectionHandle,
+    /// Stored fields the layer will read: every selected field plus those the order,
+    /// cursor and relations need. Empty for a [`RuntimeReadPurpose::RelationFilter`] layer.
     pub projection: &'a [RuntimeFieldHandle],
+    /// The client's validated filter for this layer, before any host grant is added.
     pub filter: Option<&'a RuntimePredicate>,
     /// Requested field handles and operators retained before predicate constant lowering.
     /// Names are eq/ne/lt/lte/gt/gte/contains/startsWith/endsWith/in/notIn/isNull/isNotNull,
@@ -25,11 +30,18 @@ pub struct RuntimeReadCheck<'a> {
     pub filter_operations: Vec<(&'a RuntimeFieldHandle, &'static str)>,
     /// Distinguish client ordering from trusted effective hidden-key ordering.
     pub requested_order: &'a [RuntimeOrderInput],
+    /// Whether the client supplied an `orderBy`; `false` means the order is the
+    /// collection's default.
     pub order_was_supplied: bool,
+    /// The effective total order, including primary-key tie-breakers the client did not
+    /// name.
     pub order: &'a RuntimeOrder,
     /// Explicit Boolean operators in the validated client input: and/or/not.
     pub logical_operators: Vec<&'static str>,
+    /// The relation through which this layer is reached from its parent layer, or
+    /// `None` for a root layer.
     pub relation: Option<&'a RuntimeRelationHandle>,
+    /// Whether the client selected `totalCount` (or another count) for this layer.
     pub include_count: bool,
     /// Formatted fields served through host projectors and their selected
     /// object fields. Each stored field also appears in `projection`.
@@ -96,6 +108,10 @@ pub struct RuntimeReadGrant {
     pub(super) predicate: Option<RuntimePredicate>,
 }
 impl RuntimeReadGrant {
+    /// Wrap an optional row predicate as a grant. `None` grants the layer with no
+    /// extra row restriction. A predicate must have been built for this layer's
+    /// schema and collection; otherwise the read fails with `invalid_filter`. It is
+    /// combined with the client's filter by logical AND.
     pub fn new(predicate: Option<RuntimePredicate>) -> Self {
         Self { predicate }
     }
@@ -138,6 +154,10 @@ pub trait RuntimeReadAuthority: Send + Sync + 'static {
         Box::pin(async move { decision.await.map(|()| RuntimeMutationRelease::Release) })
     }
 
+    /// Decide whether the check may proceed. Return a grant to allow the layer, or an
+    /// error to refuse it; the error becomes the layer's response and nothing is read.
+    /// Every field, operator, relation traversal, count and search in `check` must be
+    /// authorized here: the ORM adds no policy of its own to dynamic reads.
     fn authorize<'a>(
         &'a self,
         check: RuntimeReadCheck<'a>,
@@ -168,6 +188,11 @@ pub struct RuntimeGraphqlRequest<B: RuntimeReadBackend> {
     backend: PhantomData<B>,
 }
 impl<B: RuntimeReadBackend> RuntimeGraphqlRequest<B> {
+    /// Build trusted request data for a schema with the given `fingerprint`. Executing
+    /// against a module whose schema fingerprint differs fails. `authority` decides
+    /// every read, `auth` is the database authorization context applied to the reads
+    /// (if any), and `budget` bounds the work. Cursor scope, projection context and
+    /// mutation settings are added with the `with_*` builders.
     pub fn new(
         fingerprint: SchemaFingerprint,
         authority: Arc<dyn RuntimeReadAuthority>,

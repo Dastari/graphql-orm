@@ -294,6 +294,8 @@ where
     B: OrmBackend,
     P: ReadProjection<B>,
 {
+    /// Start a read of projection `P` through `db` with no filter, ordering, limit or
+    /// authorization context.
     pub fn new(db: &'a crate::db::Database<B>) -> Self {
         Self {
             db,
@@ -308,11 +310,15 @@ where
         self
     }
 
+    /// Add a filter. Repeated calls combine with `AND`. An invalid filter, or one that
+    /// needs full-entity in-memory evaluation, is not reported here: the fetch fails.
     pub fn filter(mut self, filter: P::Filter) -> Self {
         self.state = self.state.filter(filter);
         self
     }
 
+    /// Add an ordering term. Calls compose in call order and an invalid ordering
+    /// fails the fetch. With none, the entity's default sort applies.
     pub fn order_by(mut self, order: P::Order) -> Self {
         self.state = self.state.order_by(order);
         self
@@ -379,6 +385,15 @@ where
         self
     }
 
+    /// Fetch every matching row. With [`Self::limit`] set, at most that many rows are
+    /// read; without it, more matching rows than the database's maximum page limit
+    /// fail with `PAGE_LIMIT_EXCEEDED`, and a limit above that maximum fails the same
+    /// way.
+    /// The read is checked first: the caller needs read access to the entity and to
+    /// every projected field, and the entity's SQL read visibility is added to the
+    /// filter. A row policy that needs the full entity cannot be evaluated on a
+    /// projection, so the read is refused in that case instead of returning
+    /// unchecked rows.
     pub async fn fetch_all(self) -> crate::Result<Vec<P>> {
         let visibility =
             ensure_projection_access::<P, B>(super::super::core::PolicyView::of(self.db)).await?;
@@ -404,6 +419,8 @@ where
         ProjectionQueryState::<P, B>::decode(rows)
     }
 
+    /// Fetch the first matching row in sort order, or `None`. Reads at most one row and
+    /// applies the same access and visibility checks as [`Self::fetch_all`].
     pub async fn fetch_first(self) -> crate::Result<Option<P>> {
         let visibility =
             ensure_projection_access::<P, B>(super::super::core::PolicyView::of(self.db)).await?;
@@ -430,6 +447,10 @@ where
             .next())
     }
 
+    /// Fetch the one matching row, or `None` when none match. It reads up to two rows,
+    /// ignoring [`Self::limit`] and the maximum page limit, and fails with a protocol
+    /// error when more than one matches. It applies the same access and visibility
+    /// checks as [`Self::fetch_all`].
     pub async fn fetch_optional_one(self) -> crate::Result<Option<P>> {
         let visibility =
             ensure_projection_access::<P, B>(super::super::core::PolicyView::of(self.db)).await?;
@@ -484,11 +505,15 @@ where
         }
     }
 
+    /// Add a filter. Repeated calls combine with `AND`. An invalid filter, or one that
+    /// needs full-entity in-memory evaluation, is not reported here: the fetch fails.
     pub fn filter(mut self, filter: P::Filter) -> Self {
         self.state = self.state.filter(filter);
         self
     }
 
+    /// Add an ordering term. Calls compose in call order and an invalid ordering
+    /// fails the fetch. With none, the entity's default sort applies.
     pub fn order_by(mut self, order: P::Order) -> Self {
         self.state = self.state.order_by(order);
         self
@@ -579,14 +604,25 @@ where
         ProjectionQueryState::<P, B>::decode(rows)
     }
 
+    /// Fetch every matching row inside the transaction. With a limit set, at most that
+    /// many rows are read; without one, more matching rows than the database's maximum
+    /// page limit fail with `PAGE_LIMIT_EXCEEDED`, and a limit above that maximum fails
+    /// the same way. Access, field and visibility checks are the same as for
+    /// [`ProjectionQuery::fetch_all`].
     pub async fn fetch_all(self) -> crate::Result<Vec<P>> {
         self.fetch(ProjectionRead::All).await
     }
 
+    /// Fetch the first matching row inside the transaction, or `None`. Reads at most
+    /// one row; checks are the same as for [`ProjectionQuery::fetch_all`].
     pub async fn fetch_first(self) -> crate::Result<Option<P>> {
         Ok(self.fetch(ProjectionRead::First).await?.into_iter().next())
     }
 
+    /// Fetch the one matching row inside the transaction, or `None`. It reads up to two
+    /// rows, ignoring the limit and the maximum page limit, and fails with a protocol
+    /// error when more than one matches; checks are the same as for
+    /// [`ProjectionQuery::fetch_all`].
     pub async fn fetch_optional_one(self) -> crate::Result<Option<P>> {
         let mut values = self.fetch(ProjectionRead::OptionalOne).await?;
         if values.len() > 1 {

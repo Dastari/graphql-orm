@@ -32,6 +32,24 @@ path) so its macro-generated items can carry the exemption; the generated code
 and the directive's SDL are unchanged. Hosts that vendor or re-export these
 types need not change anything.
 
+The same release documents the remaining public API: the pagination, loader,
+query builder and renderer modules (`query/*`, `authorized_pagination/*`,
+`graphql::pagination`, `graphql::loaders`), `execution`, `migrations`,
+`schema_manager`, `runtime_relation`, `runtime_key_read`, `runtime_backup`,
+`search`, and the `runtime-graphql` module tree. A single crate-wide
+`#![deny(missing_docs)]` in `lib.rs` now replaces the per-module attributes and
+the `#![allow(missing_docs)]` in `graphql::federation`; it holds on `sqlite`,
+`postgres`, `mssql`, `mssql-rustls` and with every optional feature enabled. The
+GraphQL types `PageInfo`, `KeysetPageInput`, `AuthorizedScanInput`, `ScanStatus`
+and `ScanPageInfo` are exempted item by item and described in module
+documentation, as the filter types are. The `@changedWhere`,
+`@federation__authenticated` and `@federation__requiresScopes` directive
+functions moved into private modules (re-exported at the same public paths) so
+their macro-generated items can carry the exemption; their generated code and
+SDL are unchanged. Hosts need not change anything. Hosts that build with
+`#![deny(missing_docs)]` of their own are not affected: the lint only covers
+this crate.
+
 ## 0.325.1: document database client TLS key exchange (#1467)
 
 **No action** in `graphql-orm` / `graphql-orm-macros` `0.325.1`. This release

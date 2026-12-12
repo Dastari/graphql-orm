@@ -874,12 +874,21 @@ pub(crate) fn scan_budget_exhausted() -> sqlx::Error {
     ))
 }
 
+/// A resolved page window: how many rows to return and how many to skip.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaginationRequest {
+    /// Maximum rows to return; `None` adds no `LIMIT`.
     pub limit: Option<i64>,
+    /// Rows to skip before the first returned row. A negative value is treated as zero
+    /// when the clause is rendered.
     pub offset: i64,
 }
 
+/// Query-safety limits applied to a generated GraphQL schema builder, by
+/// [`SchemaLimits::apply`]. [`Default`] sets depth
+/// [`DEFAULT_MAX_DEPTH`](Self::DEFAULT_MAX_DEPTH) and complexity
+/// [`DEFAULT_MAX_COMPLEXITY`](Self::DEFAULT_MAX_COMPLEXITY); `None` disables that
+/// check.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SchemaLimits {
     /// Maximum GraphQL query depth applied by generated `schema_builder` helpers.

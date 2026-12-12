@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::super::query::{Entity, FromSqlRow};
 use super::super::{DefaultBackend, OrmBackend};

@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 //! Static GraphQL filter input types shared by generated entity filters and resolvers.
 //!
 //! Generated entity filters embed these types for scalar columns: [`StringFilter`],

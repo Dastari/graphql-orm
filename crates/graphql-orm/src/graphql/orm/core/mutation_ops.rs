@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use super::super::query::{DatabaseFilter, Entity, FromSqlRow};
 use super::super::{DefaultWriteBackend, WriteBackend};
 use super::mutation_context::MutationContext;

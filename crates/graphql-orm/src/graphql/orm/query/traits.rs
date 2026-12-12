@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 //! Entity, filter, ordering and pool traits behind the generated query builders, plus the
 //! shared ordering and change enums.
 //!

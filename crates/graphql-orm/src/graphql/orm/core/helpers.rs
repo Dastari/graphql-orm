@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use super::super::query::Entity;
 use super::decimal::{DecimalDef, DecimalValue};
 use super::metadata::EntityMetadata;

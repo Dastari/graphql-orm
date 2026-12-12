@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 //! Validated, backend-neutral runtime read execution.
 //!
 //! Every executable request is derived from fingerprint-bound runtime schema

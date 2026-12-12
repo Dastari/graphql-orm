@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 #[cfg(feature = "_mssql")]
 use super::mssql_identifier_tables::{MSSQL_IDENTIFIER_PART, MSSQL_IDENTIFIER_START};
 

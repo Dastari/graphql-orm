@@ -10,13 +10,18 @@ pub struct FuzzyMatcher {
     threshold: f64,
 }
 
+/// One item kept by a [`FuzzyMatcher`] with its score.
 #[derive(Clone, Debug)]
 pub struct MatchResult<T> {
+    /// The matched item.
     pub entity: T,
+    /// `1.0` when the candidate text contains the query, otherwise `0.0`.
     pub score: f64,
 }
 
 impl FuzzyMatcher {
+    /// A matcher for `query`, compared case-insensitively. The threshold starts at
+    /// `0.0`, which keeps every item; see [`Self::with_threshold`].
     pub fn new(query: &str) -> Self {
         Self {
             query: query.to_lowercase(),
@@ -24,11 +29,18 @@ impl FuzzyMatcher {
         }
     }
 
+    /// Keep only items whose score is at least `threshold`. Scores are `0.0` or `1.0`,
+    /// so any threshold above `0.0` keeps matches only, while the default `0.0` keeps
+    /// every item.
     pub fn with_threshold(mut self, threshold: f64) -> Self {
         self.threshold = threshold;
         self
     }
 
+    /// Score each item by the text `extract` returns and keep those at or above the
+    /// threshold, in input order. An item scores `1.0` when its text, lowercased,
+    /// contains the lowercased query and `0.0` otherwise, including when `extract`
+    /// returns `None`. This is a substring test, not a similarity measure.
     pub fn filter_and_score<T, F>(&self, items: Vec<T>, extract: F) -> Vec<MatchResult<T>>
     where
         F: Fn(&T) -> Option<&str>,
@@ -91,6 +103,8 @@ pub fn ends_with_like_pattern(value: &str) -> String {
     format!("%{}", escape_like_pattern(value))
 }
 
+/// The `LIKE` pattern used to find candidate rows for a value: the same as
+/// [`contains_like_pattern`], so `value` is matched as an escaped substring.
 pub fn generate_candidate_pattern(value: &str) -> String {
     contains_like_pattern(value)
 }
@@ -374,6 +388,13 @@ pub fn count_placeholders_for(backend: DatabaseBackend, clause: &str) -> usize {
     super::super::dialect::placeholder_spans(backend, clause).len()
 }
 
+/// Render `filter` to a SQL condition, appending its bind values to `bind_values`
+/// and advancing `next_index` (the next 1-based placeholder number) by the number
+/// consumed. Raw and trusted fragments have their placeholders rebased; children of
+/// `And` and `Or` are parenthesized and joined in a balanced tree, so long lists
+/// stay shallow. An empty `And` renders empty, a child rendering nothing is dropped
+/// from an `And` and counts as true in an `Or`, and an empty `Or` renders `1 = 0`.
+/// The result is empty when nothing restricts the rows.
 pub fn render_filter_expression(
     dialect: DatabaseBackend,
     filter: &FilterExpression,

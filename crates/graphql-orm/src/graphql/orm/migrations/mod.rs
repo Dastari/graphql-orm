@@ -96,6 +96,10 @@ fn is_internal_graphql_orm_table(table_name: &str) -> bool {
     table_name.starts_with("__graphql_orm_") || table_name == "spatial_ref_sys"
 }
 
+/// Read the live schema behind `provider` into a [`SchemaModel`] through the
+/// backend `B`. Tables the ORM owns (names starting with `__graphql_orm_`) and
+/// `spatial_ref_sys` are left out, as is each backend's own system catalog.
+/// Propagates the database error if reading the catalog fails.
 pub async fn introspect_schema<B, P>(provider: &P) -> crate::Result<SchemaModel>
 where
     B: IntrospectionBackend,

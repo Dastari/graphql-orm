@@ -16,10 +16,23 @@ pub enum RuntimeCursorProfile {
 /// Bounds checked before decoding and after every host provider call.
 #[derive(Clone, Copy, Debug)]
 pub struct RuntimeCursorProtectionLimits {
+    /// Largest plaintext cursor envelope, in bytes, that may be sealed or that `open`
+    /// may return. Sealing a longer envelope fails with `cursor_key_too_large`; a
+    /// longer opened plaintext is rejected as `invalid_cursor`. Sealed ciphertext may
+    /// exceed this by at most `max_overhead_bytes`.
     pub max_plaintext_bytes: usize,
+    /// Longest key identifier, in bytes. Identifiers must be non-empty and contain only
+    /// ASCII letters, digits, `_` and `-`.
     pub max_key_id_bytes: usize,
+    /// Longest canonical associated-data buffer, in bytes, that the ORM builds for a
+    /// cursor context. A context that would exceed it is rejected as `invalid_cursor`.
     pub max_associated_data_bytes: usize,
+    /// Most bytes the provider's ciphertext may add beyond the plaintext length
+    /// (nonce, tag and framing). A larger result is rejected as `invalid_cursor`.
     pub max_overhead_bytes: usize,
+    /// Longest complete `gormgqlc1.<key_id>.<ciphertext>` token, in bytes. A longer
+    /// token is rejected before decoding when opened and with `cursor_key_too_large`
+    /// when sealing.
     pub max_token_bytes: usize,
 }
 impl Default for RuntimeCursorProtectionLimits {
@@ -38,6 +51,9 @@ impl Default for RuntimeCursorProtectionLimits {
 #[derive(Clone)]
 pub struct RuntimeCursorAudience(String);
 impl RuntimeCursorAudience {
+    /// Create an audience from a trusted host namespace. Errors with
+    /// `invalid_composition` if `value` is empty or longer than 1024 bytes; the value
+    /// is otherwise not interpreted.
     pub fn new(value: impl Into<String>) -> Result<Self, RuntimeGraphqlError> {
         let value = value.into();
         if value.is_empty() || value.len() > 1024 {
@@ -106,6 +122,9 @@ pub struct RuntimeSealedCursor {
     ciphertext: Vec<u8>,
 }
 impl RuntimeSealedCursor {
+    /// Frame a provider result. Errors with [`RuntimeCursorProtectionError::InvalidCursor`]
+    /// if `key_id` breaks the key-identifier rules in `limits`, or if `ciphertext` is
+    /// empty or longer than `max_plaintext_bytes + max_overhead_bytes`.
     pub fn new(
         key_id: impl Into<String>,
         ciphertext: Vec<u8>,
@@ -141,6 +160,8 @@ impl fmt::Debug for RuntimeSealedCursor {
 /// Provider errors deliberately cannot carry crypto or plaintext diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeCursorProtectionError {
+    /// The token is malformed, over a bound, or failed authentication, including a
+    /// cursor opened under a different context.
     InvalidCursor,
     /// Unknown/retired key, expired token, or unavailable provider.
     CursorUnavailable,
@@ -170,12 +191,20 @@ impl From<RuntimeCursorProtectionError> for RuntimeGraphqlError {
 /// `open` uses a bounded allowed key ring and authenticates before returning.
 /// The host must honor all supplied bounds; no callback error permits fallback.
 pub trait RuntimeCursorProtector: Send + Sync + 'static {
+    /// Encrypt and authenticate the complete `plaintext` under `context`, honouring
+    /// `limits`, and return the sealed key label and ciphertext. Errors must not carry
+    /// plaintext or crypto detail.
     fn seal<'a>(
         &'a self,
         context: &'a RuntimeCursorContext,
         plaintext: &'a str,
         limits: RuntimeCursorProtectionLimits,
     ) -> BoxFuture<'a, Result<RuntimeSealedCursor, RuntimeCursorProtectionError>>;
+    /// Authenticate and decrypt `ciphertext` under `context` with the key named by
+    /// `key_id`, honouring `limits`, and return the plaintext only if authentication
+    /// succeeds. Must return [`RuntimeCursorProtectionError::CursorUnavailable`] for an
+    /// unknown or retired key and [`RuntimeCursorProtectionError::InvalidCursor`] for a
+    /// failed authentication.
     fn open<'a>(
         &'a self,
         context: &'a RuntimeCursorContext,

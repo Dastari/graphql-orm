@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 //! Schema-bound, single-record writes on an ORM-owned pinned transaction.
 use super::runtime_query::{placeholder, value_bind};
 use super::*;

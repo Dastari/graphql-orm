@@ -96,6 +96,10 @@ fn parse_postgres_geometry_type(sql_type: &str) -> Option<SpatialColumnDef> {
     Some(SpatialColumnDef::geometry(geometry_type, srid))
 }
 
+/// Read the live PostgreSQL schema behind `provider` into a legacy
+/// [`SchemaModel`]. The ORM's internal `__graphql_orm_*` tables are left out.
+/// Acquires one pool connection and only reads the catalog; propagates the
+/// database error if the connection or any catalog query fails.
 pub async fn introspect_postgres_schema(
     provider: &impl PoolProvider<crate::graphql::orm::PostgresBackend>,
 ) -> crate::Result<SchemaModel> {

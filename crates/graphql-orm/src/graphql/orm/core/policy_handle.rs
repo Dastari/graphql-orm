@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use super::super::OrmBackend;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::super::query::Entity;

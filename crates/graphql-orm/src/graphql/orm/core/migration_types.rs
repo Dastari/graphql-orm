@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use super::super::dialect::DatabaseBackend;
 use super::metadata::IndexMetadata;
 use super::schema_model::{

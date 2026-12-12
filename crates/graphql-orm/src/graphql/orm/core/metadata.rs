@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 //! Static entity, column, index, relation, search and spatial metadata emitted by the entity
 //! derive and consumed by schema planning, backup and runtime conversion.
 //!

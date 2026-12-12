@@ -76,11 +76,13 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   types, the core ORM runtime modules (`helpers`, `metadata`,
   `migration_types`, `mutation_*`, `policies`, `schema_model`,
   `schema_snapshot`, `transient_input`) and the runtime schema, query and
-  mutation, backup, dialect and query-trait modules, and enforces
-  `#![deny(missing_docs)]` on them. GraphQL filter, backup-metadata, ordering
-  and change-action types are exempted individually so no doc comment reaches
-  the SDL; the exported SDL is byte-identical on `sqlite`, `postgres` and
-  `mssql`. No API, SDL, schema or behavior change.
+  mutation, backup, dialect and query-trait modules, then the remaining
+  pagination, loader, query-builder, execution, migration, relation, search
+  and `runtime-graphql` modules, and enforces one crate-wide
+  `#![deny(missing_docs)]`. GraphQL filter, backup-metadata, ordering,
+  change-action, pagination and scan types are exempted individually so no doc
+  comment reaches the SDL; the exported SDL is byte-identical on `sqlite`,
+  `postgres` and `mssql`. No API, SDL, schema or behavior change.
   [Migration](../../MIGRATION.md#03270-document-the-core-orm-api-and-enforce-missing_docs-545)
 
 - **No action** (AI 0.403.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,

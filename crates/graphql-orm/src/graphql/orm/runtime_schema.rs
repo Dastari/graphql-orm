@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 //! Owned, backend-neutral runtime schema IR.
 //!
 //! This module lets a host load collection definitions from a durable catalog at runtime and

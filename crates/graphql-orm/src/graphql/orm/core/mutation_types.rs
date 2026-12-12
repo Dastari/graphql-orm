@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use super::super::query::ChangeAction;
 use super::metadata::EntityMetadata;
 use super::sql_value::SqlValue;

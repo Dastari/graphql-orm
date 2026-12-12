@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 /// The server-side source of a principal-bound upsert conflict key.
 ///
 /// An entity that declares

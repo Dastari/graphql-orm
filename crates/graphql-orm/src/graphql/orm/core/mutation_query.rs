@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use super::super::query::{
     DatabaseEntity, DatabaseFilter, DatabaseOrderBy, Entity, EntityQuery, FromSqlRow,
 };

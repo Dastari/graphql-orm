@@ -13,9 +13,10 @@ supersedes: []
 Version 0.327.0 documents the public filter types, the core runtime modules
 (`helpers`, `metadata`, `migration_types`, `mutation_*`, `policies`,
 `schema_model`, `schema_snapshot`, `transient_input`) and the runtime schema,
-query and mutation, backup, dialect and query-trait modules, and denies
-`missing_docs` in them (#545; documentation and lint attributes only, no API,
-SDL or behavior change).
+query and mutation, backup, dialect and query-trait modules, the pagination,
+loader, query-builder, execution, migration, relation, search and
+`runtime-graphql` modules, and denies `missing_docs` crate-wide (#545;
+documentation and lint attributes only, no API, SDL or behavior change).
 
 Version 0.325.1 documents the current database client TLS key-exchange posture:
 `postgres` (SQLx rustls with `ring`) and `mssql-rustls` (Tiberius rustls with

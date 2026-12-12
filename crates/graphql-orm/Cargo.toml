@@ -12,7 +12,6 @@ publish = false
 # The allocator and SQLite limit integration tests require unsafe code.
 # Cargo applies workspace lints to all targets, so keep their exceptions
 # local and forbid unsafe code in the library and build script.
-# Library modules opt in to missing_docs as their public API documentation is completed (#545).
 [lints.rust]
 unsafe_code = "deny"
 

@@ -895,6 +895,14 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
     }
 }
 
+/// Compare the live schema `current` with the declared schema `target` and report
+/// every difference as diagnostics, without a database. Missing tables, columns and
+/// indexes, missing extensions (`backend` `"postgres"`), and primary-key, type and
+/// nullability mismatches are errors; tables and columns the target does not declare
+/// are warnings. A policy that forbids entity writes adds an informational diagnostic
+/// per table with non-key columns. `backend` is the dialect name (`"sqlite"`, `"postgres"` or
+/// `"mssql"`) and selects dialect-specific comparison. The report carries the stable
+/// hashes of both schemas.
 pub fn validate_schema_models(
     backend: &'static str,
     policy: SchemaPolicy,
