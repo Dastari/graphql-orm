@@ -55,6 +55,10 @@ where
         self.apply_in_memory_filtering(rows, pagination_config, false)
     }
 
+    /// [`Self::fetch_all`] that also passes `auth` to the database as its authorization
+    /// context (for database-level policies such as row-level security). Like
+    /// `fetch_all` it applies no entity, field or row read policy of its own, and the
+    /// same exact-or-refused page limit rules apply.
     pub async fn fetch_all_with_auth<P>(
         &self,
         provider: &P,
@@ -117,6 +121,9 @@ where
         self.apply_in_memory_filtering(rows, pagination, false)
     }
 
+    /// The first row [`Self::fetch_all`] returns, or `None`. It reads the whole result
+    /// the query selects, so give the query a page limit of one when only one row is
+    /// needed.
     pub async fn fetch_one<P>(&self, provider: &P) -> crate::Result<Option<T>>
     where
         P: PoolProvider<B> + ?Sized,
@@ -124,6 +131,9 @@ where
         Ok(self.fetch_all(provider).await?.into_iter().next())
     }
 
+    /// The first row [`Self::fetch_all_with_auth`] returns, or `None`. It reads the
+    /// whole result the query selects, so give the query a page limit of one when only
+    /// one row is needed.
     pub async fn fetch_one_with_auth<P>(
         &self,
         provider: &P,
@@ -139,6 +149,9 @@ where
             .next())
     }
 
+    /// The first row [`Self::fetch_all_on`] returns, or `None`. It reads the whole
+    /// result the query selects, so give the query a page limit of one when only one row
+    /// is needed.
     pub async fn fetch_one_on<'e, E>(&self, executor: E) -> crate::Result<Option<T>>
     where
         B: SqlxBackend,
@@ -147,6 +160,10 @@ where
         Ok(self.fetch_all_on(executor).await?.into_iter().next())
     }
 
+    /// Count the rows the filter selects, ignoring ordering and the page. A query with
+    /// in-memory filtering cannot count in SQL, so it fetches every matching row and
+    /// counts them. Applies no entity, field or row read policy. Fails with
+    /// `sqlx::Error::RowNotFound` if the database returns no count row.
     pub async fn count<P>(&self, provider: &P) -> crate::Result<i64>
     where
         P: PoolProvider<B> + ?Sized,
@@ -164,6 +181,11 @@ where
         B::try_get_i64(row, "count")
     }
 
+    /// Count the rows whose `column` is not `NULL` among those the filter selects.
+    /// `column` names a column or Rust field of `T` and is quoted by the ORM; an unknown
+    /// one fails with `sqlx::Error::ColumnNotFound`. Fails with a protocol error for a
+    /// filter that needs in-memory evaluation. Applies no entity, field or row read
+    /// policy.
     pub async fn count_column<P>(&self, provider: &P, column: &str) -> crate::Result<i64>
     where
         P: PoolProvider<B> + ?Sized,
@@ -178,6 +200,9 @@ where
         B::try_get_i64(row, "__gom_aggregate")
     }
 
+    /// Largest value of `column` over the rows the filter selects, or `None` when there
+    /// are none or every value is `NULL`. Column resolution and errors are as for
+    /// [`Self::count_column`].
     pub async fn max_i64<P>(&self, provider: &P, column: &str) -> crate::Result<Option<i64>>
     where
         P: PoolProvider<B> + ?Sized,
@@ -187,6 +212,9 @@ where
             .await
     }
 
+    /// Smallest value of `column` over the rows the filter selects, or `None` when there
+    /// are none or every value is `NULL`. Column resolution and errors are as for
+    /// [`Self::count_column`].
     pub async fn min_i64<P>(&self, provider: &P, column: &str) -> crate::Result<Option<i64>>
     where
         P: PoolProvider<B> + ?Sized,
@@ -196,6 +224,9 @@ where
             .await
     }
 
+    /// Largest value of `column` over the rows the filter selects as a float, or `None`
+    /// when there are none or every value is `NULL`. Column resolution and errors are as
+    /// for [`Self::count_column`].
     pub async fn max_f64<P>(&self, provider: &P, column: &str) -> crate::Result<Option<f64>>
     where
         P: PoolProvider<B> + ?Sized,
@@ -205,6 +236,9 @@ where
             .await
     }
 
+    /// Smallest value of `column` over the rows the filter selects as a float, or `None`
+    /// when there are none or every value is `NULL`. Column resolution and errors are as
+    /// for [`Self::count_column`].
     pub async fn min_f64<P>(&self, provider: &P, column: &str) -> crate::Result<Option<f64>>
     where
         P: PoolProvider<B> + ?Sized,
@@ -252,6 +286,8 @@ where
         B::try_get_optional_f64(row, "__gom_aggregate")
     }
 
+    /// [`Self::count`] that also passes `auth` to the database as its authorization
+    /// context. It applies no entity, field or row read policy of its own.
     pub async fn count_with_auth<P>(
         &self,
         provider: &P,
@@ -278,6 +314,8 @@ where
         B::try_get_i64(row, "count")
     }
 
+    /// [`Self::count_column`] that also passes `auth` to the database as its
+    /// authorization context. It applies no entity, field or row read policy of its own.
     pub async fn count_column_with_auth<P>(
         &self,
         provider: &P,
@@ -299,6 +337,8 @@ where
         B::try_get_i64(row, "__gom_aggregate")
     }
 
+    /// [`Self::max_i64`] that also passes `auth` to the database as its authorization
+    /// context. It applies no entity, field or row read policy of its own.
     pub async fn max_i64_with_auth<P>(
         &self,
         provider: &P,
@@ -313,6 +353,8 @@ where
             .await
     }
 
+    /// [`Self::min_i64`] that also passes `auth` to the database as its authorization
+    /// context. It applies no entity, field or row read policy of its own.
     pub async fn min_i64_with_auth<P>(
         &self,
         provider: &P,
@@ -349,6 +391,9 @@ where
         B::try_get_optional_i64(row, "__gom_aggregate")
     }
 
+    /// [`Self::count`] on a caller-supplied SQLx executor (a pool, a connection or a
+    /// transaction). A query with in-memory filtering fetches and counts every matching
+    /// row.
     pub async fn count_on<'e, E>(&self, executor: E) -> crate::Result<i64>
     where
         B: SqlxBackend,
@@ -429,6 +474,14 @@ where
         Ok(config)
     }
 
+    /// Read one offset page as a [`Connection`], with the exact total count of matching
+    /// rows. Edge cursors are offset positions, not keyset cursors, and
+    /// `has_next_page` is `offset + returned rows < total`.
+    /// The page limit is exact or refused: a [`Self::paginate`] limit above the
+    /// maximum page limit fails with `PAGE_LIMIT_EXCEEDED` and a negative one with
+    /// `INVALID_INPUT`, and an offset above the provider's maximum page offset fails
+    /// with `PAGE_LIMIT_EXCEEDED`. An omitted limit uses the default limit. Applies no
+    /// entity, field or row read policy; generated resolvers apply those first.
     pub async fn fetch_connection<P>(&self, provider: &P) -> crate::Result<Connection<T>>
     where
         P: PoolProvider<B> + ?Sized,
@@ -635,6 +688,9 @@ where
         })
     }
 
+    /// [`Self::fetch_connection`] that also passes `auth` to the database as its
+    /// authorization context. It applies no entity, field or row read policy of its own,
+    /// and the same exact-or-refused page limit and offset rules apply.
     pub async fn fetch_connection_with_auth<P>(
         &self,
         provider: &P,

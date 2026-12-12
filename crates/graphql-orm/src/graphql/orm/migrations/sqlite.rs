@@ -229,6 +229,10 @@ async fn sqlite_retention_context_is_valid(
     Ok(valid_column && rows == 0)
 }
 
+/// Read the live SQLite schema behind `provider` into a legacy [`SchemaModel`].
+/// SQLite's own `sqlite_*` tables, the ORM's internal `__graphql_orm_*` tables and
+/// `spatial_ref_sys` are left out. Propagates the database error if reading the
+/// catalog fails.
 pub async fn introspect_sqlite_schema(
     provider: &impl PoolProvider<crate::graphql::orm::SqliteBackend>,
 ) -> crate::Result<SchemaModel> {

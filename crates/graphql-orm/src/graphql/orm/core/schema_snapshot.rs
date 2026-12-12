@@ -5,8 +5,15 @@ use super::migration_types::{MigrationPlan, MigrationRisk, PlannedMigrationStep}
 use super::schema_model::{RlsSchemaModel, SchemaModel, TableModel};
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Backup-relevant description of one entity: its table, key, columns and foreign-key
+/// dependencies.
+///
+/// Only entities with backup enabled have a descriptor. Hosts serialize descriptors into backup
+/// manifests.
 pub struct EntityBackupDescriptor {
+    /// Rust entity type name.
     pub entity_name: String,
+    /// Physical table name.
     pub table_name: String,
     /// The first (or only) primary-key column.
     pub primary_key_column: String,
@@ -17,41 +24,65 @@ pub struct EntityBackupDescriptor {
     /// Whether this entity's append-only enforcement supports bounded purge.
     #[serde(default)]
     pub retention_purge: bool,
+    /// Position in a backup export. Entities with a lower value export first. Defaults to [`Self::restore_order`].
     pub export_order: i32,
+    /// Position in a restore. Defaults to ten times the entity's rank in a dependency order that puts referenced tables first; a dependency cycle is cut, not reported.
     pub restore_order: i32,
+    /// Every column of the entity, including those a backup policy excludes.
     pub columns: Vec<ColumnBackupDescriptor>,
+    /// Foreign keys to other entities that the schema emits.
     pub dependencies: Vec<EntityDependencyDescriptor>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Backup-relevant description of one column.
 pub struct ColumnBackupDescriptor {
+    /// Physical column name, without identifier quoting.
     pub column_name: String,
+    /// Rust field name on the entity.
     pub rust_field_name: String,
+    /// Logical value type that selects how a value is read, encoded and bound.
     pub logical_type: BackupValueKind,
     /// Exact storage definition for [`BackupValueKind::Decimal`].
     #[serde(default)]
     pub decimal: Option<DecimalDef>,
+    /// Whether the column accepts `NULL`.
     pub nullable: bool,
+    /// Whether the column is part of the primary key.
     pub is_primary_key: bool,
+    /// Whether the server generates the value.
     pub is_generated: bool,
+    /// Whether the column is included, excluded or redacted.
     pub backup_policy: ColumnBackupPolicy,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// A foreign key from one entity to another, which constrains restore order.
 pub struct EntityDependencyDescriptor {
+    /// Rust name of the referenced entity.
     pub entity_name: String,
+    /// Table of the referenced entity.
     pub table_name: String,
+    /// Referencing column on this entity.
     pub source_column: String,
+    /// Referenced column on the target entity.
     pub target_column: String,
+    /// Whether the referencing column accepts `NULL`.
     pub nullable: bool,
+    /// The key's delete behaviour.
     pub on_delete: DeletePolicy,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// The backup-relevant schema of a set of entities, with a hash for drift detection.
 pub struct GraphqlOrmSchemaSnapshot {
+    /// Backend name, the `Debug` text of the database backend such as `Sqlite`.
     pub backend: String,
+    /// Host-supplied migration version label.
     pub migration_version: String,
+    /// Descriptors of the backup-enabled entities.
     pub entities: Vec<EntityBackupDescriptor>,
+    /// [`stable_schema_hash`] of [`Self::entities`]. A drift check, not a security digest.
     pub schema_hash: String,
 }
 
@@ -62,13 +93,18 @@ pub struct GraphqlOrmSchemaSnapshot {
 /// stage.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SchemaStage {
+    /// Unique stage label.
     pub version: String,
+    /// Human-readable description of the stage.
     pub description: String,
+    /// The complete schema this stage migrates to.
     pub target_schema: SchemaModel,
+    /// [`SchemaModel::stable_hash`] of [`Self::target_schema`], computed by [`Self::new`]. It is not recomputed if the schema field is changed afterwards.
     pub target_schema_hash: String,
 }
 
 impl SchemaStage {
+    /// A stage with the given label, description and target schema, hashing the schema.
     pub fn new(
         version: impl Into<String>,
         description: impl Into<String>,
@@ -83,6 +119,7 @@ impl SchemaStage {
         }
     }
 
+    /// Same as [`Self::new`].
     pub fn from_schema_model(
         version: impl Into<String>,
         description: impl Into<String>,
@@ -91,6 +128,7 @@ impl SchemaStage {
         Self::new(version, description, target_schema)
     }
 
+    /// A stage whose target schema is built from entity metadata with [`SchemaModel::from_entities`].
     pub fn from_entities(
         version: impl Into<String>,
         description: impl Into<String>,
@@ -106,10 +144,18 @@ impl SchemaStage {
 /// database can be upgraded only along a known forward path.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SchemaAbi {
+    /// The stages in upgrade order, oldest first.
     pub stages: Vec<SchemaStage>,
 }
 
 impl SchemaAbi {
+    /// Build an ABI from stages in upgrade order.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a stage's target schema violates the physical contract (see
+    /// [`SchemaModel::validate_physical_contract`]), when a version is blank, or when two stages
+    /// share a version. The order itself is not checked.
     pub fn new(stages: Vec<SchemaStage>) -> crate::Result<Self> {
         let mut seen = std::collections::HashSet::new();
         for stage in &stages {
@@ -129,14 +175,25 @@ impl SchemaAbi {
         Ok(Self { stages })
     }
 
+    /// The last stage, or `None` for an empty ABI.
     pub fn latest(&self) -> Option<&SchemaStage> {
         self.stages.last()
     }
 
+    /// The stage with exactly this version label.
     pub fn stage(&self, version: &str) -> Option<&SchemaStage> {
         self.stages.iter().find(|stage| stage.version == version)
     }
 
+    /// The stages to apply to go from `from_version` to `to_version`.
+    ///
+    /// With `from_version` of `None` the path starts at the first stage; otherwise it starts after
+    /// `from_version`, and an empty path means the database is already at `to_version`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `to_version` or `from_version` is not in the ABI, and when `from_version` is later
+    /// than `to_version`, because a schema cannot be downgraded.
     pub fn path(
         &self,
         from_version: Option<&str>,
@@ -182,9 +239,13 @@ impl SchemaAbi {
 /// projected result of the preceding pending stage.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannedSchemaStage {
+    /// The stage's version label.
     pub version: String,
+    /// The stage's description.
     pub description: String,
+    /// Hash of the stage's target schema.
     pub target_schema_hash: String,
+    /// The migration steps that bring the source schema to the target.
     pub plan: MigrationPlan,
     /// The live schema restricted to stage-declared tables for the first pending
     /// stage. Later stages use the projected schema, including opaque indexes
@@ -220,6 +281,7 @@ impl From<&EntityMetadata> for TableModel {
 }
 
 impl SchemaModel {
+    /// Build the schema model that the given entities declare.
     pub fn from_entities(entities: &[&EntityMetadata]) -> Self {
         super::super::owned_schema::OwnedSchemaModel::from_entities(entities).into_legacy()
     }
@@ -281,6 +343,11 @@ fn backup_column_name(name: &str) -> String {
     name.to_owned()
 }
 
+/// Describe the backup-enabled entities among `entities`.
+///
+/// Entities with backup disabled are left out. Restore order defaults to a dependency order that puts
+/// referenced tables before the tables that reference them; the foreign keys considered are those the
+/// schema emits.
 pub fn backup_descriptors_from_entities(
     entities: &[&EntityMetadata],
 ) -> Vec<EntityBackupDescriptor> {
@@ -384,6 +451,8 @@ impl EntityBackupDescriptor {
     }
 }
 
+/// Snapshot the backup-relevant schema of `entities` for `backend`, with `migration_version` recorded
+/// as given and the hash computed from the descriptors.
 pub fn schema_snapshot_from_entities(
     backend: DatabaseBackend,
     migration_version: impl Into<String>,
@@ -399,6 +468,12 @@ pub fn schema_snapshot_from_entities(
     }
 }
 
+/// A stable fingerprint of backup descriptors, as 16 lowercase hexadecimal digits.
+///
+/// The input is order-independent: entities and columns are sorted by table and column name. It covers
+/// identity, keys, retention support, column types, nullability and policies, and dependencies, but not
+/// export or restore order. The hash is 64-bit FNV-1a: it detects accidental schema drift and is not a
+/// cryptographic digest, so do not use it to authenticate a backup.
 pub fn stable_schema_hash(entities: &[EntityBackupDescriptor]) -> String {
     let mut canonical = String::new();
     let mut entities = entities.iter().collect::<Vec<_>>();
@@ -500,6 +575,10 @@ pub fn stable_schema_hash(entities: &[EntityBackupDescriptor]) -> String {
     format!("{:016x}", fnv1a64(canonical.as_bytes()))
 }
 
+/// A stable fingerprint of a schema model, as 16 lowercase hexadecimal digits.
+///
+/// It is order-independent for tables and columns and uses the same non-cryptographic 64-bit FNV-1a
+/// as [`stable_schema_hash`], so it detects drift but does not authenticate a schema.
 pub fn stable_schema_model_hash(schema: &SchemaModel) -> String {
     super::super::owned_schema::stable_schema_view_hash(
         &super::super::owned_schema::SchemaRef::from(schema),
@@ -545,6 +624,7 @@ pub fn stable_rls_schema_hash(schema: &RlsSchemaModel) -> String {
 }
 
 impl BackupValueKind {
+    /// The lowercase name used when this kind enters a schema hash, such as `date_time`.
     pub fn as_schema_str(self) -> &'static str {
         match self {
             BackupValueKind::Null => "null",

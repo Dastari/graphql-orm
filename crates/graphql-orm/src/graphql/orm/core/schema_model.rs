@@ -9,13 +9,21 @@ use super::migration_types::{
 use super::schema_snapshot::{fnv1a64, stable_rls_schema_hash, stable_schema_model_hash};
 
 #[derive(Clone, Debug, PartialEq)]
+/// One column of a [`TableModel`] as the schema planner sees it.
 pub struct ColumnModel {
+    /// Physical column name.
     pub name: String,
+    /// SQL type declared for the column.
     pub sql_type: String,
+    /// Spatial metadata when the column stores a geometry.
     pub spatial: Option<SpatialColumnDef>,
+    /// Whether the column accepts `NULL`.
     pub nullable: bool,
+    /// Whether the column is part of the primary key.
     pub is_primary_key: bool,
+    /// Whether the column carries its own single-column unique constraint.
     pub is_unique: bool,
+    /// SQL default expression, if any.
     pub default: Option<String>,
 }
 
@@ -29,6 +37,7 @@ pub struct ForeignKeyColumnPairModel {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+/// A physical foreign key of a [`TableModel`].
 pub struct ForeignKeyModel {
     /// Backend-observed physical constraint name.
     ///
@@ -39,8 +48,11 @@ pub struct ForeignKeyModel {
     pub constraint_name: Option<String>,
     /// Complete ordered key pairing. The list must be non-empty.
     pub column_pairs: Vec<ForeignKeyColumnPairModel>,
+    /// Referenced table.
     pub target_table: String,
+    /// Whether the declaring relation is one-to-many. Copied from the entity relation; schema introspection reports `false`.
     pub is_multiple: bool,
+    /// The key's delete behaviour.
     pub on_delete: DeletePolicy,
 }
 
@@ -81,47 +93,78 @@ impl ForeignKeyModel {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+/// A local text field copied into a search document.
 pub struct SearchFieldModel {
+    /// Rust field name on the entity.
     pub field_name: String,
+    /// Database column name.
     pub column_name: String,
+    /// Weight of the field inside the search document.
     pub weight: SearchWeight,
+    /// Logical label for diagnostics.
     pub alias: Option<String>,
+    /// Policy key required to read this source field.
     pub policy: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
+/// A JSON path extracted from a local JSON field into a search document.
 pub struct SearchJsonPathModel {
+    /// Rust field name on the entity.
     pub field_name: String,
+    /// Database column name.
     pub column_name: String,
+    /// Portable JSON path, such as `$.tags[*].label`.
     pub path: String,
+    /// Weight of the path inside the search document.
     pub weight: SearchWeight,
+    /// Policy key required to read this source field.
     pub policy: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
+/// Fields of a related entity copied into the parent's search document.
 pub struct SearchRelationFieldModel {
+    /// Relation field on the source entity.
     pub relation_field: String,
+    /// Target entity type name.
     pub target_type: String,
+    /// Target Rust field names included in the document.
     pub fields: Vec<String>,
+    /// Weight assigned to all copied target fields.
     pub weight: SearchWeight,
+    /// Maximum related rows included for a multi-value relation.
     pub max_items: usize,
+    /// Policy key required to read the protected target fields.
     pub policy: Option<String>,
 }
 
 /// Search index representation in a structured schema model.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchIndexModel {
+    /// Physical index or table name.
     pub name: String,
+    /// Table of the searched entity.
     pub table_name: String,
+    /// Rust entity type name.
     pub entity_name: String,
+    /// Primary-key column that joins search rows back to entities.
     pub primary_key: String,
+    /// Physical storage strategy.
     pub strategy: SearchIndexStrategy,
+    /// Backend search language or configuration, such as `english`.
     pub language: String,
+    /// SQLite FTS tokenizer, such as `unicode61`.
     pub tokenizer: String,
+    /// Minimum token length used by fallback tokenization.
     pub min_token_len: usize,
+    /// Whether fallback scoring may be used when native search fails.
     pub fallback_enabled: bool,
+    /// Local searchable fields.
     pub fields: Vec<SearchFieldModel>,
+    /// Local JSON paths copied into the document.
     pub json_paths: Vec<SearchJsonPathModel>,
+    /// Related fields copied into the document.
     pub relations: Vec<SearchRelationFieldModel>,
     /// The index records `building`/`ready` readiness in its metadata row and
     /// is searchable only once ready. Runtime collections track readiness;
@@ -130,39 +173,60 @@ pub struct SearchIndexModel {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+/// One table of a [`SchemaModel`]: columns, keys, indexes, constraints and search.
 pub struct TableModel {
+    /// Rust entity type name.
     pub entity_name: String,
+    /// Physical table name.
     pub table_name: String,
     /// Compatibility accessor for the first primary-key column.
     pub primary_key: String,
     /// All primary-key columns in declaration order.
     pub primary_keys: Vec<String>,
+    /// Default ordering clause of the entity.
     pub default_sort: String,
+    /// Columns in declaration order.
     pub columns: Vec<ColumnModel>,
+    /// Declared indexes.
     pub indexes: Vec<IndexMetadata>,
+    /// Ordered column lists of declared composite unique indexes.
     pub composite_unique_indexes: Vec<Vec<String>>,
+    /// Physical foreign keys.
     pub foreign_keys: Vec<ForeignKeyModel>,
+    /// Search indexes.
     pub search_indexes: Vec<SearchIndexModel>,
+    /// Whether generated mutations are restricted to appends.
     pub append_only: bool,
     /// Whether generated append-only enforcement admits the exact ORM
     /// transaction-local bounded-retention context.
     pub retention_purge: bool,
+    /// Declared table check constraints.
     pub check_constraints: Vec<CheckConstraintModel>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// A declared table check constraint with static text, as emitted by the derive.
+///
+/// The expression is written into DDL as given, so it must be trusted static text.
 pub struct CheckConstraintDef {
+    /// Constraint name.
     pub name: &'static str,
+    /// SQL boolean expression.
     pub expression: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// A table check constraint in an owned schema model.
 pub struct CheckConstraintModel {
+    /// Constraint name.
     pub name: String,
+    /// SQL boolean expression, written into DDL as given.
     pub expression: String,
 }
 
 impl TableModel {
+    /// The primary-key columns in order: the `primary_keys` field as declared, or the single
+    /// `primary_key` column when that list is empty.
     pub fn primary_keys(&self) -> &[String] {
         if self.primary_keys.is_empty() {
             std::slice::from_ref(&self.primary_key)
@@ -215,12 +279,16 @@ pub(in super::super) fn generated_index_name(table_name: &str, columns: &[&str])
 }
 
 #[derive(Clone, Debug, PartialEq)]
+/// The tables and database extensions that a schema contains.
 pub struct SchemaModel {
+    /// Database extensions the schema requires.
     pub extensions: Vec<String>,
+    /// The tables.
     pub tables: Vec<TableModel>,
 }
 
 impl SchemaModel {
+    /// A stable fingerprint of the model; see [`stable_schema_model_hash`].
     pub fn stable_hash(&self) -> String {
         stable_schema_model_hash(self)
     }

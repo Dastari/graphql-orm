@@ -37,10 +37,17 @@ pub use traits::{
 pub trait ReadProjection<B: OrmBackend = DefaultBackend>:
     FromSqlRow<B> + Clone + Send + Sync + 'static
 {
+    /// The entity this projection is a subset of; it names the table and supplies the
+    /// default sort, read policies and field metadata.
     type Entity: Entity;
+    /// The entity's generated filter type accepted by projection queries.
     type Filter: DatabaseFilter + Clone + Send + Sync + 'static;
+    /// The entity's generated ordering type accepted by projection queries.
     type Order: DatabaseOrderBy;
 
+    /// Entries of the `SELECT` list, in the order the row decoder reads them. They are
+    /// spliced into the statement as given and are not quoted here; generated code
+    /// supplies them.
     const COLUMNS: &'static [&'static str];
     /// Rust field identities selected by this projection, in decode order.
     const FIELD_NAMES: &'static [&'static str] = &[];

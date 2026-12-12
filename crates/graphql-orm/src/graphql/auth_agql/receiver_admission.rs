@@ -1,5 +1,4 @@
 //! Exact private-query admission before request context construction.
-#![deny(missing_docs)]
 use super::AgqlAcceptedRequest;
 use agql_auth::{
     AccessTokenGrantKind, AuthPrincipal, AuthResult, AuthUser, Clock,

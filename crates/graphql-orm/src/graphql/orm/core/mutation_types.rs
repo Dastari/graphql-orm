@@ -5,14 +5,25 @@ use std::any::Any;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
+/// When a mutation hook runs relative to the write it describes.
+///
+/// Both phases run inside the write transaction, before commit.
 pub enum MutationPhase {
+    /// Before the write statement runs. The event has no after state.
     Before,
+    /// After the write statement ran and the written row passed the row write policy, but
+    /// before commit. A hook error here rolls the transaction back.
     After,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Where a write came from, as seen by a [`WriteInputTransform`](super::WriteInputTransform).
+///
+/// The origin is set by the ORM, never by a client.
 pub enum WriteOrigin {
+    /// A generated GraphQL mutation.
     GraphqlMutation,
+    /// A Rust repository or transaction call.
     Repository,
     /// A generated write executed while a mutation hook is running.
     InternalMutationHook,
@@ -174,6 +185,7 @@ impl MutationLimit {
         Ok(Self(maximum))
     }
 
+    /// The ceiling, as a non-zero row count.
     pub const fn get(self) -> u32 {
         self.0
     }
@@ -182,10 +194,18 @@ impl MutationLimit {
 /// Outcome of a bounded typed bulk mutation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoundedMutationOutcome {
-    /// The mutation completed without crossing its explicit ceiling.
-    Applied { affected: u32 },
-    /// More rows matched than the caller authorized; no rows were changed.
-    LimitExceeded { maximum: u32 },
+    /// The mutation completed without crossing its explicit ceiling. `affected` is the
+    /// exact number of rows it changed.
+    Applied {
+        /// The exact number of rows the mutation changed.
+        affected: u32,
+    },
+    /// More rows matched than the caller authorized; no rows were changed. `maximum` is the
+    /// ceiling that was exceeded.
+    LimitExceeded {
+        /// The ceiling that was exceeded.
+        maximum: u32,
+    },
 }
 
 /// Outcome of one bounded append-only retention purge.
@@ -195,10 +215,17 @@ pub enum BoundedMutationOutcome {
 /// rejected maintenance attempt explicitly.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RetentionPurgeOutcome {
-    /// Every matching row was deleted and `affected` is exact.
-    Purged { affected: u32 },
-    /// More rows matched than the caller-authorized ceiling; nothing changed.
-    LimitExceeded { maximum: u32 },
+    /// Every matching row was deleted. `affected` is the exact number of rows removed.
+    Purged {
+        /// The exact number of rows removed.
+        affected: u32,
+    },
+    /// More rows matched than the caller-authorized ceiling; nothing changed. `maximum` is the
+    /// ceiling that was exceeded.
+    LimitExceeded {
+        /// The ceiling that was exceeded.
+        maximum: u32,
+    },
 }
 
 /// Redacted post-commit notification for one successful bounded purge.
@@ -239,12 +266,15 @@ impl TransactionError {
         self.public_error().read_snapshot_error()
     }
 
+    /// The safe public error inside any variant.
     pub fn public_error(&self) -> &crate::graphql::errors::OrmPublicError {
         match self {
             Self::Rejected(error) | Self::Retryable(error) | Self::Failed(error) => error,
         }
     }
 
+    /// Whether the whole callback may be retried from the beginning: `true` only for
+    /// [`Retryable`](Self::Retryable).
     pub const fn is_retryable(&self) -> bool {
         matches!(self, Self::Retryable(_))
     }
@@ -259,47 +289,83 @@ impl std::fmt::Display for TransactionError {
 impl std::error::Error for TransactionError {}
 
 #[derive(Clone, Debug, PartialEq)]
+/// One column value that a mutation sets, as reported to mutation hooks.
+///
+/// Generated code builds these through the entity-aware helper, which removes internal
+/// sort-key shadow columns and replaces sensitive values with `"[redacted]"`.
 pub struct MutationFieldValue {
+    /// The column name.
     pub field: String,
+    /// The bound value, or `"[redacted]"` for a sensitive field.
     pub value: SqlValue,
 }
 
 #[derive(Clone, Debug, PartialEq)]
+/// The result of an upsert.
 pub struct UpsertOutcome<T> {
+    /// Whether the upsert created or updated the row.
     pub action: ChangeAction,
+    /// The row as it exists after the upsert.
     pub entity: T,
 }
 
 #[derive(Clone)]
+/// A snapshot of an entity row handed to mutation hooks.
+///
+/// It holds the typed row and its JSON form. For an entity with sensitive fields the JSON
+/// view is redacted, but whether [`downcast_ref`](Self::downcast_ref) exposes the typed row
+/// depends on how the state was captured: ordinary entities keep the full typed row, while
+/// repository-only entities with sensitive fields keep only the redacted JSON object.
 pub struct EntityState {
     pub(super) value: Arc<dyn Any + Send + Sync>,
     pub(super) json: serde_json::Value,
 }
 
 impl EntityState {
+    /// Borrow the captured value as `T`, or `None` when it has a different type.
     pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
         self.value.downcast_ref::<T>()
     }
 
+    /// The JSON form of the row, with sensitive fields redacted where the entity declares any.
     pub fn as_json(&self) -> &serde_json::Value {
         &self.json
     }
 }
 
 #[derive(Clone)]
+/// What a mutation hook is told about one write.
+///
+/// The same event shape is delivered in both [`MutationPhase`]s.
 pub struct MutationEvent {
+    /// Whether the hook runs before or after the write statement.
     pub phase: MutationPhase,
+    /// Whether the write creates, updates or deletes the row.
     pub action: ChangeAction,
+    /// The Rust entity type name.
     pub entity_name: &'static str,
+    /// The physical table name.
     pub table_name: &'static str,
+    /// Generated metadata for the entity.
     pub metadata: &'static EntityMetadata,
+    /// The identifier of the affected row, as generated code renders its primary key.
     pub id: String,
+    /// The columns the write sets. Sensitive values are redacted and sort-key shadow columns
+    /// are omitted.
     pub changes: Vec<MutationFieldValue>,
+    /// The row before the write: `None` for a create.
     pub before_state: Option<EntityState>,
+    /// The row after the write: `None` before the write runs and for a delete.
     pub after_state: Option<EntityState>,
 }
 
 impl MutationEvent {
+    /// The before state as `T`, or `Ok(None)` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the state holds a different type, for example the redacted JSON object kept for
+    /// a repository-only entity with sensitive fields.
     pub fn before<T: 'static>(&self) -> async_graphql::Result<Option<&T>> {
         self.before_state
             .as_ref()
@@ -315,6 +381,12 @@ impl MutationEvent {
             .transpose()
     }
 
+    /// The after state as `T`, or `Ok(None)` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the state holds a different type, for example the redacted JSON object kept for
+    /// a repository-only entity with sensitive fields.
     pub fn after<T: 'static>(&self) -> async_graphql::Result<Option<&T>> {
         self.after_state
             .as_ref()

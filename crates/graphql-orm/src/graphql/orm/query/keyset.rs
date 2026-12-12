@@ -2,27 +2,40 @@ use super::super::core::SqlValue;
 use super::super::dialect::{DatabaseBackend, SqlDialect};
 use super::expressions::SortExpression;
 
+/// Sort direction of one keyset order column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeysetDirection {
+    /// Ascending (`ASC`).
     Asc,
+    /// Descending (`DESC`).
     Desc,
 }
 
+/// Where NULL values of a keyset order column sort relative to non-NULL values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeysetNulls {
+    /// NULL values come before every non-NULL value in the requested order.
     First,
+    /// NULL values come after every non-NULL value in the requested order.
     Last,
 }
 
+/// One column of a stable keyset order: the column, its direction, and where NULLs go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeysetOrderColumn {
+    /// SQL column reference placed into the rendered `ORDER BY` and cursor predicate
+    /// verbatim. It is not quoted or escaped here, so it must be a trusted,
+    /// already-quoted identifier (generated code supplies it).
     pub column: &'static str,
+    /// Direction applied to non-NULL values.
     pub direction: KeysetDirection,
+    /// Placement of NULL values; the constructors default to [`KeysetNulls::Last`].
     pub nulls: KeysetNulls,
     temporal_text: bool,
 }
 
 impl KeysetOrderColumn {
+    /// Ascending column with NULL values last.
     pub const fn asc(column: &'static str) -> Self {
         Self {
             column,
@@ -32,6 +45,7 @@ impl KeysetOrderColumn {
         }
     }
 
+    /// Descending column with NULL values last.
     pub const fn desc(column: &'static str) -> Self {
         Self {
             column,
@@ -41,6 +55,7 @@ impl KeysetOrderColumn {
         }
     }
 
+    /// Place NULL values first instead of last.
     pub const fn nulls_first(mut self) -> Self {
         self.nulls = KeysetNulls::First;
         self
@@ -70,6 +85,10 @@ impl KeysetOrderColumn {
         self
     }
 
+    /// Render the `ORDER BY` fragment for this column.
+    /// Renders `CASE WHEN <column> IS NULL THEN <n> ELSE <m> END ASC, <column> <ASC|DESC>`
+    /// so NULL placement is explicit and identical on every backend. The column is
+    /// spliced in unquoted.
     pub fn order_sql(self) -> String {
         let direction = match self.direction {
             KeysetDirection::Asc => "ASC",

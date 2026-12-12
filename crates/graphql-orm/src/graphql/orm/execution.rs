@@ -13,6 +13,9 @@ use super::schema_manager::reject_migration_risks;
 use super::{MigrationBackend, OrmBackend, SqlxBackend, WriteBackend};
 use std::collections::HashSet;
 
+/// Name of the table that records applied legacy migrations and schema stages.
+/// Migration preparation creates or upgrades it; host code must not write to it,
+/// and a table of this name with an unexpected shape makes preparation fail.
 pub const MIGRATION_HISTORY_TABLE: &str = "__graphql_orm_migrations";
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 const MIGRATION_METADATA_COLUMNS: [(&str, &str); 6] = [
@@ -32,20 +35,46 @@ fn invalid_migration_history(message: impl Into<String>) -> sqlx::Error {
     ))))
 }
 
+/// A legacy, hand-written migration applied by [`MigrationRunner::apply_migrations`].
+///
+/// Schema stages ([`SchemaStage`]) are planned and risk-checked against a schema model;
+/// this type carries raw SQL that is neither.
 pub struct Migration {
+    /// Unique, stable key under which the migration is recorded. A migration whose
+    /// version is already recorded in [`MIGRATION_HISTORY_TABLE`] is skipped.
     pub version: &'static str,
+    /// Human-readable description stored with the history record.
     pub description: &'static str,
+    /// SQL statements run in order, in one transaction with the history record. They
+    /// are executed as written, with no placeholders and no safety classification.
     pub statements: &'static [&'static str],
 }
 
+/// Supplier of a static list of legacy [`Migration`]s. Nothing in this crate calls
+/// it; hosts pass the slice to [`MigrationRunner::apply_migrations`].
 pub trait MigrationSource {
+    /// The migrations in application order. The default is empty.
     fn migrations() -> &'static [Migration] {
         &[]
     }
 }
 
+/// Applies legacy [`Migration`]s to a database.
 #[allow(async_fn_in_trait)]
 pub trait MigrationRunner {
+    /// Apply, in slice order, every migration whose version is not yet recorded in
+    /// [`MIGRATION_HISTORY_TABLE`].
+    ///
+    /// Each pending migration runs in its own transaction together with its history
+    /// record, so a failure leaves earlier migrations applied and the failing one
+    /// rolled back. Migrations are applied without schema metadata and without a risk
+    /// check.
+    ///
+    /// # Errors
+    ///
+    /// Fails with a protocol error when the database's schema policy does not allow
+    /// applying migrations (anything other than a managed schema), and propagates
+    /// database errors from preparing the history table or running a migration.
     async fn apply_migrations(&self, migrations: &[Migration]) -> crate::Result<()>;
 }
 
@@ -1452,6 +1481,9 @@ async fn insert_postgres_history_row(
     Ok(())
 }
 
+/// Execute a bound statement on the pool and return the backend's write result.
+/// Counts one executed query for the query counter and propagates the backend's
+/// error.
 pub async fn execute_with_binds<B: WriteBackend>(
     sql: &str,
     values: &[SqlValue],
@@ -1481,6 +1513,8 @@ pub async fn fetch_rows_in_transaction<B: WriteBackend>(
     B::fetch_rows_in_transaction(transaction, sql, values).await
 }
 
+/// Fetch every row a bound statement returns from the pool, counting one executed
+/// query. Propagates the backend's error.
 pub async fn fetch_rows<B: OrmBackend>(
     pool: &B::Pool,
     sql: &str,
@@ -1490,6 +1524,9 @@ pub async fn fetch_rows<B: OrmBackend>(
     B::fetch_rows(pool, sql, values).await
 }
 
+/// Like [`fetch_rows`], but `auth`, when set, is applied as the database
+/// authorization context for the read. Counts one executed query and propagates
+/// the backend's error, including a failure to establish the context.
 pub async fn fetch_rows_with_auth<B: OrmBackend>(
     pool: &B::Pool,
     sql: &str,
@@ -1500,6 +1537,9 @@ pub async fn fetch_rows_with_auth<B: OrmBackend>(
     B::fetch_rows_with_auth(pool, sql, values, auth).await
 }
 
+/// Fetch the rows of two bound statements in one call. `auth`, when set, is applied
+/// as the database authorization context for both reads. Counts two executed
+/// queries and propagates the backend's error.
 pub async fn fetch_rows_pair_with_auth<B: OrmBackend>(
     pool: &B::Pool,
     first_sql: &str,
@@ -1537,6 +1577,10 @@ pub(crate) async fn fetch_rows_admitted_with_auth<B: OrmBackend>(
     B::fetch_rows_admitted_with_auth(pool, prelude, admission, reads, auth).await
 }
 
+/// Execute a bound statement on a caller-supplied SQLx executor (a pool, a
+/// connection or a transaction) and return the backend's query result. Unlike the
+/// pool-level helpers it does not count an executed query. Propagates the backend's
+/// error.
 pub async fn execute_with_binds_on<'e, B, E>(
     executor: E,
     sql: &str,
@@ -1549,6 +1593,10 @@ where
     B::execute_with_binds_on(executor, sql.to_string(), values.to_vec()).await
 }
 
+/// Apply `auth` to an open SQLx transaction so the statements that follow run
+/// under that database authorization context. `None` applies none, and backends
+/// without transaction-local authorization state do nothing. Propagates the
+/// backend's error.
 pub async fn apply_db_auth_context_to_transaction<B: SqlxBackend>(
     tx: &mut sqlx::Transaction<'_, B::Database>,
     auth: Option<&DbAuthContext>,
@@ -1556,6 +1604,9 @@ pub async fn apply_db_auth_context_to_transaction<B: SqlxBackend>(
     B::apply_auth_context_to_transaction(tx, auth).await
 }
 
+/// Fetch every row a bound statement returns on a caller-supplied SQLx executor (a
+/// pool, a connection or a transaction). It does not count an executed query.
+/// Propagates the backend's error.
 pub async fn fetch_rows_on<'e, B, E>(
     executor: E,
     sql: &str,

@@ -116,6 +116,7 @@ where
     B: OrmBackend,
     T: DatabaseEntity + FromSqlRow<B> + Clone + Send + Sync + 'static,
 {
+    /// Start an empty query over `T`: no filter, ordering or page.
     #[expect(
         clippy::new_without_default,
         reason = "preserve the existing explicit constructor API"
@@ -336,6 +337,10 @@ where
         self
     }
 
+    /// Add a typed filter. Its SQL conditions combine with the query's other
+    /// conditions using `AND`. A filter that is invalid makes the fetch fail rather than
+    /// this call. Only SQL conditions are added: a filter whose predicates cannot be
+    /// fully expressed in SQL needs [`Self::filter_with_entity_matching`].
     pub fn filter<F>(mut self, filter: &F) -> Self
     where
         F: DatabaseFilter,
@@ -364,6 +369,9 @@ where
         self
     }
 
+    /// Add a typed filter like [`Self::filter`], and also re-check each fetched entity
+    /// in memory for the parts of the filter that SQL cannot express. SQL narrows the
+    /// rows first; the in-memory matcher then runs on what was fetched.
     pub fn filter_with_entity_matching<F>(self, filter: &F) -> Self
     where
         F: DatabaseFilter + Clone + Send + Sync + 'static,
@@ -425,6 +433,8 @@ where
         self
     }
 
+    /// Add an ordering term. Terms apply in call order, so the first is the primary sort
+    /// key. An invalid ordering makes the fetch fail rather than this call.
     pub fn order_by<O>(mut self, order: &O) -> Self
     where
         O: DatabaseOrderBy,
@@ -500,6 +510,8 @@ where
         Ok(self)
     }
 
+    /// Append the entity's declared default sort (`T::DEFAULT_SORT`) as the next ordering
+    /// term.
     pub fn default_order(mut self) -> Self {
         self.order_clauses.push(T::DEFAULT_SORT.to_string());
         self.order_values.push(Vec::new());

@@ -14,9 +14,15 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 /// `RuntimeGraphqlLimits::max_response_bytes`.
 #[derive(Clone, Copy, Debug)]
 pub struct RuntimeScalarLimits {
+    /// Longest text input, in bytes, for text-like scalars, and the longest JSON text
+    /// accepted for a JSON scalar. Defaults to 64 KiB.
     pub max_text_bytes: usize,
+    /// Largest decoded binary input, in bytes. Defaults to 32 KiB.
     pub max_decoded_bytes: usize,
+    /// Deepest nesting of a JSON input value. Defaults to 32.
     pub max_json_depth: usize,
+    /// Most nodes (values, list items and object entries) in a JSON input value.
+    /// Defaults to 4096.
     pub max_json_nodes: usize,
 }
 impl Default for RuntimeScalarLimits {

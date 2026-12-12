@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 //! Canonical cross-backend sort keys backed by managed binary shadow columns.
 //!
 //! A field annotated with `#[graphql_orm(sort_normalizer = N)]` maintains a

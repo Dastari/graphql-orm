@@ -12,6 +12,11 @@ use super::render::{
     mssql_has_line_continuation,
 };
 
+/// Read the live SQL Server schema behind `provider` into a legacy
+/// [`SchemaModel`]. Covers base tables outside the `sys` and
+/// `INFORMATION_SCHEMA` schemas; the ORM's internal `__graphql_orm_*` tables are
+/// left out. Only reads the catalog; propagates the database error if any
+/// catalog query fails.
 pub async fn introspect_mssql_schema(
     provider: &impl PoolProvider<crate::graphql::orm::MssqlBackend>,
 ) -> crate::Result<SchemaModel> {

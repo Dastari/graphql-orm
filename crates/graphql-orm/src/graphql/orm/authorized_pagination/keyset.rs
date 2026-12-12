@@ -5,11 +5,21 @@ use crate::graphql::pagination::*;
 /// A generated stable keyset order, including its unique final primary key.
 /// The values must match the order columns and preserve their scalar types.
 pub trait AuthorizedKeysetEntity: Entity {
+    /// Stable total order used for keyset pagination: the configured ordering columns
+    /// followed by a unique final primary-key column. Position in this slice defines
+    /// the order of cursor values and the lexicographic comparison.
     const KEYSET_ORDER: &'static [KeysetOrderColumn];
+    /// Identity of [`Self::KEYSET_ORDER`]. It is bound, together with the entity and
+    /// the caller-visible filter, into every cursor, so a cursor issued for one order,
+    /// entity or filter is refused for another. Generated code derives it from the
+    /// order; a handwritten implementation must change it whenever the order changes.
     const KEYSET_FINGERPRINT: &'static str;
     /// Field authority for every configured ordering value carried by a cursor.
     /// Missing metadata fails closed for pagination; generated derives supply it.
     const KEYSET_CURSOR_FIELDS: &'static [KeysetCursorField] = &[];
+    /// Cursor values of this row: exactly one per [`Self::KEYSET_ORDER`] column, in
+    /// order, with the column's scalar type. A cursor decodes only when its value count
+    /// equals the order length.
     fn keyset_values(&self) -> Vec<KeysetValue>;
 
     /// Persisted scalar fields accepted by generated runtime keyset ordering.
@@ -23,6 +33,9 @@ pub trait AuthorizedKeysetEntity: Entity {
     #[doc(hidden)]
     const KEYSET_TEMPORAL_COLUMNS: &'static [&'static str] = &[];
 
+    /// Value of `column` for this row, found by position of `column` in
+    /// [`Self::KEYSET_ORDER`] and read from [`Self::keyset_values`]. `None` when the
+    /// column is not part of the order (or `keyset_values` is shorter than the order).
     fn keyset_value_for_column(&self, column: &str) -> Option<KeysetValue> {
         Self::KEYSET_ORDER
             .iter()
@@ -73,16 +86,24 @@ pub trait AuthorizedKeysetEntity: Entity {
 /// A generated, identifier-quoted scalar column and its policy identity.
 #[derive(Clone, Copy, Debug)]
 pub struct KeysetField {
+    /// Identifier-quoted SQL column.
     pub column: &'static str,
+    /// Field name the API and policy checks know this column by.
     pub api_name: &'static str,
+    /// Field read-policy key handed to the host's field-read check, or `None` when the
+    /// field declares no read policy.
     pub read_policy: Option<&'static str>,
 }
 
 /// Configured ordering metadata, independent of GraphQL payload selection.
 #[derive(Clone, Copy, Debug)]
 pub struct KeysetCursorField {
+    /// Identifier-quoted SQL column.
     pub column: &'static str,
+    /// Field name the API and policy checks know this column by.
     pub api_name: &'static str,
+    /// Field read-policy key handed to the host's field-read check, or `None` when the
+    /// field declares no read policy.
     pub read_policy: Option<&'static str>,
     /// Raw cursor values may be public only for readable, untransformed scalars.
     pub graphql_readable: bool,
@@ -189,5 +210,9 @@ pub(super) fn runtime_keyset_order<T: AuthorizedKeysetEntity>(
 /// Diagnostics for actual fetched database rows, before entity decoding.
 /// SQL contains placeholders; parameter values are deliberately omitted.
 pub trait ReadQueryObserver: Send + Sync {
+    /// Called with the SQL text of one observed read and the number of rows the
+    /// database returned for it, before entity decoding and before row-level
+    /// authorization removes any. The SQL carries placeholders, never bind values. It
+    /// runs inline on the query path, so keep it cheap and non-blocking.
     fn on_read(&self, sql: &str, fetched_rows: usize);
 }

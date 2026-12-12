@@ -97,6 +97,8 @@ where
         Ok(self)
     }
 
+    /// Add a filter. Every filter and `where` condition on the query must match, so repeated
+    /// calls narrow the result.
     pub fn filter<F>(mut self, filter: F) -> Self
     where
         F: DatabaseFilter,
@@ -105,6 +107,7 @@ where
         self
     }
 
+    /// Append one ordering term. Terms apply in call order, the first being the primary key.
     pub fn order_by<O>(mut self, order: O) -> Self
     where
         O: DatabaseOrderBy,
@@ -135,6 +138,7 @@ where
         self
     }
 
+    /// Append the entity's declared default sort as an ordering term.
     pub fn default_order(mut self) -> Self {
         self.query = self.query.default_order();
         self
@@ -465,6 +469,16 @@ where
             .next())
     }
 
+    /// Count the matching rows the caller may read.
+    ///
+    /// Entity read access is checked first and the read visibility predicate narrows the
+    /// count in SQL.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the count when the row policy decides visibility in Rust or the query needs
+    /// in-memory filtering, because a database count could then include rows the policy
+    /// hides. The error is a safe public refusal.
     pub async fn count(self) -> crate::Result<i64> {
         let metadata = T::metadata();
         self.hook_ctx
@@ -500,12 +514,17 @@ where
             .await
     }
 
+    /// Whether [`Self::count`] is above zero; it has the same access checks and refusals.
     pub async fn exists(self) -> crate::Result<bool> {
         Ok(self.count().await? > 0)
     }
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// The write being shaped, as seen by a [`WriteInputTransform`](super::WriteInputTransform).
+///
+/// It carries the entity name, the [`WriteOrigin`], the GraphQL request when the write came
+/// from one, and the database or transaction the write runs on.
 pub struct WriteInputContext<'ctx, 'tx, B: WriteBackend = DefaultWriteBackend> {
     graphql_ctx: Option<&'ctx async_graphql::Context<'ctx>>,
     entity_name: &'static str,
@@ -515,6 +534,13 @@ pub struct WriteInputContext<'ctx, 'tx, B: WriteBackend = DefaultWriteBackend> {
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// A read issued from a [`WriteInputContext`] while shaping a write input.
+///
+/// Unlike [`MutationQuery`], a `WriteQuery` does **not** apply entity, row or field
+/// policies to what it reads, and without [`Self::limit`] it reads every matching row. It is
+/// meant for trusted input-shaping code: never return its rows to a client without
+/// applying the caller's read policies. Outside a transaction it also runs without a
+/// database authorization context.
 pub struct WriteQuery<'ctx, 'write, 'tx, T, B: WriteBackend = DefaultWriteBackend>
 where
     T: DatabaseEntity + FromSqlRow<B> + Clone + Send + Sync + 'static,
@@ -531,6 +557,8 @@ impl<'ctx, 'write, B> WriteInputContext<'ctx, 'write, B>
 where
     B: WriteBackend,
 {
+    /// A write-input context for a generated GraphQL mutation, run on `db` with the request
+    /// `ctx`. Its [`origin`](Self::origin) is [`WriteOrigin::GraphqlMutation`].
     pub fn graphql(
         db: &'ctx crate::db::Database<B>,
         ctx: &'ctx async_graphql::Context<'ctx>,
@@ -545,6 +573,8 @@ where
         }
     }
 
+    /// A write-input context for a Rust repository write on `db`, with no GraphQL request.
+    /// Its [`origin`](Self::origin) is [`WriteOrigin::Repository`].
     pub fn repository(db: &'ctx crate::db::Database<B>, entity_name: &'static str) -> Self {
         Self {
             graphql_ctx: None,
@@ -555,6 +585,9 @@ where
         }
     }
 
+    /// A write-input context for a write made on an existing transaction `hook_ctx`, with no
+    /// GraphQL request. Its origin is [`WriteOrigin::InternalMutationHook`] when a mutation hook is
+    /// running on that transaction and [`WriteOrigin::Repository`] otherwise.
     pub fn internal(
         entity_name: &'static str,
         hook_ctx: &'ctx mut MutationContext<'write, B>,
@@ -609,14 +642,17 @@ where
         }
     }
 
+    /// The GraphQL request that triggered the write, or `None` for a repository or hook write.
     pub fn graphql_ctx(&self) -> Option<&async_graphql::Context<'ctx>> {
         self.graphql_ctx
     }
 
+    /// The Rust entity type name being written.
     pub fn entity_name(&self) -> &'static str {
         self.entity_name
     }
 
+    /// Where the write came from.
     pub fn origin(&self) -> WriteOrigin {
         self.origin
     }
@@ -633,6 +669,10 @@ where
         }
     }
 
+    /// Clone the value of type `T` that the host attached to the GraphQL request.
+    ///
+    /// `None` when there is no GraphQL request or no such value. This reads host-supplied
+    /// request data and does not authenticate; use [`auth_subject`](Self::auth_subject).
     pub fn actor<T>(&self) -> Option<T>
     where
         T: Clone + Send + Sync + 'static,
@@ -651,18 +691,32 @@ where
         self.mutation_ctx.as_deref()?.transient_input::<T>()
     }
 
+    /// The authenticated subject id of the GraphQL request.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the write has no GraphQL request, or with the public `UNAUTHENTICATED` error
+    /// when the request holds no typed `AuthSubject`.
     pub fn auth_user(&self) -> async_graphql::Result<String> {
         self.graphql_ctx
             .ok_or_else(|| async_graphql::Error::new("missing GraphQL context for auth user"))?
             .auth_user_id()
     }
 
+    /// The authenticated [`AuthSubject`] of the GraphQL request.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the write has no GraphQL request, or with the public `UNAUTHENTICATED` error
+    /// when the request holds no typed `AuthSubject`.
     pub fn auth_subject(&self) -> async_graphql::Result<AuthSubject> {
         self.graphql_ctx
             .ok_or_else(|| async_graphql::Error::new("missing GraphQL context for auth subject"))?
             .auth_subject()
     }
 
+    /// Start a [`WriteQuery`] on this write's database or transaction. It is not
+    /// policy-filtered.
     pub fn query<'a, T>(&'a mut self) -> WriteQuery<'a, 'ctx, 'write, T, B>
     where
         T: DatabaseEntity + FromSqlRow<B> + Clone + Send + Sync + 'static,
@@ -683,6 +737,7 @@ where
     B: WriteBackend,
     T: DatabaseEntity + FromSqlRow<B> + Clone + Send + Sync + 'static,
 {
+    /// Add a filter. Repeated calls narrow the result.
     pub fn filter<F>(mut self, filter: F) -> Self
     where
         F: DatabaseFilter,
@@ -691,6 +746,7 @@ where
         self
     }
 
+    /// Append one ordering term. Terms apply in call order, the first being the primary key.
     pub fn order_by<O>(mut self, order: O) -> Self
     where
         O: DatabaseOrderBy,
@@ -721,6 +777,7 @@ where
         self
     }
 
+    /// Append the entity's declared default sort as an ordering term.
     pub fn default_order(mut self) -> Self {
         self.query = self.query.default_order();
         self
@@ -790,6 +847,14 @@ where
             }))
     }
 
+    /// Fetch every matching row, or the explicit [`Self::limit`] and [`Self::offset`] page.
+    ///
+    /// Without a limit the read is unbounded. No read policy is applied.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `PAGE_LIMIT_EXCEEDED` for an explicit limit above the maximum page limit and
+    /// when the write context refuses its database handle, as a read snapshot does.
     pub async fn fetch_all(self) -> crate::Result<Vec<T>> {
         let query = self.bounded_query(None)?;
         if let Some(hook_ctx) = self.write_ctx.mutation_ctx.as_deref_mut() {
@@ -805,6 +870,8 @@ where
         }
     }
 
+    /// Fetch the first matching row, applying the same ordering and offset as [`Self::fetch_all`].
+    /// No read policy is applied.
     pub async fn fetch_one(self) -> crate::Result<Option<T>> {
         let query = self.bounded_query(Some(1))?;
         if let Some(hook_ctx) = self.write_ctx.mutation_ctx.as_deref_mut() {
@@ -822,6 +889,7 @@ where
         }
     }
 
+    /// Count the matching rows. No read policy is applied.
     pub async fn count(self) -> crate::Result<i64> {
         let query = self.query;
         if let Some(hook_ctx) = self.write_ctx.mutation_ctx.as_deref_mut() {
@@ -831,6 +899,7 @@ where
         }
     }
 
+    /// Whether [`Self::count`] is above zero.
     pub async fn exists(self) -> crate::Result<bool> {
         Ok(self.count().await? > 0)
     }

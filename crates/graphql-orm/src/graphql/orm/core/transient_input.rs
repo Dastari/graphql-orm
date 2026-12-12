@@ -37,11 +37,21 @@ pub const PRINCIPAL_KEY_BINDING_REFUSAL: &str = "the request principal could not
 
 pub(crate) const TRANSIENT_INPUT_INVALID: &str = "transient input is not a valid value";
 
-/// Marks a generated argument as a transient mutation input in the schema:
-/// `@transientInput`. Tool-profile compilers refuse to map such an argument.
-#[async_graphql::TypeDirective(name = "transientInput", location = "ArgumentDefinition")]
-#[doc(hidden)]
-pub fn transient_input_argument() {}
+// `TypeDirective` turns the function below into a unit struct and an `apply` function that
+// no doc comment can reach, and an `allow` beside the attribute does not cover them. The
+// private module carries the allow instead; the re-export keeps the public path.
+#[allow(
+    missing_docs,
+    reason = "async_graphql::TypeDirective generates the directive struct and its apply function without doc comments; the function's own doc comment is the directive's SDL description"
+)]
+mod transient_input_directive {
+    /// Marks a generated argument as a transient mutation input in the schema:
+    /// `@transientInput`. Tool-profile compilers refuse to map such an argument.
+    #[async_graphql::TypeDirective(name = "transientInput", location = "ArgumentDefinition")]
+    #[doc(hidden)]
+    pub fn transient_input_argument() {}
+}
+pub use transient_input_directive::transient_input_argument;
 
 /// Refuse an operation that gives a default value to a variable used in a
 /// transient argument: a default is part of the query text, which hosts log

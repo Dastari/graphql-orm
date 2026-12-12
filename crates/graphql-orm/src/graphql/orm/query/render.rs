@@ -139,6 +139,12 @@ pub(crate) fn render_select_query_parts<S: AsRef<str>>(
     RenderedQuery { sql, values }
 }
 
+/// Render a `SELECT` for `dialect`, with the bind values in placeholder order.
+/// Column strings in `query.columns` are spliced into the SQL as given (not
+/// quoted); the table is quoted as an identifier path. A `count_only` query selects
+/// the dialect's count projection and renders no `ORDER BY` or pagination. On SQL
+/// Server an empty page (`limit <= 0`) renders `TOP (0)`, and a paginated query
+/// with no sort gets `ORDER BY (SELECT 1)`.
 pub fn render_select_query(dialect: DatabaseBackend, query: &SelectQuery) -> RenderedQuery {
     render_select_query_inner(dialect, query, false)
 }
@@ -150,6 +156,9 @@ pub(super) fn render_write_decision_select_query(
     render_select_query_inner(dialect, query, true)
 }
 
+/// Render `SELECT <function>(<column or *>) AS __gom_aggregate FROM <table>` with
+/// the optional filter. The column is spliced as given and is not quoted. There is
+/// no grouping, ordering or pagination.
 pub fn render_aggregate_query(dialect: DatabaseBackend, query: &AggregateQuery) -> RenderedQuery {
     let argument = query.column.as_deref().unwrap_or("*");
     let projection = format!(
@@ -176,6 +185,8 @@ pub fn render_aggregate_query(dialect: DatabaseBackend, query: &AggregateQuery) 
     RenderedQuery { sql, values }
 }
 
+/// Render `DELETE FROM <table>` with the optional filter. Without a filter, or with
+/// one that renders empty, the statement deletes every row of the table.
 pub fn render_delete_query(dialect: DatabaseBackend, query: &DeleteQuery) -> RenderedQuery {
     let mut sql = format!(
         "DELETE FROM {}",
@@ -195,6 +206,13 @@ pub fn render_delete_query(dialect: DatabaseBackend, query: &DeleteQuery) -> Ren
     RenderedQuery { sql, values }
 }
 
+/// Render an insert-or-update that resolves on `conflict_columns`.
+/// `update_updated_at` also sets the `updated_at` column to the dialect's current
+/// Unix time in seconds. Columns are quoted; `insert_values` are SQL fragments
+/// (normally placeholders) spliced as given. PostgreSQL and SQLite render `ON
+/// CONFLICT ... DO UPDATE`, SQL Server a multi-statement batch. With nothing to
+/// update, the statement still resolves to the existing row. See
+/// [`render_upsert_sql_with_managed_version`] for an entity with a managed version.
 pub fn render_upsert_sql(
     dialect: DatabaseBackend,
     table: &str,
@@ -435,6 +453,9 @@ pub fn render_insert_if_absent_sql(
     )
 }
 
+/// Render a plain `INSERT INTO <table> (<columns>) VALUES (<values>)`. Columns are
+/// quoted; `insert_values` are SQL fragments (normally placeholders) spliced as
+/// given.
 pub fn render_insert_sql(
     dialect: DatabaseBackend,
     table: &str,
@@ -453,10 +474,16 @@ pub fn render_insert_sql(
     )
 }
 
+/// [`render_insert_sql`] for the backend this build was compiled for; see
+/// [`current_backend`](super::super::current_backend) for the fallback when no
+/// single backend is enabled.
 pub fn build_insert_sql(table: &str, insert_columns: &[&str], insert_values: &[&str]) -> String {
     render_insert_sql(current_backend(), table, insert_columns, insert_values)
 }
 
+/// [`render_insert_if_absent_sql`] for the backend this build was compiled for; see
+/// [`current_backend`](super::super::current_backend) for the fallback when no
+/// single backend is enabled.
 pub fn build_insert_if_absent_sql(
     table: &str,
     insert_columns: &[&str],
@@ -472,14 +499,22 @@ pub fn build_insert_if_absent_sql(
     )
 }
 
+/// The bind placeholder for the 1-based parameter `index` on the backend this build
+/// was compiled for.
 pub fn backend_placeholder(index: usize) -> String {
     current_backend().placeholder(index)
 }
 
+/// Rebase the placeholders of the SQL fragment `sql` to start at `start_index`, for
+/// the backend this build was compiled for. See
+/// [`SqlDialect::normalize_sql`](super::super::SqlDialect::normalize_sql).
 pub fn normalize_sql(sql: &str, start_index: usize) -> String {
     current_backend().normalize_sql(sql, start_index)
 }
 
+/// [`render_upsert_sql`] for the backend this build was compiled for; see
+/// [`current_backend`](super::super::current_backend) for the fallback when no
+/// single backend is enabled.
 pub fn build_upsert_sql(
     table: &str,
     insert_columns: &[&str],

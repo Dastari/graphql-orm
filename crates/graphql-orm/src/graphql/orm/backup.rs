@@ -19,46 +19,85 @@ const CHANGE_JOURNAL_TABLE: &str = "__graphql_orm_change_log";
 pub(crate) use journal::{begin_change_journal_transaction, record_change_journal_event};
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// One exported table row, as read from a snapshot and as supplied to an import.
 pub struct BackupRow {
+    /// The table the row belongs to. Import rejects a row whose table differs from the target
+    /// entity's.
     pub table_name: String,
+    /// Identity of the row within its table. A single-column key renders its value as text;
+    /// a composite key renders as a JSON array of its parts, in key order.
     pub primary_key: String,
+    /// [`canonical_row_hash`] of the row's table and values: 16 lowercase hexadecimal characters.
+    /// Restore recomputes and compares it after inserting.
     pub row_hash: String,
+    /// Column values by column name. Sensitive columns exported with the redact policy hold the
+    /// placeholder string rather than the stored value.
     pub values: BTreeMap<String, BackupValue>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// A backed-up column value, independent of the backend that stored it.
 pub enum BackupValue {
+    /// SQL `NULL`.
     Null,
+    /// A boolean.
     Bool(bool),
+    /// A signed 64-bit integer.
     Integer(i64),
+    /// A 64-bit float.
     Float(f64),
+    /// An exact decimal with its precision and scale.
     Decimal(super::DecimalValue),
+    /// UTF-8 text. Date-times are carried as canonical UTC text.
     String(String),
+    /// A UUID.
     Uuid(uuid::Uuid),
+    /// A JSON document.
     Json(serde_json::Value),
+    /// Raw bytes. Hashes and primary-key identities render them as lowercase hexadecimal.
     Bytes(Vec<u8>),
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// How a backup's schema relates to the current schema; see [`compare_schema_snapshots`].
 pub enum BackupCompatibility {
+    /// The schema hashes are equal.
     Exact,
+    /// The backend matches but the schema hashes differ. Restore refuses it: it needs a
+    /// compatibility mapper that this crate does not provide.
     OlderSchema {
+        /// Schema hash recorded in the backup.
         backup_hash: String,
+        /// Schema hash of the current database.
         current_hash: String,
     },
+    /// The backups cannot be restored into the current schema, for example because the backends
+    /// differ.
     Incompatible {
+        /// A human-readable explanation.
         reason: String,
     },
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// How an import or restore runs.
 pub struct RestoreContext {
+    /// What kind of import this is.
     pub mode: RestoreMode,
+    /// Declares that policies are bypassed. The ORM itself never reads this flag: import writes
+    /// are raw SQL that no policy filters, and the backup package rejects a restore in
+    /// [`RestoreMode::EmptyDatabase`] unless it is `true`. Advisory in this crate.
     pub disable_policies: bool,
+    /// Declares that the change journal is not written. The ORM itself never reads this flag:
+    /// restore does not journal (on PostgreSQL it sets the journal setting off for its
+    /// transaction), and the backup package rejects an empty-database restore unless it is
+    /// `true`. Advisory in this crate.
     pub disable_change_journal: bool,
 }
 
 impl RestoreContext {
+    /// A context for restoring into an empty database, with policies and change journal declared
+    /// suppressed.
     pub fn empty_database() -> Self {
         Self {
             mode: RestoreMode::EmptyDatabase,
@@ -67,6 +106,8 @@ impl RestoreContext {
         }
     }
 
+    /// A context for validating a restore without writing, with policies and change journal
+    /// declared suppressed.
     pub fn dry_run() -> Self {
         Self {
             mode: RestoreMode::DryRun,
@@ -77,36 +118,59 @@ impl RestoreContext {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Which restore the caller asks for.
 pub enum RestoreMode {
+    /// Insert into a database whose target tables are all empty. A non-empty table makes
+    /// restore fail before anything is committed.
     EmptyDatabase,
+    /// Replace existing data. Not supported yet: import and restore return an error.
     ReplaceExisting,
+    /// Validate rows and references without writing. Reports `rows_validated` and zero
+    /// `rows_imported`.
     DryRun,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Outcome of importing one table.
 pub struct ImportReport {
+    /// The table the report describes.
     pub table_name: String,
+    /// Rows inserted. Always zero in [`RestoreMode::DryRun`].
     pub rows_imported: usize,
+    /// Rows that passed validation.
     pub rows_validated: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// What a backend's backup implementation provides. The values are informational reports;
+/// nothing in this crate branches on them.
 pub struct BackupBackendCapabilities {
+    /// Whether [`GraphqlOrmBackupRuntime::begin_consistent_snapshot`] reads one consistent
+    /// view of the database.
     pub consistent_snapshot: bool,
+    /// Whether JSON columns round-trip as [`BackupValue::Json`] rather than text.
     pub typed_json: bool,
+    /// Whether UUID columns round-trip as [`BackupValue::Uuid`] rather than text.
     pub typed_uuid: bool,
+    /// Whether binary columns round-trip as [`BackupValue::Bytes`].
     pub bytes: bool,
+    /// Whether the backend can defer constraint checks while rows are restored.
     pub deferred_constraints: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// The kind of write a change-journal entry records.
 pub enum BackupChangeAction {
+    /// A row was inserted.
     Create,
+    /// A row was updated.
     Update,
+    /// A row was deleted.
     Delete,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// One change-journal entry: which row of which entity changed, how, and when.
 pub struct BackupChange {
     /// Position of this entry in the journal. Entries are exported in
     /// ascending order; pass the last one's value as
@@ -118,14 +182,23 @@ pub struct BackupChange {
     pub sequence: i64,
     /// Random identifier of the entry. It does not order entries.
     pub id: uuid::Uuid,
+    /// Name of the entity the change belongs to.
     pub entity_name: String,
+    /// Table of the changed row.
     pub table_name: String,
+    /// Identity of the changed row, as in [`BackupRow::primary_key`].
     pub primary_key: String,
+    /// The kind of write.
     pub action: BackupChangeAction,
+    /// When the write was recorded, as Unix time in seconds.
     pub changed_at: i64,
+    /// Always `None` as written by the ORM's journal recorders; reserved.
     pub transaction_id: Option<String>,
+    /// Always `None` as written by the ORM's journal recorders; reserved.
     pub row_hash: Option<String>,
+    /// Always `None` as written by the ORM's journal recorders; reserved.
     pub actor_id: Option<String>,
+    /// Always `None` as written by the ORM's journal recorders; reserved.
     pub correlation_id: Option<String>,
 }
 
@@ -272,24 +345,45 @@ impl BackupTableRowSource for BTreeMap<String, Vec<BackupRow>> {
 /// Metadata helpers remain available.
 #[allow(async_fn_in_trait)]
 pub trait GraphqlOrmBackupRuntime {
+    /// Opens a read transaction for a backup. Pass the returned snapshot to every
+    /// [`Self::export_table_rows`] call of one backup.
+    ///
+    /// On PostgreSQL the transaction is `REPEATABLE READ READ ONLY` with row-level security
+    /// off; on SQLite it is a plain read transaction. Errors when backup and restore are
+    /// managed externally.
     async fn begin_consistent_snapshot(&self) -> crate::Result<BackupSnapshot>;
 
+    /// Reports what the backend's backup implementation supports. Informational.
     fn backup_backend_capabilities(&self) -> BackupBackendCapabilities;
 
+    /// Describes the backup shape (columns, keys, policies and restore order) of each entity,
+    /// in the order given.
     fn list_backup_entities(&self, entities: &[&EntityMetadata]) -> Vec<EntityBackupDescriptor>;
 
+    /// Builds the schema snapshot of `entities` for this database's backend, labelled with
+    /// `migration_version`. Its hash is what restore compares.
     fn schema_snapshot(
         &self,
         migration_version: impl Into<String>,
         entities: &[&EntityMetadata],
     ) -> GraphqlOrmSchemaSnapshot;
 
+    /// Reads every row of `entity`'s table inside `snapshot`, ordered by primary key. Sensitive
+    /// columns exported with the redact policy hold a placeholder, and each row carries its
+    /// [`canonical_row_hash`]. Errors when backup and restore are managed externally, when the
+    /// snapshot belongs to another backend, or when the table cannot be exported portably.
     async fn export_table_rows(
         &self,
         snapshot: &mut BackupSnapshot,
         entity: &EntityBackupDescriptor,
     ) -> crate::Result<Vec<BackupRow>>;
 
+    /// Validates and inserts `rows` into `entity`'s table, then checks the stored rows against
+    /// their hashes. In [`RestoreMode::EmptyDatabase`] this runs in one transaction that
+    /// commits only on success; [`RestoreMode::DryRun`] validates only; and
+    /// [`RestoreMode::ReplaceExisting`] is rejected. Errors when backup and restore are managed
+    /// externally or SQL writes are disallowed. Prefer [`Self::restore_backup_rows`] to restore
+    /// several tables atomically.
     async fn import_table_rows(
         &self,
         entity: &EntityBackupDescriptor,
@@ -324,6 +418,10 @@ pub struct DatabaseIdentity {
     pub object_id: Option<i64>,
 }
 
+/// Classifies a backup against the current schema: [`BackupCompatibility::Exact`] when the
+/// schema hashes are equal, [`BackupCompatibility::Incompatible`] when the backends differ,
+/// and [`BackupCompatibility::OlderSchema`] otherwise. The check is a hash comparison and
+/// does not decide whether the schemas are actually compatible.
 pub fn compare_schema_snapshots(
     backup: &GraphqlOrmSchemaSnapshot,
     current: &GraphqlOrmSchemaSnapshot,
@@ -473,6 +571,7 @@ pub struct BackupOrphanReference {
     pub column: String,
     /// Referenced table and column.
     pub target_table: String,
+    /// Referenced column in `target_table`.
     pub target_column: String,
 }
 impl std::fmt::Display for BackupOrphanReference {
@@ -1086,6 +1185,10 @@ impl BackupValue {
     }
 }
 
+/// Hashes a row's table name and values into 16 lowercase hexadecimal characters
+/// (64-bit FNV-1a over a canonical text form; column order never matters). It detects
+/// accidental corruption or drift between export and restore. It is not a cryptographic
+/// digest and gives no protection against deliberate tampering.
 pub fn canonical_row_hash(table_name: &str, values: &BTreeMap<String, BackupValue>) -> String {
     let mut canonical = String::new();
     canonical.push_str("table:");

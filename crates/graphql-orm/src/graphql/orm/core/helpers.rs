@@ -91,6 +91,16 @@ pub(super) fn redact_mutation_changes(
     changes
 }
 
+/// Pair field names with bound values as mutation-hook change entries.
+///
+/// `fields` and `values` are zipped, so the longer slice's extra elements are dropped.
+/// Each value is cloned. On SQL Server a typed-parameter wrapper around a temporal value
+/// is unwrapped, so a hook sees the logical value rather than the transport hint.
+///
+/// This helper does **not** strip internal sort-key shadow columns and does **not**
+/// redact sensitive fields. Generated code calls the entity-aware variant instead; do
+/// not hand the output of this function to hooks for an entity that declares sensitive
+/// fields.
 pub fn mutation_changes(fields: &[&str], values: &[SqlValue]) -> Vec<MutationFieldValue> {
     fields
         .iter()
@@ -198,7 +208,18 @@ where
     entity_state_redacted(value, &sensitive_fields)
 }
 
+/// An error type that bound-value helpers such as [`json_sql_value`] and
+/// [`decimal_sql_value`] can fail with.
+///
+/// It lets the same helper serve both repository code, which fails with [`sqlx::Error`],
+/// and GraphQL resolvers, which fail with [`async_graphql::Error`].
 pub trait OrmResultError {
+    /// Convert an [`sqlx::Error`] into this error type.
+    ///
+    /// The [`sqlx::Error`] implementation returns the error unchanged. The
+    /// [`async_graphql::Error`] implementation maps it to a safe public error through
+    /// [`graphql_error_from_sqlx`](crate::graphql::errors::graphql_error_from_sqlx),
+    /// so driver details do not reach a client.
     fn from_sqlx_error(error: sqlx::Error) -> Self;
 }
 
@@ -214,6 +235,12 @@ impl OrmResultError for async_graphql::Error {
     }
 }
 
+/// Serialize `value` to a JSON bind value, [`SqlValue::Json`].
+///
+/// # Errors
+///
+/// Returns `E::from_sqlx_error` of an encode error when `value` cannot be serialized to
+/// JSON, for example a map with non-string keys.
 pub fn json_sql_value<T, E>(value: &T) -> Result<SqlValue, E>
 where
     T: serde::Serialize,
@@ -237,6 +264,15 @@ where
         .map_err(|error| E::from_sqlx_error(sqlx::Error::Encode(Box::new(error))))
 }
 
+/// Capture mutation-hook state for `value`: a clone of the typed row and its JSON form.
+///
+/// The state is **not redacted**: the JSON view holds every serialized field and a hook can
+/// downcast the typed value. Generated code for an entity with sensitive fields uses
+/// [`entity_state_for_entity`] or [`entity_state_redacted_for_entity`], which redact.
+///
+/// # Errors
+///
+/// Returns an encode error when `value` cannot be serialized to JSON.
 pub fn entity_state<T>(value: &T) -> crate::Result<EntityState>
 where
     T: serde::Serialize + Clone + Send + Sync + 'static,
@@ -267,10 +303,20 @@ where
     })
 }
 
+/// Reset the process-wide executed-statement counter to zero.
+///
+/// The counter is shared by every database and every thread in the process, so tests that
+/// compare counts must not run concurrently with other ORM work. See [`query_count`].
 pub fn reset_query_count() {
     QUERY_COUNT.store(0, Ordering::SeqCst);
 }
 
+/// The number of statements the ORM has executed since the last [`reset_query_count`].
+///
+/// Every statement run through the ORM's execution helpers adds one, in all builds. A
+/// paired read counts two and an admitted read counts its prelude, admission query and
+/// reads. The counter is process-wide, so use it to assert that a code path issued no
+/// queries, or a bounded number, in single-threaded tests.
 pub fn query_count() -> usize {
     QUERY_COUNT.load(Ordering::SeqCst)
 }
