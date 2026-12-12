@@ -99,21 +99,19 @@ async fn database_parity_a_hidden_linked_row_does_not_quarantine_a_waiter() {
         let hidden = fixture.register().await;
         let healthy = fixture.register().await;
         let (hidden, healthy) = {
-            // The hidden one is the older of the two, so it is examined first.
+            // Hide the row of the one that this window examines first. Backends
+            // order the IDs of equally old waiters differently.
             let first = fixture.waiter(hidden.waiter_id().0).await;
             let second = fixture.waiter(healthy.waiter_id().0).await;
-            let ordered = fixture
-                .service
+            let examined = fixture
+                .service_on(fixture.database.clone(), limits(scan))
                 .load_claim_candidates(fixture.clock.now())
                 .await
-                .expect("candidates load")
-                .into_iter()
-                .map(|candidate| candidate.id)
-                .collect::<Vec<_>>();
-            if ordered == [first.id, second.id] {
+                .expect("candidates load");
+            if examined[0].id == first.id {
                 (first, second)
             } else {
-                assert_eq!(ordered, [second.id, first.id], "{entity}");
+                assert_eq!(examined[0].id, second.id, "{entity}");
                 (second, first)
             }
         };
