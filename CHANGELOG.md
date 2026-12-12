@@ -14,6 +14,18 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.326.0
+
+- **No action (#677):** Entity derives generate the query and mutation root
+  objects directly instead of expanding async-graphql's `#[Object]` for each
+  one. The generated roots are data plus one thin dispatch arm per operation,
+  and share their argument decoding, error paths, response boxing and Federation
+  `_entities` matching through `graphql-orm`. An entity crate compiles with
+  7–9% less peak memory. SDL, operation and resolver catalogues, public Rust
+  items, error text and the order of argument and authority checks are
+  unchanged. The generated subscription root still uses `#[Subscription]`.
+  [Migration](MIGRATION.md#03260-hand-emitted-query-and-mutation-roots-677)
+
 ## Unreleased - 0.325.1
 
 - **No action (#1467):** Documents in the `graphql-orm` backend, PostgreSQL and

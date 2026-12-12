@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## 0.326.0: hand-emitted query and mutation roots (#677)
+
+**No action** in `graphql-orm` / `graphql-orm-macros` `0.326.0`. Update both
+packages together, as always: the derives now name a hidden runtime module that
+older `graphql-orm` releases do not have.
+
+Entity derives no longer expand async-graphql's `#[Object]` for the generated
+query and mutation roots. They emit the same objects directly, as field data
+plus one dispatch arm per operation. These stay the same:
+
+- SDL, the GraphQL registry metadata behind it, and the operation, resolver and
+  semantic catalogues with their fingerprints;
+- the names, paths and methods of the generated Rust root types;
+- error text, codes, paths and locations, and the order in which argument
+  decoding, context lookup and authority checks run;
+- Federation entity resolution.
+
+No database migration is needed. Hand-written `#[Object]` roots and resolvers
+are unaffected.
+
 ## 0.325.1: document database client TLS key exchange (#1467)
 
 **No action** in `graphql-orm` / `graphql-orm-macros` `0.325.1`. This release

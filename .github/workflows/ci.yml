@@ -335,7 +335,7 @@ jobs:
       - name: Type write admissions by backend (compile-only, #921)
         run: |
           cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite,postgres --test compile_ui write_pipeline_ui::
-      - run: cargo nextest run -p graphql-orm --no-default-features --features postgres --test federation_entity_keys_postgres --test zero_public_write_inputs_backends
+      - run: cargo nextest run -p graphql-orm --no-default-features --features postgres --test federation_entity_keys_postgres --test zero_public_write_inputs_backends --test root_object_contracts
       - name: Verify generated default sorts on native backends
         run: |
           for backend in postgres mssql; do
@@ -409,7 +409,7 @@ jobs:
       - name: Execute MSSQL schema and query regressions without a database
         run: |
           for backend in mssql mssql-rustls; do
-            cargo nextest run -p graphql-orm --locked --no-default-features --features "$backend" --test mssql_federation_contracts --test runtime_record_contracts --test runtime_schema_ir --test composite_primary_keys --test zero_public_write_inputs_backends --test mssql_owned_connections --test mssql_owned_queries --test mssql_owned_writes
+            cargo nextest run -p graphql-orm --locked --no-default-features --features "$backend" --test mssql_federation_contracts --test runtime_record_contracts --test runtime_schema_ir --test composite_primary_keys --test zero_public_write_inputs_backends --test root_object_contracts --test mssql_owned_connections --test mssql_owned_queries --test mssql_owned_writes
           done
           cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite,mssql,router-protocol --test composed_root_sets_contracts --test ui_composed
 
