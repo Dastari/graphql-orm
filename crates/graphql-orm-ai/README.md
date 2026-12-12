@@ -10,6 +10,11 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.407.0 (**No action**) makes five internal queries sort by their intended
+key first. Background reconciliation now claims the longest-due submission and
+closes the oldest deadlines first, and expired run checkpoints are no longer
+left behind a recent one with a lower ID (#1514).
+
 AI 0.406.0 (**Action needed**; schema module `0.92.0` to `0.93.0`) stores which
 kinds of claim failure a subscription wait has already audited, so each failure
 episode writes at most one audit row per kind across workers and restarts. It

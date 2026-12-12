@@ -13,7 +13,7 @@ use crate::persistence::{
     UpdateAiProviderWebhookReceiptRecordInput,
 };
 
-use super::query::{background_receipt_filter, background_receipt_order};
+use super::query::{BACKGROUND_RECEIPT_ORDER, background_receipt_filter};
 use super::validation::validate_background_receipt;
 
 pub(in crate::orm_background) async fn close_matched_receipt_recovery(
@@ -35,7 +35,7 @@ pub(in crate::orm_background) async fn close_matched_receipt_recovery(
             Some(submission.run_id),
             Some(submission.attempt_id),
         ))
-        .order_by(background_receipt_order())
+        .order_by_fields(BACKGROUND_RECEIPT_ORDER)
         .internal_limit(2)
         .fetch_all()
         .await

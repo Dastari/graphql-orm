@@ -18,7 +18,7 @@ use crate::orm_runs::{canonical_second, validate_worker_id};
 use crate::orm_support::map_transaction;
 use crate::persistence::{
     AiAuditEventRecord, AiProviderBackgroundSubmissionRecord,
-    AiProviderBackgroundSubmissionRecordOrderByInput,
+    AiProviderBackgroundSubmissionRecordOrderField as Field,
     AiProviderBackgroundSubmissionRecordWhereInput, CreateAiAuditEventRecordInput,
     UpdateAiProviderBackgroundSubmissionRecordInput,
 };
@@ -99,12 +99,11 @@ impl OrmAiOpenAiBackgroundReconciliationService {
                             }),
                             ..Default::default()
                         })
-                        .order_by(AiProviderBackgroundSubmissionRecordOrderByInput {
-                            reconciliation_next_attempt_at: Some(OrderDirection::Asc),
-                            created_at: Some(OrderDirection::Asc),
-                            id: Some(OrderDirection::Asc),
-                            ..Default::default()
-                        })
+                        .order_by_fields([
+                            (Field::ReconciliationNextAttemptAt, OrderDirection::Asc),
+                            (Field::CreatedAt, OrderDirection::Asc),
+                            (Field::Id, OrderDirection::Asc),
+                        ])
                         .internal_limit(
                             i64::try_from(limits.maximum_candidate_scan)
                                 .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?,

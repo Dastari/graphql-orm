@@ -193,7 +193,8 @@ higher-generation reclaim; reclaim validates the prior allow and clears the
 stale marker before another retrieval. `release_nonterminal` consumes only an
 exact retrieved `queued` or `in_progress` observation.
 `handle_retrieval_failure` consumes a private generation-bound classified
-failure proof, and `close_expired` closes a bounded deadline-expired batch.
+failure proof, and `close_expired` closes a bounded deadline-expired batch,
+oldest deadline first, then by submission creation time and ID.
 
 A receipt with no response ID, an unknown response ID, or no exact profile match
 cannot select a run. It remains content-free receipt work and is closed under

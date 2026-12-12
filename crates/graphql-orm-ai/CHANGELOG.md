@@ -10,6 +10,24 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.407.0
+
+- **Fixed (#1514): queries with several sort keys use the intended precedence.**
+  One generated `OrderByInput` value with several fields sorts in the entity's
+  field declaration order, so five internal queries sorted by the wrong key
+  first. No public API, GraphQL, schema, eligibility, lease or fencing change.
+  - A background reconciliation claim now takes the submission that has been due
+    longest (next-attempt time, creation time, ID). It took the lowest eligible
+    ID, so a submission with a high ID could wait until its deadline under
+    sustained load.
+  - `close_expired` now closes the oldest deadlines first.
+  - A claim that finds several unmatched receipts for one response now matches
+    the earliest received one.
+  - Expired run-checkpoint retention now scans oldest first. It stopped at the
+    first recent row in ID order, which could leave expired checkpoints in place
+    behind it.
+  - Deleting-session checkpoint purge now removes the oldest checkpoints first.
+
 ## Unreleased - 0.406.0
 
 - **Action needed: schema migration `0.92.0` -> `0.93.0` (#1127, #1128).**

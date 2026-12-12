@@ -10,6 +10,15 @@ supersedes: []
 
 # Migration Guide
 
+## 0.406.0 to 0.407.0: query sort precedence (#1514)
+
+**No action.** There is no API, GraphQL, schema-module, data or configuration
+change; the module stays at `0.93.0`. Background reconciliation claims and
+expiry, receipt matching and both run-checkpoint retention scans now apply their
+sort keys in the documented order. Workers that upgrade one at a time are safe:
+claim fencing, leases and eligibility are unchanged, and only the choice among
+already eligible rows differs.
+
 ## 0.405.0 to 0.406.0: subscription-wait claims and usage scope index (#1127, #1128)
 
 **Action needed.** Apply AI schema module `0.93.0` (from `0.92.0`) before you

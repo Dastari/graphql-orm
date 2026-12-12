@@ -6,5 +6,7 @@ mod heartbeat;
 mod release;
 mod retrieval_failure;
 mod service;
+#[cfg(test)]
+mod tests;
 
 pub use service::OrmAiOpenAiBackgroundReconciliationService;

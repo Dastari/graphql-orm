@@ -823,6 +823,15 @@ pub(super) async fn seed_run_checkpoints(
     run_id: Uuid,
     count: usize,
 ) -> Vec<Uuid> {
+    let checkpoint_ids = (0..count).map(|_| Uuid::new_v4()).collect();
+    seed_run_checkpoints_with_ids(database, run_id, checkpoint_ids).await
+}
+
+pub(super) async fn seed_run_checkpoints_with_ids(
+    database: &Database<SqliteBackend>,
+    run_id: Uuid,
+    ids: Vec<Uuid>,
+) -> Vec<Uuid> {
     database
         .transaction(TransactionMode::StateMachine, move |tx| {
             Box::pin(async move {
@@ -832,9 +841,8 @@ pub(super) async fn seed_run_checkpoints(
                     .map_err(OrmPublicError::from)?
                     .ok_or_else(OrmPublicError::not_found)?;
                 let attempt_id = Uuid::new_v4();
-                let mut checkpoint_ids = Vec::with_capacity(count);
-                for index in 0..count {
-                    let checkpoint_id = Uuid::new_v4();
+                let mut checkpoint_ids = Vec::with_capacity(ids.len());
+                for (index, checkpoint_id) in ids.into_iter().enumerate() {
                     tx.insert::<AiRunCheckpointRecord>(CreateAiRunCheckpointRecordInput {
                         id: checkpoint_id,
                         run_id,
@@ -881,6 +889,25 @@ pub(super) async fn seed_protected_checkpoint_history(
     database: &Database<SqliteBackend>,
     session_id: Uuid,
     run_id: Uuid,
+    make_current: bool,
+    with_outcome: bool,
+) -> AiRunCheckpointRecord {
+    seed_protected_checkpoint_history_with_id(
+        database,
+        session_id,
+        run_id,
+        Uuid::new_v4(),
+        make_current,
+        with_outcome,
+    )
+    .await
+}
+
+pub(super) async fn seed_protected_checkpoint_history_with_id(
+    database: &Database<SqliteBackend>,
+    session_id: Uuid,
+    run_id: Uuid,
+    checkpoint_id: Uuid,
     make_current: bool,
     with_outcome: bool,
 ) -> AiRunCheckpointRecord {
@@ -941,7 +968,6 @@ pub(super) async fn seed_protected_checkpoint_history(
     )
     .await
     .expect("checkpoint budget should seed");
-    let checkpoint_id = Uuid::new_v4();
     database
         .transaction(TransactionMode::StateMachine, move |tx| {
             Box::pin(async move {

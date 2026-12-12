@@ -72,6 +72,11 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.406.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.0.
 
+- **No action** (AI 0.407.0, #1514). Background reconciliation claims the
+  longest-due submission and closes the oldest deadlines first, as documented,
+  instead of going by ID. Receipt matching and run-checkpoint retention apply
+  their intended order too; expired checkpoints are no longer left behind a
+  recent one with a lower ID. There is no API or schema change.
 - **Action needed** (AI 0.406.0, schema module `"0.92.0"` to `"0.93.0"`, #1127,
   #1128). Apply the AI schema migration before you start the new workers. It adds
   one defaulted column and one index to `graphql_orm_ai_subscription_waiters`

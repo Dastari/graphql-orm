@@ -13,7 +13,7 @@ use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_runs::canonical_second;
 use crate::orm_support::map_transaction;
 use crate::persistence::{
-    AiProviderBackgroundSubmissionRecord, AiProviderBackgroundSubmissionRecordOrderByInput,
+    AiProviderBackgroundSubmissionRecord, AiProviderBackgroundSubmissionRecordOrderField as Field,
     AiProviderBackgroundSubmissionRecordWhereInput,
 };
 
@@ -76,12 +76,11 @@ impl OrmAiOpenAiBackgroundReconciliationService {
                             }),
                             ..Default::default()
                         })
-                        .order_by(AiProviderBackgroundSubmissionRecordOrderByInput {
-                            reconciliation_deadline: Some(OrderDirection::Asc),
-                            created_at: Some(OrderDirection::Asc),
-                            id: Some(OrderDirection::Asc),
-                            ..Default::default()
-                        })
+                        .order_by_fields([
+                            (Field::ReconciliationDeadline, OrderDirection::Asc),
+                            (Field::CreatedAt, OrderDirection::Asc),
+                            (Field::Id, OrderDirection::Asc),
+                        ])
                         .internal_limit(
                             i64::try_from(limits.maximum_candidate_scan)
                                 .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?,
