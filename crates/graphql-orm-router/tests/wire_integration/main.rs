@@ -4619,7 +4619,7 @@ fn public_http_subscription_streams_are_refused_before_upstream_work() {
         .unwrap_or_else(|error| panic!("{case}: expected a finite refusal: {error}"));
         assert_http_subscription_refused(case, &response);
     }
-    // Hive 0.2 does not accept batched bodies; a batched subscription is
+    // The pinned Hive does not accept batched bodies; a batched subscription is
     // rejected without opening a stream.
     let batched = serde_json::to_vec(&json!([public.clone()])).unwrap();
     let response = raw_http_within(

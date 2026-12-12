@@ -3,12 +3,59 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.37.0 to 0.38.0: Hive Router 0.3.27 and ntex 4 (#1496)
+
+**Action needed** if your program awaits `RouterConfig::prepare` or
+`PreparedRouter::run*` on its own ntex runtime, or if you run clients, proxies or
+alerts described below; otherwise **No action**. Refresh the consumer lockfile
+with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
+
+1. **Move your own `ntex` dependency to 4.** A prepared router runs on the ntex
+   runtime around it, and that must be the ntex the router is built with. Change
+   `ntex = "3"` to `ntex = "=4.11.1"`. With ntex 3 still in place, the program
+   either fails to compile (`ntex-io` 3.13) or compiles and panics at startup
+   with `there is no reactor running`. `graphql_orm_router::run` and
+   `run_with_listener`, and the `graphql-orm-router` binary, start the right
+   runtime themselves and need no change.
+2. **Check hand-written HTTP clients, probes and proxies.** The listeners now
+   refuse HTTP/1 requests that break the specification:
+   - a missing, empty or repeated `Host` header: `400`
+   - unencoded non-ASCII characters in the request target: `400`
+   - `Transfer-Encoding: identity`: `400`; `gzip, chunked` and similar: `501`
+   - a WebSocket upgrade that is not a `GET` with version 13 and both
+     `Upgrade: websocket` and `Connection: upgrade`
+
+   Repeated header fields now each count towards the limit of 96 headers (`431`).
+3. **Check `Accept` headers.** A request whose `Accept` header rules out every
+   response type the router can send gets `406` with the code `NOT_ACCEPTABLE`
+   instead of `415` with `UNSUPPORTED_CONTENT_TYPE`.
+   Quality values and wildcards follow RFC 9110.
+4. **Check alerts that match error text.** The router now refuses a missing or
+   null required input field, a `@oneOf` input with the wrong number of fields,
+   and a nested scalar of the wrong type, with the code `BAD_USER_INPUT`. The
+   subgraph refused these before, with its own wording. The wording for a
+   missing or invalid variable changed too; its code did not. An `ID` variable
+   sent as a JSON integer is now accepted, as the GraphQL specification allows.
+   An error from an entity fetch no longer has a `path` beginning `_entities`,
+   because the client never asked for that field; read `extensions.affectedPath`
+   and `extensions.service` instead.
+5. **Check tight subgraph timeouts.** `subgraphRequestTimeoutMs` now also covers
+   the wait for a free connection and reading the response body. Raise it if a
+   slow, large subgraph response used to finish after the limit.
+6. **Expect two maintenance notices in audits.** ntex 4 depends on `backoff`
+   0.4.0 (RUSTSEC-2025-0012) and, through it, `instant` 0.1.13
+   (RUSTSEC-2024-0384). Both are unmaintained notices, not vulnerabilities.
+   Findings for `jsonwebtoken` 11, `rsa` 0.9.10, `crypto-bigint` 0.5.5,
+   `curve25519-dalek` 4.1.3 and `quick-xml` 0.39.4 leave the router's graph.
+
+Hosts that also depend on `hive-router` directly must move to `=0.3.27`.
 
 ## 0.36.0 to 0.37.0: align ML-DSA JWKS bearer claim and expiry validation with classical path (#1470)
 

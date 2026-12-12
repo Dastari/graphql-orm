@@ -237,7 +237,8 @@ async fn two_orm_subgraphs_compose_and_join_through_a_generated_entity_key() {
         nullable_error["extensions"]["affectedPath"], "readings.edges.@.node.optionalZone",
         "{denied_nullable}"
     );
-    assert_eq!(nullable_error["path"][0], "_entities", "{denied_nullable}");
+    // `_entities` is the router's own fetch, so no client path names it.
+    assert!(nullable_error.get("path").is_none(), "{denied_nullable}");
 
     // The same nullable field resolves normally for a scoped caller, so the
     // null above is the denial and not a permanently broken field.
@@ -271,7 +272,11 @@ async fn two_orm_subgraphs_compose_and_join_through_a_generated_entity_key() {
         error["extensions"]["service"], "zones",
         "the denial is attributed to the owning subgraph: {denied}"
     );
-    assert_eq!(error["path"][0], "_entities", "{denied}");
+    assert_eq!(
+        error["extensions"]["affectedPath"], "readings.edges.@.node.zone",
+        "{denied}"
+    );
+    assert!(error.get("path").is_none(), "{denied}");
 
     // (e) The router granted nothing. It was configured with
     // `allow_anonymous_development(true)` and no scope matcher, so it took no

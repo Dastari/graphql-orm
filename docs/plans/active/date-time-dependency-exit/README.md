@@ -100,11 +100,10 @@ Notes:
   dependency of `graphql-orm-ai` (`tz-fat`, `tzdb-bundle-always`, zero
   `chrono`/`chrono-tz`) for bounded IANA-timezone usage rollup bucketing, in
   addition to being reached transitively by `domain` ← `vrl` in the router lane.
-- `graphql-orm-router` pins `hive-router = "=0.2.19"` (`Cargo.toml:48`). The
-  newest release on crates.io, 0.3.19 (2026-11-20), still depends on `chrono`,
+- `graphql-orm-router` pins `hive-router = "=0.3.27"` (`Cargo.toml:60`), the
+  newest release on crates.io on 2026-12-12. It still depends on `chrono`,
   `humantime`, `humantime-serde`, `object_store`, `opentelemetry-stdout` and
-  `vrl`. A `hive-router` bump therefore does not remove the router
-  exceptions.
+  `vrl`. Moving from 0.2.19 therefore did not remove the router exceptions.
 - `humantime` 2.4.0 has no dependencies in `Cargo.lock`
   (`Cargo.lock:3891-3894`). The disposition reason "humantime wraps chrono"
   is wrong. Phase 1 corrects the wording. The exception itself still applies.

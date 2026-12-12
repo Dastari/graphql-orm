@@ -155,7 +155,7 @@ mod tests {
         assert_eq!(io.shutdown_timeout(), Seconds(1));
         assert!(io.frame_read_rate().is_none());
 
-        let http = format!("{:?}", &*shared.get::<HttpServiceConfig>());
+        let http = format!("{:?}", *shared.get::<HttpServiceConfig>());
         for expected in [
             "max_buf_size: 65536",
             "max_start_line_size: 65536",
