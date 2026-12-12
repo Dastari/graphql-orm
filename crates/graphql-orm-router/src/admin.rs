@@ -11,7 +11,8 @@ use crate::{
     http_body::{FetchError, USER_AGENT, fetch_bounded},
     lifecycle::{FetchLimits, FetchedSubgraph, GraphLifecycle, ValidatedSubgraphDescriptor},
     network::{NetworkPolicy, ResolvedUrl},
-    server::strict_bearer_token,
+    server::{credential_text, strict_bearer_token},
+    transport::{AFFINITY, DisconnectGuard, LOAD_BALANCING, listener_config},
 };
 
 #[derive(Clone)]
@@ -77,7 +78,7 @@ impl AdminRuntime {
             ));
         }
         // Non-text authorization headers are refused as invalid credentials.
-        let Ok(value) = first.to_str() else {
+        let Some(value) = credential_text(first) else {
             return Err(admin_error(
                 hive_router::ntex::http::StatusCode::UNAUTHORIZED,
                 "UNAUTHENTICATED",
@@ -276,19 +277,28 @@ struct RegistrationRequest {
 pub(crate) fn build_admin_server(
     runtime: AdminRuntime,
 ) -> Result<hive_router::ntex::server::Server, RouterError> {
-    use hive_router::ntex::web;
+    use hive_router::ntex::{SharedCfg, web};
 
     let listener = runtime.listener();
     let body_limit = runtime.max_request_body_bytes();
     let shutdown_timeout = runtime.graceful_shutdown_timeout_seconds;
-    let server = web::HttpServer::new(async move || {
+    let server = web::HttpServer::new(async move |()| {
         let status_runtime = runtime.clone();
         let refresh_runtime = runtime.clone();
         let registration_runtime = runtime.clone();
         let removal_runtime = runtime.clone();
         let metrics_runtime = runtime.clone();
-        web::App::new()
-            .state(web::types::JsonConfig::default().limit(body_limit))
+        web::App::<()>::new()
+            .middleware(DisconnectGuard)
+            // The JSON extractor reads its limit from this configuration only.
+            // Ntex 4 ignores one stored in application state and falls back to
+            // its own 32 KiB default.
+            .with_config(
+                SharedCfg::new("graphql-orm-router-admin").add(
+                    web::WebAppConfig::new()
+                        .set_value(web::types::JsonConfig::default().limit(body_limit)),
+                ),
+            )
             .service(web::resource("/_router/status").route(
                 web::get().to(move |request| status_handler(request, status_runtime.clone())),
             ))
@@ -307,10 +317,12 @@ pub(crate) fn build_admin_server(
                 web::delete().to(move |request| removal_handler(request, removal_runtime.clone())),
             ))
     })
-    .shutdown_timeout(hive_router::ntex::time::Seconds(shutdown_timeout));
+    .affinity(AFFINITY)
+    .load_balancing(LOAD_BALANCING)
+    .graceful_shutdown_timeout(hive_router::ntex::time::Seconds(shutdown_timeout));
     #[cfg(target_family = "unix")]
     let server = server.disable_signals();
-    let bound = server.bind(listener);
+    let bound = server.bind(listener, listener_config("graphql-orm-router-admin"));
     bound.map(|server| server.run()).map_err(|_| {
         RouterError::new(
             RouterErrorKind::Server,
@@ -543,7 +555,7 @@ fn admin_error(
     code: &str,
     message: &str,
 ) -> hive_router::ntex::web::HttpResponse {
-    hive_router::ntex::web::HttpResponse::build(status).json(&json!({
+    hive_router::ntex::web::HttpResponse::builder(status).json(&json!({
         "error": {"code": code, "message": message}
     }))
 }

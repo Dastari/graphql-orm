@@ -11,17 +11,18 @@ use std::{
 };
 
 use futures::{SinkExt as _, StreamExt as _, channel::mpsc};
+use hive_router::RouterAppState;
 use hive_router::ntex::{
-    self, Middleware, SharedCfg,
+    self, Middleware,
     http::{
         StatusCode,
         body::{Body, BodySize, MessageBody},
         header::{self as ntex_header, HeaderValue as NtexHeaderValue},
     },
     io::IoRef,
-    service::{Service, ServiceCtx},
+    service::{Ctx, Service},
     util::Bytes,
-    web::{self, DefaultError, HttpResponse},
+    web::{self, HttpResponse},
 };
 use hive_router::tokio::time::timeout;
 use reqwest::{
@@ -36,7 +37,7 @@ use super::{ByteRoute, PathMatch, match_path, safe_query};
 use crate::{
     AuthenticationErrorKind, AuthenticationProvider, RouterError, RouterErrorKind,
     metrics::{ByteRouteCounters, RouterMetrics},
-    server::strict_bearer_token,
+    server::{credential_text, strict_bearer_token},
     subscriptions::ConnectionAttemptLimiter,
 };
 
@@ -120,7 +121,7 @@ impl ByteRouteRuntime {
         &self,
         index: usize,
         remainder: &str,
-        request: &web::WebRequest<DefaultError>,
+        request: &web::WebRequest<()>,
     ) -> HttpResponse {
         let started = Instant::now();
         let route = &self.routes[index];
@@ -166,7 +167,7 @@ impl ByteRouteRuntime {
                 "byte route requests must not carry a body",
             );
         }
-        let query = request.uri().query();
+        let query = request.uri().query().map(|query| query.as_str());
         if query.is_some_and(|query| !safe_query(query)) {
             route.counters.rejected();
             return invalid_path();
@@ -371,7 +372,7 @@ impl ByteRouteRuntime {
                 "byte route upstream sent an invalid response",
             );
         };
-        let mut builder = HttpResponse::build(status);
+        let mut builder = HttpResponse::builder(status);
         for name in &route.response_headers {
             for value in response.headers().get_all(name) {
                 if let Ok(value) = NtexHeaderValue::from_bytes(value.as_bytes()) {
@@ -379,7 +380,7 @@ impl ByteRouteRuntime {
                 }
             }
         }
-        let mut client_response = builder.finish();
+        let mut client_response = builder.build();
         secure_response_headers(&mut client_response, route);
 
         let bodiless =
@@ -449,7 +450,7 @@ impl ByteRouteRuntime {
             return Err(invalid());
         };
         // Non-text credentials use the normal unauthorized response.
-        let Some(token) = value.to_str().ok().and_then(strict_bearer_token) else {
+        let Some(token) = credential_text(value).and_then(strict_bearer_token) else {
             return Err(invalid());
         };
         match provider.authenticate_bearer(token) {
@@ -723,7 +724,7 @@ impl MessageBody for EmptyBody {
 /// Router errors use the GraphQL endpoint's error shape, plus a header that
 /// distinguishes them from relayed upstream responses.
 fn router_error(status: StatusCode, code: &'static str, message: &str) -> HttpResponse {
-    HttpResponse::build(status)
+    HttpResponse::builder(status)
         .header(ntex_header::CONTENT_TYPE, "application/json")
         .header(ntex_header::CACHE_CONTROL, "no-store")
         .header(ntex_header::X_CONTENT_TYPE_OPTIONS, "nosniff")
@@ -751,14 +752,14 @@ fn upstream_timeout() -> HttpResponse {
     )
 }
 
-/// Outermost public-listener middleware that serves byte routes. Without
-/// configured routes it forwards every request unchanged.
+/// Public-listener middleware that serves byte routes ahead of the engine.
+/// Without configured routes it forwards every request unchanged.
 pub(crate) struct ByteRouteMiddleware(pub(crate) Option<Arc<ByteRouteRuntime>>);
 
-impl<S> Middleware<S, SharedCfg> for ByteRouteMiddleware {
+impl<S> Middleware<S, RouterAppState> for ByteRouteMiddleware {
     type Service = ByteRouteService<S>;
 
-    fn create(&self, service: S, _cfg: SharedCfg) -> Self::Service {
+    fn create(&self, _: &RouterAppState, service: S) -> Self::Service {
         ByteRouteService {
             service,
             runtime: self.0.clone(),
@@ -771,24 +772,26 @@ pub(crate) struct ByteRouteService<S> {
     runtime: Option<Arc<ByteRouteRuntime>>,
 }
 
-impl<S> Service<web::WebRequest<DefaultError>> for ByteRouteService<S>
+impl<S> Service<RouterAppState, web::WebRequest<()>> for ByteRouteService<S>
 where
-    S: Service<web::WebRequest<DefaultError>, Response = web::WebResponse, Error = web::Error>,
+    S: Service<RouterAppState, web::WebRequest<()>, Res = web::WebResponse>,
 {
-    type Response = web::WebResponse;
+    type Res = web::WebResponse;
     type Error = S::Error;
 
-    ntex::forward_ready!(service);
+    ntex::forward_bind!(RouterAppState, service);
+    ntex::forward_ready!(RouterAppState, service);
+    ntex::forward_shutdown!(RouterAppState, service);
 
     async fn call(
         &self,
-        request: web::WebRequest<DefaultError>,
-        ctx: ServiceCtx<'_, Self>,
-    ) -> Result<Self::Response, Self::Error> {
+        request: web::WebRequest<()>,
+        ctx: Ctx<'_, Self, RouterAppState>,
+    ) -> Result<Self::Res, Self::Error> {
         let Some(runtime) = &self.runtime else {
             return ctx.call(&self.service, request).await;
         };
-        let path = request.uri().path().to_owned();
+        let path = request.uri().path().as_str().to_owned();
         match match_path(&runtime.prefixes, &path) {
             PathMatch::Unclaimed => ctx.call(&self.service, request).await,
             PathMatch::Refused(index) => {

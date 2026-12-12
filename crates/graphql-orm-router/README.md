@@ -390,7 +390,7 @@ then validate the full graph with `--check` before deploying the new pin.
 
 ## Build prerequisites
 
-The pinned Hive Router 0.2.19 dependency generates Laboratory HTML during its
+The pinned Hive Router 0.3.27 dependency generates Laboratory HTML during its
 default build. In a fresh Cargo output directory it runs
 `npm install --include=dev` using its supplied `package.json` and
 `package-lock.json`, then embeds the prebuilt Laboratory assets. Node.js and npm

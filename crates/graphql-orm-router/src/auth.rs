@@ -447,7 +447,8 @@ impl AuthorizationCatalog {
                 details,
             ));
         }
-        let state = &graph.hive.snapshot().planner.supergraph;
+        let snapshot = graph.hive.snapshot();
+        let state = snapshot.planner.supergraph();
         let root_types = [
             (RootOperationType::Query, Some(state.query_type.clone())),
             (RootOperationType::Mutation, state.mutation_type.clone()),
@@ -884,7 +885,8 @@ fn validate_operation_argument_contract(
 }
 
 fn graph_root_contract(graph: &ActiveGraph) -> Result<GraphRootContract, RouterError> {
-    let state = &graph.hive.snapshot().planner.supergraph;
+    let snapshot = graph.hive.snapshot();
+    let state = snapshot.planner.supergraph();
     let roots = [
         (RootOperationType::Query, Some(state.query_type.as_str())),
         (RootOperationType::Mutation, state.mutation_type.as_deref()),
@@ -1162,7 +1164,7 @@ mod tests {
     fn normalized(graph: &ActiveGraph, query: &str) -> OperationDefinition {
         let document = hive_router::query_planner::utils::parsing::parse_operation(query);
         hive_router::query_planner::ast::normalization::normalize_operation(
-            &graph.hive.snapshot().planner.supergraph,
+            graph.hive.snapshot().planner.supergraph(),
             &document,
             None,
         )

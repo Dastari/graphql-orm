@@ -3,7 +3,7 @@ title: Dependency security disposition
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-15
 supersedes: []
 ---
@@ -40,14 +40,12 @@ Later exceptions carry their own accepted date.
 
 | Accepted date | Advisory/package/version | One-line reason |
 | --- | --- | --- |
-| 2026-11-15 | `RUSTSEC-2023-0071:rsa:0.9.10` | Retained by unused Hive JWT code and the optional SMB NTLM client; neither path performs a private RSA operation. No drop-in fixed owner. Review crypto API/key reuse changes. |
+| 2026-11-15 | `RUSTSEC-2023-0071:rsa:0.9.10` | Retained by the optional SMB NTLM client, which performs no private RSA operation. No drop-in fixed owner. Review crypto API/key reuse changes. |
 | 2026-11-15 | `RUSTSEC-2023-0089:atomic-polyfill:1.0.3` | Optional heapless/rstar spatial compatibility bridge; obsolete upstream owner. Retained in fixture/root resolution, not a claim of selected runtime reachability. |
 | 2026-11-15 | `RUSTSEC-2024-0449:unsafe-libyaml:0.2.11` | Hive telemetry/VRL serde_yaml owner is unmaintained; replacement crosses owning dependency/API boundaries. No universal unreachable claim. |
-| 2026-11-15 | `RUSTSEC-2026-0194:quick-xml:0.39.4` | Hive object_store 0.13 reader requires quick-xml 0.39; fixed owner 0.14 crosses its range. Typed router config excludes storage/credential XML initialization; host extensions invalidate this condition. |
-| 2026-11-15 | `RUSTSEC-2026-0195:quick-xml:0.39.4` | Hive object_store 0.13 reader requires quick-xml 0.39; fixed owner 0.14 crosses its range. Typed router config excludes storage/credential XML initialization; host extensions invalidate this condition. |
 | 2026-11-15 | `RUSTSEC-2026-0253:lru:0.16.3` | async-graphql/libdd retain incompatible old ranges; fixed lru starts at 0.18.2. Generated DataLoaders use NoCache; router does not initialize Datadog. Generic host caches remain exposed to panicking-key destructors. |
 | 2026-11-15 | `RUSTSEC-2026-0253:lru:0.16.4` | async-graphql/libdd retain incompatible old ranges; fixed lru starts at 0.18.2. Generated DataLoaders use NoCache; router does not initialize Datadog. Generic host caches remain exposed to panicking-key destructors. |
-| 2026-11-15 | `RUSTSEC-2026-0387:crypto-bigint:0.5.5` | Retained by unused Hive JWT code and the optional SMB NTLM client; neither path performs a private EC operation. No drop-in fixed owner. Existing owner acceptance excludes private EC operations. |
+| 2026-11-15 | `RUSTSEC-2026-0387:crypto-bigint:0.5.5` | Retained by the optional SMB NTLM client, which performs no private EC operation. No drop-in fixed owner. Existing owner acceptance excludes private EC operations. |
 | 2026-11-15 | `RUSTSEC-2026-0441:pin-utils:0.1.0` | aws-smithy-runtime (S3), sspi -> async-dnssd (optional SMB), and Hive reqwest-retry -> wasmtimer retain the unmaintained utility. Requires owning upstream migrations; maintenance status is not treated as a vulnerability exclusion. |
 | 2026-11-15 | `RUSTSEC-2026-0459:libsqlite3-sys:0.30.1` | Exploitation requires opening an attacker-written database file together with its -wal; backup restore is logical, not file-level, so the risk is theoretical. |
 | 2026-11-17 | `RUSTSEC-2026-0543:chrono:0.4.45` | Informational unmaintained notice. Hive Router accounts for chrono in the default workspace runtime graph. ORM hosts may also enable chrono explicitly, and ORM compatibility tests use it as a reference. Re-check when upstream adopts a maintained successor or a security advisory appears. |
@@ -71,14 +69,12 @@ requirements prevent a complete lockfile-only fix.
 
 | Identity | Review by | Evidence |
 | --- | --- | --- |
-| [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html), `rsa 0.9.10` | 2027-01-31 | Rechecked 2026-12-11. The fix is in 0.10.0, which agql-auth 0.29.0, the router's own JWT verification and ORM tests use through `jsonwebtoken 12.0.0`. `rsa 0.9.10` is still built through `hive-router 0.2.19` (`jsonwebtoken 11.0.0`) and the optional SMB SSPI/picky stack. SQLx MySQL 0.8.6 is lock-only. The router never enables Hive JWT authentication. The SMB client selects NTLM only, so it does not reach the RSA private-key code in SSPI. [Upgrade options](#upgrade-options-for-the-hive-and-smb-crypto-edges). |
+| [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html), `rsa 0.9.10` | 2027-01-31 | Rechecked 2026-12-12. The fix is in 0.10.0, which agql-auth 0.29.0, the router (including `hive-router 0.3.27`) and ORM tests use through `jsonwebtoken 12.0.0`. `rsa 0.9.10` is still built through the optional SMB SSPI/picky stack. SQLx MySQL 0.8.6 is lock-only. The SMB client selects NTLM only, so it does not reach the RSA private-key code in SSPI. [Upgrade options](#upgrade-options-for-the-smb-crypto-edges). |
 | [RUSTSEC-2023-0089](https://rustsec.org/advisories/RUSTSEC-2023-0089.html), `atomic-polyfill 1.0.3` | 2027-02-23 | The archive notice has no patched release. Weak geo-types `serde` features retain rstar 0.9/0.10/0.11 and heapless 0.7.17 in the locks. The selected spatial path uses rstar 0.12 and heapless 0.8, which replaced atomic-polyfill with portable-atomic. Current geo-types retains the older rstar requirements. |
 | [RUSTSEC-2024-0449](https://rustsec.org/advisories/RUSTSEC-2024-0449.html), `unsafe-libyaml 0.2.11` | 2027-02-23 | The unmaintained notice has no patched release. Datadog/libdd and the VRL build use serde_yaml 0.9.34. Hive/VRL uses serde_yaml_ng 0.10.0 at runtime. Both require unsafe-libyaml. Newer VRL still uses serde_yaml_ng, and replacing either parser with serde-saphyr requires an owning migration. The typed router uses its own JSON configuration and supplies no Datadog exporter. |
-| [RUSTSEC-2026-0194](https://rustsec.org/advisories/RUSTSEC-2026-0194.html), `quick-xml 0.39.4` | 2027-02-23 | The duplicate-attribute CPU fix starts at 0.41.0. object_store 0.14.1 and later accept it, but both pinned Hive 0.2.19 and Hive 0.3.19 require object_store `^0.13.2`. Router initialization supplies no Hive storage map and uses only local JSON when persisted documents are enabled. |
-| [RUSTSEC-2026-0195](https://rustsec.org/advisories/RUSTSEC-2026-0195.html), `quick-xml 0.39.4` | 2027-02-23 | The `NsReader` namespace-allocation fix also starts at 0.41.0 and hits the same object_store requirement. The router's local JSON manifest path bypasses object_store and its S3 credential XML readers. |
 | [RUSTSEC-2026-0253](https://rustsec.org/advisories/RUSTSEC-2026-0253.html), `lru 0.16.3` | 2027-02-23 | The root and four nested locks reach the affected copy via async-graphql (`^0.16.2`) or Datadog and libdd-sampling (`^0.16.3`). Current owner releases still exclude fixed 0.18.2. Generated loaders use `NoCache` and the typed router supplies no Datadog exporter. The AWS-owned 0.18.5 copy is already fixed. |
-| [RUSTSEC-2026-0253](https://rustsec.org/advisories/RUSTSEC-2026-0253.html), `lru 0.16.4` | 2027-02-23 | Fixtures resolve through async-graphql 7.2.1 (`^0.16.2`) and, in federation-end-to-end, through Hive 0.2.19's Datadog and libdd sampling dependencies (`^0.16.3`). The fix starts at 0.18.2. Generated loaders use `DataLoader::new` with `NoCache`. The cross-crate fixture's custom cache uses `HashMapCache`. The typed Hive translation configures optional Prometheus metrics and supplies no Datadog exporter. The exception excludes host LRU caches with potentially panicking key destructors. |
-| [RUSTSEC-2026-0387](https://rustsec.org/advisories/RUSTSEC-2026-0387.html), `crypto-bigint 0.5.5` | 2027-01-31 | Rechecked 2026-12-11. agql-auth 0.29.0, the router's own JWT verification and ORM tests use `jsonwebtoken 12.0.0` with `elliptic-curve 0.14.3` and `crypto-bigint 0.7.11`. Version 0.5.5 is still built through `elliptic-curve 0.13.8`, owned by `hive-router 0.2.19` (`jsonwebtoken 11.0.0`) and optional SMB SSPI/picky. Neither path performs an EC private-key operation. The owner acceptance retains the conditions below. [Upgrade options](#upgrade-options-for-the-hive-and-smb-crypto-edges). |
+| [RUSTSEC-2026-0253](https://rustsec.org/advisories/RUSTSEC-2026-0253.html), `lru 0.16.4` | 2027-02-23 | Rechecked 2026-12-12. Fixtures resolve through async-graphql 7.2.1 (`^0.16.2`) and, in federation-end-to-end, through Hive 0.3.27's Datadog and libdd sampling dependencies (`^0.16.3`). The latest stable async-graphql and the latest libdd-sampling (10.0.0) keep these ranges. The fix starts at 0.18.2. Generated loaders use `DataLoader::new` with `NoCache`. The cross-crate fixture's custom cache uses `HashMapCache`. The typed Hive translation configures optional Prometheus metrics and supplies no Datadog exporter. The exception excludes host LRU caches with potentially panicking key destructors. |
+| [RUSTSEC-2026-0387](https://rustsec.org/advisories/RUSTSEC-2026-0387.html), `crypto-bigint 0.5.5` | 2027-01-31 | Rechecked 2026-12-12. agql-auth 0.29.0, the router (including `hive-router 0.3.27`) and ORM tests use `jsonwebtoken 12.0.0` with `elliptic-curve 0.14.3` and `crypto-bigint 0.7.11`. Version 0.5.5 is still built through `elliptic-curve 0.13.8`, owned by optional SMB SSPI/picky. That path performs no EC private-key operation. The owner acceptance retains the conditions below. [Upgrade options](#upgrade-options-for-the-smb-crypto-edges). |
 | [RUSTSEC-2026-0441](https://rustsec.org/advisories/RUSTSEC-2026-0441.html), `pin-utils 0.1.0` | 2027-02-23 | The unmaintained notice includes 0.1.1. aws-smithy-runtime 1.16.1 and wasmtimer 0.4.4 drop the dependency. The optional SMB path still resolves it because sspi 0.16.1 requires async-dnssd 0.5 on macOS and iOS, and that line retains pin-utils. |
 | [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459.html), `libsqlite3-sys 0.30.1` | 2027-02-23 | SQLx SQLite 0.8.6 requires `^0.30.1`, and the cross-crate fixture pins `=0.30.1`. SQLx 0.9.1 can resolve the fixed SQLite library starting at 0.39.0. It crosses the ORM's public SQLx contract. Backup restores logical table and change records into a host-selected connection. This disposition assumes the host controls writes to the database and its sibling WAL. |
 
@@ -94,12 +90,11 @@ owners' dependency ranges.
 Patched crypto-bigint releases exist on the incompatible 0.7 line; this
 disposition does not describe those releases as unavailable.
 
-As of 2026-12-11, `agql-auth 0.29.0`, `graphql-orm-router`'s direct JWT
-validation, and `graphql-orm` tests use `jsonwebtoken 12.0.0` (`p256`/`p384
-0.14` → `elliptic-curve 0.14.3` → `crypto-bigint 0.7.11`). The retained root
-`crypto-bigint 0.5.5` path is `hive-router 0.2.19 → jsonwebtoken 11.0.0 →
-p256/p384 0.13 → elliptic-curve 0.13.8 → crypto-bigint 0.5.5`, plus optional SMB
-SSPI/picky. Search of workspace source, examples, fixtures and tests found no EC
+As of 2026-12-12, `agql-auth 0.29.0`, `graphql-orm-router` (its own JWT
+validation and `hive-router 0.3.27`), and `graphql-orm` tests use
+`jsonwebtoken 12.0.0` (`p256`/`p384 0.14` → `elliptic-curve 0.14.3` →
+`crypto-bigint 0.7.11`). The retained root `crypto-bigint 0.5.5` path is optional
+SMB `sspi`/`picky` → `p256`/`p384`/`p521 0.13` → `elliptic-curve 0.13.8`. Search of workspace source, examples, fixtures and tests found no EC
 `EncodingKey` construction, ES256/ES384 signing, or calls to Auth's EC client
 signing API. JWT signing fixtures use RSA, HS256 or ML-DSA keys. The router
 runtime verifies signatures with public keys and does not enable Hive JWT
@@ -117,7 +112,7 @@ backend or a release adopting the corrected RustCrypto owners.
 ## Curve25519-Dalek AVX-512 exception
 
 The maintainer approved an exception for `curve25519-dalek` 4.1.3 on
-2026-12-01. It was rechecked on 2026-12-11, and the next review is due
+2026-12-01. It was rechecked on 2026-12-12, and the next review is due
 2027-01-31. Version 4.1.3 selects the affected backend only when built with a
 nightly compiler and run on a CPU that supports AVX-512 IFMA and VL.
 Repository CI and release builds use stable Rust.
@@ -127,23 +122,22 @@ While the exception is in effect, downstream builders must use a stable
 toolchain or set `--cfg curve25519_dalek_backend="serial"` on nightly, for
 example via `RUSTFLAGS='--cfg curve25519_dalek_backend="serial"'`.
 
-The fix is in 5.1.0, which `agql-auth 0.29.0`, the router's own JWT
-verification and ORM tests use through `jsonwebtoken 12.0.0`. Version 4.1.3 is
-still built through `hive-router 0.2.19` and optional SMB SSPI/picky. The router
-does not enable Hive JWT authentication, and the SMB NTLM path does not use
-Curve25519. The only later 4.x release, 4.2.0, is yanked.
+The fix is in 5.1.0, which `agql-auth 0.29.0`, the router (including
+`hive-router 0.3.27`) and ORM tests use through `jsonwebtoken 12.0.0`. Version
+4.1.3 is still built through optional SMB SSPI/picky, whose NTLM path does not
+use Curve25519. The only later 4.x release, 4.2.0, is yanked.
 
-## Upgrade options for the Hive and SMB crypto edges
+## Upgrade options for the SMB crypto edges
 
-Hive Router and the optional SMB client are the only built owners of
-`rsa 0.9.10`, `crypto-bigint 0.5.5` and `curve25519-dalek 4.1.3`. All three
-leave the root lock only when both owners move and, for `rsa`, SQLx MySQL 0.8.6
-also leaves the lock. Checked on 2026-12-11; none of the named releases is
-yanked.
+The optional SMB client is the only built owner of `rsa 0.9.10`,
+`crypto-bigint 0.5.5` and `curve25519-dalek 4.1.3`. Hive Router stopped using
+them when the router moved to `hive-router 0.3.27`, which uses
+`jsonwebtoken 12`. All three leave the root lock only when the SMB client moves
+and, for `rsa`, SQLx MySQL 0.8.6 also leaves the lock. Checked on 2026-12-12;
+none of the named releases is yanked.
 
 | Owner | Candidate | Result |
 | --- | --- | --- |
-| `hive-router 0.2.19` | 0.3.24 or later | Uses `jsonwebtoken 12`, which removes its three edges. Version 0.3.27 resolves in this workspace, but the router does not compile against it: ntex moves from 3 to 4, which changes the service API behind the byte-route proxy and subscription transport. The pinned-engine behaviour the router relies on also needs a new review. |
 | Vendored `smb 0.10.2` (`sspi 0.16.1`) | `smb 0.13.0` | Pins `sspi =0.23.1`, which pins `rsa =0.10.0-rc.18`. Cargo cannot select that beside the `rsa 0.10.0` used by `jsonwebtoken 12`. |
 | `sspi 0.16.1` | 0.24.0 | Uses fixed releases of all three crates, but no published `smb` release accepts it. Recheck when one does; the vendored patches must be carried over or be fixed upstream. |
 | `sqlx 0.8.6` | 0.9.1 | Its MySQL driver makes `rsa` optional and moves it to 0.10. The upgrade changes the ORM's public SQLx contract. The driver is lock-only here. |
@@ -164,7 +158,7 @@ an application's resolved graph or installed binaries.
 The October 15 frozen scan below predates these advisories and is not evidence
 for the repaired lockfiles. Qualify the exact release source, selected graphs
 and current advisory snapshot under the release process; retain raw findings
-and nonzero scan exits. The previous quick-xml, LRU, RSA and maintenance
+and nonzero scan exits. The previous LRU, RSA and maintenance
 findings below remain conditional and are not erased by the TLS updates.
 Router binary distribution additionally requires refreshed lock-bound notices
 and its separate approval; source-only delivery does not supply that evidence.
@@ -221,39 +215,26 @@ in the protected-release review packet.
 
 | Finding | Technical disposition for reviewed paths | Maintenance follow-up |
 | --- | --- | --- |
-| quick-xml [RUSTSEC-2026-0194](https://rustsec.org/advisories/RUSTSEC-2026-0194.html) / [0195](https://rustsec.org/advisories/RUSTSEC-2026-0195.html) | Affected Hive/object_store reader remains selected. The project router's supported configuration excludes its credential XML initialization; standalone Hive and host extensions are outside this condition. | Router maintainers: seek an owning fixed object_store/quick-xml update; review storage, persisted documents, loaders, plugins and environment/configuration merging. |
 | lru [RUSTSEC-2026-0253](https://rustsec.org/advisories/RUSTSEC-2026-0253.html) | Unsound non-AWS copies remain. Generated loaders use NoCache; supported router telemetry does not initialize Datadog. Reviewed concrete libdd keys do not supply a panicking destructor. Public generic caches remain conditional host risk. | ORM/router maintainers: seek owning fixed LRU requirements; review custom caches, key destructors, unwind recovery and exporters. |
 | rsa [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) | RustSec lists a fix in 0.10.0. The reviewed runtime paths either perform public verification or use symmetric credentials. The pinned 0.9 owners are listed in the current review above. | Auth/storage maintainers should review newer owners, key reuse, decryption APIs, providers, and authentication mechanisms. |
 
-### Router XML initialization
+### Router storage boundary
 
-The router constructs [typed internal Hive
-configuration](../../crates/graphql-orm-router/src/server.rs) in `build_hive_config`,
-directly deserializes it, exposes no raw Hive storage or plugin registry, and supplies
-no storage map. Its [file
-configuration](../../crates/graphql-orm-router/src/file_config.rs) rejects unknown
-fields; the CLI uses that project loader rather than Hive's overlay loader.
-Persisted documents are disabled by default. When enabled, the router sends Hive
-a validated private local JSON snapshot as a `file` source, including on reload.
-Hive resolves remote storage only for its separate `storage` source. The empty
-StorageManager constructs no S3 runtime or credential reader.
+RUSTSEC-2026-0194 and RUSTSEC-2026-0195 no longer apply: `hive-router 0.3.27`
+uses `object_store 0.14.2` with the fixed `quick-xml 0.41.0`, and no tracked lock
+resolves 0.39.4. The boundary that kept the affected readers out of reach still
+holds:
 
-Generic Hive S3 WebIdentity/STS and S3 Express credentials have real XML response
-paths. object_store's serde reader constructs NsReader, so neither advisory is
-excluded merely because the consumer uses deserialization. Ordinary GraphQL input
-alone was not shown to reach those readers. Exposing upstream storage, raw engine
-configuration, plugins or loader/environment merging invalidates this disposition.
-
-Primary source anchors: [reviewed project
-translation](https://github.com/Dastari/graphql-orm/blob/84e7d0b0542da7c4425f3875ab9547f26d24dbb8/crates/graphql-orm-router/src/server.rs#L866),
-[Hive
-StorageManager](https://github.com/graphql-hive/router/blob/15c50cf622e9d83bd4a25b3e190a124bcb67ee19/bin/router/src/storage/mod.rs#L18),
-[persisted-document
-initialization](https://github.com/graphql-hive/router/blob/15c50cf622e9d83bd4a25b3e190a124bcb67ee19/bin/router/src/pipeline/persisted_documents/mod.rs#L183),
-and [object_store's fixed owning
-requirement](https://raw.githubusercontent.com/apache/arrow-rs-object-store/v0.14.1/Cargo.toml).
-The reviewed fixed owner crosses Hive's existing requirement; use a compatible owning
-update rather than an unreviewed semver override.
+- The router constructs [typed internal Hive
+  configuration](../../crates/graphql-orm-router/src/server.rs) in
+  `build_hive_config`. It exposes no raw Hive storage or plugin registry and
+  supplies no storage map, so Hive constructs no S3 runtime or credential reader.
+- Its [file configuration](../../crates/graphql-orm-router/src/file_config.rs)
+  rejects unknown fields. The CLI uses that loader rather than Hive's overlay
+  loader.
+- Persisted documents are disabled by default. When enabled, the router sends
+  Hive a validated private local JSON snapshot as a `file` source, including on
+  reload. Hive resolves remote storage only for its separate `storage` source.
 
 ### LRU defaults and extensions
 
@@ -364,10 +345,9 @@ locks receive the same compatible rustix patch where present.
 
 | Retained identity | Owning path and disposition |
 | --- | --- |
-| crypto-bigint 0.5.5 / RUSTSEC-2026-0387 | `hive-router 0.2.19` → `jsonwebtoken 11` → `p256`/`p384` `0.13` → `elliptic-curve 0.13.8`, plus optional SMB SSPI/picky (`agql-auth 0.29.0`, router direct JWT validation, and ORM tests now use `jsonwebtoken 12` → `crypto-bigint 0.7.11`). Existing conditional acceptance above. |
+| crypto-bigint 0.5.5 / RUSTSEC-2026-0387 | Optional SMB SSPI/picky → `p256`/`p384`/`p521` `0.13` → `elliptic-curve 0.13.8` (`agql-auth 0.29.0`, the router with `hive-router 0.3.27`, and ORM tests use `jsonwebtoken 12` → `crypto-bigint 0.7.11`). Existing conditional acceptance above. |
 | libsqlite3-sys 0.30.1 / RUSTSEC-2026-0459 | Exploitation requires opening an attacker-written database file together with its -wal; backup restore is logical, not file-level, so the risk is theoretical. |
-| quick-xml 0.39.4 / RUSTSEC-2026-0194, RUSTSEC-2026-0195 | hive-router → object_store 0.13. Fixed object_store owner crosses Hive's range. Router XML initialization conditions above apply. |
-| rsa 0.9.10 / RUSTSEC-2023-0071 | `hive-router 0.2.19` → `jsonwebtoken 11`, plus optional SMB SSPI/picky and lock-only SQLx MySQL 0.8.6 (`agql-auth 0.29.0`, router direct JWT validation, and ORM tests now use `jsonwebtoken 12` → `rsa 0.10.0`); no drop-in fixed release on the retained paths. RSA operations and credentials conditions above apply. |
+| rsa 0.9.10 / RUSTSEC-2023-0071 | Optional SMB SSPI/picky and lock-only SQLx MySQL 0.8.6 (`agql-auth 0.29.0`, the router with `hive-router 0.3.27`, and ORM tests use `jsonwebtoken 12` → `rsa 0.10.0`); no drop-in fixed release on the retained paths. RSA operations and credentials conditions above apply. |
 | lru 0.16.3 and fixture 0.16.4 / RUSTSEC-2026-0253 | async-graphql DataLoader and Hive/libdd owners; neither range accepts fixed 0.18.2. NoCache/exporter/key conditions above apply; generic host caches remain exposed. |
 | heapless 0.6.1, 0.7.17, 0.8.0 / RUSTSEC-2026-0574 to RUSTSEC-2026-0582 | geo 0.33.1 → rstar 0.12.2 → heapless 0.8.0 is the only built path; geo-types 0.7.19 weak `rstar_0_8?/serde`-style features lock rstar 0.8.4–0.11.0 (heapless 0.6.1/0.7.17) without building them. rstar calls only `BinaryHeap` new/push/pop/len/capacity/into_vec in its nearest-neighbour heap, whose spilled `vec::IntoIter` holds elements without drop glue; the ORM calls only geo `Relate`. Update when geo/geo-types accept rstar 0.14 (heapless 0.9). |
 | atomic-polyfill 1.0.3 / RUSTSEC-2023-0089 | heapless/rstar spatial compatibility resolution. Unmaintained; optional graph presence does not establish runtime use. Seek an owning cleanup. |
@@ -376,10 +356,10 @@ locks receive the same compatible rustix patch where present.
 
 ### Duplicate crypto and HTTP stacks (#498)
 
-As of 2026-12-11, `graphql-orm-router`'s direct JWT validation, pinned
-`agql-auth v0.29.0`, and `graphql-orm` tests resolve `jsonwebtoken 12.0.0`
-(`rsa 0.10.0`, `crypto-bigint 0.7.11`, `curve25519-dalek 5.1.0`), while
-`hive-router 0.2.19` retains a separate transitive `jsonwebtoken 11.0.0` edge.
+As of 2026-12-12, `graphql-orm-router`, its pinned `hive-router 0.3.27`, pinned
+`agql-auth v0.29.0`, and `graphql-orm` tests all resolve `jsonwebtoken 12.0.0`
+(`rsa 0.10.0`, `crypto-bigint 0.7.11`, `curve25519-dalek 5.1.0`). No lock resolves
+`jsonwebtoken 11`, and `scripts/check-dependency-stacks.py` refuses it.
 The full-stack fixture follows the ORM backend feature
 selection. Its SQLite build excludes the PostgreSQL driver and its TLS stack.
 CI checks both fixture backends and each ORM backend with `auth-agql`.

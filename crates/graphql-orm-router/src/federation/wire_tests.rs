@@ -123,36 +123,39 @@ async fn run_wire_app() {
         false,
     );
     let public_path = config.websocket_path().unwrap().to_owned();
-    web::HttpServer::new(async move || {
-        web::App::new()
-            .middleware(hive_router::plugins::plugins_service::PluginService::new(
-                paths.clone(),
-                None,
-            ))
-            .middleware(hive_router::pipeline::request_identifiers::RequestIdentifiersService)
-            .state(schema.clone())
-            .state(state.clone())
-            .state(state.telemetry_context.clone())
-            .state(schema.callback_subscriptions.clone())
-            .configure(|routes| {
-                let gateway = gateway.clone();
-                routes.service(
-                    web::resource(public_path.as_str())
-                        .guard(web::guard::fn_guard(|head| {
-                            head.headers()
-                                .get(hive_router::ntex::http::header::UPGRADE)
-                                .and_then(|value| value.to_str().ok())
-                                .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
-                        }))
-                        .route(web::get().to(move |request| {
-                            crate::subscriptions::websocket_index(request, gateway.clone())
-                        })),
-                );
-                hive_router::configure_ntex_app(routes, &paths, None);
-            })
-    })
+    let app_state = hive_router::RouterAppState {
+        shared: state,
+        schema,
+    };
+    web::HttpServer::with_config(
+        async move || Ok::<_, io::Error>(app_state.clone()),
+        async move |_: &hive_router::RouterAppState| {
+            web::App::<hive_router::RouterAppState>::new()
+                .middleware(hive_router::pipeline::request_identifiers::RequestIdentifiersService)
+                .middleware(hive_router::plugins::plugins_service::PluginService::new(
+                    paths.clone(),
+                    None,
+                ))
+                .configure(|routes| {
+                    let gateway = gateway.clone();
+                    routes.service(
+                        web::resource(public_path.as_str())
+                            .guard(web::guard::fn_guard(|head| {
+                                head.headers()
+                                    .get(hive_router::ntex::http::header::UPGRADE)
+                                    .and_then(|value| value.to_str().ok())
+                                    .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
+                            }))
+                            .route(web::get().to(move |request| {
+                                crate::subscriptions::websocket_index(request, gateway.clone())
+                            })),
+                    );
+                    hive_router::configure_ntex_app(routes, &paths, None);
+                })
+        },
+    )
     .workers(1)
-    .listen(listener)
+    .listen(listener, crate::transport::listener_config("wire-proof"))
     .unwrap()
     .run()
     .await

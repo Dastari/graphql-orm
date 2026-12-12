@@ -95,9 +95,11 @@ logs; refresh failures log a redacted reason without URLs or header values.
 
 ### Public HTTP server defaults
 
-These limits come from the pinned engine (Hive 0.2.19 on ntex 3.12) and are not
-configurable through the router. Wire tests pin the stalled-head,
-GET-mutation, and batching behaviour.
+These limits come from the pinned engine (Hive 0.3.27 on ntex 4.11) and are not
+configurable through the router. Where ntex 4 or Hive 0.3 changed a default, the
+router sets the earlier value itself (`src/transport.rs` and
+`build_hive_config`). Tests pin the stalled-head, GET-mutation, batching,
+long-`GET`-target, and client-disconnect behaviour.
 
 - A request head must start arriving within 1 second and keep arriving at
   256 bytes per second or more, for at most 16 seconds. A stalled head is
@@ -111,6 +113,16 @@ GET-mutation, and batching behaviour.
 - `GET` serves queries only. A mutation over `GET` fails with
   `MUTATION_NOT_ALLOWED_OVER_HTTP_GET`. A JSON array body (request batching) is
   refused.
+- HTTP/1 parsing is strict. A request with a missing, empty or repeated `Host`,
+  or with unencoded non-ASCII characters in its target, gets HTTP 400. An
+  unsupported transfer coding gets HTTP 501. Repeated header fields each count
+  towards the limit of 96 headers. A higher minor version, such as `HTTP/1.2`,
+  is served as HTTP/1.1. Valid chunked trailers are read and dropped; they never
+  become headers.
+- A client that closes its connection cancels the operation it was waiting for,
+  including the subgraph requests in flight. Closing only the sending side of
+  the connection has the same effect. Request headers, including `Upgrade`, do
+  not change this.
 - Subgraph responses have no byte limit of their own; `subgraphRequestTimeoutMs`
   bounds them. Subgraph URLs are deployment-owned or trusted registrations.
 
@@ -188,7 +200,7 @@ Neither path publishes a runtime loss signal or terminates sibling one-shot work
 Operation classification uses the executable AST and `operationName`; requests
 without an explicit, unambiguous operation fail before execution.
 
-Hive 0.2.19's synchronous dropped/lagged metric calls are observed directly,
+Hive 0.3.27's synchronous dropped/lagged metric calls are observed directly,
 independently of exporters, sampling, or polling intervals. Exported metrics are
 preserved. The router hands off an out-of-band per-operation continuity binding
 on the authenticated private WebSocket bridge (consuming no WebSocket frame or
@@ -216,7 +228,7 @@ back to the runtime-wide epoch:
 - HTTP-client broadcast lag is excluded because it cannot skip frames for
   WebSocket receivers.
 - Losses emitted outside any bound `REQUEST_IDENTIFIERS` scope — notably Hive
-  0.2.19's WebSocket-subgraph executor drainer, which does not capture
+  0.3.27's WebSocket-subgraph executor drainer, which does not capture
   `RequestTaskScope` (tracked upstream in
   [`graphql-hive/router#1882`](https://github.com/graphql-hive/router/issues/1882))
   — fail closed through the runtime-wide fallback: active **subscriptions** on
@@ -229,7 +241,7 @@ streams are notified without waiting for a later source frame. Operation
 generations suppress all frames after error.
 
 Residual denial-of-service consideration: for subgraphs that use WebSocket
-subscriptions, an upstream executor-buffer overflow in pinned Hive 0.2.19 still
+subscriptions, an upstream executor-buffer overflow in pinned Hive 0.3.27 still
 reaches the unattributed fallback until upstream propagates request/operation
 identity into its WebSocket drainer ([#548](https://github.com/Dastari/graphql-orm/issues/548)).
 Enforce connection/operation limits, rate-limit subscription starts at ingress,
@@ -282,7 +294,7 @@ retrying the same frame.
 
 ## Startup hand-off and ownership
 
-Hive 0.2.19 registers plugins by type and builds each one from serialisable
+Hive 0.3.27 registers plugins by type and builds each one from serialisable
 configuration only, so it cannot be given a prepared instance. The router
 therefore passes each prepared runtime (graph lifecycle, authentication
 providers, request limits, persisted documents) to its Hive plugin through a

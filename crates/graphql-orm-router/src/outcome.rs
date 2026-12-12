@@ -17,7 +17,7 @@ pub(crate) const OUTCOME_EXTENSION: &str = "outcome";
 /// Nothing ran: the router refused the operation before any subgraph request.
 pub(crate) const REFUSED: &str = "refused";
 
-/// Codes that Hive 0.2.19 sends in a `graphql-transport-ws` `error` frame only
+/// Codes that Hive 0.3.27 sends in a `graphql-transport-ws` `error` frame only
 /// while it prepares, parses, validates, normalizes or coerces an operation,
 /// before it plans or executes it. Its WebSocket server reports every such
 /// pipeline failure as one error with the pipeline code, so validation always

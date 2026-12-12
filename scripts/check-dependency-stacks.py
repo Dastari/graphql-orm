@@ -26,9 +26,6 @@ def packages(*args):
 # coordinated move to a new major (with agql-auth and the router) must update
 # JWT_MAJOR here in the same change.
 JWT_MAJOR = "12."
-# Upstream hive-router still pins jsonwebtoken 11.x transitively; no workspace
-# crate or other dependency may pull 11.x.
-HIVE_ROUTER_JWT_MAJOR = "11."
 
 
 def root_lock_jwt_dependants():
@@ -60,11 +57,10 @@ def check():
         )
     for version in others:
         owners = sorted(set(dependants_by_version.get(version, [])))
-        if not version.startswith(HIVE_ROUTER_JWT_MAJOR) or owners != ["hive-router"]:
-            errors.append(
-                f"root Cargo.lock resolves unexpected jsonwebtoken {version} owned by {owners}; "
-                f"only hive-router may pin {HIVE_ROUTER_JWT_MAJOR}x"
-            )
+        errors.append(
+            f"root Cargo.lock resolves unexpected jsonwebtoken {version} owned by {owners}; "
+            f"only {JWT_MAJOR}x is allowed"
+        )
     for backend in ("sqlite", "postgres", "mssql", "mssql-rustls"):
         graph = packages(
             "-p", "graphql-orm", "--no-default-features", "--features",

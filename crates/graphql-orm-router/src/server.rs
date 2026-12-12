@@ -12,7 +12,8 @@ use std::{
 use futures::future::try_join_all;
 use hive_router::config::HiveRouterConfig;
 use hive_router::{
-    GraphQLError, PlanExecutionOutput, PluginRegistry, RouterPaths, background_tasks,
+    GraphQLError, PlanExecutionOutput, PluginRegistry, RouterAppState, RouterPaths,
+    background_tasks,
     ntex::web,
     pipeline::request_identifiers::RequestIdentifiersService,
     plugins::{
@@ -57,6 +58,7 @@ use crate::{
         INTERNAL_SUBSCRIPTION_VARIABLES_EXTENSION, InternalConnectionContinuity,
         InternalSubscriptionEndpoint, SubscriptionGateway, websocket_index,
     },
+    transport::{AFFINITY, DisconnectGuard, LOAD_BALANCING, listener_config},
 };
 
 const STATIC_GRAPH_PLUGIN: &str = "graphql-orm-router-static-graph";
@@ -71,8 +73,10 @@ static PLUGIN_RUNTIMES: OnceLock<Mutex<BTreeMap<u64, PluginRuntime>>> = OnceLock
 
 /// Prepares and runs a router on its owned Ntex runtime.
 ///
-/// Embedders that already manage an asynchronous runtime can instead await
-/// [`RouterConfig::prepare`] and [`PreparedRouter::run`] directly.
+/// Embedders that already manage an Ntex runtime can instead await
+/// [`RouterConfig::prepare`] and [`PreparedRouter::run`] directly. It must be
+/// Ntex 4, which this crate is built with. On any other runtime they return
+/// [`RouterErrorKind::Runtime`].
 pub fn run(config: RouterConfig) -> Result<(), RouterError> {
     run_on_owned_runtime(config, None)
 }
@@ -236,9 +240,23 @@ pub struct PreparedRouter {
     composition_warnings: Vec<String>,
 }
 
+/// The host awaited the router on a runtime it cannot use.
+fn unsupported_host_runtime(found: &str) -> RouterError {
+    RouterError::new(
+        RouterErrorKind::Runtime,
+        format!(
+            "{found}; a host that awaits the router itself must do so on an ntex 4 system, \
+             so move its own `ntex` dependency to 4, or call `graphql_orm_router::run`"
+        ),
+    )
+}
+
 impl RouterConfig {
     /// Fetches every configured SDL and builds the complete graph without
     /// opening the public listener.
+    ///
+    /// Fails with [`RouterErrorKind::Runtime`] outside a Tokio runtime. An
+    /// Ntex 4 system provides one.
     pub async fn prepare(self) -> Result<PreparedRouter, RouterError> {
         PreparedRouter::prepare(self).await
     }
@@ -247,6 +265,11 @@ impl RouterConfig {
 impl PreparedRouter {
     async fn prepare(config: RouterConfig) -> Result<Self, RouterError> {
         let config = config.validate()?;
+        // Nothing here needs an Ntex system, so a plain Tokio host can check
+        // its graph. An Ntex 3 host may have no Tokio runtime at all.
+        if hive_router::tokio::runtime::Handle::try_current().is_err() {
+            return Err(unsupported_host_runtime("no Tokio runtime is running"));
+        }
         if let Some(provider) = &config.authentication {
             provider.initialize().await.map_err(|error| {
                 RouterError::new(
@@ -350,6 +373,9 @@ impl PreparedRouter {
 
     /// Runs the public GraphQL, liveness, and readiness HTTP server until it
     /// is stopped by the surrounding Ntex runtime.
+    ///
+    /// This and the other `run` methods fail with [`RouterErrorKind::Runtime`]
+    /// unless an Ntex 4 system is running.
     pub async fn run(self) -> Result<(), RouterError> {
         self.run_until_shutdown(futures::future::pending()).await
     }
@@ -412,6 +438,9 @@ impl PreparedRouter {
     where
         F: Future<Output = ()>,
     {
+        if hive_router::ntex::rt::System::try_current().is_none() {
+            return Err(unsupported_host_runtime("no Ntex 4 system is running"));
+        }
         hive_router::init_rustls_crypto_provider();
         let runtime_id = NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed);
         let internal_subscription = if self.config.subscriptions.is_some() {
@@ -423,6 +452,7 @@ impl PreparedRouter {
             Arc::new(SubgraphErrorLogger::new(self.config.subgraph_error_logging));
         let subgraph_error_masking =
             SubgraphErrorMasker::new(self.config.subgraph_error_masking.clone())?;
+        let engine_schema = Arc::new(OnceLock::new());
         let runtime = PluginRuntime {
             lifecycle: self.lifecycle.clone(),
             authentication: self.config.authentication.clone(),
@@ -441,6 +471,7 @@ impl PreparedRouter {
             persisted_documents_enabled: self.config.persisted_documents.is_some(),
             persisted_documents: self.config.persisted_documents.clone(),
             verified_runtimes: Arc::new(VerifiedRuntimeCache::default()),
+            engine_schema: engine_schema.clone(),
             strict_persisted_documents: self
                 .config
                 .persisted_documents
@@ -496,6 +527,10 @@ impl PreparedRouter {
             }
         };
 
+        engine_schema
+            .set(Arc::downgrade(&schema_state))
+            .unwrap_or_else(|_| unreachable!("the engine is configured once per router"));
+
         let logger = subgraph_error_logger.clone();
         background_tasks.register_handle(async move { logger.report_drops().await });
 
@@ -508,10 +543,10 @@ impl PreparedRouter {
             None,
         );
         let plugin_paths = paths.clone();
-        let callback_subscriptions = schema_state.callback_subscriptions.clone();
-        let server_shared_state = shared_state.clone();
-        let server_schema_state = schema_state.clone();
-        let telemetry_context = shared_state.telemetry_context.clone();
+        let app_state = RouterAppState {
+            shared: shared_state.clone(),
+            schema: schema_state,
+        };
         let subscription_gateway = self.config.subscriptions.clone().map(|config| {
             SubscriptionGateway::new(
                 config,
@@ -553,21 +588,20 @@ impl PreparedRouter {
             u16::try_from(self.config.graceful_shutdown_timeout.as_secs())
                 .expect("validated graceful shutdown timeout fits u16"),
         );
-        let server =
-            web::HttpServer::new(async move || {
+        let server = web::HttpServer::with_config(
+            async move || Ok::<_, std::io::Error>(app_state.clone()),
+            async move |_: &RouterAppState| {
                 let paths = paths.clone();
                 let subscription_gateway = subscription_gateway.clone();
                 let public_graphql_path = public_graphql_path.clone();
-                web::App::new()
-                    .middleware(PluginService::new(plugin_paths.clone(), None))
-                    .middleware(RequestIdentifiersService)
-                    // Registered last, so outermost: byte routes never enter
-                    // Hive's plugin chain, and unclaimed paths pass through.
+                web::App::<RouterAppState>::new()
+                    // The first registered middleware is the outermost one.
+                    .middleware(DisconnectGuard)
+                    // Ahead of the engine: byte routes never enter Hive's
+                    // plugin chain, and unclaimed paths pass through.
                     .middleware(ByteRouteMiddleware(byte_routes.clone()))
-                    .state(server_shared_state.clone())
-                    .state(server_schema_state.clone())
-                    .state(telemetry_context.clone())
-                    .state(callback_subscriptions.clone())
+                    .middleware(RequestIdentifiersService)
+                    .middleware(PluginService::new(plugin_paths.clone(), None))
                     .configure(move |routes| {
                         if let Some(gateway) = subscription_gateway.clone() {
                             routes.service(
@@ -588,14 +622,17 @@ impl PreparedRouter {
                         }
                         hive_router::configure_ntex_app(routes, &paths, None);
                     })
-            })
-            .shutdown_timeout(graceful_shutdown_timeout);
+            },
+        )
+        .affinity(AFFINITY)
+        .load_balancing(LOAD_BALANCING)
+        .graceful_shutdown_timeout(graceful_shutdown_timeout);
         #[cfg(target_family = "unix")]
         let server = server.disable_signals();
         let bound = if let Some(owned) = owned_listener {
-            server.listen(owned)
+            server.listen(owned, listener_config("graphql-orm-router"))
         } else {
-            server.bind(listener)
+            server.bind(listener, listener_config("graphql-orm-router"))
         };
         let server = bound.map_err(|error| {
             RouterError::new(
@@ -808,6 +845,9 @@ struct PluginRuntime {
     persisted_documents_enabled: bool,
     persisted_documents: Option<crate::persisted::PersistedDocuments>,
     verified_runtimes: Arc<VerifiedRuntimeCache>,
+    /// Hive's schema state, set once the engine is configured and before the
+    /// listener opens. Weak, because the engine owns the plugin holding this.
+    engine_schema: Arc<OnceLock<std::sync::Weak<hive_router::SchemaState>>>,
 }
 
 struct PendingPluginRuntime(u64);
@@ -865,8 +905,11 @@ impl StaticGraphPlugin {
             return Ok(());
         }
         documents.verify_snapshot_async().await.map_err(|_| ())?;
-        let schema = request
-            .app_state::<Arc<hive_router::SchemaState>>()
+        let schema = self
+            .runtime
+            .engine_schema
+            .get()
+            .and_then(std::sync::Weak::upgrade)
             .ok_or(())?;
         let runtime = schema.select_supergraph(request).await;
         let verified = documents.verify_snapshot_async().await.is_ok();
@@ -1033,7 +1076,7 @@ impl RouterPlugin for StaticGraphPlugin {
                 }
                 let supplied = first_internal
                     // Non-text credentials are refused by the authorization check.
-                    .and_then(|value| value.to_str().ok());
+                    .and_then(credential_text);
                 if !internal.authorizes(payload.router_http_request.path(), supplied) {
                     return invalid_bearer_response(payload, self.runtime.refusal_outcome);
                 }
@@ -1047,7 +1090,7 @@ impl RouterPlugin for StaticGraphPlugin {
                         return invalid_bearer_response(payload, self.runtime.refusal_outcome);
                     }
                     let Some(slot) = first_connection
-                        .and_then(|value| value.to_str().ok())
+                        .and_then(credential_text)
                         .and_then(|token| internal.take_connection(token))
                     else {
                         return invalid_bearer_response(payload, self.runtime.refusal_outcome);
@@ -1068,13 +1111,12 @@ impl RouterPlugin for StaticGraphPlugin {
             }
             let first_authorization = first_authorization.cloned();
             let payload = if self.runtime.persisted_documents_enabled {
-                let (request, body) = payload.router_http_request.into_parts();
+                let (request, body, state) = payload.router_http_request.into_parts();
                 let verified = self.pin_verified_runtime(&request, &selected).await.is_ok();
                 // Runtime selection borrows this request; it never retains a clone.
                 // Restore the original body before the normal authentication and
                 // GraphQL pipeline continue.
-                let router_http_request = web::WebRequest::from_parts(request, body)
-                    .unwrap_or_else(|_| unreachable!("runtime selection retained an HTTP request"));
+                let router_http_request = web::WebRequest::from_parts(request, body, state);
                 let payload = OnHttpRequestHookPayload {
                     router_http_request,
                     context: payload.context,
@@ -1099,7 +1141,7 @@ impl RouterPlugin for StaticGraphPlugin {
             let Some(authorization) = first_authorization else {
                 return payload.proceed();
             };
-            let Ok(authorization) = authorization.to_str() else {
+            let Some(authorization) = credential_text(&authorization) else {
                 return invalid_bearer_response(payload, self.runtime.refusal_outcome);
             };
             let Some(token) = strict_bearer_token(authorization) else {
@@ -1817,13 +1859,28 @@ fn invalid_bearer_response(
     )
 }
 
+/// The text of a credential header, or `None` unless it is visible ASCII.
+///
+/// Ntex 4's own `to_str` accepts any UTF-8. The internal secret and connection
+/// token need this too; [`strict_bearer_token`] checks bearer tokens itself.
+pub(crate) fn credential_text(
+    value: &hive_router::ntex::http::header::HeaderValue,
+) -> Option<&str> {
+    value
+        .to_str()
+        .ok()
+        .filter(|text| text.bytes().all(|byte| matches!(byte, b' '..=b'~')))
+}
+
+/// The token of a `Bearer` credential, or `None` unless it is one visible
+/// ASCII word. Every path that reaches an authentication provider uses this.
 pub(crate) fn strict_bearer_token(authorization: &str) -> Option<&str> {
     let mut parts = authorization.split(' ');
     let scheme = parts.next()?;
     let token = parts.next()?;
     if !scheme.eq_ignore_ascii_case("bearer")
         || token.is_empty()
-        || token.bytes().any(|byte| byte.is_ascii_whitespace())
+        || !token.bytes().all(|byte| byte.is_ascii_graphic())
         || parts.next().is_some()
     {
         return None;
@@ -1831,18 +1888,21 @@ pub(crate) fn strict_bearer_token(authorization: &str) -> Option<&str> {
     Some(token)
 }
 
-// Hive 0.2 binds execution settings to each immutable graph generation. Build
-// them from the same private configuration as the server, before publication.
+// Hive binds execution settings to each immutable graph generation. Derive all
+// of them from the same private configuration as the server, before
+// publication, so a setting can never apply to only one of the two.
 fn build_graph_options(
     config: &RouterConfig,
 ) -> Result<crate::lifecycle::GraphOptions, RouterError> {
     let hive = build_hive_config(config, 0, None)?;
-    let mut options = hive_router::plugins::hooks::on_supergraph_load::SupergraphOptions::default();
-    options.traffic_shaping = (&hive.traffic_shaping).into();
-    options.headers = hive.headers;
-    options.subscriptions = (&hive.subscriptions).into();
-    options.error_masking = hive.error_masking;
-    options.persisted_documents = hive.persisted_documents;
+    let options =
+        hive_router::plugins::hooks::on_supergraph_load::SupergraphOptions::try_from(&hive)
+            .map_err(|error| {
+                RouterError::new(
+                    RouterErrorKind::InvalidConfiguration,
+                    format!("failed to derive graph options: {error}"),
+                )
+            })?;
     Ok(crate::lifecycle::GraphOptions {
         hive: options,
         persisted_documents: config.persisted_documents.clone(),
@@ -1907,7 +1967,7 @@ fn build_hive_config(
         "persisted_documents": config.persisted_documents.as_ref().map_or_else(
             || json!({"enabled": false}), |documents| documents.hive_config()),
         "supergraph": {"source": "plugin"},
-        // The router binds its public listener itself. Hive 0.2.19 reads
+        // The router binds its public listener itself. Hive 0.3.27 reads
         // `http.host` only to bind the detached Prometheus exporter, so this
         // is the exporter's IP address: the public listener's IP unless the
         // host configured a separate scrape address.
@@ -1921,17 +1981,35 @@ fn build_hive_config(
             "graphql_endpoint": config.graphql_path,
         },
         "laboratory": {"enabled": false},
+        // Hive 0.3 turns literal arguments into variables before planning. The
+        // router's authorization, subscription projection, and Node lookup
+        // read the arguments of the operation the client wrote, so keep it.
+        "query_planner": {"arguments_to_variables": false},
+        // Hive 0.3 also checks the contents of input objects. Generated
+        // schemas expose 64-bit columns as `Int`, and a subgraph may accept a
+        // field before this graph knows it, so both checks stay with the
+        // subgraph that owns the type.
+        "validation": {
+            "disable_int_value_range_validation": true,
+            "disable_unknown_input_fields_validation": true
+        },
         "introspection": config.introspection,
         "headers": {"all": {"request": request_rules}},
         "websocket": websocket,
         "subscriptions": subscriptions,
         "traffic_shaping": {
             "all": {
-                "request_timeout": format!("{}ms", config.subgraph_request_timeout.as_millis())
+                "request_timeout": format!("{}ms", config.subgraph_request_timeout.as_millis()),
+                // Hive 0.3 turns on 30-second TCP keep-alive probes.
+                "tcp_keepalive": null
             },
             "max_connections_per_host": config.max_subgraph_connections_per_host,
             "router": {
                 "request_timeout": format!("{}ms", config.public_request_timeout.as_millis()),
+                // Hive 0.3 adds a separate ten-second body deadline. Keep the
+                // whole request, including its body, under the one timeout
+                // the host configured.
+                "body_read_timeout": "0s",
                 "max_long_lived_clients": max_long_lived_clients,
                 "dedupe": {"enabled": false, "headers": {"include": ["authorization"]}}
             }
@@ -1977,7 +2055,7 @@ fn build_hive_config(
     })
 }
 
-/// Every Hive 0.2.19 metric that carries the client-chosen operation name.
+/// Every Hive 0.3.27 metric that carries the client-chosen operation name.
 /// A test pins this list against the engine's own metric catalogue.
 const OPERATION_NAME_METRICS: [&str; 8] = {
     use hive_router::telemetry::metrics::catalog::names;
@@ -2210,6 +2288,7 @@ mod tests {
                 persisted_documents_enabled: false,
                 persisted_documents: None,
                 verified_runtimes: Arc::new(VerifiedRuntimeCache::default()),
+                engine_schema: Arc::new(OnceLock::new()),
             },
         }
     }
@@ -2551,7 +2630,7 @@ mod tests {
             variable_definitions: None,
         };
         let method = hive_router::http::Method::POST;
-        let uri: hive_router::http::Uri = internal.path.parse().unwrap();
+        let uri: ntex::url::Url = internal.path.parse().unwrap();
         let client_details = Arc::new(ClientRequestDetails {
             method: &method,
             url: &uri,
@@ -2727,6 +2806,89 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    fn generated_hive_settings() -> (RouterConfig, serde_json::Value) {
+        let config = RouterConfig::new("127.0.0.1:4000".parse().unwrap())
+            .allow_plaintext_http(true)
+            .allow_anonymous_development(true)
+            .with_subgraph(StaticSubgraph::new(
+                "status",
+                "http://status.test/graphql",
+                "http://status.test/sdl",
+            ));
+        let settings = serde_json::to_value(build_hive_config(&config, 7, None).unwrap()).unwrap();
+        (config, settings)
+    }
+
+    /// Hive's own authentication, exporters and remote services stay out of
+    /// the router: it verifies credentials itself, and a host that configured
+    /// nothing must not open a connection or a port it did not ask for.
+    #[test]
+    fn hive_authentication_exporters_and_remote_services_stay_off() {
+        let (config, settings) = generated_hive_settings();
+        let hive = build_hive_config(&config, 7, None).unwrap();
+        assert!(!hive.jwt.is_jwt_auth_enabled());
+        for absent in ["jwt", "coprocessor", "storages", "demand_control"] {
+            assert!(
+                settings.get(absent).is_none_or(serde_json::Value::is_null),
+                "{absent} must stay unconfigured: {}",
+                settings[absent]
+            );
+        }
+        assert!(settings["telemetry"]["hive"].is_null());
+        assert_eq!(settings["telemetry"]["tracing"]["exporters"], json!([]));
+        assert_eq!(settings["telemetry"]["metrics"]["exporters"], json!([]));
+        assert_eq!(settings["persisted_documents"]["enabled"], false);
+        assert!(settings["persisted_documents"]["storage"].is_null());
+        assert_eq!(settings["supergraph"], json!({"source": "plugin"}));
+        assert_eq!(settings["laboratory"]["enabled"], false);
+    }
+
+    /// Settings Hive 0.3 added or turned on. Each keeps the behaviour the
+    /// router had with Hive 0.2.19.
+    #[test]
+    fn hive_settings_added_after_0_2_keep_the_earlier_behaviour() {
+        let (config, settings) = generated_hive_settings();
+        for (pointer, expected) in [
+            ("/query_planner/arguments_to_variables", json!(false)),
+            (
+                "/validation/disable_int_value_range_validation",
+                json!(true),
+            ),
+            (
+                "/validation/disable_unknown_input_fields_validation",
+                json!(true),
+            ),
+            ("/traffic_shaping/all/tcp_keepalive", json!(null)),
+            (
+                "/traffic_shaping/all/automatic_persisted_queries",
+                json!(false),
+            ),
+            ("/traffic_shaping/entity_reuse", json!(false)),
+            ("/traffic_shaping/http_client_mode", json!("shared")),
+            ("/traffic_shaping/router/body_read_timeout", json!("0s")),
+            ("/defer/enabled", json!(false)),
+            ("/websocket/permessage_deflate", json!(false)),
+            ("/websocket/headers/upgrade", json!([])),
+        ] {
+            assert_eq!(settings.pointer(pointer), Some(&expected), "{pointer}");
+        }
+        let concurrency = &settings["traffic_shaping"]["router"]["concurrency_limit"];
+        assert!(
+            concurrency
+                .get("max")
+                .is_none_or(serde_json::Value::is_null)
+        );
+
+        // The graph generation plans with the same settings.
+        let options = build_graph_options(&config).unwrap().hive;
+        assert!(!options.query_planner.arguments_to_variables);
+        assert!(!options.query_planner.entity_reuse);
+        assert!(!options.query_planner.defer);
+        assert_eq!(options.traffic_shaping.all.tcp_keepalive, None);
+        assert_eq!(options.traffic_shaping.max_connections_per_host, 100);
+        assert!(!options.persisted_documents.enabled);
     }
 
     #[test]

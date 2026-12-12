@@ -3,12 +3,56 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.38.0
+
+- **Action needed for hosts that run the router on their own ntex runtime, and
+  for non-conforming clients (#1496).** Moves the pinned federation engine from
+  `hive-router` 0.2.19 to 0.3.27, which moves the listeners from ntex 3 to
+  ntex 4. Rust signatures, configuration and defaults are unchanged.
+  - **Embedding hosts:** a program that awaits `RouterConfig::prepare` or
+    `PreparedRouter::run*` on its own ntex runtime must move its `ntex`
+    dependency to 4. On any other runtime they return a
+    `RouterErrorKind::Runtime` error that says so. `run`, `run_with_listener`
+    and the binary are unaffected.
+  - **Kept as before:** Hive 0.3 and ntex 4 changed several defaults. The router
+    sets the earlier value for each one: literals in a client's operation are
+    not turned into subgraph variables, unknown input fields and large integers
+    are left to the subgraph, the listeners keep their buffer watermarks, long
+    `GET` targets, worker placement and lack of a response write timeout, and a
+    client that disconnects still cancels its subgraph requests.
+  - **Security:** ntex 4 reads any UTF-8 header value as text. The router checks
+    for visible ASCII itself, so a bearer token, internal secret or connection
+    token outside that range is still refused before it reaches an
+    authentication provider. This covers HTTP requests, byte routes, the
+    administrative API and the `connection_init` message of a WebSocket.
+  - **Stricter requests:** a missing, empty or repeated `Host`, an unencoded
+    non-ASCII request target, and unsupported transfer codings are refused. An
+    `Accept` header that rules out every response type gets `406`
+    `NOT_ACCEPTABLE`. A missing required input field, a `@oneOf` input with the
+    wrong number of fields, and a nested scalar of the wrong type are refused by
+    the router instead of the subgraph.
+  - **Subgraph requests:** an operation that asks only for `__typename`, or
+    whose fields are all skipped, is answered without calling a subgraph. Every
+    subgraph request carries
+    `accept: application/graphql-response+json, application/json;q=0.9`.
+  - **Newly accepted requests:** a query or mutation sent with
+    `Accept: text/event-stream` or `multipart/mixed` now returns data. Valid
+    chunked trailers are accepted but never become headers, so an
+    `Authorization` trailer has no effect. A request line with a higher HTTP/1
+    minor version, such as `HTTP/1.2`, is served as HTTP/1.1.
+  - **Error paths:** an error from an entity fetch no longer has a `path`
+    beginning `_entities`. `extensions.affectedPath` still names the field.
+  - **Dependencies:** the router no longer uses `jsonwebtoken` 11, `rsa` 0.9,
+    `crypto-bigint` 0.5, `curve25519-dalek` 4 or `quick-xml` 0.39. ntex 4 adds
+    `backoff` 0.4.0 and `instant` 0.1.13, both reported as unmaintained.
+  [Migration](MIGRATION.md#0370-to-0380-hive-router-0327-and-ntex-4-1496)
 
 ## Unreleased - 0.37.0
 
