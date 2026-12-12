@@ -51,7 +51,21 @@ audit exited1; collector status is complete **with findings**, not clean.
 
 ## Compact retained artifacts
 
-[index.json](index.json) records all lock/source identities, exact native command
+Every JSON file in this directory is stored gzip-compressed as `<name>.json.gz`
+(`gzip -n -9`). The hashes recorded inside `index.json` and
+`smb-addendum.json` are of the uncompressed bytes, and the raw-audit `path`
+values in `index.json` name the uncompressed files (the `.gz` file's name
+without its suffix). Those JSON files are unchanged after decompression. [`SHA256SUMS`](SHA256SUMS) lists the uncompressed SHA256 of
+every compressed file. To verify, from this directory:
+
+```sh
+while read -r sum name; do
+  [ "$(gzip -dc "$name.gz" | sha256sum | cut -d' ' -f1)" = "$sum" ] && echo "ok  $name" || echo "BAD $name"
+done < SHA256SUMS
+```
+
+
+[index.json](index.json.gz) records all lock/source identities, exact native command
 selectors and exits, per-output hashes, tool identities, source-condition Git
 blobs/subtrees, and the complete structured comparison with the earlier packet.
 The eight raw audit JSON files below are copied byte-for-byte, with their full
@@ -59,14 +73,14 @@ SHA256 values in that index. They were not filtered, reformatted or suppressed.
 
 | Input | Raw output | Vulnerabilities | Warnings |
 | --- | --- | --- | --- |
-| Root | [JSON](raw-audits/root.json) | quick-xml RUSTSEC-2026-0194/-0195; rsa RUSTSEC-2023-0071 | lru 0.16.3, atomic-polyfill, unsafe-libyaml |
-| Federation fixture | [JSON](raw-audits/federation-end-to-end.json) | Same three | lru 0.16.4, atomic-polyfill, unsafe-libyaml |
-| Cross-crate fixture | [JSON](raw-audits/cross-crate-relations.json) | RSA only | lru 0.16.4, atomic-polyfill |
-| Relationship fixture | [JSON](raw-audits/relationship-capability.json) | RSA only | lru 0.16.3, atomic-polyfill |
-| Backend coexistence fixture | [JSON](raw-audits/backend-coexistence.json) | RSA only | lru 0.16.4, atomic-polyfill |
-| Migration API fixture | [JSON](raw-audits/migration-api-compatibility.json) | RSA only | lru 0.16.4, atomic-polyfill |
-| Repository consumer fixture | [JSON](raw-audits/repository-aggregate-consumer.json) | RSA only | lru 0.16.4, atomic-polyfill |
-| Standalone authentication | [JSON](raw-audits/auth.json) | RSA only | None |
+| Root | [JSON](raw-audits/root.json.gz) | quick-xml RUSTSEC-2026-0194/-0195; rsa RUSTSEC-2023-0071 | lru 0.16.3, atomic-polyfill, unsafe-libyaml |
+| Federation fixture | [JSON](raw-audits/federation-end-to-end.json.gz) | Same three | lru 0.16.4, atomic-polyfill, unsafe-libyaml |
+| Cross-crate fixture | [JSON](raw-audits/cross-crate-relations.json.gz) | RSA only | lru 0.16.4, atomic-polyfill |
+| Relationship fixture | [JSON](raw-audits/relationship-capability.json.gz) | RSA only | lru 0.16.3, atomic-polyfill |
+| Backend coexistence fixture | [JSON](raw-audits/backend-coexistence.json.gz) | RSA only | lru 0.16.4, atomic-polyfill |
+| Migration API fixture | [JSON](raw-audits/migration-api-compatibility.json.gz) | RSA only | lru 0.16.4, atomic-polyfill |
+| Repository consumer fixture | [JSON](raw-audits/repository-aggregate-consumer.json.gz) | RSA only | lru 0.16.4, atomic-polyfill |
+| Standalone authentication | [JSON](raw-audits/auth.json.gz) | RSA only | None |
 
 Warning identities are lru RUSTSEC-2026-0253 (unsound), atomic-polyfill
 RUSTSEC-2023-0089 and unsafe-libyaml RUSTSEC-2024-0449 (unmaintained).
