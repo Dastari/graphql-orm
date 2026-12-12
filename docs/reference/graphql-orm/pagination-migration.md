@@ -3,7 +3,7 @@ title: "Pagination Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-11-19
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -699,6 +699,40 @@ offset that trusted code sets with a builder's own `offset(n)`, including
 `search_db(...).offset(n)` and `EntitySearchQuery::offset`, is not bounded;
 `paginate` after `offset` makes the page's offset a client offset again.
 Keyset connections take no offset.
+
+### Indexes for keyset orders
+
+Declare an index on the columns a read filters by equality, followed by the
+keyset order, so the database can read a page in index order instead of sorting
+every match:
+
+```rust,ignore
+#[graphql_entity(
+    table = "events",
+    keyset = "created_at desc, id desc",
+    index(columns = ["scope", "created_at", "id"], directions = ["asc", "desc", "desc"])
+)]
+```
+
+An index can supply the order only when every order column is `NOT NULL`. An
+`Option<T>` field, a `sort_normalizer` field (its stored sort key accepts `NULL`
+until it is backfilled) and a derived scalar are ordered by an expression, and a
+page ordered by one sorts its matches. Runtime-schema fields follow their
+`nullable` flag. Runtime string fields are ordered with `COLLATE "C"` on
+PostgreSQL, so an index for them needs that collation.
+
+With a matching index, the first page reads its own rows. The cursor predicate
+of a later page is `(a < x) OR (a = x AND b < y)`, which a database usually
+applies as a filter while it walks the index: the page needs no sort, but it can
+step over the rows before its position. The check for rows on the other side of a
+page has the same shape, and for the first page it can walk the whole index range
+to find that there are none.
+
+Keyset reads rely on the `NOT NULL` constraint that the metadata declares. If the
+live column accepts `NULL`, a row that holds one can be left out of a traversal
+without an error. `SchemaManager::validate_against_entities` and
+`validate_target` report that as a `NullabilityMismatch` error; run one of them at
+start-up when another tool manages the schema.
 
 ### Decimal keyset ordering
 

@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,6 +13,21 @@ supersedes: []
 This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
+
+## Unreleased - 0.328.0
+
+- **Action needed only for a live column that accepts `NULL` although its metadata
+  declares `NOT NULL`, or for an expression index built on the previous null-rank
+  order (#1517):** Keyset reads no longer render a null rank or null checks for
+  `NOT NULL` order columns, so a matching index can supply the order and the first
+  page reads only its own rows instead of sorting every match. This covers
+  configured and runtime-selected orders of generated entities, authorized scans,
+  transaction keyset pages, runtime-schema reads and runtime relation pages,
+  forward and backward. Nullable columns, stored sort keys, derived scalars and
+  handwritten orders keep their SQL. Row order, cursor format, fingerprints, SDL
+  and authorization predicates are unchanged, and earlier cursors continue. Adds
+  the opt-in `KeysetOrderColumn::not_null()`.
+  [Migration](MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517)
 
 ## Unreleased - 0.327.0
 

@@ -3,7 +3,7 @@ title: "Runtime select, filter, order, and keyset reads"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -75,6 +75,11 @@ let next = connection.page_info.end_cursor.clone();
 let total = connection.total_count;
 # let _ = (next, total); Ok(()) }
 ```
+
+Only a `nullable` field is ordered with explicit null placement, so an index can
+supply an order of non-nullable fields. The live columns must enforce the
+constraint; see
+[Indexes for keyset orders](pagination-migration.md#indexes-for-keyset-orders).
 
 The same calls work with SQLite and PostgreSQL. MSSQL returns
 `unsupported_backend` before I/O because its exact runtime row decoder remains

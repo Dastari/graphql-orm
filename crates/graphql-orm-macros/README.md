@@ -3,12 +3,18 @@ title: "graphql-orm-macros"
 kind: reference
 status: active
 owner: graphql-orm-macros-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm-macros`
+
+Version 0.328.0 marks the `NOT NULL` columns of generated keyset orders with
+`KeysetOrderColumn::not_null()`, so
+[ORM 0.328.0](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517)
+renders them without null handling (#1517). Generated SDL, order fingerprints and
+cursors are unchanged.
 
 Version 0.327.0 stays aligned with
 [ORM 0.327.0](../../MIGRATION.md#03270-document-the-core-orm-api-and-enforce-missing_docs-545)

@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -71,6 +71,14 @@ changelog to decide.
 Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.405.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.0.
+
+- **Action needed** — ORM/macros 0.328.0 (#1517): only if a live column accepts
+  `NULL` although its metadata declares `NOT NULL` (schema validation reports a
+  `NullabilityMismatch`), or if you built an expression index on the previous
+  null-rank order. Keyset reads leave the null rank and null checks out for
+  `NOT NULL` order columns, so a matching index can supply the order. Cursors, row
+  order, SDL and authorization predicates are unchanged.
+  [Migration](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517)
 
 - **No action** (ORM/macros 0.327.0, refs #545). Documents the public filter
   types, the core ORM runtime modules (`helpers`, `metadata`,

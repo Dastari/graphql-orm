@@ -2208,23 +2208,23 @@ pub(crate) fn render_order_terms(
         .iter()
         .flat_map(|term| {
             let column = ordered_column(backend, &term.field, row);
-            let null_rank = if term.nulls == RuntimeNullPlacement::First {
-                0
-            } else {
-                1
-            };
             let direction = if term.direction == RuntimeOrderDirection::Asc {
                 "ASC"
             } else {
                 "DESC"
             };
-            vec![
+            // A NOT NULL column needs no null rank, and an index on the order
+            // columns can supply the order only without one.
+            let null_rank = term.field.nullable().then(|| {
+                let null_rank = u8::from(term.nulls == RuntimeNullPlacement::Last);
                 format!(
                     "CASE WHEN {column} IS NULL THEN {null_rank} ELSE {} END ASC",
                     1 - null_rank
-                ),
-                format!("{column} {direction}"),
-            ]
+                )
+            });
+            null_rank
+                .into_iter()
+                .chain([format!("{column} {direction}")])
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -2269,6 +2269,9 @@ fn cursor_compare(
                 "<"
             };
             let scalar = format!("{column} {operator} {bind}");
+            if !term.field.nullable() {
+                return scalar;
+            }
             match term.nulls {
                 RuntimeNullPlacement::First => format!("({column} IS NOT NULL AND {scalar})"),
                 RuntimeNullPlacement::Last => format!("({column} IS NULL OR {scalar})"),
@@ -3118,6 +3121,157 @@ mod tests {
                     assert_eq!(reversed, backward);
                 }
             }
+        }
+    }
+
+    /// Only a nullable column is rendered with a null rank and null checks, and the
+    /// order and the cursor predicate agree on which columns those are.
+    #[test]
+    fn null_handling_is_rendered_only_for_nullable_columns() {
+        let schema = schema();
+        let collection = schema.resolve_collection(&collection_id("items")).unwrap();
+        let limits = RuntimeQueryLimits::default();
+        let term = |id: &str, direction, nulls| RuntimeOrderInput {
+            field: schema.resolve_field(&collection, &field_id(id)).unwrap(),
+            direction,
+            nulls,
+        };
+        let order = schema
+            .runtime_order(
+                &collection,
+                Some(vec![
+                    term(
+                        "note",
+                        RuntimeOrderDirection::Asc,
+                        RuntimeNullPlacement::Last,
+                    ),
+                    term(
+                        "name",
+                        RuntimeOrderDirection::Desc,
+                        RuntimeNullPlacement::First,
+                    ),
+                ]),
+                limits,
+            )
+            .unwrap();
+        let name = schema
+            .resolve_field(&collection, &field_id("name"))
+            .unwrap();
+        let mut request = schema
+            .runtime_read_request(
+                &collection,
+                &schema.resolve_projection(&collection, &[name]).unwrap(),
+                None,
+                order,
+                RuntimePageRequest::first(2, None),
+                false,
+                limits,
+            )
+            .unwrap();
+        let cursor = encode_cursor(
+            &request,
+            vec![
+                RuntimeValue::String("n".into()),
+                RuntimeValue::String("mid".into()),
+                RuntimeValue::Integer(2),
+            ],
+            None,
+        )
+        .unwrap();
+        for (page, predicate, order) in [
+            (
+                RuntimePageRequest::first(2, Some(cursor.clone())),
+                "(((note COLLATE BINARY IS NULL OR note COLLATE BINARY > ?)) \
+                 OR (note COLLATE BINARY = ? AND name COLLATE BINARY < ?) \
+                 OR (note COLLATE BINARY = ? AND name COLLATE BINARY = ? AND id > ?))",
+                "CASE WHEN note COLLATE BINARY IS NULL THEN 1 ELSE 0 END ASC, \
+                 note COLLATE BINARY ASC, name COLLATE BINARY DESC, id ASC",
+            ),
+            (
+                RuntimePageRequest::last(2, Some(cursor)),
+                "(((note COLLATE BINARY IS NOT NULL AND note COLLATE BINARY < ?)) \
+                 OR (note COLLATE BINARY = ? AND name COLLATE BINARY > ?) \
+                 OR (note COLLATE BINARY = ? AND name COLLATE BINARY = ? AND id < ?))",
+                "CASE WHEN note COLLATE BINARY IS NULL THEN 0 ELSE 1 END ASC, \
+                 note COLLATE BINARY DESC, name COLLATE BINARY ASC, id DESC",
+            ),
+        ] {
+            request.page = page;
+            let (sql, values, _, _) = render_request(&request, DatabaseBackend::Sqlite).unwrap();
+            let quoted = |text: &str| {
+                ["note", "name", "id"]
+                    .iter()
+                    .fold(text.to_string(), |text, column| {
+                        text.replace(column, &DatabaseBackend::Sqlite.quote_identifier(column))
+                    })
+            };
+            let (_, rest) = sql.split_once(" WHERE ").unwrap();
+            assert_eq!(
+                rest,
+                format!("{} ORDER BY {} LIMIT 3", quoted(predicate), quoted(order))
+            );
+            assert_eq!(values.len(), 6);
+        }
+    }
+
+    /// The rendered runtime order is one a matching index supplies.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_matching_index_supplies_a_not_null_order() {
+        use sqlx::Row;
+        let schema = schema();
+        let collection = schema.resolve_collection(&collection_id("items")).unwrap();
+        let limits = RuntimeQueryLimits::default();
+        let name = schema
+            .resolve_field(&collection, &field_id("name"))
+            .unwrap();
+        let order = schema
+            .runtime_order(
+                &collection,
+                Some(vec![RuntimeOrderInput {
+                    field: name.clone(),
+                    direction: RuntimeOrderDirection::Asc,
+                    nulls: RuntimeNullPlacement::Last,
+                }]),
+                limits,
+            )
+            .unwrap();
+        let mut request = schema
+            .runtime_read_request(
+                &collection,
+                &schema.resolve_projection(&collection, &[name]).unwrap(),
+                None,
+                order,
+                RuntimePageRequest::first(2, None),
+                false,
+                limits,
+            )
+            .unwrap();
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        for statement in [
+            "CREATE TABLE runtime_items (id INTEGER NOT NULL PRIMARY KEY, name TEXT NOT NULL, note TEXT, data TEXT)",
+            "CREATE INDEX runtime_items_name ON runtime_items (name, id)",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        for page in [
+            RuntimePageRequest::first(2, None),
+            RuntimePageRequest::last(2, None),
+        ] {
+            request.page = page;
+            let (sql, ..) = render_request(&request, DatabaseBackend::Sqlite).unwrap();
+            let plan = sqlx::query(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get::<String, _>("detail"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            assert!(
+                plan.contains("INDEX runtime_items_name") && !plan.contains("TEMP B-TREE"),
+                "{plan}"
+            );
         }
     }
 

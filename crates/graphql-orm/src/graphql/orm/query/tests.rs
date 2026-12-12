@@ -754,3 +754,89 @@ mod visible_row_scan_tests {
         assert!(scan(&rows, 0, Some(9), Some(6)).is_err());
     }
 }
+
+mod keyset_null_handling {
+    use super::super::{
+        KeysetDirection, KeysetNulls, KeysetOrderColumn, render_keyset_after, render_keyset_before,
+    };
+    use crate::graphql::orm::dialect::DatabaseBackend;
+    use crate::graphql::pagination::KeysetValue;
+
+    /// A column without the `NOT NULL` marker renders exactly as before it existed.
+    #[test]
+    fn unmarked_columns_keep_explicit_null_handling() {
+        let columns = [KeysetOrderColumn::desc("a"), KeysetOrderColumn::asc("b")];
+        assert_eq!(
+            columns.map(KeysetOrderColumn::order_sql),
+            [
+                "CASE WHEN a IS NULL THEN 1 ELSE 0 END ASC, a DESC",
+                "CASE WHEN b IS NULL THEN 1 ELSE 0 END ASC, b ASC",
+            ]
+        );
+        assert_eq!(
+            columns[0].nulls_first().order_sql(),
+            "CASE WHEN a IS NULL THEN 0 ELSE 1 END ASC, a DESC"
+        );
+        let cursor = [KeysetValue::Int(1), KeysetValue::Int(2)];
+        assert_eq!(
+            render_keyset_after(DatabaseBackend::Postgres, &columns, &cursor, 1)
+                .unwrap()
+                .0,
+            "(((a IS NULL OR a < $1)) OR (a = $2 AND (b IS NULL OR b > $3)))"
+        );
+        assert_eq!(
+            render_keyset_before(DatabaseBackend::Postgres, &columns, &cursor, 1)
+                .unwrap()
+                .0,
+            "(((a IS NOT NULL AND a > $1)) OR (a = $2 AND (b IS NOT NULL AND b < $3)))"
+        );
+    }
+
+    /// Order and cursor predicate drop the null handling of the same columns, and
+    /// the marker changes neither the binds nor the reversal.
+    #[test]
+    fn marked_columns_render_only_the_column() {
+        let columns = [
+            KeysetOrderColumn::asc("a").nulls_first(),
+            KeysetOrderColumn::desc("b").not_null(),
+            KeysetOrderColumn::asc("c").nulls_first().not_null(),
+        ];
+        assert_eq!(
+            columns.map(KeysetOrderColumn::order_sql),
+            [
+                "CASE WHEN a IS NULL THEN 0 ELSE 1 END ASC, a ASC",
+                "b DESC",
+                "c ASC",
+            ]
+        );
+        assert_eq!(columns[1].reversed().order_sql(), "b ASC");
+        assert_eq!(
+            (columns[2].reversed().direction, columns[2].reversed().nulls),
+            (KeysetDirection::Desc, KeysetNulls::Last)
+        );
+        let unmarked = [
+            KeysetOrderColumn::asc("a").nulls_first(),
+            KeysetOrderColumn::desc("b"),
+            KeysetOrderColumn::asc("c").nulls_first(),
+        ];
+        let cursor = [KeysetValue::Null, KeysetValue::Int(2), KeysetValue::Int(3)];
+        let (after, binds) =
+            render_keyset_after(DatabaseBackend::Postgres, &columns, &cursor, 4).unwrap();
+        assert_eq!(
+            after,
+            "((a IS NOT NULL) OR (a IS NULL AND b < $4) OR (a IS NULL AND b = $5 AND c > $6))"
+        );
+        assert_eq!(
+            binds,
+            render_keyset_after(DatabaseBackend::Postgres, &unmarked, &cursor, 4)
+                .unwrap()
+                .1
+        );
+        assert_eq!(
+            render_keyset_before(DatabaseBackend::Postgres, &columns, &cursor, 4)
+                .unwrap()
+                .0,
+            "((1 = 0) OR (a IS NULL AND b > $4) OR (a IS NULL AND b = $5 AND c < $6))"
+        );
+    }
+}

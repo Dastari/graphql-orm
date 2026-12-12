@@ -3,12 +3,19 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.328.0 leaves the null rank and null checks out of keyset reads for
+`NOT NULL` order columns, so a matching index can supply the order (#1517).
+Cursors, row order and SDL are unchanged. Check the migration entry if a live
+column accepts `NULL` although its metadata declares `NOT NULL`.
+[Migration](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517) ·
+[Indexes for keyset orders](../../docs/reference/graphql-orm/pagination-migration.md#indexes-for-keyset-orders).
 
 Version 0.327.0 documents the public filter types, the core runtime modules
 (`helpers`, `metadata`, `migration_types`, `mutation_*`, `policies`,

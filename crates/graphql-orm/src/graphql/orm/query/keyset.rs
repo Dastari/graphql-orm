@@ -32,6 +32,7 @@ pub struct KeysetOrderColumn {
     /// Placement of NULL values; the constructors default to [`KeysetNulls::Last`].
     pub nulls: KeysetNulls,
     temporal_text: bool,
+    pub(in crate::graphql::orm) not_null: bool,
 }
 
 impl KeysetOrderColumn {
@@ -42,6 +43,7 @@ impl KeysetOrderColumn {
             direction: KeysetDirection::Asc,
             nulls: KeysetNulls::Last,
             temporal_text: false,
+            not_null: false,
         }
     }
 
@@ -52,6 +54,7 @@ impl KeysetOrderColumn {
             direction: KeysetDirection::Desc,
             nulls: KeysetNulls::Last,
             temporal_text: false,
+            not_null: false,
         }
     }
 
@@ -64,6 +67,19 @@ impl KeysetOrderColumn {
     /// Mark a String-valued temporal column for SQL Server keyset validation.
     pub const fn temporal_text(mut self) -> Self {
         self.temporal_text = true;
+        self
+    }
+
+    /// Declare that the database column is `NOT NULL`, so no null rank or null
+    /// check is rendered and an index on the order columns can supply the order.
+    ///
+    /// Generated orders set this from the column metadata. The constructors leave
+    /// it unset, which renders explicit null handling. Set it only for a column
+    /// whose `NOT NULL` constraint the database enforces: if the column holds
+    /// `NULL`, its rows take the backend's native null position and a cursor
+    /// predicate never matches them, so a traversal can omit them.
+    pub const fn not_null(mut self) -> Self {
+        self.not_null = true;
         self
     }
 
@@ -87,22 +103,13 @@ impl KeysetOrderColumn {
 
     /// Render the `ORDER BY` fragment for this column.
     /// Renders `CASE WHEN <column> IS NULL THEN <n> ELSE <m> END ASC, <column> <ASC|DESC>`
-    /// so NULL placement is explicit and identical on every backend. The column is
+    /// so NULL placement is explicit and identical on every backend, or only
+    /// `<column> <ASC|DESC>` for a column declared [`Self::not_null`]. The column is
     /// spliced in unquoted.
     pub fn order_sql(self) -> String {
-        let direction = match self.direction {
-            KeysetDirection::Asc => "ASC",
-            KeysetDirection::Desc => "DESC",
-        };
-        let null_rank = match self.nulls {
-            KeysetNulls::First => 0,
-            KeysetNulls::Last => 1,
-        };
-        let nonnull_rank = 1 - null_rank;
-        format!(
-            "CASE WHEN {} IS NULL THEN {} ELSE {} END ASC, {} {}",
-            self.column, null_rank, nonnull_rank, self.column, direction
-        )
+        ResolvedKeysetTerm::physical(self)
+            .to_sort_expression()
+            .clause
     }
 }
 
@@ -121,7 +128,8 @@ pub(crate) fn keyset_sql_value(
     }
 }
 
-/// Render the lexicographic `after` predicate with explicit nullable ordering.
+/// Render the lexicographic `after` predicate with explicit nullable ordering,
+/// matching [`KeysetOrderColumn::order_sql`] for each column.
 pub fn render_keyset_after(
     backend: DatabaseBackend,
     columns: &[KeysetOrderColumn],
@@ -137,7 +145,8 @@ pub fn render_keyset_after(
     )
 }
 
-/// Render the lexicographic `before` predicate with explicit nullable ordering.
+/// Render the lexicographic `before` predicate with explicit nullable ordering,
+/// matching [`KeysetOrderColumn::order_sql`] for each column.
 pub fn render_keyset_before(
     backend: DatabaseBackend,
     columns: &[KeysetOrderColumn],
@@ -182,7 +191,7 @@ impl ResolvedKeysetTerm {
         Self {
             expr: column.column.to_string(),
             binds: Vec::new(),
-            nullable: true,
+            nullable: !column.not_null,
             direction: column.direction,
             nulls: column.nulls,
         }

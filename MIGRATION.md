@@ -3,12 +3,55 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.328.0: let an index supply the order of keyset reads (#1517)
+
+**Action needed** only if one of the two cases below applies to you; otherwise
+**No action** in `graphql-orm` / `graphql-orm-macros` `0.328.0`. GraphQL SDL,
+schema targets, cursor format, order fingerprints and cursor binding are
+unchanged, and a cursor issued by an earlier version continues at the same row.
+No database or AI schema-module migration is needed.
+
+Generated keyset pages, authorized scans, transaction keyset pages,
+runtime-schema reads and runtime relation pages rendered a null rank
+(`CASE WHEN column IS NULL THEN 1 ELSE 0 END`) and null checks for every order
+column, so no plain index could supply the order and each page sorted every
+matching row. They now leave both out for a column whose metadata is
+`nullable: false`. Row order, cursor values, caller filters and authorization
+predicates do not change. Nullable columns, stored sort keys, derived scalars and
+handwritten `KeysetOrderColumn` values keep their previous SQL.
+
+1. **A column that is declared `NOT NULL` but accepts `NULL` in the live
+   database.** This can happen with an externally managed or hand-altered schema.
+   Keyset reads now require the constraint the metadata declares. A row holding
+   `NULL` there takes the backend's native null position and no cursor predicate
+   matches it, so a traversal can end without returning it. Before this release
+   such a read failed on PostgreSQL and SQL Server when it reached the row; SQLite
+   decoded the `NULL` as the type's zero value and could already repeat or omit
+   rows. `SchemaManager::validate_against_entities` and `validate_target` report
+   the difference as a `NullabilityMismatch` error. Run one of them, then either
+   add the constraint or declare the field as `Option<T>`. For a runtime schema,
+   set `nullable: true` on the field or add the constraint.
+2. **An expression index built for the previous order.** If you created an index
+   over the null-rank expressions, the rendered order no longer matches it. Replace
+   it with a plain index on the filter columns followed by the order columns, such
+   as `(scope, created_at DESC, id DESC)`.
+
+`KeysetOrderColumn::not_null()` is new. Use it in a handwritten
+`AuthorizedKeysetEntity::KEYSET_ORDER`, or with `order_sql` and
+`render_keyset_after`/`render_keyset_before`, for a column whose constraint the
+database enforces. `KeysetOrderColumn` implements `PartialEq`, and the marker is
+part of the value: code that compares a generated `KEYSET_ORDER` with its own
+`KeysetOrderColumn` values must add `.not_null()` to the matching columns.
+
+See [Indexes for keyset orders](docs/reference/graphql-orm/pagination-migration.md#indexes-for-keyset-orders)
+for what an index does and does not bound.
 
 ## 0.327.0: document the core ORM API and enforce `missing_docs` (#545)
 
