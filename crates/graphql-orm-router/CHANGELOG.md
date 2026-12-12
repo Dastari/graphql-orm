@@ -3,12 +3,23 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.37.1
+
+- **No action.** Bounds nesting in request JSON and GraphQL operations, and
+  requires a JSON parser version with a nesting limit. Over-nested requests
+  receive a 400 response, and an over-nested WebSocket operation receives an
+  `OPERATION_LIMIT_EXCEEDED` error message. The WebSocket gateway now reads
+  operations with the same GraphQL parser as the HTTP path. The WebSocket
+  gateway now always closes its private connection when a client disconnects
+  during setup. Upgrading is recommended for every router deployment.
+  [Migration](MIGRATION.md#0370-to-0371-bound-request-nesting)
 
 ## Unreleased - 0.37.0
 

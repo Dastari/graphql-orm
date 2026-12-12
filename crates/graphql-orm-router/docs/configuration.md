@@ -3,7 +3,7 @@ title: graphql-orm-router configuration reference
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -120,7 +120,8 @@ Marked, over HTTP and the WebSocket gateway alike:
 - the router's own refusals: an invalid or unverifiable bearer, a root or
   nested `@authenticated`/`@requiresScopes` refusal and an unavailable
   authorization state (`UNAUTHENTICATED`, `FORBIDDEN`), the field limit
-  (`OPERATION_LIMIT_EXCEEDED`), a subscription over HTTP
+  (`OPERATION_LIMIT_EXCEEDED`), the nesting limits (`BAD_REQUEST`,
+  `OPERATION_LIMIT_EXCEEDED`), a subscription over HTTP
   (`SUBSCRIPTIONS_NOT_SUPPORTED`), anonymous introspection, persisted-document
   refusals (`PERSISTED_DOCUMENT_*`, and `SERVICE_UNAVAILABLE` when the
   persisted-document runtime cannot be verified), and the WebSocket gateway's
@@ -515,6 +516,14 @@ The default `requestLimits` are 1 MiB body, 64 KiB aggregate headers, 10000
 parser tokens, depth 20, 50 aliases, 100 directives, and normalized field cost
 500. Every value is configurable with its matching `max...` JSON field and
 must remain within the crate's hard safety ceiling.
+
+Nesting also has fixed limits that need no configuration. Request JSON, in a
+body or in the `variables` and `extensions` query parameters, is refused with
+400 `BAD_REQUEST` when arrays and objects nest too deeply. A GraphQL operation
+whose selection sets nest too deeply once fragment spreads are followed is
+refused with 400 `OPERATION_LIMIT_EXCEEDED`, or with an `error` message of that
+code over the WebSocket gateway. A `maxDepth` above the fixed operation limit
+raises it.
 
 The default `subscriptions` limits are 1024 process-wide authenticated
 connections, 384 process-wide connections waiting for `connection_init`, 128

@@ -2726,7 +2726,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-router"
-version = "0.37.0"
+version = "0.37.1"
 dependencies = [
  "arc-swap",
  "base64 0.22.1",
@@ -2746,6 +2746,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "signal-hook",
+ "sonic-rs",
  "subtle",
  "thiserror 2.0.20",
  "tracing",
@@ -7737,9 +7738,9 @@ dependencies = [
 
 [[package]]
 name = "sonic-rs"
-version = "0.5.10"
+version = "0.5.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "756586caeeb21126a57c17d1ef2b9386e2613ba784aae0f27104f5e9982335ec"
+checksum = "79a57e1ba7bd7c1b0f0901130b9a331669153e3fb16e4124a5cb2da7a36ad74d"
 dependencies = [
  "ahash",
  "bumpalo",

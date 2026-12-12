@@ -226,6 +226,8 @@ pub(crate) struct SubscriptionGateway {
     persisted_documents: Option<crate::persisted::PersistedDocuments>,
     /// Whether refusals before any subgraph request carry `outcome: refused`.
     refusal_outcome: bool,
+    /// Configured field depth, for the document nesting limit.
+    max_depth: usize,
     config: SubscriptionConfig,
     authentication: Arc<dyn AuthenticationProvider>,
     internal: InternalSubscriptionEndpoint,
@@ -258,6 +260,7 @@ struct AuthorityWatchState {
 }
 
 impl SubscriptionGateway {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         config: SubscriptionConfig,
         authentication: Arc<dyn AuthenticationProvider>,
@@ -266,6 +269,7 @@ impl SubscriptionGateway {
         metrics: Arc<RouterMetrics>,
         persisted_documents: Option<crate::persisted::PersistedDocuments>,
         refusal_outcome: bool,
+        max_depth: usize,
     ) -> Arc<Self> {
         let connect_address = loopback_connect_address(bound_address);
         let internal_url = format!("ws://localhost:{}{}", connect_address.port(), internal.path);
@@ -276,6 +280,7 @@ impl SubscriptionGateway {
         Arc::new(Self {
             persisted_documents,
             refusal_outcome,
+            max_depth,
             config,
             authentication,
             internal,
@@ -1150,7 +1155,10 @@ fn spawn_expiry(
 ) {
     let delay = expires_at.duration_since(now).unwrap_or_default();
     rt::spawn(async move {
-        hive_router::tokio::time::sleep(delay).await;
+        hive_router::tokio::select! {
+            _ = hive_router::tokio::time::sleep(delay) => {}
+            _ = sink.on_disconnect() => return,
+        }
         let Some(state) = state.upgrade() else {
             return;
         };
@@ -1374,24 +1382,60 @@ fn connection_init_authorization(message: &Value) -> Option<&str> {
     values.next().is_none().then_some(value)
 }
 
+/// Why the gateway refuses a `subscribe` payload itself, as an error message
+/// and code.
+type OperationRefusal = (&'static str, &'static str);
+
+const AMBIGUOUS_OPERATION: OperationRefusal = (
+    "An explicit, unambiguous GraphQL operation is required",
+    "GRAPHQL_VALIDATION_FAILED",
+);
+
 // Select using the executable AST, never textual prefixes: operationName may
 // select a query from a document that also contains a subscription or fragments.
-fn selected_subscription(message: &Value) -> Option<bool> {
-    let payload = message.get("payload")?;
-    // The execution path handles malformed queries.
-    let document = cynic_parser::parse_executable_document(payload.get("query")?.as_str()?).ok()?;
+fn selected_subscription(message: &Value, max_depth: usize) -> Result<bool, OperationRefusal> {
+    use hive_router::graphql_tools::parser::query::{Definition, OperationDefinition};
+
+    let payload = message.get("payload").ok_or(AMBIGUOUS_OPERATION)?;
+    let query = payload
+        .get("query")
+        .and_then(Value::as_str)
+        .ok_or(AMBIGUOUS_OPERATION)?;
+    // Hive's own parser, so the gateway and Hive accept the same documents
+    // under the same syntax nesting limit.
+    let document = hive_router::graphql_tools::parser::parse_query::<&str>(query)
+        .map_err(|_| AMBIGUOUS_OPERATION)?;
+    if !crate::nesting::document_within_limit(&document, max_depth) {
+        return Err((
+            crate::nesting::DOCUMENT_LIMIT_MESSAGE,
+            "OPERATION_LIMIT_EXCEEDED",
+        ));
+    }
     let name = match payload.get("operationName") {
         None | Some(Value::Null) => None,
-        Some(value) => Some(value.as_str()?),
+        Some(value) => Some(value.as_str().ok_or(AMBIGUOUS_OPERATION)?),
     };
     let mut operations = document
-        .operations()
-        .filter(|operation| name.is_none_or(|name| operation.name() == Some(name)));
-    let operation = operations.next()?;
+        .definitions
+        .iter()
+        .filter_map(|definition| match definition {
+            Definition::Operation(operation) => Some(operation),
+            Definition::Fragment(_) => None,
+        })
+        .filter(|operation| {
+            let operation_name = match operation {
+                OperationDefinition::Query(query) => query.name,
+                OperationDefinition::Mutation(mutation) => mutation.name,
+                OperationDefinition::Subscription(subscription) => subscription.name,
+                OperationDefinition::SelectionSet(_) => None,
+            };
+            name.is_none_or(|name| operation_name == Some(name))
+        });
+    let operation = operations.next().ok_or(AMBIGUOUS_OPERATION)?;
     if operations.next().is_some() {
-        return None;
+        return Err(AMBIGUOUS_OPERATION);
     }
-    Some(operation.operation_type() == cynic_parser::common::OperationType::Subscription)
+    Ok(matches!(operation, OperationDefinition::Subscription(_)))
 }
 
 /// One frame from the private Hive endpoint. A text frame is JSON-parsed once,
@@ -1489,6 +1533,18 @@ async fn connect_internal(
     let client = builder.build(SharedCfg::default()).await.map_err(|_| ())?;
     let connection = client.connect().await.map_err(|_| ())?;
     let internal_sink = connection.sink();
+    // The public connection may have ended during the connect, when there was
+    // no private sink for its termination to close. Nothing below awaits before
+    // the sink is stored, so a later termination finds it.
+    if state.borrow().phase == ConnectionPhase::Closed {
+        send_best_effort(
+            &internal_sink,
+            close_message(1000, "Client disconnected"),
+            &gateway.metrics,
+        )
+        .await;
+        return Err(());
+    }
     // ntex's receiver() uses an unbounded queue. Keep the bridge bounded and
     // attribute a full queue to the subscription named by the dropped frame.
     let (tx, receiver) = hive_router::tokio::sync::mpsc::channel(gateway.bridge_queue_capacity());
@@ -1789,15 +1845,18 @@ async fn forward_subscribe(
                 .into(),
             ));
         }
-        let Some(subscription) = selected_subscription(&message) else {
-            return Some(ws::Message::Text(
-                json!({"id": id, "type": "error", "payload": [{
-                    "message": "An explicit, unambiguous GraphQL operation is required",
-                    "extensions": {"code": "GRAPHQL_VALIDATION_FAILED"}
-                }]})
-                .to_string()
-                .into(),
-            ));
+        let subscription = match selected_subscription(&message, state.gateway.max_depth) {
+            Ok(subscription) => subscription,
+            Err((reason, code)) => {
+                return Some(ws::Message::Text(
+                    json!({"id": id, "type": "error", "payload": [{
+                        "message": reason,
+                        "extensions": {"code": code}
+                    }]})
+                    .to_string()
+                    .into(),
+                ));
+            }
         };
         if state.operations.len() >= state.gateway.config.max_operations_per_connection {
             return Some(operation_limit_error(&id));
@@ -2694,7 +2753,7 @@ mod tests {
                 Operation {
                     internal_id: id.into(),
                     epoch: gateway.internal.continuity.epoch(),
-                    subscription: selected_subscription(&json!({"payload": {"query": query}}))
+                    subscription: selected_subscription(&json!({"payload": {"query": query}}), 20)
                         .unwrap(),
                     lost: false,
                     continuity: None,
@@ -2731,6 +2790,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
+            20,
         )
     }
 
@@ -2887,17 +2947,56 @@ mod tests {
         let query = "fragment S on Query { value } subscription Watch { changed } query Read { ...S } mutation Write { update }";
         for (name, expected) in [("Watch", true), ("Read", false), ("Write", false)] {
             assert_eq!(
-                selected_subscription(&json!({"payload": {"query": query, "operationName": name}})),
-                Some(expected)
+                selected_subscription(
+                    &json!({"payload": {"query": query, "operationName": name}}),
+                    20
+                ),
+                Ok(expected)
             );
         }
         assert_eq!(
-            selected_subscription(&json!({"payload": {"query": query}})),
-            None
+            selected_subscription(&json!({"payload": {"query": query}}), 20),
+            Err(AMBIGUOUS_OPERATION)
         );
         assert_eq!(
-            selected_subscription(&json!({"payload": {"query": "{ value }"}})),
-            Some(false)
+            selected_subscription(&json!({"payload": {"query": "{ value }"}}), 20),
+            Ok(false)
+        );
+        // Nested list types parse, and the parser's own nesting limit refuses
+        // the document beyond it.
+        let list_type = |levels: usize| {
+            format!(
+                "subscription ($value: {}Int{}) {{ changed(value: $value) }}",
+                "[".repeat(levels),
+                "]".repeat(levels)
+            )
+        };
+        for (levels, expected) in [
+            (1, Ok(true)),
+            (40, Ok(true)),
+            (60, Err(AMBIGUOUS_OPERATION)),
+        ] {
+            assert_eq!(
+                selected_subscription(&json!({"payload": {"query": list_type(levels)}}), 20),
+                expected,
+                "{levels} list levels"
+            );
+        }
+        // Fragment spreads count towards the document nesting limit.
+        let mut chained = String::from("subscription { ...F0 }");
+        for index in 0..300 {
+            chained.push_str(&format!(
+                " fragment F{index} on Subscription {{ ...F{} }}",
+                index + 1
+            ));
+        }
+        chained.push_str(" fragment F300 on Subscription { changed }");
+        assert_eq!(
+            selected_subscription(&json!({"payload": {"query": chained}}), 20),
+            Err((
+                crate::nesting::DOCUMENT_LIMIT_MESSAGE,
+                "OPERATION_LIMIT_EXCEEDED"
+            ))
         );
     }
 
@@ -2920,6 +3019,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
+            20,
         );
         let state = Rc::new(RefCell::new(ConnectionState {
             gateway: gateway.clone(),
@@ -3286,6 +3386,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
+            20,
         );
         let state = operation_test_state(failing_gateway.clone());
         let result =
@@ -3308,6 +3409,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
+            20,
         );
         let state = operation_test_state(hanging_gateway.clone());
         let timed_out = hive_router::tokio::time::timeout(
@@ -3322,6 +3424,189 @@ mod tests {
             "cancelled connect must drop its PendingConnectionGuard and clear the map"
         );
         drop(silent_listener);
+    }
+
+    /// A private endpoint that finishes one WebSocket handshake only when told
+    /// to, then reports whether the router closes that connection.
+    struct HeldPrivateEndpoint {
+        address: SocketAddr,
+        requested: hive_router::tokio::sync::oneshot::Receiver<()>,
+        accept: std::sync::mpsc::Sender<()>,
+        closed: hive_router::tokio::sync::oneshot::Receiver<bool>,
+    }
+
+    impl HeldPrivateEndpoint {
+        fn start() -> Self {
+            use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let (requested_tx, requested) = hive_router::tokio::sync::oneshot::channel();
+            let (accept, accept_rx) = std::sync::mpsc::channel();
+            let (closed_tx, closed) = hive_router::tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut key = None;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim_end().is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("sec-websocket-key")
+                    {
+                        key = Some(value.trim().to_owned());
+                    }
+                }
+                requested_tx.send(()).unwrap();
+                accept_rx.recv().unwrap();
+                let accept = ntex_ws::hash_key(key.unwrap().as_bytes()).unwrap();
+                // The router may have dropped the connection already.
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\
+                     Connection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\
+                     Sec-WebSocket-Protocol: {GRAPHQL_TRANSPORT_WS}\r\n\r\n"
+                );
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let ended = match reader.read_to_end(&mut Vec::new()) {
+                    Ok(_) => true,
+                    Err(error) => error.kind() == io::ErrorKind::ConnectionReset,
+                };
+                let _ = closed_tx.send(ended);
+            });
+            Self {
+                address,
+                requested,
+                accept,
+                closed,
+            }
+        }
+    }
+
+    #[ntex::test]
+    async fn closes_the_private_connection_when_the_client_disconnects_during_setup() {
+        #[derive(Debug)]
+        struct AcceptingAuthentication;
+
+        impl AuthenticationProvider for AcceptingAuthentication {
+            fn authenticate_bearer(
+                &self,
+                _token: &str,
+            ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
+                crate::AuthenticatedPrincipal::new(
+                    "subject",
+                    ["scope"],
+                    SystemTime::now().checked_add(Duration::from_secs(60)),
+                )
+            }
+        }
+
+        // A client text frame with an all-zero mask.
+        fn client_text(message: &Value) -> Vec<u8> {
+            let payload = message.to_string();
+            let length = u8::try_from(payload.len()).unwrap();
+            assert!(length < 126);
+            let mut frame = vec![0x81, 0x80 | length, 0, 0, 0, 0];
+            frame.extend_from_slice(payload.as_bytes());
+            frame
+        }
+
+        let limit = Duration::from_secs(10);
+        // The public connection ends either in its transport or by a refusal.
+        for refused in [false, true] {
+            let private = HeldPrivateEndpoint::start();
+            let endpoint = InternalSubscriptionEndpoint::generate().unwrap();
+            let gateway = SubscriptionGateway::new(
+                SubscriptionConfig::default(),
+                Arc::new(AcceptingAuthentication),
+                endpoint.clone(),
+                private.address,
+                Arc::new(RouterMetrics::default()),
+                None,
+                false,
+                20,
+            );
+
+            let (client, server) = hive_router::ntex::io::testing::IoTest::create();
+            client.remote_buffer_cap(64 * 1024);
+            let io = hive_router::ntex::io::Io::new(server, SharedCfg::default());
+            let codec = ntex_ws::Codec::new();
+            let service = create_connection_service(
+                PublicWsSink::new(io.get_ref(), codec.clone()),
+                gateway.clone(),
+                gateway.try_reserve_pending_connection().unwrap(),
+                true,
+            )
+            .await
+            .unwrap();
+            rt::spawn(async move {
+                let _ = Dispatcher::new(io, codec, service).await;
+            });
+
+            client.write(client_text(&json!({
+                "type": "connection_init",
+                "payload": {"authorization": "Bearer token"}
+            })));
+            hive_router::tokio::time::timeout(limit, private.requested)
+                .await
+                .expect("the router should open its private connection")
+                .unwrap();
+            assert_eq!(gateway.active_connections.load(Ordering::Acquire), 1);
+
+            if refused {
+                client.write(client_text(&json!({"type": "subscribe", "id": "1"})));
+            } else {
+                client.close().await;
+            }
+            hive_router::tokio::time::timeout(limit, async {
+                while gateway.active_connections.load(Ordering::Acquire) != 0 {
+                    hive_router::tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the public connection should end");
+
+            private.accept.send(()).unwrap();
+            let closed = hive_router::tokio::time::timeout(limit, private.closed)
+                .await
+                .expect("the private endpoint should report")
+                .unwrap();
+            assert!(
+                closed,
+                "the private connection stayed open (refused: {refused})"
+            );
+            assert_eq!(endpoint.pending_connection_count(), 0);
+        }
+    }
+
+    #[ntex::test]
+    async fn expiry_timer_ends_with_its_connection() {
+        let state = operation_test_state(test_gateway());
+        let (client, server) = hive_router::ntex::io::testing::IoTest::create();
+        let io = hive_router::ntex::io::Io::new(server, SharedCfg::default());
+        let now = SystemTime::now();
+        spawn_expiry(
+            Rc::downgrade(&state),
+            PublicWsSink::new(io.get_ref(), ntex_ws::Codec::new()),
+            now + Duration::from_secs(3_600),
+            now,
+        );
+        hive_router::tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(Rc::weak_count(&state), 1);
+
+        drop((client, io));
+        hive_router::tokio::time::timeout(Duration::from_secs(5), async {
+            while Rc::weak_count(&state) != 0 {
+                hive_router::tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the timer should end when the connection does");
     }
 
     #[ntex::test]
@@ -3429,6 +3714,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
+            20,
         );
 
         let (public_client, _public_peer) = hive_router::ntex::io::testing::IoTest::create();
@@ -3708,6 +3994,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
+            20,
         );
 
         let mut rx1 = gateway.subscribe_authority_watch();
@@ -3790,6 +4077,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
+            20,
         );
 
         // Subscribe at generation 1, record generation 1, and rotate to 2 +
@@ -3852,6 +4140,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
+            20,
         );
 
         let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
@@ -3933,6 +4222,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
+            20,
         );
 
         let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
@@ -4033,6 +4323,7 @@ mod tests {
                 Arc::new(RouterMetrics::default()),
                 None,
                 false,
+                20,
             );
 
             // Deterministic contention right at the `all_closed` shutdown
@@ -4183,6 +4474,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
+            20,
         );
 
         let principal = provider.authenticate_bearer("token").unwrap();
@@ -4245,6 +4537,7 @@ mod tests {
                 Arc::new(RouterMetrics::default()),
                 None,
                 false,
+                20,
             )
             .bridge_queue_capacity()
         };

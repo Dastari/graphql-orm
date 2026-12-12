@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -94,6 +94,13 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   updating, so this stays **No action** for hosts that filter by crate or
   module prefix.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04040-to-04050-internal-module-decomposition-506)
+
+- **No action** (router 0.37.1); upgrading is recommended for every router
+  deployment. Bounds nesting in request JSON and GraphQL operations, and
+  requires a JSON parser version with a nesting limit; over-nested requests
+  receive a 400 response. The WebSocket gateway now always closes its private
+  connection when a client disconnects during setup.
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0370-to-0371-bound-request-nesting)
 
 - **No action** (AI 0.404.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
   refs #506). Decomposes five more oversized internal modules

@@ -526,6 +526,7 @@ impl PreparedRouter {
                 self.lifecycle.metrics(),
                 self.config.persisted_documents.clone(),
                 self.config.refusal_outcome,
+                self.config.request_limits.max_depth,
             )
         });
         let public_graphql_path = self.config.graphql_path.clone();
@@ -1235,6 +1236,27 @@ impl RouterPlugin for StaticGraphPlugin {
                 hive_router::http::StatusCode::BAD_REQUEST,
             );
         }
+        // Apply the router's own nesting limit before Hive decodes the request.
+        // Hive reads GraphQL parameters from the query string only for GET.
+        let within_limit = if *payload.router_http_request.method == hive_router::http::Method::GET
+        {
+            payload
+                .router_http_request
+                .uri
+                .query()
+                .is_none_or(crate::nesting::query_parameters_within_limit)
+        } else {
+            crate::nesting::json_within_limit(&payload.body)
+        };
+        if !within_limit {
+            return payload.end_with_graphql_error(
+                self.refusal(GraphQLError::from_message_and_code(
+                    "GraphQL request JSON exceeds the nesting limit",
+                    "BAD_REQUEST",
+                )),
+                hive_router::http::StatusCode::BAD_REQUEST,
+            );
+        }
         payload.proceed()
     }
 
@@ -1256,13 +1278,11 @@ impl RouterPlugin for StaticGraphPlugin {
             .context
             .get_ref::<TrustedInternalSubscription>()
             .is_some();
-        if trusted_internal {
-            return payload.proceed();
-        }
         let operation_name = payload.graphql_params.operation_name.clone();
         let gateway_enabled = self.runtime.internal_subscription.is_some();
         let metrics = self.runtime.lifecycle.metrics();
         let refusal_outcome = self.runtime.refusal_outcome;
+        let max_depth = self.runtime.request_limits.max_depth;
         // Hive refuses introspection itself unless it is enabled. When it is
         // enabled on an authenticated router it still needs a validated
         // caller, as every described root field does.
@@ -1273,6 +1293,24 @@ impl RouterPlugin for StaticGraphPlugin {
                 .get_ref::<AuthenticatedPrincipal>()
                 .is_none();
         payload.on_end(move |payload| {
+            // Bound the document before validation and planning. The WebSocket
+            // gateway applies the same limit before it forwards an operation.
+            if !crate::nesting::document_within_limit(&payload.document, max_depth) {
+                metrics.graphql_error();
+                return payload.end_with_graphql_error(
+                    crate::outcome::refusal(
+                        GraphQLError::from_message_and_code(
+                            crate::nesting::DOCUMENT_LIMIT_MESSAGE,
+                            "OPERATION_LIMIT_EXCEEDED",
+                        ),
+                        refusal_outcome,
+                    ),
+                    hive_router::http::StatusCode::BAD_REQUEST,
+                );
+            }
+            if trusted_internal {
+                return payload.proceed();
+            }
             if may_select_subscription(&payload.document, operation_name.as_deref()) {
                 metrics.graphql_error();
                 return payload.end_with_graphql_error(
