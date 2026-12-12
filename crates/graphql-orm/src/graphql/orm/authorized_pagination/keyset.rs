@@ -33,6 +33,11 @@ pub trait AuthorizedKeysetEntity: Entity {
     #[doc(hidden)]
     const KEYSET_TEMPORAL_COLUMNS: &'static [&'static str] = &[];
 
+    /// Columns of [`Self::KEYSET_FIELDS`] that the column metadata declares
+    /// `NOT NULL`. A runtime order takes its null handling from this list only.
+    #[doc(hidden)]
+    const KEYSET_NOT_NULL_COLUMNS: &'static [&'static str] = &[];
+
     /// Value of `column` for this row, found by position of `column` in
     /// [`Self::KEYSET_ORDER`] and read from [`Self::keyset_values`]. `None` when the
     /// column is not part of the order (or `keyset_values` is shorter than the order).
@@ -185,6 +190,9 @@ pub(super) fn runtime_keyset_order<T: AuthorizedKeysetEntity>(
         if T::KEYSET_TEMPORAL_COLUMNS.contains(&part.column) {
             *part = part.temporal_text();
         }
+        // Entity metadata decides, not the caller: a wrong claim would place
+        // NULL values differently and fail the reads that reach them.
+        part.not_null = T::KEYSET_NOT_NULL_COLUMNS.contains(&part.column);
     }
     // Generated identifiers cannot contain separators unescaped: serialize the
     // complete structural order rather than concatenating ambiguous names.

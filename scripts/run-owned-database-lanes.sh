@@ -2,13 +2,13 @@
 set -euo pipefail
 
 if [[ $# -gt 1 ]]; then
-  echo "usage: scripts/run-owned-database-lanes.sh [index-introspection|unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-locked-point-read|runtime-search-catalog|ai-sqlite|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|default-sort|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|sort-normalizer-parity|all]" >&2
+  echo "usage: scripts/run-owned-database-lanes.sh [index-introspection|unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-locked-point-read|runtime-search-catalog|ai-sqlite|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|default-sort|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|keyset-index-order|sort-normalizer-parity|all]" >&2
   exit 2
 fi
 
 lane=${1:-all}
 case "${lane}" in
-  index-introspection|unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-locked-point-read|runtime-search-catalog|ai-sqlite|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|default-sort|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|sort-normalizer-parity|all) ;;
+  index-introspection|unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-locked-point-read|runtime-search-catalog|ai-sqlite|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|default-sort|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|keyset-index-order|sort-normalizer-parity|all) ;;
   *)
     echo "owned-database-lanes: unsupported lane: ${lane}" >&2
     exit 2
@@ -67,6 +67,7 @@ run_sqlite() {
   run_runtime_locked_point_read sqlite
   run_bounded_set_delete sqlite
   run_keyset_decimals sqlite
+  run_keyset_index_order sqlite
   run_sort_normalizer_parity sqlite
   cargo test -p graphql-orm --locked --no-default-features --features sqlite \
     --test read_snapshot_transaction --test computed_field_invalidation -- --include-ignored --test-threads=1
@@ -101,6 +102,11 @@ run_keyset_decimals() {
     --test keyset_decimals -- --include-ignored --test-threads=1
 }
 
+run_keyset_index_order() {
+  cargo test -p graphql-orm --locked --no-default-features --features "$1" \
+    --test keyset_index_order -- --include-ignored --test-threads=1
+}
+
 run_sort_normalizer_parity() {
   cargo test -p graphql-orm --locked --no-default-features --features "$1" \
     --test sort_normalizer_parity -- --include-ignored --test-threads=1
@@ -124,6 +130,7 @@ run_postgres() {
   cargo test -p graphql-orm --locked --no-default-features --features postgres \
     --test search_filter_binding -- --test-threads=1
   run_keyset_decimals postgres
+  run_keyset_index_order postgres
   run_sort_normalizer_parity postgres
   cargo test -p graphql-orm --locked --no-default-features --features postgres \
     --lib search::postgres_tests -- --include-ignored --test-threads=1
@@ -243,6 +250,7 @@ run_mssql() {
   run_nested_create mssql
   run_bounded_set_delete mssql
   run_keyset_decimals mssql
+  run_keyset_index_order mssql
   run_sort_normalizer_parity mssql
   cargo test -p graphql-orm --locked --no-default-features --features mssql \
     --test read_snapshot_transaction -- --include-ignored --test-threads=1
@@ -397,6 +405,11 @@ case "${lane}" in
   keyset-decimals)
     for backend in sqlite postgres mssql; do
       run_keyset_decimals "$backend"
+    done
+    ;;
+  keyset-index-order)
+    for backend in sqlite postgres mssql; do
+      run_keyset_index_order "$backend"
     done
     ;;
   sort-normalizer-parity)

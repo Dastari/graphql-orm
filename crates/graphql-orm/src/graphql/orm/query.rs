@@ -100,7 +100,10 @@ pub(crate) use keyset::keyset_sql_value;
 pub use keyset::{
     KeysetDirection, KeysetNulls, KeysetOrderColumn, render_keyset_after, render_keyset_before,
 };
-pub(super) use keyset::{ResolvedKeysetTerm, render_keyset_bound_terms};
+pub(super) use keyset::{
+    KeysetTermNulls, ResolvedKeysetTerm, native_nulls_last, null_in_not_null_column,
+    render_keyset_bound_terms, unreached_null_predicate,
+};
 
 pub use filter_sql::{
     FuzzyMatcher, MatchResult, contains_like_pattern, count_placeholders, count_placeholders_for,

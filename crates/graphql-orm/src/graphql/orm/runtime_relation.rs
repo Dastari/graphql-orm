@@ -11,7 +11,7 @@ use std::fmt;
 
 use super::runtime_query::{
     RuntimeReadGuard, cursor_after_sql, effective_terms, placeholder, render_order_terms,
-    value_bind,
+    unreached_null_predicate, value_bind,
 };
 use super::{
     CollectionId, DatabaseBackend, DbAuthContext, FieldId, OrmBackend, RelationCardinality,
@@ -1361,6 +1361,7 @@ fn render_relation_rows(
                 &cursor_values,
                 &mut values,
                 None,
+                true,
             ));
         }
         if values.len() > request.limits.max_bind_parameters {
@@ -1384,6 +1385,35 @@ fn render_relation_rows(
         branches.join(" UNION ALL ")
     );
     Ok((sql, values))
+}
+
+/// Find a related row that a bounded page of one of `groups` passed over when it
+/// ran to the end of its order: see [`unreached_null_predicate`].
+fn render_unreached_nulls(
+    request: &RuntimeRelationBatchRequest,
+    backend: DatabaseBackend,
+    groups: &[(Vec<RuntimeValue>, String)],
+) -> Result<(String, Vec<SqlValue>), RuntimeRelationError> {
+    let table = backend.quote_identifier(request.relation.target().physical_table());
+    let mut values = Vec::new();
+    let mut branches = Vec::new();
+    for (key, unreached) in groups {
+        let mut predicates = vec![bind_relation_key(
+            backend,
+            &request.relation,
+            key,
+            &mut values,
+        )?];
+        if let Some(predicate) = &request.predicate {
+            predicates.push(predicate.render(backend, &mut values));
+        }
+        predicates.push(unreached.clone());
+        branches.push(format!(
+            "SELECT 1 AS unreached FROM {table} WHERE {}",
+            predicates.join(" AND ")
+        ));
+    }
+    Ok((format!("{} LIMIT 1", branches.join(" UNION ALL ")), values))
 }
 
 /// The distinct parent keys to count, each with its count id, and the count id
@@ -1682,6 +1712,60 @@ where
                 .entry(group)
                 .or_default()
                 .push(request.decode_projection.decode_row::<B>(&row)?);
+        }
+        let exhausted = groups
+            .iter()
+            .filter_map(|group| {
+                let (size, backward) = match group.page.as_ref()? {
+                    RuntimePageRequest::First { size, after } => {
+                        after.as_ref().map(|_| (*size, false))
+                    }
+                    RuntimePageRequest::Last { size, before } => {
+                        before.as_ref().map(|_| (*size, true))
+                    }
+                }?;
+                let read = decoded.get(&group.id).map_or(0, Vec::len);
+                if i64::try_from(read).is_ok_and(|read| read > size) {
+                    return None;
+                }
+                let order = effective_terms(&request.order, backward);
+                let predicate = unreached_null_predicate(B::DIALECT, &order, None)?;
+                Some((group.key.clone(), predicate))
+            })
+            .collect::<Vec<_>>();
+        if !exhausted.is_empty() {
+            for (sql, values) in split_statements(
+                &exhausted,
+                ceiling,
+                |groups| render_unreached_nulls(request, B::DIALECT, groups),
+                || statement_bound_exceeded(request),
+            )? {
+                let unreached = if let Some(guard) = guard {
+                    let reads: [(&str, &[SqlValue]); 1] = [(&sql, &values)];
+                    let Some(sets) = super::runtime_query::guarded_row_sets::<B>(
+                        self.pool(),
+                        guard,
+                        &reads,
+                        auth,
+                    )
+                    .await
+                    .map_err(backend_error)?
+                    else {
+                        return Ok(None);
+                    };
+                    sets.into_iter().flatten().next().is_some()
+                } else {
+                    !super::fetch_rows_with_auth::<B>(self.pool(), &sql, &values, auth)
+                        .await
+                        .map_err(backend_error)?
+                        .is_empty()
+                };
+                if unreached {
+                    return Err(RuntimeRelationError::new(RuntimeRelationErrorCode::Decode)
+                        .for_relation(&request.relation)
+                        .source(super::query::null_in_not_null_column()));
+                }
+            }
         }
         let mut counts = BTreeMap::new();
         if let Some(count_rows) = count_rows {

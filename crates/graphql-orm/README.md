@@ -3,12 +3,20 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.328.0 leaves the null rank and null checks out of keyset reads for
+`NOT NULL` order columns, so a matching index can supply the order, and resumed
+pages start at their position in it (#1517, #1520). Cursors, row order and SDL are
+unchanged. On PostgreSQL and SQL Server, a filtered keyset read without a fitting
+index can become much slower: check those reads before you upgrade.
+[Migration](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520) ·
+[Indexes for keyset orders](../../docs/reference/graphql-orm/pagination-migration.md#indexes-for-keyset-orders).
 
 Version 0.327.0 documents the public filter types, the core runtime modules
 (`helpers`, `metadata`, `migration_types`, `mutation_*`, `policies`,

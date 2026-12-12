@@ -2143,14 +2143,37 @@ fn render_scoped(
     }
 }
 
+/// Render the rows after a cursor position in `order`.
+///
+/// `leads` states that `order` is the read's whole order, so its first column is
+/// the first order column. A non-nullable one then also gets a bound of its own,
+/// which an index can seek to: see [`super::query::render_keyset_bound_terms`].
 pub(crate) fn cursor_after_sql(
     backend: DatabaseBackend,
     order: &[RuntimeEffectiveOrderTerm],
     cursor: &[RuntimeValue],
     values: &mut Vec<SqlValue>,
     row: Option<&str>,
+    leads: bool,
 ) -> String {
     let mut branches = Vec::new();
+    // A single strict comparison already is that bound.
+    let leading = match (order, cursor) {
+        ([first, _, ..], [value, ..])
+            if leads && !first.field.nullable() && !matches!(value, RuntimeValue::Null) =>
+        {
+            let column = ordered_column(backend, &first.field, row);
+            let operator = if first.direction == RuntimeOrderDirection::Asc {
+                ">="
+            } else {
+                "<="
+            };
+            let bind = placeholder(backend, values.len() + 1, first.field.value_kind());
+            values.push(value_bind(backend, value).expect("validated cursor"));
+            Some(format!("{column} {operator} {bind}"))
+        }
+        _ => None,
+    };
     for index in 0..order.len() {
         let mut terms = Vec::new();
         for prior in 0..index {
@@ -2168,10 +2191,32 @@ pub(crate) fn cursor_after_sql(
             &cursor[index],
             values,
             row,
+            leads && index == 0,
         ));
         branches.push(format!("({})", terms.join(" AND ")));
     }
-    format!("({})", branches.join(" OR "))
+    let position = format!("({})", branches.join(" OR "));
+    match leading {
+        Some(bound) => format!("({bound} AND {position})"),
+        None => position,
+    }
+}
+
+/// The predicate for rows that a bounded read running to the end of `order` has
+/// not reached: its first column is not nullable, holds `NULL`, and natively
+/// sorts last. `None` when the read reaches such rows itself.
+pub(crate) fn unreached_null_predicate(
+    backend: DatabaseBackend,
+    order: &[RuntimeEffectiveOrderTerm],
+    row: Option<&str>,
+) -> Option<String> {
+    let first = order.first()?;
+    (!first.field.nullable() && nulls_natively_last(backend, first))
+        .then(|| format!("{} IS NULL", ordered_column(backend, &first.field, row)))
+}
+
+fn nulls_natively_last(backend: DatabaseBackend, term: &RuntimeEffectiveOrderTerm) -> bool {
+    super::query::native_nulls_last(backend, term.direction == RuntimeOrderDirection::Asc)
 }
 
 pub(crate) fn effective_terms(
@@ -2208,23 +2253,23 @@ pub(crate) fn render_order_terms(
         .iter()
         .flat_map(|term| {
             let column = ordered_column(backend, &term.field, row);
-            let null_rank = if term.nulls == RuntimeNullPlacement::First {
-                0
-            } else {
-                1
-            };
             let direction = if term.direction == RuntimeOrderDirection::Asc {
                 "ASC"
             } else {
                 "DESC"
             };
-            vec![
+            // A NOT NULL column needs no null rank, and an index on the order
+            // columns can supply the order only without one.
+            let null_rank = term.field.nullable().then(|| {
+                let null_rank = u8::from(term.nulls == RuntimeNullPlacement::Last);
                 format!(
                     "CASE WHEN {column} IS NULL THEN {null_rank} ELSE {} END ASC",
                     1 - null_rank
-                ),
-                format!("{column} {direction}"),
-            ]
+                )
+            });
+            null_rank
+                .into_iter()
+                .chain([format!("{column} {direction}")])
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -2253,6 +2298,7 @@ fn cursor_compare(
     value: &RuntimeValue,
     values: &mut Vec<SqlValue>,
     row: Option<&str>,
+    leading: bool,
 ) -> String {
     let column = ordered_column(backend, &term.field, row);
     match value {
@@ -2269,6 +2315,16 @@ fn cursor_compare(
                 "<"
             };
             let scalar = format!("{column} {operator} {bind}");
+            if !term.field.nullable() {
+                // A live column can accept NULL against its declaration. Name it
+                // where it sorts last, except in the bound an index seeks to:
+                // `unreached_null_predicate` covers that one.
+                return if !leading && nulls_natively_last(backend, term) {
+                    format!("({column} IS NULL OR {scalar})")
+                } else {
+                    scalar
+                };
+            }
             match term.nulls {
                 RuntimeNullPlacement::First => format!("({column} IS NOT NULL AND {scalar})"),
                 RuntimeNullPlacement::Last => format!("({column} IS NULL OR {scalar})"),
@@ -2442,13 +2498,14 @@ fn render_request(
                 values.push(SqlValue::Float(score));
                 let second = placeholder(backend, values.len() + 1, RuntimeValueKind::Float);
                 values.push(SqlValue::Float(score));
-                let after = cursor_after_sql(backend, &effective, &cursor_values, &mut values, row);
+                let after =
+                    cursor_after_sql(backend, &effective, &cursor_values, &mut values, row, false);
                 let operator = if backward { ">" } else { "<" };
                 format!(
                     "({score_column} {operator} {first} OR ({score_column} = {second} AND {after}))"
                 )
             }
-            _ => cursor_after_sql(backend, &effective, &cursor_values, &mut values, row),
+            _ => cursor_after_sql(backend, &effective, &cursor_values, &mut values, row, true),
         });
     }
     if values.len() > request.limits.max_bind_parameters {
@@ -2488,45 +2545,79 @@ fn render_request(
     sql.push_str(&order_sql);
     sql.push_str(&format!(" LIMIT {}", size + 1));
     let count = if request.include_total_count {
-        let mut count_values = Vec::new();
-        let count_join = request
-            .search
-            .as_ref()
-            .map(|search| render_search_join(backend, table, search, &mut count_values))
-            .unwrap_or_default();
-        let mut count_sql = format!(
-            "SELECT COUNT(*) AS {} FROM {source}{count_join}",
-            backend.quote_identifier("__graphql_orm_runtime_count")
-        );
-        let mut count_predicates = Vec::new();
-        if let Some(predicate) = &request.predicate {
-            count_predicates.push(render_scoped(
-                backend,
-                &predicate.expr,
-                &mut count_values,
-                row,
-                0,
-            ));
-        }
-        if let Some(min_score) = request
-            .search
-            .as_ref()
-            .and_then(|search| render_min_score(backend, search, &mut count_values))
-        {
-            count_predicates.push(min_score);
-        }
-        if !count_predicates.is_empty() {
-            count_sql.push_str(" WHERE ");
-            count_sql.push_str(&count_predicates.join(" AND "));
-        }
+        let (matching, count_values) = render_matching_rows(request, backend);
         if count_values.len() > request.limits.max_bind_parameters {
             return Err(limit_error(request.collection.id()));
         }
-        Some((count_sql, count_values))
+        let alias = backend.quote_identifier("__graphql_orm_runtime_count");
+        Some((
+            format!("SELECT COUNT(*) AS {alias}{matching}"),
+            count_values,
+        ))
     } else {
         None
     };
     Ok((sql, values, count, backward))
+}
+
+/// ` FROM .. WHERE ..` for every row the request matches, without its cursor.
+fn render_matching_rows(
+    request: &RuntimeReadRequest,
+    backend: DatabaseBackend,
+) -> (String, Vec<SqlValue>) {
+    let mut values = Vec::new();
+    let table = request.collection.physical_table();
+    let row = request.search.as_ref().map(|_| SEARCH_ROW);
+    let mut sql = format!(" FROM {}", backend.quote_identifier(table));
+    if let Some(search) = &request.search {
+        let join = render_search_join(backend, table, search, &mut values);
+        sql.push_str(&format!(" AS {SEARCH_ROW}{join}"));
+    }
+    let mut predicates = Vec::new();
+    if let Some(predicate) = &request.predicate {
+        predicates.push(render_scoped(backend, &predicate.expr, &mut values, row, 0));
+    }
+    if let Some(min_score) = request
+        .search
+        .as_ref()
+        .and_then(|search| render_min_score(backend, search, &mut values))
+    {
+        predicates.push(min_score);
+    }
+    if !predicates.is_empty() {
+        sql.push_str(" WHERE ");
+        sql.push_str(&predicates.join(" AND "));
+    }
+    (sql, values)
+}
+
+/// The statement that finds a matching row this bounded read passed over when it
+/// ran to the end of its order, or `None` when there can be none. See
+/// [`unreached_null_predicate`].
+fn render_unreached_null(
+    request: &RuntimeReadRequest,
+    backend: DatabaseBackend,
+) -> Option<(String, Vec<SqlValue>)> {
+    let backward = match &request.page {
+        RuntimePageRequest::First { after, .. } => after.as_ref().map(|_| false),
+        RuntimePageRequest::Last { before, .. } => before.as_ref().map(|_| true),
+    }?;
+    // Relevance leads a ranked search, whose bound names such rows inline.
+    if request.search.as_ref().is_some_and(|search| search.rank) {
+        return None;
+    }
+    let row = request.search.as_ref().map(|_| SEARCH_ROW);
+    let order = effective_terms(&request.order, backward);
+    let predicate = unreached_null_predicate(backend, &order, row)?;
+    let (mut sql, values) = render_matching_rows(request, backend);
+    let filtered = request.predicate.is_some()
+        || request
+            .search
+            .as_ref()
+            .is_some_and(|search| search.input.min_score.is_some());
+    sql.push_str(if filtered { " AND " } else { " WHERE " });
+    sql.push_str(&predicate);
+    Some((format!("SELECT 1 AS unreached{sql} LIMIT 1"), values))
 }
 
 impl<B> crate::db::Database<B>
@@ -2624,6 +2715,32 @@ where
             }
         };
         let lookahead = rows.len() > requested;
+        if !lookahead && let Some((sql, values)) = render_unreached_null(request, B::DIALECT) {
+            let backend_error = |error| {
+                RuntimeQueryError::new(RuntimeQueryErrorCode::BackendExecution)
+                    .collection(request.collection.id())
+                    .source(error)
+            };
+            let unreached = if let Some(guard) = guard {
+                let Some((unreached, _)) =
+                    guarded_rows::<B>(self.pool(), guard, &[(&sql, &values)], auth)
+                        .await
+                        .map_err(backend_error)?
+                else {
+                    return Ok(None);
+                };
+                unreached
+            } else {
+                super::fetch_rows_with_auth::<B>(self.pool(), &sql, &values, auth)
+                    .await
+                    .map_err(backend_error)?
+            };
+            if !unreached.is_empty() {
+                return Err(RuntimeQueryError::new(RuntimeQueryErrorCode::Decode)
+                    .field(&request.order.terms[0].field)
+                    .source(super::query::null_in_not_null_column()));
+            }
+        }
         let mut decoded = rows
             .into_iter()
             .take(requested)
@@ -3121,6 +3238,167 @@ mod tests {
         }
     }
 
+    /// Only a nullable column is rendered with a null rank and null checks, and the
+    /// order and the cursor predicate agree on which columns those are.
+    #[test]
+    fn null_handling_is_rendered_only_for_nullable_columns() {
+        let schema = schema();
+        let collection = schema.resolve_collection(&collection_id("items")).unwrap();
+        let limits = RuntimeQueryLimits::default();
+        let term = |id: &str, direction, nulls| RuntimeOrderInput {
+            field: schema.resolve_field(&collection, &field_id(id)).unwrap(),
+            direction,
+            nulls,
+        };
+        let order = schema
+            .runtime_order(
+                &collection,
+                Some(vec![
+                    term(
+                        "note",
+                        RuntimeOrderDirection::Asc,
+                        RuntimeNullPlacement::Last,
+                    ),
+                    term(
+                        "name",
+                        RuntimeOrderDirection::Desc,
+                        RuntimeNullPlacement::First,
+                    ),
+                ]),
+                limits,
+            )
+            .unwrap();
+        let name = schema
+            .resolve_field(&collection, &field_id("name"))
+            .unwrap();
+        let mut request = schema
+            .runtime_read_request(
+                &collection,
+                &schema.resolve_projection(&collection, &[name]).unwrap(),
+                None,
+                order,
+                RuntimePageRequest::first(2, None),
+                false,
+                limits,
+            )
+            .unwrap();
+        let cursor = encode_cursor(
+            &request,
+            vec![
+                RuntimeValue::String("n".into()),
+                RuntimeValue::String("mid".into()),
+                RuntimeValue::Integer(2),
+            ],
+            None,
+        )
+        .unwrap();
+        for (page, predicate, order) in [
+            (
+                RuntimePageRequest::first(2, Some(cursor.clone())),
+                "(((note COLLATE BINARY IS NULL OR note COLLATE BINARY > ?)) \
+                 OR (note COLLATE BINARY = ? AND (name COLLATE BINARY IS NULL OR name COLLATE BINARY < ?)) \
+                 OR (note COLLATE BINARY = ? AND name COLLATE BINARY = ? AND id > ?))",
+                "CASE WHEN note COLLATE BINARY IS NULL THEN 1 ELSE 0 END ASC, \
+                 note COLLATE BINARY ASC, name COLLATE BINARY DESC, id ASC",
+            ),
+            (
+                RuntimePageRequest::last(2, Some(cursor)),
+                "(((note COLLATE BINARY IS NOT NULL AND note COLLATE BINARY < ?)) \
+                 OR (note COLLATE BINARY = ? AND name COLLATE BINARY > ?) \
+                 OR (note COLLATE BINARY = ? AND name COLLATE BINARY = ? AND (id IS NULL OR id < ?)))",
+                "CASE WHEN note COLLATE BINARY IS NULL THEN 0 ELSE 1 END ASC, \
+                 note COLLATE BINARY DESC, name COLLATE BINARY ASC, id DESC",
+            ),
+        ] {
+            request.page = page;
+            let (sql, values, _, _) = render_request(&request, DatabaseBackend::Sqlite).unwrap();
+            let quoted = |text: &str| {
+                ["note", "name", "id"]
+                    .iter()
+                    .fold(text.to_string(), |text, column| {
+                        text.replace(column, &DatabaseBackend::Sqlite.quote_identifier(column))
+                    })
+            };
+            let (_, rest) = sql.split_once(" WHERE ").unwrap();
+            assert_eq!(
+                rest,
+                format!("{} ORDER BY {} LIMIT 3", quoted(predicate), quoted(order))
+            );
+            assert_eq!(values.len(), 6);
+        }
+    }
+
+    /// The rendered runtime order is one a matching index supplies.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_matching_index_supplies_a_not_null_order() {
+        use sqlx::Row;
+        let schema = schema();
+        let collection = schema.resolve_collection(&collection_id("items")).unwrap();
+        let limits = RuntimeQueryLimits::default();
+        let name = schema
+            .resolve_field(&collection, &field_id("name"))
+            .unwrap();
+        let order = schema
+            .runtime_order(
+                &collection,
+                Some(vec![RuntimeOrderInput {
+                    field: name.clone(),
+                    direction: RuntimeOrderDirection::Asc,
+                    nulls: RuntimeNullPlacement::Last,
+                }]),
+                limits,
+            )
+            .unwrap();
+        let mut request = schema
+            .runtime_read_request(
+                &collection,
+                &schema.resolve_projection(&collection, &[name]).unwrap(),
+                None,
+                order,
+                RuntimePageRequest::first(2, None),
+                false,
+                limits,
+            )
+            .unwrap();
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        for statement in [
+            "CREATE TABLE runtime_items (id INTEGER NOT NULL PRIMARY KEY, name TEXT NOT NULL, note TEXT, data TEXT)",
+            "CREATE INDEX runtime_items_name ON runtime_items (name, id)",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        let cursor = encode_cursor(
+            &request,
+            vec![RuntimeValue::String("n".into()), RuntimeValue::Integer(2)],
+            None,
+        )
+        .unwrap();
+        for (page, seeks) in [
+            (RuntimePageRequest::first(2, None), false),
+            (RuntimePageRequest::last(2, None), false),
+            (RuntimePageRequest::first(2, Some(cursor.clone())), true),
+            (RuntimePageRequest::last(2, Some(cursor)), true),
+        ] {
+            request.page = page;
+            let (sql, ..) = render_request(&request, DatabaseBackend::Sqlite).unwrap();
+            let plan = sqlx::query(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get::<String, _>("detail"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            assert!(
+                plan.contains("INDEX runtime_items_name") && !plan.contains("TEMP B-TREE"),
+                "{plan}"
+            );
+            // A resumed page starts the index search at its position.
+            assert_eq!(plan.contains("SEARCH"), seeks, "{plan}");
+        }
+    }
+
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn expanded_cursor_budget_rejects_before_lazy_pool_connection() {
@@ -3134,7 +3412,8 @@ mod tests {
             .resolve_field(&collection, &field_id("name"))
             .unwrap();
         let limits = RuntimeQueryLimits {
-            max_bind_parameters: 2,
+            // One short of the bound on `name`, its two comparisons and the key.
+            max_bind_parameters: 3,
             ..Default::default()
         };
         let order = schema
@@ -3189,7 +3468,7 @@ mod tests {
             RuntimeQueryErrorCode::ResourceLimit
         );
         assert_eq!(connections.load(Ordering::SeqCst), 0);
-        request.limits.max_bind_parameters = 3;
+        request.limits.max_bind_parameters = 4;
         assert_eq!(
             database
                 .execute_runtime_read(&request, None)

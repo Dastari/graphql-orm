@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,6 +13,25 @@ supersedes: []
 This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
+
+## Unreleased - 0.328.0
+
+- **Action needed on PostgreSQL and SQL Server for filtered keyset reads without an
+  index on the filter columns followed by the order, which can become much slower.
+  Also for a live column that accepts `NULL` although its metadata declares
+  `NOT NULL`, and for an expression index on the previous null-rank order (#1517,
+  #1520):** Keyset reads no longer render a null rank for `NOT NULL` order columns,
+  so a matching index supplies the order instead of a sort of every match. The
+  cursor predicate starts with a bound on the first order column, so a page deep in
+  the order starts at its position instead of reading the rows before it. This
+  covers configured and runtime-selected orders of generated entities, authorized
+  scans, transaction keyset pages, runtime-schema reads and runtime relation pages,
+  forward and backward. Nullable columns, stored sort keys, derived scalars and
+  handwritten orders keep their SQL. Row order, cursor format, fingerprints, SDL
+  and authorization predicates are unchanged, and earlier cursors continue. A
+  traversal that selects a `NULL` in a column declared `NOT NULL` fails or returns
+  the row. Adds the opt-in `KeysetOrderColumn::not_null()`.
+  [Migration](MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520)
 
 ## Unreleased - 0.327.0
 
