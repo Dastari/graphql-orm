@@ -120,8 +120,9 @@ Marked, over HTTP and the WebSocket gateway alike:
 - the router's own refusals: an invalid or unverifiable bearer, a root or
   nested `@authenticated`/`@requiresScopes` refusal and an unavailable
   authorization state (`UNAUTHENTICATED`, `FORBIDDEN`), the field limit
-  (`OPERATION_LIMIT_EXCEEDED`), the nesting limits (`BAD_REQUEST`,
-  `OPERATION_LIMIT_EXCEEDED`), a subscription over HTTP
+  (`OPERATION_LIMIT_EXCEEDED`), the request JSON and document limits
+  (`BAD_REQUEST`, `OPERATION_LIMIT_EXCEEDED`, `GRAPHQL_VALIDATION_FAILED`), a
+  subscription over HTTP
   (`SUBSCRIPTIONS_NOT_SUPPORTED`), anonymous introspection, persisted-document
   refusals (`PERSISTED_DOCUMENT_*`, and `SERVICE_UNAVAILABLE` when the
   persisted-document runtime cannot be verified), and the WebSocket gateway's
@@ -517,13 +518,39 @@ parser tokens, depth 20, 50 aliases, 100 directives, and normalized field cost
 500. Every value is configurable with its matching `max...` JSON field and
 must remain within the crate's hard safety ceiling.
 
-Nesting also has fixed limits that need no configuration. Request JSON, in a
-body or in the `variables` and `extensions` query parameters, is refused with
-400 `BAD_REQUEST` when arrays and objects nest too deeply. A GraphQL operation
-whose selection sets nest too deeply once fragment spreads are followed is
-refused with 400 `OPERATION_LIMIT_EXCEEDED`, or with an `error` message of that
-code over the WebSocket gateway. A `maxDepth` above the fixed operation limit
-raises it.
+Request JSON, in a body or in the `variables` and `extensions` query
+parameters, also has a fixed nesting limit. It is refused with 400 `BAD_REQUEST`
+when arrays and objects nest too deeply.
+
+The router checks every GraphQL document before validation, over HTTP and the
+WebSocket gateway. These limits need no configuration and grow with the matching
+`requestLimits` field:
+
+| Limit on the document | Default | When the host raises a limit |
+| --- | --- | --- |
+| Selection sets around a selection once fragments are expanded | 256 | Follows `maxDepth`, up to 512 |
+| Size once fragments are expanded: selections, directives and argument values, with long names and strings counted by length | 10,000 | Ten times `maxFields`, up to 200,000 |
+| Pairs of selections that overlap: one response name, or two different fragments, in one place | 50,000 | 50 times `maxFields`, up to 500,000 |
+| Bytes in one name | 1,024 | Fixed |
+| Introspection lists (`fields`, `interfaces`, `possibleTypes`, `inputFields`) inside each other | 2 | Fixed |
+
+Lowering `maxFields` or `maxDepth` does not lower these limits. The size counts
+every operation in the document and every fragment that nothing spreads, and a
+document is never refused for the size it was written with. It also counts a
+fragment or field on an interface or union once for each object type the router
+expands it to. `maxFields` still limits the result, where repeated selections
+are merged, so an operation at the default field limit can still select each of
+its fields about ten times. An overlapping pair counts as more than one when its
+fields have many arguments or a very long response name.
+
+An operation beyond a limit is refused with 400 `OPERATION_LIMIT_EXCEEDED`. A
+fragment that spreads itself, directly or through other fragments, is refused
+with 400 `GRAPHQL_VALIDATION_FAILED`. Over the WebSocket gateway the client
+receives an `error` message with the same code, and the connection stays open.
+
+The router can also find that an operation exceeds `maxFields` before it
+validates the document; the refusal is the same as after validation. A document
+that fails validation is answered with at most 100 validation errors.
 
 The default `subscriptions` limits are 1024 process-wide authenticated
 connections, 384 process-wide connections waiting for `connection_init`, 128

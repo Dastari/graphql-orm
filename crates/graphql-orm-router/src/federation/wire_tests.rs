@@ -121,7 +121,7 @@ async fn run_wire_app() {
         Arc::new(crate::metrics::RouterMetrics::default()),
         None,
         false,
-        20,
+        crate::document_limits::DocumentLimits::default(),
     );
     let public_path = config.websocket_path().unwrap().to_owned();
     web::HttpServer::new(async move || {

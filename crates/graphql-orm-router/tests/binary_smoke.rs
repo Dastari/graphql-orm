@@ -968,6 +968,113 @@ fn read_websocket_frame(
     Ok((header[0] & 0x0f, payload))
 }
 
+#[test]
+fn executable_refuses_websocket_operations_beyond_the_document_limits() {
+    let subgraph = FixtureSubgraph::start();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let origin = subgraph.origin();
+    let config = TemporaryConfig::new(
+        json!({
+            "listener": "127.0.0.1:0",
+            "graphqlPath": "/graphql",
+            "authentication": {
+                "jwksUrl": format!("{origin}/jwks"),
+                "issuer": TOKEN_ISSUER,
+                "audiences": [TOKEN_AUDIENCE],
+                "allowInsecureLoopbackJwks": true
+            },
+            "subgraphs": [{
+                "name": "hello",
+                "graphqlUrl": format!("{origin}/graphql"),
+                "sdlUrl": format!("{origin}/sdl"),
+                "protocolUrl": format!("{origin}/.well-known/graphql-router")
+            }],
+            "subscriptions": {}
+        })
+        .to_string(),
+    );
+    let child = Command::new(env!("CARGO_BIN_EXE_graphql-orm-router"))
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(listener)))
+        .arg("--listen-stdin")
+        .arg("--config")
+        .arg(config.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("router executable should start");
+    let mut child = KillOnDrop(child);
+    wait_until_ready(address, &mut child.0);
+
+    let mut websocket = TestWebSocket::connect(address);
+    websocket.send_json(&json!({
+        "type": "connection_init",
+        "payload": {"authorization": format!("Bearer {}", bearer_token())}
+    }));
+    assert_eq!(websocket.next_json()["type"], "connection_ack");
+    let fields = "tick ".repeat(40);
+    for (query, message, code) in [
+        (
+            "subscription { ...A } fragment A on Subscription { ...B } \
+             fragment B on Subscription { ...A }"
+                .to_owned(),
+            "GraphQL fragments must not spread themselves",
+            "GRAPHQL_VALIDATION_FAILED",
+        ),
+        (
+            format!(
+                "subscription {{ {} }} fragment F on Subscription {{ {fields} }}",
+                "...F ".repeat(400)
+            ),
+            "GraphQL operation exceeds the size limit for expanded fragments",
+            "OPERATION_LIMIT_EXCEEDED",
+        ),
+        (
+            format!("subscription {{ {} }}", "tick ".repeat(400)),
+            "GraphQL operation exceeds the limit for overlapping selections",
+            "OPERATION_LIMIT_EXCEEDED",
+        ),
+    ] {
+        websocket.send_json(&json!({
+            "id": "refused", "type": "subscribe", "payload": {"query": query}
+        }));
+        let refused = websocket.next_json();
+        assert_eq!(refused["id"], "refused", "{refused}");
+        assert_eq!(refused["type"], "error", "{refused}");
+        assert_eq!(refused["payload"][0]["message"], message, "{refused}");
+        assert_eq!(
+            refused["payload"][0]["extensions"]["code"], code,
+            "{refused}"
+        );
+        // The connection and the router keep working.
+        websocket.send_json(&json!({
+            "id": "next", "type": "subscribe",
+            "payload": {
+                "query": "subscription { ...T ...T } fragment T on Subscription { tick }"
+            }
+        }));
+        let event = websocket.next_json();
+        assert_eq!(event["id"], "next", "{event}");
+        assert_eq!(event["payload"]["data"]["tick"], "world", "{event}");
+        loop {
+            let frame = websocket.next_json();
+            if frame["type"] == "complete" {
+                break;
+            }
+        }
+    }
+}
+
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        // The child may have exited already.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 struct TemporaryConfig {
     directory: PathBuf,
     path: PathBuf,

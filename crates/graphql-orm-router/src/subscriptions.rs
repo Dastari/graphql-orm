@@ -23,6 +23,7 @@ use hive_router::ntex::{
 };
 use serde_json::{Value, json};
 
+use crate::document_limits::DocumentLimits;
 use crate::{
     AuthenticationErrorKind, AuthenticationProvider, RouterError, RouterErrorKind,
     SubscriptionConfig, metrics::RouterMetrics,
@@ -227,7 +228,7 @@ pub(crate) struct SubscriptionGateway {
     /// Whether refusals before any subgraph request carry `outcome: refused`.
     refusal_outcome: bool,
     /// Configured field depth, for the document nesting limit.
-    max_depth: usize,
+    document_limits: DocumentLimits,
     config: SubscriptionConfig,
     authentication: Arc<dyn AuthenticationProvider>,
     internal: InternalSubscriptionEndpoint,
@@ -269,7 +270,7 @@ impl SubscriptionGateway {
         metrics: Arc<RouterMetrics>,
         persisted_documents: Option<crate::persisted::PersistedDocuments>,
         refusal_outcome: bool,
-        max_depth: usize,
+        document_limits: DocumentLimits,
     ) -> Arc<Self> {
         let connect_address = loopback_connect_address(bound_address);
         let internal_url = format!("ws://localhost:{}{}", connect_address.port(), internal.path);
@@ -280,7 +281,7 @@ impl SubscriptionGateway {
         Arc::new(Self {
             persisted_documents,
             refusal_outcome,
-            max_depth,
+            document_limits,
             config,
             authentication,
             internal,
@@ -1393,7 +1394,10 @@ const AMBIGUOUS_OPERATION: OperationRefusal = (
 
 // Select using the executable AST, never textual prefixes: operationName may
 // select a query from a document that also contains a subscription or fragments.
-fn selected_subscription(message: &Value, max_depth: usize) -> Result<bool, OperationRefusal> {
+fn selected_subscription(
+    message: &Value,
+    document_limits: DocumentLimits,
+) -> Result<bool, OperationRefusal> {
     use hive_router::graphql_tools::parser::query::{Definition, OperationDefinition};
 
     let payload = message.get("payload").ok_or(AMBIGUOUS_OPERATION)?;
@@ -1405,12 +1409,9 @@ fn selected_subscription(message: &Value, max_depth: usize) -> Result<bool, Oper
     // under the same syntax nesting limit.
     let document = hive_router::graphql_tools::parser::parse_query::<&str>(query)
         .map_err(|_| AMBIGUOUS_OPERATION)?;
-    if !crate::nesting::document_within_limit(&document, max_depth) {
-        return Err((
-            crate::nesting::DOCUMENT_LIMIT_MESSAGE,
-            "OPERATION_LIMIT_EXCEEDED",
-        ));
-    }
+    document_limits
+        .check(&document)
+        .map_err(|refused| (refused.message(), refused.code()))?;
     let name = match payload.get("operationName") {
         None | Some(Value::Null) => None,
         Some(value) => Some(value.as_str().ok_or(AMBIGUOUS_OPERATION)?),
@@ -1845,7 +1846,7 @@ async fn forward_subscribe(
                 .into(),
             ));
         }
-        let subscription = match selected_subscription(&message, state.gateway.max_depth) {
+        let subscription = match selected_subscription(&message, state.gateway.document_limits) {
             Ok(subscription) => subscription,
             Err((reason, code)) => {
                 return Some(ws::Message::Text(
@@ -2753,8 +2754,11 @@ mod tests {
                 Operation {
                     internal_id: id.into(),
                     epoch: gateway.internal.continuity.epoch(),
-                    subscription: selected_subscription(&json!({"payload": {"query": query}}), 20)
-                        .unwrap(),
+                    subscription: selected_subscription(
+                        &json!({"payload": {"query": query}}),
+                        DocumentLimits::default(),
+                    )
+                    .unwrap(),
                     lost: false,
                     continuity: None,
                 },
@@ -2790,7 +2794,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
-            20,
+            DocumentLimits::default(),
         )
     }
 
@@ -2949,17 +2953,23 @@ mod tests {
             assert_eq!(
                 selected_subscription(
                     &json!({"payload": {"query": query, "operationName": name}}),
-                    20
+                    DocumentLimits::default()
                 ),
                 Ok(expected)
             );
         }
         assert_eq!(
-            selected_subscription(&json!({"payload": {"query": query}}), 20),
+            selected_subscription(
+                &json!({"payload": {"query": query}}),
+                DocumentLimits::default()
+            ),
             Err(AMBIGUOUS_OPERATION)
         );
         assert_eq!(
-            selected_subscription(&json!({"payload": {"query": "{ value }"}}), 20),
+            selected_subscription(
+                &json!({"payload": {"query": "{ value }"}}),
+                DocumentLimits::default()
+            ),
             Ok(false)
         );
         // Nested list types parse, and the parser's own nesting limit refuses
@@ -2977,7 +2987,10 @@ mod tests {
             (60, Err(AMBIGUOUS_OPERATION)),
         ] {
             assert_eq!(
-                selected_subscription(&json!({"payload": {"query": list_type(levels)}}), 20),
+                selected_subscription(
+                    &json!({"payload": {"query": list_type(levels)}}),
+                    DocumentLimits::default()
+                ),
                 expected,
                 "{levels} list levels"
             );
@@ -2992,9 +3005,12 @@ mod tests {
         }
         chained.push_str(" fragment F300 on Subscription { changed }");
         assert_eq!(
-            selected_subscription(&json!({"payload": {"query": chained}}), 20),
+            selected_subscription(
+                &json!({"payload": {"query": chained}}),
+                DocumentLimits::default()
+            ),
             Err((
-                crate::nesting::DOCUMENT_LIMIT_MESSAGE,
+                "GraphQL operation exceeds the nesting limit",
                 "OPERATION_LIMIT_EXCEEDED"
             ))
         );
@@ -3019,7 +3035,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
-            20,
+            DocumentLimits::default(),
         );
         let state = Rc::new(RefCell::new(ConnectionState {
             gateway: gateway.clone(),
@@ -3386,7 +3402,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
-            20,
+            DocumentLimits::default(),
         );
         let state = operation_test_state(failing_gateway.clone());
         let result =
@@ -3409,7 +3425,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
-            20,
+            DocumentLimits::default(),
         );
         let state = operation_test_state(hanging_gateway.clone());
         let timed_out = hive_router::tokio::time::timeout(
@@ -3529,7 +3545,7 @@ mod tests {
                 Arc::new(RouterMetrics::default()),
                 None,
                 false,
-                20,
+                DocumentLimits::default(),
             );
 
             let (client, server) = hive_router::ntex::io::testing::IoTest::create();
@@ -3714,7 +3730,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
-            20,
+            DocumentLimits::default(),
         );
 
         let (public_client, _public_peer) = hive_router::ntex::io::testing::IoTest::create();
@@ -3994,7 +4010,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
-            20,
+            DocumentLimits::default(),
         );
 
         let mut rx1 = gateway.subscribe_authority_watch();
@@ -4077,7 +4093,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
-            20,
+            DocumentLimits::default(),
         );
 
         // Subscribe at generation 1, record generation 1, and rotate to 2 +
@@ -4140,7 +4156,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
-            20,
+            DocumentLimits::default(),
         );
 
         let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
@@ -4222,7 +4238,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
-            20,
+            DocumentLimits::default(),
         );
 
         let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
@@ -4323,7 +4339,7 @@ mod tests {
                 Arc::new(RouterMetrics::default()),
                 None,
                 false,
-                20,
+                DocumentLimits::default(),
             );
 
             // Deterministic contention right at the `all_closed` shutdown
@@ -4474,7 +4490,7 @@ mod tests {
             Arc::new(RouterMetrics::default()),
             None,
             false,
-            20,
+            DocumentLimits::default(),
         );
 
         let principal = provider.authenticate_bearer("token").unwrap();
@@ -4537,7 +4553,7 @@ mod tests {
                 Arc::new(RouterMetrics::default()),
                 None,
                 false,
-                20,
+                DocumentLimits::default(),
             )
             .bridge_queue_capacity()
         };

@@ -12,14 +12,20 @@ supersedes: []
 
 ## Unreleased - 0.37.1
 
-- **No action.** Bounds nesting in request JSON and GraphQL operations, and
-  requires a JSON parser version with a nesting limit. Over-nested requests
-  receive a 400 response, and an over-nested WebSocket operation receives an
-  `OPERATION_LIMIT_EXCEEDED` error message. The WebSocket gateway now reads
+- **No action.** Bounds nesting in request JSON and requires a JSON parser
+  version with a nesting limit. Over-nested requests receive a 400 response.
+  Adds limits that apply to a GraphQL document before validation: its nesting
+  and size once fragments are expanded, how many of its selections overlap, the
+  length of its names and the nesting of introspection lists. Fragments that
+  spread themselves are refused at the same point. A refused operation receives
+  a 400 response, or an `error` message over the WebSocket gateway. The size and
+  overlap limits grow with `requestLimits.maxFields`, and the nesting limit with
+  `requestLimits.maxDepth`, up to a maximum. A document that fails validation is
+  answered with at most 100 validation errors. The WebSocket gateway now reads
   operations with the same GraphQL parser as the HTTP path. The WebSocket
   gateway now always closes its private connection when a client disconnects
   during setup. Upgrading is recommended for every router deployment.
-  [Migration](MIGRATION.md#0370-to-0371-bound-request-nesting)
+  [Migration](MIGRATION.md#0370-to-0371-bound-request-documents)
 
 ## Unreleased - 0.37.0
 

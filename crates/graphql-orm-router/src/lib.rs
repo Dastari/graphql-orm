@@ -14,6 +14,7 @@ mod agql;
 mod auth;
 mod byte_route;
 mod config;
+mod document_limits;
 mod federation;
 mod file_config;
 /// Bearer-authentication fuzz and corpus harnesses (#726); tests and
@@ -35,6 +36,7 @@ mod server;
 mod subgraph_errors;
 mod subscription_continuity;
 mod subscriptions;
+mod type_expansion;
 
 pub use byte_route::ByteRoute;
 pub use config::{

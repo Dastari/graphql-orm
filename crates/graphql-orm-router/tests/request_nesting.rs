@@ -1,4 +1,4 @@
-//! Nesting limits, checked against the `graphql-orm-router` executable, which
+//! Request JSON and document limits, checked against the `graphql-orm-router` executable, which
 //! runs as a child process.
 
 #![cfg(target_family = "unix")]
@@ -17,7 +17,15 @@ use std::{
 use serde_json::{Value, json};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-const SDL: &str = "scalar JSON type Query { hello(value: JSON): String }";
+const SDL: &str = r#"
+    scalar JSON
+    type Query { hello(value: JSON): String self: Query item: Item }
+    interface Item { id: ID! related: Item }
+    interface Named { id: ID! related: Item }
+    type Book implements Item & Named { id: ID! related: Item }
+    type Film implements Item & Named { id: ID! related: Item }
+    type Song implements Item & Named { id: ID! related: Item }
+"#;
 const HELLO: &str = r#"{"data":{"hello":"world"}}"#;
 
 struct Router {
@@ -120,13 +128,29 @@ impl Router {
         (status, serde_json::from_str(&body).unwrap_or(Value::Null))
     }
 
-    fn assert_refused(&self, case: &str, method: &str, target: &str, body: &str, code: &str) {
+    fn assert_refused(
+        &self,
+        case: &str,
+        method: &str,
+        target: &str,
+        body: &str,
+        code: &str,
+    ) -> Value {
         let (status, response) = self.answer(case, method, target, body);
         assert_eq!(status, 400, "{case}: {response}");
         assert_eq!(
             response["errors"][0]["extensions"]["code"], code,
             "{case}: {response}"
         );
+        response
+    }
+
+    /// Checks that `query` is refused with only `message`.
+    fn assert_operation_refused(&self, query: &str, message: &str, code: &str) {
+        let body = json!({"query": query}).to_string();
+        let response = self.assert_refused(message, "POST", "/graphql", &body, code);
+        assert_eq!(response["errors"][0]["message"], message, "{response}");
+        assert_eq!(response["errors"].as_array().unwrap().len(), 1);
     }
 }
 
@@ -227,6 +251,81 @@ fn rejects_operations_nested_beyond_the_limit() {
         &body,
         "OPERATION_LIMIT_EXCEEDED",
     );
+}
+
+#[test]
+fn rejects_fragments_that_spread_themselves() {
+    let router = Router::start(HELLO.to_owned(), None);
+    for query in [
+        "{ ...A } fragment A on Query { ...B } fragment B on Query { ...A }",
+        "{ hello } fragment A on Query { hello ...A }",
+    ] {
+        router.assert_operation_refused(
+            query,
+            "GraphQL fragments must not spread themselves",
+            "GRAPHQL_VALIDATION_FAILED",
+        );
+    }
+}
+
+#[test]
+fn rejects_operations_beyond_the_expanded_size_limit() {
+    let router = Router::start(HELLO.to_owned(), None);
+    let fields = "hello ".repeat(40);
+    let query = format!(
+        "{{ {} }} fragment F on Query {{ {fields} }}",
+        "...F ".repeat(400)
+    );
+    let message = "GraphQL operation exceeds the size limit for expanded fragments";
+    router.assert_operation_refused(&query, message, "OPERATION_LIMIT_EXCEEDED");
+
+    // A fragment on an interface counts for each type it can apply to.
+    let fields = fields.replace("hello", "id");
+    let nested = (0..5).fold(format!("{{ {fields} }}"), |inner, _| {
+        format!("{{ related {{ ... on Named {inner} }} }}")
+    });
+    let query = format!("{{ item {{ ... on Named {nested} }} }}");
+    router.assert_operation_refused(&query, message, "OPERATION_LIMIT_EXCEEDED");
+}
+
+#[test]
+fn rejects_operations_beyond_the_other_document_limits() {
+    let router = Router::start(HELLO.to_owned(), None);
+    router.assert_operation_refused(
+        &format!("{{ {} }}", "hello ".repeat(400)),
+        "GraphQL operation exceeds the limit for overlapping selections",
+        "OPERATION_LIMIT_EXCEEDED",
+    );
+    router.assert_operation_refused(
+        &format!("query {} {{ hello }}", "a".repeat(2_000)),
+        "GraphQL document contains a name that is too long",
+        "OPERATION_LIMIT_EXCEEDED",
+    );
+    router.assert_operation_refused(
+        "{ __schema { types { fields { type { fields { type { fields { name } } } } } } } }",
+        "GraphQL introspection exceeds the nesting limit",
+        "OPERATION_LIMIT_EXCEEDED",
+    );
+}
+
+#[test]
+fn accepts_operations_that_reuse_fragments() {
+    let router = Router::start(HELLO.to_owned(), None);
+    let query = format!(
+        "{{ {} }} {} fragment Shared on Query {{ hello self {{ __typename }} }}",
+        (0..20)
+            .map(|index| format!("...F{index}"))
+            .collect::<Vec<_>>()
+            .join(" "),
+        (0..20)
+            .map(|index| format!("fragment F{index} on Query {{ hello ...Shared }}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let body = json!({"query": query}).to_string();
+    let (status, response) = router.answer("reuse", "POST", "/graphql", &body);
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(response["data"]["hello"], "world", "{response}");
 }
 
 #[test]

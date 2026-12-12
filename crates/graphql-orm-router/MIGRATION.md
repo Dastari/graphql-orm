@@ -10,7 +10,7 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
-## 0.37.0 to 0.37.1: bound request nesting
+## 0.37.0 to 0.37.1: bound request documents
 
 **No action.** Upgrading is recommended for every router deployment. The
 release has no API, configuration or wire-format change. Refresh the consumer
@@ -18,10 +18,35 @@ lockfile with `graphql-orm-router` `0.37.1`.
 
 - Nesting in request JSON is bounded. An over-nested request receives a 400
   response with the code `BAD_REQUEST`.
-- Nesting in a GraphQL operation, counted after its fragment spreads are
-  followed, is bounded. An over-nested operation receives a 400 response with
-  the code `OPERATION_LIMIT_EXCEEDED`, or an `error` message with that code over
-  the WebSocket gateway. A larger `requestLimits.maxDepth` raises this limit.
+- A GraphQL document is checked against fixed limits before validation. An
+  operation beyond one of them receives a 400 response with the code
+  `OPERATION_LIMIT_EXCEEDED`, or an `error` message with that code over the
+  WebSocket gateway. A client can meet these refusals:
+  - The operation nests too deeply once its fragments are expanded. A larger
+    `requestLimits.maxDepth` raises this limit, up to 512 levels.
+  - The operation becomes too large once its fragments are expanded, or once
+    fragments and fields on interfaces and unions are expanded for each object
+    type. The limit is 10,000 selections and argument values, or ten times
+    `requestLimits.maxFields` where that is more, up to 200,000. It never
+    refuses a document for the size it was written with.
+  - Too many selections overlap: the same response name, or many different
+    fragments, selected in one place. The limit is 50,000 pairs, or 50 times
+    `requestLimits.maxFields` where that is more, up to 500,000.
+  - A name is longer than 1,024 bytes.
+  - An introspection query nests its lists of fields, interfaces, possible types
+    or input fields more than two deep. The standard introspection query is
+    within the limit.
+- A fragment that spreads itself, directly or through other fragments, is
+  refused before validation with the code `GRAPHQL_VALIDATION_FAILED` and a 400
+  response. It was invalid before, and the response used to come from
+  validation.
+- A document that fails validation is answered with at most 100 validation
+  errors. An operation far beyond `maxFields` can be refused for that before its
+  validation errors are reported.
+- Operations that reuse fragments normally are not affected. An operation at the
+  default `maxFields` can still select each of its fields about ten times.
+  [Request limits](docs/configuration.md#request-and-websocket-limits) lists the
+  limits.
 - The WebSocket gateway now always closes its private connection when a client
   disconnects during setup.
 - The manifest requires `sonic-rs` 0.5.12 or a later 0.5 release, a JSON parser

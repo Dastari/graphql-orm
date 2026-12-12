@@ -21,6 +21,9 @@ use hive_router::{
             on_graphql_analysis::{OnGraphqlAnalysisHookPayload, OnGraphqlAnalysisHookResult},
             on_graphql_error::{OnGraphQLErrorHookPayload, OnGraphQLErrorHookResult},
             on_graphql_parse::{OnGraphQLParseHookResult, OnGraphQLParseStartHookPayload},
+            on_graphql_validation::{
+                OnGraphQLValidationStartHookPayload, OnGraphQLValidationStartHookResult,
+            },
             on_http_request::{
                 OnHttpRequestHookFuture, OnHttpRequestHookPayload, OnHttpRequestHookResult,
             },
@@ -44,6 +47,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::auth::VariableResolution;
+use crate::document_limits::{DocumentLimits, DocumentRefusal, ErrorLimit};
 use crate::{
     AuthenticatedPrincipal, AuthenticationProvider, RouterConfig, RouterError, RouterErrorKind,
     ScopeMatcher,
@@ -526,7 +530,7 @@ impl PreparedRouter {
                 self.lifecycle.metrics(),
                 self.config.persisted_documents.clone(),
                 self.config.refusal_outcome,
-                self.config.request_limits.max_depth,
+                DocumentLimits::new(&self.config.request_limits),
             )
         });
         let public_graphql_path = self.config.graphql_path.clone();
@@ -677,6 +681,19 @@ fn selected_node_lookup(
     context
         .get_ref::<SelectedNodeLookup>()
         .map(|selected| (*selected).clone())
+}
+
+/// How far operations can expand against the graph this request is pinned to.
+#[derive(Clone)]
+struct SelectedTypeExpansion(Arc<crate::type_expansion::TypeExpansion>);
+
+// As with the policy: hold no shard read lock while the document is checked.
+fn selected_type_expansion(
+    context: &hive_router::plugins::plugin_context::PluginContext,
+) -> Option<Arc<crate::type_expansion::TypeExpansion>> {
+    context
+        .get_ref::<SelectedTypeExpansion>()
+        .map(|selected| selected.0.clone())
 }
 
 /// The admitted subgraph execution targets of the graph this request is pinned to.
@@ -1022,6 +1039,9 @@ impl RouterPlugin for StaticGraphPlugin {
             payload
                 .context
                 .insert(SelectedExecutionTargets(selected.execution_targets.clone()));
+            payload
+                .context
+                .insert(SelectedTypeExpansion(selected.graph.type_expansion.clone()));
             if let Some(internal) = &self.runtime.internal_subscription {
                 let is_internal_subscription = payload.router_http_request.path() == internal.path;
                 let mut internal_headers = payload
@@ -1282,7 +1302,9 @@ impl RouterPlugin for StaticGraphPlugin {
         let gateway_enabled = self.runtime.internal_subscription.is_some();
         let metrics = self.runtime.lifecycle.metrics();
         let refusal_outcome = self.runtime.refusal_outcome;
-        let max_depth = self.runtime.request_limits.max_depth;
+        let limits = DocumentLimits::new(&self.runtime.request_limits);
+        let max_fields = self.runtime.request_limits.max_fields;
+        let type_expansion = selected_type_expansion(payload.context);
         // Hive refuses introspection itself unless it is enabled. When it is
         // enabled on an authenticated router it still needs a validated
         // caller, as every described root field does.
@@ -1294,15 +1316,26 @@ impl RouterPlugin for StaticGraphPlugin {
                 .is_none();
         payload.on_end(move |payload| {
             // Bound the document before validation and planning. The WebSocket
-            // gateway applies the same limit before it forwards an operation.
-            if !crate::nesting::document_within_limit(&payload.document, max_depth) {
+            // gateway applies the limits that need no schema before it
+            // forwards an operation.
+            let within_limits = limits.check(&payload.document).and_then(|allowed| {
+                let Some(expansion) = type_expansion else {
+                    return Ok(());
+                };
+                expansion
+                    .check(
+                        &payload.document,
+                        operation_name.as_deref(),
+                        allowed,
+                        max_fields,
+                    )
+                    .map(drop)
+            });
+            if let Err(refused) = within_limits {
                 metrics.graphql_error();
                 return payload.end_with_graphql_error(
                     crate::outcome::refusal(
-                        GraphQLError::from_message_and_code(
-                            crate::nesting::DOCUMENT_LIMIT_MESSAGE,
-                            "OPERATION_LIMIT_EXCEEDED",
-                        ),
+                        GraphQLError::from_message_and_code(refused.message(), refused.code()),
                         refusal_outcome,
                     ),
                     hive_router::http::StatusCode::BAD_REQUEST,
@@ -1338,6 +1371,14 @@ impl RouterPlugin for StaticGraphPlugin {
             }
             payload.proceed()
         })
+    }
+
+    // Bound how many errors one document reports.
+    async fn on_graphql_validation<'execution>(
+        &'execution self,
+        payload: OnGraphQLValidationStartHookPayload<'execution>,
+    ) -> OnGraphQLValidationStartHookResult<'execution> {
+        payload.with_validation_rule(ErrorLimit).proceed()
     }
 
     async fn on_graphql_analysis<'execution>(
@@ -1390,8 +1431,8 @@ impl RouterPlugin for StaticGraphPlugin {
             return OnGraphqlAnalysisHookResult::EndWithResponse(
                 PlanExecutionOutput::from_graphql_errors_to_response(
                     vec![self.refusal(GraphQLError::from_message_and_code(
-                        "GraphQL operation exceeds the configured field limit",
-                        "OPERATION_LIMIT_EXCEEDED",
+                        DocumentRefusal::Fields.message(),
+                        DocumentRefusal::Fields.code(),
                     ))],
                     hive_router::http::StatusCode::BAD_REQUEST,
                 ),
