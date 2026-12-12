@@ -64,7 +64,8 @@ class ContractTests(unittest.TestCase):
             ('release.yml', 'bounded_protected_scans authorized_page_context_binding', 'bounded_protected_scans',
              'reviewed lane change is missing: orm-security-portable'),
             ('release.yml', ' --test runtime_graphql_formats', '', 'ORM lane commands changed by the split'),
-            ('release.yml', '      - fresh-consumers\n', '', 'validation must need every full lane'),
+            ('release.yml', '      - ai-provider-tls\n', '', 'validation must need every full lane'),
+            ('release.yml', '  ai-provider-tls:\n', '  other-lane:\n', 'full lane is missing from release.yml: ai-provider-tls'),
             ('release.yml', 'select(.value.result != "success")', 'select(.value.result == "failure")',
              'full profile changed: validate'),
         ]:
@@ -80,6 +81,20 @@ class ContractTests(unittest.TestCase):
                 with mock.patch.object(contract, 'ROOT', root), self.assertRaises(SystemExit) as stopped:
                     contract.main()
                 self.assertIn(message, str(stopped.exception))
+
+    def test_every_added_lane_names_its_commands(self):
+        with mock.patch.object(contract, 'ADDED_FULL_JOBS', contract.ADDED_FULL_JOBS[:-1]), \
+                self.assertRaises(SystemExit) as stopped:
+            contract.main()
+        self.assertIn('LANE_COMMANDS', str(stopped.exception))
+
+    def test_ci_runs_the_supply_chain_check_and_its_tests(self):
+        # This file is a separate CI command, so it reports the loss of both others.
+        workflow = contract.load_supply_chain().workflow_yaml.parse((contract.ROOT / '.github/workflows/ci.yml').read_text())
+        job = workflow['jobs']['workspace-integrity']
+        commands = [line for step in job['steps'] if 'if' not in step for line in (step.get('run') or '').splitlines()]
+        for command in ['python3 scripts/check-workflow-supply-chain.py', 'python3 scripts/test-workflow-supply-chain.py']:
+            self.assertIn(command, commands)
 
 
 if __name__ == '__main__':

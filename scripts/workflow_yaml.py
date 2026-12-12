@@ -14,8 +14,9 @@ Accepted:
 - single-line flow sequences of scalars, such as `[sqlite, postgres]`.
 
 Rejected: quoted keys, flow mappings, anchors, aliases, tags, merge keys,
-escapes in double quotes, multi-line plain scalars, tabs, unusual line breaks,
-document markers and a comment after a key that opens a block.
+escapes in double quotes, multi-line plain scalars, `|+` and `>+`, blank lines of
+spaces in a block scalar, tabs, control characters, unusual line breaks, document
+markers and a comment after a key that opens a block.
 
 Every scalar is returned as text, so `false` and `"false"` read the same.
 """
@@ -23,9 +24,10 @@ Every scalar is returned as text, so `false` and `"false"` read the same.
 import re
 
 KEY = re.compile(r"([A-Za-z_][A-Za-z0-9_.-]*):(?= |$)")
-BLOCK_SCALAR = re.compile(r"([|>])([+-]?)")
-# Characters that a YAML reader, GitHub or Python may treat as a line break.
-LINE_BREAKS = re.compile("[\t\r\x0b\x0c\x1c\x1d\x1e\x85  ﻿]")
+BLOCK_SCALAR = re.compile(r"([|>])(-?)")
+# Characters that YAML forbids, or that a YAML reader, GitHub or Python may treat
+# as a line break or ignore.
+UNSUPPORTED = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufeff\ufffe\uffff]")
 
 
 class WorkflowSyntaxError(ValueError):
@@ -39,8 +41,8 @@ def parse(text):
 
 class _Reader:
     def __init__(self, text):
-        if found := LINE_BREAKS.search(text):
-            self.fail(text.count("\n", 0, found.start()), "unsupported whitespace character")
+        if found := UNSUPPORTED.search(text):
+            self.fail(text.count("\n", 0, found.start()), "unsupported character")
         self.lines = text.split("\n")
         self.at = 0
 
@@ -113,13 +115,15 @@ class _Reader:
         body, base = [], None
         while self.at < len(self.lines):
             line = self.lines[self.at]
-            if line.strip(" "):
+            if line and not line.strip(" "):
+                self.fail(self.at, "a blank line in a block scalar may not hold spaces")
+            if line:
                 if self.column() <= column:
                     break
                 base = self.column() if base is None else base
                 if self.column() < base or style == ">" and self.column() != base:
                     self.fail(self.at, "uneven indentation in a block scalar")
-            body.append(line[base:] if base is not None and line.strip(" ") else "")
+            body.append(line[base:] if line else "")
             self.at += 1
         while body and not body[-1]:
             body.pop()

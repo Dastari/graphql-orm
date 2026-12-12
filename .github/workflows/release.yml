@@ -645,16 +645,6 @@ jobs:
     with:
       ref: ${{ inputs.target_ref }}
 
-  fresh-consumers:
-    if: inputs.validation_profile == 'full'
-    name: Fresh storage consumers without a lockfile
-    needs: guard
-    permissions:
-      contents: read
-    uses: ./.github/workflows/lane-fresh-consumers.yml
-    with:
-      ref: ${{ inputs.target_ref }}
-
   validate:
     if: inputs.validation_profile == 'full'
     name: Release validation complete
@@ -685,7 +675,6 @@ jobs:
       - orm-case-features
       - ai-mssql-parity
       - ai-provider-tls
-      - fresh-consumers
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

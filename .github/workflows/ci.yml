@@ -618,9 +618,16 @@ jobs:
   # weekly schedule catches new dependency releases between pull requests.
   fresh-consumers:
     name: Fresh storage consumers without a lockfile
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
-    uses: ./.github/workflows/lane-fresh-consumers.yml
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
+      - run: python3 scripts/check-storage-fresh-consumers.py
 
   package-release-policy:
     if: github.event_name == 'pull_request'

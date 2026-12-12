@@ -13,6 +13,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -253,7 +254,7 @@ default = [
 
     def test_ci_and_release_call_the_same_shared_lanes(self):
         lanes = [path.stem.removeprefix("lane-") for path in (self.root / ".github/workflows").glob("lane-*.yml")]
-        self.assertGreaterEqual(len(lanes), 12)
+        self.assertGreaterEqual(len(lanes), 11)
         for file, ci in [("ci.yml", "true"), ("release.yml", "false")]:
             workflow = supply_chain.jobs((self.root / ".github/workflows" / file).read_text())
             for name in lanes:
@@ -265,6 +266,14 @@ default = [
                     self.assertEqual(list(supply_chain.jobs(called)), [name])
                     if "      ci:\n" in called:
                         self.assertIn(f"      ci: {ci}\n", workflow[name])
+
+    def test_unlocked_dependencies_cannot_block_a_release(self):
+        # fresh-consumers resolves whatever third parties published that day.
+        command = "python3 scripts/check-storage-fresh-consumers.py"
+        workflows = self.root / ".github/workflows"
+        self.assertIn(f"      - run: {command}\n", supply_chain.jobs((workflows / "ci.yml").read_text())["fresh-consumers"])
+        for file in [workflows / "release.yml", *workflows.glob("lane-*.yml")]:
+            self.assertNotIn("check-storage-fresh-consumers", file.read_text())
 
     def test_release_lanes_run_the_release_commands(self):
         release = supply_chain.effective_job(self.root, self.release_job("s3-security"))
@@ -334,7 +343,8 @@ default = [
 
     def test_workspace_integrity_runs_both_contract_suites(self):
         ci = supply_chain.jobs((self.root / '.github/workflows/ci.yml').read_text())
-        for script in ['test-release-workflow-contract.py', 'test-reviewed-cargo-tool.py',
+        for script in ['check-workflow-supply-chain.py', 'test-workflow-supply-chain.py',
+                       'test-release-workflow-contract.py', 'test-reviewed-cargo-tool.py',
                        'check-replay-release-positive.py']:
             self.assertIn('          python3 scripts/' + script + '\n', ci['workspace-integrity'])
 
@@ -454,6 +464,21 @@ LANE_REF = "          ref: ${{ inputs.ref }}\n"
 LANE_CHECKOUT = f"      - uses: {CHECKOUT}\n        with:\n          persist-credentials: false\n{LANE_REF}"
 ROUTER_TEST = "          cargo test -p graphql-orm-router-protocol --locked\n"
 NOT_YAML = "not in the reviewed YAML subset"
+GUARD_CHANGED = "guard: steps differ from the reviewed release proofs"
+PUBLISHER_CHANGED = "release: steps differ from the reviewed bundle verification"
+TLS = ".github/workflows/lane-ai-provider-tls.yml"
+TLS_RUN = "        run: scripts/check-ai-provider-tls.sh all\n"
+DISK_ACTION = ".github/actions/reclaim-runner-disk/action.yml"
+TOOLS_ACTION = ".github/actions/ci-rust-test-tools/action.yml"
+CASES = ".github/workflows/lane-orm-case-features.yml"
+SQLITE = ".github/workflows/lane-orm-sqlite-features.yml"
+CONTRACTS = ".github/workflows/lane-orm-backend-contracts.yml"
+NOT_RUN = "full release validation does not run "
+PROOF_START = '          test "$protection" = true\n'
+IDENTITY = "      - name: Verify the bundle artifact identity\n"
+CHECKSUMS = "      - name: Verify every bundle file against the build job's checksum digest\n"
+SUMS = "          sha256sum --check --strict SHA256SUMS\n"
+MATRIX = "        toolchain: ['1.97.1', '1.98.1']\n"
 SKIPPED = "verification step may be skipped"
 HIDDEN = "verification command may hide a failure"
 
@@ -592,9 +617,9 @@ VARIANTS = [
      "guard: step may not set if"),
     ("guard stops comparing HEAD with main", RELEASE, "guard",
      '          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"\n', "",
-     "guard: missing release proof"),
+     GUARD_CHANGED),
     ("guard tolerates another commit", RELEASE, "guard", 'test "${GITHUB_SHA}" = "${TARGET_REF}"',
-     'test "${GITHUB_SHA}" = "${TARGET_REF}" || true', "guard: missing release proof"),
+     'test "${GITHUB_SHA}" = "${TARGET_REF}" || true', GUARD_CHANGED),
     ("release gains a trigger", RELEASE, None, "on:\n  workflow_dispatch:\n", "on:\n  push:\n  workflow_dispatch:\n",
      "release must have workflow_dispatch as its only trigger"),
     ("release sets a default shell", RELEASE, None, "\njobs:\n", "\ndefaults:\n  run:\n    shell: bash {0}\n\njobs:\n",
@@ -616,10 +641,163 @@ VARIANTS = [
     ("the shared PostgreSQL action hides a failure", POSTGRES_ACTION, None,
      "        set -euo pipefail\n", "        set -uo pipefail\n", HIDDEN),
     ("the shared PostgreSQL step may fail", POSTGRES_ACTION, None, "      shell: bash\n",
-     "      shell: bash\n      continue-on-error: true\n", "shared action: must not tolerate a failed step"),
+     "      shell: bash\n      continue-on-error: true\n", "local action: must not tolerate a failed step"),
     ("the PostgreSQL lane is bounded less", RELEASE, "owned-postgres-complete", "timeout-minutes: 120", "timeout-minutes: 350",
      "owned PostgreSQL caller must use the shared action"),
     ("a workflow has no jobs", ".github/workflows/fuzz.yml", None, "\njobs:\n", "\nwork:\n", "workflow has no jobs"),
+]
+# Every bypass in the review of PR #1502, and the same weaknesses elsewhere.
+SECOND_REVIEW = [
+    # Commands that bash and the checker could read differently.
+    ("a comment swallows a tolerated failure", TLS, None, TLS_RUN,
+     "        run: |\n          # note \\\n          scripts/check-ai-provider-tls.sh all || true\n", HIDDEN),
+    ("a comment swallows an early exit", TLS, None, TLS_RUN,
+     "        run: |\n          # note \\\n          exit 0\n          scripts/check-ai-provider-tls.sh all\n", HIDDEN),
+    ("an inline lane uses an expression as a command", RELEASE, "router", ROUTER_TEST,
+     ROUTER_TEST.rstrip("\n") + " ${{ '|| true' }}\n", "router: verification command uses an unreviewed expression"),
+    # The guard.
+    ("guard exits early", RELEASE, "guard", PROOF_START, "          exit 0\n" + PROOF_START, GUARD_CHANGED),
+    ("guard tolerates failures", RELEASE, "guard", PROOF_START, "          set +e\n" + PROOF_START, GUARD_CHANGED),
+    ("a guard proof never runs", RELEASE, "guard", PROOF_START,
+     "          if false; then\n  " + PROOF_START + "          fi\n", GUARD_CHANGED),
+    ("guard assumes the protection", RELEASE, "guard", PROOF_START, "          protection=true\n" + PROOF_START, GUARD_CHANGED),
+    ("guard trusts the event commit", RELEASE, "guard", "          TARGET_REF: ${{ inputs.target_ref }}\n",
+     "          TARGET_REF: ${{ github.sha }}\n", GUARD_CHANGED),
+    ("guard accepts any release ID", RELEASE, "guard", '          [[ "${RELEASE_ID}" =~ ', '          : [[ "${RELEASE_ID}" =~ ',
+     GUARD_CHANGED),
+    ("guard skips the scoped approval", RELEASE, "guard",
+     '              python3 scripts/check-release-approval.py "${RELEASE_APPROVAL}"\n', "", GUARD_CHANGED),
+    ("guard gains a step", RELEASE, "guard", "      - id: git-auth\n", "      - run: 'true'\n      - id: git-auth\n", GUARD_CHANGED),
+    ("guard has no checkout", RELEASE, "guard",
+     f"      - uses: {CHECKOUT}\n        with:\n          persist-credentials: false\n{RELEASE_REF}          fetch-depth: 0\n", "",
+     "guard: must first check out the commit it is given"),
+    # Environment variables.
+    ("BASH_ENV in a lane workflow", TLS, None, "\nenv:\n", "\nenv:\n  BASH_ENV: scripts/x.sh\n",
+     "shared lane: may not set the variable BASH_ENV"),
+    ("BASH_ENV in a lane job", TLS, None, "    timeout-minutes: 45\n", "    timeout-minutes: 45\n    env:\n      BASH_ENV: scripts/x.sh\n",
+     "ai-provider-tls: may not set the variable BASH_ENV"),
+    ("BASH_ENV in a lane step", TLS, None, TLS_RUN, "        env:\n          BASH_ENV: scripts/x.sh\n" + TLS_RUN,
+     "ai-provider-tls: may not set the variable BASH_ENV"),
+    ("BASH_ENV before a lane command", TLS, None, "run: scripts/check", "run: BASH_ENV=scripts/x.sh scripts/check", HIDDEN),
+    ("a test runner in a lane", TLS, None, "\nenv:\n", "\nenv:\n  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: 'true'\n",
+     "may not set the variable CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"),
+    ("computed variables in a lane", TLS, None, TLS_RUN, "        env: computed\n" + TLS_RUN, "env must list its variables"),
+    ("BASH_ENV in the release workflow", RELEASE, None, "\nenv:\n", "\nenv:\n  BASH_ENV: scripts/x.sh\n",
+     "release workflow: may not set the variable BASH_ENV"),
+    ("PATH in an inline release lane", RELEASE, "ai-harnesses", "    env:\n", "    env:\n      PATH: /tmp\n",
+     "ai-harnesses: may not set the variable PATH"),
+    ("BASH_ENV in an inline release step", RELEASE, "ai-graphql-naming", "        env:\n", "        env:\n          BASH_ENV: scripts/x.sh\n",
+     "ai-graphql-naming: may not set the variable BASH_ENV"),
+    ("BASH_ENV in the validator", RELEASE, "validate", "        env:\n", "        env:\n          BASH_ENV: scripts/x.sh\n",
+     "validate: may not set the variable BASH_ENV"),
+    ("BASH_ENV in the bundle job", RELEASE, "release-bundle", "        env:\n", "        env:\n          BASH_ENV: scripts/x.sh\n",
+     "release-bundle: may not set the variable BASH_ENV"),
+    ("BASH_ENV in a local action", POSTGRES_ACTION, None, "      env:\n", "      env:\n        BASH_ENV: scripts/x.sh\n",
+     "local action: may not set the variable BASH_ENV"),
+    # What the lanes without a qualified counterpart run.
+    ("AI SQL Server parity runs SQLite", ".github/workflows/lane-ai-mssql-parity.yml", None, "lanes.sh ai-mssql\n", "lanes.sh ai-sqlite\n",
+     "ai-mssql-parity: " + NOT_RUN + "scripts/run-owned-database-lanes.sh ai-mssql"),
+    ("backend contracts lose mssql-rustls", CONTRACTS, None,
+     "mssql mssql-rustls; do\n            cargo ${{", "mssql; do\n            cargo ${{", "orm-backend-contracts: " + NOT_RUN),
+    ("the audit runs only its own tests", AUDIT, None, "run: python3 scripts/check-dependency-audit.py",
+     "run: python3 scripts/test-dependency-audit.py", "dependency-audit: " + NOT_RUN + "python3 scripts/check-dependency-audit.py"),
+    ("schema export is only named", ".github/workflows/lane-schema-export.yml", None, "run: scripts/check-schema-export.sh",
+     "run: echo scripts/check-schema-export.sh", "schema-export: " + NOT_RUN),
+    ("AI harnesses lose their suite", RELEASE, "ai-harnesses", "          cargo test -p graphql-orm-ai-harnesses --locked\n", "",
+     "ai-harnesses: " + NOT_RUN),
+    ("AI harnesses lose PascalCase", RELEASE, "ai-harnesses", "GRAPHQL_ORM_FIELD_CASE: PascalCase", "GRAPHQL_ORM_FIELD_CASE: camelCase",
+     "ai-harnesses: full release validation does not test PascalCase names"),
+    ("provider TLS checks one stack", TLS, None, "check-ai-provider-tls.sh all", "check-ai-provider-tls.sh ring",
+     "ai-provider-tls: " + NOT_RUN),
+    ("the PostgreSQL family is commented out", POSTGRES_ACTION, None, "        scripts/run-owned-database-lanes.sh postgres\n",
+     "        # scripts/run-owned-database-lanes.sh postgres\n", "owned-postgres-complete: " + NOT_RUN),
+    ("the legacy PostgreSQL family is gone", POSTGRES_ACTION, None, "        scripts/run-owned-database-lanes.sh postgres-legacy\n", "",
+     "owned-postgres-complete: " + NOT_RUN),
+    ("case features lose a target", CASES, None, " --test node_ids", "", "orm-case-features: " + NOT_RUN),
+    ("case features lose snake_case", CASES, None, "      GRAPHQL_ORM_FIELD_CASE: snake_case\n", "",
+     "orm-case-features: full release validation does not test snake_case names"),
+    ("SQLite features lose change-journal", SQLITE, None, "sqlite,change-journal", "sqlite", "orm-sqlite-features: " + NOT_RUN),
+    ("SQLite features lose PascalCase", SQLITE, None, "          GRAPHQL_ORM_ARGUMENT_CASE: PascalCase\n", "",
+     "orm-sqlite-features: full release validation does not test PascalCase names"),
+    ("an added lane is removed", RELEASE, "ai-provider-tls", "  ai-provider-tls:\n", "  other-lane:\n",
+     "release validation lane is missing: ai-provider-tls"),
+    # Local actions.
+    ("a lane uses an unreviewed local action", TLS, None, TLS_RUN, "        uses: ./tools/anything\n",
+     "ai-provider-tls: uses an unreviewed local action: ./tools/anything"),
+    ("CI uses an unreviewed action directory", CI, "orm", "./.github/actions/ci-rust-test-tools", "./.github/actions/other",
+     "orm: uses an unreviewed local action: ./.github/actions/other"),
+    ("a local action uses an unreviewed one", POSTGRES_ACTION, None, "./.github/actions/reclaim-runner-disk", "./tools/anything",
+     "uses an unreviewed local action: ./tools/anything"),
+    ("the disk action changes its script", DISK_ACTION, None, "        df -h /\n", "        df -h /\n        exit 0\n",
+     "setup script differs from the reviewed one"),
+    ("the test tools change their script", TOOLS_ACTION, None, "nextest='cargo-nextest-0.9.152'", "nextest='cargo-nextest-0.9.1'",
+     "setup script differs from the reviewed one"),
+    ("the disk action may fail", DISK_ACTION, None, "    - shell: bash\n", "    - shell: bash\n      continue-on-error: true\n",
+     "local action: must not tolerate a failed step"),
+    ("the test tools may be skipped", TOOLS_ACTION, None, "    - shell: bash\n", "    - shell: bash\n      if: false\n", SKIPPED),
+    ("a local action runs a program", DISK_ACTION, None, "  using: composite\n", "  using: node24\n", "local action must be composite"),
+    ("a local action has another entry point", DISK_ACTION, None, "  using: composite\n", "  using: composite\n  main: x.js\n",
+     "local action may not set main"),
+    # The publisher's own steps.
+    ("the publisher skips the bundle identity", RELEASE, "release", IDENTITY, IDENTITY + "        if: false\n", "release: step may not set if"),
+    ("the publisher skips the checksums", RELEASE, "release", CHECKSUMS, CHECKSUMS + "        if: false\n", "release: step may not set if"),
+    ("the publisher tolerates a wrong checksum", RELEASE, "release", SUMS, SUMS.rstrip("\n") + " || true\n", PUBLISHER_CHANGED),
+    ("the publisher stops before the checksums", RELEASE, "release", SUMS, "          exit 0\n" + SUMS, PUBLISHER_CHANGED),
+    ("the publisher expects any digest", RELEASE, "release", "EXPECTED_CHECKSUMS_SHA256: ${{ needs.release-bundle.outputs.checksums-sha256 }}",
+     "EXPECTED_CHECKSUMS_SHA256: ${{ needs.release-bundle.outputs.artifact-digest }}", PUBLISHER_CHANGED),
+    ("the publisher downloads another artifact", RELEASE, "release", "          merge-multiple: true\n",
+     "          merge-multiple: true\n          pattern: other\n", PUBLISHER_CHANGED),
+    ("the publisher changes verified files", RELEASE, "release", "      - name: Attest release assets\n",
+     "      - run: touch release-dist/extra\n      - name: Attest release assets\n", PUBLISHER_CHANGED),
+    ("the publisher changes attested files", RELEASE, "release", "      - name: Create annotated release tags\n",
+     "      - run: touch release-dist/extra\n      - name: Create annotated release tags\n", PUBLISHER_CHANGED),
+    ("the publisher changes its shell", RELEASE, "release", CHECKSUMS, CHECKSUMS + "        shell: bash {0}\n", "release: step may not set shell"),
+    ("the publisher sets job variables", RELEASE, "release", "    timeout-minutes: 30\n",
+     "    timeout-minutes: 30\n    env:\n      RELEASE_ID: other\n", "release: publisher may not set env"),
+    ("the publisher runs something else before its steps", RELEASE, "release",
+     f"      - uses: {CHECKOUT}\n        with:\n          persist-credentials: false\n{RELEASE_REF}          fetch-depth: 0\n",
+     "      - run: touch extra\n", "release: must first check out the commit it is given"),
+    ("the scoped publisher skips the checksums", RELEASE, "release-scoped", CHECKSUMS, CHECKSUMS + "        if: false\n",
+     "release-scoped: step may not set if"),
+    ("the scoped publisher tolerates a wrong checksum", RELEASE, "release-scoped", SUMS, SUMS.rstrip("\n") + " || true\n",
+     "release-scoped: steps differ from the reviewed bundle verification"),
+    ("a lane becomes a publisher", RELEASE, "router", "    needs: guard\n", "    needs: guard\n    permissions:\n      contents: write\n",
+     "router: job with write permissions has no reviewed steps"),
+    ("the bundle skips its checksums", RELEASE, "release-bundle", "      - name: Create checksums\n",
+     "      - name: Create checksums\n        if: false\n", "release-bundle: step may not set if"),
+    # Names that GitHub reads without regard to case.
+    ("an upper-case toolchain input", CI, "router-msrv", "          toolchain: 1.97.1\n",
+     "          toolchain: 1.97.1\n          Toolchain: nightly\n", "router-msrv: rust-toolchain selects floating toolchain nightly"),
+    ("an upper-case toolchain action", CI, "router", f"uses: {TOOLCHAIN}", "uses: DTolnay/rust-toolchain@" + "a" * 40 + " # x",
+     "router: rust-toolchain ref " + "a" * 40 + " selects no reviewed toolchain"),
+    ("a nightly matrix entry", RELEASE, "replay-scoped-positive", MATRIX, MATRIX + "        include:\n          - toolchain: nightly\n",
+     "matrix toolchain values are not numeric releases"),
+    ("an upper-case nightly matrix entry", RELEASE, "replay-scoped-positive", MATRIX,
+     MATRIX + "        include:\n          - Toolchain: nightly\n", "matrix toolchain values are not numeric releases"),
+    ("a computed matrix entry", RELEASE, "replay-scoped-positive", MATRIX, MATRIX + "        include: ${{ fromJSON(vars.X) }}\n",
+     "matrix toolchain values are not numeric releases"),
+    ("an upper-case checkout action", CI, "router", f"uses: {CHECKOUT}\n        with:\n          persist-credentials: false\n",
+     f"uses: {CHECKOUT.replace('actions/', 'Actions/')}\n", "checkout must disable persisted credentials"),
+    ("an upper-case checkout input", CI, "router", "          persist-credentials: false\n",
+     "          persist-credentials: false\n          Persist-Credentials: true\n",
+     "router: input name must be lower-case: Persist-Credentials"),
+    ("CI: true from a release caller", RELEASE, "s3-security", "      ci: false\n", "      ci: false\n      CI: true\n",
+     "s3-security: input name must be lower-case: CI"),
+    # The check itself.
+    ("CI stops running the check", CI, "workspace-integrity", "          python3 scripts/check-workflow-supply-chain.py\n", "",
+     "ci.yml: workspace-integrity: must run python3 scripts/check-workflow-supply-chain.py"),
+    ("CI stops running the tests of the check", CI, "workspace-integrity", "          python3 scripts/test-workflow-supply-chain.py\n", "",
+     "ci.yml: workspace-integrity: must run python3 scripts/test-workflow-supply-chain.py"),
+    ("release stops running the check", RELEASE, "workspace-integrity", "          python3 scripts/check-workflow-supply-chain.py\n", "",
+     "release.yml: workspace-integrity: must run python3 scripts/check-workflow-supply-chain.py"),
+    ("CI tolerates a failed check", CI, "workspace-integrity", "python3 scripts/check-release-state.py\n",
+     "python3 scripts/check-release-state.py || true\n", "workspace-integrity: " + HIDDEN),
+    ("CI skips the check", CI, "workspace-integrity", "      - name: Check Git-only release metadata\n",
+     "      - name: Check Git-only release metadata\n        if: false\n", "workspace-integrity: " + SKIPPED),
+    ("CI skips the whole job", CI, "workspace-integrity", "    if: github.event_name != 'schedule'\n", "    if: false\n",
+     "workspace-integrity: must run and pass for every change"),
+    ("CI tolerates the whole job", CI, "workspace-integrity", "    timeout-minutes: 45\n",
+     "    timeout-minutes: 45\n    continue-on-error: true\n", "workspace-integrity: must run and pass for every change"),
 ]
 
 
@@ -660,7 +838,7 @@ class MutationTests(unittest.TestCase):
         self.assertEqual(self.messages(), [])
 
     def test_mutations_are_reported(self):
-        for label, file, job, old, new, message in REVIEW_CAUGHT + REVIEW_MISSED + VARIANTS:
+        for label, file, job, old, new, message in REVIEW_CAUGHT + REVIEW_MISSED + VARIANTS + SECOND_REVIEW:
             with self.subTest(label):
                 self.assertMutationReported(file, job, old, new, message)
 
@@ -675,10 +853,50 @@ class MutationTests(unittest.TestCase):
                 self.assertIn(f"      - {lane}\n", validate)
                 self.assertMutationReported(RELEASE, "validate", f"      - {lane}\n", "", message)
 
-    def test_every_guard_proof_is_required(self):
-        for proof in supply_chain.GUARD_PROOFS:
+    def test_every_guard_line_is_required(self):
+        guard = supply_chain.jobs((ROOT / RELEASE).read_text())["guard"]
+        script = guard[guard.index(PROOF_START):].splitlines()
+        self.assertGreater(len(script), 20)
+        for line in filter(str.strip, script):
+            with self.subTest(line):
+                self.assertMutationReported(RELEASE, "guard", line + "\n", "", GUARD_CHANGED)
+
+    def test_the_guard_keeps_its_proofs(self):
+        # Written out, so that changing the workflow and the literal together fails.
+        guard = workflow_yaml.parse((ROOT / RELEASE).read_text())["jobs"]["guard"]
+        script = guard["steps"][-1]["run"].splitlines()
+        for proof in [
+            "set -euo pipefail",
+            'test "$protection" = true',
+            '[[ "${RELEASE_ID}" =~ ^workspace-[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}\\.[0-9]+$ ]]',
+            'test "${GITHUB_REF}" = refs/heads/main',
+            'test "${GITHUB_SHA}" = "${TARGET_REF}"',
+            "git fetch origin main --tags --force",
+            'test "$(git rev-parse HEAD)" = "${TARGET_REF}"',
+            'test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"',
+            'if git show-ref --verify --quiet "refs/tags/${RELEASE_ID}"; then',
+            '  python3 scripts/check-release-approval.py "${ROUTER_APPROVAL}"',
+            '    python3 scripts/check-release-approval.py "${RELEASE_APPROVAL}"',
+        ]:
             with self.subTest(proof):
-                self.assertMutationReported(RELEASE, "guard", proof, ":", f"guard: missing release proof: {proof}")
+                self.assertIn(proof, script)
+
+    def test_every_named_lane_command_is_required(self):
+        for lane, commands in supply_chain.LANE_COMMANDS.items():
+            self.assertTrue(commands, lane)
+            for command in commands:
+                with self.subTest(lane=lane, command=command), unittest.mock.patch.dict(
+                        supply_chain.LANE_COMMANDS, {lane: [command + " --changed"]}):
+                    self.assertTrue(any(f"{lane}: {NOT_RUN}{command} --changed" in found for found in self.messages()))
+
+    def test_a_missing_local_action_is_reported(self):
+        path = self.root / DISK_ACTION
+        moved = path.with_name("action.yaml")
+        path.rename(moved)
+        try:
+            self.assertIn(f"{DISK_ACTION}: reviewed local action is missing", self.messages())
+        finally:
+            moved.rename(path)
 
     def test_validate_script_rejects_every_unsuccessful_result(self):
         step = workflow_yaml.parse((ROOT / RELEASE).read_text())["jobs"]["validate"]["steps"][0]
@@ -695,12 +913,23 @@ class MutationTests(unittest.TestCase):
                        "if cargo test; then echo ok; fi", "set +e\ncargo test", "trap 'exit 0' EXIT", "exit 0", "true",
                        "echo $(cargo test)", 'echo "$(cargo test)"', "echo `cargo test`", "export X=$(cargo test)",
                        "bash -c 'cargo test || true'", "eval cargo test", "cargo test > /dev/null", "(cargo test)",
-                       "cat <<EOF\nEOF", "python3 - scripts/a.py", "echo 'open", "A=b"]:
+                       "cat <<EOF\nEOF", "python3 - scripts/a.py", "echo 'open", "A=b",
+                       # Bash ends a comment at its newline, whatever comes before it.
+                       "# note \\\nscripts/lane.sh all || true", "# note \\\nexit 0\nscripts/lane.sh all",
+                       "  # note \\\nexit 0", "# one\n# two \\\nexit 0", "cargo test # note \\\nexit 0",
+                       "cargo test \\\n# note \\\nexit 0",
+                       # An escaped backslash does not continue the line.
+                       "echo a\\\\\nexit 0\nscripts/lane.sh all", "scripts/lane.sh all \\\\\n || true", "cargo test \\",
+                       "cargo te\\\nst || true", "scripts/lane.sh all |\\\n| true",
+                       # Bash starts a comment only at the start of a word.
+                       "scripts/lane.sh all#x || true", "scripts/lane.sh all#x; true", "cargo test a#b & true",
+                       "BASH_ENV=scripts/x.sh scripts/lane.sh", "PATH=/tmp cargo test", "CARGO_BUILD_JOBS=1 LD_PRELOAD=x cargo test"]:
             with self.subTest(script):
                 self.assertIsNotNone(supply_chain.command_problem(script))
         for script in ["cargo test -p a -- --ignored", 'RUSTDOCFLAGS="-D warnings" cargo doc', "bash scripts/a.sh x \\\n  y",
                        'for backend in postgres mssql; do\n  cargo check --features "$backend"\ndone',
-                       "# a || comment\ncargo check", "set -euo pipefail\nvalue=$(scripts/a.sh --list)\n"
+                       "# a || comment\ncargo check", "# note \\\ncargo check", "cargo che\\\nck", "scripts/lane.sh a#x",
+                       "set -euo pipefail\nvalue=$(scripts/a.sh --list)\n"
                        "printf 'value=%s\\n' \"${value}\" >> \"${GITHUB_OUTPUT}\""]:
             with self.subTest(script):
                 self.assertIsNone(supply_chain.command_problem(script))
@@ -721,7 +950,8 @@ class WorkflowYamlTests(unittest.TestCase):
                      "a: b\na: c", "a:\n   b: c", "a:\n    b: c", "a:\n- b", "a: b\n  c", "a: b: c", "a:\tb", "a: b\r\nc: d",
                      "a: b\x85c: d", "a: b\u2028c: d", "---\na: b", "a: b\n---\nc: d", "- a", "a", "", "a: # c\n  b: c", "a: ",
                      'a: "b\\n"', 'a: "b', "a: 'b' c", "a: [b, [c]]", "a: [b: c]", "a: [b #c]", "a: [b]c]", "a:\n b: c", "a:\n  - b\n    c", "a:\n  - b: c\n   d: e", "a: [b,]", "a: [b", "a: |2\n  b",
-                     "a: |\n   b\n  c", "a: >\n  b\n    c", "a: >\n  b\n\n  c", "a: @b", "a: -", "a:  b", "a:\n  - b\n  c: d",
+                     "a: |\n   b\n  c", "a: >\n  b\n    c", "a: >\n  b\n\n  c", "a: @b", "a: -", "a:  b", "a: |+\n  b\n\n", "a: >+\n  b", "a: |\n  b\n     \n  c", "a: |\n  b\n \n  c",
+                     "a: b\x00", "a: b\x1b", "a: b\x7f", "a: b\x9f", "a: |\n  b\x08", "a:\n  - b\n  c: d",
                      "a:\n  b: c\n d: e", "\ufeffa: b", "a: b\n ${{ insert }}: c"]:
             with self.subTest(text), self.assertRaises(workflow_yaml.WorkflowSyntaxError):
                 workflow_yaml.parse(text)

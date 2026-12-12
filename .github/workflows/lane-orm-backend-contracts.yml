@@ -54,6 +54,8 @@ jobs:
             cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --no-default-features --features "$backend,router-protocol" --test composite_subscription_scopes
           done
       - name: Check PostgreSQL write inputs, public errors, write scopes, ordered writes and hidden keys
+        env:
+          CARGO_BUILD_JOBS: "1"
         run: |
           cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --no-default-features --features postgres --test zero_public_write_inputs_backends
           cargo ${{ inputs.ci && 'nextest run --profile ci-postgres' || 'test' }} -p graphql-orm --locked --no-default-features --features postgres --test mutation_hook_public_errors --test write_scope_contracts --test ordered_sort --test internal_relation_keys --test principal_bound_upserts --test server_only_relation_keys ${{ inputs.ci && '--run-ignored all' || '-- --include-ignored --test-threads=1' }}

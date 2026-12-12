@@ -53,6 +53,8 @@ jobs:
           cargo clippy -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features sqlite,spatial --all-targets -- -D warnings
           RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features sqlite,spatial --no-deps
       - name: Check change-journal writes, backups and error sanitization on SQLite
+        env:
+          CARGO_BUILD_JOBS: "1"
         run: cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --no-default-features --features sqlite,change-journal --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip --test generated_error_sanitization
       - name: Check Changed catalogue and provenance with PascalCase arguments
         env:

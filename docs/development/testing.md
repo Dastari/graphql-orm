@@ -88,10 +88,6 @@ so their steps, timeout and toolchain cannot drift apart:
 | [`lane-ai-postgres-parity.yml`](../../.github/workflows/lane-ai-postgres-parity.yml) | Durable AI services on an owned PostgreSQL container |
 | [`lane-ai-mssql-parity.yml`](../../.github/workflows/lane-ai-mssql-parity.yml) | Durable AI services on an owned SQL Server container |
 | [`lane-ai-provider-tls.yml`](../../.github/workflows/lane-ai-provider-tls.yml) | AI provider TLS selection: the ring build's dependencies and the one-stack guard |
-| [`lane-fresh-consumers.yml`](../../.github/workflows/lane-fresh-consumers.yml) | Storage consumers resolved without a lockfile |
-
-The `fresh-consumers` lane resolves the newest allowed dependency versions, so a
-new third-party release can fail it without a change in this repository.
 
 `ci.yml` and `release.yml` keep each lane's trigger condition, dependencies and
 token permissions. The `ref` input selects the commit; release validation passes
@@ -109,11 +105,17 @@ When you change a shared lane:
   `dependency-audit / dependency-audit`. A branch rule that requires one of these
   checks must use that name.
 - Keep lanes that differ in what they verify in `ci.yml` and `release.yml`.
-- Add a new lane to `needs` of `validate` in `release.yml`, and to
-  `ADDED_FULL_JOBS` and `EXCLUDED_JOBS` in the two replay scripts. CI fails until
-  all three agree.
+- Add a new lane to `needs` of `validate` in `release.yml`, to `ADDED_FULL_JOBS`
+  and `EXCLUDED_JOBS` in the two replay scripts, and its commands to
+  `LANE_COMMANDS` in `scripts/check-workflow-supply-chain.py`. CI fails until all
+  of them agree.
 - Write each command on its own line. A lane may not use `||`, `&&`, a pipe, a
-  redirect or a shell condition, because each can hide a failed command.
+  redirect or a shell condition, because each can hide a failed command. Put a
+  comment on its own line.
+- Set only environment variables listed in `LANE_ENV` in that script. Others, such
+  as `BASH_ENV`, can replace the commands that follow.
+- Use only the local actions listed in `LOCAL_ACTIONS`. When you change the script
+  of an action that prepares the runner, update its digest there.
 
 `scripts/check-workflow-supply-chain.py` enforces the security rules for shared
 lanes and for every release lane; see the
@@ -133,6 +135,10 @@ Release validation leaves out these CI checks:
 - The AI backup preflight fixture, the backup adapter selection check and the skill
   examples in `orm-fixtures`. The release `orm` job runs the other fixtures.
 - Some Clippy, Rustdoc and `cargo check` feature combinations.
+- `fresh-consumers`, which builds storage consumers without a lockfile. It resolves
+  the newest allowed dependency versions, so a new third-party release can fail it
+  without a change in this repository. It runs on pull requests, on `main` and
+  weekly, but cannot block a release.
 - The pull-request checks: package release policy, SemVer and documentation impact.
 
 ## Baseline ORM lane

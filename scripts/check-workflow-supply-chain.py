@@ -4,7 +4,8 @@
 The rules are:
 
 - Every remote action is pinned to a full 40-character commit SHA and carries a
-  version comment. Local actions (`./...`) are part of the checked-out source.
+  version comment. A local action must be one of the reviewed actions under
+  `.github/actions`, whose steps follow the same rules as a lane's.
 - Every `dtolnay/rust-toolchain` step selects a reviewed numeric toolchain:
   either the reviewed release-branch commit for the workspace baseline, or an
   explicit numeric `toolchain:` input. Floating `stable`, `beta` and `nightly`
@@ -21,15 +22,18 @@ The rules are:
 - The called workflow has no other trigger and sets no concurrency, secrets or
   environment. Each job first checks out the commit it is given, and only that
   repository. No step can be skipped or tolerated, no command can hide a
-  failure, and an expression can only switch between two literals for CI.
-- The release `guard` keeps the protected `release` environment and the commands
-  that bind the run to current main. Every other release job needs it and runs
-  for exactly one validation profile.
+  failure, and an expression can only switch between two literals for CI. Lanes
+  and release jobs set only reviewed environment variables.
+- The release `guard` keeps the protected `release` environment, and its steps
+  equal a reviewed literal. Every other release job needs it and runs for exactly
+  one validation profile.
+- The publishers verify the bundle with the exact reviewed steps before they
+  attest, tag or publish it.
 - Each profile's validator needs `guard` and every job of its profile that does
   not publish. That set comes from the workflow, so a new lane cannot be left
   out. Inline release lanes follow the same step rules as shared lanes.
-- Full release validation runs the macros crate tests and the schema-export
-  equivalence check, as CI does.
+- Each lane that has no counterpart in the qualified release runs its named
+  commands. CI runs this check and its tests.
 - Container images used by tests and local compose files are pinned by digest,
   and compose files publish ports on IPv4 loopback only, without fixed
   default passwords.
@@ -43,16 +47,18 @@ strict spelling these files use. A file in any other spelling fails the check.
 That strictness also keeps the indentation-based helpers below exact. The checks
 run on any checkout passed with `--root`.
 
-They cannot prove that a lane runs the right commands. For the lanes of the
-qualified release, `check-replay-release-positive.py` pins them.
+For the lanes of the qualified release, `check-replay-release-positive.py` pins
+the commands.
 """
 
 import argparse
+import hashlib
 import re
 import shlex
 import sys
 from pathlib import Path
 
+import reviewed_release_steps
 import workflow_yaml
 
 # The release-branch commit of dtolnay/rust-toolchain whose default toolchain is
@@ -68,6 +74,14 @@ IMAGE_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 LOCAL_WORKFLOW = re.compile(r"\./\.github/workflows/[A-Za-z0-9_-]+\.ya?ml")
 # The one step a shared lane may run for CI only: it installs test tools.
 CI_ONLY_STEP = "./.github/actions/ci-rust-test-tools"
+OWNED_POSTGRES_ACTION = "./.github/actions/owned-postgres-complete"
+# The reviewed local actions. The two that only prepare a runner need shell that a
+# lane may not use, so the SHA-256 of their script is pinned instead.
+LOCAL_ACTIONS = {
+    CI_ONLY_STEP: "72d83e217fd5cf5c4fdb3168d6d8c4b445c2cf7626047014271c8812dac422e7",
+    "./.github/actions/reclaim-runner-disk": "9342d4ac4fda04a0ea51931fa329c2ba19b26573248d4aa7f01bae4edecfbd2b",
+    OWNED_POSTGRES_ACTION: None,
+}
 
 # The only computed value in a shared lane: one literal for CI, one for a release.
 CI_SWITCH = re.compile(r"\$\{\{ inputs\.ci && '([^']*)' \|\| '([^']*)' \}\}")
@@ -82,21 +96,33 @@ RELEASE_LANE_KEYS = LANE_JOB_KEYS | {"name", "if", "needs", "strategy", "outputs
 GUARD_KEYS = {"name", "runs-on", "timeout-minutes", "environment", "permissions", "steps"}
 STEP_KEYS = {"id", "name", "uses", "with", "env", "run"}
 CHECKOUT_INPUTS = {"persist-credentials", "ref", "fetch-depth"}
+# The variables a lane may set. Others, such as BASH_ENV or PATH, can replace or
+# skip the commands that follow.
+LANE_ENV = {
+    "CARGO_BUILD_JOBS", "CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG",
+    "GRAPHQL_ORM_AI_CASE", "GRAPHQL_ORM_ARGUMENT_CASE", "GRAPHQL_ORM_FIELD_CASE", "GRAPHQL_ORM_RESOLVER_CASE",
+    "GRAPHQL_ORM_TEST_MSSQL_PULL", "INSTALL_NEXTEST", "PROVIDER", "REPLAY_TOOLCHAIN", "RUSTDOCFLAGS",
+}
+# The guard, validators, bundle jobs and publishers also pass these to their steps.
+RELEASE_STEP_ENV = LANE_ENV | {
+    "ARTIFACT_DIGEST", "ARTIFACT_ID", "BUNDLE_DIR", "EXPECTED_CHECKSUMS_SHA256", "GH_TOKEN",
+    "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "INCLUDE_ROUTER", "LANE_RESULTS",
+    "PRERELEASE", "RELEASE_APPROVAL", "RELEASE_ID", "ROUTER_APPROVAL", "TARGET_REF", "VALIDATION_PROFILE",
+}
 
 # Each release profile's job condition and the job that requires its lanes.
 RELEASE_VALIDATORS = {
     "inputs.validation_profile == 'full'": "validate",
     "inputs.validation_profile == 'replay-scoped-positive-v1'": "replay-scoped-validate",
 }
-# The guard commands that bind a release to an approved, current main commit.
-GUARD_PROOFS = [
-    'test "$protection" = true',
-    'test "${GITHUB_REF}" = refs/heads/main',
-    'test "${GITHUB_SHA}" = "${TARGET_REF}"',
-    "git fetch origin main --tags --force",
-    'test "$(git rev-parse HEAD)" = "${TARGET_REF}"',
-    'test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"',
-]
+# Each publisher's bundle job and the directory it verifies.
+PUBLISHERS = {
+    "release": ("release-bundle", "release-dist"),
+    "release-scoped": ("release-scoped-bundle", "target/scoped-dist"),
+}
+PUBLISHER_KEYS = {"name", "if", "needs", "permissions", "runs-on", "timeout-minutes", "steps"}
+# The bundle job builds the router only when the release asks for it.
+ROUTER_ONLY = "inputs.include_router_artifact"
 
 # The only actions a job holding write permissions may run.
 PUBLISHER_ACTIONS = {
@@ -112,8 +138,82 @@ BUILD_TOOLS = re.compile(
 )
 REPOSITORY_SCRIPT = re.compile(r"(?<![\w-])(\./)?(scripts|\.github)/")
 
-# Commands that full release validation must run because CI runs them.
-RELEASE_MIRRORED_COMMANDS = ["scripts/check-schema-export.sh"]
+# What each lane without a counterpart in the qualified release must run, as whole
+# lines of its scripts. check-replay-release-positive.py pins the other lanes.
+LANE_COMMANDS = {
+    "owned-postgres-complete": [
+        "scripts/run-owned-database-lanes.sh postgres",
+        "scripts/run-owned-database-lanes.sh postgres-legacy",
+    ],
+    "dependency-audit": [
+        "python3 scripts/install-reviewed-cargo-tool.py cargo-audit",
+        "python3 scripts/check-dependency-audit.py",
+    ],
+    "schema-export": ["scripts/check-schema-export.sh"],
+    "ai-harnesses": [
+        "cargo test -p graphql-orm-ai-harnesses --locked",
+        "cargo test -p graphql-orm-ai-harnesses --locked --features local-transcript-scan",
+        "cargo test -p graphql-orm-ai-harnesses --locked --test graphql_control_plane",
+    ],
+    "ai-mssql-parity": ["scripts/run-owned-database-lanes.sh ai-mssql"],
+    "ai-provider-tls": ["scripts/check-ai-provider-tls.sh all"],
+    "orm-case-features": [
+        "cargo test -p graphql-orm --locked --no-default-features --features sqlite --test write_assurance_contracts"
+        " --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test grouped_aggregates"
+        " --test subscription_path_order --test composite_subscription_scopes --test operation_catalog_sdl_conformance"
+        " --test sqlite_input_disclosure --test client_facing_metadata",
+    ],
+    "orm-sqlite-features": [
+        "cargo test -p graphql-orm --locked --features chrono,time --test temporal_bind_compatibility",
+        "cargo test -p graphql-orm --locked --features sqlite,spatial --test filter_spatial_and_redaction_contracts"
+        " --test sqlite_sql_and_metadata_contracts --test sqlite_query_inputs --test sqlite_schema_contracts"
+        " --test sqlite_missing_database",
+        "cargo test -p graphql-orm --locked --no-default-features --features sqlite,change-journal"
+        " --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip"
+        " --test generated_error_sanitization",
+        "cargo test -p graphql-orm --locked --features router-protocol --test keyed_changed_subscriptions"
+        " --test subscription_path_order --test empty_filter_semantics --test composite_subscription_scopes"
+        " --test node_id_version_relations --test link_relation_patterns --test operation_catalog_sdl_conformance"
+        " --test sqlite_input_disclosure --test client_facing_metadata",
+        "cargo test -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay"
+        " --lib replay_positive",
+    ],
+    "orm-backend-contracts": [
+        "for backend in postgres mssql; do\n"
+        'cargo test -p graphql-orm --locked --no-default-features --features "$backend" --test runtime_record_contracts'
+        " --test runtime_default_sort",
+        "for backend in postgres mssql; do\n"
+        'cargo test -p graphql-orm --locked --no-default-features --features "$backend,router-protocol"'
+        " --test composite_subscription_scopes",
+        "cargo test -p graphql-orm --locked --no-default-features --features postgres --test zero_public_write_inputs_backends",
+        "cargo test -p graphql-orm --locked --no-default-features --features postgres --test mutation_hook_public_errors"
+        " --test write_scope_contracts --test ordered_sort --test internal_relation_keys --test principal_bound_upserts"
+        " --test server_only_relation_keys -- --include-ignored --test-threads=1",
+        "cargo test -p graphql-orm --locked --no-default-features --features mssql --lib"
+        " --test complete_group_pages_unsupported",
+        "cargo test -p graphql-orm --locked --no-default-features --features mssql-rustls --lib",
+        "for backend in mssql mssql-rustls; do\n"
+        'cargo test -p graphql-orm --locked --no-default-features --features "$backend" --test mssql_federation_contracts'
+        " --test runtime_record_contracts --test runtime_schema_ir --test composite_primary_keys"
+        " --test zero_public_write_inputs_backends --test mssql_owned_connections --test mssql_owned_queries"
+        " --test mssql_owned_writes",
+        "cargo test -p graphql-orm --locked --no-default-features --features sqlite,mssql,router-protocol"
+        " --test composed_root_sets_contracts --test ui_composed",
+    ],
+}
+# The naming that a lane's command must build with. Without it, the command repeats
+# the default suite.
+LANE_NAMING = {
+    "orm-case-features": ("snake_case", "--test write_assurance_contracts"),
+    "orm-sqlite-features": ("PascalCase", "--test keyed_changed_subscriptions"),
+    "ai-harnesses": ("PascalCase", "--test graphql_control_plane"),
+}
+NAMING_ENV = ["GRAPHQL_ORM_RESOLVER_CASE", "GRAPHQL_ORM_ARGUMENT_CASE", "GRAPHQL_ORM_FIELD_CASE"]
+# Both workflows run this check and its tests in workspace-integrity.
+SELF_CHECKS = [
+    "python3 scripts/check-workflow-supply-chain.py",
+    "python3 scripts/test-workflow-supply-chain.py",
+]
 SCHEMA_EXPORT_MACROS_TESTS = [
     "cargo test -p graphql-orm-macros --locked\n",
     "cargo test -p graphql-orm-macros --locked --features schema-export-only\n",
@@ -334,8 +434,18 @@ def strings(node, path=()):
         yield path, node
 
 
+def action_name(step):
+    """The action a step uses, without its version. GitHub ignores case in it."""
+    return step.get("uses", "").split("@", 1)[0].lower()
+
+
 def is_checkout(step):
-    return step.get("uses", "").startswith("actions/checkout@")
+    return action_name(step) == "actions/checkout"
+
+
+def script_lines(step):
+    """The lines a step runs, without comments and indentation."""
+    return "\n".join(line for line in shell_lines(step.get("run") or "") or [] if line)
 
 
 def called_workflow(job_text):
@@ -395,24 +505,50 @@ def steps_by_job(document):
     return {name: job.get("steps") or [] for name, job in document["jobs"].items()}
 
 
+def matrix_toolchains(job):
+    """Every value `matrix.toolchain` can take, or None if a job hides some."""
+    matrix = (job.get("strategy") or {}).get("matrix") or {}
+    if not isinstance(matrix, dict) or not isinstance(matrix.get("include") or [], list):
+        return None
+    values = []
+    for entry in [matrix, *(matrix.get("include") or [])]:
+        if not isinstance(entry, dict):
+            return None
+        # GitHub ignores case in input and context names.
+        for value in (value for key, value in entry.items() if key.lower() == "toolchain"):
+            values += value if isinstance(value, list) else [value or ""]
+    return values
+
+
 def check_toolchains(path, document, fail):
     for job_name, job_steps in steps_by_job(document).items():
-        job = document.get("jobs", {}).get(job_name, {})
-        matrix_values = ((job.get("strategy") or {}).get("matrix") or {}).get("toolchain") or []
+        for step in job_steps:
+            if action_name(step) != "dtolnay/rust-toolchain":
+                continue
+            ref = step["uses"].partition("@")[2]
+            given = [value or "" for key, value in (step.get("with") or {}).items() if key.lower() == "toolchain"]
+            if not given and ref not in REVIEWED_TOOLCHAIN_REFS:
+                fail(path, f"{job_name}: rust-toolchain ref {ref} selects no reviewed toolchain")
+            for toolchain in given:
+                if toolchain == MATRIX_TOOLCHAIN:
+                    values = matrix_toolchains(document.get("jobs", {}).get(job_name, {}))
+                    if not values or not all(NUMERIC_TOOLCHAIN.fullmatch(value) for value in values):
+                        fail(path, f"{job_name}: matrix toolchain values are not numeric releases")
+                elif not NUMERIC_TOOLCHAIN.fullmatch(toolchain):
+                    fail(path, f"{job_name}: rust-toolchain selects floating toolchain {toolchain}")
+
+
+def check_steps_use_reviewed_names(path, document, fail):
+    """Every step: lower-case input names, and no unreviewed local action."""
+    for job_name, job_steps in steps_by_job(document).items():
         for step in job_steps:
             target = step.get("uses", "")
-            if not target.startswith("dtolnay/rust-toolchain@"):
-                continue
-            ref = target.split("@", 1)[1]
-            toolchain = (step.get("with") or {}).get("toolchain")
-            if toolchain is None:
-                if ref not in REVIEWED_TOOLCHAIN_REFS:
-                    fail(path, f"{job_name}: rust-toolchain ref {ref} selects no reviewed toolchain")
-            elif toolchain == MATRIX_TOOLCHAIN:
-                if not matrix_values or not all(NUMERIC_TOOLCHAIN.fullmatch(v) for v in matrix_values):
-                    fail(path, f"{job_name}: matrix toolchain values are not numeric releases")
-            elif not NUMERIC_TOOLCHAIN.fullmatch(toolchain):
-                fail(path, f"{job_name}: rust-toolchain selects floating toolchain {toolchain}")
+            if target.startswith("./") and target not in LOCAL_ACTIONS:
+                fail(path, f"{job_name}: uses an unreviewed local action: {target}")
+            # GitHub ignores case, so `Ref` would override the checked `ref`.
+            for key in step.get("with") or {}:
+                if key != key.lower():
+                    fail(path, f"{job_name}: input name must be lower-case: {key}")
 
 
 def digest_builders(job, jobs_by_name):
@@ -461,6 +597,27 @@ def check_publishers(path, text, document, fail):
             fail(path, f"{name}: job with write permissions does not verify asset checksums")
 
 
+def shell_lines(script):
+    """The commands of a script as bash reads them, or None if that is unclear.
+
+    Bash drops a backslash-newline, but not at the end of a comment, where the
+    next line is a command of its own.
+    """
+    found, continued = [], None
+    for line in script.split("\n"):
+        if continued is None and line.lstrip(" ").startswith("#"):
+            continue
+        line = (continued or "") + line
+        continued = None
+        if line.endswith("\\\\"):
+            return None
+        if line.endswith("\\"):
+            continued = line[:-1]
+        else:
+            found.append(line.strip(" "))
+    return None if continued is not None else found
+
+
 def command_problem(script):
     """Why a verification script could pass after a failed command, or None.
 
@@ -468,9 +625,11 @@ def command_problem(script):
     condition, a pipeline or a substitution. Lanes need none of those, so only
     plain commands, `for` loops and a checked assignment are accepted.
     """
-    for line in script.replace("\\\n", " ").split("\n"):
-        line = line.strip()
-        if (not line or line.startswith("#") or line in {"done", "set -euo pipefail"}
+    lines = shell_lines(script)
+    if lines is None:
+        return "unclear line continuation"
+    for line in lines:
+        if (not line or line in {"done", "set -euo pipefail"}
                 or re.fullmatch(r"for [a-z_]+ in [A-Za-z0-9_, -]+; do", line)
                 or re.fullmatch(r"[a-z_]+=\$\([A-Za-z0-9_./ -]+\)", line)):
             continue
@@ -478,10 +637,17 @@ def command_problem(script):
         try:
             lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
             lexer.whitespace_split = True
+            # shlex would start a comment inside a word. Bash does not.
+            lexer.commenters = ""
             words = list(lexer)
         except ValueError:
             return line
-        while words and re.match(r"[A-Z][A-Z0-9_]*=", words[0]):
+        # A comment after a command would hide a continuation.
+        if any(word.startswith("#") for word in words):
+            return line
+        while words and (variable := re.match(r"([A-Z][A-Z0-9_]*)=", words[0])):
+            if variable[1] not in LANE_ENV:
+                return line
             words.pop(0)
         if "`" in line or "$(" in line or any(word and not word.strip("();<>|&") for word in words):
             return line
@@ -495,10 +661,27 @@ def command_problem(script):
     return None
 
 
-def check_steps(path, name, job_steps, fail, conditions=()):
-    """Rules for steps whose success the release relies on."""
+def variables(node):
+    env = node.get("env")
+    return env if isinstance(env, dict) else {}
+
+
+def check_env(path, owner, node, allowed, fail):
+    """A workflow, job or step sets only reviewed variables."""
+    if isinstance(node.get("env"), str):
+        fail(path, f"{owner}: env must list its variables")
+    for name in sorted(variables(node).keys() - allowed):
+        fail(path, f"{owner}: may not set the variable {name}")
+
+
+def check_steps(path, name, job_steps, fail, conditions=(), setup_script=None):
+    """Rules for steps whose success the release relies on.
+
+    `setup_script` is the digest of the one script that only prepares the runner.
+    """
     for step in job_steps:
         target = step.get("uses", "")
+        check_env(path, name, step, LANE_ENV, fail)
         for key in sorted(step.keys() - STEP_KEYS):
             if key == "continue-on-error":
                 fail(path, f"{name}: must not tolerate a failed step")
@@ -510,9 +693,18 @@ def check_steps(path, name, job_steps, fail, conditions=()):
             elif (key, step[key]) != ("shell", "bash"):
                 fail(path, f"{name}: verification step may not set {key}")
         script = step.get("run") or ""
+        if setup_script and script:
+            if hashlib.sha256(script.encode()).hexdigest() != setup_script:
+                fail(path, f"{name}: setup script differs from the reviewed one")
+            continue
         for group in (1, 2):
             expanded = CI_SWITCH.sub(lambda match: match[group], script)
-            if problem := command_problem(EXPRESSION.sub("expression", expanded)):
+            # Matrix values are checked as plain text; other values are unknown.
+            expanded = re.sub(r"\$\{\{ matrix\.[a-z]+ \}\}", "expression", expanded)
+            if EXPRESSION.search(expanded):
+                fail(path, f"{name}: verification command uses an unreviewed expression")
+                break
+            if problem := command_problem(expanded):
                 fail(path, f"{name}: verification command may hide a failure: {problem}")
                 break
 
@@ -532,6 +724,20 @@ def check_checkout(path, name, job_steps, ref, fail):
 def check_keys(path, owner, node, allowed, fail):
     for key in sorted(node.keys() - allowed):
         fail(path, f"{owner} may not set {key}")
+
+
+def check_local_actions(documents, fail):
+    """The reviewed local actions follow the step rules of the lanes that use them."""
+    for action, setup_script in LOCAL_ACTIONS.items():
+        path = action.removeprefix("./") + "/action.yml"
+        definition = (documents.get(path) or {}).get("runs")
+        if definition is None:
+            fail(path, "reviewed local action is missing")
+            continue
+        if definition.get("using") != "composite":
+            fail(path, "local action must be composite")
+        check_keys(path, "local action", definition, {"using", "steps"}, fail)
+        check_steps(path, "local action", definition.get("steps") or [], fail, setup_script=setup_script)
 
 
 def check_workflow_calls(path, document, documents, fail):
@@ -556,6 +762,9 @@ def check_workflow_calls(path, document, documents, fail):
         given = job.get("with") or {}
         if release and given.get("ref") != "${{ inputs.target_ref }}":
             fail(path, f"{name}: release lane does not pass the release commit")
+        for key in given:
+            if key != key.lower():
+                fail(path, f"{name}: input name must be lower-case: {key}")
         if release and given.get("ci", "false") != "false":
             fail(path, f"{name}: release lane must not select the CI mode")
 
@@ -574,10 +783,12 @@ def check_shared_lane(path, document, fail):
         fail(path, "shared lane must not declare secrets")
     if not {"ref"} <= (call.get("inputs") or {}).keys() <= {"ref", "ci"}:
         fail(path, "shared lane must take the inputs ref and, optionally, ci")
+    check_env(path, "shared lane", document, LANE_ENV, fail)
     for name, job in document["jobs"].items():
         if "uses" in job:
             fail(path, f"{name}: shared lane must not call another workflow")
             continue
+        check_env(path, name, job, LANE_ENV, fail)
         if writes(job.get("permissions")):
             fail(path, f"{name}: shared lane must not hold write permissions")
         # A lane that can skip itself could report success without verifying.
@@ -595,6 +806,34 @@ def check_shared_lane(path, document, fail):
                 fail(path, f"shared lane may only switch literals on inputs.ci: {expression}")
 
 
+def without_versions(job_steps):
+    """Steps without action versions, which check_action_pins covers."""
+    return [{**step, "uses": step["uses"].split("@", 1)[0]} if "uses" in step else step for step in job_steps]
+
+
+def reviewed_steps(text):
+    return workflow_yaml.parse("steps:\n" + text)["steps"]
+
+
+def check_publisher_steps(path, name, job, fail):
+    """The publisher verifies the bundle exactly as reviewed before it uses it."""
+    check_keys(path, f"{name}: publisher", job, PUBLISHER_KEYS, fail)
+    job_steps = job.get("steps") or []
+    for step in job_steps:
+        check_keys(path, f"{name}: step", step, STEP_KEYS, fail)
+    check_checkout(path, name, job_steps, "${{ inputs.target_ref }}", fail)
+    if name not in PUBLISHERS:
+        fail(path, f"{name}: job with write permissions has no reviewed steps")
+        return
+    builder, directory = PUBLISHERS[name]
+    reviewed = reviewed_steps(reviewed_release_steps.PUBLISHER_STEPS
+                              .replace("BUILDER", builder).replace("BUNDLE_PATH", directory))
+    last = 1 + len(reviewed)
+    if (without_versions(job_steps[1:last]) != reviewed
+            or [step.get("name") for step in job_steps[last:]] != reviewed_release_steps.PUBLISHER_FINAL_STEPS):
+        fail(path, f"{name}: steps differ from the reviewed bundle verification")
+
+
 def check_release_workflow(path, document, fail):
     """The guard, the lanes and the validators that stand before publication."""
     check_keys(path, "release workflow", document, RELEASE_WORKFLOW_KEYS, fail)
@@ -605,17 +844,19 @@ def check_release_workflow(path, document, fail):
     if guard.get("environment") != "release":
         fail(path, "guard: must keep the protected release environment")
     check_keys(path, "guard", guard, GUARD_KEYS, fail)
-    guard_lines = set()
-    for step in guard.get("steps") or []:
+    guard_steps = guard.get("steps") or []
+    for step in guard_steps:
         check_keys(path, "guard: step", step, STEP_KEYS, fail)
-        guard_lines.update(line.strip() for line in (step.get("run") or "").split("\n"))
-    for proof in GUARD_PROOFS:
-        if proof not in guard_lines:
-            fail(path, f"guard: missing release proof: {proof}")
+    check_checkout(path, "guard", guard_steps, "${{ inputs.target_ref }}", fail)
+    if without_versions(guard_steps[1:]) != reviewed_steps(reviewed_release_steps.GUARD_STEPS):
+        fail(path, "guard: steps differ from the reviewed release proofs")
+    check_env(path, "release workflow", document, LANE_ENV, fail)
 
     profiles = {condition: {} for condition in RELEASE_VALIDATORS}
     for name, job in all_jobs.items():
+        check_env(path, name, job, LANE_ENV, fail)
         for step in job.get("steps") or []:
+            check_env(path, name, step, RELEASE_STEP_ENV, fail)
             if "continue-on-error" in step:
                 fail(path, f"{name}: must not tolerate a failed step")
         if "continue-on-error" in job:
@@ -645,6 +886,12 @@ def check_release_workflow(path, document, fail):
         for name in sorted(published):
             if validator_name not in needs(profile[name]):
                 fail(path, f"{name}: must need {validator_name}")
+            if name in publishers:
+                check_publisher_steps(path, name, profile[name], fail)
+                continue
+            for step in profile[name].get("steps") or []:
+                allowed = STEP_KEYS | ({"if"} if step.get("if") == ROUTER_ONLY else set())
+                check_keys(path, f"{name}: step", step, allowed, fail)
         results = [step for step in validator.get("steps") or []
                    if (step.get("env") or {}).get("LANE_RESULTS") == "${{ toJSON(needs) }}"]
         if not results:
@@ -665,13 +912,53 @@ def check_release_workflow(path, document, fail):
                     fail(path, f"{name}: matrix value is not plain text: {value}")
 
 
-def check_release_validation(root, document, fail):
-    path = ".github/workflows/release.yml"
-    workflow = jobs((root / path).read_text())
-    lanes = needs(document["jobs"].get("validate") or {})
-    for command in RELEASE_MIRRORED_COMMANDS:
-        if not any(command in strip_comments(effective_job(root, workflow.get(lane, "")) or "") for lane in lanes):
-            fail(path, f"full release validation does not run {command}")
+def lane_steps(job, documents):
+    """The steps a release lane runs: its own, its called lane's and local actions'."""
+    called = documents.get(job.get("uses", "").removeprefix("./"))
+    sources = list(called["jobs"].values()) if called else [job]
+    found = []
+    for source in sources:
+        for step in source.get("steps") or []:
+            action = documents.get(step.get("uses", "").removeprefix("./") + "/action.yml")
+            found += steps_by_job(action)["(action)"] if action else [step]
+    naming = {name: value for source in sources for name, value in variables(source).items()}
+    return [{**step, "env": {**naming, **variables(step)}} for step in found]
+
+
+def check_lane_commands(path, document, documents, fail):
+    """A lane that only this table describes still does its job."""
+    required = needs(document["jobs"].get("validate") or {})
+    for lane, commands in LANE_COMMANDS.items():
+        job = document["jobs"].get(lane)
+        if job is None:
+            fail(path, f"release validation lane is missing: {lane}")
+        job_steps = lane_steps(job or {}, documents) if lane in required else []
+        scripts = [CI_SWITCH.sub(lambda match: match[2], script_lines(step)) for step in job_steps]
+        for command in commands:
+            if not any(f"\n{command}\n" in f"\n{script}\n" for script in scripts):
+                fail(path, f"{lane}: full release validation does not run {command}")
+        case, target = LANE_NAMING.get(lane, (None, ""))
+        if case and not any(target in script and all(step["env"].get(name) == case for name in NAMING_ENV)
+                            for step, script in zip(job_steps, scripts)):
+            fail(path, f"{lane}: full release validation does not test {case} names")
+
+
+def check_self_checks(documents, fail):
+    """CI and release validation run this check and its tests."""
+    for path in [".github/workflows/ci.yml", ".github/workflows/release.yml"]:
+        job = (documents.get(path) or {"jobs": {}})["jobs"].get("workspace-integrity") or {}
+        for command in SELF_CHECKS:
+            runs = [step for step in job.get("steps") or [] if command in script_lines(step).split("\n")]
+            if not runs:
+                fail(path, f"workspace-integrity: must run {command}")
+            check_steps(path, "workspace-integrity", runs, fail)
+    ci = documents.get(".github/workflows/ci.yml") or {"jobs": {}}
+    job = ci["jobs"].get("workspace-integrity") or {}
+    if job.get("if") != "github.event_name != 'schedule'" or "continue-on-error" in job:
+        fail(".github/workflows/ci.yml", "workspace-integrity: must run and pass for every change")
+
+
+def check_schema_export_script(root, fail):
     script_path = "scripts/check-schema-export.sh"
     script = (root / script_path).read_text()
     for command in SCHEMA_EXPORT_MACROS_TESTS:
@@ -784,7 +1071,7 @@ def literal_run_images(text):
 
 
 def check_owned_postgres(root, documents, fail):
-    action = './.github/actions/owned-postgres-complete'
+    action = OWNED_POSTGRES_ACTION
     for workflow, job in [('ci.yml', 'owned-postgres-complete'),
                           ('owned-postgres-manual.yml', 'qualify-postgres'),
                           ('release.yml', 'owned-postgres-complete')]:
@@ -807,9 +1094,6 @@ def check_owned_postgres(root, documents, fail):
                     'scripts/run-owned-database-lanes.sh postgres-legacy\n']:
         if command not in shared:
             fail(action, 'shared action is missing an owned PostgreSQL family')
-    definition = documents.get(action.removeprefix('./') + '/action.yml')
-    if definition:
-        check_steps(action, 'shared action', steps_by_job(definition)['(action)'], fail)
 
 
 def test_image_literals(file, text):
@@ -848,6 +1132,7 @@ def check_workflows(root, fail):
         check_action_pins(path, text, fail)
         if document is not None:
             check_toolchains(path, document, fail)
+            check_steps_use_reviewed_names(path, document, fail)
         if "/workflows/" in f"/{path}":
             if document is not None:
                 check_publishers(path, text, document, fail)
@@ -856,11 +1141,14 @@ def check_workflows(root, fail):
                     check_shared_lane(path, document, fail)
                 if path.endswith("/release.yml"):
                     check_release_workflow(path, document, fail)
-                    check_release_validation(root, document, fail)
+                    check_lane_commands(path, document, documents, fail)
             for image in re.findall(r"(?m)^\s+(?:image|container):[ \t]*(\S+)$", strip_comments(text)):
                 if not IMAGE_DIGEST.search(image.strip("'\"")):
                     fail(path, f"job container image is not pinned by digest: {image}")
     check_owned_postgres(root, documents, fail)
+    check_local_actions(documents, fail)
+    check_self_checks(documents, fail)
+    check_schema_export_script(root, fail)
     return len(files)
 
 

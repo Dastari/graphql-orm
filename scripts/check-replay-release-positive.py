@@ -67,12 +67,16 @@ def jobs(text):
             for i, match in enumerate(matches) if match.start() > text.index("jobs:\n")}
 
 
-def inline_shared_lanes(text):
-    """Compare the commands a full lane runs, not the shared lane it calls."""
+def load_supply_chain():
     spec = importlib.util.spec_from_file_location(
         "workflow_supply_chain", ROOT / "scripts/check-workflow-supply-chain.py")
     supply_chain = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(supply_chain)
+    return supply_chain
+
+
+def inline_shared_lanes(text, supply_chain):
+    """Compare the commands a full lane runs, not the shared lane it calls."""
     for body in supply_chain.jobs(text).values():
         lane = supply_chain.effective_job(ROOT, body)
         require(lane is not None, "full lane calls an unreadable workflow")
@@ -98,7 +102,7 @@ ORM_JOBS = ["orm", "orm-runtime-graphql", "orm-backends"]
 # counterpart; the scoped verification record lists them as unexecuted (#494).
 ADDED_FULL_JOBS = ["schema-export", "dependency-audit", "owned-postgres-complete", "ai-harnesses",
                    "orm-sqlite-features", "orm-backend-contracts", "orm-case-features",
-                   "ai-mssql-parity", "ai-provider-tls", "fresh-consumers"]
+                   "ai-mssql-parity", "ai-provider-tls"]
 # Reviewed changes to qualified lanes: (current text, qualified text). Each entry
 # adds verification or renames a test target; none removes a qualified command.
 REVIEWED_LANE_CHANGES = {
@@ -358,7 +362,13 @@ def check_msrv_expansion(current, previous, script):
 def main():
     workflow = (ROOT / ".github/workflows/release.yml").read_text()
     old = jobs(source(QUALIFIED, ".github/workflows/release.yml").decode())
-    new = jobs(inline_shared_lanes(workflow))
+    supply_chain = load_supply_chain()
+    new = jobs(inline_shared_lanes(workflow, supply_chain))
+    for name in EXCLUDED_JOBS:
+        require(name in new, f"full lane is missing from release.yml: {name}; restore it, or record its "
+                "reviewed removal in scripts/replay_release.py")
+    require(sorted(ADDED_FULL_JOBS) == sorted(supply_chain.LANE_COMMANDS),
+            "LANE_COMMANDS in check-workflow-supply-chain.py must name the commands of every added full lane")
     require("default: full\n" in workflow and "- replay-scoped-positive-v1\n" in workflow,
             "full profile must remain the default")
     # Every original matrix command, provider enumeration, failure/skip rule,
