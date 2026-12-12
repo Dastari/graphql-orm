@@ -1,6 +1,16 @@
 //! Fenced retention of actual effect output before source disclosure.
 
-use super::*;
+use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
+use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionMode};
+
+use super::fencing::persisted_state;
+use super::{AiRunLease, OrmAiRunService, canonical_second, load_and_validate_active_lease};
+use crate::orm_support::map_transaction;
+use crate::persistence::{
+    AiApprovalRecord, AiRunStepRecord, AiToolCallRecord, AiToolCallRecordWhereInput,
+    AiToolResultSourceRecord, CreateAiToolResultSourceRecordInput, UpdateAiToolCallRecordInput,
+};
+use crate::{AiError, AiRunState, AiToolCallId};
 
 impl OrmAiRunService {
     // Save the actual bounded completed output before descriptive media parsing or resource IO.

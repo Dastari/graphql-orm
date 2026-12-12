@@ -1,0 +1,10 @@
+//! Worker claiming, quarantine and failure rotation of durable waits.
+
+mod attempt;
+mod candidates;
+mod claim_next;
+mod failure_episodes;
+mod failure_rotation;
+mod quarantine;
+
+pub(super) use failure_episodes::WaiterFailureState;
