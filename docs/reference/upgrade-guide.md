@@ -73,12 +73,14 @@ Changes merged to main after the latest workspace release.
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.325.1**; **`graphql-orm-macros` 0.325.1**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.403.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.0**.
 
 - **No action** (ORM/macros 0.327.0, refs #545). Documents the public filter
-  types and the core ORM runtime modules (`helpers`, `metadata`,
+  types, the core ORM runtime modules (`helpers`, `metadata`,
   `migration_types`, `mutation_*`, `policies`, `schema_model`,
-  `schema_snapshot`) and enforces `#![deny(missing_docs)]` on them. GraphQL
-  filter and backup-metadata types are exempted individually so no doc comment
-  reaches the SDL; the exported SDL is byte-identical on `sqlite`, `postgres`
-  and `mssql`. No API, SDL, schema or behavior change.
+  `schema_snapshot`, `transient_input`) and the runtime schema, query and
+  mutation, backup, dialect and query-trait modules, and enforces
+  `#![deny(missing_docs)]` on them. GraphQL filter, backup-metadata, ordering
+  and change-action types are exempted individually so no doc comment reaches
+  the SDL; the exported SDL is byte-identical on `sqlite`, `postgres` and
+  `mssql`. No API, SDL, schema or behavior change.
   [Migration](../../MIGRATION.md#03270-document-the-core-orm-api-and-enforce-missing_docs-545)
 
 - **No action** (AI 0.403.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,

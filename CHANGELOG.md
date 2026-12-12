@@ -16,18 +16,24 @@ for historical context.
 
 ## Unreleased - 0.327.0
 
-- **No action (refs #545):** Documents the public `graphql-orm` filter types and
-  every `graphql::orm::core` submodule except `transient_input` (`helpers`,
-  `metadata`, `migration_types`, `mutation_context`, `mutation_ops`,
-  `mutation_query`, `mutation_types`, `policies`, `schema_model`,
-  `schema_snapshot`, plus the already-documented `auth_context`, `decimal`,
-  `policy_handle`, `retention`, `sql_value`) and turns on
+- **No action (refs #545):** Documents the public `graphql-orm` filter types,
+  every `graphql::orm::core` submodule (`helpers`, `metadata`,
+  `migration_types`, `mutation_context`, `mutation_ops`, `mutation_query`,
+  `mutation_types`, `policies`, `schema_model`, `schema_snapshot`,
+  `transient_input`, plus the already-documented `auth_context`, `decimal`,
+  `policy_handle`, `retention`, `sql_value`) and the `graphql::orm` modules
+  `runtime_schema`, `runtime_query`, `runtime_mutation` (with its link
+  submodule), `backup`, `dialect` and `query::traits`, and turns on
   `#![deny(missing_docs)]` for them. Doc comments state units, limits,
-  error conditions and whether a check is enforced or advisory. The filter and
-  backup-metadata GraphQL types carry a narrow
+  error conditions and whether a check is enforced or advisory. The filter,
+  backup-metadata, ordering and change-action GraphQL types carry a narrow
   `#[allow(missing_docs, reason = "...")]` and are described in module
   documentation, because async-graphql copies doc comments into SDL
-  descriptions and that would change reviewed schema output. The exported SDL
+  descriptions and that would change reviewed schema output. The
+  `@transientInput` directive function now sits in a private module that carries
+  the allow, because `async_graphql::TypeDirective` generates its items without
+  doc comments; it is re-exported at its original path and its expansion and
+  SDL are unchanged. The exported SDL
   (plain and Federation) is byte-identical before and after on `sqlite`,
   `postgres` and `mssql`, and the generated-surface comparison is unchanged.
   Version bump to `graphql-orm` / `graphql-orm-macros` `0.327.0` only; no API,

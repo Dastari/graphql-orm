@@ -1,3 +1,5 @@
+#![deny(missing_docs)]
+
 //! Validated, backend-neutral runtime read execution.
 //!
 //! Every executable request is derived from fingerprint-bound runtime schema
@@ -24,16 +26,33 @@ const RUNTIME_CURSOR_PREFIX: &str = "gormrq1.";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeQueryErrorCode {
+    /// A handle belongs to another schema, or is stale or unknown in this one.
     InvalidHandle,
+    /// A request is malformed, for example it orders by the same field twice or its page size
+    /// does not fit.
     InvalidRequest,
+    /// A filter is invalid: the field is not filterable, or a literal is `NULL` or of the wrong
+    /// value kind.
     InvalidFilter,
+    /// The operator is not defined for the field's value kind, for example ordered comparison
+    /// on JSON or substring matching on a non-string.
     UnsupportedOperator,
+    /// An order term uses a field that is not sortable or is a JSON field.
     UnsupportedOrder,
+    /// The backend or its row decoder cannot run runtime reads. SQL Server is not supported.
     UnsupportedBackend,
+    /// A configured [`RuntimeQueryLimits`] or [`RuntimeSearchLimits`] bound was exceeded or
+    /// the page size is outside `1..=max_page_size`.
     ResourceLimit,
+    /// A cursor is malformed, fails its checksum, or does not match this request's order or
+    /// search.
     CursorInvalid,
+    /// A well-formed cursor was issued for another schema or collection.
     CursorSchemaMismatch,
+    /// A database row could not be decoded into the requested runtime values.
     Decode,
+    /// The database returned an error while the read ran. The underlying error is retained as
+    /// the source and never shown in the message.
     BackendExecution,
     /// The collection declares no search, or the search input is empty or
     /// malformed.
@@ -43,6 +62,7 @@ pub enum RuntimeQueryErrorCode {
 }
 
 impl RuntimeQueryErrorCode {
+    /// The `snake_case` spelling used in serialization and in the error's message.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::InvalidHandle => "invalid_handle",
@@ -109,12 +129,15 @@ impl RuntimeQueryError {
         self
     }
 
+    /// The stable machine-usable category.
     pub const fn code(&self) -> RuntimeQueryErrorCode {
         self.code
     }
+    /// The collection the failure concerns, when known.
     pub fn collection_id(&self) -> Option<&CollectionId> {
         self.collection.as_ref()
     }
+    /// The field the failure concerns, when known.
     pub fn field_id(&self) -> Option<&FieldId> {
         self.field.as_ref()
     }
@@ -154,15 +177,28 @@ impl From<RuntimeRecordError> for RuntimeQueryError {
 /// Hard validation limits applied before rendering or database I/O.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RuntimeQueryLimits {
+    /// Deepest nesting of `and`/`or`/`not` allowed in a predicate. Default 16.
     pub max_predicate_depth: usize,
+    /// Most nodes allowed in one predicate. Default 256.
     pub max_predicate_nodes: usize,
+    /// Most values in one `in` / `not in` list. Default 100.
     pub max_values_per_list: usize,
+    /// Most bound SQL parameters one request may use, counting predicate, search and cursor
+    /// values. Default 999.
     pub max_bind_parameters: usize,
+    /// Most order terms, including primary-key tie-breakers added by validation. Default 16.
     pub max_order_terms: usize,
+    /// Most fields in one projection. Default 128.
     pub max_projection_fields: usize,
+    /// Page size used by the runtime GraphQL layer when a client supplies none. Not checked by
+    /// this module's read validation. Default 50.
     pub default_page_size: u32,
+    /// Largest page size a read may request, as a number of edges. Default 100.
     pub max_page_size: u32,
+    /// Largest decoded cursor payload in bytes; encoded cursors may be twice as long plus the
+    /// prefix. Default 16 KiB (16 384).
     pub max_cursor_bytes: usize,
+    /// Most values one cursor may carry. The effective order must not exceed it. Default 32.
     pub max_cursor_values: usize,
 }
 
@@ -309,21 +345,32 @@ pub(crate) fn fold_diacritics(text: &str) -> String {
 /// Frozen scalar operator set for the first runtime-query version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RuntimeScalarOperator {
+    /// Equal. Not defined for JSON.
     Eq,
+    /// Not equal. Not defined for JSON.
     Ne,
+    /// Less than. Defined for integer, float, date-time, string and decimal fields.
     Lt,
+    /// Less than or equal. Same kinds as [`Self::Lt`].
     Lte,
+    /// Greater than. Same kinds as [`Self::Lt`].
     Gt,
+    /// Greater than or equal. Same kinds as [`Self::Lt`].
     Gte,
+    /// Substring match. String fields only.
     Contains,
+    /// Prefix match. String fields only.
     StartsWith,
+    /// Suffix match. String fields only.
     EndsWith,
 }
 
 /// Membership operator for bounded value lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RuntimeListOperator {
+    /// Value is one of the listed values. An empty list matches nothing.
     In,
+    /// Value is none of the listed values. An empty list matches everything.
     NotIn,
 }
 
@@ -718,15 +765,20 @@ impl RuntimePredicate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeNullPlacement {
+    /// `NULL` values sort before all other values.
     First,
+    /// `NULL` values sort after all other values. Used for the primary-key tie-breakers.
     Last,
 }
 
 /// Caller-supplied order term. Validation resolves it into an executable order.
 #[derive(Clone, Debug)]
 pub struct RuntimeOrderInput {
+    /// The field to order by; it must be sortable and not JSON.
     pub field: RuntimeFieldHandle,
+    /// Ascending or descending.
     pub direction: RuntimeOrderDirection,
+    /// Where `NULL` values sort.
     pub nulls: RuntimeNullPlacement,
 }
 
@@ -739,12 +791,15 @@ pub struct RuntimeEffectiveOrderTerm {
 }
 
 impl RuntimeEffectiveOrderTerm {
+    /// The ordered field.
     pub fn field(&self) -> &RuntimeFieldHandle {
         &self.field
     }
+    /// The sort direction.
     pub const fn direction(&self) -> RuntimeOrderDirection {
         self.direction
     }
+    /// Where `NULL` values sort.
     pub const fn nulls(&self) -> RuntimeNullPlacement {
         self.nulls
     }
@@ -759,6 +814,8 @@ pub struct RuntimeOrder {
 }
 
 impl RuntimeOrder {
+    /// The terms, in significance order: the caller's terms followed by primary-key tie-breakers
+    /// for key fields the caller did not order by.
     pub fn terms(&self) -> &[RuntimeEffectiveOrderTerm] {
         &self.terms
     }
@@ -771,14 +828,30 @@ impl RuntimeOrder {
 /// Bounded bidirectional keyset window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuntimePageRequest {
-    First { size: i64, after: Option<String> },
-    Last { size: i64, before: Option<String> },
+    /// The first `size` rows in the read's order, after a cursor.
+    First {
+        /// Number of edges requested, in `1..=max_page_size`.
+        size: i64,
+        /// Cursor of the edge to start after; `None` starts at the beginning.
+        after: Option<String>,
+    },
+    /// The last `size` rows in the read's order, before a cursor.
+    Last {
+        /// Number of edges requested, in `1..=max_page_size`.
+        size: i64,
+        /// Cursor of the edge to end before; `None` ends at the end.
+        before: Option<String>,
+    },
 }
 
 impl RuntimePageRequest {
+    /// A forward page of `size` edges starting after the cursor `after`, if any. `size` must be
+    /// in `1..=max_page_size`.
     pub fn first(size: i64, after: Option<String>) -> Self {
         Self::First { size, after }
     }
+    /// A backward page of `size` edges ending before the cursor `before`, if any. `size` must be
+    /// in `1..=max_page_size`.
     pub fn last(size: i64, before: Option<String>) -> Self {
         Self::Last { size, before }
     }
@@ -852,7 +925,9 @@ impl fmt::Debug for RuntimeReadRequest {
 /// One runtime connection edge.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeEdge {
+    /// The record.
     pub node: RuntimeRecord,
+    /// Opaque cursor identifying this edge's position for the read's order.
     pub cursor: String,
     /// Relevance of this record to the read's search; none without a search.
     /// Comparable only within one backend.
@@ -868,17 +943,26 @@ impl Eq for RuntimeScore {}
 /// Complete runtime keyset page information.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimePageInfo {
+    /// Whether a page follows. For a forward page, a further row existed; for a backward page,
+    /// a `before` cursor was supplied.
     pub has_next_page: bool,
+    /// Whether a page precedes. For a backward page, a further row existed; for a forward
+    /// page, an `after` cursor was supplied (not that a row was checked to precede it).
     pub has_previous_page: bool,
+    /// Cursor of the first edge, if any.
     pub start_cursor: Option<String>,
+    /// Cursor of the last edge, if any.
     pub end_cursor: Option<String>,
 }
 
 /// Bounded runtime connection. Count is absent unless explicitly requested.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeConnection {
+    /// The page's edges, in the read's order.
     pub edges: Vec<RuntimeEdge>,
+    /// Paging information for the page.
     pub page_info: RuntimePageInfo,
+    /// Total rows matching the read's filters and search, if the request asked for the count.
     pub total_count: Option<i64>,
 }
 

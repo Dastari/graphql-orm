@@ -196,16 +196,14 @@ impl MutationLimit {
 /// Outcome of a bounded typed bulk mutation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoundedMutationOutcome {
-    /// The mutation completed without crossing its explicit ceiling.
     /// The mutation completed without crossing its explicit ceiling. `affected` is the
     /// exact number of rows it changed.
     Applied {
         /// The exact number of rows the mutation changed.
         affected: u32,
     },
-    /// More rows matched than the caller authorized; no rows were changed.
-    /// More rows matched than the caller authorized. `maximum` is the ceiling that was
-    /// exceeded.
+    /// More rows matched than the caller authorized; no rows were changed. `maximum` is the
+    /// ceiling that was exceeded.
     LimitExceeded {
         /// The ceiling that was exceeded.
         maximum: u32,
@@ -219,15 +217,13 @@ pub enum BoundedMutationOutcome {
 /// rejected maintenance attempt explicitly.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RetentionPurgeOutcome {
-    /// Every matching row was deleted and `affected` is exact.
     /// Every matching row was deleted. `affected` is the exact number of rows removed.
     Purged {
         /// The exact number of rows removed.
         affected: u32,
     },
-    /// More rows matched than the caller-authorized ceiling; nothing changed.
-    /// More rows matched than the caller authorized. `maximum` is the ceiling that was
-    /// exceeded.
+    /// More rows matched than the caller-authorized ceiling; nothing changed. `maximum` is the
+    /// ceiling that was exceeded.
     LimitExceeded {
         /// The ceiling that was exceeded.
         maximum: u32,

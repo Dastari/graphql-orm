@@ -48,7 +48,9 @@ pub enum RuntimeLinkChange {
     /// Remove then add links. Adding an existing link or removing an absent one
     /// changes nothing; a target may not appear twice across both lists.
     Delta {
+        /// Targets to link.
         add: Vec<RuntimeKey>,
+        /// Targets to unlink.
         remove: Vec<RuntimeKey>,
     },
 }
@@ -97,6 +99,7 @@ impl RuntimeLinkCheck<'_> {
 /// The join relation whose visible targets a link mutation asks for.
 #[non_exhaustive]
 pub struct RuntimeLinkVisibilityCheck<'a> {
+    /// The intent of the write the link change belongs to.
     pub intent: RuntimeWriteIntent<'a>,
     /// Declaring side of the join relation; the predicate is on its target collection.
     pub relation: &'a RuntimeRelationHandle,
@@ -119,12 +122,15 @@ pub struct RuntimeLinkEffect {
     removed: Vec<RuntimeLink>,
 }
 impl RuntimeLinkEffect {
+    /// The join relation, described from its declaring (source) side.
     pub fn relation(&self) -> &RuntimeRelationHandle {
         &self.relation
     }
+    /// Links the write inserted.
     pub fn added(&self) -> &[RuntimeLink] {
         &self.added
     }
+    /// Links the write removed.
     pub fn removed(&self) -> &[RuntimeLink] {
         &self.removed
     }
