@@ -1,3 +1,5 @@
+#![deny(missing_docs)]
+
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::super::query::{Entity, FromSqlRow};
 use super::super::{DefaultBackend, OrmBackend};
@@ -40,6 +42,12 @@ impl NotificationError {
 
 /// Receives errors from work performed after a successful database commit.
 pub trait PostCommitErrorHandler<B: OrmBackend = DefaultBackend>: Send + Sync {
+    /// Handle the text of one failed post-commit action.
+    ///
+    /// The transaction has already committed, so the error cannot change the committed
+    /// result, and a failing action does not stop the actions after it. `db` is the
+    /// database the transaction ran on and `error` is the failure's display text. The
+    /// text can quote driver or host callback messages: do not return it to a client.
     fn on_post_commit_error<'a>(
         &'a self,
         db: &'a crate::db::Database<B>,
@@ -48,17 +56,34 @@ pub trait PostCommitErrorHandler<B: OrmBackend = DefaultBackend>: Send + Sync {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Whether an entity access check is for reading or writing.
+///
+/// A policy receives the kind together with the entity's matching policy key: the read
+/// policy for [`Read`](Self::Read) and the write policy for [`Write`](Self::Write).
 pub enum EntityAccessKind {
+    /// Reading rows of the entity.
     Read,
+    /// Creating, updating or deleting rows of the entity.
     Write,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The entry point through which an entity is being accessed.
+///
+/// Policies receive the surface so one provider can treat GraphQL requests, relation
+/// loads and Rust repository calls differently. Which surface a call uses is decided by
+/// the ORM, never by a client.
 pub enum EntityAccessSurface {
+    /// A generated GraphQL query root.
     GraphqlQuery,
+    /// A generated GraphQL mutation.
     GraphqlMutation,
+    /// A generated GraphQL subscription.
     GraphqlSubscription,
+    /// A relation field resolved while serving a GraphQL request.
     GraphqlRelation,
+    /// A Rust repository or transaction call with no GraphQL request, such as a
+    /// `MutationContext` query or a repository helper.
     Repository,
     /// Host-only bounded retention maintenance. This surface is never used by
     /// generated GraphQL roots or ordinary repository transactions.
@@ -221,7 +246,28 @@ impl<B: OrmBackend> EntityPolicy<B> for ScopeEntityPolicy {
     }
 }
 
+/// Decides whether a caller may reach an entity at all, before any row is read or
+/// written.
+///
+/// Register an implementation on the database builder. Generated GraphQL roots,
+/// relations and repository helpers ask it before they touch the table. It is the
+/// coarsest of the three policy layers: [`RowPolicy`] then decides per row and
+/// [`FieldPolicy`] per field, and a grant at one layer never overrides a denial at
+/// another. [`ScopeEntityPolicy`] is a ready-made scope-based implementation.
+///
+/// When no entity policy is registered, the database's `AuthorizationMode` decides: an
+/// entity that declares a policy key fails closed except in the legacy permissive mode.
 pub trait EntityPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
+    /// Whether the caller may access the entity for `kind` on `surface`.
+    ///
+    /// `Ok(true)` admits the access. `Ok(false)` denies it and the ORM refuses with a
+    /// public `FORBIDDEN` error. An `Err` fails the request closed and reaches the client
+    /// as the error you return, so keep its message safe to show.
+    ///
+    /// `ctx` is the GraphQL request, or `None` for a call with no request such as a
+    /// repository call. `policy_key` is the entity's declared read or write policy key
+    /// for `kind`, or `None` when it declares none. `None` for `ctx` is not authority: do
+    /// not treat it as a trusted internal caller.
     fn can_access_entity<'a>(
         &'a self,
         ctx: Option<&'a async_graphql::Context<'_>>,
@@ -261,6 +307,12 @@ pub trait EntityPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
     }
 }
 
+/// Decides whether a caller may read or write one field of an entity.
+///
+/// Field policies run in addition to [`EntityPolicy`] and [`RowPolicy`]. A field
+/// declares a policy key with the entity derive. The two repository decisions default to
+/// denying a field that declares a key, so a policy written for GraphQL does not
+/// silently grant access to Rust callers.
 pub trait FieldPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
     /// Restore legacy omission of policy-denied generated mutation inputs.
     ///
@@ -307,6 +359,12 @@ pub trait FieldPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
         false
     }
 
+    /// Whether the GraphQL request may read `field_name` of the entity.
+    ///
+    /// `record` is the row being resolved as `&dyn Any`, to be downcast to the entity type,
+    /// or `None` when the decision is made without a row. `Ok(false)` denies the field and
+    /// an `Err` fails the request closed. The decision runs only for a GraphQL request;
+    /// Rust callers go through [`Self::can_read_repository_field`].
     fn can_read_field<'a>(
         &'a self,
         ctx: &'a async_graphql::Context<'_>,
@@ -321,6 +379,13 @@ pub trait FieldPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
         clippy::too_many_arguments,
         reason = "maintain the implemented field policy trait signature"
     )]
+    /// Whether the GraphQL request may write `value` to `field_name` of the entity.
+    ///
+    /// `record` is the existing row for an update, or `None` for a create, and `value` is
+    /// the supplied input as `&dyn Any`, or `None` when no value is available. `Ok(false)`
+    /// refuses the mutation with a field-write-denied error unless
+    /// [`Self::ignore_denied_field_write`] opts that field into omission. An `Err` always
+    /// fails the request closed.
     fn can_write_field<'a>(
         &'a self,
         ctx: &'a async_graphql::Context<'_>,
@@ -448,6 +513,14 @@ impl<'tx, B: WriteBackend> PostImageReader<'_, 'tx, B> {
     }
 }
 
+/// Decides whether a caller may read or write one particular row.
+///
+/// Row policies run after [`EntityPolicy`] has admitted the entity. Each row is
+/// passed as `&dyn Any` and downcasts to the entity type. A row the caller can neither
+/// read nor write is treated as missing, so a policy never confirms that a hidden row
+/// exists. Override [`Self::read_visibility`] and [`Self::write_target_prefilter`] to move
+/// the decision into SQL where the contract allows it; the row callbacks are the
+/// authority and are asked for every selected row.
 pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
     /// Declare what `read_visibility` can return for this entity and policy key.
     ///
@@ -501,6 +574,11 @@ pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
         Box::pin(async { Ok(super::super::ReadVisibility::CallbackOnly) })
     }
 
+    /// Whether the caller may read `row` of `entity_name` on `surface`.
+    ///
+    /// `Ok(false)` hides the row as if it did not exist and an `Err` fails the request
+    /// closed. `row` is the loaded row as `&dyn Any`, to be downcast to the entity type.
+    /// `policy_key` is the entity's declared read policy key, or `None`.
     fn can_read_row<'a>(
         &'a self,
         ctx: Option<&'a async_graphql::Context<'_>>,
@@ -531,6 +609,12 @@ pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// Whether the caller may write `row` of `entity_name` on `surface`.
+    ///
+    /// For an update or delete `row` is the existing row. The ORM also checks the
+    /// persisted post-image through [`Self::can_write_post_image`] before commit, whose
+    /// default calls this method. `Ok(false)` refuses the write with `FORBIDDEN` and an `Err`
+    /// fails it closed. `policy_key` is the entity's declared write policy key, or `None`.
     fn can_write_row<'a>(
         &'a self,
         ctx: Option<&'a async_graphql::Context<'_>>,
@@ -670,7 +754,19 @@ pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
 /// Bulk updates receive each locked existing row and an independent copy of the
 /// original input; different rows may produce different values. A refusal aborts
 /// the transaction. External side effects must be deferred until after commit.
+///
+/// Each `before_*` method receives the generated input as `&mut dyn Any`, to be downcast
+/// to the entity's input type. Its default does nothing. Returning an error aborts the
+/// write. The `*_with_context` forms receive the whole [`WriteInputContext`] and by
+/// default forward to the plain forms, so override only one of each pair.
 pub trait WriteInputTransform<B: WriteBackend = DefaultWriteBackend>: Send + Sync {
+    /// [`Self::before_create`] with the write's [`WriteInputContext`]. The default forwards
+    /// the request context, database and entity name to [`Self::before_create`].
+    ///
+    /// # Errors
+    ///
+    /// The default fails when the write context refuses its database handle, as a
+    /// read snapshot does, and otherwise returns whatever [`Self::before_create`] returns.
     fn before_create_with_context<'a>(
         &'a self,
         write_ctx: &'a mut WriteInputContext<'_, '_, B>,
@@ -685,6 +781,14 @@ pub trait WriteInputTransform<B: WriteBackend = DefaultWriteBackend>: Send + Syn
         })
     }
 
+    /// [`Self::before_update`] with the write's [`WriteInputContext`]. The default forwards
+    /// the request context, database, entity name and existing row to
+    /// [`Self::before_update`].
+    ///
+    /// # Errors
+    ///
+    /// The default fails when the write context refuses its database handle, as a
+    /// read snapshot does, and otherwise returns whatever [`Self::before_update`] returns.
     fn before_update_with_context<'a>(
         &'a self,
         write_ctx: &'a mut WriteInputContext<'_, '_, B>,
@@ -706,6 +810,13 @@ pub trait WriteInputTransform<B: WriteBackend = DefaultWriteBackend>: Send + Syn
         })
     }
 
+    /// [`Self::before_upsert`] with the write's [`WriteInputContext`]. The default forwards
+    /// the request context, database and entity name to [`Self::before_upsert`].
+    ///
+    /// # Errors
+    ///
+    /// The default fails when the write context refuses its database handle, as a
+    /// read snapshot does, and otherwise returns whatever [`Self::before_upsert`] returns.
     fn before_upsert_with_context<'a>(
         &'a self,
         write_ctx: &'a mut WriteInputContext<'_, '_, B>,
@@ -720,6 +831,11 @@ pub trait WriteInputTransform<B: WriteBackend = DefaultWriteBackend>: Send + Syn
         })
     }
 
+    /// Shape or validate a create input before mutation hooks run. The default does nothing.
+    ///
+    /// `input` is the generated create input, to be downcast to the entity's input type.
+    /// `ctx` is the GraphQL request, or `None` for a write with no request. An error aborts
+    /// the transaction.
     fn before_create<'a>(
         &'a self,
         ctx: Option<&'a async_graphql::Context<'_>>,
@@ -731,6 +847,12 @@ pub trait WriteInputTransform<B: WriteBackend = DefaultWriteBackend>: Send + Syn
         Box::pin(async { Ok(()) })
     }
 
+    /// Shape or validate an update input before mutation hooks run. The default does
+    /// nothing.
+    ///
+    /// `existing_row` is the locked row being updated as `&dyn Any`, when the write has
+    /// one. A bulk update calls this once per locked row with an independent copy of the
+    /// input. An error aborts the transaction.
     fn before_update<'a>(
         &'a self,
         ctx: Option<&'a async_graphql::Context<'_>>,
@@ -743,6 +865,9 @@ pub trait WriteInputTransform<B: WriteBackend = DefaultWriteBackend>: Send + Syn
         Box::pin(async { Ok(()) })
     }
 
+    /// Shape or validate an upsert input before mutation hooks run. The default calls
+    /// [`Self::before_create`], so an implementation that only overrides create covers
+    /// upserts too.
     fn before_upsert<'a>(
         &'a self,
         ctx: Option<&'a async_graphql::Context<'_>>,

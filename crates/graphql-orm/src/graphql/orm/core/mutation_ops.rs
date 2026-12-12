@@ -1,3 +1,5 @@
+#![deny(missing_docs)]
+
 use super::super::query::{DatabaseFilter, Entity, FromSqlRow};
 use super::super::{DefaultWriteBackend, WriteBackend};
 use super::mutation_context::MutationContext;
@@ -18,6 +20,16 @@ impl<'tx, B> MutationContext<'tx, B>
 where
     B: WriteBackend,
 {
+    /// Insert one row built from the generated create input and return it as stored.
+    ///
+    /// Checks entity write access on the repository surface, then delegates to the entity's
+    /// generated implementation, which applies the write-input transform, field and row
+    /// write policies and mutation hooks (read from the generated insert path).
+    ///
+    /// # Errors
+    ///
+    /// Refuses with `FORBIDDEN` when entity write access is denied and fails in a read
+    /// snapshot or when the generated implementation rejects the input.
     pub async fn insert<T>(
         &mut self,
         input: <T as MutationContextInsert<B>>::CreateInput,
@@ -30,6 +42,13 @@ where
         T::insert_in_mutation_context(self, input).await
     }
 
+    /// Insert a row or update the existing row with the same conflict target.
+    ///
+    /// # Errors
+    ///
+    /// Requires a transaction begun with `TransactionMode::StateMachine`, and fails with a
+    /// `CONFLICT` error otherwise because an absent-key decision is not fenced. Entity write
+    /// access is checked as for [`Self::insert`].
     pub async fn upsert<T>(
         &mut self,
         input: <T as MutationContextUpsert<B>>::UpsertInput,
@@ -43,6 +62,10 @@ where
         T::upsert_in_mutation_context(self, input).await
     }
 
+    /// Update the row with primary key `id` and return it, or `None` when no row was updated.
+    ///
+    /// Entity write access is checked first; the generated implementation applies the
+    /// write-input transform, field and row write policies and mutation hooks.
     pub async fn update_by_id<'a, T>(
         &'a mut self,
         id: &'a <T as MutationContextUpdateById<B>>::Id,
@@ -56,6 +79,10 @@ where
         T::update_by_id_in_mutation_context(self, id, input).await
     }
 
+    /// Update every row selected by `where_input` and return how many rows were updated.
+    ///
+    /// The match set is unbounded; use [`Self::update_where_bounded`] to refuse a write that
+    /// would change more rows than expected. Entity write access is checked first.
     pub async fn update_where<T>(
         &mut self,
         where_input: <T as MutationContextUpdateWhere<B>>::WhereInput,
@@ -86,6 +113,10 @@ where
         T::compare_and_swap_in_mutation_context(self, id, expected_version, expected, input).await
     }
 
+    /// Delete the row with primary key `id`. Returns `true` when a row was deleted.
+    ///
+    /// Entity write access is checked first; the generated implementation applies the row
+    /// write policy and mutation hooks.
     pub async fn delete_by_id<'a, T>(
         &'a mut self,
         id: &'a <T as MutationContextDeleteById<B>>::Id,
@@ -98,6 +129,10 @@ where
         T::delete_by_id_in_mutation_context(self, id).await
     }
 
+    /// Delete every row selected by `where_input` and return how many rows were deleted.
+    ///
+    /// The match set is unbounded; use [`Self::delete_where_bounded`] to refuse a delete that
+    /// would remove more rows than expected. Entity write access is checked first.
     pub async fn delete_where<T>(
         &mut self,
         where_input: <T as MutationContextDeleteWhere<B>>::WhereInput,
@@ -110,6 +145,9 @@ where
         T::delete_where_in_mutation_context(self, where_input).await
     }
 
+    /// Start a policy-aware read of `T` on this transaction.
+    ///
+    /// The read uses the repository surface with no GraphQL request. See [`MutationQuery`].
     pub fn query<'a, T>(&'a mut self) -> MutationQuery<'a, 'tx, T, B>
     where
         T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
@@ -128,6 +166,12 @@ where
         super::super::query::TransactionProjectionQuery::new(self)
     }
 
+    /// Read the row with primary key `id`, or `None` when it does not exist or the caller may not
+    /// read it.
+    ///
+    /// Checks entity read access, then the row and field read policies on the repository
+    /// surface. A denied entity is an error; a hidden row is indistinguishable from a missing
+    /// one.
     pub async fn find_by_id<'a, T>(
         &'a mut self,
         id: &'a <T as MutationContextFindById<B>>::Id,
@@ -286,6 +330,16 @@ where
         T::update_if_in_mutation_context(self, key, expected, input).await
     }
 
+    /// Read one keyset page of `T` rows selected by `filter` on this transaction.
+    ///
+    /// Checks entity read access and then every returned row against the row and field read
+    /// policies on the repository surface.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `AUTHORIZATION_MISCONFIGURED` when a total count is requested and a row policy
+    /// is registered, because a database count could include rows the policy hides. Fails with
+    /// `FORBIDDEN` when any returned row is not readable.
     pub async fn keyset_page<T>(
         &mut self,
         filter: <T as MutationContextKeysetPage<B>>::Filter,
@@ -418,7 +472,17 @@ where
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// A host callback run for every generated write, before and after the write statement.
+///
+/// The hook runs inside the write transaction. [`MutationEvent::phase`] says which phase it is
+/// in. It receives the transaction, so nested ORM operations join the same transaction and a
+/// returned error rolls the whole write back. Run external side effects through
+/// [`MutationContext::defer`], which only runs them after a successful commit.
 pub trait MutationHook<B: WriteBackend = DefaultWriteBackend>: Send + Sync {
+    /// Handle one mutation event.
+    ///
+    /// `ctx` is the GraphQL request that triggered the write, or `None` for a repository
+    /// write. Return an error to abort and roll back the transaction.
     fn on_mutation<'a>(
         &'a self,
         ctx: Option<&'a async_graphql::Context<'_>>,
@@ -428,9 +492,14 @@ pub trait MutationHook<B: WriteBackend = DefaultWriteBackend>: Send + Sync {
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// Capability of an entity that can be written through `MutationContext::insert`.
+///
+/// Generated by the entity derive and called by `MutationContext::insert` after it has checked entity write access. Do not implement it by hand.
 pub trait MutationContextInsert<B: WriteBackend = DefaultWriteBackend>: Sized {
+    /// The generated create input type.
     type CreateInput;
 
+    /// Insert one row inside `hook_ctx`'s transaction and return it. Called by `MutationContext::insert`.
     fn insert_in_mutation_context<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         input: Self::CreateInput,
@@ -457,9 +526,14 @@ pub trait RetentionPurge<B: super::super::TransactionBackend = DefaultWriteBacke
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// Capability of an entity that can be written through `MutationContext::upsert`.
+///
+/// Generated by the entity derive and called by `MutationContext::upsert` after it has checked entity write access. Do not implement it by hand.
 pub trait MutationContextUpsert<B: WriteBackend = DefaultWriteBackend>: Sized {
+    /// The generated upsert input type.
     type UpsertInput;
 
+    /// Insert or update one row inside `hook_ctx`'s transaction. Called by `MutationContext::upsert`.
     fn upsert_in_mutation_context<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         input: Self::UpsertInput,
@@ -467,10 +541,16 @@ pub trait MutationContextUpsert<B: WriteBackend = DefaultWriteBackend>: Sized {
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// Capability of an entity that can be written through `MutationContext::update_by_id`.
+///
+/// Generated by the entity derive and called by `MutationContext::update_by_id` after it has checked entity write access. Do not implement it by hand.
 pub trait MutationContextUpdateById<B: WriteBackend = DefaultWriteBackend>: Sized {
+    /// The primary-key type.
     type Id;
+    /// The generated update input type.
     type UpdateInput;
 
+    /// Update the row with primary key `id` and return it, or `None` when no row was updated. Called by `MutationContext::update_by_id`.
     fn update_by_id_in_mutation_context<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         id: &'a Self::Id,
@@ -479,10 +559,16 @@ pub trait MutationContextUpdateById<B: WriteBackend = DefaultWriteBackend>: Size
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// Capability of an entity that can be written through `MutationContext::update_where`.
+///
+/// Generated by the entity derive and called by `MutationContext::update_where` after it has checked entity write access. Do not implement it by hand.
 pub trait MutationContextUpdateWhere<B: WriteBackend = DefaultWriteBackend>: Sized {
+    /// The generated filter input type that selects rows.
     type WhereInput;
+    /// The generated update input type.
     type UpdateInput;
 
+    /// Update every row selected by `where_input` and return the number updated. Called by `MutationContext::update_where`.
     fn update_where_in_mutation_context<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         where_input: Self::WhereInput,
@@ -491,11 +577,18 @@ pub trait MutationContextUpdateWhere<B: WriteBackend = DefaultWriteBackend>: Siz
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// Capability of an entity that can be written through `MutationContext::compare_and_swap`.
+///
+/// Generated by the entity derive and called by `MutationContext::compare_and_swap` after it has checked entity write access. Do not implement it by hand.
 pub trait MutationContextCompareAndSwap<B: WriteBackend = DefaultWriteBackend>: Sized {
+    /// The primary-key type.
     type Id;
+    /// The typed predicates that must all match for the swap to apply.
     type Expected;
+    /// The generated update input type.
     type UpdateInput;
 
+    /// Update the row only when its version equals `expected_version` and `expected` matches. Called by `MutationContext::compare_and_swap`.
     fn compare_and_swap_in_mutation_context<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         id: &'a Self::Id,
@@ -506,9 +599,14 @@ pub trait MutationContextCompareAndSwap<B: WriteBackend = DefaultWriteBackend>: 
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// Capability of an entity that can be written through `MutationContext::delete_by_id`.
+///
+/// Generated by the entity derive and called by `MutationContext::delete_by_id` after it has checked entity write access. Do not implement it by hand.
 pub trait MutationContextDeleteById<B: WriteBackend = DefaultWriteBackend>: Sized {
+    /// The primary-key type.
     type Id;
 
+    /// Delete the row with primary key `id`; `true` when a row was deleted. Called by `MutationContext::delete_by_id`.
     fn delete_by_id_in_mutation_context<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         id: &'a Self::Id,
@@ -516,9 +614,14 @@ pub trait MutationContextDeleteById<B: WriteBackend = DefaultWriteBackend>: Size
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// Capability of an entity that can be written through `MutationContext::delete_where`.
+///
+/// Generated by the entity derive and called by `MutationContext::delete_where` after it has checked entity write access. Do not implement it by hand.
 pub trait MutationContextDeleteWhere<B: WriteBackend = DefaultWriteBackend>: Sized {
+    /// The generated filter input type that selects rows.
     type WhereInput;
 
+    /// Delete every row selected by `where_input` and return the number deleted. Called by `MutationContext::delete_where`.
     fn delete_where_in_mutation_context<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         where_input: Self::WhereInput,
@@ -526,9 +629,14 @@ pub trait MutationContextDeleteWhere<B: WriteBackend = DefaultWriteBackend>: Siz
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// Capability of an entity that can be written through `MutationContext::find_by_id`.
+///
+/// Generated by the entity derive and called by `MutationContext::find_by_id` after it has checked entity write access. Do not implement it by hand.
 pub trait MutationContextFindById<B: WriteBackend = DefaultWriteBackend>: Sized {
+    /// The primary-key type.
     type Id;
 
+    /// Read the row with primary key `id`, or `None` when it does not exist. Called by `MutationContext::find_by_id`, which then applies the read policies.
     fn find_by_id_in_mutation_context<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         id: &'a Self::Id,
@@ -536,9 +644,14 @@ pub trait MutationContextFindById<B: WriteBackend = DefaultWriteBackend>: Sized 
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// Capability of an entity that can be written through `MutationContext::find_by_key`.
+///
+/// Generated by the entity derive and called by `MutationContext::find_by_key` after it has checked entity write access. Do not implement it by hand.
 pub trait MutationContextFindByKey<B: WriteBackend = DefaultWriteBackend>: Sized {
+    /// The complete generated key type: every primary-key column.
     type Key;
 
+    /// Read the row with the complete key `key`, or `None` when it does not exist. Called by `MutationContext::find_by_key`, which then applies the read policies.
     fn find_by_key_in_mutation_context<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         key: &'a Self::Key,
@@ -546,10 +659,16 @@ pub trait MutationContextFindByKey<B: WriteBackend = DefaultWriteBackend>: Sized
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// Capability of an entity that can be written through `MutationContext::update_by_key`.
+///
+/// Generated by the entity derive and called by `MutationContext::update_by_key` after it has checked entity write access. Do not implement it by hand.
 pub trait MutationContextUpdateByKey<B: WriteBackend = DefaultWriteBackend>: Sized {
+    /// The complete generated key type: every primary-key column.
     type Key;
+    /// The generated update input type.
     type UpdateInput;
 
+    /// Update the row with the complete key `key` and return it, or `None` when no row was updated. Called by `MutationContext::update_by_key`.
     fn update_by_key_in_mutation_context<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         key: &'a Self::Key,
@@ -558,9 +677,14 @@ pub trait MutationContextUpdateByKey<B: WriteBackend = DefaultWriteBackend>: Siz
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// Capability of an entity that can be written through `MutationContext::delete_by_key`.
+///
+/// Generated by the entity derive and called by `MutationContext::delete_by_key` after it has checked entity write access. Do not implement it by hand.
 pub trait MutationContextDeleteByKey<B: WriteBackend = DefaultWriteBackend>: Sized {
+    /// The complete generated key type: every primary-key column.
     type Key;
 
+    /// Delete the row with the complete key `key`; `true` when a row was deleted. Called by `MutationContext::delete_by_key`.
     fn delete_by_key_in_mutation_context<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         key: &'a Self::Key,
@@ -568,9 +692,14 @@ pub trait MutationContextDeleteByKey<B: WriteBackend = DefaultWriteBackend>: Siz
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// Capability of an entity that can be written through `MutationContext::insert_if_absent`.
+///
+/// Generated by the entity derive and called by `MutationContext::insert_if_absent` after it has checked entity write access. Do not implement it by hand.
 pub trait MutationContextInsertIfAbsent<B: WriteBackend = DefaultWriteBackend>: Sized {
+    /// The generated create input type.
     type CreateInput;
 
+    /// Insert the row unless its declared conflict target is already present. Called by `MutationContext::insert_if_absent`.
     fn insert_if_absent_in_mutation_context<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         input: Self::CreateInput,
@@ -578,10 +707,16 @@ pub trait MutationContextInsertIfAbsent<B: WriteBackend = DefaultWriteBackend>: 
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// Capability of an entity that can be written through `MutationContext::update_where_bounded`.
+///
+/// Generated by the entity derive and called by `MutationContext::update_where_bounded` after it has checked entity write access. Do not implement it by hand.
 pub trait MutationContextBoundedUpdateWhere<B: WriteBackend = DefaultWriteBackend>: Sized {
+    /// The generated filter input type that selects rows.
     type WhereInput;
+    /// The generated update input type.
     type UpdateInput;
 
+    /// Update the selected rows only when no more than `limit` rows match; otherwise change nothing. Called by `MutationContext::update_where_bounded`.
     fn update_where_bounded_in_mutation_context<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         where_input: Self::WhereInput,
@@ -591,9 +726,14 @@ pub trait MutationContextBoundedUpdateWhere<B: WriteBackend = DefaultWriteBacken
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// Capability of an entity that can be written through `MutationContext::delete_where_bounded`.
+///
+/// Generated by the entity derive and called by `MutationContext::delete_where_bounded` after it has checked entity write access. Do not implement it by hand.
 pub trait MutationContextBoundedDeleteWhere<B: WriteBackend = DefaultWriteBackend>: Sized {
+    /// The generated filter input type that selects rows.
     type WhereInput;
 
+    /// Delete the selected rows only when no more than `limit` rows match; otherwise change nothing. Called by `MutationContext::delete_where_bounded`.
     fn delete_where_bounded_in_mutation_context<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         where_input: Self::WhereInput,
@@ -602,11 +742,18 @@ pub trait MutationContextBoundedDeleteWhere<B: WriteBackend = DefaultWriteBacken
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// Capability of an entity that can be written through `MutationContext::update_if`.
+///
+/// Generated by the entity derive and called by `MutationContext::update_if` after it has checked entity write access. Do not implement it by hand.
 pub trait MutationContextPredicateUpdate<B: WriteBackend = DefaultWriteBackend>: Sized {
+    /// The complete generated key type: every primary-key column.
     type Key;
+    /// The typed predicates that must all match for the update to apply.
     type Expected;
+    /// The generated update input type.
     type UpdateInput;
 
+    /// Update the row with key `key` only when `expected` also matches. Called by `MutationContext::update_if`.
     fn update_if_in_mutation_context<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         key: &'a Self::Key,
@@ -616,9 +763,14 @@ pub trait MutationContextPredicateUpdate<B: WriteBackend = DefaultWriteBackend>:
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// Capability of an entity that can be written through `MutationContext::keyset_page`.
+///
+/// Generated by the entity derive and called by `MutationContext::keyset_page` after it has checked entity write access. Do not implement it by hand.
 pub trait MutationContextKeysetPage<B: WriteBackend = DefaultWriteBackend>: Sized {
+    /// The generated typed filter.
     type Filter;
 
+    /// Read one keyset page inside `hook_ctx`'s transaction. Called by `MutationContext::keyset_page`, which then checks every returned row.
     fn keyset_page_in_mutation_context<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         filter: Self::Filter,

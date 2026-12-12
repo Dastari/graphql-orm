@@ -1,3 +1,5 @@
+#![deny(missing_docs)]
+
 use crate::graphql::auth::AuthSubject;
 
 /// Request-local database authorization context for PostgreSQL RLS and

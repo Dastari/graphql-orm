@@ -1,3 +1,5 @@
+#![deny(missing_docs)]
+
 use super::super::query::{ChangeAction, DatabaseFilter, Entity, EntityQuery, FromSqlRow};
 use super::RetentionContext;
 use super::helpers::entity_state_for_entity;

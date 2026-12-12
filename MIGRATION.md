@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.327.0: document the core ORM API and enforce `missing_docs` (#545)
+
+**No action** in `graphql-orm` / `graphql-orm-macros` `0.327.0`. This release
+adds documentation and lint attributes only: no signature, visibility, logic,
+GraphQL SDL, schema or runtime behavior changes, and no database or AI
+schema-module migration is needed.
+
+The filter types and the `graphql::orm::core` modules `helpers`, `metadata`,
+`migration_types`, `mutation_context`, `mutation_ops`, `mutation_query`,
+`mutation_types`, `policies`, `schema_model` and `schema_snapshot` now document
+every public item, and each module (together with `auth_context`, `decimal`,
+`policy_handle`, `retention` and `sql_value`) denies `missing_docs`. GraphQL
+input and enum types that async-graphql would otherwise describe in the SDL are
+exempted item by item and documented at module level, so hosts' reviewed SDL
+and schema fingerprints are unchanged. Hosts that vendor or re-export these
+types need not change anything.
+
 ## 0.325.1: document database client TLS key exchange (#1467)
 
 **No action** in `graphql-orm` / `graphql-orm-macros` `0.325.1`. This release

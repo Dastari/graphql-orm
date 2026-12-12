@@ -1,3 +1,67 @@
+#![deny(missing_docs)]
+
+//! Static GraphQL filter input types shared by generated entity filters and resolvers.
+//!
+//! Generated entity filters embed these types for scalar columns: [`StringFilter`],
+//! [`IntFilter`], [`Int64Filter`], [`DecimalFilter`], [`BoolFilter`], [`UuidFilter`],
+//! [`BytesFilter`], [`DateFilter`] and [`SpatialFilter`]. [`SearchInput`] and
+//! [`SearchMode`] carry full-text search arguments. Every operator that is set on one
+//! filter is combined with `AND`; an operator left as `None` adds no predicate.
+//!
+//! Text, numeric and UUID operands reach SQL as bound parameters. Column names and SQL
+//! fragments come from generated metadata, never from a client. Validated calendar-day
+//! offsets are integers rendered into the backend's date expression.
+//!
+//! # Where the documentation lives
+//!
+//! `async-graphql` turns the doc comments on an `InputObject` or `Enum` type, its fields
+//! and its variants into schema descriptions. Adding a doc comment to a type that
+//! currently has none therefore changes every host's exported SDL and its reviewed schema
+//! fingerprint. The types below keep their schema unchanged, so they carry a narrow
+//! `#[allow(missing_docs)]` and are described here instead. Types that already had doc
+//! comments keep them, because those comments are already part of the schema.
+//!
+//! ## Operator semantics
+//!
+//! | Type | Operators |
+//! | --- | --- |
+//! | [`SimilarityInput`] | `value`: the operand of [`StringFilter::similar`]. Despite the name, the current implementation is a case-insensitive substring match, not a similarity score. |
+//! | [`StringFilter`] | `eq` / `ne`: SQL `=` / `!=` on the column; case sensitivity follows the column collation. `contains` / `starts_with` / `ends_with`: case-insensitive `LIKE` (`ILIKE` on PostgreSQL) with `%`, `_`, `[` and `\` in the operand escaped, so they match literally. `similar`: as [`SimilarityInput`]. `in_list`: an empty list matches no rows. `not_in`: an empty list adds no predicate. `is_null`: `true` selects `NULL`, `false` selects `NOT NULL`. Lists are limited to [`MAX_FILTER_LIST_OPERANDS`] operands and pattern operands to [`MAX_FILTER_PATTERN_LENGTH`] UTF-16 code units; see [`StringFilter::validate`]. |
+//! | [`UuidFilter`] | `eq`, `ne`, `in_list`, `not_in`, `is_null` on a UUID column, with the list limit [`MAX_FILTER_LIST_OPERANDS`]. |
+//! | [`BytesFilter`] | The same operators on raw bytes (each byte a GraphQL `Int` from 0 to 255). There are no ordering or pattern operators. |
+//! | [`IntFilter`] | `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in_list`, `not_in`, `is_null` with 32-bit signed operands. |
+//! | [`BoolFilter`] | `eq`, `ne` and `is_null`. |
+//! | [`DateRangeInput`] | Inclusive ISO-8601 `start` and `end` bounds for [`DateFilter::between`]. |
+//! | [`RelativeDateInput`] | A signed calendar-day offset `days` from the start of today, between -[`MAX_RELATIVE_DAY_OFFSET`] and [`MAX_RELATIVE_DAY_OFFSET`]. |
+//! | [`DateFilter`] | `eq`, `ne`, `lt`, `lte`, `gt`, `gte`: comparison with an ISO-8601 date or timestamp operand. `between`: inclusive, and `start` must not be after `end`. `is_null`. `in_past`, `in_future` and `is_today` apply only when `true` and compare with the database's current date. `recent_days` selects the given number of calendar dates ending with today and `within_days` the given number beginning with today, both from 1 to [`MAX_CALENDAR_DAY_SPAN`]. `gte_relative` selects values on or after the start of the day `days` away from today, and `lte_relative` values up to the end of that day. |
+//!
+//! Date filters that use the current date read the database clock when the query runs.
+//! [`DateFilter::validate`] enforces the bounds above for filters built in Rust as well as
+//! for GraphQL input.
+//!
+//! [`BoolFilter`]: crate::graphql::filters::BoolFilter
+//! [`BytesFilter`]: crate::graphql::filters::BytesFilter
+//! [`DateFilter::between`]: crate::graphql::filters::DateFilter::between
+//! [`DateFilter::validate`]: crate::graphql::filters::DateFilter::validate
+//! [`DateFilter`]: crate::graphql::filters::DateFilter
+//! [`DateRangeInput`]: crate::graphql::filters::DateRangeInput
+//! [`DecimalFilter`]: crate::graphql::filters::DecimalFilter
+//! [`Int64Filter`]: crate::graphql::filters::Int64Filter
+//! [`IntFilter`]: crate::graphql::filters::IntFilter
+//! [`MAX_CALENDAR_DAY_SPAN`]: crate::graphql::filters::MAX_CALENDAR_DAY_SPAN
+//! [`MAX_FILTER_LIST_OPERANDS`]: crate::graphql::filters::MAX_FILTER_LIST_OPERANDS
+//! [`MAX_FILTER_PATTERN_LENGTH`]: crate::graphql::filters::MAX_FILTER_PATTERN_LENGTH
+//! [`MAX_RELATIVE_DAY_OFFSET`]: crate::graphql::filters::MAX_RELATIVE_DAY_OFFSET
+//! [`RelativeDateInput`]: crate::graphql::filters::RelativeDateInput
+//! [`SearchInput`]: crate::graphql::filters::SearchInput
+//! [`SearchMode`]: crate::graphql::filters::SearchMode
+//! [`SimilarityInput`]: crate::graphql::filters::SimilarityInput
+//! [`SpatialFilter`]: crate::graphql::filters::SpatialFilter
+//! [`StringFilter::similar`]: crate::graphql::filters::StringFilter::similar
+//! [`StringFilter::validate`]: crate::graphql::filters::StringFilter::validate
+//! [`StringFilter`]: crate::graphql::filters::StringFilter
+//! [`UuidFilter`]: crate::graphql::filters::UuidFilter
+
 #[derive(async_graphql::InputObject, Clone, Debug, Default)]
 #[cfg_attr(
     graphql_orm_field_case = "pascal",
@@ -13,6 +77,10 @@
 )]
 #[cfg_attr(graphql_orm_field_case = "lower", graphql(rename_fields = "lowercase"))]
 #[cfg_attr(graphql_orm_field_case = "upper", graphql(rename_fields = "UPPERCASE"))]
+#[allow(
+    missing_docs,
+    reason = "async-graphql turns doc comments on this input type and its fields into SDL descriptions, which would change reviewed schema output; the module documentation describes it instead"
+)]
 pub struct SimilarityInput {
     pub value: String,
 }
@@ -83,6 +151,10 @@ pub struct SearchInput {
 )]
 #[cfg_attr(graphql_orm_field_case = "lower", graphql(rename_fields = "lowercase"))]
 #[cfg_attr(graphql_orm_field_case = "upper", graphql(rename_fields = "UPPERCASE"))]
+#[allow(
+    missing_docs,
+    reason = "async-graphql turns doc comments on this input type and its fields into SDL descriptions, which would change reviewed schema output; the module documentation describes it instead"
+)]
 pub struct UuidFilter {
     pub eq: Option<uuid::Uuid>,
     pub ne: Option<uuid::Uuid>,
@@ -99,6 +171,10 @@ pub struct UuidFilter {
 
 /// Exact-match predicates for binary columns. Values remain raw bytes.
 #[derive(async_graphql::InputObject, Clone, Debug, Default)]
+#[allow(
+    missing_docs,
+    reason = "async-graphql turns doc comments on this input type and its fields into SDL descriptions, which would change reviewed schema output; the module documentation describes it instead"
+)]
 pub struct BytesFilter {
     pub eq: Option<Vec<u8>>,
     pub ne: Option<Vec<u8>>,
@@ -122,6 +198,10 @@ pub struct BytesFilter {
 )]
 #[cfg_attr(graphql_orm_field_case = "lower", graphql(rename_fields = "lowercase"))]
 #[cfg_attr(graphql_orm_field_case = "upper", graphql(rename_fields = "UPPERCASE"))]
+#[allow(
+    missing_docs,
+    reason = "async-graphql turns doc comments on this input type and its fields into SDL descriptions, which would change reviewed schema output; the module documentation describes it instead"
+)]
 pub struct StringFilter {
     pub eq: Option<String>,
     pub ne: Option<String>,
@@ -198,6 +278,10 @@ pub struct SpatialFilter {
 )]
 #[cfg_attr(graphql_orm_field_case = "lower", graphql(rename_fields = "lowercase"))]
 #[cfg_attr(graphql_orm_field_case = "upper", graphql(rename_fields = "UPPERCASE"))]
+#[allow(
+    missing_docs,
+    reason = "async-graphql turns doc comments on this input type and its fields into SDL descriptions, which would change reviewed schema output; the module documentation describes it instead"
+)]
 pub struct IntFilter {
     pub eq: Option<i32>,
     pub ne: Option<i32>,
@@ -222,14 +306,23 @@ pub struct IntFilter {
 /// a floating point conversion; SDKs should map this scalar to bigint/string.
 #[derive(Clone, Debug, Default)]
 pub struct Int64Filter {
+    /// Equals.
     pub eq: Option<i64>,
+    /// Does not equal.
     pub ne: Option<i64>,
+    /// Less than.
     pub lt: Option<i64>,
+    /// Less than or equal.
     pub lte: Option<i64>,
+    /// Greater than.
     pub gt: Option<i64>,
+    /// Greater than or equal.
     pub gte: Option<i64>,
+    /// Matches any listed value. At most 256 operands; see [`Int64Filter::validate`].
     pub in_list: Option<Vec<i64>>,
+    /// Matches none of the listed values. At most 256 operands; see [`Int64Filter::validate`].
     pub not_in: Option<Vec<i64>>,
+    /// `true` selects `NULL` values and `false` selects non-`NULL` values.
     pub is_null: Option<bool>,
 }
 
@@ -429,6 +522,10 @@ pub struct DecimalFilter {
 )]
 #[cfg_attr(graphql_orm_field_case = "lower", graphql(rename_fields = "lowercase"))]
 #[cfg_attr(graphql_orm_field_case = "upper", graphql(rename_fields = "UPPERCASE"))]
+#[allow(
+    missing_docs,
+    reason = "async-graphql turns doc comments on this input type and its fields into SDL descriptions, which would change reviewed schema output; the module documentation describes it instead"
+)]
 pub struct BoolFilter {
     pub eq: Option<bool>,
     pub ne: Option<bool>,
@@ -452,6 +549,10 @@ pub struct BoolFilter {
 )]
 #[cfg_attr(graphql_orm_field_case = "lower", graphql(rename_fields = "lowercase"))]
 #[cfg_attr(graphql_orm_field_case = "upper", graphql(rename_fields = "UPPERCASE"))]
+#[allow(
+    missing_docs,
+    reason = "async-graphql turns doc comments on this input type and its fields into SDL descriptions, which would change reviewed schema output; the module documentation describes it instead"
+)]
 pub struct DateRangeInput {
     /// Inclusive ISO-8601 lower bound.
     pub start: String,
@@ -483,6 +584,10 @@ pub const MAX_RELATIVE_DAY_OFFSET: i32 = 36_600;
 )]
 #[cfg_attr(graphql_orm_field_case = "lower", graphql(rename_fields = "lowercase"))]
 #[cfg_attr(graphql_orm_field_case = "upper", graphql(rename_fields = "UPPERCASE"))]
+#[allow(
+    missing_docs,
+    reason = "async-graphql turns doc comments on this input type and its fields into SDL descriptions, which would change reviewed schema output; the module documentation describes it instead"
+)]
 pub struct RelativeDateInput {
     /// Signed calendar-day offset from the start of today. The accepted range
     /// is -36,600 through 36,600 days.
@@ -490,6 +595,14 @@ pub struct RelativeDateInput {
 }
 
 impl RelativeDateInput {
+    /// Render this offset as a backend date expression.
+    ///
+    /// A negative `days` renders `days.abs()` calendar days before the current date and a
+    /// non-negative `days` renders that many days after it. The current date is the
+    /// backend's own: `date('now')` (UTC) on SQLite, `CURRENT_DATE` (session time zone)
+    /// on PostgreSQL and `GETDATE()` (server local time) on SQL Server. The offset is an
+    /// `i32` formatted as an integer, so no client text enters the SQL. This method does
+    /// not apply [`MAX_RELATIVE_DAY_OFFSET`]; [`DateFilter::validate`] does.
     pub fn to_sql_expr(&self, backend: crate::graphql::orm::DatabaseBackend) -> String {
         let days = i64::from(self.days);
         if days < 0 {
@@ -515,6 +628,10 @@ impl RelativeDateInput {
 )]
 #[cfg_attr(graphql_orm_field_case = "lower", graphql(rename_fields = "lowercase"))]
 #[cfg_attr(graphql_orm_field_case = "upper", graphql(rename_fields = "UPPERCASE"))]
+#[allow(
+    missing_docs,
+    reason = "async-graphql turns doc comments on this input type and its fields into SDL descriptions, which would change reviewed schema output; the module documentation describes it instead"
+)]
 pub struct DateFilter {
     pub eq: Option<String>,
     pub ne: Option<String>,

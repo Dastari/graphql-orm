@@ -1,3 +1,5 @@
+#![deny(missing_docs)]
+
 use super::super::query::{DatabaseEntity, Entity, EntityQuery, FromSqlRow};
 use super::super::{DefaultWriteBackend, OrmBackend, WriteBackend};
 use super::auth_context::DbAuthContext;
@@ -240,6 +242,16 @@ where
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+/// A pinned write transaction together with the work queued to run when it ends.
+///
+/// Generated mutations, repository helpers and [`Database::transaction`](crate::db::Database::transaction)
+/// callbacks run their statements on one `MutationContext`. Events queued with
+/// [`queue_event`](Self::queue_event) and actions registered with [`defer`](Self::defer) run only
+/// after a successful [`commit_and_emit`](Self::commit_and_emit); a rollback drops them. Typed
+/// values attached by the code that began the transaction live in its extensions and end
+/// with the transaction.
+///
+/// A context that was begun in a read-snapshot mode refuses writes and raw SQL.
 pub struct MutationContext<'tx, B: WriteBackend = DefaultWriteBackend> {
     /// Identifies this transaction; never reused.
     pub(super) identity: u64,
@@ -754,6 +766,11 @@ where
         Ok(())
     }
 
+    /// Clone the value of type `T` that the host attached to the request context.
+    ///
+    /// Returns `None` when `ctx` is `None` or no `T` was attached. This reads host-supplied
+    /// request data; it does not authenticate. Use [`auth_subject`](Self::auth_subject) for
+    /// the verified identity.
     pub fn actor<T>(&self, ctx: Option<&async_graphql::Context<'_>>) -> Option<T>
     where
         T: Clone + Send + Sync + 'static,
@@ -761,6 +778,13 @@ where
         ctx.and_then(|ctx| ctx.data_opt::<T>()).cloned()
     }
 
+    /// The authenticated subject id of the request.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `ctx` is `None`, or with the public `UNAUTHENTICATED` error when the
+    /// context holds no typed [`AuthSubject`]. Only a typed `AuthSubject` authenticates a
+    /// request; other context data, including a bare `String`, is never read as a subject.
     pub fn auth_user(
         &self,
         ctx: Option<&async_graphql::Context<'_>>,
@@ -769,6 +793,12 @@ where
             .auth_user_id()
     }
 
+    /// The authenticated [`AuthSubject`] of the request.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `ctx` is `None`, or with the public `UNAUTHENTICATED` error when the
+    /// context holds no typed [`AuthSubject`].
     pub fn auth_subject(
         &self,
         ctx: Option<&async_graphql::Context<'_>>,
@@ -980,6 +1010,13 @@ where
             .get_or_insert_default::<HoldEventsUntilCommit>();
     }
 
+    /// Emit the queued events now, before the transaction commits.
+    ///
+    /// Events that must wait for the commit, which generated code queues for `Changed`
+    /// replay witnesses, stay queued. When the transaction has been told to hold events until
+    /// commit, nothing is emitted. An emitted event cannot be recalled, so a later
+    /// rollback does not undo it: call this only for events that are safe to publish
+    /// without the commit.
     pub fn emit_queued_events(&mut self) {
         if self.extensions.get::<HoldEventsUntilCommit>().is_some() {
             return;

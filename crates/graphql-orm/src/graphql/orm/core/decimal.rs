@@ -1,3 +1,5 @@
+#![deny(missing_docs)]
+
 /// Validated portable fixed-precision decimal storage definition.
 ///
 /// The precision ceiling of 18 is deliberate: it permits the same value to be

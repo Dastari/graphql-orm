@@ -14,6 +14,26 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.327.0
+
+- **No action (refs #545):** Documents the public `graphql-orm` filter types and
+  every `graphql::orm::core` submodule except `transient_input` (`helpers`,
+  `metadata`, `migration_types`, `mutation_context`, `mutation_ops`,
+  `mutation_query`, `mutation_types`, `policies`, `schema_model`,
+  `schema_snapshot`, plus the already-documented `auth_context`, `decimal`,
+  `policy_handle`, `retention`, `sql_value`) and turns on
+  `#![deny(missing_docs)]` for them. Doc comments state units, limits,
+  error conditions and whether a check is enforced or advisory. The filter and
+  backup-metadata GraphQL types carry a narrow
+  `#[allow(missing_docs, reason = "...")]` and are described in module
+  documentation, because async-graphql copies doc comments into SDL
+  descriptions and that would change reviewed schema output. The exported SDL
+  (plain and Federation) is byte-identical before and after on `sqlite`,
+  `postgres` and `mssql`, and the generated-surface comparison is unchanged.
+  Version bump to `graphql-orm` / `graphql-orm-macros` `0.327.0` only; no API,
+  SDL, schema or behavior change.
+  [Migration](MIGRATION.md#03270-document-the-core-orm-api-and-enforce-missing_docs-545)
+
 ## Unreleased - 0.325.1
 
 - **No action (#1467):** Documents in the `graphql-orm` backend, PostgreSQL and
