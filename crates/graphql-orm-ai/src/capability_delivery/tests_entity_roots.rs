@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use serde_json::json;
 use time::{Duration, OffsetDateTime};
 
+use super::fingerprints::{hash_json, visible_fingerprint};
 use super::tests::{
     CurrentIndex, CurrentIndexes, DiscoveryCacheFixture, EntityBrokerFixture, PermittedSet,
     Resolver, assert_input_error, generated_index_for, generated_index_with_schema, principal,
@@ -23,7 +24,6 @@ use super::{
     AiCapabilityDeliveryLimits, AiCapabilityDeliveryMode, AiCapabilityDeliveryTurn,
     AiCapabilityDescribedOperation, AiCapabilityDiscoveryBroker, AiCapabilityDiscoveryDecision,
     AiCapabilityRunBinding, AiProviderCapabilitySessionBinding, capability_broker_definitions,
-    hash_json, visible_fingerprint,
 };
 use crate::{
     AiCapabilityIndex, AiCapabilityIndexEntry, AiCapabilityIndexSet, AiCapabilityKind,

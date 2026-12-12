@@ -22,12 +22,14 @@ use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use super::candidates::IssuedSearch;
+use super::fingerprints::hash_json;
 use super::{
     AI_CAPABILITY_SELECTION_STALE, AI_CAPABILITY_STALE, AiCapabilityAuthorityDecision,
     AiCapabilityAuthorityPolicy, AiCapabilityBrokerOperation, AiCapabilityBrokerSession,
     AiCapabilityDeliveryLimits, AiCapabilityDeliveryMode, AiCapabilityDescription,
     AiCapabilityDiscoveryBroker, AiCapabilityExecution, AiCapabilityRunBinding,
-    AiCurrentCapabilityIndex, AiCurrentCapabilityIndexSet, IssuedSearch, hash_json,
+    AiCurrentCapabilityIndex, AiCurrentCapabilityIndexSet,
 };
 use crate::{
     AiCapabilityIndex, AiCapabilityIndexEntry, AiCapabilityIndexSet, AiCapabilityKind, AiError,

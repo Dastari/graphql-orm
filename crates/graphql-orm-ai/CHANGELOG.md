@@ -10,6 +10,41 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.426.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes capability delivery into a thin Rust 2018+ module
+  root with explicit visibility-preserving re-exports (no glob re-exports, no
+  `mod.rs`) and cohesive private submodules:
+  - `src/capability_delivery.rs` (13,113 -> 102 lines): 30 private production
+    submodules (`active_targets`, `admission`, `arguments`, `authority`,
+    `broker`, `broker_loading`, `broker_search`, `candidates`, `constants`,
+    `continuation`, `definitions`, `description`, `description_examples`,
+    `dispatch_browse`, `dispatch_continuation`, `dispatch_describe`,
+    `dispatch_discover`, `dispatch_execute`, `execution`, `fingerprints`,
+    `limits`, `loaded_binding`, `operation`, `refusals`, `response_bounds`,
+    `session`, `session_binding`, `surface`, `turn`, `type_request`) and 12
+    `#[cfg(test)]` modules (`tests`, `tests_browse`, `tests_continuation`,
+    `tests_delivery_surface`, `tests_describe`, `tests_discovery`,
+    `tests_discovery_cache`, `tests_entity_roots`, `tests_mutations`,
+    `tests_static_tools`, `tests_subscriptions`, `tests_visible_state`) under
+    `src/capability_delivery/`. The existing `tests/pinned_resolver_catalog.rs`
+    is unchanged.
+  - No function was split, merged, or rewritten, and no helper was extracted.
+    The two inherent `impl AiCapabilityDiscoveryBroker` blocks are now one
+    block in each of `broker`, `broker_search`, `broker_loading`,
+    `dispatch_discover`, `dispatch_browse`, `dispatch_describe`,
+    `dispatch_execute`, and `dispatch_continuation`, because they span files.
+    The only other edits are module paths, imports, `pub(super)` inside the
+    module, and explicit targets on rustdoc links (28 items) whose names left
+    scope.
+  - The module emits no `tracing` events, so no event target changes.
+  No effective visibility widened, and no public Rust API, SemVer, GraphQL SDL,
+  serde, feature-gate, capability visibility, authorization order, limit,
+  fingerprint, model-facing text, error text, persistence, or behavioral
+  changes.
+  [Migration](MIGRATION.md#04020-to-04260-internal-module-decomposition-of-capability_delivery-506)
+
 ## Unreleased - 0.402.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

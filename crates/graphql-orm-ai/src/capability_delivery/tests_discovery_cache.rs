@@ -9,6 +9,7 @@ use serde_json::json;
 use time::Duration;
 use uuid::Uuid;
 
+use super::definitions::discovery_definition;
 use super::tests::{
     DiscoveryCacheFixture, assert_input_error, definition, generated_index,
     generated_index_with_schema, principal,
@@ -16,7 +17,7 @@ use super::tests::{
 use super::{
     AI_CAPABILITY_SELECTION_STALE, AI_CAPABILITY_STALE, AiCapabilityBrokerOperation,
     AiCapabilityDeliveryMode, AiCapabilityDeliveryTurn, AiProviderCapabilitySessionBinding,
-    capability_broker_definitions, discovery_definition,
+    capability_broker_definitions,
 };
 use crate::{
     AiCapabilityIndex, AiCapabilityIndexSet, AiError, AiRunId, AiSessionId, ModelReasoningEffort,

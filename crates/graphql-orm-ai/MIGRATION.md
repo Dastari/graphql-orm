@@ -10,6 +10,31 @@ supersedes: []
 
 # Migration Guide
 
+## 0.402.0 to 0.426.0: internal module decomposition of `capability_delivery` (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- Capability delivery is now a thin Rust 2018+ module root with explicit
+  visibility-preserving re-exports and private submodules (no glob re-exports,
+  no `mod.rs`, no effective visibility widened):
+  - `src/capability_delivery.rs` (13,113 -> 102 lines): 30 private production
+    submodules (`active_targets`, `admission`, `arguments`, `authority`,
+    `broker`, `broker_loading`, `broker_search`, `candidates`, `constants`,
+    `continuation`, `definitions`, `description`, `description_examples`,
+    `dispatch_browse`, `dispatch_continuation`, `dispatch_describe`,
+    `dispatch_discover`, `dispatch_execute`, `execution`, `fingerprints`,
+    `limits`, `loaded_binding`, `operation`, `refusals`, `response_bounds`,
+    `session`, `session_binding`, `surface`, `turn`, `type_request`) and 12
+    `#[cfg(test)]` modules (`tests`, `tests_browse`, `tests_continuation`,
+    `tests_delivery_surface`, `tests_describe`, `tests_discovery`,
+    `tests_discovery_cache`, `tests_entity_roots`, `tests_mutations`,
+    `tests_static_tools`, `tests_subscriptions`, `tests_visible_state`) under
+    `src/capability_delivery/`. The existing `tests/pinned_resolver_catalog.rs`
+    is unchanged.
+
 ## 0.401.0 to 0.402.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
