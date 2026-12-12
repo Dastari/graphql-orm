@@ -3,12 +3,21 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.407.0 (**Action needed**; schema module `0.92.0` to `0.93.0`, the same
+migration as 0.406.0) keeps one defective OpenAI background submission from
+blocking the others. Claims and expiry postpone it, audit it once and go on, and
+they read their queue in index order (#1518). `close_expired` now needs a live
+runtime epoch. Five internal queries also sort by their intended key first:
+reconciliation claims the longest-due submission and closes the oldest deadlines
+first, and expired run checkpoints are no longer left behind a recent one with a
+lower ID (#1514).
 
 AI 0.406.0 (**Action needed**; schema module `0.92.0` to `0.93.0`) stores which
 kinds of claim failure a subscription wait has already audited, so each failure
@@ -18,7 +27,7 @@ sorting them, and compares the runtime's expiry times as 64-bit integers so they
 keep working after 2038 (#1128). On SQLite and PostgreSQL, a second index lets
 usage reads with a time range read only the requested scope (#1127). The
 migration adds one defaulted column and these indexes.
-See the [migration guide](MIGRATION.md#04050-to-04060-subscription-wait-claims-and-usage-scope-index-1127-1128).
+See the [migration guide](MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518).
 
 AI 0.405.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
 splits four more oversized internal modules (`providers/codex_app_server`,

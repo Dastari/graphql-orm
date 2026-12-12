@@ -3,7 +3,7 @@ title: "Exact OpenAI Background Submission"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-08-01
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -158,10 +158,12 @@ persisted as assistant output.
 
 ### Claim and exact matching
 
-Each pass scans at most the deployment batch limit, ordered by next-attempt
+Each pass scans at most the deployment batch limit of submissions without a
+known defect, and at most as many postponed ones (see
+[Defective submissions](#defective-submissions)). It tries them by next-attempt
 time, submission creation time, and ID. Candidates are `waiting_provider`, or
-`reconciling` rows whose lease expired. A state-machine transaction reloads the
-candidate and atomically:
+`reconciling` rows whose lease expired. For each candidate in turn, until one is
+claimed, a state-machine transaction reloads the row and atomically:
 
 1. validates the deterministic submission ID and full collision key;
 2. validates the exact session, run, original attempt and lease generation,
@@ -193,7 +195,9 @@ higher-generation reclaim; reclaim validates the prior allow and clears the
 stale marker before another retrieval. `release_nonterminal` consumes only an
 exact retrieved `queued` or `in_progress` observation.
 `handle_retrieval_failure` consumes a private generation-bound classified
-failure proof, and `close_expired` closes a bounded deadline-expired batch.
+failure proof, and `close_expired` closes a bounded deadline-expired batch,
+oldest deadline first, then by submission creation time and ID, each submission
+in its own transaction.
 
 A receipt with no response ID, an unknown response ID, or no exact profile match
 cannot select a run. It remains content-free receipt work and is closed under
@@ -213,6 +217,40 @@ profile, fixed destination, model, source classifications, and
 before transport and the allow ID is bound to the claim. Registration,
 background capability, the original allow, and a verified receipt are only
 eligibility facts; none substitutes for this current decision.
+
+### Defective submissions
+
+A submission has a defect when a check on rows that were read fails: its own
+facts, the host's `maximum_retries`, or its run, session, attempt, budget, egress
+decision or receipt. `claim_next` and `close_expired` then roll back, write
+nothing but a postponement, and go on with the next candidate:
+
+- `reconciliation_examine_after` is set to now plus `maximum_retry_delay`. Until
+  then neither method looks at the submission. A failed claim never postpones
+  past the deadline, where expiry takes over. No other fact changes, so the next
+  check sees the same submission, in full.
+- The first failed claim and the first failed close each write one audit row,
+  `postpone_provider_background_reconciliation`, and one warning without
+  identifiers. `reconciliation_failure_kinds` records which were written, in the
+  same compare-and-swap. The limit therefore holds across passes, workers and
+  restarts. A successful claim clears both columns.
+- Postponed submissions that are due for a check have their own scan window, so
+  any number of them cannot hold back other work, and other work cannot hold
+  back their check.
+
+Database errors, policy refusals, a runtime epoch that is not live and lasting
+contention are not defects. They fail the pass and postpone nothing. A refusal
+that could have a wider cause, such as an owner inbox that cannot take the
+terminal event, also postpones nothing: `close_expired` still tries the other
+submissions, and then returns the error.
+
+The submission continues at its next check once its cause is fixed, for example
+by a corrected `maximum_retries`. If the cause is never fixed, the submission
+stays open after its deadline too: it keeps its state, its run stays
+`waiting_provider` and its budget stays uncertain. Closing it as
+`recovery_required` would be final, and would record an attempt outcome, a
+terminal event and a receipt match from bindings that could not be verified. The
+audit row tells an operator to act. The run's owner can also cancel the run.
 
 ### Fixed-destination retrieval
 
@@ -318,6 +356,7 @@ absent. `ReleaseUnused` is forbidden after the background create boundary.
 | Exact `cancelled` plus valid usage | One atomic `cancelled` commit; no assistant output |
 | Missing usage, expired retention, malformed/oversized response, mismatched binding, unsupported output, or exhausted ambiguous retrieval | `recovery_required`; never release uncertain capacity |
 | Stale owner/generation, expired claim, or CAS race | Stale worker writes nothing |
+| Claim or expiry finds a stored defect in one submission | Postponed and audited once per kind; never claimed or closed; other submissions continue |
 
 A crash before GET only leaves an expiring claim. A crash during or after GET
 leaves no provider content in the database; the exact read may be repeated by a

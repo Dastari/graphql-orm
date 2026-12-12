@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -72,6 +72,16 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.406.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.0.
 
+- **Action needed** (AI 0.407.0, the same schema migration as 0.406.0 below,
+  #1514, #1518). One defective OpenAI background submission no longer blocks the
+  others: claims and expiry postpone it, audit it once as
+  `postpone_provider_background_reconciliation` and go on. Alert on that action.
+  `close_expired` now needs a live runtime epoch and closes each submission in
+  its own transaction. Claims take the longest-due submission, expiry the oldest
+  deadline, and run-checkpoint retention the oldest checkpoint first. The
+  migration also adds two defaulted columns and three indexes to
+  `graphql_orm_ai_provider_background_submissions`.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518)
 - **Action needed** (AI 0.406.0, schema module `"0.92.0"` to `"0.93.0"`, #1127,
   #1128). Apply the AI schema migration before you start the new workers. It adds
   one defaulted column and one index to `graphql_orm_ai_subscription_waiters`
@@ -82,7 +92,7 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   are now audited at most once per failure kind and episode across workers and
   restarts, claim passes read candidates in index order, and expiry filters keep
   working after 2038.
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04050-to-04060-subscription-wait-claims-and-usage-scope-index-1127-1128)
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518)
 
 - **No action** (AI 0.405.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
   refs #506). Decomposes four more oversized internal modules

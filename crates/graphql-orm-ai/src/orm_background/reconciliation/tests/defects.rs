@@ -1,0 +1,690 @@
+//! Submissions with a stored defect, beside valid ones.
+
+use graphql_orm::graphql::filters::StringFilter;
+
+use super::super::queue::{QueueCandidate, QueuePass};
+use super::*;
+use crate::AiError;
+use crate::persistence::{AiAuditEventRecord, AiAuditEventRecordWhereInput};
+
+const POSTPONED: &str = "postpone_provider_background_reconciliation";
+const CLAIM_INVALID: &str = "background_submission_claim_invalid";
+const EXPIRY_INVALID: &str = "background_submission_expiry_invalid";
+/// Far enough ahead that no test reaches it by waiting for another check.
+const LATER: i64 = NOW + 100_000;
+
+/// A stored defect of one submission.
+#[derive(Clone, Copy, Debug)]
+enum Defect {
+    /// More retries than the host now allows.
+    RetryCeiling,
+    /// The stored facts no longer hash to the submission's identity.
+    Identity,
+    MissingSession,
+    UnreadablePrincipal,
+    ArchivedSession,
+    SupersededAttempt,
+    ReleasedBudget,
+    MissingEgress,
+    ExhaustedGeneration,
+    /// Only the terminal event of an expiry needs the session's stream.
+    BrokenStream,
+}
+
+impl Defect {
+    const CLAIM: [Self; 9] = [
+        Self::RetryCeiling,
+        Self::Identity,
+        Self::MissingSession,
+        Self::UnreadablePrincipal,
+        Self::ArchivedSession,
+        Self::SupersededAttempt,
+        Self::ReleasedBudget,
+        Self::MissingEgress,
+        Self::ExhaustedGeneration,
+    ];
+    const EXPIRY: [Self; 9] = [
+        Self::RetryCeiling,
+        Self::Identity,
+        Self::MissingSession,
+        Self::UnreadablePrincipal,
+        Self::ArchivedSession,
+        Self::SupersededAttempt,
+        Self::ReleasedBudget,
+        Self::MissingEgress,
+        Self::BrokenStream,
+    ];
+}
+
+impl Queue {
+    /// Seeds a due submission that waits `due` seconds already, with its
+    /// deadline at `deadline`.
+    async fn seed_due(&self, due: i64, deadline: i64) -> Seeded {
+        let seeded = self.seed().await;
+        self.set_times(
+            &seeded,
+            Times {
+                created_at: NOW - 300,
+                next_attempt_at: Some(NOW - due),
+                deadline: Some(deadline),
+            },
+        )
+        .await;
+        seeded
+    }
+
+    async fn set_submission(&self, seeded: &Seeded, assignment: &str) {
+        self.execute(&format!(
+            "UPDATE {SUBMISSIONS} SET {assignment} WHERE submission_key = '{}'",
+            seeded.submission_key
+        ))
+        .await;
+    }
+
+    /// Runs `statement` on the row that `seeded` names in `column`.
+    async fn change_linked(&self, seeded: &Seeded, column: &str, statement: &str) {
+        self.execute(&format!(
+            "{statement} WHERE id = (SELECT {column} FROM {SUBMISSIONS} \
+             WHERE submission_key = '{}')",
+            seeded.submission_key
+        ))
+        .await;
+    }
+
+    async fn inject(&self, seeded: &Seeded, defect: Defect) {
+        let (column, statement) = match defect {
+            Defect::RetryCeiling => {
+                return self
+                    .set_submission(
+                        seeded,
+                        "reconciliation_retry_count = 20, reconciliation_generation = 20",
+                    )
+                    .await;
+            }
+            Defect::Identity => {
+                return self
+                    .set_submission(seeded, "provider_model = 'another-model'")
+                    .await;
+            }
+            Defect::ExhaustedGeneration => {
+                return self
+                    .set_submission(
+                        seeded,
+                        "reconciliation_retry_count = 1, \
+                         reconciliation_generation = 9223372036854775807",
+                    )
+                    .await;
+            }
+            // Moves the binding instead of deleting the session, which other rows
+            // reference.
+            Defect::MissingSession => {
+                return self
+                    .set_submission(seeded, "session_id = budget_reservation_id")
+                    .await;
+            }
+            Defect::MissingEgress => {
+                return self
+                    .set_submission(seeded, "egress_decision_id = budget_reservation_id")
+                    .await;
+            }
+            Defect::UnreadablePrincipal => (
+                "run_id",
+                "UPDATE graphql_orm_ai_runs SET principal_reference = '{}'",
+            ),
+            Defect::ArchivedSession => (
+                "session_id",
+                "UPDATE graphql_orm_ai_sessions SET state = 'archived'",
+            ),
+            Defect::BrokenStream => (
+                "session_id",
+                "UPDATE graphql_orm_ai_sessions SET stream_head = -1",
+            ),
+            Defect::SupersededAttempt => (
+                "run_id",
+                "UPDATE graphql_orm_ai_runs SET lease_generation = 2",
+            ),
+            Defect::ReleasedBudget => (
+                "budget_reservation_id",
+                "UPDATE graphql_orm_ai_budget_reservations SET state = 'released'",
+            ),
+        };
+        self.change_linked(seeded, column, statement).await;
+    }
+
+    /// Reason and actor of every postponement audited for `seeded`.
+    async fn postponements(&self, seeded: &Seeded) -> Vec<(String, String)> {
+        let reference = seeded.id.to_string();
+        self.database
+            .transaction(TransactionMode::Default, |tx| {
+                Box::pin(async move {
+                    tx.query::<AiAuditEventRecord>()
+                        .filter(AiAuditEventRecordWhereInput {
+                            action: Some(StringFilter {
+                                eq: Some(POSTPONED.to_owned()),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        })
+                        .limit(100)
+                        .fetch_all()
+                        .await
+                        .map_err(OrmPublicError::from)
+                })
+            })
+            .await
+            .expect("audit rows should query")
+            .into_iter()
+            .filter(|audit| audit.resource_reference == reference)
+            .map(|audit| {
+                assert_eq!(audit.resource_kind, "ai_provider_background_submission");
+                assert_eq!(audit.outcome, "failed");
+                (audit.reason_code, audit.actor_subject)
+            })
+            .collect()
+    }
+
+    /// Asserts that only the postponement columns of `before` changed.
+    async fn assert_postponed(
+        &self,
+        seeded: &Seeded,
+        before: &AiProviderBackgroundSubmissionRecord,
+        examine_after: i64,
+    ) {
+        let after = self.submission(seeded.id).await;
+        assert_eq!(after.reconciliation_examine_after, examine_after);
+        assert_eq!(
+            AiProviderBackgroundSubmissionRecord {
+                reconciliation_examine_after: before.reconciliation_examine_after,
+                reconciliation_failure_kinds: before.reconciliation_failure_kinds,
+                row_version: before.row_version,
+                ..after
+            },
+            *before
+        );
+    }
+
+    async fn run_state(&self, seeded: &Seeded) -> String {
+        let run_id = self.submission(seeded.id).await.run_id;
+        AiRunRecord::find_by_id(&self.database, &run_id)
+            .await
+            .expect("run lookup should succeed")
+            .expect("run should exist")
+            .state
+    }
+}
+
+async fn claimed(
+    service: &OrmAiOpenAiBackgroundReconciliationService,
+    worker: &str,
+) -> Option<Uuid> {
+    service
+        .claim_next(worker)
+        .await
+        .expect("the claim pass should succeed")
+        .map(|claim| claim.submission_id())
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_background_claim_passes_every_defective_older_submission() {
+    let queue = Queue::new().await;
+    let mut defective = Vec::new();
+    for (position, defect) in Defect::CLAIM.into_iter().enumerate() {
+        let seeded = queue.seed_due(150 - position as i64, LATER).await;
+        queue.inject(&seeded, defect).await;
+        let before = queue.submission(seeded.id).await;
+        defective.push((defect, seeded, before));
+    }
+    let valid = [
+        queue.seed_due(20, LATER).await,
+        queue.seed_due(10, LATER).await,
+    ];
+
+    // One pass reaches the valid submission behind all of them.
+    let service = queue.service(64);
+    assert_eq!(claimed(&service, "reconciler").await, Some(valid[0].id));
+    for (defect, seeded, before) in &defective {
+        queue
+            .assert_postponed(seeded, before, NOW + RETRY_DELAY)
+            .await;
+        assert_eq!(
+            queue.postponements(seeded).await,
+            [(CLAIM_INVALID.to_owned(), "reconciler".to_owned())],
+            "{defect:?}"
+        );
+    }
+    assert_eq!(claimed(&service, "reconciler").await, Some(valid[1].id));
+    assert_eq!(claimed(&service, "reconciler").await, None);
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_background_expiry_passes_every_defective_older_submission() {
+    let queue = Queue::new().await;
+    let mut defective = Vec::new();
+    for (position, defect) in Defect::EXPIRY.into_iter().enumerate() {
+        let seeded = queue.seed_due(150, NOW - 100 + position as i64).await;
+        queue.inject(&seeded, defect).await;
+        let before = queue.submission(seeded.id).await;
+        defective.push((defect, seeded, before));
+    }
+    let valid = [
+        queue.seed_due(150, NOW - 20).await,
+        queue.seed_due(150, NOW).await,
+    ];
+
+    let service = queue.service(64);
+    assert_eq!(
+        service.close_expired().await.expect("expiry should run"),
+        valid.len()
+    );
+    for seeded in &valid {
+        assert_eq!(queue.submission(seeded.id).await.state, "recovery_required");
+    }
+    for (defect, seeded, before) in &defective {
+        queue
+            .assert_postponed(seeded, before, NOW + RETRY_DELAY)
+            .await;
+        assert_eq!(
+            queue.run_state(seeded).await,
+            "waiting_provider",
+            "{defect:?}"
+        );
+        assert_eq!(
+            queue.postponements(seeded).await,
+            [(EXPIRY_INVALID.to_owned(), "provider-background".to_owned())],
+            "{defect:?}"
+        );
+    }
+    // Nothing is due again yet, so a pass has nothing to report.
+    assert_eq!(service.close_expired().await.expect("expiry should run"), 0);
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_background_receipt_defects_postpone_only_their_submission() {
+    let queue = Queue::new().await;
+    let defective = queue.seed_due(150, LATER).await;
+    let submission = queue.submission(defective.id).await;
+    let response_id = submission
+        .provider_response_id
+        .clone()
+        .expect("accepted submission should name its response");
+    let (receipt_key, id) =
+        crate::providers::webhook_receipt_identity("queue-profile", "evt_defective");
+    crate::orm_webhooks::with_provider_webhook_receipt_policy(
+        queue.database.clone(),
+        crate::AiTrustedWorkerEntityFallback::Deny,
+    )
+    .transaction(TransactionMode::StateMachine, move |tx| {
+        Box::pin(async move {
+            tx.insert::<AiProviderWebhookReceiptRecord>(CreateAiProviderWebhookReceiptRecordInput {
+                id,
+                receipt_key,
+                provider_kind: "openai".to_owned(),
+                provider_profile_id: "queue-profile".to_owned(),
+                provider_event_id: "evt_defective".to_owned(),
+                provider_event_kind: "response_completed".to_owned(),
+                provider_created_at: NOW - 100,
+                provider_response_id: Some(response_id),
+                run_id: None,
+                attempt_id: None,
+                signature_verified: false,
+                state: "pending_reconciliation".to_owned(),
+                safe_error_code: None,
+                received_at: NOW,
+                processed_at: None,
+            })
+            .await
+            .map_err(OrmPublicError::from)
+        })
+    })
+    .await
+    .expect("receipt should insert");
+    let valid = queue.seed_due(10, LATER).await;
+
+    // The receipt is checked after the claim was written, so this also proves
+    // that the refused claim rolled back.
+    assert_eq!(
+        claimed(&queue.service(64), "reconciler").await,
+        Some(valid.id)
+    );
+    queue
+        .assert_postponed(&defective, &submission, NOW + RETRY_DELAY)
+        .await;
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_more_defective_submissions_than_the_window_do_not_fill_it() {
+    const WINDOW: usize = 2;
+    const DEFECTIVE: usize = 5;
+    let queue = Queue::new().await;
+    for position in 0..DEFECTIVE as i64 {
+        let claim = queue.seed_due(150 - position, LATER).await;
+        queue.inject(&claim, Defect::RetryCeiling).await;
+        let expiry = queue.seed_due(150, NOW - 100 + position).await;
+        queue.inject(&expiry, Defect::RetryCeiling).await;
+    }
+    let valid = queue.seed_due(10, LATER).await;
+    let expired = queue.seed_due(150, NOW).await;
+
+    // Passes that find only defective submissions report it.
+    let service = queue.service(WINDOW);
+    for _ in 0..DEFECTIVE / WINDOW {
+        assert!(matches!(
+            service.claim_next("reconciler").await,
+            Err(AiError::PersistenceFailed)
+        ));
+        assert!(matches!(
+            service.close_expired().await,
+            Err(AiError::PersistenceFailed)
+        ));
+    }
+    assert_eq!(claimed(&service, "reconciler").await, Some(valid.id));
+    assert_eq!(service.close_expired().await.expect("expiry should run"), 1);
+    assert_eq!(
+        queue.submission(expired.id).await.state,
+        "recovery_required"
+    );
+
+    // Once every one of them is due for another check, they still take no
+    // place from submissions without a known defect.
+    let valid = queue.seed_due(5, LATER).await;
+    let expired = queue.seed_due(150, NOW).await;
+    let service = queue.service_at(NOW + RETRY_DELAY, WINDOW, MAXIMUM_RETRIES);
+    assert_eq!(claimed(&service, "reconciler").await, Some(valid.id));
+    assert_eq!(service.close_expired().await.expect("expiry should run"), 1);
+    assert_eq!(
+        queue.submission(expired.id).await.state,
+        "recovery_required"
+    );
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_a_corrected_retry_ceiling_reaches_the_submission_again() {
+    let queue = Queue::new().await;
+    let pending = queue.seed_due(150, LATER).await;
+    let expired = queue.seed_due(150, NOW).await;
+    for seeded in [&pending, &expired] {
+        queue.inject(seeded, Defect::RetryCeiling).await;
+    }
+    // A lowered ceiling. Both submissions are healthy under the old one.
+    let lowered = queue.service(1);
+    assert!(lowered.claim_next("reconciler").await.is_err());
+    assert!(lowered.close_expired().await.is_err());
+
+    let early = queue.service_at(NOW + RETRY_DELAY - 1, 1, 100);
+    assert_eq!(claimed(&early, "reconciler").await, None);
+    assert_eq!(early.close_expired().await.expect("expiry should run"), 0);
+
+    // New submissions keep arriving. They cannot hold back the next check.
+    for _ in 0..3 {
+        queue.seed_due(20, LATER).await;
+        queue.seed_due(150, NOW + 1).await;
+    }
+    let corrected = queue.service_at(NOW + RETRY_DELAY, 1, 100);
+    assert_eq!(claimed(&corrected, "reconciler").await, Some(pending.id));
+    let record = queue.submission(pending.id).await;
+    assert_eq!(record.state, "reconciling");
+    assert_eq!(record.reconciliation_generation, 21);
+    assert_eq!(record.reconciliation_examine_after, 0);
+    assert_eq!(record.reconciliation_failure_kinds, 0);
+
+    assert_eq!(
+        corrected.close_expired().await.expect("expiry should run"),
+        2
+    );
+    let record = queue.submission(expired.id).await;
+    assert_eq!(record.state, "recovery_required");
+    assert_eq!(record.reconciliation_examine_after, 0);
+    assert_eq!(record.reconciliation_failure_kinds, 0);
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_one_defect_is_audited_once_per_kind_across_restarts_and_its_deadline() {
+    let queue = Queue::new().await;
+    let deadline = NOW + 3 * RETRY_DELAY + 10;
+    let defective = queue.seed_due(150, deadline).await;
+    queue.inject(&defective, Defect::RetryCeiling).await;
+    let claim_audit = (CLAIM_INVALID.to_owned(), "reconciler-0".to_owned());
+
+    for pass in 0..4 {
+        let now = NOW + pass * RETRY_DELAY;
+        let service = queue.service_at(now, 8, MAXIMUM_RETRIES);
+        assert!(
+            service
+                .claim_next(&format!("reconciler-{pass}"))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            queue
+                .submission(defective.id)
+                .await
+                .reconciliation_examine_after,
+            (now + RETRY_DELAY).min(deadline),
+            "a failed claim never hides the submission from expiry"
+        );
+        assert_eq!(
+            queue.postponements(&defective).await,
+            std::slice::from_ref(&claim_audit)
+        );
+    }
+    for pass in 0..4 {
+        let now = deadline + pass * RETRY_DELAY;
+        let service = queue.service_at(now, 8, MAXIMUM_RETRIES);
+        assert_eq!(claimed(&service, "reconciler").await, None);
+        assert!(service.close_expired().await.is_err());
+        let mut audits = queue.postponements(&defective).await;
+        audits.sort();
+        assert_eq!(
+            audits,
+            [
+                claim_audit.clone(),
+                (EXPIRY_INVALID.to_owned(), "provider-background".to_owned()),
+            ]
+        );
+    }
+    let record = queue.submission(defective.id).await;
+    assert_eq!(record.state, "waiting_provider");
+    assert_eq!(queue.run_state(&defective).await, "waiting_provider");
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_systemic_failures_fail_the_pass_and_postpone_nothing() {
+    async fn assert_untouched(queue: &Queue, before: &[AiProviderBackgroundSubmissionRecord]) {
+        for record in before {
+            assert_eq!(queue.submission(record.id).await, *record);
+        }
+    }
+
+    let queue = Queue::new().await;
+    let mut before = Vec::new();
+    for deadline in [LATER, NOW] {
+        let defective = queue.seed_due(150, deadline).await;
+        queue.inject(&defective, Defect::RetryCeiling).await;
+        let valid = queue.seed_due(10, deadline).await;
+        for seeded in [defective, valid] {
+            before.push(queue.submission(seeded.id).await);
+        }
+    }
+    let service = queue.service(8);
+
+    // The epoch was lost: neither defective nor valid rows are touched.
+    let set_epoch = |state: &str| {
+        format!(
+            "UPDATE graphql_orm_ai_runtime_recovery SET state = '{state}' WHERE epoch_sequence = 1"
+        )
+    };
+    queue.execute(&set_epoch("restore_closed")).await;
+    assert!(matches!(
+        service.claim_next("reconciler").await,
+        Err(AiError::RuntimeNotReady)
+    ));
+    assert!(matches!(
+        service.close_expired().await,
+        Err(AiError::RuntimeNotReady)
+    ));
+    assert_untouched(&queue, &before).await;
+    queue.execute(&set_epoch("live")).await;
+
+    // A postponement that cannot be audited is not written either.
+    let rename = |from: &str, to: &str| {
+        if cfg!(feature = "_mssql") {
+            format!("EXEC sp_rename '{from}', '{to}'")
+        } else {
+            format!("ALTER TABLE {from} RENAME TO {to}")
+        }
+    };
+    let audits = "graphql_orm_ai_audit_events";
+    queue.execute(&rename(audits, "unavailable")).await;
+    assert!(matches!(
+        service.claim_next("reconciler").await,
+        Err(AiError::PersistenceFailed)
+    ));
+    assert!(matches!(
+        service.close_expired().await,
+        Err(AiError::PersistenceFailed)
+    ));
+    assert_untouched(&queue, &before).await;
+    queue.execute(&rename("unavailable", audits)).await;
+
+    // A support table cannot be read: that says nothing about a valid row.
+    for seeded in [&before[0], &before[2]] {
+        queue
+            .execute(&format!(
+                "UPDATE {SUBMISSIONS} SET reconciliation_examine_after = {LATER} \
+                 WHERE submission_key = '{}'",
+                seeded.submission_key
+            ))
+            .await;
+    }
+    let valid = [before[1].clone(), before[3].clone()];
+    let egress = "graphql_orm_ai_egress_events";
+    queue.execute(&rename(egress, "unavailable")).await;
+    assert!(matches!(
+        service.claim_next("reconciler").await,
+        Err(AiError::PersistenceFailed)
+    ));
+    assert!(matches!(
+        service.close_expired().await,
+        Err(AiError::PersistenceFailed)
+    ));
+    assert_untouched(&queue, &valid).await;
+    queue.execute(&rename("unavailable", egress)).await;
+
+    // With the cause gone, the next pass handles the same rows.
+    assert_eq!(claimed(&service, "reconciler").await, Some(valid[0].id));
+    assert_eq!(service.close_expired().await.expect("expiry should run"), 1);
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_concurrent_workers_share_valid_submissions_and_audit_a_defect_once() {
+    let queue = Queue::new().await;
+    let defective = queue.seed_due(150, LATER).await;
+    queue.inject(&defective, Defect::RetryCeiling).await;
+    let expired_defective = queue.seed_due(150, NOW - 50).await;
+    queue.inject(&expired_defective, Defect::RetryCeiling).await;
+    let mut expected = Vec::new();
+    for due in [40, 30, 20, 10] {
+        expected.push(queue.seed_due(due, LATER).await.id);
+        queue.seed_due(150, NOW).await;
+    }
+
+    let workers = [queue.service(8), queue.service(8)];
+    let mut claims = Vec::new();
+    let mut closed = 0;
+    // A worker that loses every race finds nothing, so repeat the round.
+    for _ in 0..8 {
+        let (first, second) = tokio::join!(
+            workers[0].claim_next("reconciler-a"),
+            workers[1].claim_next("reconciler-b"),
+        );
+        for claim in [first, second] {
+            claims.extend(claim.ok().flatten().map(|claim| claim.submission_id()));
+        }
+        let (first, second) = tokio::join!(workers[0].close_expired(), workers[1].close_expired());
+        for count in [first, second] {
+            closed += count.unwrap_or_default();
+        }
+    }
+    claims.sort();
+    expected.sort();
+    assert_eq!(claims, expected, "each submission is claimed exactly once");
+    assert_eq!(closed, 4, "each submission is closed exactly once");
+    for seeded in [&defective, &expired_defective] {
+        assert_eq!(queue.postponements(seeded).await.len(), 1);
+        assert_eq!(queue.submission(seeded.id).await.state, "waiting_provider");
+    }
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_a_submission_changed_since_the_scan_is_not_postponed() {
+    let queue = Queue::new().await;
+    let seeded = queue.seed_due(150, LATER).await;
+    let scanned = queue.submission(seeded.id).await;
+    let candidate = QueueCandidate {
+        submission_id: scanned.id,
+        row_version: scanned.row_version,
+    };
+    let service = queue.service(8);
+    let now = OffsetDateTime::from_unix_timestamp(NOW).expect("test time should be valid");
+    // Changed, but still due: perhaps the change was the repair.
+    queue
+        .set_submission(&seeded, "row_version = row_version + 1")
+        .await;
+    let repaired = queue.submission(seeded.id).await;
+    service
+        .postpone_invalid_submission(QueuePass::Claim, candidate, "late-worker", now)
+        .await
+        .expect("a lost race is not an error");
+    assert_eq!(queue.submission(seeded.id).await, repaired);
+
+    assert_eq!(claimed(&service, "reconciler").await, Some(seeded.id));
+    let claimed = queue.submission(seeded.id).await;
+    for (pass, row_version) in [
+        (QueuePass::Claim, scanned.row_version),
+        // The live claim is refused even with its current version.
+        (QueuePass::Claim, claimed.row_version),
+        (QueuePass::Expiry, claimed.row_version),
+    ] {
+        service
+            .postpone_invalid_submission(
+                pass,
+                QueueCandidate {
+                    row_version,
+                    ..candidate
+                },
+                "late-worker",
+                now,
+            )
+            .await
+            .expect("a lost race is not an error");
+    }
+    assert_eq!(queue.submission(seeded.id).await, claimed);
+    assert!(queue.postponements(&seeded).await.is_empty());
+}
+
+#[test]
+fn only_proved_defects_count_as_invalid() {
+    use super::super::super::graph::{is_submission_invalid, submission_invalid};
+
+    assert!(is_submission_invalid(&submission_invalid()));
+    for code in [
+        OrmErrorCode::InternalError,
+        OrmErrorCode::NotFound,
+        OrmErrorCode::Conflict,
+        OrmErrorCode::ServiceUnavailable,
+        OrmErrorCode::Forbidden,
+        OrmErrorCode::ConstraintViolation,
+        OrmErrorCode::AuthorizationMisconfigured,
+    ] {
+        assert!(!is_submission_invalid(&OrmPublicError::new(code)));
+    }
+}

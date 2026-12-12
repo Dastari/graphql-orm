@@ -15,7 +15,7 @@ use crate::persistence::{
 };
 
 use super::super::types::MatchedBackgroundReceipt;
-use super::query::{background_receipt_filter, background_receipt_order};
+use super::query::{BACKGROUND_RECEIPT_ORDER, background_receipt_filter};
 use super::validation::{expected_receipt_kind, validate_background_receipt};
 
 pub(in crate::orm_background) async fn commit_matched_terminal_receipt(
@@ -106,7 +106,7 @@ pub(in crate::orm_background) async fn close_duplicate_terminal_receipts(
             None,
             None,
         ))
-        .order_by(background_receipt_order())
+        .order_by_fields(BACKGROUND_RECEIPT_ORDER)
         .internal_limit(limit)
         .fetch_all()
         .await

@@ -872,3 +872,59 @@ async fn prior_background_schema_migrates_to_reconciliation_claim_fields() {
         .expect("background submission table should migrate without row rewrites");
     crate::orm_runtime_recovery::open_test_epoch(&database).await;
 }
+
+/// The way out of a defect that nobody can repair.
+#[cfg(feature = "provider-openai-core")]
+#[tokio::test]
+async fn the_owner_can_cancel_a_run_whose_submission_is_defective() {
+    let test = background_reconciliation_fixture(
+        AiOpenAiBackgroundReconciliationWindows::default(),
+        AiOpenAiBackgroundReconciliationLimits::default(),
+    )
+    .await;
+    let database = &test.fixture.database;
+    crate::seeded_rows::execute(
+        database,
+        "UPDATE graphql_orm_ai_provider_background_submissions SET provider_model = 'changed'",
+    )
+    .await;
+    assert!(matches!(
+        test.service.claim_next("reconciler").await,
+        Err(AiError::PersistenceFailed)
+    ));
+    let submission_id = test.accepted.submission_id();
+    let postponed = AiProviderBackgroundSubmissionRecord::find_by_id(database, &submission_id)
+        .await
+        .expect("submission lookup should succeed")
+        .expect("submission should exist");
+    assert!(postponed.reconciliation_examine_after > 0);
+
+    crate::OrmAiRunCancellationService::new(
+        database.clone(),
+        Arc::new(AllowAccess),
+        Arc::new(ProtectionPolicy),
+        Arc::new(DatabaseManagedContentProtector),
+        Arc::new(Resolver(test.fixture.principal.clone())),
+        Arc::new(SystemClock),
+        crate::AiRunCancellationLimits::default(),
+        Arc::new(crate::AiRunCancellationHub::default()),
+    )
+    .request_cancellation(
+        &test.fixture.principal,
+        crate::CancelAiRunInput {
+            session_id: test.fixture.lease.session_id().0,
+            run_id: test.fixture.lease.run_id().0,
+            client_request_id: Uuid::new_v4(),
+        },
+    )
+    .await
+    .expect("the owner should be able to cancel the run");
+    let cancelled = AiProviderBackgroundSubmissionRecord::find_by_id(database, &submission_id)
+        .await
+        .expect("submission lookup should succeed")
+        .expect("submission should exist");
+    assert_eq!(cancelled.state, "cancelled");
+    // Nothing is left in the queue's index ranges.
+    assert_eq!(cancelled.reconciliation_next_attempt_at, None);
+    assert_eq!(cancelled.reconciliation_examine_after, 0);
+}

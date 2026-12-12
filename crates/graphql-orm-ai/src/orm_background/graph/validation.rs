@@ -12,6 +12,7 @@ use super::super::types::{
     AiOpenAiBackgroundReconciliationClaim, BackgroundSubmissionState,
     MAXIMUM_STORED_RESPONSE_WINDOW, MAXIMUM_TEMPORARY_RESPONSE_WINDOW,
 };
+use super::defect::submission_invalid;
 use super::identity::{submission_identity_from_parts, valid_provider_status, valid_response_id};
 
 pub(in crate::orm_background) fn validate_expired_submission(
@@ -20,30 +21,26 @@ pub(in crate::orm_background) fn validate_expired_submission(
     maximum_retries: u32,
 ) -> Result<(), OrmPublicError> {
     let state = BackgroundSubmissionState::from_persisted(&submission.state)
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
     let next_attempt_at = submission
         .reconciliation_next_attempt_at
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
     let deadline = submission
         .reconciliation_deadline
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-    let submitted_at = submission
-        .submitted_at
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
+    let submitted_at = submission.submitted_at.ok_or_else(submission_invalid)?;
     let provider_response_id = submission
         .provider_response_id
         .as_deref()
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
     let provider_status = submission
         .provider_status
         .as_deref()
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-    let provider_store = submission
-        .provider_store
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
+    let provider_store = submission.provider_store.ok_or_else(submission_invalid)?;
     let provider_created_at = submission
         .provider_created_at
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
     let maximum_window = if provider_store {
         MAXIMUM_STORED_RESPONSE_WINDOW
     } else {
@@ -52,7 +49,7 @@ pub(in crate::orm_background) fn validate_expired_submission(
     let maximum_deadline = provider_created_at
         .min(submitted_at)
         .checked_add(maximum_window.whole_seconds())
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
     let (submission_key, submission_id) = submission_identity_from_parts(
         submission.run_id,
         submission.attempt_id,
@@ -115,7 +112,7 @@ pub(in crate::orm_background) fn validate_expired_submission(
         || submission.row_version < 1
         || !state_fields_valid
     {
-        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        return Err(submission_invalid());
     }
     Ok(())
 }
@@ -126,30 +123,26 @@ pub(in crate::orm_background) fn validate_claimable_submission(
     maximum_retries: u32,
 ) -> Result<(), OrmPublicError> {
     let state = BackgroundSubmissionState::from_persisted(&submission.state)
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
     let next_attempt_at = submission
         .reconciliation_next_attempt_at
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
     let deadline = submission
         .reconciliation_deadline
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-    let submitted_at = submission
-        .submitted_at
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
+    let submitted_at = submission.submitted_at.ok_or_else(submission_invalid)?;
     let provider_response_id = submission
         .provider_response_id
         .as_deref()
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
     let provider_status = submission
         .provider_status
         .as_deref()
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-    let provider_store = submission
-        .provider_store
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
+    let provider_store = submission.provider_store.ok_or_else(submission_invalid)?;
     let provider_created_at = submission
         .provider_created_at
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
     let maximum_window = if provider_store {
         MAXIMUM_STORED_RESPONSE_WINDOW
     } else {
@@ -158,7 +151,7 @@ pub(in crate::orm_background) fn validate_claimable_submission(
     let maximum_deadline = provider_created_at
         .min(submitted_at)
         .checked_add(maximum_window.whole_seconds())
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
     let (submission_key, submission_id) = submission_identity_from_parts(
         submission.run_id,
         submission.attempt_id,
@@ -200,7 +193,7 @@ pub(in crate::orm_background) fn validate_claimable_submission(
         || submission.terminal_message_id.is_some()
         || submission.row_version < 1
     {
-        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        return Err(submission_invalid());
     }
     match state {
         BackgroundSubmissionState::WaitingProvider
@@ -231,9 +224,7 @@ pub(in crate::orm_background) fn validate_claimable_submission(
         | BackgroundSubmissionState::Completed
         | BackgroundSubmissionState::Failed
         | BackgroundSubmissionState::Cancelled
-        | BackgroundSubmissionState::RecoveryRequired => {
-            Err(OrmPublicError::new(OrmErrorCode::InternalError))
-        }
+        | BackgroundSubmissionState::RecoveryRequired => Err(submission_invalid()),
     }
 }
 

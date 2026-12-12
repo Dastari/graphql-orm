@@ -119,6 +119,8 @@ impl OrmAiOpenAiBackgroundSubmissionService {
                             reconciliation_next_attempt_at: None,
                             reconciliation_retry_count: 0,
                             reconciliation_deadline: None,
+                            reconciliation_examine_after: 0,
+                            reconciliation_failure_kinds: 0,
                             reconciled_at: None,
                             retrieval_egress_decision_id: None,
                             terminal_message_id: None,
