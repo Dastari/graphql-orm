@@ -76,6 +76,7 @@ jobs:
         run: |
           python3 scripts/check-release-state.py
           scripts/check-release-manifest.sh
+          python3 scripts/check-replay-release-positive.py
           python3 scripts/check-ci-orm-split.py
           python3 scripts/check-ci-schedule.py
           python3 scripts/test-router-notices.py
@@ -136,9 +137,9 @@ jobs:
     with:
       ci: true
 
-  # The ORM lanes run as four parallel jobs: the default suite with Clippy and
-  # Rustdoc, the fixture workspaces it drives, runtime GraphQL on owned
-  # backends, and the PostgreSQL and SQL Server lanes.
+  # The default suite with Clippy and Rustdoc. Parallel jobs run the fixture
+  # workspaces it drives, the opt-in SQLite features, runtime GraphQL, and the
+  # PostgreSQL and SQL Server lanes.
   orm:
     name: ORM default suite, Clippy and Rustdoc
     if: github.event_name != 'schedule'
@@ -165,38 +166,12 @@ jobs:
           | (binary(=consumer_fixtures) & test(=relationship_capability_fixture::pascal_relationship_semantics_compile_as_a_complete_query_capability))
           | (binary(=consumer_fixtures) & test(=repository_aggregate_consumer_fixture::external_repository_aggregate_consumer_requires_no_direct_graphql_dependency)))'
       - run: cargo test -p graphql-orm --doc
-      - name: Check explicit chrono host support on SQLite
-        run: |
-          cargo nextest run -p graphql-orm --locked --features chrono,time --test temporal_bind_compatibility
-          cargo nextest run -p graphql-orm --locked --features chrono,time --test sqlite_sql_and_metadata_contracts temporal_engine_compatibility::
-        # The default lane above verifies the missing-feature diagnostic.
-      - run: cargo nextest run -p graphql-orm --locked --features chrono,time --test compile_ui chrono_fields_require_explicit_orm_support
-      - run: cargo nextest run -p graphql-orm --locked --features time --test time_host_fields --test implicit_timestamp_defaults
-      - name: Check opt-in spatial support on SQLite
-        run: |
-          cargo nextest run -p graphql-orm --locked --features sqlite,spatial --test filter_spatial_and_redaction_contracts --test sqlite_sql_and_metadata_contracts --test sqlite_query_inputs --test sqlite_schema_contracts --test sqlite_missing_database
-          cargo nextest run -p graphql-orm --locked --features sqlite,spatial --test compile_ui spatial_field_ui::
-          cargo clippy -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features sqlite,spatial --all-targets -- -D warnings
-          RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features sqlite,spatial --no-deps
       - run: cargo nextest run -p graphql-orm --no-default-features --features sqlite,router-protocol --test federation_entity_keys_contract --test operation_catalog_sdl_conformance --test sqlite_input_disclosure
       - run: cargo nextest run -p graphql-orm --no-default-features --features sqlite --test federation_entity_keys_case_features
         env:
           GRAPHQL_ORM_FIELD_CASE: PascalCase
           GRAPHQL_ORM_ARGUMENT_CASE: snake_case
-      - name: Check Changed catalogue and provenance with PascalCase arguments
-        env:
-          GRAPHQL_ORM_RESOLVER_CASE: PascalCase
-          GRAPHQL_ORM_ARGUMENT_CASE: PascalCase
-          GRAPHQL_ORM_FIELD_CASE: PascalCase
-        run: cargo nextest run -p graphql-orm --features router-protocol --test keyed_changed_subscriptions --test subscription_path_order --test empty_filter_semantics --test composite_subscription_scopes --test node_id_version_relations --test link_relation_patterns --test operation_catalog_sdl_conformance --test sqlite_input_disclosure --test client_facing_metadata
       - run: cargo clippy -p graphql-orm -p graphql-orm-macros --locked --all-targets -- -D warnings
-      # The opt-in replay feature reads cfgs that graphql-orm's build script
-      # sets; only the release replay profile built it before (#774 review).
-      - name: Lint and run owned-planning replay on the qualified toolchain
-        run: |
-          unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
-          cargo clippy -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib -- -D warnings
-          cargo test -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib replay_positive
       - run: RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm -p graphql-orm-macros --locked --no-deps
 
   schema-export:
@@ -287,35 +262,20 @@ jobs:
       - name: Type write admissions by backend (compile-only, #921)
         run: |
           cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite,postgres --test compile_ui write_pipeline_ui::
-      - run: cargo nextest run -p graphql-orm --no-default-features --features postgres --test federation_entity_keys_postgres --test zero_public_write_inputs_backends
-      - name: Verify generated default sorts on native backends
-        run: |
-          for backend in postgres mssql; do
-            cargo nextest run -p graphql-orm --locked --no-default-features --features "$backend" --test runtime_record_contracts --test runtime_default_sort
-          done
-          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --test compile_ui default_sort_ui::
-          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --test compile_ui mssql_search_ui::
-          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --test compile_ui mssql_temporal_column_ui::
-          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql,chrono,time --test compile_ui mssql_temporal_column_ui::a_chrono_type_name_cannot_exempt_a_different_resolved_type
+      - run: cargo nextest run -p graphql-orm --no-default-features --features postgres --test federation_entity_keys_postgres
       - name: Verify nested create on owned PostgreSQL
         run: |
           cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test nested_create --run-ignored all
           cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui nested_create_ui::
-      - name: Check composite subscription scope declarations on native backends
-        run: |
-          for backend in postgres mssql; do
-            cargo nextest run -p graphql-orm --locked --no-default-features --features "$backend,router-protocol" --test composite_subscription_scopes
-          done
       - name: Verify owned PostgreSQL lifetime, non-bypass RLS, managed versions, keyed subscriptions, node ids and FK/key migration order
         env:
           CARGO_BUILD_JOBS: "1"
         run: |
-          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test full_text_search --test search_helper_conflicts --test like_escape_matrix --test loader_chunks_postgres --test query_loader_batch --test order_aggregate_visibility --test owned_postgres_lifecycle --test computed_field_invalidation --test postgres_rls --test postgres_rls_drift --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test point_read_visibility_backends --test runtime_locked_point_read --test server_only_relation_keys --test internal_relation_keys --test principal_bound_upserts --test postgres_table_case --test migration_safety --test migration_composite_uniques --test postgres_table_contracts --test temporal_bind_compatibility --test mutation_hook_public_errors --test visible_row_pages --test write_scope_contracts --test ordered_sort --test keyset_decimals --test sort_normalizer_parity --test page_limit_contract --test client_error_contract --test client_facing_metadata --run-ignored all
+          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test full_text_search --test search_helper_conflicts --test like_escape_matrix --test loader_chunks_postgres --test query_loader_batch --test order_aggregate_visibility --test owned_postgres_lifecycle --test computed_field_invalidation --test postgres_rls --test postgres_rls_drift --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test point_read_visibility_backends --test runtime_locked_point_read --test postgres_table_case --test migration_safety --test migration_composite_uniques --test postgres_table_contracts --test temporal_bind_compatibility --test visible_row_pages --test keyset_decimals --test sort_normalizer_parity --test page_limit_contract --test client_error_contract --test client_facing_metadata --run-ignored all
           cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test runtime_read_contracts postgres_non_superuser_rls_isolation
           cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres,change-journal --test postgres_rls_coverage --test postgres_change_journal_paths --test postgres_change_journal_truncate --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip --run-ignored all
           cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation --run-ignored all
           cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --lib search::postgres_tests --run-ignored all
-          cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite,change-journal --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip --test generated_error_sanitization
       - name: Execute the global node lookup through the router on owned PostgreSQL
         env:
           CARGO_BUILD_JOBS: "2"
@@ -350,45 +310,33 @@ jobs:
             cargo test -p graphql-orm --locked --no-default-features --features "$backend,chrono,time" --test compile_ui chrono_fields_require_explicit_orm_support
           done
           cargo test -p graphql-orm --locked --no-default-features --features postgres,chrono --test temporal_bind_compatibility -- --include-ignored --test-threads=1
-          cargo test -p graphql-orm --locked --no-default-features --features mssql,chrono --lib chrono
-      - name: Check standalone MSSQL builds for both TLS selections
-        run: |
-          for backend in mssql mssql-rustls; do
-            cargo check -p graphql-orm --locked --no-default-features --features "$backend"
-          done
-          cargo clippy -p graphql-orm --locked --no-default-features --features mssql-rustls --all-targets -- -D warnings
-          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql-rustls --lib
-      - name: Execute MSSQL schema and query regressions without a database
-        run: |
-          for backend in mssql mssql-rustls; do
-            cargo nextest run -p graphql-orm --locked --no-default-features --features "$backend" --test mssql_federation_contracts --test runtime_record_contracts --test runtime_schema_ir --test composite_primary_keys --test zero_public_write_inputs_backends --test mssql_owned_connections --test mssql_owned_queries --test mssql_owned_writes
-          done
-          cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite,mssql,router-protocol --test composed_root_sets_contracts --test ui_composed
+
+  orm-sqlite-features:
+    name: ORM opt-in SQLite features
+    if: github.event_name != 'schedule'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-orm-sqlite-features.yml
+    with:
+      ci: true
+
+  orm-backend-contracts:
+    name: ORM PostgreSQL and SQL Server contracts
+    if: github.event_name != 'schedule'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-orm-backend-contracts.yml
+    with:
+      ci: true
 
   orm-security-sqlite:
     name: Current authority and subscription privacy (SQLite)
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      CARGO_BUILD_JOBS: "1"
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
-      - uses: ./.github/actions/ci-rust-test-tools
-        with:
-          nextest: 'false'
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - name: Require current authority, strict policies, pagination, and private event delivery
-        run: |
-          bash scripts/run-security-test-targets.sh sqlite,auth-agql \
-            current_authority hook_request_authority_agql authorization_mode authorized_pagination \
-            subscription_release_authorization subscription_provenance_authorization \
-            subscription_repository_provenance
-      - name: Require exact receiver-purpose admission
-        run: bash scripts/run-security-test-targets.sh sqlite,receiver-admission receiver_admission
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-orm-security-sqlite.yml
+    with:
+      ci: true
 
   orm-security-portable:
     name: Portable authorization and scan bounds (${{ matrix.backend }})
@@ -446,9 +394,7 @@ jobs:
       - name: Execute the dependency-minimal private repository example
         run: cargo run --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features sqlite --example complete_events
       - name: Verify unsupported profiles before pool I/O
-        run: |
-          cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --lib
-          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --lib --test complete_group_pages_unsupported
+        run: cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --lib
       - name: Execute existing aggregates on a test-owned PostgreSQL container
         run: cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test grouped_aggregates_postgres --test portable_group_pages --run-ignored ignored-only
       - name: Execute the private PostgreSQL consumer without query SQL
@@ -481,21 +427,11 @@ jobs:
   orm-case-features:
     name: ORM snake-case naming
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    env:
-      GRAPHQL_ORM_RESOLVER_CASE: snake_case
-      GRAPHQL_ORM_ARGUMENT_CASE: snake_case
-      GRAPHQL_ORM_FIELD_CASE: snake_case
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
-      - uses: ./.github/actions/ci-rust-test-tools
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - run: cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test grouped_aggregates --test subscription_path_order --test composite_subscription_scopes --test operation_catalog_sdl_conformance --test sqlite_input_disclosure --test client_facing_metadata
-      - run: cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite --test compile_ui record_version_ui
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-orm-case-features.yml
+    with:
+      ci: true
 
   # Enumerate provider lanes from scripts/check-ai-provider-lanes.sh and fan
   # them across parallel runners, mirroring release.yml.
@@ -605,16 +541,9 @@ jobs:
 
   ai-provider-tls:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - name: Ring build excludes aws-lc; each TLS stack compiles; guard refuses zero or two stacks
-        run: scripts/check-ai-provider-tls.sh all
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-ai-provider-tls.yml
 
   router:
     if: github.event_name != 'schedule'
@@ -778,25 +707,11 @@ jobs:
 
   ai-mssql-parity:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      CARGO_BUILD_JOBS: "1"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
-      - uses: ./.github/actions/ci-rust-test-tools
-        with:
-          nextest: 'false'
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - name: Run ORM parity against a test-owned disposable SQL Server container
-        env:
-          GRAPHQL_ORM_TEST_MSSQL_PULL: missing
-        run: scripts/run-owned-database-lanes.sh ai-mssql
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-ai-mssql-parity.yml
+    with:
+      ci: true
 
   semver:
     if: github.event_name == 'pull_request'

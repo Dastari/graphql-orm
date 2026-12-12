@@ -34,6 +34,8 @@ EXCLUDED_JOBS = [
     "ai-provider-matrix", "ai-provider-lanes", "ai-graphql-naming", "ai-harnesses",
     "ai-postgres-parity", "alternate-features", "router", "router-msrv",
     "schema-export", "dependency-audit", "owned-postgres-complete",
+    "orm-sqlite-features", "orm-backend-contracts", "orm-case-features",
+    "ai-mssql-parity", "ai-provider-tls",
 ]
 UNEXECUTED = [
     "wrong-recipe/compiler/platform/wrapper and unsupported-capture refusal",

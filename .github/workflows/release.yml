@@ -269,7 +269,7 @@ jobs:
         env:
           CARGO_BUILD_JOBS: "2"
         run: |
-          cargo test -p graphql-orm --locked --no-default-features --features sqlite,runtime-graphql --lib --test runtime_graphql --test runtime_mutations --test runtime_scalar_readback --test sqlite_runtime_queries --test runtime_live --test runtime_search_graphql --test runtime_search_writes --test runtime_operation_assurance -- --test-threads=1
+          cargo test -p graphql-orm --locked --no-default-features --features sqlite,runtime-graphql --lib --test runtime_graphql --test runtime_mutations --test runtime_scalar_readback --test sqlite_runtime_queries --test runtime_live --test runtime_search_graphql --test runtime_search_writes --test runtime_operation_assurance --test runtime_graphql_formats -- --test-threads=1
           cargo test -p graphql-orm --locked --no-default-features --features postgres,runtime-graphql --lib --test runtime_graphql --test runtime_mutations --test runtime_scalar_readback --test runtime_live --test runtime_search_graphql --test runtime_search_writes --test runtime_search_ir -- --test-threads=1
           cargo test -p graphql-orm --locked --no-default-features --features mssql,runtime-graphql --test runtime_graphql_unsupported
 
@@ -322,25 +322,12 @@ jobs:
     if: inputs.validation_profile == 'full'
     name: Current authority and subscription privacy (SQLite)
     needs: guard
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      CARGO_BUILD_JOBS: "1"
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.target_ref }}
-      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - name: Require current authority, strict policies, pagination, and private event delivery
-        run: |
-          bash scripts/run-security-test-targets.sh sqlite,auth-agql \
-            current_authority authorization_mode authorized_pagination \
-            subscription_release_authorization subscription_provenance_authorization \
-            subscription_repository_provenance
-      - name: Require exact receiver-purpose admission
-        run: bash scripts/run-security-test-targets.sh sqlite,receiver-admission receiver_admission
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-orm-security-sqlite.yml
+    with:
+      ref: ${{ inputs.target_ref }}
+      ci: false
 
   orm-security-portable:
     if: inputs.validation_profile == 'full'
@@ -352,7 +339,14 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        backend: [sqlite, postgres, mssql]
+        include:
+          - backend: sqlite
+            targets: subscription_portable_authorization bounded_protected_scans
+          - backend: postgres
+            targets: subscription_portable_authorization bounded_protected_scans
+          # Other lanes run this target on SQLite and PostgreSQL only.
+          - backend: mssql
+            targets: subscription_portable_authorization bounded_protected_scans authorized_page_context_binding
     env:
       CARGO_BUILD_JOBS: "1"
     steps:
@@ -365,7 +359,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Execute portable security regressions on an owned backend
-        run: bash scripts/run-security-test-targets.sh "${{ matrix.backend }}" subscription_portable_authorization bounded_protected_scans
+        run: bash scripts/run-security-test-targets.sh "${{ matrix.backend }}" ${{ matrix.targets }}
       - name: Compile and lint current-authority policy on the selected backend
         run: cargo clippy -p graphql-orm --locked --no-default-features --features "${{ matrix.backend }},auth-agql" --lib -- -D warnings
 
@@ -536,6 +530,8 @@ jobs:
           cargo check -p graphql-orm-backup --no-default-features --features local,orm-postgres --locked
           cargo check -p graphql-orm-storage --no-default-features --features s3,azure --locked
           cargo check -p graphql-orm-storage --no-default-features --features smb --locked
+      - name: Backup round trip on a test-owned PostgreSQL container
+        run: bash scripts/run-owned-database-lanes.sh backup-postgres
 
   router:
     if: inputs.validation_profile == 'full'
@@ -595,6 +591,60 @@ jobs:
       ref: ${{ inputs.target_ref }}
       ci: false
 
+  orm-sqlite-features:
+    if: inputs.validation_profile == 'full'
+    name: ORM opt-in SQLite features
+    needs: guard
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-orm-sqlite-features.yml
+    with:
+      ref: ${{ inputs.target_ref }}
+      ci: false
+
+  orm-backend-contracts:
+    if: inputs.validation_profile == 'full'
+    name: ORM PostgreSQL and SQL Server contracts
+    needs: guard
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-orm-backend-contracts.yml
+    with:
+      ref: ${{ inputs.target_ref }}
+      ci: false
+
+  orm-case-features:
+    if: inputs.validation_profile == 'full'
+    name: ORM snake-case naming
+    needs: guard
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-orm-case-features.yml
+    with:
+      ref: ${{ inputs.target_ref }}
+      ci: false
+
+  ai-mssql-parity:
+    if: inputs.validation_profile == 'full'
+    name: AI SQL Server parity lane
+    needs: guard
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-ai-mssql-parity.yml
+    with:
+      ref: ${{ inputs.target_ref }}
+      ci: false
+
+  ai-provider-tls:
+    if: inputs.validation_profile == 'full'
+    name: AI provider TLS selection
+    needs: guard
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-ai-provider-tls.yml
+    with:
+      ref: ${{ inputs.target_ref }}
+
   validate:
     if: inputs.validation_profile == 'full'
     name: Release validation complete
@@ -620,6 +670,11 @@ jobs:
       - router
       - router-msrv
       - schema-export
+      - orm-sqlite-features
+      - orm-backend-contracts
+      - orm-case-features
+      - ai-mssql-parity
+      - ai-provider-tls
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

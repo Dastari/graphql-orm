@@ -67,12 +67,16 @@ def jobs(text):
             for i, match in enumerate(matches) if match.start() > text.index("jobs:\n")}
 
 
-def inline_shared_lanes(text):
-    """Compare the commands a full lane runs, not the shared lane it calls."""
+def load_supply_chain():
     spec = importlib.util.spec_from_file_location(
         "workflow_supply_chain", ROOT / "scripts/check-workflow-supply-chain.py")
     supply_chain = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(supply_chain)
+    return supply_chain
+
+
+def inline_shared_lanes(text, supply_chain):
+    """Compare the commands a full lane runs, not the shared lane it calls."""
     for body in supply_chain.jobs(text).values():
         lane = supply_chain.effective_job(ROOT, body)
         require(lane is not None, "full lane calls an unreadable workflow")
@@ -86,11 +90,81 @@ def without_timeout(body):
     return re.sub(r"(?m)^    timeout-minutes: [0-9]+\n", "", body)
 
 
+def without_default_token(body):
+    # A calling job must state the read-only token that other jobs inherit from
+    # the workflow. Any other permission still differs from the qualified job.
+    return body.replace("    permissions:\n      contents: read\n", "", 1)
+
+
 # The qualified single ORM job now runs as these parallel jobs (#269).
 ORM_JOBS = ["orm", "orm-runtime-graphql", "orm-backends"]
 # Full-profile lanes added after the qualified snapshot. They have no qualified
 # counterpart; the scoped verification record lists them as unexecuted (#494).
-ADDED_FULL_JOBS = ["schema-export", "dependency-audit", "owned-postgres-complete", "ai-harnesses"]
+ADDED_FULL_JOBS = ["schema-export", "dependency-audit", "owned-postgres-complete", "ai-harnesses",
+                   "orm-sqlite-features", "orm-backend-contracts", "orm-case-features",
+                   "ai-mssql-parity", "ai-provider-tls"]
+# Reviewed changes to qualified lanes: (current text, qualified text). Each entry
+# adds verification or renames a test target; none removes a qualified command.
+REVIEWED_LANE_CHANGES = {
+    "s3-security": [
+        # Storage unit, core integration and doc tests with the S3 feature (#1090).
+        ("""      - name: Run S3 storage unit, core integration, and doc tests
+        run: |
+          cargo test -p graphql-orm-storage --locked --features local,s3 --lib --test storage_core
+          cargo test -p graphql-orm-storage --locked --features local,s3 --doc
+""", ""),
+    ],
+    "ai-postgres-parity": [
+        # The shared launcher runs the renamed durable_parity target and the
+        # effect guard, backup identity and database_parity_ tests (#847).
+        ("""    env:
+      CARGO_BUILD_JOBS: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+""", ""),
+        ("        run: scripts/run-owned-database-lanes.sh ai-postgres\n",
+         "        run: cargo test -p graphql-orm-ai --no-default-features --features postgres,provider-openai"
+         " --test postgres_parity --locked -- --test-threads=1\n"),
+    ],
+    "router": [
+        # The opt-in pqc feature's tests, Clippy and Rustdoc (#1471).
+        ("          cargo test -p graphql-orm-router --features pqc --locked\n", ""),
+        ("          cargo clippy -p graphql-orm-router --all-targets --features pqc --locked -- -D warnings\n", ""),
+        ('          RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-router --no-deps'
+         " --features pqc --locked\n", ""),
+    ],
+    "orm-security-sqlite": [
+        # Release coverage that only CI ran before (#1028).
+        ("""            current_authority hook_request_authority_agql authorization_mode authorized_pagination \\
+""", """            current_authority authorization_mode authorized_pagination \\
+"""),
+    ],
+    "orm-security-portable": [
+        # The same coverage for SQL Server (#1028).
+        ("""        include:
+          - backend: sqlite
+            targets: subscription_portable_authorization bounded_protected_scans
+          - backend: postgres
+            targets: subscription_portable_authorization bounded_protected_scans
+          # Other lanes run this target on SQLite and PostgreSQL only.
+          - backend: mssql
+            targets: subscription_portable_authorization bounded_protected_scans authorized_page_context_binding
+""", "        backend: [sqlite, postgres, mssql]\n"),
+        ("${{ matrix.targets }}", "subscription_portable_authorization bounded_protected_scans"),
+    ],
+    "alternate-features": [
+        # The PostgreSQL backup round trip (#1028).
+        ("""      - name: Backup round trip on a test-owned PostgreSQL container
+        run: bash scripts/run-owned-database-lanes.sh backup-postgres
+""", ""),
+    ],
+}
+# Contract sources that moved after the qualified generator was published.
+MOVED_CONTRACT_SOURCES = {
+    # Split into submodules (#1285 and #1173).
+    "crates/graphql-orm-ai/src/persistence.rs": "crates/graphql-orm-ai/src/persistence/schema_module.rs",
+    "crates/graphql-orm-ai-tool-profiles/src/query_plans.rs": "crates/graphql-orm-ai-tool-profiles/src/query_plans/mod.rs",
+}
 # The qualified publisher is split into a read-only bundle job, which runs every
 # step that compiles or interprets code, and a publisher that holds the write,
 # OIDC and attestation permissions and runs only verification, attestation,
@@ -241,6 +315,12 @@ def check_orm_split(old, new):
     expected[expected.index(old_case)] = (
         "GRAPHQL_ORM_FIELD_CASE=PascalCase GRAPHQL_ORM_ARGUMENT_CASE=snake_case "
         "cargo test -p graphql-orm --no-default-features --features sqlite --test federation_entity_keys_case_features --locked")
+    # Standalone test binaries joined shared harnesses with the same tests (#1011).
+    # SQLite runtime coverage gained the format tests that CI ran (#1028).
+    expected = [line.replace("--test migration_apply --test legacy_migration_history", "--test migration_apply_contracts")
+                .replace("--test federation_entity_keys_mssql", "--test mssql_federation_contracts")
+                .replace("--test runtime_operation_assurance -- ", "--test runtime_operation_assurance --test runtime_graphql_formats -- ")
+                for line in expected]
     # The shared fixture harness only enables its cross-crate relations
     # module in this PostgreSQL lane. Record and query IR tests run together.
     expected = [line.replace("--test cross_crate_relations_fixture", "--test cross_crate_fixtures")
@@ -282,7 +362,13 @@ def check_msrv_expansion(current, previous, script):
 def main():
     workflow = (ROOT / ".github/workflows/release.yml").read_text()
     old = jobs(source(QUALIFIED, ".github/workflows/release.yml").decode())
-    new = jobs(inline_shared_lanes(workflow))
+    supply_chain = load_supply_chain()
+    new = jobs(inline_shared_lanes(workflow, supply_chain))
+    for name in EXCLUDED_JOBS:
+        require(name in new, f"full lane is missing from release.yml: {name}; restore it, or record its "
+                "reviewed removal in scripts/replay_release.py")
+    require(sorted(ADDED_FULL_JOBS) == sorted(supply_chain.LANE_COMMANDS),
+            "LANE_COMMANDS in check-workflow-supply-chain.py must name the commands of every added full lane")
     require("default: full\n" in workflow and "- replay-scoped-positive-v1\n" in workflow,
             "full profile must remain the default")
     # Every original matrix command, provider enumeration, failure/skip rule,
@@ -313,6 +399,9 @@ def main():
 """
             require(current in body, "receiver admission security gate is required")
             body = body.replace(current, "", 1)
+        for current, previous in REVIEWED_LANE_CHANGES.get(name, []):
+            require(body.count(current) == 1, f"reviewed lane change is missing: {name}: {(current.split(chr(10))[0]).strip()}")
+            body = body.replace(current, previous, 1)
         if name == "sqlserver-security":
             previous = """      - name: Verify TLS, writes, and retained query notifications on owned servers
         run: cargo test -p graphql-orm --locked --no-default-features --features mssql --test mssql_tls --test mssql_writes --test mssql_notifications -- --ignored --test-threads=1
@@ -349,7 +438,8 @@ def main():
                 "cargo test -p graphql-orm-router --locked",
             ]), "full router tests must remain at the workspace minimum compiler")
             body = old[name]
-        require(without_timeout(body).rstrip() == without_timeout(old[name]).rstrip(),
+        require(without_default_token(without_timeout(body)).rstrip()
+                == without_default_token(without_timeout(old[name])).rstrip(),
                 f"full profile changed: {name}")
     check_orm_split(old, new)
     validate = new["validate"].replace("    if: inputs.validation_profile == 'full'\n", "", 1)
@@ -399,7 +489,11 @@ def main():
     require("verification" not in first, "default full manifest shape changed")
     original = types.ModuleType("original_release_manifest")
     original.__file__ = str(ROOT / "scripts/generate-release-manifest.py")
-    exec(compile(source(QUALIFIED, "scripts/generate-release-manifest.py"), original.__file__, "exec"), original.__dict__)
+    generator = source(QUALIFIED, "scripts/generate-release-manifest.py").decode()
+    for previous, current in MOVED_CONTRACT_SOURCES.items():
+        require(f'"{previous}"' in generator, f"qualified generator does not read {previous}")
+        generator = generator.replace(f'"{previous}"', f'"{current}"')
+    exec(compile(generator, original.__file__, "exec"), original.__dict__)
     require(first == original.build_manifest("workspace-2000.01.01.1", "HEAD", False)
             and module.render_notes(first) == original.render_notes(first),
             "default full manifest or notes changed from released generator")
