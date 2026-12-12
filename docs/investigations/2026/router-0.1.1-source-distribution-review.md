@@ -47,12 +47,17 @@ CycloneDX 1.5 source-crate inventories were regenerated with
 `cargo-cyclonedx` 0.5.9, the same fixed `SOURCE_DATE_EPOCH`, the router
 manifest, and explicit default and `auth-agql` lanes:
 
-- [default feature inventory](evidence/graphql-orm-router-0.1.1-default.cdx.json)
+- [default feature inventory](evidence/graphql-orm-router-0.1.1-default.cdx.json.gz)
   contains 636 components including the router and has SHA-256
   `4816b34fe19e3c703c60108990892e5e468cdbd57ba806fc4086d222c6a5526f`;
-- [`auth-agql` inventory](evidence/graphql-orm-router-0.1.1-auth-agql.cdx.json)
+- [`auth-agql` inventory](evidence/graphql-orm-router-0.1.1-auth-agql.cdx.json.gz)
   contains 668 components including the router and has SHA-256
   `1e0d45514b9501caf498b971461f4bda206ed6fb81fedd7c82b95107a3566281`.
+
+The inventories are stored gzip-compressed (`gzip -n -9`). Every SHA-256 above
+is of the uncompressed bytes, which `gzip -dc` reproduces exactly; see
+[`SHA256SUMS`](evidence/SHA256SUMS) for the checksum manifest and the
+[evidence note](README.md#compressed-evidence).
 
 Because the dependency closure is unchanged, the license, native-component,
 notice, and vulnerability dispositions in the accepted
