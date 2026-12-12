@@ -1,14 +1,22 @@
 ---
 title: Date-time dependency exit plan
 kind: plan
-status: active
+status: archived
 owner: workspace-maintainers
-last_reviewed: 2026-11-28
-review_by: 2027-02-17
+last_reviewed: 2026-12-11
+review_by: none
 supersedes: []
 ---
 
 # Date-time dependency exit
+
+> **Archived 2026-12-11.** The workspace-owned work in this plan is finished:
+> Phase 1 (#906, #957) and Phase 2 (#973) are in `main`. What remains waits on a
+> `hive-router` release that drops `chrono`, `chrono-tz` and `humantime`, and on
+> an optional later maintainer decision to retire the ORM `chrono` feature.
+> The three RustSec exceptions in `dependency-audit-dispositions.json` track
+> that wait; see the [final checkpoint](#final-checkpoint-archived-2026-12-11).
+> The text below is the plan as last maintained, kept as evidence.
 
 Plan for [#768](https://github.com/Dastari/graphql-orm/issues/768).
 On 2026-09-14 RustSec marked `chrono` (RUSTSEC-2026-0543), `chrono-tz`
@@ -507,16 +515,53 @@ Acceptance gates:
 - This plan moves to `docs/plans/completed/` with status `accepted` and the
   final evidence, once all three are retired.
 
-## Current checkpoint
+## Final checkpoint (archived 2026-12-11)
 
-ORM/macros 0.247.0 qualifies Phase 2 on `next/breaking`. The ORM uses
-`time` 0.3 for calendar arithmetic, runtime and backup timestamps, and SQL
-Server codecs. The engine uses Gregorian cycles to represent the previously
-accepted extended years with the normal `time` range. Generated `time` host
-fields retain the portable range checks from Phase 1.
+Verified against `origin/main` 0019a6753 (graphql-orm 0.325.0) by reading
+source and the tracked lockfiles. Nothing was built.
 
-The normal SQLite, PostgreSQL, and SQL Server trees omit chrono unless the
-host enables it. Eight router-free locks dropped chrono. The root lock
-still resolves chrono for optional host features, ORM differential tests,
-and Hive Router. The three router fixture and fuzz locks also retain it.
-The three dependency exceptions retain their 2027-02-17 review.
+**Landed.**
+
+- Phase 1, internal replacement (#906, #957): `time` 0.3 is a normal
+  dependency of `graphql-orm` (`crates/graphql-orm/Cargo.toml`), the ORM
+  `time` feature exists, and generated `time::OffsetDateTime` host fields are
+  an explicit per-field opt-in.
+- Phase 2, public API (#973): `chrono` is optional and only the ORM `chrono`
+  feature enables `sqlx/chrono` and `tiberius/chrono`. The `postgres` feature
+  and the workspace `tiberius` entry no longer enable chrono. `CalendarDate`
+  is in `crates/graphql-orm/src/temporal.rs`, `TemporalKind` is payload-free,
+  and the hidden re-export is now `#[cfg(feature = "chrono")] pub use chrono
+  as __chrono` rather than `graphql_orm::chrono`. The `MIGRATION.md` entry is
+  "Opt into chrono host fields (#768)".
+- Lockfiles: nine of the 13 tracked `Cargo.lock` files record no `chrono`,
+  `chrono-tz` or `humantime`. The four that still do are the root lock,
+  `crates/graphql-orm-router/fuzz`, and the `federation-end-to-end` and
+  `graphql-features` fixtures.
+
+**Not done, by design.**
+
+- Phase 3 and Phase 4 as written above did not run, and nothing is scheduled.
+  `chrono` still resolves in the root lock for three reasons: the ORM's
+  optional host feature, the ORM dev-dependencies and differential tests
+  (`crates/graphql-orm/Cargo.toml` `[dev-dependencies]`), and Hive Router.
+  Removing the ORM `chrono` feature needs a later breaking release and a
+  maintainer decision.
+
+**Waiting on an upstream release.**
+
+- `chrono-tz` 0.10.4 is reached only through `vrl`. `humantime` 2.4.0 is
+  reached through `hive-router`, `hive-console-sdk`, `humantime-serde` and
+  `object_store`. `chrono` also comes in through `hive-router`, `vrl`,
+  `object_store`, `opentelemetry-stdout`, `syslog_loose` and `serde_with`.
+  All of that sits under `graphql-orm-router`'s pin `hive-router = "=0.2.19"`.
+  The plan recorded on 2026-11-22 that `hive-router` 0.3.19 still depends on
+  these crates, so a bump alone does not clear them.
+- Tracked by three entries in `dependency-audit-dispositions.json`, all with
+  `review_by` 2027-02-17:
+  `RUSTSEC-2026-0543:chrono:0.4.45`, `RUSTSEC-2026-0555:chrono-tz:0.10.4` and
+  `RUSTSEC-2026-0542:humantime:2.4.0`.
+  The central table is `docs/reference/dependency-security-disposition.md`.
+  `scripts/check-dependency-audit.py` rejects a stale row, so each row is
+  removed in the same change that drops its last lock entry. On the review
+  date, check the `hive-router` release notes and renew each exception that
+  still appears in a tracked lock.

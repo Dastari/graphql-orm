@@ -17,7 +17,6 @@ supersedes: []
 - [AI production readiness](active/ai-production-readiness/README.md)
 - [AI harness control plane and usage rollups](active/ai-harness-control-plane/README.md)
 - [Changed stream replay](active/changed-stream-replay/README.md)
-- [Date-time dependency exit](active/date-time-dependency-exit/README.md)
 - [Documentation experience](active/documentation-experience/README.md)
 
 ## Backlog

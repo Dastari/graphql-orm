@@ -35,12 +35,17 @@ explicit default and `auth-agql` feature lanes. These inventories deliberately
 include build and development components, making them broader than the
 normal-and-build runtime closures:
 
-- [default feature inventory](evidence/graphql-orm-router-0.1.0-default.cdx.json)
+- [default feature inventory](evidence/graphql-orm-router-0.1.0-default.cdx.json.gz)
   contains 636 components including the router and has SHA-256
   `cfe67b0edaa4d5f7405702397fe04e89591132a0ffd902fe795d1a8928871419`;
-- [`auth-agql` inventory](evidence/graphql-orm-router-0.1.0-auth-agql.cdx.json)
+- [`auth-agql` inventory](evidence/graphql-orm-router-0.1.0-auth-agql.cdx.json.gz)
   contains 668 components including the router and has SHA-256
   `00b5b57b00a9dae439ba0e91888dfe2ccd66bbad6830742590e77a1861c7a42a`.
+
+The inventories are stored gzip-compressed (`gzip -n -9`). Every SHA-256 above
+is of the uncompressed bytes, which `gzip -dc` reproduces exactly; see
+[`SHA256SUMS`](evidence/SHA256SUMS) for the checksum manifest and the
+[evidence note](README.md#compressed-evidence).
 
 The corresponding normal-and-build dependency trees contain 611 and 642
 unique package/version nodes. The default inventory has declared license
