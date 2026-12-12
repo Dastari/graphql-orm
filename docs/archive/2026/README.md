@@ -16,6 +16,7 @@ ledgers, migration prompts, provider roadmaps, and agent briefs retained by the
 the [documentation index](../../README.md) links authoritative material.
 
 - [Consumer monorepo migration prompt](consumer-monorepo-migration-agent-prompt.md)
+- [Date-time dependency exit plan (#768)](date-time-dependency-exit-plan.md)
 - [Documentation disposition inventory](documentation-disposition-inventory.md)
 - [Frozen dependency review evidence, 2026-10-15](dependency-review-2026-10-15/README.md)
 - [Native SMB host-integration brief](native-smb-integration-brief.md)
