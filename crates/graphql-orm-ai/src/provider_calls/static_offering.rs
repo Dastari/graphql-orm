@@ -1,5 +1,15 @@
 //! Verified cleanup and fresh-thread installation of an original static subset.
-use super::*;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use tokio::sync::Mutex;
+
+use crate::orm_support::heap_future;
+use crate::{
+    AiBudgetReservationRequest, AiEgressCapability, AiError, AiProviderCallExecutor,
+    AiProviderCallPlan, AiProviderCallResult, AiRunLease, ModelInputBlock,
+};
 
 impl AiProviderCallPlan {
     pub(super) fn offering_fingerprint(&self) -> String {

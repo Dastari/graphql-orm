@@ -10,6 +10,25 @@ supersedes: []
 
 # Migration Guide
 
+## 0.402.0 to 0.424.0: internal module decomposition of `provider_calls` (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, feature gates, provider disclosure
+and egress checks, budget reservation, tool dispatch, and persistence schemas are
+unchanged (`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- `src/provider_calls.rs` (20,326 -> 40 lines) is now a thin Rust 2018+ module
+  root with explicit re-exports and private submodules under
+  `src/provider_calls/`:
+  `dispatch/{live,retention,turn}`,
+  `dynamic_tools/{delivery,execution,respond,responder}`, `egress`, `executor`,
+  `limits`, `plan/{accessors,construction,predicates,types}`,
+  `plan_tools/{capability_surface,classified_plans,read_plans,rule_usage,supervised_plans}`,
+  `result/{checkpoint,continuation,provider_session,types}`,
+  `retained_turn/{active,finish,lifecycle,prepare}`, `usage`, and
+  `withheld_replay`.
+  Items moved unchanged, and no visibility widens beyond `provider_calls`.
+
 ## 0.401.0 to 0.402.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature

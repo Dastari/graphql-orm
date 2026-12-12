@@ -36,13 +36,14 @@ mod tool_media_disabled_tests;
 mod tool_media_tests;
 mod withheld_replay_tests;
 
+use std::collections::BTreeSet;
 use std::sync::{
-    RwLock,
+    Arc, RwLock,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use agql_auth::{
-    AccessTokenMetadata, AuthPrincipal, AuthUser, CurrentPrincipalResolver, FixedClock,
+    AccessTokenMetadata, AuthPrincipal, AuthUser, Clock, CurrentPrincipalResolver, FixedClock,
     ResolvedPrincipal, SessionContext, SystemClock,
 };
 use async_trait::async_trait;
@@ -66,8 +67,16 @@ use graphql_orm::prelude::{GraphQLEntity, GraphQLOperations};
 use serde_json::json;
 use sha2::Digest;
 use time::{Duration, OffsetDateTime};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use super::dispatch::{
+    LiveProviderPoll, lease_after_delay, next_live_provider_event, retain_provider_event,
+};
+#[cfg(any(feature = "provider-codex-app-server", feature = "provider-grok-acp"))]
+use super::dynamic_tools::DynamicToolResponder;
+#[cfg(feature = "tool-media-image")]
+use super::tool_media::validate_combined_media_batch;
 use super::*;
 use crate::orm_runs::{
     PreparedCoordinatorCheckpoint, PreparedCoordinatorCheckpointTool, coordinator_checkpoint_hash,

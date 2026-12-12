@@ -10,6 +10,31 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.424.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes `src/provider_calls.rs` (20,326 -> 40 lines) into a
+  thin Rust 2018+ module root with explicit re-exports (no glob re-exports, no
+  `mod.rs`) and cohesive private submodules under `src/provider_calls/`:
+  `dispatch/{live,retention,turn}`,
+  `dynamic_tools/{delivery,execution,respond,responder}`, `egress`, `executor`,
+  `limits`, `plan/{accessors,construction,predicates,types}`,
+  `plan_tools/{capability_surface,classified_plans,read_plans,rule_usage,supervised_plans}`,
+  `result/{checkpoint,continuation,provider_session,types}`,
+  `retained_turn/{active,finish,lifecycle,prepare}`, `usage`, and
+  `withheld_replay`.
+  The existing `static_offering`, `tool_media`, and `tool_source_delivery`
+  submodules keep their bodies and only replace `use super::*` with explicit
+  imports. Inline tests move to `tests.rs`, 20 new files under `tests/`,
+  `plan/frozen_tool_surface_budget_tests`, and the `plan` and `result`
+  `test_support` files; the existing test files are unchanged.
+  Every item is a pure move: no function was split and no helper was extracted.
+  Three doc links now name the target item's crate path.
+  No visibility widens beyond `provider_calls`, and there are no public Rust API,
+  SemVer, GraphQL SDL, feature-gate, disclosure, budget, tool-dispatch,
+  persistence, or behavioral changes.
+  [Migration](MIGRATION.md#04020-to-04240-internal-module-decomposition-of-provider_calls-506)
+
 ## Unreleased - 0.402.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

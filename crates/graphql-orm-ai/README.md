@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.424.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
+splits the internal `provider_calls` module into a thin Rust 2018+ module root and
+cohesive private submodules. Items moved unchanged, with no visibility widened
+beyond `provider_calls` and no public Rust API, GraphQL SDL, disclosure, budget,
+persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#04020-to-04240-internal-module-decomposition-of-provider_calls-506).
+
 AI 0.402.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
 splits six more oversized internal modules (`orm_proposals`,
 `providers/ollama`, `entity_references`, `tools`, `providers/chat_completions`,
