@@ -10,6 +10,83 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.404.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes five more oversized modules into thin Rust 2018+
+  module roots with explicit visibility-preserving re-exports (no glob
+  re-exports, no `mod.rs`) and cohesive private submodules:
+  - `src/orm_coordinator.rs` (6,420 -> 32 lines): 10 private production submodules (`admission`, `boundaries`, `checkpoints`, `coordinator`, `dynamic_tools`, `execution`, `heartbeat`, `lifecycle`, `plan`, `types`) and an SQLite-gated `tests` submodule with 4 support (`fixtures`, `planners`, `providers`, `services`) and 5 test (`adoption`, `chat`, `dynamic_tools`, `retained_sessions`, `tool_loop`) submodules under `src/orm_coordinator/`; the existing `src/orm_coordinator_heartbeat_tests.rs` is untouched.
+  - `src/providers/openai.rs` (5,894 -> 38 lines): 8 private production submodules (`background`, `config`, `deletion`, `dispatch`, `normalizer`, `provider`, `request`, `transport`) and 8 `#[cfg(all(test, feature = "provider-openai-core"))]` test submodules (`tests_background`, `tests_deletion`, `tests_dns`, `tests_entity_references`, `tests_normalizer`, `tests_request`, `tests_streaming`, `tests_support`) under `src/providers/openai/`.
+  - `src/orm_tools.rs` (5,929 -> 187 lines): 16 private production submodules (`application_service`, `approval_request`, `approved_execution`, `approved_prepare`, `broker_disclosure`, `broker_failure` with its `broker_correction_tests`, `broker_metadata`, `call_context`, `call_outcomes`, `call_validation`, `capability_broker`, `consequential_service`, `native_approval`, `read_only`, `unapproved_execution`, `unapproved_request`) under `src/orm_tools/` beside the unchanged `brokered`, `media`, `native_preflight` and `task_context`; the root keeps the two service structs and the private phase-data structs.
+  - `src/orm_runs.rs` (12,382 -> 65 lines): 11 private production submodules, eight of which have nested submodules (30 in total), under `src/orm_runs/` (`approval_handoff/{claim,reconcile}`, `approvals/{consume,request}`, `checkpoints/{adoption,context,coordinator,provider_output}`, `dependents/{approvals,candidates,close,dispatch,quarantine}`, `events/{metadata,proposal,stream_events,terminal,ui_intent}`, `fencing`, `lifecycle/{claim,completion,lease,service}`, `prepared`, `recovery/{budget_settlement,classification,filtering,lease_recovery,progress}`, `tool_calls/{finish,native_approvals,start}`, `types`) and `#[cfg(test)]` test submodules (`checkpoint_parity`, `tests_support`, `tests_completion`, `tests_lifecycle`, `tests_native_approvals`, `tests_native_checkpoints`, `tests_recovery`, `tests_recovery_policy`); the existing `native_checkpoints` and `tool_media` submodules keep their bodies and only replace `use super::*` with explicit imports.
+  - `src/orm_approvals.rs` (6,139 -> 29 lines): 11 private production submodules (`binding`, `consume`, `context`, `decisions`, `limits`, `outcomes`, `request`, `service`, `wait_policy`, `wait_reconciliation`, `wait_snapshot`) and a `#[cfg(all(test, feature = "sqlite"))]` `unit_tests` submodule with 8 test files (`access`, `lifecycle`, `listing`, `principals`, `restore`, `support`, `wait_closure`, `wait_reconciliation`) under `src/orm_approvals/`.
+  Edits beyond pure moves (no function was split, merged or rewritten, and no
+  helper was extracted, in any of the five modules; compile, Clippy and tests
+  are covered by CI, not by the reviews):
+  - Import paths: each new file imports what it needs (the `orm_tools`
+    submodules and the `orm_coordinator` test modules use `use super::*;`, like
+    the existing `orm_tools` submodules), `orm_coordinator` imports the
+    private `AiReadOnlyAgentRunOutcome` variants explicitly, and the existing
+    `orm_runs::native_checkpoints` and `orm_runs::tool_media` replace
+    `use super::*` with explicit imports (their bodies are unchanged).
+  - `pub(super)` (scoped to the module's own tree) on items, methods, fields
+    and test helpers that sibling submodules now share, in all five modules
+    (`pub(in crate::orm_runs)` where a deeper submodule shares an item);
+    old `pub(super)` items in `providers/openai` are now
+    `pub(in crate::providers)`, which is the same scope. `map_protection` in
+    `orm_approvals` is `pub(crate)` in `binding.rs` and re-exported
+    `pub(super)` from the root, so its effective visibility is unchanged.
+  - Doc-link targets: one rustdoc link in `OpenAiFileDeletionService::new`
+    gained an explicit `super::OpenAiProvider` target, three private `orm_runs`
+    doc links (`classify_expired_lease`, `close_run_dependents` and
+    `expire_open_approvals_of_run`) now name the target's path, and two
+    `#[cfg(doc)] use` lines in `orm_approvals` keep existing intra-doc links
+    resolving.
+  - `orm_runs`: `PROVIDER_SESSION_EVENT_METADATA_FORMAT` keeps its
+    `pub(crate)` marker but is no longer re-exported from the module root
+    inside the crate (nothing outside `events/metadata.rs` uses it, and an
+    unused re-export fails warnings-denied Clippy).
+  - Paths that changed with the move: the `orm_coordinator` heartbeat
+    `include!` path gained `../`, `providers/openai` uses `super::super::http::`
+    and `super::super::endpoint::` (rustfmt then braced four
+    `echoed_model_matches` closure bodies), and the test-only
+    `serialize_fixture_request` fixture now sits in an `impl` block in
+    `tests_support` and calls `context(..)` instead of `tests::context(..)`.
+  - Test layout: `orm_coordinator` test items lost one indentation level, and
+    `broker_correction_tests` now lives at
+    `orm_tools::broker_failure::broker_correction_tests`; the `orm_tools` test
+    filter still selects all four tests.
+  - `OpenAiProvider`'s inherent `impl` is two production blocks (`provider`,
+    `request`) and `AiReadOnlyAgentCoordinator`'s is four, because each
+    spans several files.
+  The stale `operation_signature` comment in
+  `examples/capability_context_benchmark.rs` now names
+  `orm_tools/broker_metadata.rs`.
+  Log targets: `tracing` events and spans without an explicit `target:` report
+  the module path of the file that holds them, so after this change they name
+  the new submodule instead of the module root. Three modules contain such
+  events: `orm_runs` (the two `claim_next` `tracing::warn!` events) now report
+  `graphql_orm_ai::orm_runs::lifecycle::claim` instead of
+  `graphql_orm_ai::orm_runs`; `orm_coordinator` (the `initial_plan_phase_invalid`
+  warning) reports `graphql_orm_ai::orm_coordinator::execution` instead of
+  `graphql_orm_ai::orm_coordinator`; and `orm_supervised_coordinator` (the
+  `supervised_initial_plan_phase_invalid` warning, from Merge Train 46's
+  decomposition in 0.403.0) reports
+  `graphql_orm_ai::orm_supervised_coordinator::lifecycle` instead of
+  `graphql_orm_ai::orm_supervised_coordinator`. Filters that match by crate or
+  module prefix (for example `graphql_orm_ai::orm_runs=warn`) still match;
+  only a filter on an exact module path needs updating. None of
+  `providers/openai`, `orm_tools`, `orm_approvals`, or the other nine modules
+  decomposed in 0.403.0 emits `tracing` events or spans, so their targets are
+  unchanged. This stays **No action** for hosts that filter by crate or module
+  prefix.
+  No effective visibility widened, and no public Rust API, SemVer, GraphQL SDL,
+  serde, feature-gate, authorization, credential, egress, TLS/SSRF, streaming,
+  approval-decision, lease or heartbeat ordering, persistence, or behavioral
+  changes.
+  [Migration](MIGRATION.md#04030-to-04040-internal-module-decomposition-506)
+
 ## Unreleased - 0.403.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
