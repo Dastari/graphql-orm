@@ -82,6 +82,10 @@ impl Default for AiOpenAiBackgroundReconciliationWindows {
 ///
 /// The maximum retry delay is also how long claims and expiry leave a
 /// submission with a stored defect alone before they check it again.
+///
+/// Give every worker of one store the same limits. A submission with more
+/// retries than a worker allows is a stored defect to that worker, which
+/// postpones it for all of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AiOpenAiBackgroundReconciliationLimits {
     pub(in crate::orm_background) lease_ttl: Duration,
@@ -133,8 +137,9 @@ impl AiOpenAiBackgroundReconciliationLimits {
         self.lease_ttl
     }
 
-    /// Returns the maximum submissions without a known defect that one claim or
-    /// expiry pass considers. It considers at most as many postponed ones.
+    /// Returns the maximum submissions without an earlier failure that one claim
+    /// or expiry pass considers. It considers at most as many that failed an
+    /// earlier check and are due for another.
     pub const fn maximum_candidate_scan(&self) -> usize {
         self.maximum_candidate_scan
     }

@@ -77,7 +77,10 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   others: claims and expiry postpone it, audit it once as
   `postpone_provider_background_reconciliation` and go on. Alert on that action.
   `close_expired` now needs a live runtime epoch and closes each submission in
-  its own transaction. Claims take the longest-due submission, expiry the oldest
+  its own transaction. It also closes the run of a session that was archived or
+  deleted meanwhile, so retention can purge the deleted session, and a restore
+  closes open submissions with their runs. On SQL Server, run the one-time
+  `UPDATE` in the guide. Claims take the longest-due submission, expiry the oldest
   deadline, and run-checkpoint retention the oldest checkpoint first. The
   migration also adds two defaulted columns and three indexes to
   `graphql_orm_ai_provider_background_submissions`.

@@ -23,6 +23,16 @@ use crate::{
     AiSessionWakeup, classify_run_retry,
 };
 
+/// Whether a session in this state still takes the terminal event of a run. A
+/// session that is being deleted does, so that retention can purge it.
+pub(crate) fn session_accepts_terminal_event(session: &AiSessionRecord) -> bool {
+    match session.state.as_str() {
+        "active" | "archived" => session.deleted_at.is_none(),
+        "deleting" => session.deleted_at.is_some(),
+        _ => false,
+    }
+}
+
 /// Loads and validates the session a terminal run event is written to.
 ///
 /// The outer error is operational (a read failed or was refused). The inner
@@ -51,15 +61,10 @@ pub(crate) async fn terminal_event_session(
     else {
         return Ok(Err(OrmPublicError::not_found()));
     };
-    let valid_session_state = match session.state.as_str() {
-        "active" | "archived" => session.deleted_at.is_none(),
-        "deleting" => session.deleted_at.is_some(),
-        _ => false,
-    };
     if run.id.is_nil()
         || run.lease_generation <= 0
         || session.id != run.session_id
-        || !valid_session_state
+        || !session_accepts_terminal_event(&session)
         || session.owner_principal_kind != expected_principal_kind
         || session.owner_subject != principal_reference.subject
         || session.scope_kind.trim().is_empty()

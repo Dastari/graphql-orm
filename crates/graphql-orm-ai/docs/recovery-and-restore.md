@@ -439,10 +439,25 @@ After any restore, stop every worker and writer, then:
      generation incremented, and its terminal run event appended. Nothing is
      requeued, so work that ran after the backup is not repeated
      automatically;
+   - moves every open provider background submission (`prepared`,
+     `waiting_provider` or `reconciling`) to `recovery_required`, with the same
+     error code as the runs and an
+     `ai.provider_background_submission.recovery_required` audit event. A
+     submission is bound to the attempt and lease generation that the previous
+     step changed, so it could never be claimed or expired again. The provider
+     response is not retrieved, and the budget reservation stays uncertain. At
+     most `maximum_runs` submissions may be open;
    - verifies that no reusable approval, unrevoked consent or held lease
      remains; and
    - records a `restore_closed` epoch with the facts and plan digests and
      redacted closure counts. It is never live.
+
+   Releases before AI 0.407.0 left those submissions open. After such a
+   restore, each one is audited once as
+   `postpone_provider_background_reconciliation` and stays open. Cancel its run,
+   which the owner of an active or archived session can do, or stop the workers
+   and repeat this procedure: it closes these submissions too, but also every
+   run that is open by then.
 
    A repeat call that finds nothing to change returns the existing closure
    epoch instead of recording another. Exceeding a bound aborts the

@@ -2,6 +2,7 @@
 
 use graphql_orm::graphql::filters::StringFilter;
 
+use super::super::defect::PassFailures;
 use super::super::queue::{QueueCandidate, QueuePass};
 use super::*;
 use crate::AiError;
@@ -11,7 +12,7 @@ const POSTPONED: &str = "postpone_provider_background_reconciliation";
 const CLAIM_INVALID: &str = "background_submission_claim_invalid";
 const EXPIRY_INVALID: &str = "background_submission_expiry_invalid";
 /// Far enough ahead that no test reaches it by waiting for another check.
-const LATER: i64 = NOW + 100_000;
+pub(super) const LATER: i64 = NOW + 100_000;
 
 /// A stored defect of one submission.
 #[derive(Clone, Copy, Debug)]
@@ -23,6 +24,8 @@ enum Defect {
     MissingSession,
     UnreadablePrincipal,
     ArchivedSession,
+    /// Purged: it takes no further events.
+    DeletedSession,
     SupersededAttempt,
     ReleasedBudget,
     MissingEgress,
@@ -48,18 +51,24 @@ impl Defect {
         Self::Identity,
         Self::MissingSession,
         Self::UnreadablePrincipal,
-        Self::ArchivedSession,
+        Self::DeletedSession,
         Self::SupersededAttempt,
         Self::ReleasedBudget,
         Self::MissingEgress,
         Self::BrokenStream,
     ];
+
+    /// Whether the pass can prove the defect. SQL Server reports no state of its
+    /// row security, so there a row that was not found may be hidden.
+    fn is_proved(self) -> bool {
+        !(cfg!(feature = "_mssql") && matches!(self, Self::MissingSession | Self::MissingEgress))
+    }
 }
 
 impl Queue {
     /// Seeds a due submission that waits `due` seconds already, with its
     /// deadline at `deadline`.
-    async fn seed_due(&self, due: i64, deadline: i64) -> Seeded {
+    pub(super) async fn seed_due(&self, due: i64, deadline: i64) -> Seeded {
         let seeded = self.seed().await;
         self.set_times(
             &seeded,
@@ -73,7 +82,7 @@ impl Queue {
         seeded
     }
 
-    async fn set_submission(&self, seeded: &Seeded, assignment: &str) {
+    pub(super) async fn set_submission(&self, seeded: &Seeded, assignment: &str) {
         self.execute(&format!(
             "UPDATE {SUBMISSIONS} SET {assignment} WHERE submission_key = '{}'",
             seeded.submission_key
@@ -82,7 +91,7 @@ impl Queue {
     }
 
     /// Runs `statement` on the row that `seeded` names in `column`.
-    async fn change_linked(&self, seeded: &Seeded, column: &str, statement: &str) {
+    pub(super) async fn change_linked(&self, seeded: &Seeded, column: &str, statement: &str) {
         self.execute(&format!(
             "{statement} WHERE id = (SELECT {column} FROM {SUBMISSIONS} \
              WHERE submission_key = '{}')",
@@ -135,6 +144,10 @@ impl Queue {
                 "session_id",
                 "UPDATE graphql_orm_ai_sessions SET state = 'archived'",
             ),
+            Defect::DeletedSession => (
+                "session_id",
+                "UPDATE graphql_orm_ai_sessions SET state = 'deleted', deleted_at = 1800000000",
+            ),
             Defect::BrokenStream => (
                 "session_id",
                 "UPDATE graphql_orm_ai_sessions SET stream_head = -1",
@@ -152,7 +165,16 @@ impl Queue {
     }
 
     /// Reason and actor of every postponement audited for `seeded`.
-    async fn postponements(&self, seeded: &Seeded) -> Vec<(String, String)> {
+    pub(super) async fn postponements(&self, seeded: &Seeded) -> Vec<(String, String)> {
+        self.audits(seeded, POSTPONED).await
+    }
+
+    /// Reason and actor of every audit of `action` for `seeded`.
+    pub(super) async fn audits(
+        &self,
+        seeded: &Seeded,
+        action: &'static str,
+    ) -> Vec<(String, String)> {
         let reference = seeded.id.to_string();
         self.database
             .transaction(TransactionMode::Default, |tx| {
@@ -160,7 +182,7 @@ impl Queue {
                     tx.query::<AiAuditEventRecord>()
                         .filter(AiAuditEventRecordWhereInput {
                             action: Some(StringFilter {
-                                eq: Some(POSTPONED.to_owned()),
+                                eq: Some(action.to_owned()),
                                 ..Default::default()
                             }),
                             ..Default::default()
@@ -177,10 +199,36 @@ impl Queue {
             .filter(|audit| audit.resource_reference == reference)
             .map(|audit| {
                 assert_eq!(audit.resource_kind, "ai_provider_background_submission");
-                assert_eq!(audit.outcome, "failed");
+                let outcome = if action == POSTPONED {
+                    "failed"
+                } else {
+                    "recovery_required"
+                };
+                assert_eq!(audit.outcome, outcome);
                 (audit.reason_code, audit.actor_subject)
             })
             .collect()
+    }
+
+    /// Asserts what a pass that failed with `defect` left behind: a postponed
+    /// and audited submission, or one that only moved behind the others.
+    async fn assert_set_aside(
+        &self,
+        defect: Defect,
+        seeded: &Seeded,
+        before: &AiProviderBackgroundSubmissionRecord,
+        audit: (&str, &str),
+    ) {
+        let (examine_after, audits) = if defect.is_proved() {
+            (
+                NOW + RETRY_DELAY,
+                vec![(audit.0.to_owned(), audit.1.to_owned())],
+            )
+        } else {
+            (NOW, Vec::new())
+        };
+        self.assert_postponed(seeded, before, examine_after).await;
+        assert_eq!(self.postponements(seeded).await, audits, "{defect:?}");
     }
 
     /// Asserts that only the postponement columns of `before` changed.
@@ -203,7 +251,7 @@ impl Queue {
         );
     }
 
-    async fn run_state(&self, seeded: &Seeded) -> String {
+    pub(super) async fn run_state(&self, seeded: &Seeded) -> String {
         let run_id = self.submission(seeded.id).await.run_id;
         AiRunRecord::find_by_id(&self.database, &run_id)
             .await
@@ -213,7 +261,7 @@ impl Queue {
     }
 }
 
-async fn claimed(
+pub(super) async fn claimed(
     service: &OrmAiOpenAiBackgroundReconciliationService,
     worker: &str,
 ) -> Option<Uuid> {
@@ -245,16 +293,17 @@ async fn database_parity_background_claim_passes_every_defective_older_submissio
     assert_eq!(claimed(&service, "reconciler").await, Some(valid[0].id));
     for (defect, seeded, before) in &defective {
         queue
-            .assert_postponed(seeded, before, NOW + RETRY_DELAY)
+            .assert_set_aside(*defect, seeded, before, (CLAIM_INVALID, "reconciler"))
             .await;
-        assert_eq!(
-            queue.postponements(seeded).await,
-            [(CLAIM_INVALID.to_owned(), "reconciler".to_owned())],
-            "{defect:?}"
-        );
     }
     assert_eq!(claimed(&service, "reconciler").await, Some(valid[1].id));
-    assert_eq!(claimed(&service, "reconciler").await, None);
+    // Postponed submissions are not due again yet, but refused ones are.
+    let rest = service.claim_next("reconciler").await;
+    if Defect::CLAIM.into_iter().all(Defect::is_proved) {
+        assert!(rest.expect("the claim pass should succeed").is_none());
+    } else {
+        assert!(matches!(rest, Err(AiError::PersistenceFailed)));
+    }
 }
 
 #[tokio::test]
@@ -274,30 +323,35 @@ async fn database_parity_background_expiry_passes_every_defective_older_submissi
     ];
 
     let service = queue.service(64);
-    assert_eq!(
-        service.close_expired().await.expect("expiry should run"),
-        valid.len()
-    );
+    let all_proved = Defect::EXPIRY.into_iter().all(Defect::is_proved);
+    let assert_pass = |outcome: Result<usize, AiError>, closed: usize| {
+        if all_proved {
+            assert_eq!(outcome.expect("expiry should run"), closed);
+        } else {
+            assert!(matches!(outcome, Err(AiError::PersistenceFailed)));
+        }
+    };
+    assert_pass(service.close_expired().await, valid.len());
     for seeded in &valid {
         assert_eq!(queue.submission(seeded.id).await.state, "recovery_required");
     }
     for (defect, seeded, before) in &defective {
         queue
-            .assert_postponed(seeded, before, NOW + RETRY_DELAY)
+            .assert_set_aside(
+                *defect,
+                seeded,
+                before,
+                (EXPIRY_INVALID, "provider-background"),
+            )
             .await;
         assert_eq!(
             queue.run_state(seeded).await,
             "waiting_provider",
             "{defect:?}"
         );
-        assert_eq!(
-            queue.postponements(seeded).await,
-            [(EXPIRY_INVALID.to_owned(), "provider-background".to_owned())],
-            "{defect:?}"
-        );
     }
-    // Nothing is due again yet, so a pass has nothing to report.
-    assert_eq!(service.close_expired().await.expect("expiry should run"), 0);
+    // Postponed submissions are not due again yet, but refused ones are.
+    assert_pass(service.close_expired().await, 0);
 }
 
 #[tokio::test]
@@ -501,6 +555,21 @@ async fn database_parity_systemic_failures_fail_the_pass_and_postpone_nothing() 
             assert_eq!(queue.submission(record.id).await, *record);
         }
     }
+    /// A refused row may have moved behind the others, but is still due.
+    async fn assert_not_postponed(queue: &Queue, before: &[AiProviderBackgroundSubmissionRecord]) {
+        for record in before {
+            let after = queue.submission(record.id).await;
+            assert!(after.reconciliation_examine_after <= NOW);
+            assert_eq!(
+                AiProviderBackgroundSubmissionRecord {
+                    reconciliation_examine_after: record.reconciliation_examine_after,
+                    row_version: record.row_version,
+                    ..after
+                },
+                *record
+            );
+        }
+    }
 
     let queue = Queue::new().await;
     let mut before = Vec::new();
@@ -550,7 +619,7 @@ async fn database_parity_systemic_failures_fail_the_pass_and_postpone_nothing() 
         service.close_expired().await,
         Err(AiError::PersistenceFailed)
     ));
-    assert_untouched(&queue, &before).await;
+    assert_not_postponed(&queue, &before).await;
     queue.execute(&rename("unavailable", audits)).await;
 
     // A support table cannot be read: that says nothing about a valid row.
@@ -574,12 +643,149 @@ async fn database_parity_systemic_failures_fail_the_pass_and_postpone_nothing() 
         service.close_expired().await,
         Err(AiError::PersistenceFailed)
     ));
-    assert_untouched(&queue, &valid).await;
+    assert_not_postponed(&queue, &valid).await;
     queue.execute(&rename("unavailable", egress)).await;
 
     // With the cause gone, the next pass handles the same rows.
     assert_eq!(claimed(&service, "reconciler").await, Some(valid[0].id));
     assert_eq!(service.close_expired().await.expect("expiry should run"), 1);
+}
+
+/// With no defective row, only the epoch checks of the scan and of the claim
+/// or close itself can refuse: nothing is postponed.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_a_closed_epoch_refuses_healthy_submissions() {
+    let queue = Queue::new().await;
+    let due = queue.seed_due(150, LATER).await;
+    let expired = queue.seed_due(150, NOW).await;
+    let before = [
+        queue.submission(due.id).await,
+        queue.submission(expired.id).await,
+    ];
+    queue
+        .execute("UPDATE graphql_orm_ai_runtime_recovery SET state = 'restore_closed'")
+        .await;
+
+    let service = queue.service(8);
+    assert!(matches!(
+        service.claim_next("reconciler").await,
+        Err(AiError::RuntimeNotReady)
+    ));
+    assert!(matches!(
+        service.close_expired().await,
+        Err(AiError::RuntimeNotReady)
+    ));
+    // The epoch can also close between the scan and the candidate.
+    let now = OffsetDateTime::from_unix_timestamp(NOW).expect("test time should be valid");
+    for record in &before {
+        let candidate = QueueCandidate {
+            submission_id: record.id,
+            row_version: record.row_version,
+        };
+        let (pass, refused) = if record.id == due.id {
+            let claim = service
+                .claim_candidate_once("reconciler".to_owned(), candidate, now)
+                .await;
+            (QueuePass::Claim, claim.map(|claim| claim.is_some()))
+        } else {
+            let closed = service.close_candidate_once(candidate, now).await;
+            (QueuePass::Expiry, closed)
+        };
+        let error = refused.expect_err("a closed epoch refuses the candidate");
+        let mut failures = PassFailures::default();
+        // That ends the pass instead of trying the next candidate.
+        assert!(matches!(
+            service
+                .set_aside(pass, candidate, "reconciler", now, error, &mut failures)
+                .await,
+            Err(AiError::RuntimeNotReady)
+        ));
+        assert_eq!(queue.submission(record.id).await, *record);
+    }
+
+    // An empty queue does not hide it either.
+    queue
+        .execute(&format!("UPDATE {SUBMISSIONS} SET state = 'completed'"))
+        .await;
+    assert!(matches!(
+        service.claim_next("reconciler").await,
+        Err(AiError::RuntimeNotReady)
+    ));
+    assert!(matches!(
+        service.close_expired().await,
+        Err(AiError::RuntimeNotReady)
+    ));
+}
+
+/// Waiting and reclaimable submissions are separate scans on SQLite and
+/// PostgreSQL, and so are postponed ones everywhere. A window of one shows the
+/// order in which a pass merges them.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_both_live_states_share_one_due_order() {
+    let queue = Queue::new().await;
+    let mut due = Vec::new();
+    let mut expired = Vec::new();
+    for position in 0..6 {
+        for (deadlines, seeded) in [
+            (false, queue.seed_due(60 - position, LATER).await),
+            (true, queue.seed_due(150, NOW - 60 + position).await),
+        ] {
+            if position % 2 == 0 {
+                queue
+                    .set_submission(
+                        &seeded,
+                        "state = 'reconciling', reconciliation_owner = 'lost-worker', \
+                         reconciliation_generation = 1, \
+                         reconciliation_lease_expires_at = reconciliation_next_attempt_at",
+                    )
+                    .await;
+            }
+            // Two later ones, one of each state, are due for another check.
+            if position == 3 || position == 4 {
+                queue
+                    .set_submission(&seeded, "reconciliation_examine_after = 1")
+                    .await;
+            }
+            if deadlines {
+                expired.push(seeded);
+            } else {
+                due.push(seeded);
+            }
+        }
+    }
+
+    let service = queue.service(1);
+    // The postponed class has its own place, so a pass compares the head of
+    // both classes: here 0 before 3, and at last 4 before 5.
+    for expected in &due {
+        assert_eq!(claimed(&service, "reconciler").await, Some(expected.id));
+    }
+    assert_eq!(claimed(&service, "reconciler").await, None);
+
+    // One of each class closes in a pass, so each pass takes the oldest.
+    let mut closed = Vec::new();
+    for count in [2, 2, 1, 1] {
+        assert_eq!(
+            service.close_expired().await.expect("expiry should run"),
+            count
+        );
+        let mut states = Vec::new();
+        for seeded in &expired {
+            states.push(queue.submission(seeded.id).await.state == "recovery_required");
+        }
+        closed.push(states);
+    }
+    assert_eq!(
+        closed,
+        [
+            [true, false, false, true, false, false],
+            [true, true, false, true, true, false],
+            [true, true, true, true, true, false],
+            [true; 6],
+        ]
+    );
 }
 
 #[tokio::test]
@@ -673,9 +879,15 @@ async fn database_parity_a_submission_changed_since_the_scan_is_not_postponed() 
 
 #[test]
 fn only_proved_defects_count_as_invalid() {
-    use super::super::super::graph::{is_submission_invalid, submission_invalid};
+    use super::super::super::graph::{
+        is_submission_invalid, is_submission_link_missing, submission_invalid,
+        submission_link_missing,
+    };
 
     assert!(is_submission_invalid(&submission_invalid()));
+    assert!(!is_submission_link_missing(&submission_invalid()));
+    assert!(is_submission_link_missing(&submission_link_missing()));
+    assert!(!is_submission_invalid(&submission_link_missing()));
     for code in [
         OrmErrorCode::InternalError,
         OrmErrorCode::NotFound,
@@ -686,5 +898,6 @@ fn only_proved_defects_count_as_invalid() {
         OrmErrorCode::AuthorizationMisconfigured,
     ] {
         assert!(!is_submission_invalid(&OrmPublicError::new(code)));
+        assert!(!is_submission_link_missing(&OrmPublicError::new(code)));
     }
 }

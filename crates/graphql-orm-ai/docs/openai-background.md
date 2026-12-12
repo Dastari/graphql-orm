@@ -158,8 +158,8 @@ persisted as assistant output.
 
 ### Claim and exact matching
 
-Each pass scans at most the deployment batch limit of submissions without a
-known defect, and at most as many postponed ones (see
+Each pass scans at most the deployment batch limit of submissions without an
+earlier failure, and at most as many that failed a check before (see
 [Defective submissions](#defective-submissions)). It tries them by next-attempt
 time, submission creation time, and ID. Candidates are `waiting_provider`, or
 `reconciling` rows whose lease expired. For each candidate in turn, until one is
@@ -222,8 +222,9 @@ eligibility facts; none substitutes for this current decision.
 
 A submission has a defect when a check on rows that were read fails: its own
 facts, the host's `maximum_retries`, or its run, session, attempt, budget, egress
-decision or receipt. `claim_next` and `close_expired` then roll back, write
-nothing but a postponement, and go on with the next candidate:
+decision or receipt. So does one whose bound row certainly does not exist (see
+below). `claim_next` and `close_expired` then roll back, write nothing but a
+postponement, and go on with the next candidate:
 
 - `reconciliation_examine_after` is set to now plus `maximum_retry_delay`. Until
   then neither method looks at the submission. A failed claim never postpones
@@ -238,11 +239,49 @@ nothing but a postponement, and go on with the next candidate:
   any number of them cannot hold back other work, and other work cannot hold
   back their check.
 
-Database errors, policy refusals, a runtime epoch that is not live and lasting
-contention are not defects. They fail the pass and postpone nothing. A refusal
-that could have a wider cause, such as an owner inbox that cannot take the
-terminal event, also postpones nothing: `close_expired` still tries the other
-submissions, and then returns the error.
+Give every worker of one store the same limits. A submission with more retries
+than one worker's `maximum_retries` is defective to that worker, which then
+postpones it for the workers that could still claim it.
+
+**Refusals are not defects.** Nothing proves that the submission is the cause
+when a statement fails, a policy refuses a write, the owner's inbox cannot take
+the terminal event, or a bound row was not found while a row policy or backend
+row security may hide it. The pass then goes on with the next candidate. The
+refused submission is not postponed and not audited; it only moves behind the
+others, by storing the time of the check in `reconciliation_examine_after`, so
+refused submissions cannot fill the window either. It is due again at once, so
+work continues with the next pass after the policy or the data is corrected.
+
+- `claim_next` returns the error only if it claimed nothing. Otherwise it logs
+  one warning with the code `background_submission_refused`.
+- `close_expired` always returns the error, after it has tried the others. What
+  it closed stays closed.
+- A missing bound row is a defect only where filtering is ruled out: no row
+  policy is registered, and the database reports that row security is inactive
+  on the AI tables for this role. SQL Server gives no such report, so there it
+  is always a refusal: no audit row names the submission, and `close_expired`
+  returns `PersistenceFailed` in every pass until the row is back or the run is
+  closed. Other submissions are still claimed and closed.
+
+A runtime epoch that is not live, lasting contention and a transaction the
+database cannot start or commit end the pass at once and change nothing.
+
+**What can still stop a pass.** The scan reads whole submission rows. If one of
+them cannot be decoded, for example after a manual change in SQLite, every pass
+that loads it fails until the row is repaired. Both methods return
+`PersistenceFailed`, and there is no audit row.
+
+**On SQL Server, `close_expired` skips one defect silently.** Its expiry index
+leaves out rows with no next-attempt time. This crate never writes such a row in
+the states `waiting_provider` or `reconciling`. If something else does, the
+submission stays open without an audit or an error. SQLite and PostgreSQL
+postpone and audit it. This finds them:
+
+```sql
+SELECT id, run_id FROM dbo.graphql_orm_ai_provider_background_submissions
+WHERE state IN (N'waiting_provider', N'reconciling')
+  AND reconciliation_next_attempt_at IS NULL;
+```
 
 The submission continues at its next check once its cause is fixed, for example
 by a corrected `maximum_retries`. If the cause is never fixed, the submission
@@ -250,7 +289,29 @@ stays open after its deadline too: it keeps its state, its run stays
 `waiting_provider` and its budget stays uncertain. Closing it as
 `recovery_required` would be final, and would record an attempt outcome, a
 terminal event and a receipt match from bindings that could not be verified. The
-audit row tells an operator to act. The run's owner can also cancel the run.
+audit row tells an operator to act.
+
+The run's owner can also cancel the run, while the session is active or
+archived. After the owner has deleted the session, cancellation returns
+`NotFound`, and the open run keeps retention from purging the session's title
+and messages. Then only correcting the cause helps, so act on the audit row
+early.
+
+### Archived and deleted sessions
+
+A session can be archived or deleted while the provider still works. Its
+submission is then never claimed, and no response is retrieved. Until the
+deadline it counts as defective for claims, so it is postponed and audited once
+with the reason `background_submission_claim_invalid`; nobody needs to act.
+
+After the deadline, `close_expired` closes the submission and its run as
+`recovery_required`, exactly as for an active session. Every other binding is
+checked as strictly as before. With the run closed, retention purges a deleted
+session once its purge time is reached. Run `close_expired` regularly: it is the
+only worker step that closes such a run.
+
+A restore closes open submissions together with their runs. See
+[Reopening after a restore](recovery-and-restore.md#reopening-after-a-restore).
 
 ### Fixed-destination retrieval
 

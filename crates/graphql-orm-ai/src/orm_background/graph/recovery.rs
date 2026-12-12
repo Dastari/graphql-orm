@@ -45,7 +45,10 @@ pub(in crate::orm_background) async fn close_background_recovery(
     // path could not tell from an operational one.
     terminal_event_session(tx, &run)
         .await?
-        .map_err(|_| submission_invalid())?;
+        .map_err(|error| match error.code {
+            OrmErrorCode::NotFound => submission_link_missing(),
+            _ => submission_invalid(),
+        })?;
     let submission_update = tx
         .compare_and_swap::<AiProviderBackgroundSubmissionRecord>(
             &submission.id,

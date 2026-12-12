@@ -74,13 +74,28 @@ your own reviewed maintenance.
      - `idx_graphql_orm_ai_provider_background_submiss_0586a31d24b4c53c`, the
        generated index on `reconciliation_examine_after`;
      - on SQLite and PostgreSQL, `idx_graphql_orm_ai_usage_entries_scope_created`.
-4. **Start 0.407.0** and take a new full backup.
+4. **SQL Server only: clear an old time once.** Before 0.407.0, cancelling a run
+   left the next-attempt time on its submission. SQL Server's queue indexes
+   cannot contain the state, so every pass would read over these rows for good.
+   Finished submissions never use the time again:
 
-**Large tables.** The waiter table holds one row for each registered wait and the
-submission table one row for each background run, until retention removes them,
-so their index builds are short for most deployments. The usage table holds one
-row for each settled provider call and is never pruned, so its index can take
-much longer. Work on the tables waits while the indexes build:
+   ```sql
+   UPDATE dbo.graphql_orm_ai_provider_background_submissions
+   SET reconciliation_next_attempt_at = NULL
+   WHERE state = N'cancelled' AND reconciliation_next_attempt_at IS NOT NULL;
+   ```
+
+   Like every write to a table with a filtered index, it needs
+   `QUOTED_IDENTIFIER` on; for `sqlcmd` that is the `-I` option. You can also run
+   it later. SQLite and PostgreSQL do not need it. If you go back to 0.405.0 and cancel runs there, run it again after
+   the next upgrade.
+5. **Start 0.407.0** and take a new full backup.
+
+**Large tables.** The waiter table holds one row for each registered wait, until
+retention removes it. The submission table holds one row for each background run
+and the usage table one for each settled provider call, and both are never pruned.
+For most deployments the usage table is by far the largest, so its index can take
+much longer than the others. Work on the tables waits while the indexes build:
 
 | Backend | New columns | Waiter and submission indexes | Usage index |
 |---|---|---|---|
@@ -199,23 +214,49 @@ path.
   on this action: it needs an operator.
 - **After its deadline, a defective submission stays open.** It keeps its state,
   its run stays `waiting_provider`, and its budget stays uncertain. Fix the cause
-  and the next check closes it, or cancel the run.
-- **Return values.** `claim_next` returns an error for a defective submission
-  only if it could claim nothing else in that pass, and `close_expired` only if
-  it closed nothing. Between two checks of the same submission both return
-  `Ok`. Database errors and lasting contention still fail the whole pass and
-  postpone nothing.
+  and the next check closes it, or cancel the run. The owner can cancel only
+  until they delete the session; after that, fixing the cause is the only way,
+  and the open run keeps retention from purging the session.
+- **Archived and deleted sessions.** A background run whose session was archived
+  or deleted is still never claimed, but `close_expired` now closes it after its
+  deadline. Retention can then purge the deleted session. Runs that were stuck
+  this way close in the first passes after the upgrade, so expect more closed
+  runs, terminal events and purged sessions than usual. Until the deadline, the
+  submission is audited once as `background_submission_claim_invalid`.
+- **A refusal is not a defect.** If a statement fails, a policy refuses a write or
+  a row policy or row security may hide a bound row, the submission is not
+  postponed or audited. It moves behind the others, and the next pass after you
+  correct the cause handles it. On SQL Server this applies to every missing bound
+  row, because the database does not report its row security.
+- **Return values.** `claim_next` returns an error only if it claimed nothing in
+  that pass; if it passed over a refused submission, it logs the code
+  `background_submission_refused`. `close_expired` returns an error for a
+  defective submission only if it closed nothing, and for a refused close always.
+  Between two checks of a defective submission both return `Ok`. A runtime epoch
+  that is not live, lasting contention and a lost database still end the pass.
+- **Configure all workers alike.** A lower `maximum_retries` on one worker makes
+  it postpone submissions that the others could still claim.
 - **`close_expired` closes each submission in its own transaction.** It used one
   transaction for the batch. If a pass fails halfway, the submissions it already
   closed stay closed.
 - **`close_expired` now needs a live runtime epoch**, as `claim_next` already
   did, and otherwise returns `RuntimeNotReady`. A host that expires submissions
   before it has opened its epoch must open it first.
-- Each pass examines up to `maximum_candidate_scan` submissions without a known
-  defect and up to the same number of postponed ones.
-- On SQL Server, submissions cancelled before the upgrade keep their old
-  next-attempt time. Passes read over them until retention removes them. Newly
-  cancelled ones clear it.
+- Each pass examines up to `maximum_candidate_scan` submissions without an earlier
+  failure and up to the same number that failed a check before.
+- Cancelling a run now clears its submission's next-attempt time.
+
+The [background guide](docs/openai-background.md#defective-submissions) has the
+details, including what can still stop a pass and one case that SQL Server does
+not report.
+
+**What changes for restores.** `reconcile_restore` now also closes every open
+background submission, as `recovery_required` with one audit row each, and
+refuses with `InvalidConfiguration` if more than `maximum_runs` are open. Their
+count is in `AiRuntimeClosureCounts::background_submissions_closed` and in the
+ledger row of the closure. If you restored a store with an earlier release,
+submissions of that time may still be open: see
+[Reopening after a restore](docs/recovery-and-restore.md#reopening-after-a-restore).
 
 **Run-checkpoint retention (#1514).** Both scans now go oldest first. Expired
 checkpoints are no longer left in place behind a recent one with a lower ID, so

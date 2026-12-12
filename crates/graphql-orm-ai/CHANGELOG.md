@@ -33,10 +33,25 @@ supersedes: []
     `postpone_provider_background_reconciliation` audit row and one warning
     each. The audited kinds are stored on the submission, so this bound holds
     across passes, workers and restarts until the submission is claimed.
-  - Database errors, a closed runtime epoch and lasting contention still fail
-    the pass, and postpone nothing.
+  - A refusal is not a defect: a failed statement, a refused write, or a bound
+    row that a row policy or backend row security may hide. The submission is
+    not postponed or audited and moves behind the others, and the pass goes on.
+    Once the cause is corrected, the next pass handles it. SQL Server does not
+    report its row security, so a missing bound row is always a refusal there.
+  - A closed runtime epoch, lasting contention and a lost database still end the
+    pass and change nothing.
   - A defective submission stays open after its deadline, with its budget
-    uncertain, until the cause is fixed or the run is cancelled.
+    uncertain, until the cause is fixed or the run is cancelled. The owner
+    cannot cancel it after deleting the session.
+- **Fixed (#1518): a run whose session was archived or deleted while the provider
+  worked closes after its deadline.** `close_expired` refused it, so the run
+  stayed `waiting_provider` for good, and retention could not purge the title and
+  messages of the deleted session. Such a submission is still never claimed.
+- **Fixed (#1518): a restore closes open background submissions with their
+  runs.** `reconcile_restore` moves them to `recovery_required` and audits each
+  as `ai.provider_background_submission.recovery_required`. It left them open
+  before, with no way to claim or expire them. New:
+  `AiRuntimeClosureCounts::background_submissions_closed`.
 - **Changed (#1518): `close_expired` closes each submission in its own
   transaction and requires a live runtime epoch.** Submissions closed before a
   failure stay closed. Without a live epoch it returns `RuntimeNotReady`, as

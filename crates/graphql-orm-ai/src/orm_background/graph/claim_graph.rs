@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 
 use crate::AiOrmBackend;
 use crate::orm_read_bounds::InternalReadBound as _;
-use crate::orm_runs::validate_worker_id;
+use crate::orm_runs::{session_accepts_terminal_event, validate_worker_id};
 use crate::persistence::{
     AiBudgetReservationRecord, AiEgressEventRecord, AiEgressEventRecordWhereInput,
     AiProviderBackgroundSubmissionRecord, AiRunAttemptOutcomeRecord,
@@ -57,9 +57,45 @@ pub(in crate::orm_background) struct BackgroundClaimGraph {
     original_maximum_classification: DataClassification,
 }
 
+/// Loads the rows `submission` is bound to and checks every binding.
+///
+/// The session must be active: neither a claim nor a provider retrieval may
+/// work for a session its owner archived or deleted.
 pub(in crate::orm_background) async fn load_background_claim_graph(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     submission: &AiProviderBackgroundSubmissionRecord,
+) -> Result<BackgroundClaimGraph, OrmPublicError> {
+    load_graph(tx, submission, |session| {
+        session.state == "active" && session.deleted_at.is_none()
+    })
+    .await
+}
+
+/// [`load_background_claim_graph`] for closing `submission` after its
+/// deadline, with the same checks except that the session may also be archived
+/// or being deleted. Its run must still close: retention keeps the content of
+/// a deleted session while one of its runs is open.
+pub(in crate::orm_background) async fn load_expired_background_graph(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    submission: &AiProviderBackgroundSubmissionRecord,
+) -> Result<BackgroundClaimGraph, OrmPublicError> {
+    load_graph(tx, submission, session_accepts_terminal_event).await
+}
+
+/// Takes the only row of a lookup by unique ID.
+fn only_row<T>(rows: Vec<T>) -> Result<T, OrmPublicError> {
+    let mut rows = rows.into_iter();
+    match (rows.next(), rows.next()) {
+        (Some(row), None) => Ok(row),
+        (None, _) => Err(submission_link_missing()),
+        (Some(_), Some(_)) => Err(submission_invalid()),
+    }
+}
+
+async fn load_graph(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    submission: &AiProviderBackgroundSubmissionRecord,
+    session_is_usable: fn(&AiSessionRecord) -> bool,
 ) -> Result<BackgroundClaimGraph, OrmPublicError> {
     let run = tx
         .find_by_id::<AiRunRecord>(&submission.run_id)
@@ -87,9 +123,7 @@ pub(in crate::orm_background) async fn load_background_claim_graph(
         .fetch_all()
         .await
         .map_err(OrmPublicError::from)?;
-    let [attempt] = attempts.as_slice() else {
-        return Err(submission_invalid());
-    };
+    let attempt = only_row(attempts)?;
     let budget = tx
         .find_by_id::<AiBudgetReservationRecord>(&submission.budget_reservation_id)
         .await
@@ -108,9 +142,7 @@ pub(in crate::orm_background) async fn load_background_claim_graph(
         .fetch_all()
         .await
         .map_err(OrmPublicError::from)?;
-    let [egress] = egress_events.as_slice() else {
-        return Err(submission_invalid());
-    };
+    let egress = only_row(egress_events)?;
     let provider_response_id = submission
         .provider_response_id
         .as_deref()
@@ -130,10 +162,7 @@ pub(in crate::orm_background) async fn load_background_claim_graph(
                 .fetch_all()
                 .await
                 .map_err(OrmPublicError::from)?;
-            let [event] = events.as_slice() else {
-                return Err(submission_invalid());
-            };
-            Some(event.clone())
+            Some(only_row(events)?)
         }
         None => None,
     };
@@ -169,8 +198,7 @@ pub(in crate::orm_background) async fn load_background_claim_graph(
         || run.latest_checkpoint_id.is_some()
         || run.row_version < 0
         || session.id != submission.session_id
-        || session.state != "active"
-        || session.deleted_at.is_some()
+        || !session_is_usable(&session)
         || session.owner_principal_kind != expected_principal_kind
         || session.owner_subject != principal_reference.subject
         || session.scope_kind != budget.scope_kind
@@ -252,11 +280,11 @@ pub(in crate::orm_background) async fn load_background_claim_graph(
         persisted_classification(&egress.classification).ok_or_else(submission_invalid)?;
     Ok(BackgroundClaimGraph {
         principal_reference,
-        attempt_worker_id: attempt.worker_id.clone(),
+        attempt_worker_id: attempt.worker_id,
         scope_kind: session.scope_kind,
         scope_id: session.scope_id,
         tenant_id: session.tenant_id,
-        original_egress_destination: egress.destination.clone(),
+        original_egress_destination: egress.destination,
         original_maximum_classification,
     })
 }

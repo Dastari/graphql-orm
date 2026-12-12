@@ -877,54 +877,234 @@ async fn prior_background_schema_migrates_to_reconciliation_claim_fields() {
 #[cfg(feature = "provider-openai-core")]
 #[tokio::test]
 async fn the_owner_can_cancel_a_run_whose_submission_is_defective() {
-    let test = background_reconciliation_fixture(
-        AiOpenAiBackgroundReconciliationWindows::default(),
-        AiOpenAiBackgroundReconciliationLimits::default(),
-    )
-    .await;
-    let database = &test.fixture.database;
-    crate::seeded_rows::execute(
-        database,
+    for defect in [
         "UPDATE graphql_orm_ai_provider_background_submissions SET provider_model = 'changed'",
-    )
-    .await;
-    assert!(matches!(
-        test.service.claim_next("reconciler").await,
-        Err(AiError::PersistenceFailed)
-    ));
-    let submission_id = test.accepted.submission_id();
-    let postponed = AiProviderBackgroundSubmissionRecord::find_by_id(database, &submission_id)
+        // As a restore with an earlier release left it.
+        "UPDATE graphql_orm_ai_runs SET state = 'recovery_required', attempt_id = NULL, \
+         lease_generation = lease_generation + 1, error_code = 'restore_recovery_required'",
+    ] {
+        let test = background_reconciliation_fixture(
+            AiOpenAiBackgroundReconciliationWindows::default(),
+            AiOpenAiBackgroundReconciliationLimits::default(),
+        )
+        .await;
+        let database = &test.fixture.database;
+        crate::seeded_rows::execute(database, defect).await;
+        assert!(matches!(
+            test.service.claim_next("reconciler").await,
+            Err(AiError::PersistenceFailed)
+        ));
+        let submission_id = test.accepted.submission_id();
+        let postponed = AiProviderBackgroundSubmissionRecord::find_by_id(database, &submission_id)
+            .await
+            .expect("submission lookup should succeed")
+            .expect("submission should exist");
+        assert!(postponed.reconciliation_examine_after > 0);
+
+        crate::OrmAiRunCancellationService::new(
+            database.clone(),
+            Arc::new(AllowAccess),
+            Arc::new(ProtectionPolicy),
+            Arc::new(DatabaseManagedContentProtector),
+            Arc::new(Resolver(test.fixture.principal.clone())),
+            Arc::new(SystemClock),
+            crate::AiRunCancellationLimits::default(),
+            Arc::new(crate::AiRunCancellationHub::default()),
+        )
+        .request_cancellation(
+            &test.fixture.principal,
+            crate::CancelAiRunInput {
+                session_id: test.fixture.lease.session_id().0,
+                run_id: test.fixture.lease.run_id().0,
+                client_request_id: Uuid::new_v4(),
+            },
+        )
+        .await
+        .expect("the owner should be able to cancel the run");
+        let cancelled = AiProviderBackgroundSubmissionRecord::find_by_id(database, &submission_id)
+            .await
+            .expect("submission lookup should succeed")
+            .expect("submission should exist");
+        assert_eq!(cancelled.state, "cancelled");
+        // Nothing is left in the queue's index ranges.
+        assert_eq!(cancelled.reconciliation_next_attempt_at, None);
+        assert_eq!(cancelled.reconciliation_examine_after, 0);
+    }
+}
+
+/// The whole path of a session that its owner deletes or archives while the
+/// provider still works on a run.
+#[cfg(feature = "provider-openai-core")]
+#[tokio::test]
+async fn a_session_ended_during_a_background_run_closes_and_a_deleted_one_is_purged() {
+    for delete in [true, false] {
+        let test = background_reconciliation_fixture(
+            AiOpenAiBackgroundReconciliationWindows::default(),
+            AiOpenAiBackgroundReconciliationLimits::default(),
+        )
+        .await;
+        let database = &test.fixture.database;
+        let session_id = test.fixture.lease.session_id();
+        let run_id = test.fixture.lease.run_id().0;
+        let message_id = seed_message_of_run(&test).await;
+        let sessions = OrmAiSessionService::new(
+            database.clone(),
+            Arc::new(AllowAccess),
+            Arc::new(ProtectionPolicy),
+            Arc::new(DatabaseManagedContentProtector),
+        );
+        if delete {
+            assert!(
+                sessions
+                    .delete_session(&test.fixture.principal, session_id)
+                    .await
+                    .expect("the owner should delete the session")
+            );
+        } else {
+            sessions
+                .archive_session(&test.fixture.principal, session_id)
+                .await
+                .expect("the owner should archive the session");
+        }
+        assert!(test.service.claim_next("reconciler").await.is_err());
+
+        let deadline = AiProviderBackgroundSubmissionRecord::find_by_id(
+            database,
+            &test.accepted.submission_id(),
+        )
         .await
         .expect("submission lookup should succeed")
-        .expect("submission should exist");
-    assert!(postponed.reconciliation_examine_after > 0);
+        .expect("submission should exist")
+        .reconciliation_deadline
+        .expect("accepted submission should have a deadline");
+        // Long after the content purge is due.
+        let purge = Arc::new(FixedClock::new(
+            OffsetDateTime::from_unix_timestamp(deadline + 3_600)
+                .expect("purge time should be valid"),
+        ));
+        let retention = crate::OrmAiSessionRetentionService::new(
+            database.clone(),
+            purge.clone(),
+            crate::AiSessionRetentionLimits::default(),
+        );
+        let passes = || async {
+            for _ in 0..6 {
+                let report = retention
+                    .prune_session_content(None)
+                    .await
+                    .expect("retention should run");
+                assert_eq!(report.sessions_failed, 0, "{report:?}");
+            }
+            let session = AiSessionRecord::find_by_id(database, &session_id.0)
+                .await
+                .expect("session lookup should succeed")
+                .expect("session should exist");
+            let message = AiMessageRecord::find_by_id(database, &message_id)
+                .await
+                .expect("message lookup should succeed")
+                .expect("message should exist");
+            (session, message)
+        };
+        // The open run keeps its content.
+        let (session, message) = passes().await;
+        assert_eq!(session.state, if delete { "deleting" } else { "archived" });
+        assert!(message.protected_preview.is_some());
 
-    crate::OrmAiRunCancellationService::new(
-        database.clone(),
-        Arc::new(AllowAccess),
-        Arc::new(ProtectionPolicy),
-        Arc::new(DatabaseManagedContentProtector),
-        Arc::new(Resolver(test.fixture.principal.clone())),
-        Arc::new(SystemClock),
-        crate::AiRunCancellationLimits::default(),
-        Arc::new(crate::AiRunCancellationHub::default()),
-    )
-    .request_cancellation(
-        &test.fixture.principal,
-        crate::CancelAiRunInput {
-            session_id: test.fixture.lease.session_id().0,
-            run_id: test.fixture.lease.run_id().0,
-            client_request_id: Uuid::new_v4(),
+        test.clock
+            .set(OffsetDateTime::from_unix_timestamp(deadline).expect("deadline should be valid"));
+        assert_eq!(
+            test.service
+                .close_expired()
+                .await
+                .expect("expiry should run"),
+            1
+        );
+        let run = AiRunRecord::find_by_id(database, &run_id)
+            .await
+            .expect("run lookup should succeed")
+            .expect("run should exist");
+        assert_eq!(run.state, AiRunState::RecoveryRequired.as_str());
+
+        let (session, message) = passes().await;
+        assert!(message.protected_preview.is_none());
+        assert_eq!(message.block_count, 0);
+        if delete {
+            assert_eq!(session.state, "deleted");
+            assert!(session.title.is_empty());
+        } else {
+            assert_eq!(session.state, "archived");
+            assert_eq!(session.title, "Provider call test");
+        }
+    }
+}
+
+/// Adds a finished message to the fixture's run, with a retention policy that
+/// purges it after a minute.
+#[cfg(feature = "provider-openai-core")]
+async fn seed_message_of_run(test: &BackgroundReconciliationFixture) -> Uuid {
+    let database = &test.fixture.database;
+    let scope = &test.fixture.scope;
+    AiRetentionPolicyRecord::insert(
+        database,
+        CreateAiRetentionPolicyRecordInput {
+            scope_key: Some(crate::ai_scope_key(scope)),
+            scope_kind: scope.kind.clone(),
+            scope_id: scope.id.clone(),
+            tenant_id: scope.tenant_id.clone(),
+            message_retention_seconds: Some(60),
+            delta_retention_seconds: 60,
+            raw_payload_retention_seconds: 60,
+            audit_retention_seconds: 60,
+            deleted_content_purge_seconds: 60,
+            provider_file_delete_required: false,
+            inbox_event_retention_seconds: Some(60),
+            inbox_minimum_events: Some(1),
         },
     )
     .await
-    .expect("the owner should be able to cancel the run");
-    let cancelled = AiProviderBackgroundSubmissionRecord::find_by_id(database, &submission_id)
-        .await
-        .expect("submission lookup should succeed")
-        .expect("submission should exist");
-    assert_eq!(cancelled.state, "cancelled");
-    // Nothing is left in the queue's index ranges.
-    assert_eq!(cancelled.reconciliation_next_attempt_at, None);
-    assert_eq!(cancelled.reconciliation_examine_after, 0);
+    .expect("retention policy should insert");
+    crate::seeded_rows::execute(
+        database,
+        "UPDATE graphql_orm_ai_sessions SET message_head = 1",
+    )
+    .await;
+    let message_id = Uuid::new_v4();
+    AiMessageRecord::insert(
+        database,
+        CreateAiMessageRecordInput {
+            id: message_id,
+            session_id: test.fixture.lease.session_id().0,
+            sequence: 1,
+            message_role: "user".to_owned(),
+            author_principal_kind: Some("user".to_owned()),
+            author_subject: Some(test.fixture.principal.subject().to_owned()),
+            client_message_id: Some(Uuid::new_v4()),
+            content_hash: Some("test-content-hash".to_owned()),
+            run_id: Some(test.fixture.lease.run_id().0),
+            provider_kind: None,
+            provider_model: None,
+            protected_preview: Some(json!({"protected": "preview"})),
+            block_count: 1,
+            completion_state: "complete".to_owned(),
+            finalized_at: Some(test.clock.now().unix_timestamp()),
+            content_purged_at: None,
+        },
+    )
+    .await
+    .expect("message should insert");
+    AiMessageBlockRecord::insert(
+        database,
+        CreateAiMessageBlockRecordInput {
+            id: Uuid::new_v4(),
+            message_id,
+            block_index: 0,
+            block_kind: "text".to_owned(),
+            protected_content: json!({"protected": "content"}),
+            byte_count: 7,
+            line_count: 1,
+        },
+    )
+    .await
+    .expect("message block should insert");
+    message_id
 }

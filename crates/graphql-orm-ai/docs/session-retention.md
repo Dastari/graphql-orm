@@ -478,7 +478,8 @@ releases it at the purge cutoff.
   post-stream checks, or a lease lost while the call is still in flight. The
   response may exist at the provider, but the crate never received a complete
   result for it;
-- a background submission that never reaches its terminal commit;
+- a background submission that never reaches its terminal commit, including one
+  that expired or whose session was archived or deleted first;
 - native-approval checkpoints and supervised adoption checkpoints pass no
   profile, by design. Native approvals need provider-native dynamic tools,
   which only the Codex app-server and Grok ACP adapters implement, so an

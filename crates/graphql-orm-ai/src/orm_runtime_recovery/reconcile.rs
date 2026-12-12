@@ -2,7 +2,8 @@ use graphql_orm::graphql::orm::{TransactionError, TransactionMode};
 use uuid::Uuid;
 
 use super::closure::{
-    close_restored_runs, expire_reusable_approvals, revoke_egress_consents, verify_closure,
+    close_restored_runs, close_restored_submissions, expire_reusable_approvals,
+    revoke_egress_consents, verify_closure,
 };
 use super::ledger::{
     EPOCH_STATE_RESTORE_CLOSED, PreparedEpoch, current_epoch, epoch_is_local_restore_closure,
@@ -34,9 +35,12 @@ impl OrmAiRuntimeRecoveryService {
     ///    to `RecoveryRequired` with its attempt and lease cleared and its
     ///    lease generation incremented, so operators decide what to retry
     ///    and work that ran after the backup is not repeated automatically;
-    /// 4. verifies that no reusable approval, unrevoked consent, or held
+    /// 4. moves every open provider background submission to
+    ///    `recovery_required`, with an audit event, because its run no longer
+    ///    waits for the provider. At most as many as runs may be open;
+    /// 5. verifies that no reusable approval, unrevoked consent, or held
     ///    lease remains; and
-    /// 5. records the restore-closure epoch, unless the store's current epoch
+    /// 6. records the restore-closure epoch, unless the store's current epoch
     ///    is already a restore closure recorded on this deployment and the
     ///    pass changed nothing, in which case it returns that epoch.
     ///
@@ -113,6 +117,7 @@ impl OrmAiRuntimeRecoveryService {
                     revoke_egress_consents(tx, limits.maximum_egress_consents(), now, &mut counts)
                         .await?;
                     close_restored_runs(tx, limits.maximum_runs(), now, &mut counts).await?;
+                    close_restored_submissions(tx, limits.maximum_runs(), &mut counts).await?;
                     verify_closure(tx, limits, true).await?;
 
                     let current = current_epoch(tx).await?;

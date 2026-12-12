@@ -158,8 +158,10 @@ pub(crate) struct AiProviderBackgroundSubmissionRecord {
     #[sortable]
     pub reconciliation_deadline: Option<i64>,
     /// Zero, or the time before which the reconciliation queue leaves this
-    /// submission alone because its last check found a stored defect. It is
-    /// not a lease and grants nothing: the submission is checked in full again
+    /// submission alone because its last check found a stored defect. A check
+    /// that was refused for another reason stores its own time instead, which
+    /// moves the submission behind the others without a delay. It is not a
+    /// lease and grants nothing: the submission is checked in full again
     /// afterwards. Claiming or finishing the submission resets it to zero.
     #[filterable(type = "int64")]
     #[sortable]

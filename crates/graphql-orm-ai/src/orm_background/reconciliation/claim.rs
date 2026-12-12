@@ -3,16 +3,16 @@ use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionError, Tran
 use time::OffsetDateTime;
 
 use super::super::graph::{
-    claim_from_records, exact_background_state, is_submission_invalid, load_background_claim_graph,
-    submission_invalid, validate_active_reconciliation_record, validate_claimable_submission,
+    claim_from_records, exact_background_state, load_background_claim_graph, submission_invalid,
+    validate_active_reconciliation_record, validate_claimable_submission,
 };
 use super::super::receipts::match_background_receipt;
 use super::super::types::{AiOpenAiBackgroundReconciliationClaim, BackgroundSubmissionState};
+use super::defect::PassFailures;
 use super::queue::{QueueCandidate, QueuePass};
 use super::service::OrmAiOpenAiBackgroundReconciliationService;
 use crate::AiError;
 use crate::orm_runs::{canonical_second, retry_transaction, validate_worker_id};
-use crate::orm_support::map_transaction;
 use crate::persistence::{
     AiAuditEventRecord, AiProviderBackgroundSubmissionRecord, CreateAiAuditEventRecordInput,
     UpdateAiProviderBackgroundSubmissionRecordInput,
@@ -30,8 +30,10 @@ impl OrmAiOpenAiBackgroundReconciliationService {
     ///
     /// A candidate with a stored defect is never claimed. It is postponed by
     /// `maximum_retry_delay`, audited once for the defect, and the pass goes
-    /// on with the next candidate. A database error, a closed runtime epoch or
-    /// lasting contention ends the pass and postpones nothing.
+    /// on with the next candidate. A candidate that was refused for another
+    /// reason, for example because a row policy hides its session, is not
+    /// postponed: it only moves behind the others. A closed runtime epoch, a
+    /// lost database or lasting contention ends the pass.
     ///
     /// The returned claim still grants no provider retrieval authority. The
     /// future retrieval service must rehydrate current authority and audit a
@@ -40,8 +42,8 @@ impl OrmAiOpenAiBackgroundReconciliationService {
     /// # Errors
     ///
     /// Returns an error for an invalid worker ID, a closed runtime epoch, time
-    /// overflow, persistence failure, or when the pass found submissions with a
-    /// stored defect and none it could claim.
+    /// overflow, persistence failure, or when the pass could not handle one or
+    /// more submissions and claimed none.
     pub async fn claim_next(
         &self,
         worker_id: &str,
@@ -51,7 +53,7 @@ impl OrmAiOpenAiBackgroundReconciliationService {
         let queue = self
             .load_queue(QueuePass::Claim, scanned_at.unix_timestamp())
             .await?;
-        let mut first_defect = None;
+        let mut failures = PassFailures::default();
         for candidate in queue {
             // Read again for each candidate: a long pass must not grant a lease
             // that has partly run out, or claim past a deadline.
@@ -61,17 +63,25 @@ impl OrmAiOpenAiBackgroundReconciliationService {
             })
             .await;
             match claimed {
-                Ok(Some(claim)) => return Ok(Some(claim)),
-                Ok(None) => {}
-                Err(error) if is_submission_invalid(error.public_error()) => {
-                    self.postpone_invalid_submission(QueuePass::Claim, candidate, worker_id, now)
-                        .await?;
-                    first_defect.get_or_insert(map_transaction(error));
+                Ok(Some(claim)) => {
+                    failures.warn_of_refusal();
+                    return Ok(Some(claim));
                 }
-                Err(error) => return Err(map_transaction(error)),
+                Ok(None) => {}
+                Err(error) => {
+                    self.set_aside(
+                        QueuePass::Claim,
+                        candidate,
+                        worker_id,
+                        now,
+                        error,
+                        &mut failures,
+                    )
+                    .await?;
+                }
             }
         }
-        first_defect.map_or(Ok(None), Err)
+        failures.into_error().map_or(Ok(None), Err)
     }
 
     /// Claims `candidate`, or returns `None` if it changed since the scan.
@@ -79,7 +89,7 @@ impl OrmAiOpenAiBackgroundReconciliationService {
         clippy::result_large_err,
         reason = "background claim retries use the ORM transaction failure to distinguish contention from rejection"
     )]
-    async fn claim_candidate_once(
+    pub(super) async fn claim_candidate_once(
         &self,
         worker_id: String,
         candidate: QueueCandidate,

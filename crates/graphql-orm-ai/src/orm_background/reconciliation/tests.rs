@@ -3,8 +3,10 @@
 //! The ordering tests assign due times that run against the database's own ID
 //! order, so a queue ordered by ID cannot pass.
 
+mod closed_graphs;
 mod defects;
 mod query_plans;
+mod refusals;
 
 use std::sync::Arc;
 
@@ -127,6 +129,21 @@ impl Queue {
         maximum_candidate_scan: usize,
         maximum_retries: u32,
     ) -> OrmAiOpenAiBackgroundReconciliationService {
+        self.service_on(
+            self.database.clone(),
+            now,
+            maximum_candidate_scan,
+            maximum_retries,
+        )
+    }
+
+    fn service_on(
+        &self,
+        database: Database<AiOrmBackend>,
+        now: i64,
+        maximum_candidate_scan: usize,
+        maximum_retries: u32,
+    ) -> OrmAiOpenAiBackgroundReconciliationService {
         let limits = AiOpenAiBackgroundReconciliationLimits::new(
             Duration::seconds(60),
             Duration::seconds(RETRY_DELAY),
@@ -137,7 +154,7 @@ impl Queue {
         .expect("limits should validate");
         let now = OffsetDateTime::from_unix_timestamp(now).expect("test time should be valid");
         OrmAiOpenAiBackgroundReconciliationService::new(
-            self.database.clone(),
+            database,
             Arc::new(FixedClock::new(now)),
             limits,
         )
@@ -147,8 +164,12 @@ impl Queue {
     /// Seeds one accepted submission with the complete support graph that a
     /// claim and an expiry validate.
     async fn seed(&self) -> Seeded {
+        self.seed_for("queue-user").await
+    }
+
+    async fn seed_for(&self, owner: &str) -> Seeded {
         let principal = AuthPrincipal::from(
-            AuthUser::new("queue-user".to_owned(), Uuid::new_v4())
+            AuthUser::new(owner.to_owned(), Uuid::new_v4())
                 .with_session(SessionContext::default())
                 .with_token_claims(AccessTokenMetadata {
                     expires_at: Some(
