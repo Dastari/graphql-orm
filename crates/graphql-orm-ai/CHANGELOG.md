@@ -10,6 +10,36 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.425.0
+
+- **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal
+  structure only. Decomposes `src/orm_subscription_waits.rs` (8,881 -> 31 lines)
+  into a thin Rust 2018+ module root with explicit re-exports (no glob
+  re-exports, no `mod.rs`) and cohesive private submodules under
+  `src/orm_subscription_waits/`:
+  `adapters`, `admission`, `adoption/{adopt,claim,consume,egress_denied}`,
+  `auth`, `capability`,
+  `claiming/{attempt,candidates,claim_next,failure_episodes,failure_rotation,quarantine}`,
+  `conditions`, `outcomes/{close,persist,queue,release}`,
+  `processing/{open_claim,process}`, `protected`,
+  `registration/{persist,register}`, `service`, `support`, and `types`.
+  Inline tests move to `tests` (shared fixtures) and
+  `tests/{claim_rotation,conditions,lifecycle,quarantine}`; `tests/brokered` and
+  `tests/brokered_support` are unchanged.
+  Every item is a pure move: no function was split and no helper was extracted.
+  One doc link, on `AiSubscriptionWaitRegistrationContext::with_capability_delivery`,
+  now names its target path.
+  The `tracing` events of `claim_next` (three `warn!`, one `debug!`) set no
+  explicit target, so their target changes from
+  `graphql_orm_ai::orm_subscription_waits` to
+  `graphql_orm_ai::orm_subscription_waits::claiming::claim_next`. Filters on the
+  old module path still match by prefix; only an exact-target match needs an
+  update.
+  No visibility widens beyond `orm_subscription_waits`, and there are no public
+  Rust API, SemVer, GraphQL SDL, feature-gate, authorization, leasing, fencing,
+  persistence, or behavioral changes.
+  [Migration](MIGRATION.md#04020-to-04250-internal-module-decomposition-of-orm_subscription_waits-506)
+
 ## Unreleased - 0.402.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

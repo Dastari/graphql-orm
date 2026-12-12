@@ -1,28 +1,80 @@
 //! Shared fixtures of the durable subscription-wait tests.
 
 use std::collections::{BTreeSet, VecDeque};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use agql_auth::{
-    AccessTokenMetadata, AuthPrincipal, AuthUser, CurrentPrincipalResolver, FixedClock,
-    SessionContext,
+    AccessTokenMetadata, AuthPrincipal, AuthUser, Clock, CurrentPrincipalResolver, FixedClock,
+    PrincipalReference, ResolvedPrincipal, SessionContext,
 };
+use async_trait::async_trait;
 use futures::stream;
-#[cfg(feature = "sqlite")]
-use graphql_orm::graphql::orm::ApplyOptions;
+use graphql_orm::db::Database;
+use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
+use graphql_orm::graphql::filters::StringFilter;
 use graphql_orm::graphql::orm::{
-    GraphqlEntitySemanticMetadata, GraphqlOperationCatalog, GraphqlOperationKind,
-    GraphqlSemanticArgumentDescriptor, GraphqlSemanticCatalog, GraphqlSemanticClassification,
-    GraphqlSemanticExport, GraphqlSemanticFieldMetadata, GraphqlSemanticOperationDescriptor,
-    GraphqlSemanticTypeKind, GraphqlSemanticTypeRef, GraphqlSubscriptionConditionField,
-    GraphqlSubscriptionConditionOperator, GraphqlSubscriptionObservationDescriptor,
-    GraphqlSubscriptionReplayMode, OrmSchemaModule,
+    ConditionalUpdateOutcome, GraphqlEntitySemanticMetadata, GraphqlOperationCatalog,
+    GraphqlOperationKind, GraphqlSemanticArgumentDescriptor, GraphqlSemanticCatalog,
+    GraphqlSemanticClassification, GraphqlSemanticExport, GraphqlSemanticFieldMetadata,
+    GraphqlSemanticOperationDescriptor, GraphqlSemanticTypeKind, GraphqlSemanticTypeRef,
+    GraphqlSubscriptionConditionField, GraphqlSubscriptionConditionOperator,
+    GraphqlSubscriptionObservationDescriptor, GraphqlSubscriptionReplayMode, OrmSchemaModule,
+    TransactionMode,
+};
+use serde_json::{Value, json};
+use time::{Duration, OffsetDateTime};
+use uuid::Uuid;
+
+use crate::orm_read_bounds::InternalReadBound as _;
+use crate::orm_runs::coordinator_checkpoint_hash;
+use crate::orm_support::principal_identity;
+use crate::persistence::{
+    AiAuditEventRecord, AiAuditEventRecordWhereInput, AiBudgetReservationRecord,
+    AiInboxStreamRecord, AiInboxStreamRecordWhereInput, AiRunRecord, AiRunRecordWhereInput,
+    AiSessionRecord, AiSubscriptionWaiterRecord, CreateAiBudgetReservationRecordInput,
+    CreateAiRunRecordInput, CreateAiSessionRecordInput, UpdateAiInboxStreamRecordInput,
+    UpdateAiRunRecordInput,
+};
+use crate::{
+    AiAgentRuleResolution, AiContentProtectionPolicy, AiEgressDecisionAudit, AiEgressManifest,
+    AiError, AiGraphqlSubscriptionCondition, AiOrmBackend, AiProviderCallResult,
+    AiReplayableSubscriptionEvent, AiReplayableSubscriptionOpenRequest,
+    AiReplayableSubscriptionSourceItem, AiReplayableSubscriptionSourceRegistry,
+    AiRulePolicyService, AiRuleRunUsage, AiRunLease, AiRunState, AiScope, AiSessionAction,
+    AiSessionId, AiSubscriptionReplayPosition, AiToolDescriptor, AiToolId, AiToolResultEgressRoute,
+    DataClassification, OrmAiRunService, ToolGraphqlRequest, ToolMaturity,
 };
 
-use super::*;
+use super::conditions::condition_matches;
+use super::service::OrmAiSubscriptionWaitService;
+use super::support::source_state_is_invalid;
+use super::types::{
+    AiRegisteredSubscriptionWait, AiSubscriptionWaitLimits, AiSubscriptionWaitRegistrationContext,
+};
+
 #[cfg(feature = "sqlite")]
-use crate::{AiProviderSessionBindingRecord, AiSessionRetentionService};
+use super::adapters::{AiSubscriptionCheckpointAdopter, AiSupervisedSubscriptionCheckpointControl};
+#[cfg(feature = "sqlite")]
+use super::support::waiter_exact_state;
+#[cfg(feature = "sqlite")]
+use super::types::AiSubscriptionWaitWorkerOutcome;
+#[cfg(feature = "sqlite")]
+use crate::orm_tools::canonical_json_hash;
+#[cfg(feature = "sqlite")]
+use crate::persistence::{
+    AiInboxEventRecord, AiInboxEventRecordWhereInput, AiRetentionPolicyRecord,
+    AiRunAttemptOutcomeRecord, AiRunAttemptOutcomeRecordWhereInput, AiRunStepRecord,
+    AiSubscriptionWaitAdoptionRecord, AiSubscriptionWaitAdoptionRecordWhereInput, AiToolCallRecord,
+    CreateAiRetentionPolicyRecordInput, UpdateAiSessionRecordInput,
+    UpdateAiSubscriptionWaiterRecordInput, UpdateAiToolCallRecordInput,
+};
+#[cfg(feature = "sqlite")]
+use crate::{AiProviderSessionBindingRecord, AiSessionRetentionService, ai_scope_key};
+#[cfg(feature = "sqlite")]
+use graphql_orm::graphql::filters::UuidFilter;
+#[cfg(feature = "sqlite")]
+use graphql_orm::graphql::orm::ApplyOptions;
 
 #[cfg(feature = "sqlite")]
 mod brokered;

@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.425.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
+splits the internal `orm_subscription_waits` module into a thin Rust 2018+
+module root and cohesive private submodules. Items moved unchanged, with no
+visibility widened beyond `orm_subscription_waits` and no public Rust API,
+GraphQL SDL, persistence, or behavioral changes (#506). See the
+[migration guide](MIGRATION.md#04020-to-04250-internal-module-decomposition-of-orm_subscription_waits-506).
+
 AI 0.402.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
 splits six more oversized internal modules (`orm_proposals`,
 `providers/ollama`, `entity_references`, `tools`, `providers/chat_completions`,
