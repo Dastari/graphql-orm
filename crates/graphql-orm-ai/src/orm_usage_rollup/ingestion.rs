@@ -316,8 +316,9 @@ impl AiExternalUsageIngestionService for OrmAiExternalUsageIngestionService {
                 {
                     // A concurrent duplicate batch may have won the unique
                     // `(scope_key, dedupe_key)` insert between our check and
-                    // insert (which surfaces as `ConstraintViolation` on
-                    // PostgreSQL, MSSQL, and SQLite); retry so exact
+                    // insert. PostgreSQL reports that as `ConstraintViolation`.
+                    // SQL Server's range locks make it a retryable deadlock,
+                    // and SQLite locks before the check. Retry so exact
                     // duplicates skip idempotently while payload mismatches
                     // still roll back atomically and fail closed with Conflict.
                     // The loop is bounded (`MAXIMUM_INGEST_TRANSACTION_RETRIES = 4`),

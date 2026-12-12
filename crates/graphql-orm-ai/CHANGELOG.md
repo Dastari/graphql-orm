@@ -10,6 +10,42 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.406.0
+
+- **Action needed: schema migration `0.92.0` -> `0.93.0` (#1128).**
+  `graphql_orm_ai_subscription_waiters` gains one defaulted column,
+  `claim_failure_kinds`, and one index,
+  `idx_graphql_orm_ai_subscription_waiters_overdue`
+  (`state, claim_expires_at, expires_at, id`). Both are additive on SQLite,
+  PostgreSQL and SQL Server. The
+  [migration guide](MIGRATION.md#04050-to-04060-subscription-wait-claim-auditing-and-candidate-index-1128)
+  has the steps and the locking to expect.
+- **Fixed (#1128): failed subscription-wait claims are audited exactly once per
+  failure kind and episode.** 0.405.0 kept the audited kinds in the memory of
+  one service instance. A waiter that alternated between its two failure kinds
+  could therefore write another audit row after every worker restart, and a
+  change of kind first seen by a different worker was never audited. The kinds
+  are now stored on the waiter row and updated together with it, so each episode
+  writes at most one `ai.subscription_wait.claim_candidate_failed` and one
+  `ai.subscription_wait.claim_quarantine_failed` row, whatever workers see the
+  failures. The warning limit (one per waiter, minute and service instance) is
+  unchanged.
+- **Performance (#1128): claim candidates are read in index order.** Claim
+  passes no longer sort every failing, overdue or, on PostgreSQL, healthy waiter
+  to pick one scan window, and a timed-out waiter is found without reading past
+  overdue waiters whose claims keep failing. Which waiters are eligible, and
+  how a pass orders the candidates it loaded, are unchanged.
+- **Fixed (#1128): expiry filters work after 2038.** Subscription waits, title
+  work, background reconciliation and stranded-budget settlement compare expiry
+  times as 64-bit integers. After 2038-01-19, title work and background
+  reconciliation would have returned `PersistenceFailed`, and the other two
+  would have scanned rows that were not due. No GraphQL type changes.
+- **Documentation (#1128):** `claim_expires_at` is documented as a lease expiry
+  on claimed waiters and as the time of the last failed claim on waiting ones.
+- **Tests (#1127):** concurrent duplicate usage ingestion now also runs on
+  separate connections to one SQLite file, like the existing PostgreSQL and SQL
+  Server race. Ingestion behaviour is unchanged.
+
 ## Unreleased - 0.405.0
 
 - **No action (#506, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`):** Internal

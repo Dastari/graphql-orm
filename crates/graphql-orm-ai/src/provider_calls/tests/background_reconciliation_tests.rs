@@ -550,6 +550,57 @@ async fn expired_deadline_closure_is_atomic_and_idempotent() {
     );
 }
 
+#[cfg(all(feature = "provider-openai-core", feature = "sqlite"))]
+#[tokio::test]
+async fn background_reconciliation_claims_and_expires_after_2038() {
+    use graphql_orm::graphql::orm::WriteBackend as _;
+
+    // 2040-12-25, past the last signed 32-bit second.
+    const AFTER_2038: i64 = 2_240_000_000;
+    let test = background_reconciliation_fixture(
+        AiOpenAiBackgroundReconciliationWindows::default(),
+        AiOpenAiBackgroundReconciliationLimits::default(),
+    )
+    .await;
+    let shift = AFTER_2038 - test.clock.now().unix_timestamp();
+    crate::AiOrmBackend::execute_with_binds(
+        test.fixture.database.pool(),
+        "UPDATE graphql_orm_ai_provider_background_submissions SET \
+         created_at = created_at + ?1, submitted_at = submitted_at + ?1, \
+         provider_created_at = provider_created_at + ?1, \
+         reconciliation_next_attempt_at = reconciliation_next_attempt_at + ?1, \
+         reconciliation_deadline = reconciliation_deadline + ?1",
+        &[graphql_orm::graphql::orm::SqlValue::Int(shift)],
+    )
+    .await
+    .expect("submission times should shift");
+    test.clock.advance_seconds(shift);
+    let claim = test
+        .service
+        .claim_next("reconciler-after-2038")
+        .await
+        .expect("the scan should succeed after 2038")
+        .expect("the submission should be eligible");
+    assert!(claim.reconciliation_deadline().unix_timestamp() > AFTER_2038);
+    assert!(
+        test.service
+            .claim_next("second-reconciler")
+            .await
+            .expect("the scan should succeed after 2038")
+            .is_none(),
+        "a live reconciliation lease is not taken over"
+    );
+    test.clock
+        .advance_seconds(claim.reconciliation_deadline().unix_timestamp() - AFTER_2038 + 1);
+    assert_eq!(
+        test.service
+            .close_expired()
+            .await
+            .expect("expiry should succeed after 2038"),
+        1
+    );
+}
+
 #[cfg(feature = "provider-openai-core")]
 #[tokio::test]
 async fn migrated_row_without_a_deadline_remains_unclaimable() {

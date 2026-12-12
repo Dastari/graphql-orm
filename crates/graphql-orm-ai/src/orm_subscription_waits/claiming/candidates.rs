@@ -3,14 +3,18 @@
 use std::collections::BTreeSet;
 
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
-use graphql_orm::graphql::filters::{IntFilter, StringFilter};
-use graphql_orm::graphql::orm::{TransactionError, TransactionMode};
+use graphql_orm::graphql::filters::Int64Filter;
+use graphql_orm::graphql::orm::{OrderDirection, TransactionError, TransactionMode};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_subscription_waits::service::OrmAiSubscriptionWaitService;
-use crate::persistence::{AiSubscriptionWaiterRecord, AiSubscriptionWaiterRecordWhereInput};
+use crate::orm_subscription_waits::support::waiter_exact_state;
+use crate::persistence::{
+    AiSubscriptionWaiterRecord, AiSubscriptionWaiterRecordOrderField,
+    AiSubscriptionWaiterRecordWhereInput,
+};
 
 /// Single unified ordering key across unrotated waiting, expired claimed, and
 /// rotated waiting candidates.
@@ -41,12 +45,82 @@ fn candidate_sort_key(
     )
 }
 
+/// One bounded candidate query: equality on `state`, one condition on
+/// `claim_expires_at`, and an order an index on this table already has, so the
+/// database reads the first rows it needs instead of sorting the whole match.
+pub(in crate::orm_subscription_waits) struct CandidateScan {
+    pub(in crate::orm_subscription_waits) filter: AiSubscriptionWaiterRecordWhereInput,
+    pub(in crate::orm_subscription_waits) order: &'static [AiSubscriptionWaiterRecordOrderField],
+}
+
+// Both orders start with `claim_expires_at`, also where the filter already fixes
+// it to null: PostgreSQL only uses an index for ordering when every index column
+// after `state` is named.
+
+/// Order of `idx_graphql_orm_ai_subscription_waiters_claim` after `state`.
+const LEAST_RECENTLY_UPDATED: &[AiSubscriptionWaiterRecordOrderField] = &[
+    AiSubscriptionWaiterRecordOrderField::ClaimExpiresAt,
+    AiSubscriptionWaiterRecordOrderField::UpdatedAt,
+    AiSubscriptionWaiterRecordOrderField::Id,
+];
+/// Order of `idx_graphql_orm_ai_subscription_waiters_overdue` after `state`.
+const EARLIEST_TIMEOUT: &[AiSubscriptionWaiterRecordOrderField] = &[
+    AiSubscriptionWaiterRecordOrderField::ClaimExpiresAt,
+    AiSubscriptionWaiterRecordOrderField::ExpiresAt,
+    AiSubscriptionWaiterRecordOrderField::Id,
+];
+
+/// Every class of waiter a claim pass must see, each with its own window, so
+/// that no class can crowd out another.
+pub(in crate::orm_subscription_waits) fn candidate_scans(now_unix: i64) -> [CandidateScan; 6] {
+    let at_or_before_now = || Int64Filter {
+        lte: Some(now_unix),
+        ..Default::default()
+    };
+    let null = |is_null| Int64Filter {
+        is_null: Some(is_null),
+        ..Default::default()
+    };
+    let scan = |state: &str, claim_expires_at, expires_at, order| CandidateScan {
+        filter: AiSubscriptionWaiterRecordWhereInput {
+            claim_expires_at: Some(claim_expires_at),
+            expires_at,
+            ..waiter_exact_state(state)
+        },
+        order,
+    };
+    [
+        // Waiters with no failed claim.
+        scan("waiting", null(true), None, LEAST_RECENTLY_UPDATED),
+        // Waiters rotated by a failed claim, longest-rotated first, so a busy
+        // queue cannot starve their retry.
+        scan("waiting", null(false), None, LEAST_RECENTLY_UPDATED),
+        // Timed-out waiters of both kinds, so timeouts are not starved behind
+        // waiters that can still match.
+        scan(
+            "waiting",
+            null(true),
+            Some(at_or_before_now()),
+            EARLIEST_TIMEOUT,
+        ),
+        scan(
+            "waiting",
+            null(false),
+            Some(at_or_before_now()),
+            LEAST_RECENTLY_UPDATED,
+        ),
+        // Claims whose lease is missing or has lapsed.
+        scan("claimed", null(true), None, LEAST_RECENTLY_UPDATED),
+        scan("claimed", at_or_before_now(), None, LEAST_RECENTLY_UPDATED),
+    ]
+}
+
 impl OrmAiSubscriptionWaitService {
     #[allow(
         clippy::result_large_err,
         reason = "candidate loading preserves the original ORM failure for retry classification"
     )]
-    pub(super) async fn load_claim_candidates(
+    pub(in crate::orm_subscription_waits) async fn load_claim_candidates(
         &self,
         now: OffsetDateTime,
     ) -> Result<Vec<AiSubscriptionWaiterRecord>, TransactionError> {
@@ -59,84 +133,13 @@ impl OrmAiSubscriptionWaitService {
                     let maximum = i64::try_from(maximum_scan)
                         .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
                     let mut candidates = Vec::new();
-                    let mut filters = vec![
-                        // Unrotated waiting rows (`claim_expires_at IS NULL`).
-                        AiSubscriptionWaiterRecordWhereInput {
-                            state: Some(StringFilter {
-                                eq: Some("waiting".to_owned()),
-                                ..Default::default()
-                            }),
-                            claim_expires_at: Some(IntFilter {
-                                is_null: Some(true),
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        },
-                        // Previously rotated waiting rows (`claim_expires_at` holds the
-                        // non-drifting rotation stamp) are always sampled alongside
-                        // unrotated rows so busy queues cannot starve retries.
-                        AiSubscriptionWaiterRecordWhereInput {
-                            state: Some(StringFilter {
-                                eq: Some("waiting".to_owned()),
-                                ..Default::default()
-                            }),
-                            claim_expires_at: Some(IntFilter {
-                                is_null: Some(false),
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        },
-                    ];
-                    if let Ok(now_i32) = i32::try_from(now_unix) {
-                        // Timed-out waiting rows (uses idx_graphql_orm_ai_subscription_waiters_expiry)
-                        // so timeouts cannot be starved behind non-expired waiters.
-                        filters.push(AiSubscriptionWaiterRecordWhereInput {
-                            state: Some(StringFilter {
-                                eq: Some("waiting".to_owned()),
-                                ..Default::default()
-                            }),
-                            expires_at: Some(IntFilter {
-                                lte: Some(now_i32),
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        });
-                        filters.push(AiSubscriptionWaiterRecordWhereInput {
-                            state: Some(StringFilter {
-                                eq: Some("claimed".to_owned()),
-                                ..Default::default()
-                            }),
-                            claim_expires_at: Some(IntFilter {
-                                is_null: Some(true),
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        });
-                        filters.push(AiSubscriptionWaiterRecordWhereInput {
-                            state: Some(StringFilter {
-                                eq: Some("claimed".to_owned()),
-                                ..Default::default()
-                            }),
-                            claim_expires_at: Some(IntFilter {
-                                lte: Some(now_i32),
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        });
-                    } else {
-                        filters.push(AiSubscriptionWaiterRecordWhereInput {
-                            state: Some(StringFilter {
-                                eq: Some("claimed".to_owned()),
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        });
-                    }
-                    for filter in filters {
+                    for scan in candidate_scans(now_unix) {
                         let mut rows = tx
                             .query::<AiSubscriptionWaiterRecord>()
-                            .filter(filter)
-                            .default_order()
+                            .filter(scan.filter)
+                            .order_by_fields(
+                                scan.order.iter().map(|field| (*field, OrderDirection::Asc)),
+                            )
                             .internal_limit(maximum)
                             .fetch_all()
                             .await

@@ -62,7 +62,7 @@ impl OrmAiRunService {
                                     ]),
                                     ..Default::default()
                                 }),
-                                expires_at: timestamp_at_or_before(now_seconds),
+                                expires_at: Some(timestamp_at_or_before(now_seconds)),
                                 ..Default::default()
                             })
                             .order_by(AiBudgetReservationRecordOrderByInput {

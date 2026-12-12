@@ -70,7 +70,17 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.405.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.406.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.0.
+
+- **Action needed** (AI 0.406.0, schema module `"0.92.0"` to `"0.93.0"`, #1128).
+  Apply the AI schema migration before you start the new workers. It adds one
+  defaulted column and one index to `graphql_orm_ai_subscription_waiters`. On
+  PostgreSQL that table is locked for reads and writes while the index builds,
+  unless you build the index concurrently first. Failed subscription-wait claims
+  are now audited at most once per failure kind and episode across workers and
+  restarts, claim passes read candidates in index order, and expiry filters keep
+  working after 2038.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04050-to-04060-subscription-wait-claim-auditing-and-candidate-index-1128)
 
 - **No action** (AI 0.405.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
   refs #506). Decomposes four more oversized internal modules

@@ -303,7 +303,7 @@ pub(crate) struct AiBudgetReservationRecord {
     pub idempotency_key: String,
     #[filterable(type = "string")]
     pub state: String,
-    #[filterable(type = "number")]
+    #[filterable(type = "int64")]
     pub expires_at: i64,
     #[sortable]
     pub created_at: i64,

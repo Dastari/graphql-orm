@@ -10,6 +10,96 @@ supersedes: []
 
 # Migration Guide
 
+## 0.405.0 to 0.406.0: subscription-wait claim auditing and candidate index (#1128)
+
+**Action needed.** Apply AI schema module `0.93.0` (from `0.92.0`) before you
+start 0.406.0 workers. The upgrade adds one column and one index to
+`graphql_orm_ai_subscription_waiters` and changes nothing else. No data
+migration, Rust change or GraphQL change is needed.
+
+1. **Take a full backup** with the version you run now, as for every module
+   upgrade. See "Backups" below.
+2. **Stop the AI workers and the hosts that register subscription waits.**
+   0.406.0 reads the new column, so it fails on a `0.92.0` table.
+3. **Plan and apply the managed migration** with the 0.406.0 entities:
+
+   ```rust
+   use graphql_orm::graphql::orm::{ApplyOptions, OrmSchemaModule};
+
+   let module = graphql_orm_ai::AiSchemaModule;
+   let schema = database.schema();
+   let plan = schema
+       .plan_migration_to_entities("ai-0.93.0", "AI schema 0.93.0", module.entities())
+       .await?;
+   // SQLite and PostgreSQL. On SQL Server, run `plan.statements` with your
+   // own DDL process, as before.
+   schema.apply_migration(&plan, ApplyOptions::default()).await?;
+   ```
+
+   From `0.92.0` the plan has exactly two additive steps: `AddColumn` for
+   `claim_failure_kinds` (64-bit integer, `NOT NULL DEFAULT 0`) and
+   `CreateIndex` for `idx_graphql_orm_ai_subscription_waiters_overdue`. Stop and
+   review the plan if it contains anything else.
+4. **Start 0.406.0** and take a new full backup.
+
+**Large tables.** The table holds one row for each registered wait until
+retention removes it, so the index build is short for most deployments. Writes
+to the table wait while the index builds:
+
+| Backend | Column | Index build |
+|---|---|---|
+| SQLite | No row is rewritten. | Holds the database write lock until the migration commits. |
+| PostgreSQL | No row is rewritten, but `ALTER TABLE` takes an `ACCESS EXCLUSIVE` lock. | Runs in the same transaction, so **reads and writes** of this table wait until the index is built. |
+| SQL Server | Takes a schema lock. Enterprise edition and Azure SQL Database change only metadata; other editions update every row. | An offline build blocks writes, not reads. |
+
+To keep that time short on a large PostgreSQL or SQL Server table, build the
+index yourself before step 2, while 0.405.0 still runs. It uses only existing
+columns, and the plan in step 3 then contains the column alone:
+
+```sql
+-- PostgreSQL, outside a transaction
+CREATE INDEX CONCURRENTLY idx_graphql_orm_ai_subscription_waiters_overdue
+    ON graphql_orm_ai_subscription_waiters (state, claim_expires_at, expires_at, id);
+
+-- SQL Server editions with online index operations
+CREATE INDEX idx_graphql_orm_ai_subscription_waiters_overdue
+    ON dbo.graphql_orm_ai_subscription_waiters (state, claim_expires_at, expires_at, id)
+    WITH (ONLINE = ON);
+```
+
+Use this exact name and column order. If a concurrent PostgreSQL build fails, it
+leaves an invalid index behind: drop it and build it again before step 3.
+
+**Backups.** The module version and fingerprint change. A 0.406.0 backup is
+refused by `AiBackupRestorePreflight` on older builds, with no rows written. A
+backup from an older module is reported as `OlderModule`, and its waiter rows do
+not have the new column, so the ORM refuses to import them into a `0.93.0`
+table. Restore such a backup with the release that made it, into that release's
+schema, and then follow the steps above. The
+[recovery guide](docs/recovery-and-restore.md) describes the reviewed-mismatch
+path.
+
+**What changes at run time:**
+
+- A waiter whose claims fail writes at most one
+  `ai.subscription_wait.claim_candidate_failed` and one
+  `ai.subscription_wait.claim_quarantine_failed` audit row per failure episode,
+  across all workers and restarts. An episode ends when the waiter is claimed
+  again or closed. If you alert on these actions, a change of failure kind that
+  another worker sees is now reported, and restarts no longer repeat old ones.
+- A waiter that is already in a failure episode during the upgrade starts with
+  no recorded kinds, so it can write one more row of each kind.
+- Claim passes read candidates in index order. Eligibility, lease fencing, the
+  scan window and the order in which a pass tries the candidates it loaded are
+  unchanged. When more waiters qualify than the window holds, timed-out waiters
+  are now loaded by earliest expiry, and failing ones by oldest failure.
+- Expiry filters for subscription waits, title work, background reconciliation
+  and stranded-budget settlement are 64-bit and keep working after 2038-01-19.
+
+To go back to 0.405.0, stop the 0.406.0 workers and start the old version. It
+ignores the additional column and index, so leave both in place and do not apply
+a schema migration planned by the old version, which would drop them.
+
 ## 0.404.0 to 0.405.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature

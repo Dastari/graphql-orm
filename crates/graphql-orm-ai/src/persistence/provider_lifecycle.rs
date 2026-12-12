@@ -105,17 +105,17 @@ pub(crate) struct AiProviderBackgroundSubmissionRecord {
     #[graphql_orm(default = "0")]
     pub reconciliation_generation: i64,
     /// Deadline after which another reconciler may reclaim the submission.
-    #[filterable(type = "number")]
+    #[filterable(type = "int64")]
     pub reconciliation_lease_expires_at: Option<i64>,
     /// Earliest time at which this row may be claimed or reclaimed.
-    #[filterable(type = "number")]
+    #[filterable(type = "int64")]
     #[sortable]
     pub reconciliation_next_attempt_at: Option<i64>,
     /// Bounded read-only retrieval retry count.
     #[graphql_orm(default = "0")]
     pub reconciliation_retry_count: i64,
     /// Fixed provider-retention deadline captured when acknowledgement is bound.
-    #[filterable(type = "number")]
+    #[filterable(type = "int64")]
     #[sortable]
     pub reconciliation_deadline: Option<i64>,
     /// Local time when the complete terminal graph committed.

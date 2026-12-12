@@ -1,5 +1,5 @@
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
-use graphql_orm::graphql::filters::{IntFilter, StringFilter};
+use graphql_orm::graphql::filters::{Int64Filter, StringFilter};
 use graphql_orm::graphql::orm::{
     ConditionalUpdateOutcome, OrderDirection, TransactionError, TransactionMode,
 };
@@ -47,13 +47,8 @@ impl OrmAiOpenAiBackgroundReconciliationService {
     ) -> Result<Option<AiOpenAiBackgroundReconciliationClaim>, AiError> {
         validate_worker_id(worker_id)?;
         let now = canonical_second(self.clock.now());
-        let filter_time =
-            i32::try_from(now.unix_timestamp()).map_err(|_| AiError::PersistenceFailed)?;
         for retry in 0..=self.limits.maximum_transaction_retries {
-            match self
-                .claim_once(worker_id.to_owned(), now, filter_time)
-                .await
-            {
+            match self.claim_once(worker_id.to_owned(), now).await {
                 Ok(claim) => return Ok(claim),
                 Err(TransactionError::Retryable(_))
                     if retry < self.limits.maximum_transaction_retries =>
@@ -74,10 +69,10 @@ impl OrmAiOpenAiBackgroundReconciliationService {
         &self,
         worker_id: String,
         now: OffsetDateTime,
-        filter_time: i32,
     ) -> Result<Option<AiOpenAiBackgroundReconciliationClaim>, TransactionError> {
         let database = self.worker_database.clone();
         let limits = self.limits;
+        let filter_time = now.unix_timestamp();
         database
             .transaction(TransactionMode::StateMachine, move |tx| {
                 Box::pin(async move {
@@ -94,11 +89,11 @@ impl OrmAiOpenAiBackgroundReconciliationService {
                                 ]),
                                 ..Default::default()
                             }),
-                            reconciliation_next_attempt_at: Some(IntFilter {
+                            reconciliation_next_attempt_at: Some(Int64Filter {
                                 lte: Some(filter_time),
                                 ..Default::default()
                             }),
-                            reconciliation_deadline: Some(IntFilter {
+                            reconciliation_deadline: Some(Int64Filter {
                                 gt: Some(filter_time),
                                 ..Default::default()
                             }),
