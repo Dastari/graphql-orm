@@ -43,15 +43,19 @@ values keep their previous SQL; an order that starts with one gets no such bound
    Measured through the ORM with 300,000 rows, 1,500 matches that hold the oldest
    keys, page size 100, an index on the filter column and one on the order:
 
-   | Backend | 0.327.0 | 0.328.0 | 0.328.0 with a fitting index |
+   | Read | 0.327.0 | 0.328.0 | 0.328.0 with a fitting index |
    |---|---|---|---|
-   | PostgreSQL 17 | 3.2 ms | 36.6 ms | 2.6 ms |
-   | SQL Server 2022 | 28.6 ms | 297 ms | 17.2 ms |
-   | SQLite | 3.7 ms | 3.5 ms | 2.1 ms |
+   | PostgreSQL 17, first page | 3.5 ms | 17.3 ms | 2.2 ms |
+   | PostgreSQL 17, page with a cursor | 4 ms | 22 ms | 4 ms |
+   | SQL Server 2022, first page | 30 ms | 14 ms | 2.7 ms |
+   | SQL Server 2022, page with a cursor | 40 ms | 340 ms, then 24 ms | 5 ms |
+   | SQLite, first page | 3.9 ms | 2.5 ms | 1.9 ms |
 
-   The cost grows with the table. A separate measurement saw 5.9 ms become
-   202.6 ms at this size, and 4.7 ms become 485.5 ms with 1,000,000 rows. When the
-   matches are spread evenly, the new order is the faster one.
+   SQL Server chose a better plan by itself after about 15 runs of the same page. Do
+   not rely on that. The cost grows with the table. With 1,000,000 rows, PostgreSQL
+   went from 4 to 63 ms for the first page and to 72 ms with a cursor, and SQL Server
+   from 11 ms to 1.05 s with a cursor until it changed the plan. Other data can be
+   worse. When the matches are spread evenly, the new order is the faster one.
 
    What to do: for each filtered keyset read on a large table, add an index on the
    columns filtered by equality followed by the keyset order, such as
@@ -89,6 +93,26 @@ Without one, PostgreSQL 16 and earlier search the filtered rows for it, which ad
 A resumed page binds its first order value once more than before. Runtime reads
 that sit exactly at `max_bind_parameters` need that limit raised by one for each
 cursor.
+
+**A page without a cursor no longer looks before itself.** Generated keyset pages
+ran one more statement for `hasPreviousPage`, or for `hasNextPage` on a `last`
+page. They now run it only when the request has an `after` or `before` cursor.
+Without one, the flag is `false`, because such a page starts at the end of the
+order. Transaction, runtime-schema and relation pages already worked this way, and
+authorized scans have no such flag. Pages with a cursor do not change.
+
+Rows that the caller's filter or a row policy hides never made this flag `true`,
+and a callback that hides a row of the page still fails a repository read. The flag
+could be `true` without a cursor in these cases, and is `false` now:
+
+- A row was written before the first edge after the page's statement had run. If a
+  row callback hid that row, the read failed with `forbidden`; it now succeeds.
+- The first row's stored value does not compare equal to the value it decodes to,
+  so the statement found the page's own row or a later one. Examples are `CHAR(n)`
+  text on PostgreSQL, and a UUID stored as uppercase text or a `NULL` in a
+  `NOT NULL` column on SQLite.
+
+An observer sees one statement less for each first page.
 
 `KeysetOrderColumn::not_null()` is new. Use it in a handwritten
 `AuthorizedKeysetEntity::KEYSET_ORDER` for a column whose constraint the database

@@ -10,7 +10,9 @@
 //! - `PageInfo` fields:
 //!   - `has_next_page`: another page follows the last edge.
 //!   - `has_previous_page`: a page precedes the first edge. Offset connections set it when the
-//!     offset is above zero; keyset connections probe for a row before the first edge.
+//!     offset is above zero; keyset connections look for a row before the first edge when the
+//!     read has a cursor. Without one, a forward page starts the order and this is `false`, as
+//!     `has_next_page` is for a backward page.
 //!   - `start_cursor`, `end_cursor`: the cursors of the first and last edge, absent for an empty
 //!     page.
 //!   - `total_count`: the exact number of matching rows, absent when the read did not count them.

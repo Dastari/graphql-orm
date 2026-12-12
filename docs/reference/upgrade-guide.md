@@ -75,12 +75,14 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
 - **Action needed** — ORM/macros 0.328.0 (#1517, #1520), PostgreSQL and SQL Server:
   give filtered keyset reads on large tables an index on the filter columns
   followed by the keyset order. Without one, such a read can walk the order and
-  filter, which measured 3.2 ms before and 36.6 ms after on PostgreSQL 17, and 29 ms
-  before and 297 ms after on SQL Server, with 300,000 rows. All backends: also act
+  filter. With 300,000 rows that measured 3.5 ms before and 17.3 ms after for a first
+  page on PostgreSQL 17, and 40 ms before and 340 ms after for a page with a cursor on
+  SQL Server, until it chose another plan. All backends: also act
   if a live column accepts `NULL` although its metadata declares `NOT NULL` (schema
   validation reports a `NullabilityMismatch`), or if you built an expression index
   on the previous null-rank order. With a fitting index, first and deep pages read
-  only their own rows. Cursors, row order, SDL and authorization predicates are
+  only their own rows. A page without a cursor always reports `false` for rows
+  before it and saves a statement. Cursors, row order, SDL and authorization predicates are
   unchanged. [Migration](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520)
 
 - **No action** (ORM/macros 0.327.0, refs #545). Documents the public filter

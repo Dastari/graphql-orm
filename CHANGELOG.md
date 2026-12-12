@@ -30,7 +30,9 @@ for historical context.
   handwritten orders keep their SQL. Row order, cursor format, fingerprints, SDL
   and authorization predicates are unchanged, and earlier cursors continue. A
   traversal that selects a `NULL` in a column declared `NOT NULL` fails or returns
-  the row. Adds the opt-in `KeysetOrderColumn::not_null()`.
+  the row. A generated keyset page without a cursor no longer runs a statement to
+  look before itself: `hasPreviousPage`, or `hasNextPage` on a `last` page, is
+  `false` there, also when a row is written during the read. Adds the opt-in `KeysetOrderColumn::not_null()`.
   [Migration](MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520)
 
 ## Unreleased - 0.327.0

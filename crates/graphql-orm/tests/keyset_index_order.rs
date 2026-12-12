@@ -582,6 +582,7 @@ async fn every_keyset_path_matches_the_conservative_rendering() {
                         let mut seen: Vec<String> = Vec::new();
                         let mut position = None;
                         loop {
+                            let resumed = position.is_some();
                             let input = if backward {
                                 KeysetConnectionInput {
                                     last: Some(size),
@@ -599,6 +600,11 @@ async fn every_keyset_path_matches_the_conservative_rendering() {
                                 .keyset_connection_page::<KeysetEvent>(event_filter(), input)
                                 .await
                                 .unwrap();
+                            let (next, previous) = (
+                                page.page_info.has_next_page,
+                                page.page_info.has_previous_page,
+                            );
+                            assert_eq!(if backward { next } else { previous }, resumed);
                             let ids = page.edges.into_iter().map(|edge| edge.node.id);
                             let more = if backward {
                                 seen.splice(0..0, ids);
@@ -863,10 +869,26 @@ impl Capture {
 
 struct ScopePolicy;
 
-/// Hides the drifted row with a row callback, which no statement carries.
-struct HidingPolicy;
+/// Hides the rows whose id starts with `hides`, if any, with a row callback.
+/// No statement carries that.
+#[derive(Default)]
+struct CallbackPolicy {
+    hides: Option<&'static str>,
+    /// Runs once, before the first answer: after the page statement of a read
+    /// and before its next one.
+    meanwhile: Mutex<Option<&'static str>>,
+}
 
-impl RowPolicy for HidingPolicy {
+impl CallbackPolicy {
+    fn hiding(prefix: &'static str) -> Self {
+        Self {
+            hides: Some(prefix),
+            ..Default::default()
+        }
+    }
+}
+
+impl RowPolicy for CallbackPolicy {
     fn read_visibility<'a>(
         &'a self,
         _: Option<&'a async_graphql::Context<'_>>,
@@ -881,14 +903,20 @@ impl RowPolicy for HidingPolicy {
     fn can_read_row<'a>(
         &'a self,
         _: Option<&'a async_graphql::Context<'_>>,
-        _: &'a Database,
+        db: &'a Database,
         _: &'static str,
         _: Option<&'static str>,
         _: EntityAccessSurface,
         row: &'a (dyn std::any::Any + Send + Sync),
     ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
         let row = row.downcast_ref::<KeysetEvent>().unwrap();
-        Box::pin(async move { Ok(row.id != "c") })
+        let meanwhile = self.meanwhile.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(sql) = meanwhile {
+                execute(db, sql).await;
+            }
+            Ok(!self.hides.is_some_and(|prefix| row.id.starts_with(prefix)))
+        })
     }
 
     fn can_write_row<'a>(
@@ -1072,6 +1100,178 @@ async fn statements_differ_only_in_the_order_and_the_cursor_predicate() {
                 expected = expected.replace(&predicate(&order), &predicate(&marked));
             }
             assert_eq!(without_bind_numbers(&rendered), expected);
+        }
+    }
+    owned.finish();
+}
+
+/// Nothing precedes a page that starts the order, so such a page runs no probe
+/// for it. Only a page with a cursor does.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "requires a disposable database container"
+)]
+async fn a_page_without_a_cursor_does_not_look_before_itself() {
+    let owned = Owned::start().await;
+    seed_small(&owned.db).await;
+    // Rows that scope 1 must not see are the first and the last in every order.
+    execute(
+        &owned.db,
+        "INSERT INTO keyset_events (id, scope, occurred_at, label, priority) VALUES \
+         ('a', 2, -9, 'a', -9), ('z', 2, 999, 'z', 999)",
+    )
+    .await;
+    let capture = Capture::default();
+    let db = owned.db.clone().with_read_query_observer(capture.clone());
+    let mut restricted = db.clone();
+    restricted.set_row_policy(ScopePolicy);
+    let nothing = KeysetEventWhereInput {
+        scope: Some(IntFilter {
+            eq: Some(3),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let everything = KeysetEventWhereInput::default;
+    let input = |backward: bool, size: i64, cursor: Option<String>| {
+        if backward {
+            KeysetConnectionInput {
+                last: Some(size),
+                before: cursor,
+                ..Default::default()
+            }
+        } else {
+            KeysetConnectionInput {
+                first: Some(size),
+                after: cursor,
+                ..Default::default()
+            }
+        }
+    };
+    // The flags in the direction of travel and against it.
+    let flags = |page: &Connection<KeysetEvent>, backward: bool| {
+        let info = &page.page_info;
+        if backward {
+            (info.has_previous_page, info.has_next_page)
+        } else {
+            (info.has_next_page, info.has_previous_page)
+        }
+    };
+    for order in [
+        None,
+        Some(vec![asc("occurred")]),
+        Some(vec![desc("label"), asc("occurred")]),
+        Some(vec![asc("priority"), desc("occurred")]),
+    ] {
+        for backward in [false, true] {
+            for (db, filter, name) in [
+                (&db, event_filter(), "filter"),
+                (&restricted, everything(), "policy"),
+            ] {
+                let context = format!("{order:?}, {name}, backward {backward}");
+                let order = order.as_deref();
+                for size in [5, 24, 25] {
+                    capture.take();
+                    let first =
+                        page::<KeysetEvent, _>(db, &filter, order, input(backward, size, None))
+                            .await;
+                    assert_eq!(first.edges.len() as i64, size.min(24), "{context}");
+                    assert!(first.edges.iter().all(|edge| edge.node.scope == 1));
+                    assert_eq!(flags(&first, backward), (size < 24, false), "{context}");
+                    assert_eq!(capture.take().len(), 1, "{context}");
+
+                    let cursor = if backward {
+                        first.page_info.start_cursor
+                    } else {
+                        first.page_info.end_cursor
+                    };
+                    let next =
+                        page::<KeysetEvent, _>(db, &filter, order, input(backward, 5, cursor))
+                            .await;
+                    assert_eq!(next.edges.is_empty(), size >= 24, "{context}");
+                    assert_eq!(flags(&next, backward), (size < 24, true), "{context}");
+                    // An empty page also ends the traversal, which can add a
+                    // search for a misplaced NULL.
+                    assert!(capture.take().len() >= 2, "{context}");
+                }
+            }
+            let empty =
+                page::<KeysetEvent, _>(&db, &nothing, order.as_deref(), input(backward, 5, None))
+                    .await;
+            assert!(empty.edges.is_empty());
+            assert_eq!(flags(&empty, backward), (false, false));
+            assert_eq!(capture.take().len(), 1);
+        }
+    }
+
+    // A callback that hides the first row fails the read, as it always did.
+    for backward in [false, true] {
+        let mut hiding = db.clone();
+        // The first and the last row of scope 1 in the configured order.
+        hiding.set_row_policy(CallbackPolicy::hiding(if backward { "e22" } else { "e01" }));
+        capture.take();
+        let refused = EntityQuery::<KeysetEvent>::new()
+            .filter(&event_filter())
+            .fetch_authorized_keyset_connection(&hiding, None, None, input(backward, 5, None))
+            .await;
+        assert_eq!(refused.unwrap_err().message, "forbidden");
+        assert_eq!(capture.take().len(), 1);
+    }
+
+    // A row that arrives before the page after its statement ran is not part of
+    // this read, whether or not the caller may see it.
+    for backward in [false, true] {
+        for hides in [None, Some("new")] {
+            let mut busy = db.clone();
+            busy.set_row_policy(CallbackPolicy {
+                hides,
+                meanwhile: Mutex::new(Some(if backward {
+                    "INSERT INTO keyset_events (id, scope, occurred_at, label, priority) \
+                     VALUES ('new', 1, -99, 'l', NULL)"
+                } else {
+                    "INSERT INTO keyset_events (id, scope, occurred_at, label, priority) \
+                     VALUES ('new', 1, 9999, 'l', NULL)"
+                })),
+            });
+            let first =
+                page::<KeysetEvent, _>(&busy, &event_filter(), None, input(backward, 5, None))
+                    .await;
+            assert_eq!(flags(&first, backward), (true, false), "hides {hides:?}");
+            // Every statement that runs later sees it.
+            let ids = page::<KeysetEvent, _>(&db, &event_filter(), None, input(backward, 1, None))
+                .await
+                .edges;
+            assert_eq!(ids[0].node.id, "new");
+            execute(&db, "DELETE FROM keyset_events WHERE id = 'new'").await;
+        }
+    }
+
+    // PostgreSQL pads this text and compares the padded value that a row decodes
+    // to as greater than the stored one, so a probe would find the page's own row.
+    execute(&db, "DROP TABLE keyset_events").await;
+    execute(
+        &db,
+        "CREATE TABLE keyset_events (id CHAR(8) NOT NULL PRIMARY KEY, scope BIGINT NOT NULL, \
+         occurred_at BIGINT NOT NULL, label CHAR(8) NOT NULL, priority BIGINT NULL)",
+    )
+    .await;
+    execute(
+        &db,
+        "INSERT INTO keyset_events (id, scope, occurred_at, label, priority) VALUES \
+         ('a', 1, 1, 'l', NULL), ('b', 1, 2, 'm', NULL), ('d', 1, 2, 'n', NULL)",
+    )
+    .await;
+    for order in [vec![asc("label")], vec![desc("label")]] {
+        for backward in [false, true] {
+            let first = page::<KeysetEvent, _>(
+                &db,
+                &event_filter(),
+                Some(&order),
+                input(backward, 2, None),
+            )
+            .await;
+            assert_eq!(flags(&first, backward), (true, false), "{order:?}");
         }
     }
     owned.finish();
@@ -1302,38 +1502,35 @@ async fn a_matching_index_supplies_the_order_without_a_sort() {
         assert!(deep.read.unwrap() <= 14, "backward {backward}: {deep:?}");
         #[cfg(feature = "_mssql")]
         assert!(deep.read.unwrap() <= 50, "backward {backward}: {deep:?}");
-    }
 
-    // The probe before a first page starts at that page's first row too.
-    capture.take();
-    KeysetEvent::keyset_page(
-        &db,
-        event_filter(),
-        KeysetPageInput {
-            limit: Some(10),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    let probe = capture.take().remove(1);
-    let (occurred, id) = (
-        SqlValue::Int(first.edges[0].node.occurred),
-        SqlValue::String(first.edges[0].node.id.clone()),
-    );
-    let binds = [
-        scope.clone(),
-        occurred.clone(),
-        occurred.clone(),
-        occurred,
-        id,
-    ];
-    let probe = plan(&db, &probe, &binds).await;
-    assert!(probe.uses_index && probe.seeks, "{probe:?}");
-    #[cfg(feature = "postgres")]
-    assert!(probe.read.unwrap() <= 3, "{probe:?}");
-    #[cfg(feature = "_mssql")]
-    assert!(probe.read.unwrap() <= 20, "{probe:?}");
+        // The probe starts at the edge next to the cursor.
+        let edge = if backward {
+            page.edges.last()
+        } else {
+            page.edges.first()
+        };
+        let edge = &edge.unwrap().node;
+        let (occurred, id) = (
+            SqlValue::Int(edge.occurred),
+            SqlValue::String(edge.id.clone()),
+        );
+        let binds = [
+            scope.clone(),
+            occurred.clone(),
+            occurred.clone(),
+            occurred,
+            id,
+        ];
+        let probe = plan(&db, &statements[1], &binds).await;
+        assert!(
+            probe.uses_index && probe.seeks,
+            "backward {backward}: {probe:?}"
+        );
+        #[cfg(feature = "postgres")]
+        assert!(probe.read.unwrap() <= 3, "backward {backward}: {probe:?}");
+        #[cfg(feature = "_mssql")]
+        assert!(probe.read.unwrap() <= 20, "backward {backward}: {probe:?}");
+    }
 
     // The reverse order is the same index read backward.
     KeysetEvent::keyset_connection_page(
@@ -1543,7 +1740,7 @@ mod runtime_schema {
             page: RuntimePageRequest,
         ) -> Result<RuntimePage, RuntimeQueryErrorCode> {
             let limits = RuntimeQueryLimits::default();
-            let backward = matches!(page, RuntimePageRequest::Last { .. });
+            let (backward, resumed) = direction(&page);
             let filter = self
                 .schema
                 .runtime_compare(
@@ -1574,11 +1771,21 @@ mod runtime_schema {
                 .execute_runtime_read(&request, None)
                 .await
                 .map_err(|error| error.code())?;
-            Ok(self.summary(page, backward))
+            Ok(self.summary(page, backward, resumed))
         }
 
-        fn summary(&self, page: RuntimeConnection, backward: bool) -> RuntimePage {
+        fn summary(&self, page: RuntimeConnection, backward: bool, resumed: bool) -> RuntimePage {
             let id = self.field("id");
+            // Against the direction of travel, the cursor alone decides.
+            let info = &page.page_info;
+            assert_eq!(
+                if backward {
+                    info.has_next_page
+                } else {
+                    info.has_previous_page
+                },
+                resumed
+            );
             (
                 page.edges
                     .iter()
@@ -1603,7 +1810,7 @@ mod runtime_schema {
             page: RuntimePageRequest,
         ) -> Result<RuntimePage, RuntimeRelationErrorCode> {
             let limits = RuntimeQueryLimits::default();
-            let backward = matches!(page, RuntimePageRequest::Last { .. });
+            let (backward, resumed) = direction(&page);
             let scopes = self
                 .schema
                 .resolve_collection(&CollectionId::new("scopes").unwrap())
@@ -1671,7 +1878,7 @@ mod runtime_schema {
             let RuntimeRelationValue::ToMany(page) = batch.results.remove(0).value else {
                 panic!("a to-many relation");
             };
-            Ok(self.summary(page, backward))
+            Ok(self.summary(page, backward, resumed))
         }
 
         /// Every id of a traversal, or `None` when one of its pages failed.
@@ -1724,6 +1931,14 @@ mod runtime_schema {
     }
 
     type RuntimePage = (Vec<String>, Option<String>, Option<String>, bool);
+
+    /// Whether a request runs backward and whether it has a cursor.
+    fn direction(page: &RuntimePageRequest) -> (bool, bool) {
+        match page {
+            RuntimePageRequest::First { after, .. } => (false, after.is_some()),
+            RuntimePageRequest::Last { before, .. } => (true, before.is_some()),
+        }
+    }
 
     #[tokio::test]
     #[cfg_attr(
@@ -2025,7 +2240,7 @@ async fn generated_traversals_never_pass_over_a_drifted_null() {
     // decode this one, so there the scan fails, as it does for any such row.
     execute(&db, DRIFTED_ROW).await;
     let mut restricted = db.clone();
-    restricted.set_row_policy(HidingPolicy);
+    restricted.set_row_policy(CallbackPolicy::hiding("c"));
     let traversal = scan::<KeysetEvent>(&restricted, 2, |row| &row.id).await;
     if cfg!(feature = "sqlite") {
         assert_not_silent(traversal, false, "a hidden row in a scan");
@@ -2068,6 +2283,49 @@ async fn generated_traversals_never_pass_over_a_drifted_null() {
             },
             "{order:?}"
         );
+    }
+    owned.finish();
+}
+
+/// SQLite decodes a drifted row, so a scan that ends asks the row callback about
+/// the rows it passed over.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_scan_judges_passed_over_rows_with_the_row_callback() {
+    let owned = Owned::start().await;
+    let db = owned
+        .db
+        .clone()
+        .with_authorized_scan_config(AuthorizedScanConfig::new([7; 32], 2, 200));
+    let hidden = |count: i64| {
+        format!(
+            "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < {count}) \
+             INSERT INTO keyset_events (id, scope, occurred_at, label, priority) \
+             SELECT 'c' || n, 1, NULL, 'l', NULL FROM numbers"
+        )
+    };
+    let visible = "INSERT INTO keyset_events (id, scope, occurred_at, label, priority) \
+                   VALUES ('h', 1, NULL, 'l', NULL)";
+    for (rows, ends) in [
+        (vec![], true),
+        // All hidden, up to as many as the scan judges.
+        (vec![hidden(1)], true),
+        (vec![hidden(99)], true),
+        (vec![hidden(100)], false),
+        // One that the callback shows, alone and after hidden ones.
+        (vec![visible.to_string()], false),
+        (vec![hidden(98), visible.to_string()], false),
+    ] {
+        seed_drifted(&db).await;
+        for sql in &rows {
+            execute(&db, sql).await;
+        }
+        let mut restricted = db.clone();
+        restricted.set_row_policy(CallbackPolicy::hiding("c"));
+        let seen = scan::<KeysetEvent>(&restricted, 2, |row| &row.id).await;
+        let expected = ["g", "f", "e", "d", "b", "a"].map(str::to_string).to_vec();
+        assert_eq!(seen, ends.then_some(expected), "{rows:?}");
+        execute(&db, "DROP TABLE keyset_events").await;
     }
     owned.finish();
 }

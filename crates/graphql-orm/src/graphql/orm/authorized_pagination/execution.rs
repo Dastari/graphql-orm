@@ -432,8 +432,10 @@ where
         .await
     }
 
-    /// Bidirectional version of `fetch_authorized_keyset`, with authorized probes
-    /// in both directions and counts disabled unless explicitly requested.
+    /// Bidirectional version of `fetch_authorized_keyset`. A page with a cursor
+    /// probes, under the same authorization, for rows on the side the cursor came
+    /// from; without one that flag is `false`. Counts are disabled unless
+    /// explicitly requested.
     pub async fn fetch_authorized_keyset_connection(
         self,
         db: &Database<B>,
@@ -603,20 +605,22 @@ where
         Self::check_repository_candidates(db, &visibility, &nodes).await?;
         let has_more = nodes.len() > limit as usize;
         nodes.truncate(limit as usize);
-        // A read without a cursor bound reaches every row by itself.
-        let bounded = after.is_some();
-        if bounded && !has_more {
-            base.refuse_unreached_null(db, auth, &resolved_terms, backward)
-                .await?;
-        }
-        let opposite = if let Some(values) = nodes.first().map(values_for).transpose()?.or(after) {
+        // Rows on the side the cursor came from. A read without a cursor starts at
+        // the end of the order, so nothing it may see comes before it. It also
+        // reaches every row by itself, a misplaced `NULL` included.
+        let opposite = if let Some(cursor) = after {
+            if !has_more {
+                base.refuse_unreached_null(db, auth, &resolved_terms, backward)
+                    .await?;
+            }
+            let values = nodes.first().map(values_for).transpose()?.unwrap_or(cursor);
             let probe = base
                 .clone()
                 .keyset_bound_with_order(order, &values, !backward, nodes.is_empty())?
                 .bounded_rows(db, auth, 1)
                 .await?;
             Self::check_repository_candidates(db, &visibility, &probe).await?;
-            if bounded && probe.is_empty() {
+            if probe.is_empty() {
                 base.refuse_unreached_null(db, auth, &resolved_terms, !backward)
                     .await?;
             }
