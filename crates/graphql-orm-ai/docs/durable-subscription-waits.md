@@ -3,7 +3,7 @@ title: "Durable bounded subscription waits"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -64,6 +64,13 @@ after asynchronous preparation and apply the result before dispatch.
 Stop/cancellation closes the waiter and its
 tool step atomically. Timeout and event-limit are ordinary typed tool outcomes;
 retention reset becomes `RecoveryRequired`.
+
+A claim that finds the waiter, run, session and tool call in contradiction, or
+one of them gone, closes the waiter, the run, the call and its step as
+`RecoveryRequired` with `subscription_wait_graph_invalid`. A row that
+[a policy may be hiding](recovery-and-restore.md#linked-rows-a-worker-cannot-read)
+closes nothing. Archiving or deleting the session closes its wait the same way,
+so retention can purge a deleted session.
 
 No browser API exposes cursors or protected event payloads. Portable backup
 redacts the plan, cursor and outcome; portable restore must quarantine such a

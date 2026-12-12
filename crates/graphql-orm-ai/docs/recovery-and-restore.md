@@ -49,6 +49,38 @@ a queue state. Current code provides no generic operator mutation that changes
 it, because provider truth and application mutation truth require different
 authoritative evidence.
 
+## Linked rows a worker cannot read
+
+Recovery and wait workers compare rows that belong together: a run, its session,
+its tool call and step, its checkpoints, and its budget reservation. A row that
+is not found can mean two things. It may be gone, which makes the stored state
+defective. Or a row policy on the database handle, or row-level security in the
+database, may hide it from this worker, which says nothing about the state.
+
+A worker treats a missing row as a defect only when nothing can be filtering its
+reads: no row policy is registered on the handle, and the database reports that
+row security is inactive on every AI table for this role. SQL Server gives no
+such report, so there a missing row is never a defect. Rows that were read and
+contradict each other are a defect everywhere.
+
+| Worker | Row is certainly gone | Row may be hidden |
+|---|---|---|
+| Expired-lease recovery | Run closes as `recovery_required` | Run is skipped |
+| Subscription-wait claim | Waiter, run, call and step close as `recovery_required` | Waiter stays open, moves behind the others and is audited once as `ai.subscription_wait.claim_candidate_failed` |
+| Processing a claimed subscription wait | Wait closes | `PersistenceFailed`; the claim lapses and the wait stays open |
+| Approved-run claim | Approval expires as `approval_handoff_invalid` | Approval stays approved until it expires; the claim goes on with the next one |
+| Approval-wait reconciliation | Run closes as `recovery_required` | Wait is skipped |
+| Provider-session cleanup | Parked session is deleted at the provider | Parked session is kept until its wait or binding expires |
+| Background reconciliation | Submission is postponed | Submission is refused; see [OpenAI background runs](openai-background.md) |
+
+`claim_next` and `claim_next_approved` return `PersistenceFailed` only when they
+claimed nothing and a candidate failed this way. Work continues with the next
+pass after the row is readable again. Give the AI worker role access to all AI
+tables, and do not put a row policy that hides AI rows on its handle.
+
+On SQL Server, a wait whose linked row really was removed stays open, and its
+worker keeps reporting it, until the run is cancelled or the approval expires.
+
 ## Privileged uncertain-effect recovery contract
 
 A future privileged recovery service may perform only one of these bounded

@@ -6,9 +6,11 @@ mod filtering;
 mod lease_recovery;
 mod progress;
 
-pub(crate) use filtering::recovery_filtering_excluded;
 #[cfg(all(test, feature = "sqlite"))]
 pub(super) use filtering::{BackendRowSecurity, filtering_excluded_decision};
+pub(crate) use filtering::{
+    is_linked_row_not_visible, missing_linked_row, recovery_filtering_excluded,
+};
 #[cfg(all(test, feature = "sqlite"))]
 pub(super) use progress::stamp_reservation_settlement_progress;
 pub(crate) use progress::stamp_run_recovery_progress;

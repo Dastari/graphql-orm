@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.408.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) lets a
+deleted session be purged while its run waits. An approval wait of a deleting
+session closes even when the owner can no longer be resolved (#1523), and a
+subscription wait closes its tool call with its run. A linked row that a row
+policy or database row security may hide from a worker no longer closes a healthy
+wait, expires a granted approval or deletes a parked provider session (#1524).
+See the [migration guide](MIGRATION.md#04070-to-04080-waits-of-deleted-sessions-and-unreadable-linked-rows-1523-1524).
+
 AI 0.407.0 (**Action needed**; schema module `0.92.0` to `0.93.0`, the same
 migration as 0.406.0) keeps one defective OpenAI background submission from
 blocking the others. Claims and expiry postpone it, audit it once and go on, and

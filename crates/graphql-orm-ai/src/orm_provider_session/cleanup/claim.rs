@@ -2,10 +2,11 @@
 
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::filters::{Int64Filter, StringFilter};
-use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionMode};
+use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionError, TransactionMode};
+use time::OffsetDateTime;
 
 use super::super::audit::append_audit;
-use super::super::parked_wait::reconcile_parked_confirmation;
+use super::super::parked_wait::{ParkedConfirmation, reconcile_parked_confirmation};
 use super::super::record::{
     AiProviderSessionBindingRecord, AiProviderSessionBindingRecordWhereInput,
     UpdateAiProviderSessionBindingRecordInput,
@@ -14,7 +15,10 @@ use super::super::service::OrmAiProviderSessionService;
 use super::super::validation::{cleanup_claim_from_record, validate_binding_record};
 use super::quarantine::quarantine_malformed_binding;
 use crate::orm_read_bounds::InternalReadBound as _;
-use crate::orm_runs::{canonical_second, validate_worker_id};
+use crate::orm_runs::{
+    canonical_second, is_linked_row_not_visible, missing_linked_row, recovery_filtering_excluded,
+    validate_worker_id,
+};
 use crate::orm_support::map_transaction;
 use crate::persistence::AiRunRecord;
 use crate::{AiError, AiProviderSessionCleanupClaim, AiProviderSessionState, AiRunState};
@@ -29,9 +33,53 @@ impl OrmAiProviderSessionService {
         let expiry = now
             .checked_add(self.limits.cleanup_lease_ttl())
             .ok_or(AiError::PersistenceFailed)?;
-        let worker_id = worker_id.to_owned();
         let limit = i64::try_from(self.limits.maximum_candidate_scan())
             .map_err(|_| AiError::InvalidConfiguration("invalid cleanup limit".to_owned()))?;
+        // Whether a row that was not found certainly does not exist. Decided
+        // for the first missing row that matters, outside the transaction.
+        let mut filtering_excluded = None;
+        let record = loop {
+            match crate::orm_support::heap_future(|| {
+                self.claim_cleanup_once(
+                    worker_id.to_owned(),
+                    now,
+                    expiry,
+                    limit,
+                    filtering_excluded,
+                )
+            })
+            .await
+            {
+                Ok(record) => break record,
+                Err(error)
+                    if filtering_excluded.is_none()
+                        && is_linked_row_not_visible(error.public_error()) =>
+                {
+                    filtering_excluded = Some(recovery_filtering_excluded(self.database()).await);
+                }
+                Err(error) => return Err(map_transaction(error)),
+            }
+        };
+        record.as_ref().map(cleanup_claim_from_record).transpose()
+    }
+
+    /// Runs one bounded cleanup scan and claims the first ready binding.
+    ///
+    /// A parked binding whose run or wait was not found is ready only when
+    /// `filtering_excluded`. Otherwise a policy may be hiding a live wait, and
+    /// the binding is left until the wait or the binding itself expires.
+    #[allow(
+        clippy::result_large_err,
+        reason = "the caller repeats the scan for one classified ORM failure"
+    )]
+    async fn claim_cleanup_once(
+        &self,
+        worker_id: String,
+        now: OffsetDateTime,
+        expiry: OffsetDateTime,
+        limit: i64,
+        filtering_excluded: Option<bool>,
+    ) -> Result<Option<AiProviderSessionBindingRecord>, TransactionError> {
         let maximum_retries = i64::from(self.limits.maximum_retries());
         let parked_offset = self
             .parked_scan_offset
@@ -181,12 +229,18 @@ impl OrmAiProviderSessionService {
                         }
                         let state = AiProviderSessionState::from_persisted(&candidate.state)
                             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+                        let mut link_missing = false;
                         if state == AiProviderSessionState::ParkedWait
                             && candidate.parked_confirmed_at.is_none()
-                            && reconcile_parked_confirmation(tx, &candidate, now).await?
                         {
-                            fallback_remaining += usize::from(from_fallback);
-                            continue;
+                            match reconcile_parked_confirmation(tx, &candidate, now).await? {
+                                ParkedConfirmation::Confirmed => {
+                                    fallback_remaining += usize::from(from_fallback);
+                                    continue;
+                                }
+                                ParkedConfirmation::Refused => {}
+                                ParkedConfirmation::LinkMissing => link_missing = true,
+                            }
                         }
                         let ready = match state {
                             AiProviderSessionState::CleanupRequired
@@ -205,7 +259,17 @@ impl OrmAiProviderSessionService {
                                     .find_by_id::<AiRunRecord>(&run_id)
                                     .await
                                     .map_err(OrmPublicError::from)?;
-                                let terminal = run.as_ref().is_none_or(|run| {
+                                let claim_expired = candidate.parked_confirmed_at.is_none()
+                                    && candidate
+                                        .claim_expires_at
+                                        .is_some_and(|value| value <= now.unix_timestamp());
+                                if (run.is_none() || link_missing && claim_expired)
+                                    && filtering_excluded.is_none()
+                                {
+                                    return Err(missing_linked_row(false));
+                                }
+                                let gone = filtering_excluded == Some(true);
+                                let terminal = run.as_ref().map_or(gone, |run| {
                                     matches!(
                                         AiRunState::from_persisted(&run.state),
                                         Some(
@@ -217,10 +281,7 @@ impl OrmAiProviderSessionService {
                                     )
                                 });
                                 terminal
-                                    || candidate.parked_confirmed_at.is_none()
-                                        && candidate
-                                            .claim_expires_at
-                                            .is_some_and(|value| value <= now.unix_timestamp())
+                                    || claim_expired && (gone || !link_missing)
                                     || candidate.parked_confirmed_at.is_some()
                                         && candidate
                                             .parked_expires_at
@@ -359,12 +420,11 @@ impl OrmAiProviderSessionService {
                     Ok((None, Some(next_offset)))
                 })
             })
-            .await
-            .map_err(map_transaction)?;
+            .await?;
         let (record, next_offset) = record;
         if let (Some(next_offset), Ok(mut offset)) = (next_offset, self.parked_scan_offset.lock()) {
             *offset = next_offset;
         }
-        record.as_ref().map(cleanup_claim_from_record).transpose()
+        Ok(record)
     }
 }

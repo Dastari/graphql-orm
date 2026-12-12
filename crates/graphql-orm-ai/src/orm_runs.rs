@@ -60,7 +60,10 @@ pub(crate) use prepared::{
     PreparedProviderBlock, PreparedProviderOutput, PreparedToolCallFinish, PreparedToolCallStart,
     PreparedToolLifecycleEvent, PreparedUiIntentEvent,
 };
-pub(crate) use recovery::{recovery_filtering_excluded, stamp_run_recovery_progress};
+pub(crate) use recovery::{
+    is_linked_row_not_visible, missing_linked_row, recovery_filtering_excluded,
+    stamp_run_recovery_progress,
+};
 pub use types::{
     AiApprovedRunClaim, AiRunCompletion, AiRunLease, AiRunRecoveryReport, AiRunServiceLimits,
     OrmAiRunService,

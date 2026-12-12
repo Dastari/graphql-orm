@@ -84,6 +84,7 @@ mod claim_candidates;
 mod claim_rotation;
 mod conditions;
 mod failure_audits;
+mod hidden_rows;
 #[cfg(feature = "sqlite")]
 mod lifecycle;
 mod quarantine;

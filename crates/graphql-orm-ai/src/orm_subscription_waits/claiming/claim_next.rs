@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use graphql_orm::graphql::orm::TransactionError;
 
 use crate::AiError;
-use crate::orm_runs::{canonical_second, retry_transaction};
+use crate::orm_runs::{
+    canonical_second, is_linked_row_not_visible, recovery_filtering_excluded, retry_transaction,
+};
 use crate::orm_subscription_waits::service::OrmAiSubscriptionWaitService;
 use crate::orm_subscription_waits::types::AiSubscriptionWaitClaim;
 use crate::orm_support::map_transaction;
@@ -45,6 +47,12 @@ impl OrmAiSubscriptionWaitService {
     /// `self.limits.maximum_candidate_scan()`. Successful claim-time quarantine
     /// records `ai.subscription_wait.claim_quarantined`.
     ///
+    /// A linked run, session or tool call that is not found quarantines the
+    /// waiter only when nothing can be filtering this worker's reads: no row
+    /// policy on the database handle and, on PostgreSQL, no row-level security
+    /// active for its role. Otherwise, and always on SQL Server, it is a claim
+    /// failure like any other: the waiter stays open and rotates.
+    ///
     /// # Errors
     ///
     /// Returns an error for an unsafe worker ID, a closed recovery epoch, or
@@ -65,6 +73,9 @@ impl OrmAiSubscriptionWaitService {
         .await
         .map_err(map_transaction)?;
         let mut last_error = None;
+        // Whether a row that was not found certainly does not exist. Decided
+        // for the first missing row of the pass and kept for the rest.
+        let mut filtering_excluded = None;
         for candidate in candidates {
             let attempt_state = Arc::new(Mutex::new(WaiterClaimAttemptState {
                 observed_version: candidate.row_version,
@@ -72,7 +83,8 @@ impl OrmAiSubscriptionWaitService {
                 attempted_quarantine: false,
             }));
             let mut failed = None;
-            for retry in 0..=self.limits.maximum_transaction_retries {
+            let mut retry = 0;
+            loop {
                 {
                     let mut state = attempt_state
                         .lock()
@@ -86,6 +98,7 @@ impl OrmAiSubscriptionWaitService {
                         now,
                         claim_expires_at,
                         attempt_state.clone(),
+                        filtering_excluded == Some(true),
                     )
                 })
                 .await
@@ -101,7 +114,21 @@ impl OrmAiSubscriptionWaitService {
                     Err(TransactionError::Retryable(_))
                         if retry < self.limits.maximum_transaction_retries =>
                     {
+                        retry += 1;
                         tokio::task::yield_now().await;
+                    }
+                    Err(error)
+                        if filtering_excluded.is_none()
+                            && is_linked_row_not_visible(error.public_error()) =>
+                    {
+                        // Decided outside the transaction, which rolled back.
+                        // With evidence the attempt repeats, at most once.
+                        let excluded = recovery_filtering_excluded(self.database()).await;
+                        filtering_excluded = Some(excluded);
+                        if !excluded {
+                            failed = Some(map_transaction(error));
+                            break;
+                        }
                     }
                     Err(error) => {
                         let mapped = map_transaction(error);

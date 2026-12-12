@@ -565,3 +565,102 @@ async fn sqlite_stop_closes_waiter_tool_and_run_once() {
         Ok(AiSubscriptionWaitWorkerOutcome::Idle)
     ));
 }
+
+/// Deletes `session_id` and runs retention until it is finalized, or gives up
+/// after a bounded number of passes.
+#[cfg(feature = "sqlite")]
+async fn delete_and_purge(
+    fixture: &WaitFixture,
+    session_id: Uuid,
+    after_delete: impl AsyncFnOnce(&WaitFixture),
+) -> bool {
+    AiRetentionPolicyRecord::insert(
+        &fixture.database,
+        CreateAiRetentionPolicyRecordInput {
+            scope_key: Some(ai_scope_key(&fixture.scope)),
+            scope_kind: fixture.scope.kind.clone(),
+            scope_id: fixture.scope.id.clone(),
+            tenant_id: fixture.scope.tenant_id.clone(),
+            message_retention_seconds: Some(60),
+            delta_retention_seconds: 60,
+            raw_payload_retention_seconds: 60,
+            audit_retention_seconds: 60,
+            deleted_content_purge_seconds: 60,
+            provider_file_delete_required: true,
+            inbox_event_retention_seconds: Some(60),
+            inbox_minimum_events: Some(1),
+        },
+    )
+    .await
+    .expect("retention policy inserts");
+    AiSessionRecord::update_by_id(
+        &fixture.database,
+        &session_id,
+        UpdateAiSessionRecordInput {
+            state: Some("deleting".to_owned()),
+            deleted_at: Some(Some(TEST_NOW - 120)),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("session deletion state updates")
+    .expect("session remains");
+    after_delete(fixture).await;
+    let retention = crate::OrmAiSessionRetentionService::new(
+        fixture.database.clone(),
+        fixture.clock.clone(),
+        crate::AiSessionRetentionLimits::default(),
+    );
+    for _ in 0..16 {
+        let report = retention
+            .prune_session_content(None)
+            .await
+            .expect("bounded retention pass succeeds");
+        assert_eq!(report.sessions_failed, 0, "{report:?}");
+        let session = AiSessionRecord::find_by_id(&fixture.database, &session_id)
+            .await
+            .expect("session loads")
+            .expect("redacted session shell remains");
+        if session.state == "deleted" {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_a_deleted_session_is_purged_while_its_run_waits_on_a_subscription() {
+    for principal_active in [true, false] {
+        let fixture = wait_fixture().await;
+        let registered = fixture.register().await;
+        let session_id = AiRunRecord::find_by_id(&fixture.database, &registered.run_id().0)
+            .await
+            .unwrap()
+            .unwrap()
+            .session_id;
+        fixture
+            .principal_active
+            .store(principal_active, Ordering::SeqCst);
+        let purged = delete_and_purge(&fixture, session_id, async |fixture| {
+            assert!(matches!(
+                fixture.service.process_next("deleted-session-worker").await,
+                Ok(AiSubscriptionWaitWorkerOutcome::Idle)
+            ));
+        })
+        .await;
+        let run = AiRunRecord::find_by_id(&fixture.database, &registered.run_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        let call = AiToolCallRecord::find_by_id(&fixture.database, &registered.tool_call_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            purged,
+            "principal_active={principal_active}: run {} call {}",
+            run.state, call.state
+        );
+    }
+}

@@ -1,4 +1,6 @@
 mod access;
+mod deleted_sessions;
+mod hidden_rows;
 mod lifecycle;
 mod listing;
 mod principals;

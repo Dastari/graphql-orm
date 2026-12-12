@@ -29,6 +29,9 @@ pub(super) struct ApprovalWaitSnapshot {
     pub(super) reservation: Option<AiBudgetReservationRecord>,
     pub(super) native_candidate: Option<AiNativeApprovalCandidateRecord>,
     pub(super) native_linkage_valid: bool,
+    /// Whether a row that a complete wait has was not found. It may exist and
+    /// be hidden from this worker.
+    pub(super) linked_row_missing: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

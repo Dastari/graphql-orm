@@ -10,6 +10,77 @@ supersedes: []
 
 # Migration Guide
 
+## 0.407.0 to 0.408.0: waits of deleted sessions and unreadable linked rows (#1523, #1524)
+
+**No action.** There is no schema, data, GraphQL or Rust API change, and the
+schema module stays at `0.93.0`. Workers on 0.407.0 and 0.408.0 can run together.
+
+**Deleted sessions.** The first reconciliation pass after the upgrade closes
+approval waits that a deleted session left behind because its owner no longer
+resolves: the run becomes `cancelled` with `approval_wait_session_unavailable`,
+and the approval `expired`. Retention then purges the session as usual. Waits of
+active and archived sessions still stay open while the owner cannot be resolved.
+
+**Rows that a policy hides.** If your AI workers use a database handle with a row
+policy, or a PostgreSQL role with row-level security active on an AI table, a
+linked row they cannot see no longer closes anything. Expect errors or skipped
+counts instead, until the row is readable:
+
+| Call | Before | Now |
+|---|---|---|
+| Subscription-wait `claim_next`, `process_next` | Wait and run closed | `PersistenceFailed` if nothing else was claimed; one `ai.subscription_wait.claim_candidate_failed` audit per episode when the claim failed |
+| `claim_next_approved` | Approval expired as `approval_handoff_invalid` | `PersistenceFailed` if nothing else was claimed; the approval stays approved until its own expiry |
+| `reconcile_waits` | Run closed, counted in `recovery_required` | Counted in `skipped` |
+| Provider-session `claim_cleanup` | Parked session claimed for deletion | Not claimed until its wait or binding expires |
+
+SQL Server does not report its row security, so this applies there to every
+linked row that is not found. The
+[recovery guide](docs/recovery-and-restore.md#linked-rows-a-worker-cannot-read)
+has the complete rules. These workers need to read all AI tables.
+
+**Optional: sessions that are already stuck.** Earlier versions could close a
+subscription wait and leave its tool call open. Such a session cannot be purged
+after it is deleted, and the new version does not look at the call again, because
+its run is closed. This finds the calls:
+
+```sql
+SELECT c.id, c.run_id, r.session_id
+FROM graphql_orm_ai_tool_calls c
+JOIN graphql_orm_ai_runs r ON r.id = c.run_id
+WHERE c.state = 'waiting_subscription' AND c.completed_at IS NULL
+  AND r.state = 'recovery_required'
+  AND r.error_code = 'subscription_wait_graph_invalid';
+```
+
+If it returns rows and you want retention to purge those sessions, take a full
+backup and run this in one transaction. It writes what 0.408.0 writes when it
+closes such a wait, except that the closing time was not stored, so the run's
+creation time stands in for it:
+
+```sql
+UPDATE graphql_orm_ai_run_steps
+SET state = 'recovery_required',
+    error_code = 'subscription_wait_graph_invalid',
+    finished_at = (SELECT r.created_at FROM graphql_orm_ai_runs r
+                   WHERE r.id = graphql_orm_ai_run_steps.run_id),
+    row_version = row_version + 1
+WHERE state = 'waiting_subscription' AND finished_at IS NULL
+  AND run_id IN (SELECT id FROM graphql_orm_ai_runs
+                 WHERE state = 'recovery_required'
+                   AND error_code = 'subscription_wait_graph_invalid');
+
+UPDATE graphql_orm_ai_tool_calls
+SET state = 'recovery_required',
+    authorization_code = 'subscription_wait_graph_invalid',
+    completed_at = (SELECT r.created_at FROM graphql_orm_ai_runs r
+                    WHERE r.id = graphql_orm_ai_tool_calls.run_id),
+    row_version = row_version + 1
+WHERE state = 'waiting_subscription' AND completed_at IS NULL
+  AND run_id IN (SELECT id FROM graphql_orm_ai_runs
+                 WHERE state = 'recovery_required'
+                   AND error_code = 'subscription_wait_graph_invalid');
+```
+
 ## 0.405.0 to 0.407.0: subscription waits, usage index and background reconciliation (#1127, #1128, #1514, #1518)
 
 **Action needed.** Apply AI schema module `0.93.0` (from `0.92.0`) before you

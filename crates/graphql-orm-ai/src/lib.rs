@@ -44,6 +44,8 @@ pub type AiOrmBackend = graphql_orm::prelude::MssqlBackend;
 #[path = "../tests/support/durable_database.rs"]
 mod durable_database;
 #[cfg(test)]
+mod hidden_rows_test_policy;
+#[cfg(test)]
 #[path = "../tests/support/query_plan.rs"]
 mod query_plan;
 #[cfg(test)]

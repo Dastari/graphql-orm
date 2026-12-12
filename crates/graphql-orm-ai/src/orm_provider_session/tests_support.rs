@@ -751,6 +751,14 @@ impl graphql_orm::graphql::orm::EntityPolicy<AiOrmBackend> for RepositoryOnlyHos
 pub(super) fn service_with_host_policy(fixture: &ParkFixture) -> Arc<OrmAiProviderSessionService> {
     let mut database = fixture.database.clone();
     database.set_entity_policy(RepositoryOnlyHostPolicy);
+    service_on(fixture, database)
+}
+
+/// The fixture's service, rebuilt on another handle to its database.
+pub(super) fn service_on(
+    fixture: &ParkFixture,
+    database: Database<SqliteBackend>,
+) -> Arc<OrmAiProviderSessionService> {
     let principal = AuthPrincipal::from(
         AuthUser::new("parked-wait-owner".to_owned(), Uuid::new_v4())
             .with_session(SessionContext::default())

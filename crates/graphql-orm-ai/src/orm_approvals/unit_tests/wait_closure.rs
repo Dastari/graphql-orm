@@ -17,7 +17,7 @@ use super::support::{
     Fixture, Protection, Resolver, fixture, fixture_on, other_tenant_principal, request_wait,
 };
 
-struct AllowSessions;
+pub(super) struct AllowSessions;
 
 #[async_trait]
 impl crate::AiAccessPolicy for AllowSessions {

@@ -64,6 +64,16 @@ pub(crate) fn principal_kind(principal: &AuthPrincipal) -> String {
     }
 }
 
+/// [`principal_kind`] of the principal a stored reference names.
+pub(crate) fn reference_principal_kind(reference: &agql_auth::PrincipalReference) -> String {
+    match &reference.kind {
+        agql_auth::PrincipalReferenceKind::UserSession => "user".to_owned(),
+        agql_auth::PrincipalReferenceKind::ApiToken { principal_kind } => {
+            format!("api_token:{principal_kind}")
+        }
+    }
+}
+
 pub(crate) fn record_scope(session: &AiSessionRecord) -> AiScope {
     stored_scope(
         &session.scope_kind,

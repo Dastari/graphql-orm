@@ -10,6 +10,43 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.408.0
+
+No schema, GraphQL or Rust API change. The
+[migration guide](MIGRATION.md#04070-to-04080-waits-of-deleted-sessions-and-unreadable-linked-rows-1523-1524)
+describes the changed outcomes.
+
+- **Fixed (#1523): a deleted session can be purged when the owner of its waiting
+  run no longer resolves.** Approval-wait reconciliation resolved the principal
+  before it looked at the session, so a disabled or removed account left the run
+  in `waiting_approval` for good, and retention could not purge the session. A
+  wait of a deleting session now closes without the principal or the
+  content-protection policy. The approval expires unused; no approval is granted
+  or consumed, and no tool or provider is called. The run keeps its terminal
+  event, audit and budget settlement; only the protected
+  `approval_wait_reconciled` event is left out. For every other session, a
+  failed resolution still leaves the wait open.
+- **Fixed (#1523): a deleted session can be purged when its run waited on a
+  subscription.** Closing such a waiter at claim time closed the run but left its
+  tool call and step in `waiting_subscription`, which retention does not purge.
+  Both now close as `recovery_required`, whatever the reason for the closure.
+- **Fixed (#1524): a linked row that a worker cannot see no longer closes a
+  healthy wait.** A row policy on the database handle or PostgreSQL row-level
+  security can hide a run, session, tool call, step, checkpoint or reservation.
+  Workers took that for a missing row. It is now a defect only when filtering is
+  ruled out, as in lease recovery; on SQL Server it never is. Otherwise nothing
+  changes, the other candidates are still handled, and work continues once the
+  row is readable. This affects:
+  - `OrmAiSubscriptionWaitService::claim_next`, which closed the waiter and its
+    run, and processing of a claimed wait, which closed it as failed;
+  - `OrmAiRunService::claim_next_approved`, which expired a granted approval;
+  - `OrmAiApprovalWaitReconciliationService::reconcile_waits`, which closed the
+    run as `approval_wait_linkage_invalid`;
+  - provider-session cleanup, which deleted the parked provider session.
+- **Fixed (#1524): an approved wait whose tool step is missing or does not match
+  no longer fails the whole approved-run claim.** The step is now checked with
+  the other rows of that wait, so only its own approval expires.
+
 ## Unreleased - 0.407.0
 
 - **Action needed: schema migration `0.92.0` -> `0.93.0` (#1518).** The same
