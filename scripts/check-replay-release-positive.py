@@ -67,6 +67,20 @@ def jobs(text):
             for i, match in enumerate(matches) if match.start() > text.index("jobs:\n")}
 
 
+def inline_shared_lanes(text):
+    """Compare the commands a full lane runs, not the shared lane it calls."""
+    spec = importlib.util.spec_from_file_location(
+        "workflow_supply_chain", ROOT / "scripts/check-workflow-supply-chain.py")
+    supply_chain = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(supply_chain)
+    for body in supply_chain.jobs(text).values():
+        lane = supply_chain.effective_job(ROOT, body)
+        require(lane is not None, "full lane calls an unreadable workflow")
+        if lane != body:
+            text = text.replace(body, lane.rstrip() + "\n\n", 1)
+    return text
+
+
 def without_timeout(body):
     # A job's wall-clock limit is runner capacity, not verification content.
     return re.sub(r"(?m)^    timeout-minutes: [0-9]+\n", "", body)
@@ -268,7 +282,7 @@ def check_msrv_expansion(current, previous, script):
 def main():
     workflow = (ROOT / ".github/workflows/release.yml").read_text()
     old = jobs(source(QUALIFIED, ".github/workflows/release.yml").decode())
-    new = jobs(workflow)
+    new = jobs(inline_shared_lanes(workflow))
     require("default: full\n" in workflow and "- replay-scoped-positive-v1\n" in workflow,
             "full profile must remain the default")
     # Every original matrix command, provider enumeration, failure/skip rule,

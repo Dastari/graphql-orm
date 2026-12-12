@@ -79,27 +79,11 @@ jobs:
   dependency-audit:
     if: inputs.validation_profile == 'full'
     needs: guard
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.target_ref }}
-      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
-      - name: Install the reviewed advisory scanner
-        run: python3 scripts/install-reviewed-cargo-tool.py cargo-audit
-      - run: python3 scripts/test-dependency-audit.py
-      - name: Audit all tracked root and fixture lockfiles
-        run: python3 scripts/check-dependency-audit.py
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: dependency-audit
-          path: target/dependency-audit/
-          if-no-files-found: error
+    uses: ./.github/workflows/lane-dependency-audit.yml
+    with:
+      ref: ${{ inputs.target_ref }}
 
   guard:
     name: Prove the selected source is current main
@@ -233,33 +217,12 @@ jobs:
     if: inputs.validation_profile == 'full'
     name: Owned S3 transport and single-attempt deletion
     needs: guard
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
     permissions:
       contents: read
-    env:
-      CARGO_BUILD_JOBS: "1"
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.target_ref }}
-      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - name: Require owned lost-response and trusted/untrusted HTTPS regressions
-        run: bash scripts/run-owned-s3-security-tests.sh
-      - name: Run S3 storage unit, core integration, and doc tests
-        run: |
-          cargo test -p graphql-orm-storage --locked --features local,s3 --lib --test storage_core
-          cargo test -p graphql-orm-storage --locked --features local,s3 --doc
-      - name: Lint the supported storage target profile
-        run: cargo clippy -p graphql-orm-storage --locked --no-default-features --features local,s3,azure --all-targets -- -D warnings
-      - name: Document local and S3 storage with warnings denied
-        run: RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm-storage --locked --no-default-features --features local,s3 --no-deps
-      - name: Compile the backup adapter with the storage S3 provider
-        run: cargo check -p graphql-orm-backup --locked --features graphql-orm-storage/s3
+    uses: ./.github/workflows/lane-s3-security.yml
+    with:
+      ref: ${{ inputs.target_ref }}
+      ci: false
 
   orm:
     # The ORM lanes run as three parallel jobs, orm, orm-runtime-graphql and
@@ -410,25 +373,12 @@ jobs:
     if: inputs.validation_profile == 'full'
     name: Owned SQL Server transport and transaction checks
     needs: guard
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    env:
-      CARGO_BUILD_JOBS: "2"
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.target_ref }}
-      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - name: Execute the complete owned MSSQL lane
-        env:
-          GRAPHQL_ORM_TEST_MSSQL_PULL: missing
-        run: scripts/run-owned-database-lanes.sh mssql
-      - name: Verify TLS and retained query notifications on owned servers
-        env:
-          GRAPHQL_ORM_TEST_MSSQL_PULL: missing
-        run: cargo test -p graphql-orm --locked --no-default-features --features mssql --test mssql_owned_connections -- --ignored --test-threads=1
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-sqlserver-security.yml
+    with:
+      ref: ${{ inputs.target_ref }}
+      ci: false
 
   ai-provider-matrix:
     if: inputs.validation_profile == 'full'
@@ -558,21 +508,12 @@ jobs:
     if: inputs.validation_profile == 'full'
     name: AI PostgreSQL parity lane
     needs: guard
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      CARGO_BUILD_JOBS: "1"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.target_ref }}
-      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - name: Run ORM parity against a test-owned disposable PostgreSQL container
-        run: scripts/run-owned-database-lanes.sh ai-postgres
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-ai-postgres-parity.yml
+    with:
+      ref: ${{ inputs.target_ref }}
+      ci: false
 
   alternate-features:
     if: inputs.validation_profile == 'full'
@@ -647,21 +588,12 @@ jobs:
     if: inputs.validation_profile == 'full'
     name: Macros tests and schema-export equivalence
     needs: guard
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.target_ref }}
-      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
-        with:
-          components: rustfmt
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      # The same script as CI's schema-export job: the macros crate's own
-      # tests, the schema-export-only feature and byte-identical exported SDL.
-      - name: Verify the macros crate and schema-export equivalence
-        run: scripts/check-schema-export.sh
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-schema-export.yml
+    with:
+      ref: ${{ inputs.target_ref }}
+      ci: false
 
   validate:
     if: inputs.validation_profile == 'full'

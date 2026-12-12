@@ -261,6 +261,15 @@ validation to run the macros crate tests and schema-export check
 (`scripts/check-schema-export.sh`) as CI does, and test container images and
 compose files to be digest-pinned with loopback-only ports.
 
+Five validation lanes run in
+[reusable workflows shared with CI](../../development/testing.md#lanes-shared-by-ci-and-release-validation).
+The script requires each calling job to pass an explicit read-only token, no
+secrets and, in a release, `target_ref`. The called workflow must be in this
+repository, with `workflow_call` as its only trigger. It must check out the
+commit it is given, and may not skip a verification step or tolerate its
+failure. The guard, the `release` environment, the bundle jobs and the
+publishers stay in `release.yml`.
+
 Enable GitHub immutable releases for the repository. Prepare every required
 asset before publication because neither a release tag nor an attached asset
 may be replaced after publication.

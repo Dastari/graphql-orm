@@ -15,6 +15,11 @@ The rules are:
   package manager or repository script, and consumes its assets from a
   read-only job whose output digest it verifies before use.
 - Workflow-level permissions are read-only.
+- A job may call only a reusable workflow in this repository. It passes an
+  explicit read-only token and no secrets, and a release lane passes the release
+  commit. The called workflow has no other trigger, declares no secrets, checks
+  out the commit it is given, and cannot skip, or tolerate the failure of, any
+  verification step.
 - Full release validation runs the macros crate tests and the schema-export
   equivalence check, as CI does.
 - Container images used by tests and local compose files are pinned by digest,
@@ -43,6 +48,9 @@ NUMERIC_TOOLCHAIN = re.compile(r"\d+\.\d+\.\d+")
 MATRIX_TOOLCHAIN = "${{ matrix.toolchain }}"
 PINNED_ACTION = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
 IMAGE_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
+LOCAL_WORKFLOW = re.compile(r"\./\.github/workflows/[A-Za-z0-9_-]+\.ya?ml")
+# The one step a shared lane may run for CI only: it installs test tools.
+CI_ONLY_STEP = "./.github/actions/ci-rust-test-tools"
 
 # The only actions a job holding write permissions may run.
 PUBLISHER_ACTIONS = {
@@ -296,6 +304,39 @@ def needs(job_text):
     return [line.strip()[2:].strip() for line in listed[1].splitlines()] if listed else []
 
 
+def called_workflow(job_text):
+    """The reusable workflow a job calls, or None when it has its own steps."""
+    match = re.search(r"(?m)^    uses:[ \t]*(\S+)", job_text)
+    return match[1] if match else None
+
+
+def effective_job(root, job_text):
+    """The job as it runs: a call is replaced by the called jobs' bodies, with
+    the caller's inputs substituted and the steps its inputs switch off removed.
+
+    Returns None when the called workflow cannot be read.
+    """
+    target = called_workflow(job_text)
+    if target is None:
+        return job_text
+    if not LOCAL_WORKFLOW.fullmatch(target) or not (root / target).is_file():
+        return None
+    lines = job_text.splitlines()
+    given = next((block(lines, i)[1:] for i, line in enumerate(lines) if line == "    with:"), [])
+    values = {key.strip(): value.strip() for key, _, value in (line.partition(":") for line in given)}
+    called = "".join(body.split("\n", 1)[1] for body in jobs((root / target).read_text()).values())
+    for step in steps(called):
+        if step_field(step, "if") != "inputs.ci":
+            continue
+        kept = step.replace("- if: inputs.ci\n        ", "- ", 1) + "\n" if values.get("ci") == "true" else ""
+        called = called.replace(step + "\n", kept, 1)
+    called = re.sub(r"\$\{\{ inputs\.ci && '([^']*)' \|\| '([^']*)' \}\}",
+                    lambda m: m[1] if values.get("ci") == "true" else m[2], called)
+    called = re.sub(r"\$\{\{ inputs\.ref \}\}", lambda _: values.get("ref", ""), called)
+    header = "".join(line + "\n" for line in lines if re.match(r"(  \S|    (if|name|needs):|      - )", line))
+    return header + called
+
+
 def check_action_pins(path, text, fail):
     for target, comment in uses_lines(text):
         if target.startswith("./"):
@@ -339,7 +380,8 @@ def check_publishers(path, text, fail):
             fail(path, "checkout must disable persisted credentials")
     all_jobs = jobs(text)
     for name, job_text in all_jobs.items():
-        if not re.search(r"(?m)^    timeout-minutes: [1-9][0-9]*$", job_text):
+        # GitHub allows no timeout on a calling job; the called job has its own.
+        if not called_workflow(job_text) and not re.search(r"(?m)^    timeout-minutes: [1-9][0-9]*$", job_text):
             fail(path, f"{name}: job must have a positive timeout")
         if not writes(permissions(job_text)):
             continue
@@ -370,6 +412,59 @@ def check_publishers(path, text, fail):
             fail(path, f"{name}: job with write permissions does not verify asset checksums")
 
 
+def check_workflow_calls(root, path, text, fail):
+    for name, job_text in jobs(text).items():
+        code = strip_comments(job_text)
+        target = called_workflow(code)
+        if target is None:
+            continue
+        if not LOCAL_WORKFLOW.fullmatch(target):
+            fail(path, f"{name}: calls a workflow outside this repository: {target}")
+        elif not (root / target).is_file():
+            fail(path, f"{name}: calls a missing workflow: {target}")
+        elif not is_shared_lane((root / target).read_text()):
+            fail(path, f"{name}: calls a workflow without a workflow_call trigger: {target}")
+        scopes = permissions(code)
+        if scopes is None or any(value not in {"read", "none"} for value in scopes.values()):
+            fail(path, f"{name}: calling job must pass an explicit read-only token")
+        if re.search(r"(?m)^    secrets:", code):
+            fail(path, f"{name}: calling job must not pass secrets")
+        if path.endswith("/release.yml") and "\n      ref: ${{ inputs.target_ref }}" not in code:
+            fail(path, f"{name}: release lane does not pass the release commit")
+
+
+def is_shared_lane(text):
+    return bool(re.search(r"(?m)^[^#\n]*\bworkflow_call\b", text))
+
+
+def check_shared_lane(path, text, fail):
+    """Rules for a reusable workflow, whose result its callers trust."""
+    code = strip_comments(text) + "\n"
+    triggers = re.search(r"(?m)^on:[ \t]*\n((?:  .*\n|[ \t]*\n)+)", code)
+    if not triggers or re.findall(r"(?m)^  (\S+?):", triggers[1]) != ["workflow_call"]:
+        fail(path, "shared lane must have workflow_call as its only trigger")
+    elif re.search(r"(?m)^    secrets:", triggers[1]):
+        fail(path, "shared lane must not declare secrets")
+    if "continue-on-error" in code:
+        fail(path, "shared lane must not tolerate a failed step")
+    for name, job_text in jobs(code).items():
+        if called_workflow(job_text):
+            fail(path, f"{name}: shared lane must not call another workflow")
+        if writes(permissions(job_text)):
+            fail(path, f"{name}: shared lane must not hold write permissions")
+        # A lane that can skip itself could report success without verifying.
+        if re.search(r"(?m)^    if:", job_text):
+            fail(path, f"{name}: shared lane job must not be conditional")
+        for step in steps(job_text):
+            target = step_field(step, "uses") or ""
+            if target.startswith("actions/checkout@") and step_field(step, "ref") != "${{ inputs.ref }}":
+                fail(path, f"{name}: shared lane must check out the commit it is given")
+            condition = step_field(step, "if")
+            if condition and not (condition == "inputs.ci" and target == CI_ONLY_STEP
+                                  or condition == "always()" and target.startswith("actions/upload-artifact@")):
+                fail(path, f"{name}: shared lane step may be skipped: if: {condition}")
+
+
 def check_release_validation(root, fail):
     path = ".github/workflows/release.yml"
     workflow = jobs((root / path).read_text())
@@ -378,7 +473,7 @@ def check_release_validation(root, fail):
         return
     lanes = needs(workflow["validate"])
     for command in RELEASE_MIRRORED_COMMANDS:
-        if not any(command in strip_comments(workflow.get(lane, "")) for lane in lanes):
+        if not any(command in strip_comments(effective_job(root, workflow.get(lane, "")) or "") for lane in lanes):
             fail(path, f"full release validation does not run {command}")
     script_path = "scripts/check-schema-export.sh"
     script = (root / script_path).read_text()
@@ -544,6 +639,9 @@ def check(root):
         check_toolchains(path, text, fail)
         if "/workflows/" in f"/{path}":
             check_publishers(path, text, fail)
+            check_workflow_calls(root, path, text, fail)
+            if is_shared_lane(text):
+                check_shared_lane(path, text, fail)
             for image in re.findall(r"(?m)^\s+(?:image|container):[ \t]*(\S+)$", strip_comments(text)):
                 if not IMAGE_DIGEST.search(image.strip("'\"")):
                     fail(path, f"job container image is not pinned by digest: {image}")
@@ -582,7 +680,7 @@ def main():
             print(f"workflow-supply-chain: {message}", file=sys.stderr)
         sys.exit(1)
     print(f"Workflow supply chain: {count} workflow/action files pinned; publishers run no builds; "
-          "release validation mirrors CI schema export; test images digest-pinned.")
+          "release validation mirrors CI schema export; shared lanes are read-only; test images digest-pinned.")
 
 
 if __name__ == "__main__":
