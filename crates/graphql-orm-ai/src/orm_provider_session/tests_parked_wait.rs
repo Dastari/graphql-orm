@@ -490,8 +490,7 @@ async fn cleanup_claims_a_parked_session_whose_run_is_gone() {
         .confirm_parked_wait(&parked)
         .await
         .expect("exact wait should confirm");
-    graphql_orm::sqlx::query("DELETE FROM graphql_orm_ai_runs")
-        .execute(fixture.database.pool())
+    AiRunRecord::delete_by_id(&fixture.database, &fixture.lease.run_id().0)
         .await
         .expect("run should delete");
     let claim = fixture

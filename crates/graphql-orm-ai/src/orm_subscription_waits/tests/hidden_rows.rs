@@ -305,8 +305,7 @@ async fn database_parity_row_level_security_does_not_quarantine_a_waiter() {
             hidden.run_id
         ),
     ] {
-        graphql_orm::sqlx::query(&statement)
-            .execute(pool)
+        AiOrmBackend::execute_with_binds(pool, &statement, &[])
             .await
             .unwrap_or_else(|error| panic!("{statement}: {error}"));
     }
@@ -336,10 +335,13 @@ async fn database_parity_row_level_security_does_not_quarantine_a_waiter() {
         .assert_run_untouched(&hidden, run_version, "row-level security")
         .await;
 
-    graphql_orm::sqlx::query("ALTER TABLE graphql_orm_ai_runs DISABLE ROW LEVEL SECURITY")
-        .execute(pool)
-        .await
-        .expect("row security should disable");
+    AiOrmBackend::execute_with_binds(
+        pool,
+        "ALTER TABLE graphql_orm_ai_runs DISABLE ROW LEVEL SECURITY",
+        &[],
+    )
+    .await
+    .expect("row security should disable");
     let claim = service
         .claim_next("row-security-worker")
         .await
