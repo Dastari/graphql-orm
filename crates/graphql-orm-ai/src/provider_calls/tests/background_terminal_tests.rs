@@ -536,3 +536,108 @@ async fn failed_incomplete_and_cancelled_responses_commit_without_output() {
         assert_eq!(budget.actual_runs, Some(1));
     }
 }
+
+/// A response that was retrieved before the owner ended the session is not
+/// written to it. The submission closes after its deadline instead.
+#[cfg(feature = "provider-openai-core")]
+#[tokio::test]
+async fn background_terminal_commit_refuses_a_session_that_ended_after_the_retrieval() {
+    for end in [SessionEnd::Archived, SessionEnd::Deleted] {
+        let test = background_reconciliation_fixture_with_observation(
+            AiOpenAiBackgroundReconciliationWindows::default(),
+            AiOpenAiBackgroundReconciliationLimits::default(),
+            Arc::new(AllowAccess),
+            ProviderBackgroundObservation::new(
+                ProviderBackgroundStatus::Completed,
+                vec![ProviderEvent::TextDelta {
+                    text: "terminal background output".to_owned(),
+                }],
+                Some(ProviderBackgroundUsage::new(12, 5, 3)),
+            )
+            .expect("terminal observation should validate"),
+        )
+        .await;
+        let database = &test.fixture.database;
+        test.clock.advance_seconds(10);
+        let claim = test
+            .service
+            .claim_next("reconciler-ended-session")
+            .await
+            .expect("claim should not fail")
+            .expect("submission should be eligible");
+        let observation = OrmAiOpenAiBackgroundRetrievalService::new(
+            database.clone(),
+            test.fixture.runtime.clone(),
+            test.fixture.audit.clone(),
+            Arc::new(test.clock.clone()),
+            AiOpenAiBackgroundRetrievalRoute::new("mock-profile", "local-mock", "retrieval-v1")
+                .expect("retrieval route should validate"),
+            AiOpenAiBackgroundRetrievalLimits::default(),
+        )
+        .retrieve(&claim)
+        .await
+        .expect("terminal response should retrieve");
+        end.apply(
+            database,
+            &test.fixture.principal,
+            test.fixture.lease.session_id(),
+        )
+        .await;
+
+        let terminal = OrmAiOpenAiBackgroundTerminalService::new(
+            database.clone(),
+            test.fixture.runtime.clone(),
+            Arc::new(TestUsageAccounting),
+            Arc::new(test.clock.clone()),
+            AiProviderOutputLimits::default(),
+            Duration::minutes(5),
+        )
+        .expect("terminal service limits should validate")
+        .with_entity_fallback(crate::AiTrustedWorkerEntityFallback::AllowRepository);
+        assert!(
+            matches!(
+                terminal.commit(&observation).await,
+                Err(AiError::PersistenceFailed)
+            ),
+            "{end:?}"
+        );
+        let submission = || async {
+            AiProviderBackgroundSubmissionRecord::find_by_id(
+                database,
+                &test.accepted.submission_id(),
+            )
+            .await
+            .expect("submission lookup should succeed")
+            .expect("submission should exist")
+        };
+        let record = submission().await;
+        assert_eq!(record.state, "reconciling", "{end:?}");
+        assert!(record.terminal_message_id.is_none(), "{end:?}");
+        let budget = AiBudgetReservationRecord::find_by_id(
+            database,
+            &test.accepted.budget_reservation_id().0,
+        )
+        .await
+        .expect("budget lookup should succeed")
+        .expect("budget should exist");
+        assert_eq!(budget.state, "uncertain", "{end:?}");
+
+        test.clock.set(
+            OffsetDateTime::from_unix_timestamp(
+                record
+                    .reconciliation_deadline
+                    .expect("accepted submission should have a deadline"),
+            )
+            .expect("deadline should be valid"),
+        );
+        assert_eq!(
+            test.service
+                .close_expired()
+                .await
+                .expect("expiry should run"),
+            1,
+            "{end:?}"
+        );
+        assert_eq!(submission().await.state, "recovery_required", "{end:?}");
+    }
+}

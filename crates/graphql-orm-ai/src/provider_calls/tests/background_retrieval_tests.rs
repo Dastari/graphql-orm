@@ -509,3 +509,121 @@ async fn background_retrieval_rechecks_access_after_egress_audit_before_provider
     .expect("submission should exist");
     assert!(submission.retrieval_egress_decision_id.is_none());
 }
+
+/// The owner can end the session after a worker claimed its submission: before
+/// the retrieval starts, or while it authorizes the request. Neither may reach
+/// the provider, the next claim waits, and the run closes after its deadline.
+#[cfg(feature = "provider-openai-core")]
+#[tokio::test]
+async fn background_retrieval_refuses_a_session_that_ended_after_the_claim() {
+    for end in [SessionEnd::Archived, SessionEnd::Deleted] {
+        for during_authorization in [false, true] {
+            let context = format!("{end:?}, during authorization: {during_authorization}");
+            let test = background_reconciliation_fixture(
+                AiOpenAiBackgroundReconciliationWindows::default(),
+                AiOpenAiBackgroundReconciliationLimits::default(),
+            )
+            .await;
+            let database = &test.fixture.database;
+            test.clock.advance_seconds(10);
+            let claim = test
+                .service
+                .claim_next("reconciler-ended-session")
+                .await
+                .expect("claim should not fail")
+                .expect("submission should be eligible");
+            let session_id = test.fixture.lease.session_id();
+            let audit: Arc<dyn AiEgressDecisionAudit> = if during_authorization {
+                Arc::new(EndSessionAfterAudit {
+                    audit: test.fixture.audit.clone(),
+                    end,
+                    database: database.clone(),
+                    principal: test.fixture.principal.clone(),
+                    session_id,
+                })
+            } else {
+                end.apply(database, &test.fixture.principal, session_id)
+                    .await;
+                test.fixture.audit.clone()
+            };
+            let retrieval = OrmAiOpenAiBackgroundRetrievalService::new(
+                database.clone(),
+                test.fixture.runtime.clone(),
+                audit,
+                Arc::new(test.clock.clone()),
+                AiOpenAiBackgroundRetrievalRoute::new("mock-profile", "local-mock", "retrieval-v1")
+                    .expect("retrieval route should validate"),
+                AiOpenAiBackgroundRetrievalLimits::default(),
+            );
+            let decisions = egress_decisions(database).await;
+            assert!(
+                matches!(
+                    retrieval.retrieve(&claim).await,
+                    Err(AiError::PersistenceFailed)
+                ),
+                "{context}"
+            );
+            // Only the original submission reached the provider.
+            assert_eq!(test.fixture.mock.request_count(), 1, "{context}");
+            assert_eq!(
+                egress_decisions(database).await - decisions,
+                usize::from(during_authorization),
+                "{context}"
+            );
+            let submission = || async {
+                AiProviderBackgroundSubmissionRecord::find_by_id(
+                    database,
+                    &test.accepted.submission_id(),
+                )
+                .await
+                .expect("submission lookup should succeed")
+                .expect("submission should exist")
+            };
+            let record = submission().await;
+            assert!(record.retrieval_egress_decision_id.is_none(), "{context}");
+            let deadline = record
+                .reconciliation_deadline
+                .expect("accepted submission should have a deadline");
+
+            test.clock.advance_seconds(61);
+            assert!(
+                test.service
+                    .claim_next("reconciler-next")
+                    .await
+                    .expect("an ended session is no error")
+                    .is_none(),
+                "{context}"
+            );
+            test.clock.set(
+                OffsetDateTime::from_unix_timestamp(deadline).expect("deadline should be valid"),
+            );
+            assert_eq!(
+                test.service
+                    .close_expired()
+                    .await
+                    .expect("expiry should run"),
+                1,
+                "{context}"
+            );
+            assert_eq!(submission().await.state, "recovery_required", "{context}");
+        }
+    }
+}
+
+/// How many egress decisions the store holds.
+#[cfg(feature = "provider-openai-core")]
+async fn egress_decisions(database: &Database<SqliteBackend>) -> usize {
+    database
+        .transaction(TransactionMode::Default, |tx| {
+            Box::pin(async move {
+                tx.query::<AiEgressEventRecord>()
+                    .limit(16)
+                    .fetch_all()
+                    .await
+                    .map_err(OrmPublicError::from)
+            })
+        })
+        .await
+        .expect("egress audit should query")
+        .len()
+}

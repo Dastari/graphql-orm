@@ -232,12 +232,14 @@ postponement, and go on with the next candidate:
   check sees the same submission, in full.
 - The first failed claim and the first failed close each write one audit row,
   `postpone_provider_background_reconciliation`, and one warning without
-  identifiers. `reconciliation_failure_kinds` records which were written, in the
-  same compare-and-swap. The limit therefore holds across passes, workers and
-  restarts. A successful claim clears both columns.
+  identifiers. The reason is `background_submission_claim_invalid` or
+  `background_submission_expiry_invalid`. `reconciliation_failure_kinds` records
+  which were written, in the same compare-and-swap. The limit therefore holds
+  across passes, workers and restarts. A successful claim clears both columns.
 - Postponed submissions that are due for a check have their own scan window, so
-  any number of them cannot hold back other work, and other work cannot hold
-  back their check.
+  any number of them cannot hold back other work. Their place in a pass is the
+  time of their check: behind everything that was due before it, and ahead of
+  everything that becomes due later.
 
 Give every worker of one store the same limits. A submission with more retries
 than one worker's `maximum_retries` is defective to that worker, which then
@@ -252,16 +254,26 @@ others, by storing the time of the check in `reconciliation_examine_after`, so
 refused submissions cannot fill the window either. It is due again at once, so
 work continues with the next pass after the policy or the data is corrected.
 
-- `claim_next` returns the error only if it claimed nothing. Otherwise it logs
-  one warning with the code `background_submission_refused`.
-- `close_expired` always returns the error, after it has tried the others. What
-  it closed stays closed.
+- Three refusals in a row end the pass: a failure that lasts would otherwise make
+  every pass try and rewrite the whole window. The next pass starts behind the
+  submissions that were moved back. Missing bound rows do not count, and neither
+  does a submission that could not be moved back, because the next pass would
+  meet it first again.
+- Each pass that refused something logs one warning without identifiers. Its
+  `code` is `background_submission_refused`, `refusals` is the number of
+  submissions, and `error_code` the first error code, such as `INTERNAL_ERROR`,
+  `FORBIDDEN` or `SERVICE_UNAVAILABLE`. It is `BOUND_ROW_NOT_READ` if the pass
+  only missed bound rows.
+- `claim_next` returns the error only if it claimed nothing.
+- `close_expired` always returns the error at the end of the pass. What it
+  closed stays closed.
 - A missing bound row is a defect only where filtering is ruled out: no row
   policy is registered, and the database reports that row security is inactive
   on the AI tables for this role. SQL Server gives no such report, so there it
   is always a refusal: no audit row names the submission, and `close_expired`
   returns `PersistenceFailed` in every pass until the row is back or the run is
-  closed. Other submissions are still claimed and closed.
+  closed. Other submissions are still claimed and closed. See
+  [Missing bound rows](#missing-bound-rows).
 
 A runtime epoch that is not live, lasting contention and a transaction the
 database cannot start or commit end the pass at once and change nothing.
@@ -300,12 +312,46 @@ archived. After the owner has deleted the session, cancellation returns
 and messages. Then only correcting the cause helps, so act on the audit row
 early.
 
+### Missing bound rows
+
+If passes keep logging `BOUND_ROW_NOT_READ`, this finds the submissions on SQL
+Server. Run it with an account that no row security policy filters. On another
+backend with a row policy, leave out `dbo.` and the `N` before the strings.
+
+```sql
+SELECT s.id, s.run_id, s.session_id,
+       CASE WHEN r.id IS NULL THEN 1 ELSE 0 END AS run_missing,
+       CASE WHEN c.id IS NULL THEN 1 ELSE 0 END AS session_missing,
+       CASE WHEN a.id IS NULL THEN 1 ELSE 0 END AS attempt_missing,
+       CASE WHEN b.id IS NULL THEN 1 ELSE 0 END AS budget_missing,
+       CASE WHEN e.id IS NULL THEN 1 ELSE 0 END AS egress_missing,
+       CASE WHEN s.retrieval_egress_decision_id IS NOT NULL AND t.id IS NULL
+            THEN 1 ELSE 0 END AS retrieval_egress_missing
+FROM dbo.graphql_orm_ai_provider_background_submissions AS s
+LEFT JOIN dbo.graphql_orm_ai_runs AS r ON r.id = s.run_id
+LEFT JOIN dbo.graphql_orm_ai_sessions AS c ON c.id = s.session_id
+LEFT JOIN dbo.graphql_orm_ai_run_attempts AS a ON a.id = s.attempt_id
+LEFT JOIN dbo.graphql_orm_ai_budget_reservations AS b ON b.id = s.budget_reservation_id
+LEFT JOIN dbo.graphql_orm_ai_egress_events AS e ON e.id = s.egress_decision_id
+LEFT JOIN dbo.graphql_orm_ai_egress_events AS t ON t.id = s.retrieval_egress_decision_id
+WHERE s.state IN (N'waiting_provider', N'reconciling')
+  AND (r.id IS NULL OR c.id IS NULL OR a.id IS NULL OR b.id IS NULL OR e.id IS NULL
+       OR (s.retrieval_egress_decision_id IS NOT NULL AND t.id IS NULL));
+```
+
+If it finds nothing, the rows exist and a policy hides them from the worker:
+correct the policy. Otherwise restore the missing row. If only the budget or an
+egress row is missing, the owner can cancel the run instead.
+
 ### Archived and deleted sessions
 
 A session can be archived or deleted while the provider still works. Its
-submission is then never claimed, and no response is retrieved. Until the
-deadline it counts as defective for claims, so it is postponed and audited once
-with the reason `background_submission_claim_invalid`; nobody needs to act.
+submission is then never claimed, and no response is retrieved or stored, also
+not for a claim that a worker already holds. This is an ordinary action of the
+owner and not a defect. If nothing else is wrong, the submission is postponed and
+audited once as `postpone_provider_background_reconciliation` with the reason
+`background_submission_session_ended`, without a warning or an error. Nobody
+needs to act, so leave this reason out of your alerts.
 
 After the deadline, `close_expired` closes the submission and its run as
 `recovery_required`, exactly as for an active session. Every other binding is

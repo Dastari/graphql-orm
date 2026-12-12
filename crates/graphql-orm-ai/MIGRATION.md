@@ -202,7 +202,8 @@ path.
   reason `background_submission_claim_invalid` or
   `background_submission_expiry_invalid`. Later failures write nothing more,
   across all workers and restarts, until the submission has been claimed. Alert
-  on this action: it needs an operator.
+  on this action with one of these two reasons: it needs an operator. Do not
+  alert on its third reason, `background_submission_session_ended` (see below).
 - **After its deadline, a defective submission stays open.** It keeps its state,
   its run stays `waiting_provider`, and its budget stays uncertain. Fix the cause
   and the next check closes it, or cancel the run. The owner can cancel only
@@ -212,19 +213,29 @@ path.
   or deleted is still never claimed, but `close_expired` now closes it after its
   deadline. Retention can then purge the deleted session. Runs that were stuck
   this way close in the first passes after the upgrade, so expect more closed
-  runs, terminal events and purged sessions than usual. Until the deadline, the
-  submission is audited once as `background_submission_claim_invalid`.
+  runs, terminal events and purged sessions than usual. The first claim that
+  passes such a submission audits it once with the reason
+  `background_submission_session_ended`. That follows from an ordinary action of
+  the owner: it is not a warning or an error, and nobody needs to act.
 - **A refusal is not a defect.** If a statement fails, a policy refuses a write or
   a row policy or row security may hide a bound row, the submission is not
   postponed or audited. It moves behind the others, and the next pass after you
   correct the cause handles it. On SQL Server this applies to every missing bound
-  row, because the database does not report its row security.
+  row, because the database does not report its row security. The background guide
+  has a [query that finds them](docs/openai-background.md#missing-bound-rows).
+- **Three refusals in a row end a pass**, unless a bound row was only missing. A
+  lasting failure, for example of one table, then costs each pass three
+  submissions instead of the whole window. The refused ones moved behind the
+  others, so the next passes reach every submission.
+- **One warning for each pass that refused something.** Its code is
+  `background_submission_refused`. `error_code` holds the first error code, for
+  example `INTERNAL_ERROR` or `FORBIDDEN`, or `BOUND_ROW_NOT_READ` if bound rows
+  were only missing, and `refusals` the number of submissions.
 - **Return values.** `claim_next` returns an error only if it claimed nothing in
-  that pass; if it passed over a refused submission, it logs the code
-  `background_submission_refused`. `close_expired` returns an error for a
-  defective submission only if it closed nothing, and for a refused close always.
-  Between two checks of a defective submission both return `Ok`. A runtime epoch
-  that is not live, lasting contention and a lost database still end the pass.
+  that pass. `close_expired` returns an error for a defective submission only if
+  it closed nothing, and for a refused close always. Between two checks of a
+  defective submission both return `Ok`. A runtime epoch that is not live,
+  lasting contention and a lost database still end the pass.
 - **Configure all workers alike.** A lower `maximum_retries` on one worker makes
   it postpone submissions that the others could still claim.
 - **`close_expired` closes each submission in its own transaction.** It used one
@@ -243,10 +254,14 @@ report.
 
 **What changes for restores.** `reconcile_restore` now also closes every open
 background submission, as `recovery_required` with one audit row each, and
-refuses with `InvalidConfiguration` if more than `maximum_runs` are open. Their
-count is in `AiRuntimeClosureCounts::background_submissions_closed` and in the
-ledger row of the closure. If you restored a store with an earlier release,
-submissions of that time may still be open: see
+refuses with `InvalidConfiguration` if more than `maximum_runs` are open. A
+worker that stopped between preparing and sending a request left its submission
+`prepared` for good, and these count too. If there are too many, raise the limit
+(10,000 by default, at most 1,000,000) with
+`OrmAiRuntimeRecoveryService::with_limits`. The count of closed submissions is in
+`AiRuntimeClosureCounts::background_submissions_closed` and in the ledger row of
+the closure. If you restored a store with an earlier release, submissions of that
+time may still be open: see
 [Reopening after a restore](docs/recovery-and-restore.md#reopening-after-a-restore).
 
 **Run-checkpoint retention (#1514).** Both scans now go oldest first. Expired

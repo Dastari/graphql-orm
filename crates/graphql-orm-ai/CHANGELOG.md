@@ -38,6 +38,10 @@ supersedes: []
     not postponed or audited and moves behind the others, and the pass goes on.
     Once the cause is corrected, the next pass handles it. SQL Server does not
     report its row security, so a missing bound row is always a refusal there.
+  - Three refusals in a row end the pass, unless a bound row was only missing, so
+    a lasting failure does not rewrite every due submission. The next passes go on
+    behind them. Each pass that refused something logs one
+    `background_submission_refused` warning with the first error code.
   - A closed runtime epoch, lasting contention and a lost database still end the
     pass and change nothing.
   - A defective submission stays open after its deadline, with its budget
@@ -46,7 +50,9 @@ supersedes: []
 - **Fixed (#1518): a run whose session was archived or deleted while the provider
   worked closes after its deadline.** `close_expired` refused it, so the run
   stayed `waiting_provider` for good, and retention could not purge the title and
-  messages of the deleted session. Such a submission is still never claimed.
+  messages of the deleted session. Such a submission is still never claimed. It is
+  audited once with the reason `background_submission_session_ended`, so the
+  reasons that end in `_invalid` always mean a defect.
 - **Fixed (#1518): a restore closes open background submissions with their
   runs.** `reconcile_restore` moves them to `recovery_required` and audits each
   as `ai.provider_background_submission.recovery_required`. It left them open

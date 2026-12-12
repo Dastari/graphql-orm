@@ -1,6 +1,6 @@
 //! Submissions whose session ended or whose store was restored.
 
-use super::defects::{LATER, claimed};
+use super::defects::{LATER, SESSION_ENDED, claimed};
 use super::*;
 use crate::runtime::ai_schema_module_fingerprint;
 use crate::{AiError, OrmAiRestoreFactCollector, OrmAiRuntimeRecoveryService};
@@ -32,17 +32,20 @@ async fn database_parity_expiry_closes_the_run_of_an_archived_or_deleting_sessio
     }
 
     // Before the deadline the provider response is never retrieved for them.
-    assert!(
-        queue
-            .service_at(deadline - 1, 8, MAXIMUM_RETRIES)
-            .claim_next("reconciler")
-            .await
-            .is_err()
-    );
-    for seeded in &ended {
-        let record = queue.submission(seeded.id).await;
-        assert_eq!(record.state, "waiting_provider");
-        assert_eq!(record.reconciliation_generation, 0);
+    // That is no error, and has its own audit reason.
+    for now in [NOW, deadline - 1] {
+        let service = queue.service_at(now, 8, MAXIMUM_RETRIES);
+        assert_eq!(claimed(&service, "reconciler").await, None);
+        for seeded in &ended {
+            let record = queue.submission(seeded.id).await;
+            assert_eq!(record.state, "waiting_provider");
+            assert_eq!(record.reconciliation_generation, 0);
+            assert_eq!(record.reconciliation_examine_after, deadline);
+            assert_eq!(
+                queue.postponements(seeded).await,
+                [(SESSION_ENDED.to_owned(), "reconciler".to_owned())]
+            );
+        }
     }
 
     let service = queue.service_at(deadline, 8, MAXIMUM_RETRIES);
@@ -57,6 +60,43 @@ async fn database_parity_expiry_closes_the_run_of_an_archived_or_deleting_sessio
         assert_eq!(queue.run_state(seeded).await, "recovery_required");
     }
     assert_eq!(service.close_expired().await.expect("expiry should run"), 0);
+}
+
+/// A defect beside the ended session is still reported as a defect, and each is
+/// audited once.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_an_ended_session_does_not_hide_a_defect() {
+    let queue = Queue::new().await;
+    let seeded = queue.seed_due(150, LATER).await;
+    queue.set_session(&seeded, ARCHIVED).await;
+    assert_eq!(claimed(&queue.service(8), "reconciler").await, None);
+
+    queue
+        .change_linked(
+            &seeded,
+            "budget_reservation_id",
+            "UPDATE graphql_orm_ai_budget_reservations SET state = 'released'",
+        )
+        .await;
+    for pass in 1..=2 {
+        let service = queue.service_at(NOW + pass * RETRY_DELAY, 8, MAXIMUM_RETRIES);
+        assert!(matches!(
+            service.claim_next("reconciler").await,
+            Err(AiError::PersistenceFailed)
+        ));
+    }
+    let mut reasons = queue
+        .postponements(&seeded)
+        .await
+        .into_iter()
+        .map(|(reason, _)| reason)
+        .collect::<Vec<_>>();
+    reasons.sort();
+    assert_eq!(
+        reasons,
+        ["background_submission_claim_invalid", SESSION_ENDED]
+    );
 }
 
 /// Expiry accepts an ended session, not a mismatched one.
@@ -179,6 +219,43 @@ async fn database_parity_a_restore_closes_each_live_submission_with_its_run() {
         assert_eq!(claimed(&service, "reconciler").await, None);
         assert_eq!(service.close_expired().await.expect("expiry should run"), 0);
     }
+}
+
+/// An earlier release could leave a submission open after its run was closed, and
+/// a worker can still write one after a closure. Closing only that is a change,
+/// so it needs its own epoch and is not a repeat.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_a_restore_that_closes_only_a_submission_is_not_a_repeat() {
+    let queue = Queue::new().await;
+    let seeded = queue.seed_due(150, LATER).await;
+    let now = OffsetDateTime::from_unix_timestamp(NOW).expect("test time should be valid");
+    let recovery =
+        OrmAiRuntimeRecoveryService::new(queue.database.clone(), Arc::new(FixedClock::new(now)));
+    let reconcile = || async {
+        recovery
+            .reconcile_restore(
+                &OrmAiRestoreFactCollector::new(queue.database.clone()),
+                ai_schema_module_fingerprint().expect("fingerprint"),
+                None,
+            )
+            .await
+            .expect("the closure should apply")
+    };
+    let first = reconcile().await;
+    assert!(!first.is_repeat());
+    queue
+        .set_submission(&seeded, "state = 'waiting_provider'")
+        .await;
+
+    let second = reconcile().await;
+    assert_eq!(second.closure().runs_recovery_required(), 0);
+    assert_eq!(second.closure().background_submissions_closed(), 1);
+    assert!(!second.is_repeat());
+    assert_ne!(second.epoch_id(), first.epoch_id());
+    let third = reconcile().await;
+    assert!(third.is_repeat());
+    assert_eq!(third.epoch_id(), second.epoch_id());
 }
 
 #[tokio::test]

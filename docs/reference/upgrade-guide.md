@@ -75,7 +75,8 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
 - **Action needed** (AI 0.407.0, the same schema migration as 0.406.0 below,
   #1514, #1518). One defective OpenAI background submission no longer blocks the
   others: claims and expiry postpone it, audit it once as
-  `postpone_provider_background_reconciliation` and go on. Alert on that action.
+  `postpone_provider_background_reconciliation` and go on. Alert on that action,
+  except with the reason `background_submission_session_ended`.
   `close_expired` now needs a live runtime epoch and closes each submission in
   its own transaction. It also closes the run of a session that was archived or
   deleted meanwhile, so retention can purge the deleted session, and a restore
