@@ -73,8 +73,10 @@ static PLUGIN_RUNTIMES: OnceLock<Mutex<BTreeMap<u64, PluginRuntime>>> = OnceLock
 
 /// Prepares and runs a router on its owned Ntex runtime.
 ///
-/// Embedders that already manage an asynchronous runtime can instead await
-/// [`RouterConfig::prepare`] and [`PreparedRouter::run`] directly.
+/// Embedders that already manage an Ntex runtime can instead await
+/// [`RouterConfig::prepare`] and [`PreparedRouter::run`] directly. It must be
+/// Ntex 4, which this crate is built with. The router panics on another major
+/// version.
 pub fn run(config: RouterConfig) -> Result<(), RouterError> {
     run_on_owned_runtime(config, None)
 }
