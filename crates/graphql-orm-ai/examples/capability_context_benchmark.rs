@@ -1055,8 +1055,9 @@ const TYPE_PAGE_OVER_CEILING: &str =
     "broker capability type page exceeds its bound; request a smaller limit";
 
 /// The coordinator's signature step for one described operation
-/// (`operation_signature` in `orm_tools.rs`): build and validate the exact
-/// model definition, require its fingerprint, then render the signature.
+/// (`operation_signature` in `orm_tools/broker_metadata.rs`): build and
+/// validate the exact model definition, require its fingerprint, then render
+/// the signature.
 fn production_signature(
     catalog: &AiToolCatalog,
     operation: &AiCapabilityDescribedOperation,
