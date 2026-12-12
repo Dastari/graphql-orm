@@ -14,7 +14,9 @@ use agql_auth::{
     ResolvedPrincipal, SessionContext,
 };
 use async_trait::async_trait;
-use graphql_orm::graphql::orm::{ApplyOptions, DependentDeleteGuard, OrmSchemaModule};
+use graphql_orm::graphql::orm::{
+    AiMutationExecutionPolicy, ApplyOptions, DependentDeleteGuard, OrmSchemaModule,
+};
 use graphql_orm::prelude::{Database, SqliteBackend};
 use graphql_orm_operation_catalog::{
     GeneratedGraphqlOperationCategory::{Delete, Update},
@@ -24,20 +26,23 @@ use serde_json::json;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-use super::*;
+use super::{AiPreparedGraphqlMutation, AiRuntime, AiToolExecutionResult};
 use crate::dependent_effects::tests::registered_capabilities::{entity, generated};
 use crate::{
-    AiAccessDecision, AiAccessPolicy, AiApprovalGrant, AiApprovalId, AiApprovalState,
-    AiContentProtectionMode, AiContentProtectionPolicy, AiContentProtectionPolicyResolver,
-    AiDependentEffect, AiDependentEffectPolicy, AiDeploymentEgressBoundary, AiDestinationTrust,
-    AiEgressCapability, AiEgressDecision, AiEgressManifest, AiEgressPolicy,
-    AiGeneratedGraphqlTargetPolicyBinding, AiGraphqlMutationCapabilityCatalog,
-    AiGraphqlQueryCapabilityLimits, AiRunId, AiScope, AiSessionAction, AiSessionId,
-    AiToolAuthorizationDecision, AiToolAuthorizationPolicy, AiToolCallId,
-    AuthenticatedGraphqlExecutor, DataClassification, DatabaseManagedContentProtector,
+    AiAccessDecision, AiAccessPolicy, AiApprovalBinding, AiApprovalGrant, AiApprovalId,
+    AiApprovalState, AiContentProtectionMode, AiContentProtectionPolicy,
+    AiContentProtectionPolicyResolver, AiDependentEffect, AiDependentEffectPolicy,
+    AiDeploymentEgressBoundary, AiDestinationTrust, AiEgressCapability, AiEgressDecision,
+    AiEgressManifest, AiEgressPolicy, AiError, AiGeneratedGraphqlTargetPolicyBinding,
+    AiGeneratedGraphqlTargetPolicySet, AiGraphqlMutationCapabilityCatalog,
+    AiGraphqlQueryCapabilityLimits, AiRegisteredToolExecutionBinding, AiRunId, AiScope,
+    AiSessionAction, AiSessionId, AiToolAuthorizationDecision, AiToolAuthorizationPolicy,
+    AiToolCallId, AiToolCatalog, AiToolDescriptor, AiToolId, AuthenticatedGraphqlExecutor,
+    ConsumedAiApproval, DataClassification, DatabaseManagedContentProtector,
     EnvironmentSecretStore, GraphqlExecutionTarget, GraphqlExecutionTargetClass,
-    GraphqlExecutionTargetId, GraphqlExecutionTargetRegistry, GraphqlRequestContext,
-    GraphqlRequestContextFactory, ToolExecutionError, ToolGraphqlResponse,
+    GraphqlExecutionTargetId, GraphqlExecutionTargetRegistry, GraphqlInvocationContext,
+    GraphqlRequestContext, GraphqlRequestContextFactory, ToolExecutionError, ToolGraphqlRequest,
+    ToolGraphqlResponse, ToolMaturity,
 };
 
 /// The ORM side: the dependent-delete fixture graph with a generated schema.

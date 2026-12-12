@@ -10,6 +10,19 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.403.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
+splits ten more oversized internal modules (`providers/anthropic`,
+`remote_execution`, `runtime`, `orm_checkpoints`, `orm_sessions`, `orm_budget`,
+`orm_configuration`, `orm_restore`, `orm_supervised_coordinator`, and
+`orm_runtime_recovery`) into thin Rust 2018+ module roots and cohesive private
+submodules with no effective visibility widened and no public Rust API, GraphQL
+SDL, persistence, or intended behavioral changes (#506). Three extractions are
+not pure moves: `verify_stateless_replay_evidence` out of the checkpoint
+`adopt`, the phase helpers of `execute_turn_step` in the supervised
+coordinator, and the `send_message` prepare/persist split; the migration guide
+lists every non-move edit. See the
+[migration guide](MIGRATION.md#04020-to-04030-internal-module-decomposition-506).
+
 AI 0.402.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`)
 splits six more oversized internal modules (`orm_proposals`,
 `providers/ollama`, `entity_references`, `tools`, `providers/chat_completions`,

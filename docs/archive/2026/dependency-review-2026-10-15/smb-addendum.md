@@ -12,7 +12,7 @@ supersedes: []
 
 This later collection is complete **with findings**, not clean. It supplements
 rather than replaces the original eight raw reports and their immutable 84e7
-source identities. The [machine-readable index](smb-addendum.json) records exact
+source identities. The [machine-readable index](smb-addendum.json.gz) records exact
 selectors, seven workspace/fixture locks plus auth's unchanged lock, hashes,
 source mappings and advisory identities.
 
@@ -27,10 +27,10 @@ members; only the latter selects optional SMB.
 
 ## Raw findings and scanner boundary
 
-The new unsuppressed [root report](raw-audits/smb-addendum/root.json) and
-[backend-coexistence report](raw-audits/smb-addendum/backend-coexistence.json)
+The new unsuppressed [root report](raw-audits/smb-addendum/root.json.gz) and
+[backend-coexistence report](raw-audits/smb-addendum/backend-coexistence.json.gz)
 each exit 1. Their retained advisory/warning identities do not change from the
-earlier reports. The [original-registry SMB identity lookup](raw-audits/smb-addendum/upstream-smb-identity-only.json)
+earlier reports. The [original-registry SMB identity lookup](raw-audits/smb-addendum/upstream-smb-identity-only.json.gz)
 exits 0 against the same frozen database; this is not a clean scan of patched
 code. cargo-audit 0.22.2 skips source-less path packages and non-default-registry
 sources, including downstream Git dependencies. Registry companions still
