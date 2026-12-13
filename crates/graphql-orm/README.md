@@ -10,6 +10,12 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.330.2 replaces fixed waits, short timeouts, tight wall-clock
+assertions, and a freed-port assumption in ORM tests with explicit signals,
+paused virtual clocks, bounded polling, and generous bounds (refs #1542; test
+changes only, no API, SDL, schema or behavior change).
+[Migration](../../MIGRATION.md#03302-replace-fixed-waits-and-tight-timeouts-in-orm-tests-1542).
+
 Version 0.330.1 fixes a panic of PostgreSQL connections with `sslmode=verify-ca` in
 builds that contain both rustls providers (#1545). If you build such a pool
 yourself, install a provider at startup.

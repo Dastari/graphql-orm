@@ -10,6 +10,12 @@ supersedes: []
 
 # graphql-orm-router
 
+Version 0.37.3 replaces fixed waits, tight wall-clock bounds, short timeouts,
+and freed-port reuse assumptions in router tests with explicit signals, paused
+virtual clocks, dedicated loopback re-bind checks, and generous bounds (refs
+#1542; test changes only, no API, configuration, or wire-format change). See
+[MIGRATION.md](MIGRATION.md#0372-to-0373-replace-fixed-waits-tight-timeouts-and-port-reuse-checks-in-router-tests-1542).
+
 Version 0.37.2 bounds the memory for cached operations by size, contains an
 unexpected panic to the request or WebSocket operation that caused it, and closes
 the HTTP connection when it answers before it has read the request body. It needs

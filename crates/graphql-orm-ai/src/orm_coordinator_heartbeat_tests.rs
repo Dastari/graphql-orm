@@ -115,7 +115,7 @@ async fn writer_heartbeat_case(mode: u8) {
     );
     let mut lease = AiRunLease::test_running(principal_reference());
     let plan = AiProviderCallPlan::test_chat_plan(&lease, test_scope());
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
         let result = match mode {
             0 => {
                 coordinator

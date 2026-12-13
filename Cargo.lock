@@ -3179,7 +3179,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm"
-version = "0.330.1"
+version = "0.330.2"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -3224,7 +3224,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.411.0"
+version = "0.411.1"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -3322,7 +3322,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-macros"
-version = "0.330.1"
+version = "0.330.2"
 dependencies = [
  "convert_case 0.7.1",
  "proc-macro2",
@@ -3343,7 +3343,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-router"
-version = "0.37.2"
+version = "0.37.3"
 dependencies = [
  "agql-auth",
  "arc-swap",

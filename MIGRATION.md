@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.330.2: replace fixed waits and tight timeouts in ORM tests (#1542)
+
+**No action** in `graphql-orm` / `graphql-orm-macros` `0.330.2`. Only test code
+changes: no API, SDL, schema, dependency or runtime behavior changes, and no
+database or AI schema-module migration is needed.
+
 ## 0.330.1: PostgreSQL `sslmode=verify-ca` with two rustls providers (#1545)
 
 **No action** if the ORM opens your PostgreSQL connections, or if you do not use

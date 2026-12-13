@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.411.0 to 0.411.1: replace fixed waits and tight timeouts in AI tests (#1542)
+
+**No action.** Only test code changes: no schema, data, GraphQL or Rust API
+change, and `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`. Workers on 0.411.0
+and 0.411.1 can run together.
+
 ## 0.410.0 to 0.411.0: opt-in hybrid post-quantum TLS for PostgreSQL (#1467)
 
 **No action.** The schema module stays at `0.93.0`, and existing features keep

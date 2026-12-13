@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.330.2 stays aligned with
+[ORM 0.330.2](../../MIGRATION.md#03302-replace-fixed-waits-and-tight-timeouts-in-orm-tests-1542)
+(refs #1542; no macro change).
+
 Version 0.330.1 stays aligned with [ORM 0.330.1](../../MIGRATION.md#03301-postgresql-sslmodeverify-ca-with-two-rustls-providers-1545)
 for the PostgreSQL `sslmode=verify-ca` fix (#1545; no macro change).
 

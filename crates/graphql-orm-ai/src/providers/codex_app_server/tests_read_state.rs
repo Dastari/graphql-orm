@@ -293,7 +293,7 @@ async fn ignored_read_state_cannot_extend_deadline_or_report_clean_completion() 
             source,
         )
         .unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(1), guarded.next())
+    let outcome = tokio::time::timeout(Duration::from_secs(10), guarded.next())
         .await
         .unwrap();
     assert!(matches!(

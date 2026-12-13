@@ -10,6 +10,12 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.411.1 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`)
+replaces fixed sleeps, tight wall-clock bounds, and short deadlines in AI tests
+with explicit signals, durable state polling, and generous bounds (refs #1542;
+test changes only, no API, schema or behavior change).
+See the [migration guide](MIGRATION.md#04110-to-04111-replace-fixed-waits-and-tight-timeouts-in-ai-tests-1542).
+
 AI 0.411.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) adds the
 opt-in `postgres-hybrid-tls` feature, which selects hybrid post-quantum TLS for
 PostgreSQL connections instead of `postgres` (refs #1467).

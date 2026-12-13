@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.330.0**; **`graphql-orm-macros` 0.330.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.45.0**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.411.0**; **`graphql-orm-ai-harnesses` 0.9.0**; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.2.
 
+- **No action** (ORM/macros 0.330.2, AI 0.411.1, router 0.37.3, refs #1542).
+  Replaces fixed waits, short timeouts, tight wall-clock assertions, and
+  freed-port reuse assumptions in ORM, AI, and router tests with explicit
+  signals, paused virtual clocks, bounded polling, and generous bounds. Test
+  changes only; no API, SDL, schema, configuration or runtime behavior change.
+  [ORM migration](../../MIGRATION.md#03302-replace-fixed-waits-and-tight-timeouts-in-orm-tests-1542) ·
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#04110-to-04111-replace-fixed-waits-and-tight-timeouts-in-ai-tests-1542) ·
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0372-to-0373-replace-fixed-waits-tight-timeouts-and-port-reuse-checks-in-router-tests-1542)
 - **No action** (ORM/macros 0.330.1, #1545). PostgreSQL connections with
   `sslmode=verify-ca` no longer panic when the build contains both the rustls
   `ring` and `aws-lc-rs` providers. The ORM's connect functions install `ring` for

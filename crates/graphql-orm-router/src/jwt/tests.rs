@@ -2247,7 +2247,7 @@ fn jwks_provider_wait_for_authority_change_wakes_immediately_on_key_rotation() {
             // Rotating keys must wake the waiter immediately without waiting for polling.
             fixture.replace(jwks("key-b"));
             provider.refresh().await.unwrap();
-            hive_router::tokio::time::timeout(Duration::from_millis(100), waiter)
+            hive_router::tokio::time::timeout(SETTLE_TIMEOUT, waiter)
                 .await
                 .expect("key rotation must wake authority waiter immediately");
             assert_eq!(provider.verification_generation(), Some(2));

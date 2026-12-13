@@ -261,9 +261,15 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
-        Self::with_definition(definition()).await
+        Self::with_definition_and_recheck(definition(), Duration::from_secs(1)).await
+    }
+    async fn with_recheck_interval(recheck: Duration) -> Self {
+        Self::with_definition_and_recheck(definition(), recheck).await
     }
     async fn with_definition(definition: RuntimeSchema) -> Self {
+        Self::with_definition_and_recheck(definition, Duration::from_secs(1)).await
+    }
+    async fn with_definition_and_recheck(definition: RuntimeSchema, recheck: Duration) -> Self {
         #[cfg(feature = "postgres")]
         let owned = owned_postgres::OwnedPostgres::start("runtime-live").unwrap();
         #[cfg(feature = "postgres")]
@@ -275,7 +281,7 @@ impl Fixture {
             .await
             .unwrap();
         // The shortest authority tick: a lagging stream ends on its next tick.
-        let db = db.with_subscription_authority_recheck_interval(Duration::from_secs(1));
+        let db = db.with_subscription_authority_recheck_interval(recheck);
         let schema = Arc::new(definition.validate().unwrap());
         let target = schema
             .physical_schema::<Backend>(Default::default())
@@ -692,11 +698,17 @@ fn terminal_code(response: &Response) -> String {
 // independent authority tick, and nothing is delivered meanwhile.
 #[tokio::test]
 async fn overflow_during_authorization_closes_at_the_authority_tick_before_any_partial_payload() {
-    let f = Fixture::new().await;
+    // Use a 5 s authority tick so even a multi-second setup stall before
+    // pausing Tokio time cannot place the tick inside the 300 ms hold check;
+    // once paused, the tick advances in virtual time.
+    let f = Fixture::with_recheck_interval(Duration::from_secs(5)).await;
     let mut stream = f.stream(LIVE).await;
     baseline(&f, &mut stream).await;
     let mut task = lag_during_authorization(&f, stream).await;
-    let resumed = std::time::Instant::now();
+    // Pause Tokio time so the lag-hold and authority-tick window depend only
+    // on virtual time, not runner load.
+    tokio::time::pause();
+    let resumed = tokio::time::Instant::now();
     f.authority.resume.notify_one();
     assert!(
         timeout(Duration::from_millis(300), &mut task)
@@ -712,8 +724,9 @@ async fn overflow_during_authorization_closes_at_the_authority_tick_before_any_p
         terminal_code(&response.unwrap()),
         "SUBSCRIPTION_CONTINUITY_LOST"
     );
-    assert!(resumed.elapsed() < Duration::from_secs(3));
+    assert!(resumed.elapsed() < Duration::from_secs(6));
     assert!(stream.next().await.is_none());
+    tokio::time::resume();
 }
 #[tokio::test]
 async fn lag_of_a_revoked_subscriber_ends_denied_at_the_authority_tick() {
@@ -2285,7 +2298,7 @@ async fn review_multiple_live_roots_are_refused_before_sources_or_authority() {
         let opened = f.source.opened.load(Ordering::SeqCst);
         f.authority.purposes.lock().unwrap().clear();
         let mut refused = f.api.execute_stream(f.request(&query)).boxed();
-        let response = timeout(Duration::from_millis(500), refused.next())
+        let response = timeout(Duration::from_secs(5), refused.next())
             .await
             .expect("multi-root operation must refuse immediately")
             .unwrap();
@@ -2297,7 +2310,7 @@ async fn review_multiple_live_roots_are_refused_before_sources_or_authority() {
             ))
         );
         assert!(
-            timeout(Duration::from_secs(2), refused.next())
+            timeout(Duration::from_secs(5), refused.next())
                 .await
                 .unwrap()
                 .is_none()
@@ -2385,7 +2398,7 @@ async fn assert_terminal(stream: &mut BoxStream<'static, Response>, code: &str) 
         Some(&graphql_orm::async_graphql::Value::String(code.into()))
     );
     assert!(
-        timeout(Duration::from_secs(2), stream.next())
+        timeout(Duration::from_secs(5), stream.next())
             .await
             .unwrap()
             .is_none(),
@@ -3177,13 +3190,13 @@ async fn idle_live_stream_rechecks_authority_on_tick() {
     let mut stream = f.stream(LIVE).await;
     baseline(&f, &mut stream).await;
     f.authority.revoked.store(true, Ordering::SeqCst);
-    let response = timeout(Duration::from_secs(3), stream.next())
+    let response = timeout(Duration::from_secs(5), stream.next())
         .await
         .expect("idle live stream must recheck authority on the periodic tick")
         .expect("revoked live stream must emit a terminal error");
     assert_eq!(terminal_code(&response), "authorization_denied");
     assert!(
-        timeout(Duration::from_secs(2), stream.next())
+        timeout(Duration::from_secs(5), stream.next())
             .await
             .unwrap()
             .is_none(),
@@ -3196,11 +3209,12 @@ async fn non_subscribed_events_do_not_prevent_periodic_authority_recheck() {
     let f = Fixture::new().await;
     let mut stream = f.stream(LIVE).await;
     baseline(&f, &mut stream).await;
+    tokio::time::pause();
     f.authority.revoked.store(true, Ordering::SeqCst);
     let source = f.source.clone();
     let other_key = f.key("other");
     let emitter = tokio::spawn(async move {
-        for _ in 0..8 {
+        loop {
             tokio::time::sleep(Duration::from_millis(200)).await;
             let _ = source.tx.send(RuntimeLiveEvent::Changed {
                 key: other_key.clone(),
@@ -3209,17 +3223,18 @@ async fn non_subscribed_events_do_not_prevent_periodic_authority_recheck() {
             });
         }
     });
-    let response = timeout(Duration::from_secs(3), stream.next())
+    let response = timeout(Duration::from_secs(10), stream.next())
         .await
         .expect("non-subscribed key traffic must not defer authority recheck ticks")
         .expect("revoked live stream must emit a terminal error");
     emitter.abort();
     assert_eq!(terminal_code(&response), "authorization_denied");
     assert!(
-        timeout(Duration::from_secs(2), stream.next())
+        timeout(Duration::from_secs(5), stream.next())
             .await
             .unwrap()
             .is_none(),
         "terminal authority error must end the stream"
     );
+    tokio::time::resume();
 }

@@ -10,6 +10,12 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
+## 0.37.2 to 0.37.3: replace fixed waits, tight timeouts and port-reuse checks in router tests (#1542)
+
+**No action.** Only test code changes: no API, configuration, dependency, or
+wire-format change. Refresh consumer lockfiles with `graphql-orm-router`
+`0.37.3` if desired.
+
 ## 0.37.1 to 0.37.2: bound cache memory and contain panics
 
 **No action.** The release has no API, configuration or message-format change, and

@@ -413,15 +413,25 @@ async fn an_abandoned_scope_cannot_commit() {
                 tx.insert::<AuthorityLine>(new_line("a1"))
                     .await
                     .map_err(OrmPublicError::from)?;
-                // The scope's future is dropped before it completes.
-                let scope = tx.with_system_access(SystemAccess::new("line-cleanup"), |_| {
-                    Box::pin(graphql_orm::futures::future::pending::<()>())
+                // The scope's future is dropped only once it reaches its
+                // hanging point. The deadline only stops a hung test run.
+                let entered = Arc::new(tokio::sync::Notify::new());
+                let scope_entered = entered.clone();
+                let scope = tx.with_system_access(SystemAccess::new("line-cleanup"), move |_| {
+                    Box::pin(async move {
+                        scope_entered.notify_one();
+                        graphql_orm::futures::future::pending::<()>().await
+                    })
                 });
-                assert!(
-                    tokio::time::timeout(std::time::Duration::from_millis(20), scope)
-                        .await
-                        .is_err()
-                );
+                tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                    tokio::select! {
+                        biased;
+                        _ = scope => panic!("the hanging scope never completes"),
+                        () = entered.notified() => {}
+                    }
+                })
+                .await
+                .expect("the scope reaches its hanging point");
                 Ok(())
             })
         })

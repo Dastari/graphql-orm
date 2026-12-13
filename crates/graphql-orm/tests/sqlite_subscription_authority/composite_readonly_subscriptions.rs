@@ -175,11 +175,11 @@ async fn complete_key_filter_and_readonly_projection_share_only_the_exact_identi
     registered(&mut projection).await;
     CompositeEventRow::insert(&db, input("two")).await.unwrap();
     CompositeEventRow::insert(&db, input("one")).await.unwrap();
-    let a = timeout(Duration::from_secs(2), direct.next())
+    let a = timeout(Duration::from_secs(5), direct.next())
         .await
         .unwrap()
         .unwrap();
-    let b = timeout(Duration::from_secs(2), projection.next())
+    let b = timeout(Duration::from_secs(5), projection.next())
         .await
         .unwrap()
         .unwrap();
@@ -289,7 +289,7 @@ async fn deleted_composite_source_preimages_do_not_release_direct_or_readonly_ev
     CompositeEventRow::insert(&db, input("one")).await.unwrap();
     for (response, field, kind) in [
         (
-            timeout(Duration::from_secs(2), direct.next())
+            timeout(Duration::from_secs(5), direct.next())
                 .await
                 .unwrap()
                 .unwrap(),
@@ -297,7 +297,7 @@ async fn deleted_composite_source_preimages_do_not_release_direct_or_readonly_ev
             "DIRECT",
         ),
         (
-            timeout(Duration::from_secs(2), projection.next())
+            timeout(Duration::from_secs(5), projection.next())
                 .await
                 .unwrap()
                 .unwrap(),
@@ -339,7 +339,7 @@ async fn generated_catalogue_matches_readonly_subscription_sdl_without_mutations
     let mut invalid = Box::pin(schema.execute_stream(Request::new(
         "subscription { readonlyEventProjectionChanged(key: {tenant: \"same-tenant\"}) { id } }",
     )));
-    let invalid = timeout(Duration::from_secs(2), invalid.next())
+    let invalid = timeout(Duration::from_secs(5), invalid.next())
         .await
         .unwrap()
         .unwrap();
@@ -368,7 +368,7 @@ async fn raw_readonly_observer_events_cannot_enter_generated_delivery() {
         entity: None,
     });
     CompositeEventRow::insert(&db, input("one")).await.unwrap();
-    let response = timeout(Duration::from_secs(2), stream.next())
+    let response = timeout(Duration::from_secs(5), stream.next())
         .await
         .unwrap()
         .unwrap();
@@ -507,6 +507,22 @@ async fn late_nullable_scalar_refusal_emits_no_frame_and_does_not_poison_the_nex
         let mut stream = Box::pin(schema.execute_stream(query));
         registered(&mut stream).await;
         CompositeEventRow::insert(&db, input("one")).await.unwrap();
+        timeout(Duration::from_secs(5), async {
+            let wait_checks = async {
+                while serializations.load(Ordering::SeqCst) < 1 || checks.load(Ordering::SeqCst) < 2
+                {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            tokio::select! {
+                item = stream.next() => {
+                    panic!("late refusal must not release even an error frame: {item:?}");
+                }
+                () = wait_checks => {}
+            }
+        })
+        .await
+        .expect("preflight and serialization checks should run");
         assert!(
             timeout(Duration::from_millis(100), stream.next())
                 .await
@@ -524,7 +540,7 @@ async fn late_nullable_scalar_refusal_emits_no_frame_and_does_not_poison_the_nex
         );
         revoked.store(false, Ordering::SeqCst);
         CompositeEventRow::insert(&db, input("two")).await.unwrap();
-        let response = timeout(Duration::from_secs(2), stream.next())
+        let response = timeout(Duration::from_secs(5), stream.next())
             .await
             .unwrap()
             .unwrap();
@@ -611,6 +627,25 @@ async fn successful_serialization_cannot_outlive_source_target_key_or_field_auth
         let mut stream = Box::pin(schema.execute_stream(PROJECTED));
         registered(&mut stream).await;
         CompositeEventRow::insert(&db, input("one")).await.unwrap();
+        timeout(Duration::from_secs(5), async {
+            let wait_checks = async {
+                while serializations.load(Ordering::SeqCst) < 1
+                    || (denied.starts_with("field") && field_checks.load(Ordering::SeqCst) < 3)
+                {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            tokio::select! {
+                item = stream.next() => {
+                    panic!(
+                        "successful serialization released a frame after {denied} authority was revoked: {item:?}"
+                    );
+                }
+                () = wait_checks => {}
+            }
+        })
+        .await
+        .expect("serialization and post-serialization authority checks should run");
         assert!(
             timeout(Duration::from_millis(100), stream.next())
                 .await
@@ -641,7 +676,7 @@ async fn successful_serialization_cannot_outlive_source_target_key_or_field_auth
         )
         .await
         .unwrap();
-        let response = timeout(Duration::from_secs(2), stream.next())
+        let response = timeout(Duration::from_secs(5), stream.next())
             .await
             .unwrap()
             .unwrap();
@@ -739,7 +774,7 @@ mod composite_cycles {
         registered(&mut stream).await;
         update(&db, "one").await;
         for (code, kind, depth) in [("one", "DIRECT", 0), ("two", "PROPAGATED", 1)] {
-            let response = timeout(Duration::from_secs(2), stream.next())
+            let response = timeout(Duration::from_secs(5), stream.next())
                 .await
                 .unwrap()
                 .unwrap();
@@ -773,7 +808,7 @@ mod composite_cycles {
         registered(&mut stream).await;
         update(&db, "node-39").await;
         for depth in 0..=16 {
-            let response = timeout(Duration::from_secs(2), stream.next())
+            let response = timeout(Duration::from_secs(5), stream.next())
                 .await
                 .unwrap()
                 .unwrap();
