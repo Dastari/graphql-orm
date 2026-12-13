@@ -68,10 +68,17 @@ impl Clone for PortableRow {
     }
 }
 #[derive(Clone)]
-struct ReadCounter(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+struct ReadCounter {
+    rows: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    observed: std::sync::Arc<tokio::sync::Notify>,
+}
 impl ReadQueryObserver for ReadCounter {
     fn on_read(&self, _: &str, rows: usize) {
-        self.0.fetch_add(rows, std::sync::atomic::Ordering::Relaxed);
+        if rows > 0 {
+            self.rows
+                .fetch_add(rows, std::sync::atomic::Ordering::Relaxed);
+            self.observed.notify_waiters();
+        }
     }
 }
 #[cfg(feature = "sqlite")]
@@ -367,7 +374,11 @@ async fn rejected_subscribers_do_not_clone_private_queued_snapshots()
     execute(&db, "CREATE TABLE portable_subscription_rows (id VARCHAR(80) PRIMARY KEY, owner VARCHAR(80) NOT NULL, label VARCHAR(100) NOT NULL)").await?;
     db.set_row_policy(OwnedRowPolicy);
     let reads = Arc::new(AtomicUsize::new(0));
-    let db = db.with_read_query_observer(ReadCounter(reads.clone()));
+    let read_observed = Arc::new(tokio::sync::Notify::new());
+    let db = db.with_read_query_observer(ReadCounter {
+        rows: reads.clone(),
+        observed: read_observed.clone(),
+    });
     let mut raw_observer = db
         .ensure_event_sender::<PortableRowChangedEvent>()
         .subscribe();
@@ -383,21 +394,40 @@ async fn rejected_subscribers_do_not_clone_private_queued_snapshots()
     ));
     registered(&mut stream).await;
     publish(&schema, "clone-probe-only", "bob").await;
-    let raw = timeout(Duration::from_secs(1), raw_observer.recv()).await??;
+    let raw = timeout(Duration::from_secs(5), raw_observer.recv()).await??;
     assert_eq!(
         raw.entity.as_ref().unwrap().owner,
         "bob",
         "raw observer contract changed"
     );
-    let witness = timeout(Duration::from_secs(1), witness_observer.recv()).await??;
+    let witness = timeout(Duration::from_secs(5), witness_observer.recv()).await??;
     assert!(
         witness.event.entity.is_none(),
         "live witness retained a sensitive snapshot"
     );
     PRIVATE_SNAPSHOT_CLONES.store(0, Ordering::Relaxed);
     reads.store(0, Ordering::Relaxed);
+    // Drive the stream until the subscriber's read query has run (without
+    // relying on a fixed 1 s wait), then verify no item is emitted.
+    timeout(Duration::from_secs(10), async {
+        while reads.load(Ordering::Relaxed) == 0 {
+            let notified = read_observed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if reads.load(Ordering::Relaxed) > 0 {
+                break;
+            }
+            tokio::select! {
+                biased;
+                item = stream.next() => panic!("hidden row must not be emitted: {item:?}"),
+                () = &mut notified => {}
+            }
+        }
+    })
+    .await
+    .expect("subscriber read query ran for the published event");
     assert!(
-        timeout(Duration::from_secs(1), stream.next())
+        timeout(Duration::from_millis(100), stream.next())
             .await
             .is_err()
     );

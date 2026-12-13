@@ -3,12 +3,18 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.408.0 to 0.408.1: replace fixed waits and tight timeouts in AI tests (#1542)
+
+**No action.** Only test code changes: no schema, data, GraphQL or Rust API
+change, and `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`. Workers on 0.408.0
+and 0.408.1 can run together.
 
 ## 0.407.0 to 0.408.0: waits of deleted sessions and unreadable linked rows (#1523, #1524)
 

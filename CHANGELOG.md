@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,6 +13,17 @@ supersedes: []
 This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
+
+## Unreleased - 0.328.1
+
+- **No action (refs #1542):** Replaces fixed waits, short timeouts, tight
+  wall-clock assertions, and a bind-then-drop router port helper in
+  `graphql-orm` tests with explicit signals, paused virtual clocks, bounded
+  polling, direct listener handoff, and generous bounds so tests stay
+  deterministic on busy runners. Version bump to `graphql-orm` /
+  `graphql-orm-macros` `0.328.1` for the changed packaged tests; no API, SDL,
+  schema or behavior change.
+  - [Migration](MIGRATION.md#03281-replace-fixed-waits-and-tight-timeouts-in-orm-tests-1542).
 
 ## Unreleased - 0.328.0
 

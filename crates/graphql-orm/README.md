@@ -3,12 +3,18 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.328.1 replaces fixed waits, short timeouts, tight wall-clock
+assertions, and a freed-port assumption in ORM tests with explicit signals,
+paused virtual clocks, bounded polling, and generous bounds (refs #1542; test
+changes only, no API, SDL, schema or behavior change).
+[Migration](../../MIGRATION.md#03281-replace-fixed-waits-and-tight-timeouts-in-orm-tests-1542).
 
 Version 0.328.0 leaves the null rank and null checks out of keyset reads for
 `NOT NULL` order columns, so a matching index can supply the order, and resumed

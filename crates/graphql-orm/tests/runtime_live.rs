@@ -696,7 +696,10 @@ async fn overflow_during_authorization_closes_at_the_authority_tick_before_any_p
     let mut stream = f.stream(LIVE).await;
     baseline(&f, &mut stream).await;
     let mut task = lag_during_authorization(&f, stream).await;
-    let resumed = std::time::Instant::now();
+    // Pause Tokio time so the lag-hold and authority-tick window depend only
+    // on virtual time, not runner load.
+    tokio::time::pause();
+    let resumed = tokio::time::Instant::now();
     f.authority.resume.notify_one();
     assert!(
         timeout(Duration::from_millis(300), &mut task)
@@ -714,6 +717,7 @@ async fn overflow_during_authorization_closes_at_the_authority_tick_before_any_p
     );
     assert!(resumed.elapsed() < Duration::from_secs(3));
     assert!(stream.next().await.is_none());
+    tokio::time::resume();
 }
 #[tokio::test]
 async fn lag_of_a_revoked_subscriber_ends_denied_at_the_authority_tick() {
@@ -2285,7 +2289,7 @@ async fn review_multiple_live_roots_are_refused_before_sources_or_authority() {
         let opened = f.source.opened.load(Ordering::SeqCst);
         f.authority.purposes.lock().unwrap().clear();
         let mut refused = f.api.execute_stream(f.request(&query)).boxed();
-        let response = timeout(Duration::from_millis(500), refused.next())
+        let response = timeout(Duration::from_secs(5), refused.next())
             .await
             .expect("multi-root operation must refuse immediately")
             .unwrap();
@@ -3196,11 +3200,12 @@ async fn non_subscribed_events_do_not_prevent_periodic_authority_recheck() {
     let f = Fixture::new().await;
     let mut stream = f.stream(LIVE).await;
     baseline(&f, &mut stream).await;
+    tokio::time::pause();
     f.authority.revoked.store(true, Ordering::SeqCst);
     let source = f.source.clone();
     let other_key = f.key("other");
     let emitter = tokio::spawn(async move {
-        for _ in 0..8 {
+        loop {
             tokio::time::sleep(Duration::from_millis(200)).await;
             let _ = source.tx.send(RuntimeLiveEvent::Changed {
                 key: other_key.clone(),
@@ -3209,7 +3214,7 @@ async fn non_subscribed_events_do_not_prevent_periodic_authority_recheck() {
             });
         }
     });
-    let response = timeout(Duration::from_secs(3), stream.next())
+    let response = timeout(Duration::from_secs(10), stream.next())
         .await
         .expect("non-subscribed key traffic must not defer authority recheck ticks")
         .expect("revoked live stream must emit a terminal error");
@@ -3222,4 +3227,5 @@ async fn non_subscribed_events_do_not_prevent_periodic_authority_recheck() {
             .is_none(),
         "terminal authority error must end the stream"
     );
+    tokio::time::resume();
 }

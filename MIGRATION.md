@@ -3,12 +3,18 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.328.1: replace fixed waits and tight timeouts in ORM tests (#1542)
+
+**No action** in `graphql-orm` / `graphql-orm-macros` `0.328.1`. Only test code
+changes: no API, SDL, schema, dependency or runtime behavior changes, and no
+database or AI schema-module migration is needed.
 
 ## 0.328.0: let an index supply the order of keyset reads (#1517, #1520)
 

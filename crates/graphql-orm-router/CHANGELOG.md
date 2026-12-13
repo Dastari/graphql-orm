@@ -3,12 +3,22 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.37.2
+
+- **No action (refs #1542):** Replaces fixed waits, tight wall-clock bounds,
+  short timeouts, and freed-port reuse assumptions in `graphql-orm-router`
+  tests with explicit signals, paused virtual clocks, dedicated loopback
+  addresses with re-bind listener-release checks, and generous bounds so tests
+  stay deterministic on busy runners. Test changes only; no API, configuration,
+  or wire-format change.
+  [Migration](MIGRATION.md#0371-to-0372-replace-fixed-waits-tight-timeouts-and-port-reuse-checks-in-router-tests-1542)
 
 ## Unreleased - 0.37.1
 

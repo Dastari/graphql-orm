@@ -1073,7 +1073,45 @@ async fn uncommitted_concurrent_references_cannot_escape_authorization() {
                     .await
                     .unwrap();
                 started.notify_one();
-                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                #[cfg(feature = "postgres")]
+                {
+                    let observer = graphql_orm::sqlx::PgPool::connect(&url).await.unwrap();
+                    let writer_pid: i32 =
+                        graphql_orm::sqlx::query_scalar("SELECT pg_backend_pid()")
+                            .fetch_one(&mut *tx)
+                            .await
+                            .unwrap();
+                    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                        loop {
+                            let blocked: bool = graphql_orm::sqlx::query_scalar(
+                                "SELECT EXISTS (
+                                    SELECT 1 FROM pg_stat_activity
+                                    WHERE pid <> $1
+                                      AND datname = current_database()
+                                      AND wait_event_type = 'Lock'
+                                )",
+                            )
+                            .bind(writer_pid)
+                            .fetch_one(&observer)
+                            .await
+                            .unwrap();
+                            if blocked {
+                                break;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                        }
+                    })
+                    .await
+                    .expect("concurrent delete must block on the writer's row lock");
+                    observer.close().await;
+                }
+                #[cfg(feature = "sqlite")]
+                {
+                    // Yield so the competing BEGIN IMMEDIATE starts before commit.
+                    for _ in 0..8 {
+                        tokio::task::yield_now().await;
+                    }
+                }
                 tx.commit().await.unwrap();
                 pool.close().await;
             }

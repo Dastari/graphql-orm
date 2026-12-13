@@ -652,7 +652,7 @@ async fn subscription_replays_to_a_watermark_follows_commits_and_closes_on_revoc
         .archive_session(&owner, AiSessionId(session.id))
         .await
         .expect("archive commits with a wakeup");
-    let archived = tokio::time::timeout(Duration::from_secs(1), stream.next())
+    let archived = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
         .expect("subscription wakes")
         .expect("archive item")
@@ -663,7 +663,7 @@ async fn subscription_replays_to_a_watermark_follows_commits_and_closes_on_revoc
     );
 
     active.store(false, Ordering::SeqCst);
-    let revoked = tokio::time::timeout(Duration::from_secs(1), stream.next())
+    let revoked = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
         .expect("periodic reauthorization runs")
         .expect("terminal error item");

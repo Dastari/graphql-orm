@@ -3,12 +3,23 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.408.1
+
+No schema, GraphQL or Rust API change (`AI_SCHEMA_MODULE_VERSION` remains
+`"0.93.0"`). See the
+[migration guide](MIGRATION.md#04080-to-04081-replace-fixed-waits-and-tight-timeouts-in-ai-tests-1542).
+
+- **No action (refs #1542):** Replaces fixed sleeps, tight wall-clock bounds,
+  and short deadlines in `graphql-orm-ai` tests with explicit signals, durable
+  state polling, and generous bounds so tests stay deterministic on busy
+  runners. Test changes only; no runtime or schema change.
 
 ## Unreleased - 0.408.0
 

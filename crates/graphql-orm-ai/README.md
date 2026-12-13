@@ -3,12 +3,18 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.408.1 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`)
+replaces fixed sleeps, tight wall-clock bounds, and short deadlines in AI tests
+with explicit signals, durable state polling, and generous bounds (refs #1542;
+test changes only, no API, schema or behavior change).
+See the [migration guide](MIGRATION.md#04080-to-04081-replace-fixed-waits-and-tight-timeouts-in-ai-tests-1542).
 
 AI 0.408.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) lets a
 deleted session be purged while its run waits. An approval wait of a deleting

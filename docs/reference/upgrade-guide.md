@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
 
+- **No action** (ORM/macros 0.328.1, AI 0.408.1, router 0.37.2, refs #1542).
+  Replaces fixed waits, short timeouts, tight wall-clock assertions, and
+  freed-port reuse assumptions in ORM, AI, and router tests with explicit
+  signals, paused virtual clocks, bounded polling, and generous bounds. Test
+  changes only; no API, SDL, schema, configuration or runtime behavior change.
+  [ORM migration](../../MIGRATION.md#03281-replace-fixed-waits-and-tight-timeouts-in-orm-tests-1542) ·
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#04080-to-04081-replace-fixed-waits-and-tight-timeouts-in-ai-tests-1542) ·
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0371-to-0372-replace-fixed-waits-tight-timeouts-and-port-reuse-checks-in-router-tests-1542)
 - **No action** (AI 0.408.0, #1523, #1524). A deleted session can be purged while
   its run waits on an approval or a subscription, also when its owner no longer
   resolves. A linked row that a row policy or database row security may hide from

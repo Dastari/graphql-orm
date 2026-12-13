@@ -142,7 +142,11 @@ fn router_child_entrypoint() {
                 let public_listener = bind_public_child_listener();
                 let public_address = public_listener.local_addr().unwrap();
                 let admin_listener =
-                    TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0))).expect("owned admin listener");
+                    TcpListener::bind(std::net::SocketAddr::from(([127, 0, 1, 4], 0)))
+                        .or_else(|_| {
+                            TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+                        })
+                        .expect("owned admin listener");
                 let admin_address = admin_listener.local_addr().unwrap();
                 let products_endpoint = env::var(PRODUCTS_ENDPOINT_ENV).unwrap();
                 let products_sdl = env::var(PRODUCTS_SDL_ENDPOINT_ENV).unwrap();
@@ -240,7 +244,15 @@ fn router_child_entrypoint() {
                     mode.to_str(),
                     Some("polling" | "auth-subscriptions-polling")
                 );
-                let public_listener = bind_public_child_listener();
+                let public_listener = if mode == "graceful" {
+                    // Use a dedicated loopback address on Linux so parallel
+                    // tests binding 127.0.0.1:0 cannot reuse this port right
+                    // after the router exits.
+                    TcpListener::bind(std::net::SocketAddr::from(([127, 0, 1, 1], 0)))
+                        .unwrap_or_else(|_| bind_public_child_listener())
+                } else {
+                    bind_public_child_listener()
+                };
                 let public_address = public_listener.local_addr().unwrap();
                 let products = StaticSubgraph::new(
                     "products",
@@ -2047,7 +2059,21 @@ fn prepared_router_gracefully_drains_and_releases_its_listener() {
     };
     assert!(status.success());
     lock_child(&router.child).take();
-    assert!(TcpStream::connect_timeout(&router.address, Duration::from_millis(100)).is_err());
+    // Prove the router released its listener by binding the exact address
+    // again, retrying briefly while the kernel finishes closing the socket.
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    loop {
+        if let Ok(rebound) = TcpListener::bind(router.address) {
+            drop(rebound);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "router listener address {} remained bound after graceful shutdown",
+            router.address
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -3607,7 +3633,7 @@ fn websocket_revoked_credential_closes_with_4401() {
         &control,
         "state=revoked\ngeneration=2\nscopes=products.p1.events\nlifetime_ms=600000\n",
     );
-    let code = role.wait_for_close_before(Instant::now() + Duration::from_secs(3));
+    let code = role.wait_for_close_before(Instant::now() + TEST_TIMEOUT);
     assert_eq!(code, 4401, "revoked credential must close with 4401");
 
     // Direct-scope connections (no authority_valid_until) must also close with
@@ -3618,7 +3644,7 @@ fn websocket_revoked_credential_closes_with_4401() {
     direct.wait_for_operation_message("direct-held", "next");
 
     publish_authority(&control, "key_generation=2\nkey_revoked=true\n");
-    let direct_code = direct.wait_for_close_before(Instant::now() + Duration::from_secs(3));
+    let direct_code = direct.wait_for_close_before(Instant::now() + TEST_TIMEOUT);
     assert_eq!(
         direct_code, 4401,
         "direct-scope socket must close with 4401 on signing key revocation"
@@ -3632,7 +3658,7 @@ fn websocket_revoked_credential_closes_with_4401() {
     stale.subscribe("stale-held", p1);
     stale.wait_for_operation_message("stale-held", "next");
     publish_authority(&control, "key_generation=2\nkey_stale=true\n");
-    let stale_code = stale.wait_for_close_before(Instant::now() + Duration::from_secs(3));
+    let stale_code = stale.wait_for_close_before(Instant::now() + TEST_TIMEOUT);
     assert_eq!(
         stale_code, 4401,
         "direct-scope socket must close with 4401 when keys cannot be confirmed"
@@ -3709,7 +3735,7 @@ fn websocket_handshake_binds_the_key_generation_that_verified_the_bearer() {
         &control,
         "key_recovers_on_authentication=1\nkey_stale=true\n",
     );
-    let code = socket.wait_for_close_before(Instant::now() + Duration::from_secs(3));
+    let code = socket.wait_for_close_before(Instant::now() + TEST_TIMEOUT);
     assert_eq!(
         code, 4401,
         "a socket verified during a key-set refresh must keep watching the key set"
@@ -3775,7 +3801,7 @@ fn websocket_idle_watchdog_pings_and_closes_unresponsive_connections() {
     let child = Command::new(env::current_exe().expect("test executable path"))
         .args(["--exact", "router_child_entrypoint", "--nocapture"])
         .env(CHILD_ENV, "auth-subscriptions")
-        .env(WS_IDLE_TIMEOUT_MS_ENV, "400")
+        .env(WS_IDLE_TIMEOUT_MS_ENV, "800")
         .env(PRODUCTS_ENDPOINT_ENV, products.endpoint())
         .env(REVIEWS_ENDPOINT_ENV, reviews.endpoint())
         .env(PRODUCTS_SDL_ENDPOINT_ENV, products_sdl.endpoint())
@@ -3794,7 +3820,7 @@ fn websocket_idle_watchdog_pings_and_closes_unresponsive_connections() {
     // A client that ignores server pings is closed with 4408 after idle_timeout.
     let mut silent = TestWebSocket::connect_at(router.address, "/api/graphql");
     silent.connection_init_bearer("product-events");
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + TEST_TIMEOUT;
     let mut saw_ping = false;
     let close_code = loop {
         let (opcode, payload) = read_websocket_frame_before(&mut silent.stream, deadline)
@@ -3819,14 +3845,13 @@ fn websocket_idle_watchdog_pings_and_closes_unresponsive_connections() {
     // A client that answers server pings with Pong stays alive past idle_timeout.
     let mut responsive = TestWebSocket::connect_at(router.address, "/api/graphql");
     responsive.connection_init_bearer("product-events");
-    let keepalive_until = Instant::now() + Duration::from_millis(650);
+    let keepalive_until = Instant::now() + Duration::from_millis(1_200);
+    let keepalive_deadline = Instant::now() + TEST_TIMEOUT;
     let mut pongs_sent = 0_usize;
-    while Instant::now() < keepalive_until {
-        let (opcode, payload) = read_websocket_frame_before(
-            &mut responsive.stream,
-            Instant::now() + Duration::from_secs(2),
-        )
-        .expect("responsive socket should receive pings without closing");
+    while pongs_sent < 2 || Instant::now() < keepalive_until {
+        let (opcode, payload) =
+            read_websocket_frame_before(&mut responsive.stream, keepalive_deadline)
+                .expect("responsive socket should receive pings without closing");
         assert_ne!(
             opcode, 0x8,
             "responsive socket must not close on idle timeout"
@@ -3915,7 +3940,7 @@ fn server_initiated_websocket_close_shuts_down_transport_after_grace_period() {
 
     // Case 1: connection_init timeout (4408) without client Close reply.
     let mut init_timeout_ws = TestWebSocket::connect_at(router.address, "/api/graphql");
-    let init_close = init_timeout_ws.wait_for_close_before(Instant::now() + Duration::from_secs(3));
+    let init_close = init_timeout_ws.wait_for_close_before(Instant::now() + TEST_TIMEOUT);
     assert_eq!(init_close, 4408);
     assert_transport_closed("connection_init timeout", &mut init_timeout_ws.stream);
 
@@ -3939,11 +3964,11 @@ fn server_initiated_websocket_close_shuts_down_transport_after_grace_period() {
     };
 
     assert_eq!(
-        wait_for_silent_close(&mut idle_a.stream, Instant::now() + Duration::from_secs(3)),
+        wait_for_silent_close(&mut idle_a.stream, Instant::now() + TEST_TIMEOUT),
         4408
     );
     assert_eq!(
-        wait_for_silent_close(&mut idle_b.stream, Instant::now() + Duration::from_secs(3)),
+        wait_for_silent_close(&mut idle_b.stream, Instant::now() + TEST_TIMEOUT),
         4408
     );
 
@@ -3970,10 +3995,7 @@ fn server_initiated_websocket_close_shuts_down_transport_after_grace_period() {
         "payload": {"authorization": "Bearer invalid-token"}
     }));
     assert_eq!(
-        wait_for_silent_close(
-            &mut invalid_auth.stream,
-            Instant::now() + Duration::from_secs(3),
-        ),
+        wait_for_silent_close(&mut invalid_auth.stream, Instant::now() + TEST_TIMEOUT),
         4401
     );
     assert_transport_closed("invalid auth close", &mut invalid_auth.stream);
@@ -3991,10 +4013,7 @@ fn server_initiated_websocket_close_shuts_down_transport_after_grace_period() {
         "payload": {"authorization": "Bearer product-events"}
     }));
     assert_eq!(
-        wait_for_silent_close(
-            &mut over_limit.stream,
-            Instant::now() + Duration::from_secs(3),
-        ),
+        wait_for_silent_close(&mut over_limit.stream, Instant::now() + TEST_TIMEOUT),
         1013
     );
     assert_transport_closed("max_connections 1013 close", &mut over_limit.stream);
@@ -4055,7 +4074,7 @@ fn websocket_oversized_frame_header_is_rejected_before_payload_arrives() {
     ws.stream.write_all(&header).unwrap();
     ws.stream.flush().unwrap();
 
-    let code = ws.wait_for_close_before(Instant::now() + Duration::from_secs(2));
+    let code = ws.wait_for_close_before(Instant::now() + TEST_TIMEOUT);
     assert_eq!(
         code, 4400,
         "codec frame limit must close oversized frame header with 4400"

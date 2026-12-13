@@ -3,12 +3,16 @@ title: "graphql-orm-macros"
 kind: reference
 status: active
 owner: graphql-orm-macros-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm-macros`
+
+Version 0.328.1 stays aligned with
+[ORM 0.328.1](../../MIGRATION.md#03281-replace-fixed-waits-and-tight-timeouts-in-orm-tests-1542)
+(refs #1542; no macro change).
 
 Version 0.328.0 marks the `NOT NULL` columns of generated keyset orders with
 `KeysetOrderColumn::not_null()`, so

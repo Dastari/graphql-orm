@@ -122,9 +122,9 @@ async fn a_deadline_that_expires_between_encoding_and_writing_sends_the_marker_f
     let registration = crate::providers::grok_acp_provider::tests::registration();
     // Fresh when the text is taken and the frame is encoded; the seam
     // then lets more than the bound pass before the write's start check.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     crate::entity_references::DELAY_BEFORE_RESOLVED_WRITE
-        .set(std::time::Duration::from_millis(700));
+        .set(std::time::Duration::from_millis(1_200));
     let (text, frames) = dispatch_prompt_text(
         registration,
         dispatch_input("RESOLVED".into(), Some(deadline)),
@@ -232,6 +232,7 @@ async fn a_resolved_write_still_pending_at_the_deadline_fails_the_turn_and_disab
 /// is released.
 struct GatedWire {
     wire: Wire,
+    entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
     /// Every call to `write_frame`, complete or not, as text.
     attempts: SyncMutex<Vec<String>>,
@@ -244,6 +245,7 @@ impl AiGrokAcpWireTransport for GatedWire {
         let gated = text.contains("session/cancel");
         self.attempts.lock().unwrap().push(text);
         if gated {
+            self.entered.notify_one();
             self.release.notified().await;
         }
         self.wire.write_frame(frame).await
@@ -271,6 +273,7 @@ async fn a_resolved_write_that_queued_for_the_writer_past_its_deadline_sends_the
             reads: SyncMutex::new(reads.into()),
             writes: SyncMutex::new(vec![]),
         },
+        entered: tokio::sync::Notify::new(),
         release: tokio::sync::Notify::new(),
         attempts: SyncMutex::new(vec![]),
     });
@@ -282,14 +285,15 @@ async fn a_resolved_write_that_queued_for_the_writer_past_its_deadline_sends_the
     .unwrap();
     process.create_empty_session().await.unwrap();
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
-    // The cancel write takes the writer lock and holds it.
+    let (deadline_tx, deadline_rx) = tokio::sync::oneshot::channel();
+    // The cancel write takes the writer lock and signals `entered` while holding it.
     let cancel = process.cancel();
-    // The prompt arrives while fresh, encodes its resolved frame and
-    // queues for the lock.
+    // The prompt starts only after `cancel` holds the writer lock, with a fresh
+    // deadline, encodes its resolved frame, and queues for the lock.
     let prompt = async {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(std::time::Instant::now() < deadline, "fresh on arrival");
+        transport.entered.notified().await;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        let _ = deadline_tx.send(deadline);
         process
             .prompt_dispatch(
                 dispatch_input("RESOLVED".into(), Some(deadline)),
@@ -297,9 +301,14 @@ async fn a_resolved_write_that_queued_for_the_writer_past_its_deadline_sends_the
             )
             .await
     };
-    // The lock is released after the deadline has passed.
+    // The lock is released only after the prompt has queued and its deadline has passed.
     let release = async {
-        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        let deadline = deadline_rx.await.expect("prompt sets its deadline");
+        tokio::task::yield_now().await;
+        tokio::time::sleep_until(
+            tokio::time::Instant::from_std(deadline) + std::time::Duration::from_millis(20),
+        )
+        .await;
         assert!(std::time::Instant::now() >= deadline);
         transport.release.notify_one();
     };

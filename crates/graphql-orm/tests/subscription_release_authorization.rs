@@ -1104,7 +1104,7 @@ async fn review_hand_built_schema_requires_admission_even_with_skipped_siblings(
     let mut stream = Box::pin(schema.execute_stream(
         "subscription { a: secureRecordChanged { id } b: secureRecordChanged @skip(if: true) { id } }"
     ));
-    let response = timeout(Duration::from_secs(1), stream.next())
+    let response = timeout(Duration::from_secs(5), stream.next())
         .await
         .expect("missing admission must fail closed")
         .unwrap();

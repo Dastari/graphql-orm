@@ -3,12 +3,18 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.37.1 to 0.37.2: replace fixed waits, tight timeouts and port-reuse checks in router tests (#1542)
+
+**No action.** Only test code changes: no API, configuration, dependency, or
+wire-format change. Refresh consumer lockfiles with `graphql-orm-router`
+`0.37.2` if desired.
 
 ## 0.37.0 to 0.37.1: bound request documents
 

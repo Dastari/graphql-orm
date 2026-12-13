@@ -75,7 +75,11 @@ const TOKEN_KID: &str = "binary-smoke-key";
 fn executable_routes_http_and_websocket_then_handles_sigterm() {
     let subgraph = FixtureSubgraph::start();
     let token = bearer_token();
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    // Use a dedicated loopback address on Linux so parallel tests binding
+    // 127.0.0.1:0 cannot reuse this port right after the router exits.
+    let listener = TcpListener::bind((std::net::Ipv4Addr::new(127, 0, 1, 2), 0))
+        .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
+        .unwrap();
     let router_address = listener.local_addr().unwrap();
     let config = TemporaryConfig::new(format!(
         r#"{{
@@ -324,7 +328,20 @@ fn executable_routes_http_and_websocket_then_handles_sigterm() {
     assert!(signal.success());
     let status = wait_for_exit(&mut child);
     assert!(status.success(), "router exited with {status}");
-    assert!(TcpStream::connect_timeout(&router_address, Duration::from_millis(100)).is_err());
+    // Prove the router released its listener by binding the exact address
+    // again, retrying briefly while the kernel finishes closing the socket.
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        if let Ok(rebound) = TcpListener::bind(router_address) {
+            drop(rebound);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "router listener address {router_address} remained bound after exit"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
