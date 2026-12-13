@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.406.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
 
 - **No action** (AI 0.410.0, #1535). Test-only package bump: `tests/schema_module.rs`
   now passes on SQL Server by normalizing quoted identifiers and checking SQL
@@ -114,11 +114,49 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   working after 2038.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518)
 
+- **Action needed** — ORM/macros 0.328.0 (#1517, #1520), PostgreSQL:
+  give filtered keyset reads on large tables an index on the filter columns
+  followed by the keyset order. Without one, the first or the last page of such a
+  read can walk the order and filter. With 300,000 rows on PostgreSQL 17 that measured
+  4.4 ms before and 19 ms after for a first page. All backends: also act
+  if a live column accepts `NULL` although its metadata declares `NOT NULL` (schema
+  validation reports a `NullabilityMismatch`), or if you built an expression index
+  on the previous null-rank order. With a fitting index, first and deep pages read
+  only their own rows. A page without a cursor always reports `false` for rows
+  before it and saves a statement. A page with a cursor only asks whether a row is
+  behind it, so one that does not decode no longer fails it. Cursors, row order, SDL
+  and authorization predicates are unchanged.
+  [Migration](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520)
+
+- **No action** (ORM/macros 0.327.0, refs #545). Documents the public filter
+  types, the core ORM runtime modules (`helpers`, `metadata`,
+  `migration_types`, `mutation_*`, `policies`, `schema_model`,
+  `schema_snapshot`, `transient_input`) and the runtime schema, query and
+  mutation, backup, dialect and query-trait modules, then the remaining
+  pagination, loader, query-builder, execution, migration, relation, search
+  and `runtime-graphql` modules, and enforces one crate-wide
+  `#![deny(missing_docs)]`. GraphQL filter, backup-metadata, ordering,
+  change-action, pagination and scan types are exempted individually so no doc
+  comment reaches the SDL; the exported SDL is byte-identical on `sqlite`,
+  `postgres` and `mssql`. No API, SDL, schema or behavior change.
+  [Migration](../../MIGRATION.md#03270-document-the-core-orm-api-and-enforce-missing_docs-545)
+- **No action** (ORM/macros 0.326.0, refs #677). Entity derives emit the
+  generated query and mutation root objects directly instead of expanding
+  async-graphql's `#[Object]`, which lowers the peak memory of compiling an
+  entity crate by 7–9%. SDL, catalogues, public Rust items, error text and
+  check order are unchanged.
+  [Migration](../../MIGRATION.md#03260-hand-emitted-query-and-mutation-roots-677)
 - **No action** (ORM/macros 0.325.2, backup 0.44.1, refs #1536). Two
   timing-dependent tests now reach the state they check through explicit
   signals. Test changes only; no API, SDL, schema or behavior change.
   [Migration](../../MIGRATION.md#03252-order-a-timing-dependent-hook-test-1536) ·
   [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0440-to-0441-order-a-timing-dependent-restore-test-1536)
+
+### workspace-2026.12.13.1
+
+Commit `501bffe8b676` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.13.1)
+
+Packages (changed in bold): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.405.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.1**.
 
 - **No action** (AI 0.405.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
   refs #506). Decomposes four more oversized internal modules

@@ -2,26 +2,47 @@
 use super::mssql_identifier_tables::{MSSQL_IDENTIFIER_PART, MSSQL_IDENTIFIER_START};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+/// A SQL backend whose dialect the ORM can render.
+///
+/// Only `Sqlite`, `Postgres` and `Mssql` have a runtime backend in this crate; `Mysql` is
+/// recognized by the dialect helpers but nothing in this crate connects to MySQL.
 pub enum DatabaseBackend {
+    /// SQLite.
     Sqlite,
+    /// PostgreSQL.
     Postgres,
+    /// MySQL; recognized by the dialect helpers only, with no runtime backend in this crate.
     Mysql,
+    /// Microsoft SQL Server.
     Mssql,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+/// A spatial relationship between a geometry column and a geometry expression, as in the
+/// OGC simple-features predicates.
+///
+/// Only PostgreSQL (PostGIS) renders them; see [`SqlDialect::spatial_predicate`].
 pub enum SpatialPredicate {
+    /// The geometries are spatially equal.
     Equals,
+    /// The geometries share no point. Rendered as `NOT ST_Intersects`.
     Disjoint,
+    /// The geometries share at least one point.
     Intersects,
+    /// The geometries touch at their boundaries without sharing interior points.
     Touches,
+    /// The geometries cross.
     Crosses,
+    /// The column's geometry lies within the given geometry.
     Within,
+    /// The column's geometry contains the given geometry.
     Contains,
+    /// The geometries overlap: they share points and neither contains the other.
     Overlaps,
 }
 
 impl DatabaseBackend {
+    /// The lowercase backend name: `"sqlite"`, `"postgres"`, `"mysql"` or `"mssql"`.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Sqlite => "sqlite",
@@ -31,6 +52,8 @@ impl DatabaseBackend {
         }
     }
 
+    /// Whether the backend evaluates spatial predicates in SQL. Only PostgreSQL does; the other
+    /// backends render a constant false predicate, so a spatial filter selects no rows there.
     pub const fn supports_native_spatial_predicates(self) -> bool {
         matches!(self, Self::Postgres)
     }
@@ -2282,7 +2305,13 @@ mod identifier_rendering_tests {
     }
 }
 
+/// Renders the SQL that differs between backends: identifiers, placeholders, pagination and
+/// date arithmetic. [`DatabaseBackend`] implements it.
+///
+/// Methods that take a `column`, `placeholder` or expression argument splice it into the SQL
+/// unquoted, so those arguments must be trusted text, never client input.
 pub trait SqlDialect {
+    /// The backend this dialect renders for.
     fn backend(&self) -> DatabaseBackend;
     /// One identifier, always written as exactly one delimited identifier.
     ///
@@ -2308,6 +2337,8 @@ pub trait SqlDialect {
     /// PostgreSQL; `"..."`, backticks and `[...]` (closed at the first `]`) on
     /// SQLite; `[...]` and `"..."` on SQL Server.
     fn quote_identifier_path(&self, identifier: &str) -> String;
+    /// The bind placeholder for the 1-based parameter `index`: `$n` on PostgreSQL, `@Pn` on SQL
+    /// Server and `?` on SQLite and MySQL.
     fn placeholder(&self, index: usize) -> String;
     /// Rebase fragment placeholders by occurrence, starting at `start_index`.
     ///
@@ -2316,8 +2347,17 @@ pub trait SqlDialect {
     /// native PostgreSQL identities use [`super::backend::OrmBackend::normalize_sql`]
     /// at the driver boundary instead. Anonymous/mixed rebasing remains unchanged.
     fn normalize_sql(&self, sql: &str, start_index: usize) -> String;
+    /// The projection that counts rows, aliased `count`: `COUNT_BIG(*)` on SQL Server and
+    /// `COUNT(*)` elsewhere.
     fn count_projection(&self) -> &'static str;
+    /// The pagination clause for `limit` rows after skipping `offset`, with a leading space, or
+    /// an empty string when neither applies. SQLite and MySQL use `LIMIT`/`OFFSET`, adding an
+    /// unbounded `LIMIT` when only an offset is given. SQL Server uses `OFFSET ... FETCH` and
+    /// renders a non-positive limit as an offset past every row. A negative `offset` is treated
+    /// as zero.
     fn render_pagination(&self, limit: Option<i64>, offset: i64) -> String;
+    /// Casts `column` to text so keys of different types compare as one type. SQL Server uses
+    /// `NVARCHAR(MAX)` so long keys are not truncated. `column` is spliced in unquoted.
     fn relation_key_cast(&self, column: &str) -> String;
     /// Largest number of bound values one batched statement should carry.
     ///
@@ -2330,12 +2370,26 @@ pub trait SqlDialect {
             DatabaseBackend::Postgres | DatabaseBackend::Sqlite | DatabaseBackend::Mysql => 32_000,
         }
     }
+    /// SQL for the current Unix time in seconds (a bigint).
     fn current_epoch_expr(&self) -> &'static str;
+    /// SQL for the current calendar date, in the database's clock and time zone.
     fn current_date_expr(&self) -> &'static str;
+    /// A case-insensitive `LIKE` of `column` against `placeholder`, with `\` as the escape
+    /// character. PostgreSQL uses `ILIKE`; the others compare `LOWER` of both sides. Both
+    /// arguments are spliced in unquoted.
     fn ci_like(&self, column: &str, placeholder: &str) -> String;
+    /// SQL for the date `days` calendar days before today. `days` is rendered into the SQL as an
+    /// integer; callers validate its range.
     fn days_ago_expr(&self, days: i64) -> String;
+    /// SQL for the date `days` calendar days after today. `days` is rendered into the SQL as an
+    /// integer; callers validate its range.
     fn days_ahead_expr(&self, days: i64) -> String;
+    /// SQL that builds a geometry with the given SRID from a GeoJSON bind `placeholder`. Only
+    /// PostgreSQL supports it; the other backends return a comment and the placeholder unchanged.
     fn spatial_geojson_expr(&self, placeholder: &str, srid: i32) -> String;
+    /// SQL for `predicate` between `column` and `geometry_expr`, both spliced in unquoted. SQLite
+    /// and MySQL return `FALSE` and SQL Server `(1 = 0)`, each with a comment, because they have no
+    /// spatial support.
     fn spatial_predicate(
         &self,
         predicate: SpatialPredicate,
@@ -2546,6 +2600,9 @@ pub(crate) fn mssql_float_text(expression: &str) -> String {
     format!("CONVERT(NVARCHAR(40), CAST({expression} AS FLOAT), 3)")
 }
 
+/// The backend this build was compiled for. With exactly one of `sqlite`, `postgres` and the
+/// SQL Server features enabled it names that backend; with none or several enabled it
+/// falls back to [`DatabaseBackend::Sqlite`].
 pub fn current_backend() -> DatabaseBackend {
     if cfg!(all(
         feature = "sqlite",

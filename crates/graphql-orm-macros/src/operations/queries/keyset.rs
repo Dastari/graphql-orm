@@ -4,8 +4,8 @@ use quote::quote;
 use super::QueryContext;
 use crate::backend::{BackendKind, backend_render_identifier_path};
 use crate::entity::{
-    FieldMetadata, is_bool_type, is_byte_vec_type, is_string_type, is_uuid_type, option_inner_type,
-    parse_field_metadata,
+    FieldMetadata, is_bool_type, is_byte_vec_type, is_option_type, is_string_type, is_uuid_type,
+    option_inner_type, parse_field_metadata,
 };
 use crate::naming::graphql_field_name;
 use crate::operations::{PrimaryKeyField, keyset_order_fingerprint, runtime_keyset_value};
@@ -13,6 +13,13 @@ use crate::operations::{PrimaryKeyField, keyset_order_fingerprint, runtime_keyse
 fn is_temporal_keyset_field(meta: &FieldMetadata, ty: &syn::Type) -> bool {
     let ty = option_inner_type(ty).unwrap_or(ty);
     is_string_type(ty) && (meta.is_date_field || meta.filterable.as_deref() == Some("date"))
+}
+
+/// Whether the column a keyset term orders by is `NOT NULL` in the generated
+/// `ColumnDef`. A `sort_normalizer` field orders by its shadow sort-key column,
+/// which is nullable whatever the source column declares.
+fn is_not_null_keyset_column(meta: &FieldMetadata, ty: &syn::Type) -> bool {
+    meta.sort_normalizer.is_none() && !is_option_type(ty)
 }
 
 pub(in crate::operations) type KeysetPart = (syn::Ident, syn::Type, String, bool, bool);
@@ -101,6 +108,7 @@ pub(in crate::operations) fn keyset(
         let mut runtime_ordered_arms = Vec::new();
         let mut primary_columns = Vec::new();
         let mut temporal_columns = Vec::new();
+        let mut not_null_columns = Vec::new();
         for field in fields {
             let meta = parse_field_metadata(field)?;
             // The operations derive passes only syn::Fields::Named.
@@ -142,6 +150,9 @@ pub(in crate::operations) fn keyset(
                 .push(quote! { #column => { let value = &self.#ident; ::std::option::Option::Some(#value_tokens) } });
             if is_temporal_keyset_field(&meta, &field.ty) {
                 temporal_columns.push(column.clone());
+            }
+            if is_not_null_keyset_column(&meta, &field.ty) {
+                not_null_columns.push(column.clone());
             }
             runtime_orders.push(quote! {
                 if let ::std::option::Option::Some(direction) = item.#ident {
@@ -283,8 +294,13 @@ pub(in crate::operations) fn keyset(
             } else {
                 direction
             };
-            order_tokens.push(if is_temporal_keyset_field(&meta, ty) {
+            let order = if is_temporal_keyset_field(&meta, ty) {
                 quote! { (#order).temporal_text() }
+            } else {
+                order
+            };
+            order_tokens.push(if is_not_null_keyset_column(&meta, ty) {
+                quote! { (#order).not_null() }
             } else {
                 order
             });
@@ -399,6 +415,7 @@ pub(in crate::operations) fn keyset(
                         const KEYSET_FIELDS: &'static [::graphql_orm::graphql::orm::KeysetField] = &[#(#runtime_metadata),*];
                         const KEYSET_PRIMARY_COLUMNS: &'static [&'static str] = &[#(#primary_columns),*];
                         const KEYSET_TEMPORAL_COLUMNS: &'static [&'static str] = &[#(#temporal_columns),*];
+                        const KEYSET_NOT_NULL_COLUMNS: &'static [&'static str] = &[#(#not_null_columns),*];
                         fn keyset_value_for_column(&self, column: &str) -> ::std::option::Option<::graphql_orm::graphql::pagination::KeysetValue> {
                             match column { #(#runtime_values),*, _ => ::std::option::Option::None }
                         }

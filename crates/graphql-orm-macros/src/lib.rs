@@ -207,6 +207,7 @@ mod policy_object;
 mod relations;
 mod relationship_contract;
 mod repository;
+mod root_object;
 mod scalar_object;
 mod schema_export;
 mod schema_roots;
@@ -814,6 +815,7 @@ pub fn derive_graphql_operations(input: TokenStream) -> TokenStream {
         .unwrap_or_else(|_| quote! {});
     match operations::generate_graphql_operations(&input)
         .and_then(schema_export::process)
+        .and_then(root_object::expand_roots)
         .and_then(operations::standard_paths::use_standard_paths)
     {
         Ok(tokens) => TokenStream::from(quote! { #witness #tokens }),
