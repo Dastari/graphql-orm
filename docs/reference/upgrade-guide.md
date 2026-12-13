@@ -72,6 +72,21 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.331.0**; **`graphql-orm-macros` 0.331.0**; `graphql-orm-operation-catalog` 0.24.0; **`graphql-orm-storage` 0.35.1**; **`graphql-orm-backup` 0.45.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.411.1**; **`graphql-orm-ai-harnesses` 0.9.1**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.3**.
 
+- **No action** (ORM/macros 0.331.1, operation-catalog 0.24.1, storage 0.35.2,
+  backup 0.45.3, AI tool profiles 0.53.1, AI 0.411.2, AI harnesses 0.9.2,
+  router 0.37.5, #1539). Removes unconditional `sqlx/chrono` and
+  `async-graphql/chrono` enables from `graphql-orm` dev-dependencies (enabling
+  `async-graphql/chrono` under the opt-in `graphql-orm/chrono` feature instead)
+  and moves repeated inline manifest dependencies across workspace crates to
+  `{ workspace = true }` with identical resolved dependency graphs and packaged
+  requirements. No API, SDL, schema, or runtime behavior change.
+  [ORM migration](../../MIGRATION.md#03311-gate-chrono-dev-dependencies-and-inherit-workspace-dependencies-1539) ·
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0351-to-0352-inherit-workspace-dependencies-1539) ·
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0451-to-0453-inherit-workspace-dependencies-1539) ·
+  [Profiles migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0531-inherit-workspace-dependencies-1539) ·
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#04111-to-04112-inherit-workspace-dependencies-1539) ·
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#091-to-092-inherit-workspace-dependencies-1539) ·
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0373-to-0375-inherit-workspace-dependencies-1539)
 - **Action needed** (ORM/macros 0.331.0, #1522) on SQLite: a read of `NULL` in a
   non-`Option` field fails with an error naming the column instead of returning a
   default value. Find the columns with `validate_against_entities`, then backfill the

@@ -3,12 +3,17 @@ title: "graphql-orm-operation-catalog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-11-20
+last_reviewed: 2026-12-13
 review_by: 2027-02-11
 supersedes: []
 ---
 
 # `graphql-orm-operation-catalog`
+
+Version 0.24.1 moves its inline `serde` dependency declaration to
+`{ workspace = true }` with identical resolved dependencies and packaged
+requirements (#1539; **No action**). See
+[ORM 0.331.1](../../MIGRATION.md#03311-gate-chrono-dev-dependencies-and-inherit-workspace-dependencies-1539).
 
 Version 0.24.0 applies the catalogue's 16-list nesting limit in
 `parse_graphql_type` and when serializing and deserializing

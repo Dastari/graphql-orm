@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-backup
 
+Version 0.45.3 moves repeated inline manifest dependencies to workspace
+inheritance with identical resolved dependencies and packaged requirements
+(#1539; **No action**).
+
 Version 0.45.1 replaces fixed waits in the concurrent restore test and the
 owned PostgreSQL test helper with an explicit barrier and connection readiness
 polling (#1542; test-only change, no API or behavior change).

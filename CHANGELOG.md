@@ -14,6 +14,18 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.331.1
+
+- **No action (#1539):** Stops enabling `sqlx/chrono` and `async-graphql/chrono`
+  unconditionally through `graphql-orm` dev-dependencies, enables
+  `async-graphql/chrono` from the opt-in `graphql-orm/chrono` feature (matching
+  `time`), gates chrono-only assertions in `temporal_bind_compatibility` and
+  `runtime_record` tests, and migrates repeated inline manifest dependencies in
+  `graphql-orm`, `graphql-orm-macros`, and `graphql-orm-operation-catalog`
+  (`0.24.1`) to `{ workspace = true }` without changing resolved dependencies or
+  packaged manifest requirements.
+  [Migration](MIGRATION.md#03311-gate-chrono-dev-dependencies-and-inherit-workspace-dependencies-1539)
+
 ## Unreleased - 0.331.0
 
 - **Action needed on SQLite for tables that hold `NULL` in a column read as a

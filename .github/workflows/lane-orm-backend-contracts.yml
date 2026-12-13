@@ -63,8 +63,10 @@ jobs:
         run: scripts/run-owned-database-lanes.sh postgres-client-tls
       - name: Refuse unsupported SQL Server profiles before pool I/O
         run: cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --no-default-features --features mssql --lib --test complete_group_pages_unsupported
-      - name: Check chrono conversions on SQL Server
-        run: scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql,chrono --lib chrono
+      - name: Check chrono conversions on PostgreSQL and SQL Server
+        run: |
+          scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres,chrono --lib chrono
+          scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql,chrono --lib chrono
       - name: Check standalone MSSQL builds for both TLS selections
         run: |
           for backend in mssql mssql-rustls; do

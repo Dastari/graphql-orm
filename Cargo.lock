@@ -3179,7 +3179,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm"
-version = "0.331.0"
+version = "0.331.1"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -3224,7 +3224,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.411.1"
+version = "0.411.2"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -3263,7 +3263,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai-harnesses"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -3282,7 +3282,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai-tool-profiles"
-version = "0.53.0"
+version = "0.53.1"
 dependencies = [
  "async-graphql",
  "async-graphql-parser",
@@ -3299,7 +3299,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-backup"
-version = "0.45.1"
+version = "0.45.3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3322,7 +3322,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-macros"
-version = "0.331.0"
+version = "0.331.1"
 dependencies = [
  "convert_case 0.7.1",
  "proc-macro2",
@@ -3333,7 +3333,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-operation-catalog"
-version = "0.24.0"
+version = "0.24.1"
 dependencies = [
  "graphql-orm-router-protocol",
  "serde",
@@ -3343,7 +3343,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-router"
-version = "0.37.3"
+version = "0.37.5"
 dependencies = [
  "agql-auth",
  "arc-swap",
@@ -3389,7 +3389,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-storage"
-version = "0.35.1"
+version = "0.35.2"
 dependencies = [
  "async-trait",
  "aws-credential-types",

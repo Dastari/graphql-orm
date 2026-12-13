@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.37.5
+
+- **No action (#1539):** Moves repeated inline manifest dependencies in
+  `graphql-orm-router` to `{ workspace = true }` with identical resolved
+  dependencies, features, and packaged manifest requirements.
+  [Migration](MIGRATION.md#0373-to-0375-inherit-workspace-dependencies-1539)
+
 ## Unreleased - 0.37.3
 
 - **No action (refs #1542):** Replaces fixed waits, tight wall-clock bounds,

@@ -321,6 +321,7 @@ LANE_COMMANDS = {
         "scripts/run-owned-database-lanes.sh postgres-client-tls",
         "cargo test -p graphql-orm --locked --no-default-features --features mssql --lib"
         " --test complete_group_pages_unsupported",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres,chrono --lib chrono",
         "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql,chrono --lib chrono",
         "cargo test -p graphql-orm --locked --no-default-features --features mssql-rustls --lib",
         "for backend in mssql mssql-rustls; do\n"

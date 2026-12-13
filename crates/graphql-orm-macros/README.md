@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.331.1 moves repeated inline manifest dependencies (`convert_case`,
+`proc-macro2`, `quote`, `syn`) to workspace inheritance with identical resolved
+features and packaged requirements (#1539; **No action**). See
+[ORM 0.331.1](../../MIGRATION.md#03311-gate-chrono-dev-dependencies-and-inherit-workspace-dependencies-1539).
+
 Version 0.331.0 generates SQLite decoders that refuse `NULL` in a non-`Option` field
 with an error naming the column, instead of returning a default value (#1522). See
 [ORM 0.331.0](../../MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546).

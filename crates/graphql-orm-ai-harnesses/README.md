@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-ai-harnesses`
 
+Version 0.9.2 moves repeated inline manifest dependencies to workspace
+inheritance with identical resolved dependencies and packaged requirements
+(#1539; **No action**).
+
 Version 0.9.1 replaces tight timeouts and short polling windows in
 `graphql-orm-ai-harnesses` unit and Unix process-group tests (#1542; test-only
 change, no API or runtime behavior change).

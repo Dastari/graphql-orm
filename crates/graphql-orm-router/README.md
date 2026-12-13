@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-router
 
+Version 0.37.5 moves repeated inline manifest dependencies to workspace
+inheritance with identical resolved dependencies and packaged requirements
+(#1539; **No action**).
+
 Version 0.37.3 replaces fixed waits, tight wall-clock bounds, short timeouts,
 and freed-port reuse assumptions in router tests with explicit signals, paused
 virtual clocks, dedicated loopback re-bind checks, and generous bounds (refs
