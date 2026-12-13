@@ -318,15 +318,32 @@ async fn traverse_connection<T>(
             Err(err) => return TraversalOutcome::Failed(err),
         };
         let ids: Vec<String> = page.edges.iter().map(|e| id_of(&e.node)).collect();
-        let more = if backward {
+        let (more, opposite) = if backward {
             seen.splice(0..0, ids);
             cursor = page.page_info.start_cursor;
-            page.page_info.has_previous_page
+            (
+                page.page_info.has_previous_page,
+                page.page_info.has_next_page,
+            )
         } else {
             seen.extend(ids);
             cursor = page.page_info.end_cursor;
-            page.page_info.has_next_page
+            (
+                page.page_info.has_next_page,
+                page.page_info.has_previous_page,
+            )
         };
+        if step == 0 {
+            assert!(
+                !opposite,
+                "first page without a cursor must report opposite=false"
+            );
+        } else if !page.edges.is_empty() {
+            assert!(
+                opposite,
+                "outward-ordered opposite-side probe must find rows behind page {step}"
+            );
+        }
         if !more {
             return TraversalOutcome::Visited(seen);
         }
@@ -1993,12 +2010,25 @@ async fn healthy_keyset_reads_keep_using_their_index() {
         .await
         .unwrap();
     assert_eq!(page2.edges.len(), 10);
-    let sql = capture.0.lock().unwrap().remove(0);
+    assert!(page2.page_info.has_previous_page);
+    let mut captured = capture.0.lock().unwrap().drain(..).collect::<Vec<_>>();
+    let sql = captured.remove(0);
+    let probe_sql = captured.remove(0);
+    assert!(
+        probe_sql.starts_with("SELECT 1 AS found FROM "),
+        "expected opposite-side existence probe, got: {probe_sql}"
+    );
 
     #[cfg(not(feature = "_mssql"))]
-    let (label_val, id_val) = {
+    let (label_val, id_val, first_p2_label, first_p2_id) = {
         let last = page1.edges.last().unwrap();
-        (last.node.label.clone(), last.node.id.clone())
+        let first_p2 = page2.edges.first().unwrap();
+        (
+            last.node.label.clone(),
+            last.node.id.clone(),
+            first_p2.node.label.clone(),
+            first_p2.node.id.clone(),
+        )
     };
 
     #[cfg(feature = "sqlite")]
@@ -2030,6 +2060,32 @@ async fn healthy_keyset_reads_keep_using_their_index() {
         assert!(
             !detail.contains("TEMP B-TREE"),
             "SQLite must not sort for healthy text keyset: {detail}"
+        );
+        let probe_plan_rows = DefaultBackend::fetch_rows(
+            db.pool(),
+            &format!("EXPLAIN QUERY PLAN {probe_sql}"),
+            &[
+                SqlValue::Int(1),
+                SqlValue::String(first_p2_label.clone()),
+                SqlValue::String(first_p2_label.clone()),
+                SqlValue::String(first_p2_label),
+                SqlValue::String(first_p2_id),
+            ],
+        )
+        .await
+        .unwrap();
+        let probe_detail = probe_plan_rows
+            .iter()
+            .map(|r| r.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            probe_detail.contains("INDEX keyset_text_items_order"),
+            "SQLite outward opposite-side probe must use index: {probe_detail}"
+        );
+        assert!(
+            !probe_detail.contains("TEMP B-TREE"),
+            "SQLite outward opposite-side probe must not sort: {probe_detail}"
         );
 
         // Also confirm healthy lowercase UUID keyset reads still use their index.
@@ -2169,6 +2225,38 @@ async fn healthy_keyset_reads_keep_using_their_index() {
             scanned <= 12,
             "PostgreSQL deep keyset page must seek and read only ~1 page, scanned {scanned}: {text}"
         );
+        let probe_binds = [
+            SqlValue::Int(1),
+            SqlValue::PgKeysetString(first_p2_label.clone()),
+            SqlValue::PgKeysetString(first_p2_label.clone()),
+            SqlValue::PgKeysetString(first_p2_label),
+            SqlValue::PgKeysetString(first_p2_id),
+        ];
+        let probe_plan_rows = DefaultBackend::fetch_rows(
+            db.pool(),
+            &format!(
+                "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, FORMAT JSON) {probe_sql}"
+            ),
+            &probe_binds,
+        )
+        .await
+        .unwrap();
+        let probe_json: serde_json::Value = probe_plan_rows[0].get(0);
+        let probe_text = probe_json.to_string();
+        assert!(
+            probe_text.contains("keyset_text_items_order"),
+            "PostgreSQL outward opposite-side probe must use index: {probe_text}"
+        );
+        assert!(
+            !probe_text.contains("\"Sort\""),
+            "PostgreSQL outward opposite-side probe must not sort: {probe_text}"
+        );
+        let mut probe_scanned = 0;
+        count_rows(&probe_json[0]["Plan"], &mut probe_scanned);
+        assert!(
+            probe_scanned <= 2,
+            "PostgreSQL outward opposite-side probe must seek adjacent row, scanned {probe_scanned}: {probe_text}"
+        );
     }
 
     #[cfg(feature = "_mssql")]
@@ -2191,6 +2279,26 @@ async fn healthy_keyset_reads_keep_using_their_index() {
         assert!(
             !xml.contains("PhysicalOp=\"Sort\"") && !xml.contains("LogicalOp=\"TopN Sort\""),
             "SQL Server must not sort for healthy NVARCHAR keyset: {xml}"
+        );
+        let probe_plan_rows = DefaultBackend::fetch_rows(
+            db.pool(),
+            "SELECT CAST(p.query_plan AS NVARCHAR(MAX)) AS plan_xml \
+             FROM sys.dm_exec_query_stats s CROSS APPLY sys.dm_exec_sql_text(s.sql_handle) t \
+             CROSS APPLY sys.dm_exec_query_plan(s.plan_handle) p \
+             WHERE CHARINDEX(@P1, t.text) > 0 ORDER BY s.last_execution_time DESC",
+            &[SqlValue::String(probe_sql)],
+        )
+        .await
+        .unwrap();
+        let probe_xml = probe_plan_rows[0].try_get::<String, _>("plan_xml").unwrap();
+        assert!(
+            probe_xml.contains("Index=\"[keyset_text_items_order]\""),
+            "SQL Server outward opposite-side probe must use index: {probe_xml}"
+        );
+        assert!(
+            !probe_xml.contains("PhysicalOp=\"Sort\"")
+                && !probe_xml.contains("LogicalOp=\"TopN Sort\""),
+            "SQL Server outward opposite-side probe must not sort: {probe_xml}"
         );
     }
 
