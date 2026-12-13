@@ -10,6 +10,12 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.326.0 resolves the generated query and mutation roots through shared
+runtime helpers instead of an async-graphql `#[Object]` expansion per entity,
+which lowers the peak memory of compiling an entity crate (#677). No action is
+needed: SDL, catalogues, public items and errors are unchanged.
+[Migration](../../MIGRATION.md#03260-hand-emitted-query-and-mutation-roots-677).
+
 Version 0.325.2 orders a timing-dependent test of an abandoned hook invocation
 by an explicit signal (#1536; no API or behavior change).
 [Migration](../../MIGRATION.md#03252-order-a-timing-dependent-hook-test-1536).

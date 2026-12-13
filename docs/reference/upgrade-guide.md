@@ -72,6 +72,12 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.405.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.0.
 
+- **No action** (ORM/macros 0.326.0, refs #677). Entity derives emit the
+  generated query and mutation root objects directly instead of expanding
+  async-graphql's `#[Object]`, which lowers the peak memory of compiling an
+  entity crate by 7–9%. SDL, catalogues, public Rust items, error text and
+  check order are unchanged.
+  [Migration](../../MIGRATION.md#03260-hand-emitted-query-and-mutation-roots-677)
 - **No action** (ORM/macros 0.325.2, backup 0.44.1, refs #1536). Two
   timing-dependent tests now reach the state they check through explicit
   signals. Test changes only; no API, SDL, schema or behavior change.
