@@ -3,12 +3,21 @@ title: "graphql-orm-ai-harnesses changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.8.1
+
+- **No action (#1542):** Test-only release raising tight timeouts and short
+  polling windows in `graphql-orm-ai-harnesses` unit and Unix process-group
+  tests (atomic PID file creation with explicit presence assertions and 10 s
+  deadlines for FIFO rejection and process-group reap checks). No public API or
+  runtime behavior changes.
+  [Migration](MIGRATION.md#080-to-081-replace-tight-timeouts-and-short-polling-windows-in-tests-1542)
 
 ## Unreleased - 0.8.0 (breaking release)
 

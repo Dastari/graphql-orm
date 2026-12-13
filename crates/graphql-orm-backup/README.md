@@ -3,12 +3,17 @@ title: "graphql-orm-backup"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # graphql-orm-backup
+
+Version 0.44.2 replaces fixed waits in the concurrent restore test and the
+owned PostgreSQL test helper with an explicit barrier and connection readiness
+polling (#1542; test-only change, no API or behavior change).
+[Migration](MIGRATION.md#0441-to-0442-replace-fixed-waits-in-restore-and-postgres-test-helpers-1542).
 
 Version 0.44.1 orders a timing-dependent restore scheduling test by explicit
 signals (#1536; no API or behavior change).

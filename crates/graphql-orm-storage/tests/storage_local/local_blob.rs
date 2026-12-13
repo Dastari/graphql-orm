@@ -1111,20 +1111,23 @@ fn files_under(root: &std::path::Path) -> Vec<String> {
     files
 }
 
-/// A body that yields one chunk, signals that it was taken, then never ends.
+/// A body that yields one chunk, signals once the writer finishes writing it
+/// and polls for the next chunk, then never ends.
 fn stalled_body() -> (StorageByteStream, tokio::sync::oneshot::Receiver<()>) {
     use futures_util::{StreamExt, stream};
     let (taken_tx, taken_rx) = tokio::sync::oneshot::channel();
-    let body = stream::once(async move {
-        let _ = taken_tx.send(());
-        Ok(Bytes::from_static(b"first chunk of an abandoned upload"))
-    })
-    .chain(stream::pending());
+    let body =
+        stream::once(async { Ok(Bytes::from_static(b"first chunk of an abandoned upload")) })
+            .chain(stream::once(async move {
+                let _ = taken_tx.send(());
+                std::future::pending().await
+            }));
     (StorageByteStream::new(Box::pin(body)), taken_rx)
 }
 
-/// Polls `write` until its body has handed over the first chunk, then drops
-/// it, as a cancelled request or an aborted task does.
+/// Polls `write` until its body has handed over the first chunk and the writer
+/// has polled for the next chunk, then drops it, as a cancelled request or an
+/// aborted task does.
 async fn abandon_mid_write<F: std::future::Future>(
     write: F,
     taken: tokio::sync::oneshot::Receiver<()>,
@@ -1133,8 +1136,6 @@ async fn abandon_mid_write<F: std::future::Future>(
         _ = write => panic!("a stalled write must not complete"),
         taken = taken => taken.expect("body polled"),
     }
-    // Give the first chunk's write time to reach the file.
-    tokio::time::sleep(Duration::from_millis(50)).await;
 }
 
 #[tokio::test]

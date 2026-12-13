@@ -3,12 +3,17 @@ title: "graphql-orm-ai-harnesses"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # `graphql-orm-ai-harnesses`
+
+Version 0.8.1 replaces tight timeouts and short polling windows in
+`graphql-orm-ai-harnesses` unit and Unix process-group tests (#1542; test-only
+change, no API or runtime behavior change).
+[Migration guide](MIGRATION.md#080-to-081-replace-tight-timeouts-and-short-polling-windows-in-tests-1542).
 
 Version 0.8.0 adopts published `agql-auth` `v0.29.0` (commit
 `b2083ad02642e9b338e85f71cb56ae620e4d716d`, with `pqc` off by default)

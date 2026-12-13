@@ -3,12 +3,17 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.44.1 to 0.44.2: replace fixed waits in restore and Postgres test helpers (#1542)
+
+**No action** required for callers, repositories, or existing snapshots. Only
+test code changes.
 
 ## 0.44.0 to 0.44.1: order a timing-dependent restore test (#1536)
 

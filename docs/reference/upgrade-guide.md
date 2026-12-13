@@ -72,6 +72,15 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
 
+- **No action** (storage 0.35.1, backup 0.44.2, AI harnesses 0.8.1, refs #1542).
+  Test-only package bumps replacing fixed-time waits and tight fixed timeouts in
+  unit and integration tests with paused Tokio clocks, explicit signals, and
+  generous deadlines. No public API, storage layout, repository format, or
+  runtime behavior changes.
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0350-to-0351-replace-fixed-waits-and-tight-timeouts-in-tests-1542) ·
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0441-to-0442-replace-fixed-waits-in-restore-and-postgres-test-helpers-1542) ·
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#080-to-081-replace-tight-timeouts-and-short-polling-windows-in-tests-1542)
+
 - **No action** (router 0.37.2, #1538). Bounds the memory for cached operations
   by size, and contains an unexpected panic to the request or WebSocket operation
   that caused it. The router now closes the HTTP connection when it answers before

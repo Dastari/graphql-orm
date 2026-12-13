@@ -3,12 +3,18 @@ title: "graphql-orm-ai-harnesses migration guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.8.0 to 0.8.1: replace tight timeouts and short polling windows in tests (#1542)
+
+**No action.** Test-only release raising tight timeouts and short polling
+windows in `graphql-orm-ai-harnesses` unit and integration tests. No public API
+or runtime behavior changes.
 
 ## 0.8.0: adopt `agql-auth` `v0.29.0` (#1462)
 
