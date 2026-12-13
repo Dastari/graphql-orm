@@ -33,7 +33,11 @@ impl OrmAiOpenAiBackgroundReconciliationService {
     /// on with the next candidate. A candidate that was refused for another
     /// reason, for example because a row policy hides its session, is not
     /// postponed: it only moves behind the others. A closed runtime epoch, a
-    /// lost database or lasting contention ends the pass.
+    /// lost database or lasting contention ends the pass, and so do a few such
+    /// refusals in a row. The next pass then goes on behind them.
+    ///
+    /// A submission whose session was archived or deleted is not claimed
+    /// either. It is postponed and audited with its own reason, and is no error.
     ///
     /// The returned claim still grants no provider retrieval authority. The
     /// future retrieval service must rehydrate current authority and audit a
@@ -64,10 +68,10 @@ impl OrmAiOpenAiBackgroundReconciliationService {
             .await;
             match claimed {
                 Ok(Some(claim)) => {
-                    failures.warn_of_refusal();
+                    failures.warn_of_refusals();
                     return Ok(Some(claim));
                 }
-                Ok(None) => {}
+                Ok(None) => failures.candidate_passed(),
                 Err(error) => {
                     self.set_aside(
                         QueuePass::Claim,
@@ -80,7 +84,11 @@ impl OrmAiOpenAiBackgroundReconciliationService {
                     .await?;
                 }
             }
+            if failures.end_pass() {
+                break;
+            }
         }
+        failures.warn_of_refusals();
         failures.into_error().map_or(Ok(None), Err)
     }
 

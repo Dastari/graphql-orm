@@ -27,7 +27,8 @@ deleted session be purged while its run waits. An approval wait of a deleting
 session closes even when the owner can no longer be resolved (#1523), and a
 subscription wait closes its tool call with its run. A linked row that a row
 policy or database row security may hide from a worker no longer closes a healthy
-wait, expires a granted approval or deletes a parked provider session (#1524).
+wait, expires a granted approval or deletes a parked provider session, and work
+that cannot be read does not hold up the work behind it (#1524).
 See the [migration guide](MIGRATION.md#04070-to-04080-waits-of-deleted-sessions-and-unreadable-linked-rows-1523-1524).
 
 AI 0.407.0 (**Action needed**; schema module `0.92.0` to `0.93.0`, the same
@@ -35,7 +36,8 @@ migration as 0.406.0) keeps one defective OpenAI background submission from
 blocking the others. Claims and expiry postpone it, audit it once and go on, and
 they read their queue in index order (#1518). Expiry also closes the run of an
 archived or deleted session, so that retention can purge it, and a restore closes
-open submissions with their runs. `close_expired` now needs a live runtime epoch. Five internal queries also sort by their intended key first:
+open submissions with their runs. `close_expired` now needs a live runtime
+epoch. Five internal queries also sort by their intended key first:
 reconciliation claims the longest-due submission and closes the oldest deadlines
 first, and expired run checkpoints are no longer left behind a recent one with a
 lower ID (#1514).

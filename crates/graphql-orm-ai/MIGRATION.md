@@ -150,12 +150,21 @@ counts instead, until the row is readable:
 SQL Server does not report its row security, so this applies there to every
 linked row that is not found. The
 [recovery guide](docs/recovery-and-restore.md#linked-rows-a-worker-cannot-read)
-has the complete rules. These workers need to read all AI tables.
+has the complete rules (owner cancellation closes missing linked rows as of
+0.409.0 above, #1530). These workers need to read all AI tables.
 
-**Optional: sessions that are already stuck.** Earlier versions could close a
-subscription wait and leave its tool call open. Such a session cannot be purged
-after it is deleted, and the new version does not look at the call again, because
-its run is closed. This finds the calls:
+**Approvals and parked sessions that cannot be read no longer block others.**
+`claim_next_approved` and `claim_cleanup` also look behind them, over several
+calls if there are many. The position is kept in memory by
+`OrmAiRunService` and `OrmAiProviderSessionService` and shared by their clones.
+If your worker builds a new service for every call, keep one per process instead.
+
+**Optional: sessions that are already stuck.** When earlier versions closed a
+subscription wait at claim time, they could leave part of it open. Such a session
+cannot be purged after it is deleted, and no worker looks at what was left again,
+because the waiter is closed. There are two cases.
+
+*Only the tool call was left open.* Its run is closed. This finds the calls:
 
 ```sql
 SELECT c.id, c.run_id, r.session_id
@@ -166,33 +175,63 @@ WHERE c.state = 'waiting_subscription' AND c.completed_at IS NULL
   AND r.error_code = 'subscription_wait_graph_invalid';
 ```
 
-If it returns rows and you want retention to purge those sessions, take a full
-backup and run this in one transaction. It writes what 0.408.0 writes when it
-closes such a wait, except that the closing time was not stored, so the run's
-creation time stands in for it:
+*The run was left open too.* It still says `waiting_subscription`, but its waiter
+is closed, so it never continues. This finds the runs and the state of their
+sessions:
 
 ```sql
+SELECT r.id, r.session_id, s.state AS session_state
+FROM graphql_orm_ai_runs r
+JOIN graphql_orm_ai_subscription_waiters w ON w.run_id = r.id
+JOIN graphql_orm_ai_sessions s ON s.id = r.session_id
+WHERE r.state = 'waiting_subscription' AND w.state = 'recovery_required';
+```
+
+If `session_state` is `active` or `archived`, let the owner cancel the run. That
+closes the run, its call and its step. A deleted session refuses cancellation, so
+its runs need the repair below.
+
+If either query still returns rows and you want retention to purge those
+sessions, take a full backup and run these three statements in this order, in one
+transaction. They write what 0.408.0 writes when it closes such a wait, with the
+time at which its waiter was closed. They change no run of a session that is not
+being deleted, and running them again changes nothing.
+
+```sql
+UPDATE graphql_orm_ai_runs
+SET state = 'recovery_required',
+    error_code = 'subscription_wait_graph_invalid',
+    next_attempt_at = NULL,
+    row_version = row_version + 1
+WHERE state = 'waiting_subscription'
+  AND id IN (SELECT run_id FROM graphql_orm_ai_subscription_waiters
+             WHERE state = 'recovery_required')
+  AND session_id IN (SELECT id FROM graphql_orm_ai_sessions
+                     WHERE state = 'deleting');
+
 UPDATE graphql_orm_ai_run_steps
 SET state = 'recovery_required',
     error_code = 'subscription_wait_graph_invalid',
-    finished_at = (SELECT r.created_at FROM graphql_orm_ai_runs r
-                   WHERE r.id = graphql_orm_ai_run_steps.run_id),
+    finished_at = (SELECT w.updated_at FROM graphql_orm_ai_subscription_waiters w
+                   WHERE w.run_id = graphql_orm_ai_run_steps.run_id),
     row_version = row_version + 1
 WHERE state = 'waiting_subscription' AND finished_at IS NULL
-  AND run_id IN (SELECT id FROM graphql_orm_ai_runs
-                 WHERE state = 'recovery_required'
-                   AND error_code = 'subscription_wait_graph_invalid');
+  AND run_id IN (SELECT r.id FROM graphql_orm_ai_runs r
+                 JOIN graphql_orm_ai_subscription_waiters w ON w.run_id = r.id
+                 WHERE r.state = 'recovery_required'
+                   AND r.error_code = 'subscription_wait_graph_invalid');
 
 UPDATE graphql_orm_ai_tool_calls
 SET state = 'recovery_required',
     authorization_code = 'subscription_wait_graph_invalid',
-    completed_at = (SELECT r.created_at FROM graphql_orm_ai_runs r
-                    WHERE r.id = graphql_orm_ai_tool_calls.run_id),
+    completed_at = (SELECT w.updated_at FROM graphql_orm_ai_subscription_waiters w
+                    WHERE w.run_id = graphql_orm_ai_tool_calls.run_id),
     row_version = row_version + 1
 WHERE state = 'waiting_subscription' AND completed_at IS NULL
-  AND run_id IN (SELECT id FROM graphql_orm_ai_runs
-                 WHERE state = 'recovery_required'
-                   AND error_code = 'subscription_wait_graph_invalid');
+  AND run_id IN (SELECT r.id FROM graphql_orm_ai_runs r
+                 JOIN graphql_orm_ai_subscription_waiters w ON w.run_id = r.id
+                 WHERE r.state = 'recovery_required'
+                   AND r.error_code = 'subscription_wait_graph_invalid');
 ```
 
 ## 0.405.0 to 0.407.0: subscription waits, usage index and background reconciliation (#1127, #1128, #1514, #1518)
@@ -258,23 +297,10 @@ your own reviewed maintenance.
      - `idx_graphql_orm_ai_provider_background_submissions_expiry`;
      - `idx_graphql_orm_ai_provider_background_submiss_0586a31d24b4c53c`, the
        generated index on `reconciliation_examine_after`;
+     - on SQL Server, `idx_graphql_orm_ai_provider_background_submiss_f7daba86b0168cb8`,
+       the generated index on `reconciled_at`;
      - on SQLite and PostgreSQL, `idx_graphql_orm_ai_usage_entries_scope_created`.
-4. **SQL Server only: clear an old time once.** Before 0.407.0, cancelling a run
-   left the next-attempt time on its submission. SQL Server's queue indexes
-   cannot contain the state, so every pass would read over these rows for good.
-   Finished submissions never use the time again:
-
-   ```sql
-   UPDATE dbo.graphql_orm_ai_provider_background_submissions
-   SET reconciliation_next_attempt_at = NULL
-   WHERE state = N'cancelled' AND reconciliation_next_attempt_at IS NOT NULL;
-   ```
-
-   Like every write to a table with a filtered index, it needs
-   `QUOTED_IDENTIFIER` on; for `sqlcmd` that is the `-I` option. You can also run
-   it later. SQLite and PostgreSQL do not need it. If you go back to 0.405.0 and cancel runs there, run it again after
-   the next upgrade.
-5. **Start 0.407.0** and take a new full backup.
+4. **Start 0.407.0** and take a new full backup.
 
 **Large tables.** The waiter table holds one row for each registered wait, until
 retention removes it. The submission table holds one row for each background run
@@ -327,14 +353,18 @@ GO
 CREATE INDEX idx_graphql_orm_ai_provider_background_submiss_0586a31d24b4c53c
     ON dbo.graphql_orm_ai_provider_background_submissions (reconciliation_examine_after)
     WITH (ONLINE = ON);
+CREATE INDEX idx_graphql_orm_ai_provider_background_submiss_f7daba86b0168cb8
+    ON dbo.graphql_orm_ai_provider_background_submissions (reconciled_at)
+    WITH (ONLINE = ON);
 CREATE INDEX idx_graphql_orm_ai_provider_background_submissions_claim
     ON dbo.graphql_orm_ai_provider_background_submissions
-    (reconciliation_examine_after, reconciliation_next_attempt_at, created_at, id,
-     reconciliation_deadline)
+    (reconciled_at, reconciliation_examine_after, reconciliation_next_attempt_at,
+     created_at, id, reconciliation_deadline)
     WITH (ONLINE = ON);
 CREATE INDEX idx_graphql_orm_ai_provider_background_submissions_expiry
     ON dbo.graphql_orm_ai_provider_background_submissions
-    (reconciliation_examine_after, reconciliation_deadline, created_at, id)
+    (reconciled_at, reconciliation_examine_after, reconciliation_deadline, created_at,
+     id, reconciliation_next_attempt_at)
     WHERE reconciliation_next_attempt_at IS NOT NULL
     WITH (ONLINE = ON);
 ```
@@ -396,7 +426,8 @@ path.
   reason `background_submission_claim_invalid` or
   `background_submission_expiry_invalid`. Later failures write nothing more,
   across all workers and restarts, until the submission has been claimed. Alert
-  on this action: it needs an operator.
+  on this action with one of these two reasons: it needs an operator. Do not
+  alert on its third reason, `background_submission_session_ended` (see below).
 - **After its deadline, a defective submission stays open.** It keeps its state,
   its run stays `waiting_provider`, and its budget stays uncertain. Fix the cause
   and the next check closes it, or cancel the run. The owner can cancel only
@@ -406,19 +437,29 @@ path.
   or deleted is still never claimed, but `close_expired` now closes it after its
   deadline. Retention can then purge the deleted session. Runs that were stuck
   this way close in the first passes after the upgrade, so expect more closed
-  runs, terminal events and purged sessions than usual. Until the deadline, the
-  submission is audited once as `background_submission_claim_invalid`.
+  runs, terminal events and purged sessions than usual. The first claim that
+  passes such a submission audits it once with the reason
+  `background_submission_session_ended`. That follows from an ordinary action of
+  the owner: it is not a warning or an error, and nobody needs to act.
 - **A refusal is not a defect.** If a statement fails, a policy refuses a write or
   a row policy or row security may hide a bound row, the submission is not
   postponed or audited. It moves behind the others, and the next pass after you
   correct the cause handles it. On SQL Server this applies to every missing bound
-  row, because the database does not report its row security.
+  row, because the database does not report its row security. The background guide
+  has a [query that finds them](docs/openai-background.md#missing-bound-rows).
+- **Three refusals in a row end a pass**, unless a bound row was only missing. A
+  lasting failure, for example of one table, then costs each pass three
+  submissions instead of the whole window. The refused ones moved behind the
+  others, so the next passes reach every submission.
+- **One warning for each pass that refused something.** Its code is
+  `background_submission_refused`. `error_code` holds the first error code, for
+  example `INTERNAL_ERROR` or `FORBIDDEN`, or `BOUND_ROW_NOT_READ` if bound rows
+  were only missing, and `refusals` the number of submissions.
 - **Return values.** `claim_next` returns an error only if it claimed nothing in
-  that pass; if it passed over a refused submission, it logs the code
-  `background_submission_refused`. `close_expired` returns an error for a
-  defective submission only if it closed nothing, and for a refused close always.
-  Between two checks of a defective submission both return `Ok`. A runtime epoch
-  that is not live, lasting contention and a lost database still end the pass.
+  that pass. `close_expired` returns an error for a defective submission only if
+  it closed nothing, and for a refused close always. Between two checks of a
+  defective submission both return `Ok`. A runtime epoch that is not live,
+  lasting contention and a lost database still end the pass.
 - **Configure all workers alike.** A lower `maximum_retries` on one worker makes
   it postpone submissions that the others could still claim.
 - **`close_expired` closes each submission in its own transaction.** It used one
@@ -432,15 +473,19 @@ path.
 - Cancelling a run now clears its submission's next-attempt time.
 
 The [background guide](docs/openai-background.md#defective-submissions) has the
-details, including what can still stop a pass and one case that SQL Server does
-not report.
+details, including what can still stop a pass and what SQL Server does not
+report.
 
 **What changes for restores.** `reconcile_restore` now also closes every open
 background submission, as `recovery_required` with one audit row each, and
-refuses with `InvalidConfiguration` if more than `maximum_runs` are open. Their
-count is in `AiRuntimeClosureCounts::background_submissions_closed` and in the
-ledger row of the closure. If you restored a store with an earlier release,
-submissions of that time may still be open: see
+refuses with `InvalidConfiguration` if more than `maximum_runs` are open. A
+worker that stopped between preparing and sending a request left its submission
+`prepared` for good, and these count too. If there are too many, raise the limit
+(10,000 by default, at most 1,000,000) with
+`OrmAiRuntimeRecoveryService::with_limits`. The count of closed submissions is in
+`AiRuntimeClosureCounts::background_submissions_closed` and in the ledger row of
+the closure. If you restored a store with an earlier release, submissions of that
+time may still be open: see
 [Reopening after a restore](docs/recovery-and-restore.md#reopening-after-a-restore).
 
 **Run-checkpoint retention (#1514).** Both scans now go oldest first. Expired

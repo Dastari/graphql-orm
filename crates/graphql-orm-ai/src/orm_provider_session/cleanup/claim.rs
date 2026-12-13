@@ -2,7 +2,9 @@
 
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::filters::{Int64Filter, StringFilter};
-use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionError, TransactionMode};
+use graphql_orm::graphql::orm::{
+    ConditionalUpdateOutcome, PaginationConfig, TransactionError, TransactionMode,
+};
 use time::OffsetDateTime;
 
 use super::super::audit::append_audit;
@@ -186,11 +188,12 @@ impl OrmAiProviderSessionService {
                     // Remaining parked waits. A run that closes moves its
                     // parked binding to `cleanup_required` in the same
                     // transaction, and every other park reaches an expiry
-                    // bucket above by its bounded wait or binding expiry,
-                    // so progress never depends on this page. It still
-                    // reads the run of each row for parks closed before
-                    // that rule existed; its process-local offset only
-                    // spreads that work across calls.
+                    // bucket above by its bounded wait or binding expiry.
+                    // This page reads the run of each row for parks closed
+                    // before that rule existed. It is also what reaches a
+                    // park behind a full bucket of parks that cannot be
+                    // read. Its process-local offset spreads that work
+                    // across calls.
                     let mut fallback_offset = parked_offset;
                     let fallback = loop {
                         let rows = tx
@@ -202,6 +205,11 @@ impl OrmAiProviderSessionService {
                             .default_order()
                             .offset(i64::try_from(fallback_offset).unwrap_or(i64::MAX))
                             .internal_limit(limit)
+                            .with_max_scanned_rows(
+                                PaginationConfig::DEFAULT_MAX_SCANNED_ROWS.saturating_add(
+                                    i64::try_from(fallback_offset).unwrap_or(i64::MAX),
+                                ),
+                            )
                             .fetch_all()
                             .await
                             .map_err(OrmPublicError::from)?;
@@ -211,20 +219,28 @@ impl OrmAiProviderSessionService {
                         }
                         break rows;
                     };
-                    let fallback_rows = fallback.len();
+                    // Every row of the page, including those a bucket above
+                    // already returned: they hold their place in it too.
+                    let fallback_page = fallback.iter().map(|row| row.id).collect::<Vec<_>>();
                     candidates.extend(
                         fallback
                             .into_iter()
                             .filter(|row| seen.insert(row.id))
                             .map(|row| (row, true)),
                     );
-                    let mut fallback_remaining = 0usize;
+                    // Rows that left the parked state or, by an update, moved
+                    // to the end of the order. The others keep their place.
+                    let mut moved = std::collections::BTreeSet::new();
+                    let kept = |rows: &[uuid::Uuid], moved: &std::collections::BTreeSet<_>| {
+                        rows.iter().filter(|id| !moved.contains(*id)).count()
+                    };
                     for (candidate, from_fallback) in candidates {
                         // A malformed row is quarantined for operators and
                         // audited, so it cannot stop cleanup of every
                         // other binding or recur in later windows.
                         if validate_binding_record(&candidate).is_err() {
                             quarantine_malformed_binding(tx, &candidate, now).await?;
+                            moved.insert(candidate.id);
                             continue;
                         }
                         let state = AiProviderSessionState::from_persisted(&candidate.state)
@@ -235,7 +251,7 @@ impl OrmAiProviderSessionService {
                         {
                             match reconcile_parked_confirmation(tx, &candidate, now).await? {
                                 ParkedConfirmation::Confirmed => {
-                                    fallback_remaining += usize::from(from_fallback);
+                                    moved.insert(candidate.id);
                                     continue;
                                 }
                                 ParkedConfirmation::Refused => {}
@@ -307,7 +323,6 @@ impl OrmAiProviderSessionService {
                             | AiProviderSessionState::CleanupExhausted => false,
                         };
                         if !ready {
-                            fallback_remaining += usize::from(from_fallback);
                             continue;
                         }
                         // Lease expiry consumes an attempt too: repeated worker death
@@ -345,6 +360,7 @@ impl OrmAiProviderSessionService {
                                 now,
                             )
                             .await?;
+                            moved.insert(candidate.id);
                             continue;
                         }
                         let generation = candidate
@@ -406,16 +422,23 @@ impl OrmAiProviderSessionService {
                             .await
                             .map_err(OrmPublicError::from)?;
                         if let ConditionalUpdateOutcome::Updated(updated) = outcome {
-                            let next_offset = from_fallback
-                                .then(|| fallback_offset.saturating_add(fallback_remaining));
+                            // Go on at the row behind the claimed one.
+                            let next_offset = from_fallback.then(|| {
+                                let examined = fallback_page
+                                    .iter()
+                                    .position(|id| *id == candidate.id)
+                                    .unwrap_or_default();
+                                fallback_offset
+                                    .saturating_add(kept(&fallback_page[..examined], &moved))
+                            });
                             return Ok((Some(updated), next_offset));
                         }
                         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                     }
-                    let next_offset = if fallback_rows < limit as usize {
+                    let next_offset = if fallback_page.len() < limit as usize {
                         0
                     } else {
-                        fallback_offset.saturating_add(fallback_remaining)
+                        fallback_offset.saturating_add(kept(&fallback_page, &moved))
                     };
                     Ok((None, Some(next_offset)))
                 })

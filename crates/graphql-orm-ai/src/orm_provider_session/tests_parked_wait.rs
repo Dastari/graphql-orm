@@ -511,6 +511,7 @@ async fn an_approved_parked_wait_outlives_a_hidden_linked_row() {
         "AiRunCheckpointRecord",
         "AiBudgetReservationRecord",
         "AiRunAttemptOutcomeRecord",
+        "AiProviderSessionBindingRecord",
     ] {
         let fixture = parked_wait_fixture().await;
         let parked = fixture
@@ -539,6 +540,7 @@ async fn an_approved_parked_wait_outlives_a_hidden_linked_row() {
                 "AiBudgetReservationRecord" => {
                     fixture.source_checkpoint.budget_reservation_id.unwrap()
                 }
+                "AiProviderSessionBindingRecord" => fixture.binding_id,
                 _ => fixture.lease.attempt_id(),
             },
         );
@@ -576,4 +578,87 @@ async fn an_approved_parked_wait_outlives_a_hidden_linked_row() {
             .expect("the approved wait should be claimed");
         assert_eq!(claim.approval_id(), fixture.approval_id, "{entity}");
     }
+}
+
+/// A step that can be read and does not match is a defect, unlike one that is
+/// not found.
+#[tokio::test]
+async fn an_approved_parked_wait_with_a_mismatched_step_expires() {
+    for mismatch in ["state", "generation", "finished"] {
+        let fixture = parked_wait_fixture().await;
+        let parked = fixture
+            .service
+            .park_for_wait(&fixture.lease, fixture.request.clone())
+            .await
+            .expect("exact provider session should park");
+        let tool_call_id = persist_approval_wait_graph(&fixture, &parked).await;
+        fixture
+            .service
+            .confirm_parked_wait(&parked)
+            .await
+            .expect("exact wait should confirm");
+        approve(&fixture).await;
+        let mut update = crate::persistence::UpdateAiRunStepRecordInput::default();
+        match mismatch {
+            "state" => update.state = Some("completed".to_owned()),
+            "generation" => update.lease_generation = Some(fixture.lease.lease_generation() + 1),
+            _ => update.finished_at = Some(Some(fixture.clock.now().unix_timestamp())),
+        }
+        crate::persistence::AiRunStepRecord::update_by_id(&fixture.database, &tool_call_id, update)
+            .await
+            .expect("step should update")
+            .expect("step should exist");
+        let runs = crate::OrmAiRunService::new(
+            fixture.database.clone(),
+            fixture.clock.clone(),
+            crate::AiRunServiceLimits::new(Duration::minutes(5), Duration::hours(1), 16, 2, 8)
+                .expect("test run limits should validate"),
+        );
+        let claim = runs
+            .claim_next_approved("mismatched-step-worker")
+            .await
+            .expect("a defective approval should not fail the scan");
+        assert!(claim.is_none(), "{mismatch}");
+        let approval = AiApprovalRecord::find_by_id(&fixture.database, &fixture.approval_id.0)
+            .await
+            .expect("approval lookup should succeed")
+            .expect("approval should exist");
+        assert_eq!(approval.state, "expired", "{mismatch}");
+        assert_eq!(approval.consumed_uses, 0, "{mismatch}");
+    }
+}
+
+/// A run that never reached its wait has nothing to confirm, so its park is
+/// cleaned up when its claim lapses, whichever other rows can be read.
+#[tokio::test]
+async fn a_lapsed_park_of_a_run_that_is_not_waiting_is_cleaned_up() {
+    let fixture = parked_wait_fixture().await;
+    fixture
+        .service
+        .park_for_wait(&fixture.lease, fixture.request.clone())
+        .await
+        .expect("exact provider session should park");
+    let run = AiRunRecord::find_by_id(&fixture.database, &fixture.lease.run_id().0)
+        .await
+        .expect("run lookup should succeed")
+        .expect("run should exist");
+    assert_ne!(run.state, "waiting_approval");
+    let rows = HiddenRows::default();
+    rows.hide("AiRunCheckpointRecord", fixture.source_checkpoint.id);
+    let service = service_on(&fixture, rows.guard(&fixture.database));
+    assert!(
+        service
+            .claim_cleanup("filtered-cleaner")
+            .await
+            .expect("cleanup scan should succeed")
+            .is_none(),
+        "the claim that parked the session has not lapsed"
+    );
+    fixture.clock.advance_seconds(6 * 60);
+    let claim = service
+        .claim_cleanup("filtered-cleaner")
+        .await
+        .expect("cleanup scan should succeed")
+        .expect("a park without a wait should be cleaned up");
+    assert_eq!(claim.binding_id(), fixture.binding_id);
 }

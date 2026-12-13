@@ -19,7 +19,7 @@ use crate::sha256::valid_sha256_any_case;
 use crate::{AiBudgetReservationId, AiError, AiRunId, AiRunState, AiScope, DataClassification};
 
 use super::super::types::{AiOpenAiBackgroundReconciliationClaim, MatchedBackgroundReceipt};
-use super::defect::{submission_invalid, submission_link_missing};
+use super::defect::{submission_invalid, submission_link_missing, submission_session_ended};
 
 pub(in crate::orm_background) fn claim_scope(
     claim: &AiOpenAiBackgroundReconciliationClaim,
@@ -60,18 +60,17 @@ pub(in crate::orm_background) struct BackgroundClaimGraph {
 /// Loads the rows `submission` is bound to and checks every binding.
 ///
 /// The session must be active: neither a claim nor a provider retrieval may
-/// work for a session its owner archived or deleted.
+/// work for a session its owner archived or deleted. If that is the only thing
+/// wrong, the error is [`submission_session_ended`].
 pub(in crate::orm_background) async fn load_background_claim_graph(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     submission: &AiProviderBackgroundSubmissionRecord,
 ) -> Result<BackgroundClaimGraph, OrmPublicError> {
-    load_graph(
-        tx,
-        submission,
-        |session| session.state == "active" && session.deleted_at.is_none(),
-        false,
-    )
-    .await
+    let (graph, session_state) = load_graph(tx, submission, false).await?;
+    if session_state != "active" {
+        return Err(submission_session_ended());
+    }
+    Ok(graph)
 }
 
 /// [`load_background_claim_graph`] for closing `submission` after its
@@ -83,7 +82,7 @@ pub(in crate::orm_background) async fn load_expired_background_graph(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     submission: &AiProviderBackgroundSubmissionRecord,
 ) -> Result<BackgroundClaimGraph, OrmPublicError> {
-    load_graph(tx, submission, session_accepts_terminal_event, true).await
+    Ok(load_graph(tx, submission, true).await?.0)
 }
 
 /// Takes the only row of a lookup by unique ID.
@@ -96,12 +95,13 @@ fn only_row<T>(rows: Vec<T>) -> Result<T, OrmPublicError> {
     }
 }
 
+/// The graph of `submission`, and the state of its session: active, archived or
+/// deleting. Every other binding is checked.
 async fn load_graph(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     submission: &AiProviderBackgroundSubmissionRecord,
-    session_is_usable: fn(&AiSessionRecord) -> bool,
     allow_unreadable_deleting_reference: bool,
-) -> Result<BackgroundClaimGraph, OrmPublicError> {
+) -> Result<(BackgroundClaimGraph, String), OrmPublicError> {
     let run = tx
         .find_by_id::<AiRunRecord>(&submission.run_id)
         .await
@@ -223,7 +223,7 @@ async fn load_graph(
         || run.latest_checkpoint_id.is_some()
         || run.row_version < 0
         || session.id != submission.session_id
-        || !session_is_usable(&session)
+        || !session_accepts_terminal_event(&session)
         || !owner_matches_reference
         || session.scope_kind != budget.scope_kind
         || session.scope_id != budget.scope_id
@@ -298,7 +298,7 @@ async fn load_graph(
     }
     let original_maximum_classification =
         persisted_classification(&egress.classification).ok_or_else(submission_invalid)?;
-    Ok(BackgroundClaimGraph {
+    let graph = BackgroundClaimGraph {
         principal_reference,
         attempt_worker_id: attempt.worker_id,
         scope_kind: session.scope_kind,
@@ -306,7 +306,8 @@ async fn load_graph(
         tenant_id: session.tenant_id,
         original_egress_destination: egress.destination,
         original_maximum_classification,
-    })
+    };
+    Ok((graph, session.state))
 }
 
 pub(in crate::orm_background) fn claim_from_records(

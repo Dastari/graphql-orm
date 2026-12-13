@@ -22,6 +22,9 @@ const USAGE_INDEX: &str = "idx_graphql_orm_ai_usage_entries_scope_created";
 const SUBMISSIONS: &str = "graphql_orm_ai_provider_background_submissions";
 /// The index every filterable column has, under its generated name.
 const EXAMINE_AFTER_INDEX: &str = "idx_graphql_orm_ai_provider_background_submiss_0586a31d24b4c53c";
+/// Filterable on SQL Server only, where the queue scans use it.
+#[cfg(feature = "_mssql")]
+const RECONCILED_AT_INDEX: &str = "idx_graphql_orm_ai_provider_background_submiss_f7daba86b0168cb8";
 const SUBMISSION_CLAIM_INDEX: &str = "idx_graphql_orm_ai_provider_background_submissions_claim";
 const SUBMISSION_EXPIRY_INDEX: &str = "idx_graphql_orm_ai_provider_background_submissions_expiry";
 /// Every column 0.93.0 adds. All are 64-bit integers, zero for existing rows.
@@ -71,15 +74,16 @@ const NEW_INDEXES: &[(&str, &str, &str)] = &[
         EXAMINE_AFTER_INDEX,
         "reconciliation_examine_after",
     ),
+    (SUBMISSIONS, RECONCILED_AT_INDEX, "reconciled_at"),
     (
         SUBMISSIONS,
         SUBMISSION_CLAIM_INDEX,
-        "reconciliation_examine_after, reconciliation_next_attempt_at, created_at, id, reconciliation_deadline",
+        "reconciled_at, reconciliation_examine_after, reconciliation_next_attempt_at, created_at, id, reconciliation_deadline",
     ),
     (
         SUBMISSIONS,
         SUBMISSION_EXPIRY_INDEX,
-        "reconciliation_examine_after, reconciliation_deadline, created_at, id",
+        "reconciled_at, reconciliation_examine_after, reconciliation_deadline, created_at, id, reconciliation_next_attempt_at",
     ),
 ];
 const ROWS: i64 = 5_000;

@@ -33,14 +33,15 @@ impl OrmAiOpenAiBackgroundReconciliationService {
     /// that could not be verified. It is postponed by `maximum_retry_delay`,
     /// audited once for the defect, and the pass goes on with the next one. A
     /// close that was refused for another reason is not postponed: the
-    /// submission only moves behind the others.
+    /// submission only moves behind the others. A few such refusals in a row
+    /// end the pass, and the next one goes on behind them.
     ///
     /// # Errors
     ///
     /// Returns an error for a closed runtime epoch, persistence failure, a
     /// refused close, or when the pass found submissions with a stored defect
-    /// and none it could close. Submissions closed before an error stay closed, and the next pass
-    /// continues with the rest.
+    /// and none it could close. Submissions closed before an error stay closed,
+    /// and the next pass continues with the rest.
     pub async fn close_expired(&self) -> Result<usize, AiError> {
         let scanned_at = canonical_second(self.clock.now());
         let queue = self
@@ -55,8 +56,10 @@ impl OrmAiOpenAiBackgroundReconciliationService {
             })
             .await;
             match outcome {
-                Ok(true) => closed += 1,
-                Ok(false) => {}
+                Ok(changed) => {
+                    closed += usize::from(changed);
+                    failures.candidate_passed();
+                }
                 Err(error) => {
                     self.set_aside(
                         QueuePass::Expiry,
@@ -69,7 +72,11 @@ impl OrmAiOpenAiBackgroundReconciliationService {
                     .await?;
                 }
             }
+            if failures.end_pass() {
+                break;
+            }
         }
+        failures.warn_of_refusals();
         // A refusal has no audit row, so the pass always reports it.
         let report = closed == 0 || failures.refused();
         match failures.into_error() {

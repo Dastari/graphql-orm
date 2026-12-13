@@ -280,14 +280,18 @@ pub(crate) struct PreparedApprovalWaitReconciliation {
     pub expected_scope_kind: String,
     pub expected_scope_id: String,
     pub expected_tenant_id: Option<String>,
+    /// Whether this closure is allowed only because the session is being
+    /// deleted: its principal or protection policy was not available.
+    pub requires_deleting_session: bool,
     pub outcome: PreparedApprovalWaitOutcome,
     pub outcome_code: String,
     pub policy_version: Option<String>,
     pub event_id: Uuid,
-    /// `None` when the stored principal reference is delegated or cannot be
-    /// resolved for a deleting session: no content-protection policy is
-    /// resolved for it, so the reconciled event is omitted and the canonical
-    /// metadata-only terminal event remains.
+    /// `None` when the stored principal reference is delegated, so that no
+    /// content-protection policy is resolved for it, or with
+    /// `requires_deleting_session` (including when a deleting session's stored
+    /// principal reference cannot be decoded). The reconciled event is then
+    /// omitted and the canonical metadata-only terminal event remains.
     pub protected_event: Option<serde_json::Value>,
     pub worker_id: String,
     /// `true` only when the reconciler already proved no row policy or RLS can

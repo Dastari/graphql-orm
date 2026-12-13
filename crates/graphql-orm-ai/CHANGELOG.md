@@ -68,7 +68,8 @@ describes the changed outcomes.
   before it looked at the session, so a disabled or removed account left the run
   in `waiting_approval` for good, and retention could not purge the session. A
   wait of a deleting session now closes without the principal or the
-  content-protection policy. The approval expires unused; no approval is granted
+  content-protection policy, if the session is still being deleted when the
+  closure is committed. The approval expires unused; no approval is granted
   or consumed, and no tool or provider is called. The run keeps its terminal
   event, audit and budget settlement; only the protected
   `approval_wait_reconciled` event is left out. For every other session, a
@@ -77,6 +78,10 @@ describes the changed outcomes.
   subscription.** Closing such a waiter at claim time closed the run but left its
   tool call and step in `waiting_subscription`, which retention does not purge.
   Both now close as `recovery_required`, whatever the reason for the closure.
+  A waiter with invalid counters, or whose run or session is gone, closes
+  together with whatever is left of its run, call and step. The
+  migration guide has queries and a repair for waits that earlier versions left
+  partly open.
 - **Fixed (#1524): a linked row that a worker cannot see no longer closes a
   healthy wait.** A row policy on the database handle or PostgreSQL row-level
   security can hide a run, session, tool call, step, checkpoint or reservation.
@@ -90,6 +95,12 @@ describes the changed outcomes.
   - `OrmAiApprovalWaitReconciliationService::reconcile_waits`, which closed the
     run as `approval_wait_linkage_invalid`;
   - provider-session cleanup, which deleted the parked provider session.
+- **Fixed (#1524): work that cannot be read does not hold up the work behind it.**
+  `claim_next_approved` examines the oldest approvals in every call and then up
+  to three more windows behind them, going on where the last call stopped.
+  Provider-session cleanup goes on behind parked sessions it cannot read in the
+  same way. The position is kept in memory and shared by clones of the service,
+  so keep one service per worker process.
 - **Fixed (#1524): an approved wait whose tool step is missing or does not match
   no longer fails the whole approved-run claim.** The step is now checked with
   the other rows of that wait, so only its own approval expires.
@@ -102,8 +113,8 @@ describes the changed outcomes.
   `reconciliation_examine_after` and `reconciliation_failure_kinds`, the
   generated index on the first, and two queue indexes,
   `idx_graphql_orm_ai_provider_background_submissions_claim` and
-  `idx_graphql_orm_ai_provider_background_submissions_expiry`. All steps are
-  additive. The
+  `idx_graphql_orm_ai_provider_background_submissions_expiry`. SQL Server also
+  gets the generated index on `reconciled_at`. All steps are additive. The
   [migration guide](MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518)
   covers both versions.
 - **Fixed (#1518): one defective background submission no longer blocks the
@@ -122,6 +133,10 @@ describes the changed outcomes.
     not postponed or audited and moves behind the others, and the pass goes on.
     Once the cause is corrected, the next pass handles it. SQL Server does not
     report its row security, so a missing bound row is always a refusal there.
+  - Three refusals in a row end the pass, unless a bound row was only missing, so
+    a lasting failure does not rewrite every due submission. The next passes go on
+    behind them. Each pass that refused something logs one
+    `background_submission_refused` warning with the first error code.
   - A closed runtime epoch, lasting contention and a lost database still end the
     pass and change nothing.
   - A defective submission stays open after its deadline, with its budget
@@ -130,7 +145,9 @@ describes the changed outcomes.
 - **Fixed (#1518): a run whose session was archived or deleted while the provider
   worked closes after its deadline.** `close_expired` refused it, so the run
   stayed `waiting_provider` for good, and retention could not purge the title and
-  messages of the deleted session. Such a submission is still never claimed.
+  messages of the deleted session. Such a submission is still never claimed. It is
+  audited once with the reason `background_submission_session_ended`, so the
+  reasons that end in `_invalid` always mean a defect.
 - **Fixed (#1518): a restore closes open background submissions with their
   runs.** `reconcile_restore` moves them to `recovery_required` and audits each
   as `ai.provider_background_submission.recovery_required`. It left them open
@@ -142,7 +159,9 @@ describes the changed outcomes.
   `claim_next` does.
 - **Performance (#1518): background reconciliation reads its queue in index
   order** instead of sorting every eligible submission, or on SQL Server the
-  whole table. Cancelling a run now clears the submission's next-attempt time.
+  whole table. SQL Server cannot have the state in an index, so its scans find
+  open submissions by `reconciled_at` and the next-attempt time, and never read
+  finished ones. Cancelling a run now clears the submission's next-attempt time.
 - **Fixed (#1514): queries with several sort keys use the intended precedence.**
   One generated `OrderByInput` value with several fields sorts in the entity's
   field declaration order, so five internal queries sorted by the wrong key

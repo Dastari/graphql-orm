@@ -3,7 +3,9 @@
 use agql_auth::PrincipalReference;
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::filters::{StringFilter, UuidFilter};
-use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionError, TransactionMode};
+use graphql_orm::graphql::orm::{
+    ConditionalUpdateOutcome, PaginationConfig, TransactionError, TransactionMode,
+};
 use time::OffsetDateTime;
 
 use crate::orm_provider_session::AiProviderSessionBindingRecord;
@@ -52,6 +54,13 @@ impl OrmAiRunService {
     /// Otherwise, and always on SQL Server, the approval stays approved until
     /// it expires, and the scan goes on to the next one.
     ///
+    /// Every call first examines the oldest approvals, up to
+    /// `maximum_candidate_scan`. If it can claim none of them, it examines at
+    /// most three more windows behind them, starting where the previous call on
+    /// this service or a clone of it stopped. So approvals that cannot be
+    /// claimed delay the ones behind them by some calls, but never block them.
+    /// Keep one service per worker process instead of one per call.
+    ///
     /// # Errors
     ///
     /// Returns an error for an invalid worker ID, an invalid durable lease,
@@ -66,22 +75,91 @@ impl OrmAiRunService {
         // Whether a row that was not found certainly does not exist. Decided
         // for the first missing row, outside the transaction.
         let mut filtering_excluded = None;
+        let window = self.limits.maximum_candidate_scan;
+
+        // The oldest approvals come first in every call.
+        let head = self
+            .claim_approved_page(worker_id, now, 0, &mut filtering_excluded)
+            .await?;
+        let mut unreadable = head.unreadable;
+        let mut sweep = self.approved_sweep();
+        // Approvals that left the front moved every later one forward.
+        sweep.offset = sweep.offset.saturating_sub(head.read - head.kept);
+        if let Some(claim) = head.claim {
+            self.set_approved_sweep(sweep);
+            return Ok(Some(claim));
+        }
+        // Approvals that cannot be claimed now keep their place, so the call
+        // also looks behind them. It goes on where the last one stopped, and
+        // starts over at the end.
+        let mut more = head.read == window;
+        sweep.offset = sweep.offset.max(head.kept);
+        for _ in 0..APPROVED_SWEEP_PAGES {
+            if !more {
+                break;
+            }
+            let page = self
+                .claim_approved_page(worker_id, now, sweep.offset, &mut filtering_excluded)
+                .await?;
+            unreadable |= page.unreadable;
+            sweep.offset = sweep.offset.saturating_add(page.kept);
+            if let Some(claim) = page.claim {
+                // Start over now and then, so that an older approval granted
+                // behind the sweep does not wait for a busy queue to empty.
+                sweep.claims += 1;
+                if sweep.claims >= window {
+                    sweep = ApprovedSweep::default();
+                }
+                self.set_approved_sweep(sweep);
+                return Ok(Some(claim));
+            }
+            more = page.read == window;
+        }
+        if !more {
+            sweep = ApprovedSweep::default();
+        }
+        self.set_approved_sweep(sweep);
+        if unreadable {
+            tracing::warn!(
+                code = "approval_handoff_linked_row_unreadable",
+                "AI approved run was not claimed because a linked row could not be read"
+            );
+            return Err(AiError::PersistenceFailed);
+        }
+        Ok(None)
+    }
+
+    fn approved_sweep(&self) -> ApprovedSweep {
+        *self
+            .approved_sweep
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn set_approved_sweep(&self, sweep: ApprovedSweep) {
+        *self
+            .approved_sweep
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = sweep;
+    }
+
+    /// Examines one window of approved rows in its own transaction.
+    async fn claim_approved_page(
+        &self,
+        worker_id: &str,
+        now: OffsetDateTime,
+        offset: usize,
+        filtering_excluded: &mut Option<bool>,
+    ) -> Result<ApprovedPage, AiError> {
         let mut retry = 0;
         loop {
+            let excluded = *filtering_excluded;
             match crate::orm_support::heap_future(|| {
-                self.claim_approved_once(worker_id.to_owned(), now, filtering_excluded)
+                self.claim_approved_once(worker_id.to_owned(), now, offset, excluded)
             })
             .await
             {
-                Ok(ApprovedScan::Claimed(claim)) => return Ok(Some(*claim)),
-                Ok(ApprovedScan::Idle) => return Ok(None),
-                Ok(ApprovedScan::Unreadable) => {
-                    tracing::warn!(
-                        code = "approval_handoff_linked_row_unreadable",
-                        "AI approved run was not claimed because a linked row could not be read"
-                    );
-                    return Err(AiError::PersistenceFailed);
-                }
+                Ok(page) => return Ok(page),
                 Err(TransactionError::Retryable(_))
                     if retry < self.limits.maximum_transaction_retries =>
                 {
@@ -92,7 +170,7 @@ impl OrmAiRunService {
                     if filtering_excluded.is_none()
                         && is_linked_row_not_visible(error.public_error()) =>
                 {
-                    filtering_excluded = Some(recovery_filtering_excluded(self.database()).await);
+                    *filtering_excluded = Some(recovery_filtering_excluded(self.database()).await);
                 }
                 Err(error) => return Err(map_transaction(error)),
             }
@@ -107,15 +185,20 @@ impl OrmAiRunService {
         &self,
         worker_id: String,
         now: OffsetDateTime,
+        offset: usize,
         filtering_excluded: Option<bool>,
-    ) -> Result<ApprovedScan, TransactionError> {
+    ) -> Result<ApprovedPage, TransactionError> {
         let database = self.database.clone();
         let limits = self.limits;
         database
             .transaction(TransactionMode::StateMachine, move |tx| {
                 Box::pin(async move {
                     let epoch = crate::orm_runtime_recovery::require_live_epoch(tx).await?;
-                    let mut approvals = tx
+                    let skip = i64::try_from(offset)
+                        .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+                    // Oldest first, then by ID as the backend orders it. A row
+                    // policy is applied before the offset and the limit.
+                    let approvals = tx
                         .query::<AiApprovalRecord>()
                         .filter(AiApprovalRecordWhereInput {
                             state: Some(StringFilter {
@@ -125,11 +208,14 @@ impl OrmAiRunService {
                             ..Default::default()
                         })
                         .default_order()
+                        .offset(skip)
                         .internal_limit(limits.maximum_candidate_scan as i64)
+                        .with_max_scanned_rows(
+                            PaginationConfig::DEFAULT_MAX_SCANNED_ROWS.saturating_add(skip),
+                        )
                         .fetch_all()
                         .await
                         .map_err(OrmPublicError::from)?;
-                    approvals.sort_by_key(|approval| (approval.created_at, approval.id));
 
                     let missing = || missing_linked_row(filtering_excluded == Some(true));
                     let native_error = |error| match error {
@@ -137,8 +223,11 @@ impl OrmAiRunService {
                         | native_checkpoints::NativeCheckError::Missing => missing(),
                         error => OrmPublicError::from(error),
                     };
-                    let mut unreadable = false;
-                    for approval in approvals {
+                    let mut page = ApprovedPage {
+                        read: approvals.len(),
+                        ..Default::default()
+                    };
+                    for (index, approval) in approvals.into_iter().enumerate() {
                         if approval.expires_at <= now.unix_timestamp() {
                             let expired = crate::orm_support::heap_future(|| {
                                 tx.compare_and_swap::<AiApprovalRecord>(
@@ -434,7 +523,10 @@ impl OrmAiRunService {
                                 run,
                                 parked_step,
                             }) => (*call, *run, parked_step),
-                            Ok(ApprovedHandoff::Skip) => continue,
+                            Ok(ApprovedHandoff::Skip) => {
+                                page.kept += 1;
+                                continue;
+                            }
                             Ok(ApprovedHandoff::Expire(reason)) => {
                                 crate::orm_support::heap_future(|| {
                                     expire_unclaimable_approval(tx, &approval, &worker_id, reason)
@@ -467,7 +559,8 @@ impl OrmAiRunService {
                                     && is_linked_row_not_visible(&error) =>
                             {
                                 // Nothing was written for this approval.
-                                unreadable = true;
+                                page.unreadable = true;
+                                page.kept += 1;
                                 continue;
                             }
                             Err(error) => return Err(error),
@@ -590,31 +683,49 @@ impl OrmAiRunService {
                         })
                         .await
                         .map_err(OrmPublicError::from)?;
-                        return Ok(ApprovedScan::Claimed(Box::new(AiApprovedRunClaim {
+                        // The rows behind the claimed one were not examined.
+                        page.read = index + 1;
+                        page.claim = Some(AiApprovedRunClaim {
                             approval_id: AiApprovalId(approval.id),
                             tool_call_id: AiToolCallId(call.id),
                             lease: lease_from_record(&updated)?,
-                        })));
+                        });
+                        return Ok(page);
                     }
-                    Ok(if unreadable {
-                        ApprovedScan::Unreadable
-                    } else {
-                        ApprovedScan::Idle
-                    })
+                    Ok(page)
                 })
             })
             .await
     }
 }
 
-/// What one scan of the approved window found.
-enum ApprovedScan {
-    Claimed(Box<AiApprovedRunClaim>),
-    /// Nothing can be claimed at the moment.
-    Idle,
-    /// Nothing was claimed, and a linked row of an approval was not found
-    /// while a policy may be hiding it.
-    Unreadable,
+/// Windows one call examines behind the first one.
+const APPROVED_SWEEP_PAGES: usize = 3;
+
+/// How far the claims of one service have looked past approvals that cannot be
+/// claimed now. Process-local: after a restart the sweep starts at the front.
+///
+/// An approval that leaves the queue before `offset` can shift one past the
+/// sweep. The next sweep finds it, and only older approvals can do that.
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::orm_runs) struct ApprovedSweep {
+    /// Approved rows in front of the next window.
+    offset: usize,
+    /// Claims made by this sweep.
+    claims: usize,
+}
+
+/// What the scan of one window of approved rows did.
+#[derive(Default)]
+struct ApprovedPage {
+    claim: Option<AiApprovedRunClaim>,
+    /// Rows examined.
+    read: usize,
+    /// Examined rows that are still approved.
+    kept: usize,
+    /// Whether a linked row of an approval was not found while a policy may
+    /// be hiding it.
+    unreadable: bool,
 }
 
 /// Read-only validation result for one approved approval handoff.

@@ -33,6 +33,7 @@ impl OrmAiRunService {
             clock,
             limits,
             cancellation_hub: None,
+            approved_sweep: Arc::default(),
         }
     }
 

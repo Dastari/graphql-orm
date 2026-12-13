@@ -11,20 +11,10 @@ use crate::hidden_rows_test_policy::HiddenRows;
 use crate::persistence::{AiApprovalRecord, AiToolCallRecord};
 use crate::{AiError, AiRequestedApproval};
 
-use super::deleted_sessions::{NoPrincipal, approval, delete_session, purge, run};
+use super::deleted_sessions::{NoPrincipal, delete_session, purge};
 use super::support::{
-    Fixture, approved_wait, fixture, fixture_on, migrated_database, request_wait,
+    Fixture, approval, approved_wait, filtered_fixture, fixture, request_wait, run,
 };
-
-/// A fixture whose services read through `rows`, with an unfiltered
-/// `database` for the assertions.
-async fn filtered_fixture(rows: &HiddenRows) -> Fixture {
-    let database = migrated_database().await;
-    crate::orm_runtime_recovery::open_test_epoch(&database).await;
-    let mut fixture = fixture_on(rows.guard(&database), true, None).await;
-    fixture.database = database;
-    fixture
-}
 
 /// The ID of the `entity` row linked to the wait of `requested`.
 async fn linked_row(fixture: &Fixture, requested: &AiRequestedApproval, entity: &str) -> Uuid {

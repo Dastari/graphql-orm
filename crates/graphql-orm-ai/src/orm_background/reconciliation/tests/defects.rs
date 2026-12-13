@@ -1,8 +1,9 @@
 //! Submissions with a stored defect, beside valid ones.
 
 use graphql_orm::graphql::filters::StringFilter;
+use graphql_orm::graphql::orm::TransactionError;
 
-use super::super::defect::PassFailures;
+use super::super::defect::{MAXIMUM_CONSECUTIVE_REFUSALS, PassFailures, PostponeReason};
 use super::super::queue::{QueueCandidate, QueuePass};
 use super::*;
 use crate::AiError;
@@ -11,6 +12,7 @@ use crate::persistence::{AiAuditEventRecord, AiAuditEventRecordWhereInput};
 const POSTPONED: &str = "postpone_provider_background_reconciliation";
 const CLAIM_INVALID: &str = "background_submission_claim_invalid";
 const EXPIRY_INVALID: &str = "background_submission_expiry_invalid";
+pub(super) const SESSION_ENDED: &str = "background_submission_session_ended";
 /// Far enough ahead that no test reaches it by waiting for another check.
 pub(super) const LATER: i64 = NOW + 100_000;
 
@@ -23,7 +25,6 @@ enum Defect {
     Identity,
     MissingSession,
     UnreadablePrincipal,
-    ArchivedSession,
     /// Purged: it takes no further events.
     DeletedSession,
     SupersededAttempt,
@@ -40,7 +41,7 @@ impl Defect {
         Self::Identity,
         Self::MissingSession,
         Self::UnreadablePrincipal,
-        Self::ArchivedSession,
+        Self::DeletedSession,
         Self::SupersededAttempt,
         Self::ReleasedBudget,
         Self::MissingEgress,
@@ -139,10 +140,6 @@ impl Queue {
             Defect::UnreadablePrincipal => (
                 "run_id",
                 "UPDATE graphql_orm_ai_runs SET principal_reference = '{}'",
-            ),
-            Defect::ArchivedSession => (
-                "session_id",
-                "UPDATE graphql_orm_ai_sessions SET state = 'archived'",
             ),
             Defect::DeletedSession => (
                 "session_id",
@@ -473,12 +470,14 @@ async fn database_parity_a_corrected_retry_ceiling_reaches_the_submission_again(
     assert_eq!(claimed(&early, "reconciler").await, None);
     assert_eq!(early.close_expired().await.expect("expiry should run"), 0);
 
-    // New submissions keep arriving. They cannot hold back the next check.
+    // New submissions keep arriving. They cannot hold back the next check:
+    // what becomes due after it also comes after it.
+    let next = NOW + RETRY_DELAY + 1;
     for _ in 0..3 {
-        queue.seed_due(20, LATER).await;
-        queue.seed_due(150, NOW + 1).await;
+        queue.seed_due(NOW - next, LATER).await;
+        queue.seed_due(150, next).await;
     }
-    let corrected = queue.service_at(NOW + RETRY_DELAY, 1, 100);
+    let corrected = queue.service_at(next, 1, 100);
     assert_eq!(claimed(&corrected, "reconciler").await, Some(pending.id));
     let record = queue.submission(pending.id).await;
     assert_eq!(record.state, "reconciling");
@@ -649,6 +648,59 @@ async fn database_parity_systemic_failures_fail_the_pass_and_postpone_nothing() 
     // With the cause gone, the next pass handles the same rows.
     assert_eq!(claimed(&service, "reconciler").await, Some(valid[0].id));
     assert_eq!(service.close_expired().await.expect("expiry should run"), 1);
+}
+
+/// A failure that lasts refuses every submission. Each pass then tries and
+/// moves back only a few of them, and the next pass takes others.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_a_lasting_failure_ends_each_pass_after_a_few_submissions() {
+    let queue = Queue::new().await;
+    let mut due = Vec::new();
+    let mut expired = Vec::new();
+    for position in 0..3 * MAXIMUM_CONSECUTIVE_REFUSALS as i64 {
+        due.push(queue.seed_due(150 - position, LATER).await);
+        expired.push(queue.seed_due(150, NOW - 100 + position).await);
+    }
+    let rename = |from: &str, to: &str| {
+        if cfg!(feature = "_mssql") {
+            format!("EXEC sp_rename '{from}', '{to}'")
+        } else {
+            format!("ALTER TABLE {from} RENAME TO {to}")
+        }
+    };
+    let egress = "graphql_orm_ai_egress_events";
+    queue.execute(&rename(egress, "unavailable")).await;
+    let service = queue.service(64);
+    for pass in 1..=3 {
+        assert!(matches!(
+            service.claim_next("reconciler").await,
+            Err(AiError::PersistenceFailed)
+        ));
+        assert!(matches!(
+            service.close_expired().await,
+            Err(AiError::PersistenceFailed)
+        ));
+        for seeded in [&due, &expired] {
+            for (position, seeded) in seeded.iter().enumerate() {
+                let record = queue.submission(seeded.id).await;
+                let tried = position < pass * MAXIMUM_CONSECUTIVE_REFUSALS;
+                assert_eq!(
+                    record.reconciliation_examine_after,
+                    if tried { NOW } else { 0 },
+                    "submission {position} after pass {pass}"
+                );
+                // The tests seed version 1, and each pass may write once.
+                assert_eq!(record.row_version, 1 + i64::from(tried));
+            }
+        }
+    }
+    queue.execute(&rename("unavailable", egress)).await;
+    assert_eq!(claimed(&service, "reconciler").await, Some(due[0].id));
+    assert_eq!(
+        service.close_expired().await.expect("expiry should run"),
+        expired.len()
+    );
 }
 
 /// With no defective row, only the epoch checks of the scan and of the claim
@@ -847,7 +899,13 @@ async fn database_parity_a_submission_changed_since_the_scan_is_not_postponed() 
         .await;
     let repaired = queue.submission(seeded.id).await;
     service
-        .postpone_invalid_submission(QueuePass::Claim, candidate, "late-worker", now)
+        .postpone_submission(
+            QueuePass::Claim,
+            PostponeReason::ClaimInvalid,
+            candidate,
+            "late-worker",
+            now,
+        )
         .await
         .expect("a lost race is not an error");
     assert_eq!(queue.submission(seeded.id).await, repaired);
@@ -861,8 +919,9 @@ async fn database_parity_a_submission_changed_since_the_scan_is_not_postponed() 
         (QueuePass::Expiry, claimed.row_version),
     ] {
         service
-            .postpone_invalid_submission(
+            .postpone_submission(
                 pass,
+                PostponeReason::ClaimInvalid,
                 QueueCandidate {
                     row_version,
                     ..candidate
@@ -878,12 +937,33 @@ async fn database_parity_a_submission_changed_since_the_scan_is_not_postponed() 
 }
 
 #[test]
+fn the_refusal_warning_names_the_first_error_and_no_hidden_row() {
+    let mut failures = PassFailures::default();
+    assert_eq!(failures.refusal_summary(), None);
+    failures.refuse_missing_row();
+    assert_eq!(failures.refusal_summary(), Some(("BOUND_ROW_NOT_READ", 1)));
+    // A missing row must not mask another cause in the same pass.
+    for code in [OrmErrorCode::Forbidden, OrmErrorCode::ServiceUnavailable] {
+        failures.refuse(TransactionError::Rejected(OrmPublicError::new(code)));
+    }
+    assert_eq!(failures.refusal_summary(), Some(("FORBIDDEN", 3)));
+    // Nor does the result say that a row is absent.
+    assert!(matches!(
+        failures.into_error(),
+        Some(AiError::PersistenceFailed)
+    ));
+}
+
+#[test]
 fn only_proved_defects_count_as_invalid() {
     use super::super::super::graph::{
-        is_submission_invalid, is_submission_link_missing, submission_invalid,
-        submission_link_missing,
+        is_submission_invalid, is_submission_link_missing, is_submission_session_ended,
+        submission_invalid, submission_link_missing, submission_session_ended,
     };
 
+    assert!(is_submission_session_ended(&submission_session_ended()));
+    assert!(!is_submission_session_ended(&submission_invalid()));
+    assert!(!is_submission_invalid(&submission_session_ended()));
     assert!(is_submission_invalid(&submission_invalid()));
     assert!(!is_submission_link_missing(&submission_invalid()));
     assert!(is_submission_link_missing(&submission_link_missing()));
@@ -899,5 +979,6 @@ fn only_proved_defects_count_as_invalid() {
     ] {
         assert!(!is_submission_invalid(&OrmPublicError::new(code)));
         assert!(!is_submission_link_missing(&OrmPublicError::new(code)));
+        assert!(!is_submission_session_ended(&OrmPublicError::new(code)));
     }
 }

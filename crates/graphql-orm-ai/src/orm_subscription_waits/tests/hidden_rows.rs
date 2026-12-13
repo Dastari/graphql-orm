@@ -18,7 +18,7 @@ fn limits(maximum_candidate_scan: usize) -> AiSubscriptionWaitLimits {
 
 impl WaitFixture {
     /// The fixture's wait service over another handle to its database.
-    fn service_on(
+    pub(super) fn service_on(
         &self,
         database: Database<AiOrmBackend>,
         limits: AiSubscriptionWaitLimits,

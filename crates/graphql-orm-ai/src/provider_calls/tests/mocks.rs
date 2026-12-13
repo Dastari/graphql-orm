@@ -525,6 +525,71 @@ impl AiEgressDecisionAudit for RevokeAccessAfterAudit {
     }
 }
 
+/// How an owner ends a session while a background run is open.
+#[cfg(feature = "provider-openai-core")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SessionEnd {
+    Archived,
+    Deleted,
+}
+
+#[cfg(feature = "provider-openai-core")]
+impl SessionEnd {
+    pub(super) async fn apply(
+        self,
+        database: &Database<SqliteBackend>,
+        principal: &AuthPrincipal,
+        session_id: AiSessionId,
+    ) {
+        let sessions = OrmAiSessionService::new(
+            database.clone(),
+            Arc::new(AllowAccess),
+            Arc::new(ProtectionPolicy),
+            Arc::new(DatabaseManagedContentProtector),
+        );
+        match self {
+            Self::Deleted => assert!(
+                sessions
+                    .delete_session(principal, session_id)
+                    .await
+                    .expect("the owner should delete the session")
+            ),
+            Self::Archived => {
+                sessions
+                    .archive_session(principal, session_id)
+                    .await
+                    .expect("the owner should archive the session");
+            }
+        }
+    }
+}
+
+/// Ends the session once the egress decision is recorded.
+#[cfg(feature = "provider-openai-core")]
+pub(super) struct EndSessionAfterAudit {
+    pub(super) audit: Arc<OrmAiEgressDecisionAudit>,
+    pub(super) end: SessionEnd,
+    pub(super) database: Database<SqliteBackend>,
+    pub(super) principal: AuthPrincipal,
+    pub(super) session_id: AiSessionId,
+}
+
+#[cfg(feature = "provider-openai-core")]
+#[async_trait]
+impl AiEgressDecisionAudit for EndSessionAfterAudit {
+    async fn record(
+        &self,
+        manifest: &AiEgressManifest,
+        decision: &AiEgressDecision,
+    ) -> Result<(), AiError> {
+        self.audit.record(manifest, decision).await?;
+        self.end
+            .apply(&self.database, &self.principal, self.session_id)
+            .await;
+        Ok(())
+    }
+}
+
 pub(super) struct RejectLiveSink;
 
 #[async_trait]

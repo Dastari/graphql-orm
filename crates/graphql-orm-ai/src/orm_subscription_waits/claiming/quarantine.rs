@@ -97,6 +97,11 @@ pub(super) async fn quarantine_waiter_candidate(
             .await?;
         }
     }
+    if run.is_none()
+        && let Some(call) = call.filter(|call| call.run_id == waiter.run_id)
+    {
+        close_waiting_call(tx, call, missing_row_is_defect, now).await?;
+    }
     tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
         actor_principal_kind: "ai_worker".to_owned(),
         actor_subject: worker_id.to_owned(),

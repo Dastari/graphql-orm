@@ -308,14 +308,14 @@ async fn services_with_config(
     )
     .with_reauthorization_interval(reauthorization_interval)
     .with_replay_page_size(replay_page_size);
-    let pruning = OrmAiInboxPruningService::new(
-        database.clone(),
-        Arc::new(FixedClock::new(now + TimeDuration::seconds(61))),
-        pruning_limits,
-    );
+    // Inbox rows take `created_at` from the system clock, so the retention
+    // clocks leave an hour for a test to write them. Every test on this fixture
+    // expects all of its events and deletions to be past the 60 seconds.
+    let expired = Arc::new(FixedClock::new(now + TimeDuration::hours(1)));
+    let pruning = OrmAiInboxPruningService::new(database.clone(), expired.clone(), pruning_limits);
     let session_retention = OrmAiSessionRetentionService::new(
         database,
-        Arc::new(FixedClock::new(now + TimeDuration::seconds(61))),
+        expired.clone(),
         AiSessionRetentionLimits::default()
             .with_inbox_event_limit(1)
             .expect("valid session inbox-retention limit"),

@@ -7,17 +7,18 @@ use async_trait::async_trait;
 use graphql_orm::graphql::errors::OrmPublicError;
 use graphql_orm::graphql::filters::{StringFilter, UuidFilter};
 use graphql_orm::graphql::orm::TransactionMode;
+use graphql_orm::prelude::Database;
 use time::Duration;
 use uuid::Uuid;
 
 use crate::persistence::*;
 use crate::{
-    AiContentProtectionPolicy, AiContentProtectionPolicyResolver, AiError, AiRequestedApproval,
-    AiScope, AiSessionRetentionLimits, AiSessionRetentionService as _, AiSessionService as _,
-    OrmAiSessionRetentionService, OrmAiSessionService,
+    AiContentProtectionPolicy, AiContentProtectionPolicyResolver, AiError, AiOrmBackend,
+    AiRequestedApproval, AiScope, AiSessionRetentionLimits, AiSessionRetentionService as _,
+    AiSessionService as _, OrmAiSessionRetentionService, OrmAiSessionService,
 };
 
-use super::support::{Fixture, Protection, approved_wait, fixture, request_wait};
+use super::support::{Fixture, Protection, approval, approved_wait, fixture, request_wait, run};
 use super::wait_closure::AllowSessions;
 
 /// The host no longer resolves any principal: the account was disabled or
@@ -57,23 +58,6 @@ pub(super) async fn delete_session(fixture: &Fixture, requested: &AiRequestedApp
             .await
             .expect("the owner should delete the session")
     );
-}
-
-pub(super) async fn run(fixture: &Fixture, requested: &AiRequestedApproval) -> AiRunRecord {
-    AiRunRecord::find_by_id(&fixture.database, &requested.lease().run_id().0)
-        .await
-        .unwrap()
-        .unwrap()
-}
-
-pub(super) async fn approval(
-    fixture: &Fixture,
-    requested: &AiRequestedApproval,
-) -> AiApprovalRecord {
-    AiApprovalRecord::find_by_id(&fixture.database, &requested.approval_id().0)
-        .await
-        .unwrap()
-        .unwrap()
 }
 
 /// Session event types of the run, and its wait-reconciliation audit codes.
@@ -294,4 +278,50 @@ async fn a_resolver_failure_leaves_waits_of_sessions_that_are_not_being_deleted(
         assert!(after.error_code.is_none(), "archived={archived}");
         assert_eq!(approval(&fixture, &requested).await.state, "pending");
     }
+}
+
+/// The session is active again by the time the identity service fails.
+struct RestoringResolver(Database<AiOrmBackend>, Uuid);
+
+#[async_trait]
+impl CurrentPrincipalResolver for RestoringResolver {
+    async fn resolve(&self, _: &PrincipalReference) -> agql_auth::AuthResult<ResolvedPrincipal> {
+        AiSessionRecord::update_by_id(
+            &self.0,
+            &self.1,
+            UpdateAiSessionRecordInput {
+                state: Some("active".to_owned()),
+                deleted_at: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        Err(agql_auth::AuthError::Forbidden)
+    }
+}
+
+/// Only a session that is still being deleted when the wait closes excuses
+/// the missing principal.
+#[tokio::test]
+async fn a_wait_stays_open_when_its_session_is_no_longer_being_deleted() {
+    let mut fixture = fixture().await;
+    let (requested, _) = request_wait(&fixture, fixture.now + Duration::hours(2)).await;
+    delete_session(&fixture, &requested).await;
+    fixture.reconciliation_service.principal_resolver = (Arc::new(RestoringResolver(
+        fixture.database.clone(),
+        requested.lease().session_id().0,
+    ))
+        as Arc<dyn CurrentPrincipalResolver>)
+        .into();
+    let report = fixture
+        .reconciliation_service
+        .reconcile_waits("late-check")
+        .await
+        .unwrap();
+    assert_eq!(report.cancelled_expired, 0, "{report:?}");
+    let after = run(&fixture, &requested).await;
+    assert_eq!(after.state, "waiting_approval");
+    assert!(after.error_code.is_none());
+    assert_eq!(approval(&fixture, &requested).await.state, "pending");
 }

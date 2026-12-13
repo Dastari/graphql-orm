@@ -68,9 +68,9 @@ contradict each other are a defect everywhere.
 | Expired-lease recovery | Run closes as `recovery_required` | Run is skipped |
 | Subscription-wait claim | Waiter, run, call and step close as `recovery_required` | Waiter stays open, moves behind the others and is audited once as `ai.subscription_wait.claim_candidate_failed` |
 | Processing a claimed subscription wait | Wait closes | `PersistenceFailed`; the claim lapses and the wait stays open |
-| Approved-run claim | Approval expires as `approval_handoff_invalid` | Approval stays approved until it expires; the claim goes on with the next one |
+| Approved-run claim | Approval expires as `approval_handoff_invalid` | Approval stays approved until it expires; the claim goes on with the ones behind it |
 | Approval-wait reconciliation | Run closes as `recovery_required` | Wait is skipped |
-| Provider-session cleanup | Parked session is deleted at the provider | Parked session is kept until its wait or binding expires |
+| Provider-session cleanup | Parked session is deleted at the provider | Parked session is kept until its wait or binding expires; cleanup goes on with the ones behind it |
 | Background reconciliation | Submission is postponed | Submission is refused; see [OpenAI background runs](openai-background.md) |
 
 `claim_next` and `claim_next_approved` return `PersistenceFailed` only when they
@@ -78,15 +78,38 @@ claimed nothing and a candidate failed this way. Work continues with the next
 pass after the row is readable again. Give the AI worker role access to all AI
 tables, and do not put a row policy that hides AI rows on its handle.
 
-On SQL Server, a wait whose linked row really was removed stays open, and its
-worker keeps reporting it, until the run is cancelled or the approval expires.
-Owner run cancellation (`OrmAiRunCancellationService::request_cancellation`)
-closes the run and every linked row it can read even when an approval, step,
-tool call, budget reservation, latest checkpoint, or attempt row is missing or
-hidden, recording each skipped row in an `ai.run.cancel.linked_row_missing`
-audit event. If a hidden row later becomes visible again, the cancelled run
-still refuses any approval decision, approved-handoff claim, or approval
-consumption.
+Candidates that cannot be read stay open, so each worker also looks behind them.
+A subscription waiter moves to the back of its queue. The approved-run claim
+examines the oldest approvals in every call, and then up to three more windows
+of `maximum_candidate_scan` behind them. Provider cleanup examines one further
+page of parked sessions in every call. Both go on where the previous call
+stopped. That position is kept in memory by the service and its clones, so keep
+one service per worker process; a restarted worker starts at the front again.
+
+### When the row is really gone
+
+Where a worker cannot prove that a row is gone (always on SQL Server, elsewhere
+with a row policy or active row security), the wait stays open and the worker
+keeps reporting it. Reconciliation skips it before it looks at the expiry, so an
+expired approval does not close the run either. What is left depends on the row:
+
+| Missing row | Way out |
+|---|---|
+| Approval, step, tool call, budget reservation, latest checkpoint, or attempt | The owner cancels the run (`OrmAiRunCancellationService::request_cancellation`). Cancellation closes the run and every linked row it can read, and records each missing row as an `ai.run.cancel.linked_row_missing` audit event. If a hidden row later becomes visible, the cancelled run still refuses approval decisions, approved-handoff claims, and approval consumption. |
+| Run or session | None: there is nothing that could be cancelled |
+
+On SQLite and PostgreSQL, one pass by a worker that reads every row, without a
+row policy or active row security, closes such a wait as `recovery_required`. On
+SQL Server it stays open until the owner cancels the run.
+
+### Known gaps
+
+This keeps work open, or a deleted session from being purged, for another
+reason:
+
+- [#1527](https://github.com/Dastari/graphql-orm/issues/1527): an identity outage
+  or a failed adoption closes a subscription wait or a run, and a claimed
+  subscription wait with a permanently hidden row never reaches its timeout.
 
 ## Sessions whose owner differs from a run
 
@@ -585,18 +608,21 @@ After any restore, stop every worker and writer, then:
      submission is bound to the attempt and lease generation that the previous
      step changed, so it could never be claimed or expired again. The provider
      response is not retrieved, and the budget reservation stays uncertain. At
-     most `maximum_runs` submissions may be open;
+     most `maximum_runs` submissions may be open. That includes every
+     submission that a worker left `prepared` because it stopped before it sent
+     the request. `with_limits` raises the limit (10,000 by default, at most
+     1,000,000);
    - verifies that no reusable approval, unrevoked consent or held lease
      remains; and
    - records a `restore_closed` epoch with the facts and plan digests and
      redacted closure counts. It is never live.
 
    Releases before AI 0.407.0 left those submissions open. After such a
-   restore, each one is audited once as
-   `postpone_provider_background_reconciliation` and stays open. Cancel its run,
-   which the owner of an active or archived session can do, or stop the workers
-   and repeat this procedure: it closes these submissions too, but also every
-   run that is open by then.
+   restore, each one is audited at most twice as
+   `postpone_provider_background_reconciliation`, once by a claim and once by
+   expiry, and stays open. Cancel its run, which the owner of an active or
+   archived session can do, or stop the workers and repeat this procedure: it
+   closes these submissions too, but also every run that is open by then.
 
    A repeat call that finds nothing to change returns the existing closure
    epoch instead of recording another. Exceeding a bound aborts the
