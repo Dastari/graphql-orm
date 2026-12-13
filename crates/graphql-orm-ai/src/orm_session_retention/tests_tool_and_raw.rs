@@ -269,6 +269,79 @@ async fn raw_checkpoint_retention_requires_exact_attempt_outcome_history() {
     );
 }
 
+/// A wait for a subscription ends its attempt while the run stays open. The
+/// adoption checkpoint is written for that attempt afterwards, and the next
+/// claim raises the run's generation (#1556).
+#[tokio::test]
+async fn raw_checkpoint_retention_accepts_a_resumed_subscription_wait() {
+    let database = database().await;
+    let scope = AiScope::new("tenant", "retention").with_tenant_id("retention");
+    seed_policy_with_message_retention(&database, &scope, None).await;
+    let session_id = seed_session(&database, &scope).await;
+    let (_, run_id) = seed_message(&database, session_id, "completed", false).await;
+    let turn = seed_protected_checkpoint_history(&database, session_id, run_id, false, false).await;
+    let call = seed_tool_call(&database, session_id, run_id, "completed", None)
+        .await
+        .0;
+    bind_tool_call_to_checkpoint(&database, call, &turn).await;
+    AiRunAttemptOutcomeRecord::insert(
+        &database,
+        CreateAiRunAttemptOutcomeRecordInput {
+            attempt_id: turn.attempt_id,
+            run_id,
+            lease_generation: 1,
+            worker_id: format!("checkpoint-retention-{run_id}"),
+            final_state: "waiting_subscription".to_owned(),
+            outcome_code: "subscription_wait_registered".to_owned(),
+            provider_response_id: None,
+            finished_at: turn.created_at,
+        },
+    )
+    .await
+    .unwrap();
+    wait_for_a_later_second().await;
+    let adopted = AiRunCheckpointRecord::insert(
+        &database,
+        CreateAiRunCheckpointRecordInput {
+            id: Uuid::new_v4(),
+            run_id,
+            attempt_id: turn.attempt_id,
+            lease_generation: 1,
+            checkpoint_kind: "subscription_wait_adopted".to_owned(),
+            provider_response_id: None,
+            budget_reservation_id: turn.budget_reservation_id,
+            assistant_message_id: None,
+            protected_state: Some(serde_json::json!({"protected": "adoption"})),
+            checkpoint_hash: "b".repeat(64),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(adopted.created_at > turn.created_at);
+    AiRunRecord::update_by_id(
+        &database,
+        &run_id,
+        UpdateAiRunRecordInput {
+            attempt_id: Some(Some(Uuid::new_v4())),
+            lease_generation: Some(2),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let report = OrmAiSessionRetentionService::new(
+        database.clone(),
+        Arc::new(FixedClock::new(now())),
+        AiSessionRetentionLimits::default(),
+    )
+    .prune_session_content(None)
+    .await
+    .unwrap();
+    assert_eq!(report.sessions_failed, 0, "{report:?}");
+    assert_eq!(report.raw_checkpoint_purges_blocked, 0, "{report:?}");
+    assert_eq!(report.expired_run_checkpoints_deleted, 2, "{report:?}");
+}
+
 #[tokio::test]
 async fn raw_payload_retention_scrubs_only_age_expired_terminal_tool_authority() {
     let database = database().await;

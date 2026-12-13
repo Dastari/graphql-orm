@@ -107,7 +107,7 @@ async fn native_raw_fixture(kind: &str, delay_outcome: bool) -> NativeRawFixture
     if delay_outcome {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
-    let resumed = if kind == "consumed" {
+    let resumed = if kind.starts_with("consumed") {
         Some(
             AiRunAttemptRecord::insert(
                 &database,
@@ -157,16 +157,16 @@ async fn native_raw_fixture(kind: &str, delay_outcome: bool) -> NativeRawFixture
             run_id: run,
             lease_generation: 1,
             worker_id: original.worker_id,
-            final_state: if kind == "abandoned" {
-                "cancelled"
-            } else {
-                "waiting_approval"
+            final_state: match kind {
+                "abandoned" => "cancelled",
+                "abandoned_after_retry" => "retry_scheduled",
+                _ => "waiting_approval",
             }
             .to_owned(),
-            outcome_code: if kind == "abandoned" {
-                "owner_cancelled"
-            } else {
-                "approval_wait_parked"
+            outcome_code: match kind {
+                "abandoned" => "owner_cancelled",
+                "abandoned_after_retry" => "provider_unavailable",
+                _ => "approval_wait_parked",
             }
             .to_owned(),
             provider_response_id: source.provider_response_id.clone(),
@@ -183,8 +183,18 @@ async fn native_raw_fixture(kind: &str, delay_outcome: bool) -> NativeRawFixture
                 run_id: run,
                 lease_generation: 2,
                 worker_id: resumed.worker_id.clone(),
-                final_state: "completed".to_owned(),
-                outcome_code: "completed".to_owned(),
+                final_state: if kind == "consumed" {
+                    "completed"
+                } else {
+                    "retry_scheduled"
+                }
+                .to_owned(),
+                outcome_code: if kind == "consumed" {
+                    "completed"
+                } else {
+                    "provider_unavailable"
+                }
+                .to_owned(),
                 provider_response_id: source.provider_response_id.clone(),
                 finished_at: outcome.created_at,
             },
@@ -196,7 +206,7 @@ async fn native_raw_fixture(kind: &str, delay_outcome: bool) -> NativeRawFixture
         .await
         .0;
     let state = match kind {
-        "consumed" => "completed",
+        "consumed" | "consumed_before_retry" => "completed",
         "denied" => "approval_denied",
         _ => "cancelled",
     };
@@ -206,7 +216,7 @@ async fn native_raw_fixture(kind: &str, delay_outcome: bool) -> NativeRawFixture
         run,
         state,
         match kind {
-            "consumed" => Some("consumed"),
+            "consumed" | "consumed_before_retry" => Some("consumed"),
             "denied" => Some("denied"),
             _ => None,
         },
@@ -431,6 +441,35 @@ async fn native_raw_source_without_outcome_requires_exact_closed_no_effect_graph
                 .unwrap(),
             RawCheckpointPurgeOutcome::Deleted(1)
         ));
+    }
+}
+
+/// A later attempt raises the run's generation and closes the run; the native
+/// rows keep the attempt that wrote them, which ended for a retry (#1556).
+#[tokio::test]
+async fn native_raw_checkpoints_of_an_attempt_before_a_retry_are_purged() {
+    for (kind, rows) in [("abandoned_after_retry", 1), ("consumed_before_retry", 2)] {
+        let fixture = native_raw_fixture(kind, false).await;
+        AiRunRecord::update_by_id(
+            &fixture.database,
+            &fixture.run,
+            UpdateAiRunRecordInput {
+                attempt_id: Some(Some(Uuid::new_v4())),
+                lease_generation: Some(3),
+                state: Some("failed".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let outcome = native_raw_service(&fixture, 2)
+            .purge_expired_run_checkpoints(fixture.session, now().unix_timestamp())
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, RawCheckpointPurgeOutcome::Deleted(deleted) if deleted == rows),
+            "{kind}"
+        );
     }
 }
 
