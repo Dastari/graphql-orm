@@ -690,7 +690,7 @@ impl<'d> ValidationWork<'d> {
         {
             return Ok(Conflicts::default());
         }
-        // Remembering the pair takes memory.
+        // Remembering the pair counts as well.
         self.spend(COMPARISON)?;
         self.compared.insert(pair, exclusive);
         let (Some(left), Some(right)) = (self.fragments[first], self.fragments[second]) else {
