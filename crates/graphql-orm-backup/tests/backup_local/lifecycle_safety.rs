@@ -2752,8 +2752,27 @@ async fn review_1089_r6_restore_objects_sink_calls_do_not_overlap() {
 /// object writes and unlocks cleanly.
 #[tokio::test]
 async fn restore_objects_stops_scheduling_new_writes_after_failure() {
+    #[derive(Default)]
     struct FailFirstSink {
         calls: AtomicUsize,
+        /// The first write fails only while a second one is in flight, and the
+        /// second one finishes only after that failure.
+        overlap: bool,
+        second_started: AtomicBool,
+        first_failed: AtomicBool,
+        second_finished: AtomicBool,
+    }
+
+    /// Waits for the other write. The deadline only stops a hung test run.
+    async fn wait_for(signal: &AtomicBool) {
+        let started = std::time::Instant::now();
+        while !signal.load(Ordering::SeqCst) {
+            assert!(
+                started.elapsed().as_secs() < 60,
+                "the other write never signalled"
+            );
+            tokio::task::yield_now().await;
+        }
     }
 
     #[async_trait]
@@ -2775,9 +2794,21 @@ async fn restore_objects_stops_scheduling_new_writes_after_failure() {
             let _ =
                 graphql_orm_backup::collect_backup_stream(body, BackupByteLimit::Unbounded).await?;
             if call == 0 {
+                if self.overlap {
+                    wait_for(&self.second_started).await;
+                }
+                // The restore polls its writes from one task and does not yield
+                // between this return and recording the failure, so the second
+                // write resumes only after the failure is known.
+                self.first_failed.store(true, Ordering::SeqCst);
                 return Err(BackupError::RestoreObjectConflict {
                     storage_key: object.storage_key,
                 });
+            }
+            if self.overlap && call == 1 {
+                self.second_started.store(true, Ordering::SeqCst);
+                wait_for(&self.first_failed).await;
+                self.second_finished.store(true, Ordering::SeqCst);
             }
             Ok(())
         }
@@ -2803,10 +2834,8 @@ async fn restore_objects_stops_scheduling_new_writes_after_failure() {
     .expect("snapshot");
     let manifest = load_manifest(&repository, id(1)).await.expect("manifest");
 
-    // With concurrency = 1, exactly 1 write runs and the remaining 15 never start.
-    let sink_seq = FailFirstSink {
-        calls: AtomicUsize::new(0),
-    };
+    // With concurrency = 1, exactly 1 write runs and the remaining 9 never start.
+    let sink_seq = FailFirstSink::default();
     let err = graphql_orm_backup::restore_objects_with_config(
         &repository,
         &manifest,
@@ -2823,10 +2852,11 @@ async fn restore_objects_stops_scheduling_new_writes_after_failure() {
     );
     assert_unlocked(&repository).await;
 
-    // With concurrency = 2, at most the 2 already-in-flight objects run;
-    // remaining queued objects are never scheduled.
+    // With concurrency = 2, the first write fails while the second is in
+    // flight: the second is still awaited and no queued object is scheduled.
     let sink_conc = FailFirstSink {
-        calls: AtomicUsize::new(0),
+        overlap: true,
+        ..FailFirstSink::default()
     };
     let err = graphql_orm_backup::restore_objects_with_config(
         &repository,
@@ -2837,10 +2867,14 @@ async fn restore_objects_stops_scheduling_new_writes_after_failure() {
     .await
     .expect_err("failure reported with concurrency=2");
     assert!(matches!(err, BackupError::RestoreObjectConflict { .. }));
+    assert_eq!(
+        sink_conc.calls.load(Ordering::SeqCst),
+        2,
+        "only the two in-flight writes ran"
+    );
     assert!(
-        sink_conc.calls.load(Ordering::SeqCst) <= 2,
-        "at most in-flight writes ran, saw {}",
-        sink_conc.calls.load(Ordering::SeqCst)
+        sink_conc.second_finished.load(Ordering::SeqCst),
+        "the write in flight at the failure was awaited"
     );
     assert_unlocked(&repository).await;
 }
