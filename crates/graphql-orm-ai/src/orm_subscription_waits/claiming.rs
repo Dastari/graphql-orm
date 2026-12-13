@@ -7,4 +7,6 @@ mod failure_episodes;
 mod failure_rotation;
 mod quarantine;
 
+#[cfg(test)]
+pub(super) use candidates::{CandidateScan, candidate_scans};
 pub(super) use failure_episodes::WaiterFailureState;

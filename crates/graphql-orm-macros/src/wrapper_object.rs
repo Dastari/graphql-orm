@@ -215,7 +215,7 @@ fn take_graphql_args(attrs: &mut Vec<Attribute>) -> syn::Result<Vec<(syn::Ident,
 
 /// The description async-graphql-derive reads from doc comments: each line
 /// trimmed, joined by newlines, and the whole trimmed.
-fn rustdoc(attrs: &[Attribute]) -> syn::Result<Option<String>> {
+pub(crate) fn rustdoc(attrs: &[Attribute]) -> syn::Result<Option<String>> {
     let mut combined = String::new();
     for attr in attrs {
         if let Meta::NameValue(name_value) = &attr.meta
@@ -241,7 +241,7 @@ fn rustdoc(attrs: &[Attribute]) -> syn::Result<Option<String>> {
     Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
 }
 
-fn optional_str(value: Option<String>) -> TokenStream {
+pub(crate) fn optional_str(value: Option<String>) -> TokenStream {
     match value {
         Some(value) => quote! { ::std::option::Option::Some(#value) },
         None => quote! { ::std::option::Option::None },

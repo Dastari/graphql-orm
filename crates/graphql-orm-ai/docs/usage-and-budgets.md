@@ -295,7 +295,11 @@ failure closes the query.
 The usage ledger was introduced by schema module `0.17.0`; current deployments
 apply module `0.62.0`, which adds a scope/tenant/state/expiry index to
 `graphql_orm_ai_budget_reservations` so stranded-reservation reporting is a
-bounded indexed read. Module `0.54.0`'s append-only immutable pricing catalog
+bounded indexed read. On SQLite and PostgreSQL, module `0.93.0` adds
+`idx_graphql_orm_ai_usage_entries_scope_created` to the ledger, so a usage read
+with a time range reads only that range of the requested scope. SQL Server has no
+such index, because its scope columns cannot be index keys; always send a time
+range there. Module `0.54.0`'s append-only immutable pricing catalog
 includes defaulted web/file-search per-call rates. Keep workers, configuration
 writes, and readers closed during each managed migration. Unsupported legacy private
 usage rows must be proven from

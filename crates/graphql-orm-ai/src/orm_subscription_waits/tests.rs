@@ -79,12 +79,17 @@ use graphql_orm::graphql::orm::ApplyOptions;
 #[cfg(feature = "sqlite")]
 mod brokered;
 mod brokered_support;
+mod claim_candidates;
 #[cfg(feature = "sqlite")]
 mod claim_rotation;
 mod conditions;
+mod failure_audits;
+mod hidden_rows;
 #[cfg(feature = "sqlite")]
 mod lifecycle;
 mod quarantine;
+mod repair;
+mod waiter_schema_upgrade;
 
 #[cfg(feature = "sqlite")]
 pub(crate) use brokered::BrokeredReplayFixture;

@@ -125,6 +125,27 @@ for historical context.
   SDL, schema or behavior change.
   [Migration](MIGRATION.md#03270-document-the-core-orm-api-and-enforce-missing_docs-545)
 
+## Unreleased - ORM/macros 0.326.0
+
+- **No action (#677):** Entity derives generate the query and mutation root
+  objects directly instead of expanding async-graphql's `#[Object]` for each
+  one. The generated roots are data plus one thin dispatch arm per operation,
+  and share their argument decoding, error paths, response boxing and Federation
+  `_entities` matching through `graphql-orm`. An entity crate compiles with
+  7–9% less peak memory. SDL, operation and resolver catalogues, public Rust
+  items, error text and the order of argument and authority checks are
+  unchanged. The generated subscription root still uses `#[Subscription]`.
+  [Migration](MIGRATION.md#03260-hand-emitted-query-and-mutation-roots-677)
+
+## Unreleased - 0.325.2
+
+- **No action (#1536):** The `graphql-orm` test for an abandoned hook
+  invocation now drops the request only after the hook signals that it hangs,
+  instead of after a fixed 200 ms, so it no longer depends on runner load.
+  Version bump to `graphql-orm` / `graphql-orm-macros` `0.325.2` for the changed
+  packaged test; no API, SDL, schema or behavior change.
+  - [Migration](MIGRATION.md#03252-order-a-timing-dependent-hook-test-1536).
+
 ## Unreleased - 0.325.1
 
 - **No action (#1467):** Documents in the `graphql-orm` backend, PostgreSQL and

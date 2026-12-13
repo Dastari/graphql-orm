@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-backup
 
+Version 0.44.1 orders a timing-dependent restore scheduling test by explicit
+signals (#1536; no API or behavior change).
+[Migration](MIGRATION.md#0440-to-0441-order-a-timing-dependent-restore-test-1536).
+
 Version 0.44.0 makes the built-in streaming export sinks (`StreamingTableUploadSink`
 and `CollectingPlanSink`) cancel-safe: dropping or cancelling a `write_table` future
 partway through (or before its first poll) poisons the sink so subsequent writes fail,

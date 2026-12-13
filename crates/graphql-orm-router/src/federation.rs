@@ -29,6 +29,7 @@ use hive_router::{
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use crate::document_limits::DocumentSchema;
 use crate::node_lookup::{NodeLookup, NodeLookupConfig, node_candidate, node_implementers_parsed};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -161,6 +162,8 @@ pub(crate) struct ActiveGraph {
     /// Each subgraph's own `@requiresScopes` declarations, which composition
     /// merges into one list of alternatives.
     pub(crate) scope_requirements: Arc<SubgraphScopeRequirements>,
+    /// How far operations can expand against this graph.
+    pub(crate) document_schema: Arc<DocumentSchema>,
 }
 
 #[cfg(test)]
@@ -297,6 +300,8 @@ pub(crate) fn build_active_graph_with_options(
             details: error.to_string(),
         })?;
 
+    let document_schema = Arc::new(DocumentSchema::new(&hive.planner));
+
     Ok(Arc::new(ActiveGraph {
         version,
         fingerprint,
@@ -305,6 +310,7 @@ pub(crate) fn build_active_graph_with_options(
         hive: Arc::new(hive),
         node_lookup: node_lookup_graph,
         scope_requirements: Arc::new(composed.scope_requirements),
+        document_schema,
     }))
 }
 

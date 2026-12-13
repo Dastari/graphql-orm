@@ -71,8 +71,13 @@ async fn a_partially_filtered_native_cohort_skips_but_a_missing_call_quarantines
 }
 
 #[tokio::test]
-async fn approved_claim_still_expires_an_unverifiable_native_approval_and_continues() {
+async fn an_approved_claim_passes_over_a_partially_filtered_native_cohort() {
     native_approval_lifecycle(false, true, NativeRecovery::ClaimWithHiddenFirstCall).await;
+}
+
+#[tokio::test]
+async fn a_parked_native_wait_is_kept_while_hidden_and_closed_once_its_session_is_deleted() {
+    native_approval_lifecycle(false, true, NativeRecovery::ReconcileHiddenThenDeleted).await;
 }
 
 #[tokio::test]
@@ -102,8 +107,36 @@ enum NativeRecovery {
     /// policy or backend row security.
     MissingFirstCall,
     /// Claim the approved wait under a row policy that hides tool call
-    /// index 0, before any recovery.
+    /// index 0, before a worker that sees every row claims it.
     ClaimWithHiddenFirstCall,
+    /// Reconcile the lease-free wait while linked rows are hidden, then
+    /// delete its session and close it without a resolvable principal.
+    ReconcileHiddenThenDeleted,
+}
+
+struct NoPrincipal;
+
+#[async_trait]
+impl CurrentPrincipalResolver for NoPrincipal {
+    async fn resolve(
+        &self,
+        _: &agql_auth::PrincipalReference,
+    ) -> agql_auth::AuthResult<ResolvedPrincipal> {
+        Err(agql_auth::AuthError::Forbidden)
+    }
+}
+
+struct KeepWaiting;
+
+#[async_trait]
+impl crate::AiApprovalWaitReconciliationPolicy for KeepWaiting {
+    async fn evaluate_wait(
+        &self,
+        _: &AuthPrincipal,
+        _: &crate::AiApprovalWaitPolicyContext,
+    ) -> Result<crate::AiApprovalWaitPolicyDecision, AiError> {
+        crate::AiApprovalWaitPolicyDecision::continue_waiting("wait-v1")
+    }
 }
 
 /// Hides tool call index 0 from every read.
@@ -485,8 +518,8 @@ async fn native_approval_lifecycle(
         .await
         .unwrap();
     if recovery == NativeRecovery::ClaimWithHiddenFirstCall {
-        // The cohort check sees an incomplete set and reports `Conflict`,
-        // so the claim expires this approval and continues.
+        // The cohort check sees an incomplete set. Under a row policy that
+        // proves nothing, so the approval is passed over and stays approved.
         let mut database = fixture.database.clone();
         database.set_row_policy(HideFirstToolCall);
         let runs = OrmAiRunService::new(
@@ -495,17 +528,119 @@ async fn native_approval_lifecycle(
             crate::AiRunServiceLimits::new(Duration::seconds(60), Duration::hours(1), 16, 2, 8)
                 .unwrap(),
         );
-        let claimed = runs
-            .claim_next_approved("native-filtered-claim")
+        assert!(matches!(
+            runs.claim_next_approved("native-filtered-claim").await,
+            Err(crate::AiError::PersistenceFailed)
+        ));
+        let kept = AiApprovalRecord::find_by_id(&fixture.database, &approval.id)
             .await
-            .expect("an unverifiable approval must not fail the claim");
-        assert!(claimed.is_none());
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.state, "approved");
+        assert_eq!(kept.consumed_uses, 0);
+        let claimed = fixture
+            .run_service
+            .claim_next_approved("native-unfiltered-claim")
+            .await
+            .unwrap()
+            .expect("a worker that sees the whole cohort should claim it");
+        assert_eq!(claimed.approval_id().0, approval.id);
+        return;
+    }
+    if recovery == NativeRecovery::ReconcileHiddenThenDeleted {
+        let reconciler = |database: Database<crate::AiOrmBackend>,
+                          resolver: Arc<dyn CurrentPrincipalResolver>| {
+            crate::OrmAiApprovalWaitReconciliationService::new(
+                database,
+                fixture.run_service.clone(),
+                resolver,
+                Arc::new(KeepWaiting),
+                Arc::new(ProtectionPolicy),
+                Arc::new(DatabaseManagedContentProtector),
+                Arc::new(SystemClock),
+            )
+        };
+        let run = fixture.lease.run_id().0;
+        let wait = async || {
+            let run = AiRunRecord::find_by_id(&fixture.database, &run)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(run.lease_owner.is_none(), "a native wait holds no lease");
+            run
+        };
+        let rows = crate::hidden_rows_test_policy::HiddenRows::default();
+        let source = AiRunCheckpointRecord::query(fixture.database.pool())
+            .limit(100)
+            .fetch_all()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| {
+                row.run_id == run
+                    && row.checkpoint_kind == crate::orm_runs::native_checkpoints::SOURCE_KIND
+            })
+            .expect("the native source checkpoint exists");
+        let mut partial = fixture.database.clone();
+        partial.set_row_policy(HideFirstToolCall);
+        let filtered = [
+            ("AiNativeApprovalCandidateRecord", approval.tool_call_id),
+            ("AiRunCheckpointRecord", source.id),
+            ("AiRunAttemptOutcomeRecord", source.attempt_id),
+            ("cohort", Uuid::nil()),
+        ];
+        for (entity, id) in filtered {
+            let database = if entity == "cohort" {
+                partial.clone()
+            } else {
+                rows.show_all();
+                rows.hide(entity, id);
+                rows.guard(&fixture.database)
+            };
+            let report = reconciler(database, Arc::new(Resolver(fixture.principal.clone())))
+                .reconcile_waits("native-filtered-reconciler")
+                .await
+                .unwrap();
+            assert_eq!(report.skipped, 1, "{entity}: {report:?}");
+            assert_eq!(report.recovery_required, 0, "{entity}: {report:?}");
+            assert_eq!(wait().await.state, "waiting_approval", "{entity}");
+        }
+        let unresolvable = reconciler(fixture.database.clone(), Arc::new(NoPrincipal));
+        let report = unresolvable.reconcile_waits("native-outage").await.unwrap();
+        assert_eq!(report.skipped, 1, "{report:?}");
+        assert_eq!(wait().await.state, "waiting_approval");
+
+        AiSessionRecord::update_by_id(
+            &fixture.database,
+            &fixture.lease.session_id().0,
+            crate::persistence::UpdateAiSessionRecordInput {
+                state: Some("deleting".to_owned()),
+                deleted_at: Some(Some(OffsetDateTime::now_utc().unix_timestamp())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let report = unresolvable
+            .reconcile_waits("native-deleted")
+            .await
+            .unwrap();
+        assert_eq!(report.cancelled_expired, 1, "{report:?}");
+        assert_eq!(wait().await.state, "cancelled");
         let expired = AiApprovalRecord::find_by_id(&fixture.database, &approval.id)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(expired.state, "expired");
         assert_eq!(expired.consumed_uses, 0);
+        assert!(
+            fixture
+                .run_service
+                .claim_next_approved("native-after-deletion")
+                .await
+                .unwrap()
+                .is_none()
+        );
         return;
     }
     let claimed = fixture

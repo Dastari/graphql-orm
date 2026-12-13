@@ -758,11 +758,11 @@ mod tests {
 
     #[test]
     fn compiled_schema_module_fingerprint_matches_pinned_golden_for_current_version() {
-        const PINNED_AI_SCHEMA_MODULE_VERSION: &str = "0.92.0";
+        const PINNED_AI_SCHEMA_MODULE_VERSION: &str = "0.93.0";
         #[cfg(not(feature = "_mssql"))]
-        const PINNED_AI_SCHEMA_MODULE_FINGERPRINT: &str = "fe11ae70edc1fee5";
+        const PINNED_AI_SCHEMA_MODULE_FINGERPRINT: &str = "5332a84d1a8ef5e1";
         #[cfg(feature = "_mssql")]
-        const PINNED_AI_SCHEMA_MODULE_FINGERPRINT: &str = "16f66edba16b365b";
+        const PINNED_AI_SCHEMA_MODULE_FINGERPRINT: &str = "f28555e6ec4f6375";
 
         let current = AiBackupSchemaModuleIdentity::current().expect("current identity");
         assert_eq!(

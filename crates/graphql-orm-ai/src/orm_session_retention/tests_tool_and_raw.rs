@@ -633,3 +633,139 @@ async fn nonterminal_run_blocks_checkpoint_detachment_and_purge() {
         .expect("checkpoint proof should load");
     assert_eq!(checkpoints.len(), 1);
 }
+
+/// Checkpoint rows are append-only and `created_at` is database-assigned in
+/// whole seconds, so two rows get distinct times by being written apart.
+async fn wait_for_a_later_second() {
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+}
+
+#[tokio::test]
+async fn expired_checkpoint_scan_reaches_old_rows_behind_recent_lower_ids() {
+    let database = database().await;
+    let scope = AiScope::new("tenant", "retention").with_tenant_id("retention");
+    seed_policy_with_message_retention(&database, &scope, None).await;
+    let session_id = seed_session(&database, &scope).await;
+    // The older row has the higher ID.
+    let mut checkpoints = Vec::new();
+    for id in [2_u128, 1] {
+        let run_id = Uuid::new_v4();
+        seed_run_record(&database, session_id, run_id, "completed").await;
+        checkpoints.push(
+            seed_protected_checkpoint_history_with_id(
+                &database,
+                session_id,
+                run_id,
+                Uuid::from_u128(id),
+                false,
+                true,
+            )
+            .await,
+        );
+        wait_for_a_later_second().await;
+    }
+    let (expired, recent) = (&checkpoints[0], &checkpoints[1]);
+    assert!(expired.created_at < recent.created_at);
+    // A provider turn is orphaned only with a finished tool call bound to it.
+    let call = seed_tool_call_completed_seconds_ago(
+        &database,
+        session_id,
+        expired.run_id,
+        "completed",
+        None,
+        now().unix_timestamp() - 1_000,
+    )
+    .await
+    .0;
+    bind_tool_call_to_checkpoint(&database, call, expired).await;
+    // The raw-payload cutoff falls between the two rows.
+    let policy = database
+        .transaction(TransactionMode::Default, |tx| {
+            Box::pin(async move {
+                tx.query::<AiRetentionPolicyRecord>()
+                    .limit(1)
+                    .fetch_all()
+                    .await
+                    .map_err(OrmPublicError::from)
+            })
+        })
+        .await
+        .expect("retention policy should load")
+        .remove(0);
+    let clock = OffsetDateTime::from_unix_timestamp(
+        expired.created_at + policy.raw_payload_retention_seconds,
+    )
+    .expect("retention time should validate");
+    let service = OrmAiSessionRetentionService::new(
+        database.clone(),
+        Arc::new(FixedClock::new(clock)),
+        AiSessionRetentionLimits::default(),
+    );
+
+    let report = service
+        .prune_session_content(None)
+        .await
+        .expect("expired checkpoint retention should succeed");
+
+    assert_eq!(report.expired_run_checkpoints_deleted, 1);
+    assert!(
+        AiRunCheckpointRecord::find_by_id(&database, &expired.id)
+            .await
+            .expect("expired checkpoint lookup should succeed")
+            .is_none()
+    );
+    assert!(
+        AiRunCheckpointRecord::find_by_id(&database, &recent.id)
+            .await
+            .expect("recent checkpoint lookup should succeed")
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn deleting_session_checkpoint_batches_take_the_oldest_rows_first() {
+    let database = database().await;
+    let scope = AiScope::new("tenant", "retention").with_tenant_id("retention");
+    seed_policy_with_message_retention(&database, &scope, None).await;
+    let session_id = seed_session(&database, &scope).await;
+    let (_, run_id) = seed_message(&database, session_id, "completed", false).await;
+    // The older row has the higher ID.
+    let (older, newer) = (Uuid::from_u128(2), Uuid::from_u128(1));
+    seed_run_checkpoints_with_ids(&database, run_id, vec![older]).await;
+    wait_for_a_later_second().await;
+    seed_run_checkpoints_with_ids(&database, run_id, vec![newer]).await;
+    mark_session_deleting(&database, session_id, 120).await;
+    let service = OrmAiSessionRetentionService::new(
+        database.clone(),
+        Arc::new(FixedClock::new(now())),
+        AiSessionRetentionLimits::default()
+            .with_run_checkpoint_limits(10, 1)
+            .expect("run-checkpoint retention limits should validate"),
+    );
+
+    let mut deleted = 0;
+    for _ in 0..8 {
+        deleted = service
+            .prune_session_content(None)
+            .await
+            .expect("deleting-session pass should succeed")
+            .deleting_session_run_checkpoints_deleted;
+        if deleted != 0 {
+            break;
+        }
+    }
+
+    assert_eq!(deleted, 1);
+    assert!(
+        AiRunCheckpointRecord::find_by_id(&database, &older)
+            .await
+            .expect("older checkpoint lookup should succeed")
+            .is_none()
+    );
+    assert!(
+        AiRunCheckpointRecord::find_by_id(&database, &newer)
+            .await
+            .expect("newer checkpoint lookup should succeed")
+            .is_some()
+    );
+}

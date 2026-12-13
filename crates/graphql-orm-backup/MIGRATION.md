@@ -10,6 +10,11 @@ supersedes: []
 
 # Migration Guide
 
+## 0.44.0 to 0.44.1: order a timing-dependent restore test (#1536)
+
+**No action** required for callers, repositories, or existing snapshots. Only a
+test changes.
+
 ## 0.43.0 to 0.44.0: cancel-safe export table sinks (#1148)
 
 **No action** required for callers, repositories, or existing snapshots.

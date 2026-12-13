@@ -265,6 +265,60 @@ async fn the_settlement_stamp_is_written_under_a_host_field_policy_that_denies_e
     }
 }
 
+/// The sweep selects expired reservations in SQL, so reservations that are
+/// not due yet cannot fill its bounded scan, including after 2038.
+#[tokio::test]
+async fn live_reservations_never_hide_an_expired_one_from_settlement_after_2038() {
+    use graphql_orm::graphql::orm::{SqlValue, WriteBackend as _};
+
+    const AFTER_2038: i64 = 2_240_000_000;
+    const SCAN: usize = 2;
+
+    let fixture = fixture().await;
+    fixture
+        .clock
+        .advance_seconds(AFTER_2038 - fixture.clock.now().unix_timestamp());
+    let run = started_run(&fixture, Uuid::new_v4()).await;
+    let record = run_record(&fixture, run).await;
+    // Refused: the reservation names another session, so the sweep reports and
+    // stamps it when, and only when, its scan reaches it.
+    let expired = expired_reservation(&fixture, &record, Uuid::new_v4(), "expired").await;
+    crate::AiOrmBackend::execute_with_binds(
+        fixture.database.pool(),
+        "UPDATE graphql_orm_ai_budget_reservations SET settlement_examined_at = 1 WHERE id = ?",
+        &[SqlValue::Uuid(expired.id)],
+    )
+    .await
+    .expect("stamp should change");
+    for index in 0..SCAN {
+        let live = expired_reservation(
+            &fixture,
+            &record,
+            record.session_id,
+            &format!("live-{index}"),
+        )
+        .await;
+        crate::AiOrmBackend::execute_with_binds(
+            fixture.database.pool(),
+            "UPDATE graphql_orm_ai_budget_reservations SET expires_at = ? WHERE id = ?",
+            &[SqlValue::Int(AFTER_2038 + 3_600), SqlValue::Uuid(live.id)],
+        )
+        .await
+        .expect("expiry should change");
+    }
+    let report = service_on(&fixture, fixture.database.clone(), SCAN)
+        .recover_expired_leases()
+        .await
+        .expect("the pass should succeed");
+    assert_eq!(report.skipped, 1, "{report:?}");
+    let stamped = AiBudgetReservationRecord::find_by_id(&fixture.database, &expired.id)
+        .await
+        .expect("reservation lookup should succeed")
+        .expect("reservation should exist");
+    assert!(stamped.settlement_examined_at >= AFTER_2038);
+    assert_eq!(stamped.state, "reserved");
+}
+
 #[tokio::test]
 async fn a_refusing_host_callback_never_quarantines_a_recoverable_run() {
     let fixture = fixture().await;

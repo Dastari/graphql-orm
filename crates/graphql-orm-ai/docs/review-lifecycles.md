@@ -3,7 +3,7 @@ title: "Proposal and Approval Lifecycles"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-08-01
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -168,7 +168,18 @@ deleted-session state, or policy cancellation atomically expires authority
 when needed, terminally closes the call/step and run fence, and appends one
 protected event, redacted audit, and immutable attempt outcome. A malformed or
 unprovable linkage moves only the run to `RecoveryRequired`; potentially
-unrelated approval and call rows remain untouched for operator evidence.
+unrelated approval and call rows remain untouched for operator evidence. A
+linked row that [a policy may be hiding](recovery-and-restore.md#linked-rows-a-worker-cannot-read)
+is not proof of a malformed linkage: the wait is skipped.
+
+A wait whose principal cannot be resolved is skipped too, because a disabled
+account and an identity outage look the same. The exception is a session that is
+being deleted. Deletion cannot be undone, so its wait can only close, and that
+needs no current authority: the approval expires unused, and the run is
+cancelled as `approval_wait_session_unavailable` with its audit, its terminal
+event and its settled budget. If the content-protection policy cannot be
+resolved, the protected `approval_wait_reconciled` event is left out. Retention
+can then purge the session.
 
 This worker never heartbeats or polls a human wait, infers approval, calls
 `claim_next_approved`, consumes authority, executes a resolver, or contacts a

@@ -34,6 +34,8 @@ pub mod __policy_object {
 /// Shared input-object and enum glue for generated GraphQL types; generated code only.
 #[doc(hidden)]
 pub mod input_object;
+/// Shared glue for generated query and mutation roots; generated code only.
+pub(crate) mod root_object;
 pub mod structural_auth;
 pub mod subscriptions;
 /// Shared output glue for generated wrapper objects; generated code only.

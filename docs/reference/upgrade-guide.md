@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.405.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
 
 - **Action needed** — ORM/macros 0.329.0 (#1522, #1525):
   SQLite reads of `NULL` in a non-`Option` column that previously returned a
@@ -90,6 +90,42 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   floats, and SQLite affinity mismatches fail clearly instead of ending early
   or looping.
   [Migration](../../MIGRATION.md#03290-reject-sqlite-nulls-in-required-columns-and-mismatched-keyset-cursor-values-1522-1525)
+
+- **No action** (AI 0.408.0, #1523, #1524). A deleted session can be purged while
+  its run waits on an approval or a subscription, also when its owner no longer
+  resolves. A linked row that a row policy or database row security may hide from
+  a worker no longer closes a wait, expires a granted approval or deletes a
+  parked provider session: the worker reports `PersistenceFailed` or a skipped
+  count and goes on with the work behind it. Keep one `OrmAiRunService` and one
+  `OrmAiProviderSessionService` per worker process, because they remember how far
+  they got. The guide has queries and a repair for sessions that earlier versions
+  left stuck.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04070-to-04080-waits-of-deleted-sessions-and-unreadable-linked-rows-1523-1524)
+- **Action needed** (AI 0.407.0, the same schema migration as 0.406.0 below,
+  #1514, #1518). One defective OpenAI background submission no longer blocks the
+  others: claims and expiry postpone it, audit it once as
+  `postpone_provider_background_reconciliation` and go on. Alert on that action,
+  except with the reason `background_submission_session_ended`.
+  `close_expired` now needs a live runtime epoch and closes each submission in
+  its own transaction. It also closes the run of a session that was archived or
+  deleted meanwhile, so retention can purge the deleted session, and a restore
+  closes open submissions with their runs. Claims take the longest-due
+  submission, expiry the oldest deadline, and run-checkpoint retention the oldest
+  checkpoint first. The migration also adds two defaulted columns and three
+  indexes, on SQL Server four, to
+  `graphql_orm_ai_provider_background_submissions`.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518)
+- **Action needed** (AI 0.406.0, schema module `"0.92.0"` to `"0.93.0"`, #1127,
+  #1128). Apply the AI schema migration before you start the new workers. It adds
+  one defaulted column and one index to `graphql_orm_ai_subscription_waiters`
+  and, on SQLite and PostgreSQL, one index to `graphql_orm_ai_usage_entries`. On
+  PostgreSQL the indexes lock their tables while they build, unless you build
+  them concurrently first, and very long scopes from before AI 0.84.0 can make the
+  usage index fail: the guide has a query to find them. Failed subscription-wait claims
+  are now audited at most once per failure kind and episode across workers and
+  restarts, claim passes read candidates in index order, and expiry filters keep
+  working after 2038.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518)
 
 - **Action needed** — ORM/macros 0.328.0 (#1517, #1520), PostgreSQL:
   give filtered keyset reads on large tables an index on the filter columns
@@ -117,6 +153,23 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   comment reaches the SDL; the exported SDL is byte-identical on `sqlite`,
   `postgres` and `mssql`. No API, SDL, schema or behavior change.
   [Migration](../../MIGRATION.md#03270-document-the-core-orm-api-and-enforce-missing_docs-545)
+- **No action** (ORM/macros 0.326.0, refs #677). Entity derives emit the
+  generated query and mutation root objects directly instead of expanding
+  async-graphql's `#[Object]`, which lowers the peak memory of compiling an
+  entity crate by 7–9%. SDL, catalogues, public Rust items, error text and
+  check order are unchanged.
+  [Migration](../../MIGRATION.md#03260-hand-emitted-query-and-mutation-roots-677)
+- **No action** (ORM/macros 0.325.2, backup 0.44.1, refs #1536). Two
+  timing-dependent tests now reach the state they check through explicit
+  signals. Test changes only; no API, SDL, schema or behavior change.
+  [Migration](../../MIGRATION.md#03252-order-a-timing-dependent-hook-test-1536) ·
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0440-to-0441-order-a-timing-dependent-restore-test-1536)
+
+### workspace-2026.12.13.1
+
+Commit `501bffe8b676` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.13.1)
+
+Packages (changed in bold): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.405.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.1**.
 
 - **No action** (AI 0.405.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
   refs #506). Decomposes four more oversized internal modules
@@ -140,6 +193,17 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   updating, so this stays **No action** for hosts that filter by crate or
   module prefix.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04040-to-04050-internal-module-decomposition-506)
+
+- **No action** for default deployments, **Action needed** for some others
+  (router 0.37.1); upgrading is recommended for every router deployment. Check
+  the migration notes if you pin a `sonic-rs` older than 0.5.12, send request
+  JSON nested more than 200 levels deep, or raise `requestLimits.maxDepth` above
+  512 or `requestLimits.maxFields` above 1,000. Bounds nesting in request JSON,
+  requires a JSON parser version with a nesting limit, and limits the nesting,
+  expanded size, overlap and conflicts of GraphQL documents before validation;
+  requests beyond a limit receive a 400 response. The WebSocket gateway now
+  always closes its private connection when a client disconnects during setup.
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0370-to-0371-bound-request-documents)
 
 - **No action** (AI 0.404.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
   refs #506). Decomposes five more oversized internal modules

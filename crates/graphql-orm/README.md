@@ -36,6 +36,16 @@ loader, query-builder, execution, migration, relation, search and
 `runtime-graphql` modules, and denies `missing_docs` crate-wide (#545;
 documentation and lint attributes only, no API, SDL or behavior change).
 
+Version 0.326.0 resolves the generated query and mutation roots through shared
+runtime helpers instead of an async-graphql `#[Object]` expansion per entity,
+which lowers the peak memory of compiling an entity crate (#677). No action is
+needed: SDL, catalogues, public items and errors are unchanged.
+[Migration](../../MIGRATION.md#03260-hand-emitted-query-and-mutation-roots-677).
+
+Version 0.325.2 orders a timing-dependent test of an abandoned hook invocation
+by an explicit signal (#1536; no API or behavior change).
+[Migration](../../MIGRATION.md#03252-order-a-timing-dependent-hook-test-1536).
+
 Version 0.325.1 documents the current database client TLS key-exchange posture:
 `postgres` (SQLx rustls with `ring`) and `mssql-rustls` (Tiberius rustls with
 `ring`) use classical key exchange only and do not offer hybrid post-quantum

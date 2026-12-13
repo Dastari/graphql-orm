@@ -9,12 +9,14 @@ use graphql_orm::graphql::orm::TransactionMode;
 use graphql_orm::graphql::pagination::KeysetConnectionInput;
 use uuid::Uuid;
 
+use crate::orm_runs::native_checkpoints::NativeCheckError;
 use crate::orm_runs::{
-    PreparedApprovalWaitOutcome, PreparedApprovalWaitReconciliation, retry_transaction,
-    validate_worker_id,
+    PreparedApprovalWaitOutcome, PreparedApprovalWaitReconciliation, recovery_filtering_excluded,
+    retry_transaction, validate_worker_id,
 };
 use crate::orm_support::{
     content_context, map_orm, map_transaction, principal_identity, record_scope,
+    reference_principal_kind, session_is_deleting,
 };
 use crate::persisted_state::ToolCallState;
 use crate::persistence::{
@@ -111,6 +113,17 @@ impl OrmAiApprovalWaitReconciliationService {
     /// deliberately excluded because restore reconciliation already closes
     /// them as `RecoveryRequired`.
     ///
+    /// A wait of a session that is being deleted is closed even when its
+    /// principal or protection policy can no longer be resolved, so that
+    /// retention can purge the session. Its approval expires unused, and only
+    /// the content-free terminal event is written. Any other wait whose
+    /// principal cannot be resolved is left as it is.
+    ///
+    /// A linked row that is not found closes a wait for recovery only when
+    /// nothing can be filtering this worker's reads: no row policy on the
+    /// database handle and, on PostgreSQL, no row-level security active for
+    /// its role. Otherwise, and always on SQL Server, the wait is skipped.
+    ///
     /// # Errors
     ///
     /// Returns an error for invalid input, a failed candidate scan, or a
@@ -126,6 +139,9 @@ impl OrmAiApprovalWaitReconciliationService {
         let candidates = self.load_candidates().await?;
         let mut report = AiApprovalWaitReconciliationReport::default();
         let mut stamp_error = None;
+        // Whether a row that was not found certainly does not exist. Decided
+        // for the first missing row of the pass and kept for the rest.
+        let mut filtering_excluded = None;
         for run in candidates {
             let id = run.id;
             let version = run.row_version;
@@ -147,14 +163,26 @@ impl OrmAiApprovalWaitReconciliationService {
                 // is closed without resolving it: resolution would yield the user
                 // session behind it. No host policy, protection or wait-policy
                 // callback runs for it.
-                let resolved = if crate::principal_projection::is_delegated_reference(&reference) {
+                let delegated = crate::principal_projection::is_delegated_reference(&reference);
+                // A session that is being deleted never becomes active again,
+                // so its wait can only close. That needs no current authority:
+                // the approval expires, and nothing is granted or disclosed.
+                let deleting = session_is_deleting(session);
+                let resolved = if delegated {
                     None
                 } else {
-                    Some(self.resolve_current(&reference).await?)
+                    match self.resolve_current(&reference).await {
+                        Ok(resolved) => Some(resolved),
+                        Err(_) if deleting => None,
+                        Err(error) => return Err(error),
+                    }
                 };
                 let (owner_kind, owner_subject) = match resolved.as_ref() {
                     Some(resolved) => principal_identity(resolved.principal()),
-                    None => ("user".to_owned(), reference.subject.as_str()),
+                    None => (
+                        reference_principal_kind(&reference),
+                        reference.subject.as_str(),
+                    ),
                 };
                 if session.id != snapshot.run.session_id
                     || session.owner_principal_kind != owner_kind
@@ -164,21 +192,37 @@ impl OrmAiApprovalWaitReconciliationService {
                 }
                 let scope = record_scope(session);
                 let protection = match resolved.as_ref() {
-                    Some(resolved) => Some(
-                        self.current_protection_policy(resolved.principal(), &scope)
-                            .await?,
-                    ),
+                    Some(resolved) => {
+                        match self
+                            .current_protection_policy(resolved.principal(), &scope)
+                            .await
+                        {
+                            Ok(policy) => Some(policy),
+                            Err(_) if deleting => None,
+                            Err(error) => return Err(error),
+                        }
+                    }
                     None => None,
                 };
                 let linkage_valid = approval_wait_linkage_is_valid(&snapshot, &reference);
+                if !linkage_valid && snapshot.linked_row_missing {
+                    let excluded = match filtering_excluded {
+                        Some(excluded) => excluded,
+                        None => {
+                            let excluded = recovery_filtering_excluded(&self.host_database).await;
+                            *filtering_excluded.insert(excluded)
+                        }
+                    };
+                    if !excluded {
+                        return Err(AiError::PersistenceFailed);
+                    }
+                }
                 let approval_state = snapshot
                     .approval
                     .as_ref()
                     .and_then(|approval| parse_state(&approval.state).ok());
 
-                let (outcome, outcome_code, policy_version, report_kind) = if let Some(resolved) =
-                    resolved.as_ref()
-                {
+                let (outcome, outcome_code, policy_version, report_kind) = if !delegated {
                     if !linkage_valid || approval_state.is_none() {
                         (
                             PreparedApprovalWaitOutcome::RecoveryRequired {
@@ -264,6 +308,8 @@ impl OrmAiApprovalWaitReconciliationService {
                                         approval_id: AiApprovalId(approval.id),
                                         approval_state: state,
                                     };
+                                    let resolved =
+                                        resolved.as_ref().ok_or(AiError::ReauthorizationFailed)?;
                                     let decision = self
                                         .wait_policy
                                         .evaluate_wait(resolved.principal(), &context)
@@ -315,7 +361,7 @@ impl OrmAiApprovalWaitReconciliationService {
 
                 let event_id = Uuid::new_v4();
                 let protected_event = match protection.as_ref() {
-                Some(protection) => Some(
+                Some(protection) => match
                     self.protect_event(
                         protection,
                         event_id,
@@ -327,8 +373,12 @@ impl OrmAiApprovalWaitReconciliationService {
                             "outcomeCode": outcome_code
                         }),
                     )
-                    .await?,
-                ),
+                    .await
+                {
+                    Ok(event) => Some(event),
+                    Err(_) if deleting => None,
+                    Err(error) => return Err(error),
+                },
                 None => None,
             };
                 let prepared = PreparedApprovalWaitReconciliation {
@@ -338,6 +388,7 @@ impl OrmAiApprovalWaitReconciliationService {
                     expected_scope_kind: scope.kind,
                     expected_scope_id: scope.id,
                     expected_tenant_id: scope.tenant_id,
+                    requires_deleting_session: !delegated && protected_event.is_none(),
                     outcome,
                     outcome_code: outcome_code.to_owned(),
                     policy_version,
@@ -459,6 +510,9 @@ impl OrmAiApprovalWaitReconciliationService {
                         })
                         .collect::<Vec<_>>();
                     let call = (waiting_calls.len() == 1).then(|| waiting_calls[0].clone());
+                    // Rows that another row names, or that a parked wait
+                    // always has, and that were not found.
+                    let mut linked_row_missing = waiting_calls.is_empty();
                     let native_candidate = match call.as_ref() {
                         Some(call) => tx
                             .find_by_id::<AiNativeApprovalCandidateRecord>(&call.id)
@@ -473,6 +527,7 @@ impl OrmAiApprovalWaitReconciliationService {
                             .map_err(OrmPublicError::from)?,
                         None => None,
                     };
+                    linked_row_missing |= call.is_some() && step.is_none();
                     let approval = match call.as_ref().and_then(|call| call.approval_id) {
                         Some(approval_id) => tx
                             .find_by_id::<AiApprovalRecord>(&approval_id)
@@ -480,6 +535,8 @@ impl OrmAiApprovalWaitReconciliationService {
                             .map_err(OrmPublicError::from)?,
                         None => None,
                     };
+                    linked_row_missing |= approval.is_none()
+                        && call.as_ref().is_some_and(|call| call.approval_id.is_some());
                     let latest_checkpoint = match run.latest_checkpoint_id {
                         Some(checkpoint_id) => tx
                             .query::<AiRunCheckpointRecord>()
@@ -496,6 +553,8 @@ impl OrmAiApprovalWaitReconciliationService {
                             .map_err(OrmPublicError::from)?,
                         None => None,
                     };
+                    linked_row_missing |=
+                        run.latest_checkpoint_id.is_some() && latest_checkpoint.is_none();
                     let (checkpoint, parked_checkpoint, attempt_outcome) = match latest_checkpoint {
                         Some(latest) if latest.checkpoint_kind == "approval_wait_parked" => {
                             let candidates = tx
@@ -534,6 +593,7 @@ impl OrmAiApprovalWaitReconciliationService {
                                             == latest.budget_reservation_id
                                 })
                                 .collect::<Vec<_>>();
+                            linked_row_missing |= bounded_sources && source.is_empty();
                             let source = (source.len() == 1).then(|| source[0].clone());
                             let outcome = tx
                                 .query::<AiRunAttemptOutcomeRecord>()
@@ -548,6 +608,7 @@ impl OrmAiApprovalWaitReconciliationService {
                                 .fetch_one()
                                 .await
                                 .map_err(OrmPublicError::from)?;
+                            linked_row_missing |= outcome.is_none();
                             (source, Some(latest), outcome)
                         }
                         Some(latest) => (Some(latest), None, None),
@@ -563,6 +624,10 @@ impl OrmAiApprovalWaitReconciliationService {
                             .map_err(OrmPublicError::from)?,
                         None => None,
                     };
+                    linked_row_missing |= reservation.is_none()
+                        && checkpoint
+                            .as_ref()
+                            .is_some_and(|checkpoint| checkpoint.budget_reservation_id.is_some());
                     let native_linkage_valid =
                         match (&native_candidate, &checkpoint, &reservation, &approval) {
                             (
@@ -579,18 +644,23 @@ impl OrmAiApprovalWaitReconciliationService {
                                     approval,
                                 )
                                 .await
-                                .map_err(OrmPublicError::from)
                                 {
                                     Ok(()) => true,
-                                    Err(error)
-                                        if matches!(
-                                            error.code,
-                                            OrmErrorCode::Conflict | OrmErrorCode::NotFound
-                                        ) =>
-                                    {
+                                    Err(
+                                        NativeCheckError::Incomplete | NativeCheckError::Missing,
+                                    ) => {
+                                        linked_row_missing = true;
                                         false
                                     }
-                                    Err(error) => return Err(error),
+                                    Err(error) => {
+                                        let error = OrmPublicError::from(error);
+                                        if error.code != OrmErrorCode::Conflict
+                                            && error.code != OrmErrorCode::NotFound
+                                        {
+                                            return Err(error);
+                                        }
+                                        false
+                                    }
                                 }
                             }
                             _ => false,
@@ -608,6 +678,7 @@ impl OrmAiApprovalWaitReconciliationService {
                         reservation,
                         native_candidate,
                         native_linkage_valid,
+                        linked_row_missing,
                     })
                 })
             })
