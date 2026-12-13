@@ -407,7 +407,7 @@ pub(in crate::graphql::orm) fn mssql_collation_lookup<T: super::traits::Database
         "SELECT {columns} FROM {}",
         DatabaseBackend::Mssql.render_identifier_path(T::TABLE_NAME)
     );
-    // 167 is VARCHAR and 175 is CHAR. A failure is one row with an error number.
+    // 167 is VARCHAR and 175 is CHAR. A failure gives rows with an error number.
     Some((
         "SELECT CAST(COALESCE(column_ordinal, 0) AS BIGINT) AS ordinal, \
          CAST(collation_name AS NVARCHAR(128)) AS collation \

@@ -1404,10 +1404,12 @@ async fn one_read_looks_up_its_collations_once() {
     let rows = DefaultBackend::fetch_rows(db.pool(), &sql[0], &unknown)
         .await
         .unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].try_get::<i64, _>("ordinal").unwrap(), 0);
-    let collation = rows[0].try_get::<Option<String>, _>("collation").unwrap();
-    assert_eq!(collation, None);
+    assert!(!rows.is_empty());
+    for row in &rows {
+        assert_eq!(row.try_get::<i64, _>("ordinal").unwrap(), 0);
+        let collation = row.try_get::<Option<String>, _>("collation").unwrap();
+        assert_eq!(collation, None);
+    }
     owned.finish();
 }
 
