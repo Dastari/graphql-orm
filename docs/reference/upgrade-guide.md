@@ -108,6 +108,12 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   working after 2038.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518)
 
+- **No action** (ORM/macros 0.325.2, backup 0.44.1, refs #1536). Two
+  timing-dependent tests now reach the state they check through explicit
+  signals. Test changes only; no API, SDL, schema or behavior change.
+  [Migration](../../MIGRATION.md#03252-order-a-timing-dependent-hook-test-1536) ·
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0440-to-0441-order-a-timing-dependent-restore-test-1536)
+
 - **No action** (AI 0.405.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
   refs #506). Decomposes four more oversized internal modules
   (`providers/codex_app_server`, `provider_calls`, `orm_subscription_waits`,
@@ -130,6 +136,17 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   updating, so this stays **No action** for hosts that filter by crate or
   module prefix.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04040-to-04050-internal-module-decomposition-506)
+
+- **No action** for default deployments, **Action needed** for some others
+  (router 0.37.1); upgrading is recommended for every router deployment. Check
+  the migration notes if you pin a `sonic-rs` older than 0.5.12, send request
+  JSON nested more than 200 levels deep, or raise `requestLimits.maxDepth` above
+  512 or `requestLimits.maxFields` above 1,000. Bounds nesting in request JSON,
+  requires a JSON parser version with a nesting limit, and limits the nesting,
+  expanded size, overlap and conflicts of GraphQL documents before validation;
+  requests beyond a limit receive a 400 response. The WebSocket gateway now
+  always closes its private connection when a client disconnects during setup.
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0370-to-0371-bound-request-documents)
 
 - **No action** (AI 0.404.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
   refs #506). Decomposes five more oversized internal modules

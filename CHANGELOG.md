@@ -14,6 +14,15 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.325.2
+
+- **No action (#1536):** The `graphql-orm` test for an abandoned hook
+  invocation now drops the request only after the hook signals that it hangs,
+  instead of after a fixed 200 ms, so it no longer depends on runner load.
+  Version bump to `graphql-orm` / `graphql-orm-macros` `0.325.2` for the changed
+  packaged test; no API, SDL, schema or behavior change.
+  - [Migration](MIGRATION.md#03252-order-a-timing-dependent-hook-test-1536).
+
 ## Unreleased - 0.325.1
 
 - **No action (#1467):** Documents in the `graphql-orm` backend, PostgreSQL and

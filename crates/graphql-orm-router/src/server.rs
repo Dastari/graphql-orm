@@ -21,6 +21,9 @@ use hive_router::{
             on_graphql_analysis::{OnGraphqlAnalysisHookPayload, OnGraphqlAnalysisHookResult},
             on_graphql_error::{OnGraphQLErrorHookPayload, OnGraphQLErrorHookResult},
             on_graphql_parse::{OnGraphQLParseHookResult, OnGraphQLParseStartHookPayload},
+            on_graphql_validation::{
+                OnGraphQLValidationStartHookPayload, OnGraphQLValidationStartHookResult,
+            },
             on_http_request::{
                 OnHttpRequestHookFuture, OnHttpRequestHookPayload, OnHttpRequestHookResult,
             },
@@ -44,6 +47,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::auth::VariableResolution;
+use crate::document_limits::{DocumentLimits, DocumentRefusal, DocumentSchema, ErrorLimit};
 use crate::{
     AuthenticatedPrincipal, AuthenticationProvider, RouterConfig, RouterError, RouterErrorKind,
     ScopeMatcher,
@@ -526,6 +530,8 @@ impl PreparedRouter {
                 self.lifecycle.metrics(),
                 self.config.persisted_documents.clone(),
                 self.config.refusal_outcome,
+                DocumentLimits::new(&self.config.request_limits),
+                Some(self.lifecycle.clone()),
             )
         });
         let public_graphql_path = self.config.graphql_path.clone();
@@ -676,6 +682,19 @@ fn selected_node_lookup(
     context
         .get_ref::<SelectedNodeLookup>()
         .map(|selected| (*selected).clone())
+}
+
+/// How far operations can expand against the graph this request is pinned to.
+#[derive(Clone)]
+struct SelectedDocumentSchema(Arc<DocumentSchema>);
+
+// As with the policy: hold no shard read lock while the document is checked.
+fn selected_document_schema(
+    context: &hive_router::plugins::plugin_context::PluginContext,
+) -> Option<Arc<DocumentSchema>> {
+    context
+        .get_ref::<SelectedDocumentSchema>()
+        .map(|selected| selected.0.clone())
 }
 
 /// The admitted subgraph execution targets of the graph this request is pinned to.
@@ -1021,6 +1040,9 @@ impl RouterPlugin for StaticGraphPlugin {
             payload
                 .context
                 .insert(SelectedExecutionTargets(selected.execution_targets.clone()));
+            payload.context.insert(SelectedDocumentSchema(
+                selected.graph.document_schema.clone(),
+            ));
             if let Some(internal) = &self.runtime.internal_subscription {
                 let is_internal_subscription = payload.router_http_request.path() == internal.path;
                 let mut internal_headers = payload
@@ -1235,6 +1257,27 @@ impl RouterPlugin for StaticGraphPlugin {
                 hive_router::http::StatusCode::BAD_REQUEST,
             );
         }
+        // Apply the router's own nesting limit before Hive decodes the request.
+        // Hive reads GraphQL parameters from the query string only for GET.
+        let within_limit = if *payload.router_http_request.method == hive_router::http::Method::GET
+        {
+            payload
+                .router_http_request
+                .uri
+                .query()
+                .is_none_or(crate::nesting::query_parameters_within_limit)
+        } else {
+            crate::nesting::json_within_limit(&payload.body)
+        };
+        if !within_limit {
+            return payload.end_with_graphql_error(
+                self.refusal(GraphQLError::from_message_and_code(
+                    "GraphQL request JSON exceeds the nesting limit",
+                    "BAD_REQUEST",
+                )),
+                hive_router::http::StatusCode::BAD_REQUEST,
+            );
+        }
         payload.proceed()
     }
 
@@ -1256,13 +1299,12 @@ impl RouterPlugin for StaticGraphPlugin {
             .context
             .get_ref::<TrustedInternalSubscription>()
             .is_some();
-        if trusted_internal {
-            return payload.proceed();
-        }
         let operation_name = payload.graphql_params.operation_name.clone();
         let gateway_enabled = self.runtime.internal_subscription.is_some();
         let metrics = self.runtime.lifecycle.metrics();
         let refusal_outcome = self.runtime.refusal_outcome;
+        let limits = DocumentLimits::new(&self.runtime.request_limits);
+        let schema = selected_document_schema(payload.context);
         // Hive refuses introspection itself unless it is enabled. When it is
         // enabled on an authenticated router it still needs a validated
         // caller, as every described root field does.
@@ -1273,6 +1315,26 @@ impl RouterPlugin for StaticGraphPlugin {
                 .get_ref::<AuthenticatedPrincipal>()
                 .is_none();
         payload.on_end(move |payload| {
+            // Bound the document before validation and planning. The WebSocket
+            // gateway has done so already, but the graph can have changed.
+            let (document, name) = (&payload.document, operation_name.as_deref());
+            let within_limits = match schema.as_deref() {
+                Some(schema) => limits.check_once(document, name, schema),
+                None => limits.check(document, name, None),
+            };
+            if let Err(refused) = within_limits {
+                metrics.graphql_error();
+                return payload.end_with_graphql_error(
+                    crate::outcome::refusal(
+                        GraphQLError::from_message_and_code(refused.message(), refused.code()),
+                        refusal_outcome,
+                    ),
+                    hive_router::http::StatusCode::BAD_REQUEST,
+                );
+            }
+            if trusted_internal {
+                return payload.proceed();
+            }
             if may_select_subscription(&payload.document, operation_name.as_deref()) {
                 metrics.graphql_error();
                 return payload.end_with_graphql_error(
@@ -1300,6 +1362,14 @@ impl RouterPlugin for StaticGraphPlugin {
             }
             payload.proceed()
         })
+    }
+
+    // Bound how many errors one document reports.
+    async fn on_graphql_validation<'execution>(
+        &'execution self,
+        payload: OnGraphQLValidationStartHookPayload<'execution>,
+    ) -> OnGraphQLValidationStartHookResult<'execution> {
+        payload.with_validation_rule(ErrorLimit).proceed()
     }
 
     async fn on_graphql_analysis<'execution>(
@@ -1352,8 +1422,8 @@ impl RouterPlugin for StaticGraphPlugin {
             return OnGraphqlAnalysisHookResult::EndWithResponse(
                 PlanExecutionOutput::from_graphql_errors_to_response(
                     vec![self.refusal(GraphQLError::from_message_and_code(
-                        "GraphQL operation exceeds the configured field limit",
-                        "OPERATION_LIMIT_EXCEEDED",
+                        DocumentRefusal::Fields.message(),
+                        DocumentRefusal::Fields.code(),
                     ))],
                     hive_router::http::StatusCode::BAD_REQUEST,
                 ),
