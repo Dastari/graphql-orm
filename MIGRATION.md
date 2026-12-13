@@ -10,7 +10,7 @@ supersedes: []
 
 # Migration Guide
 
-## Breaking release (unreleased)
+## Breaking release (router 0.38.0, unreleased)
 
 ### 1. Move hosts that run the router themselves to ntex 4 (#1496)
 
@@ -28,7 +28,7 @@ database or AI schema module changes.
 Every router deployment should also check its HTTP clients, proxies, alerts and
 subgraph timeouts: the router refuses some malformed requests and invalid input
 that it accepted before, and some error codes and paths changed. The
-[router migration guide](crates/graphql-orm-router/MIGRATION.md#0370-to-0380-hive-router-0327-and-ntex-4-1496)
+[router migration guide](crates/graphql-orm-router/MIGRATION.md#0374-to-0380-hive-router-0327-and-ntex-4-1496)
 lists each change.
 ## 0.331.0: page every stored form and reject SQLite NULLs in required columns (#1522, #1525, #1546)
 

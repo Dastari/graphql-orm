@@ -10,7 +10,7 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
-## 0.37.0 to 0.38.0: Hive Router 0.3.27 and ntex 4 (#1496)
+## 0.37.4 to 0.38.0: Hive Router 0.3.27 and ntex 4 (#1496)
 
 **Action needed** if your program awaits `RouterConfig::prepare` or
 `PreparedRouter::run*` on its own ntex runtime, or if you run clients, proxies or
@@ -69,8 +69,35 @@ with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
    (RUSTSEC-2024-0384). Both are unmaintained notices, not vulnerabilities.
    Findings for `jsonwebtoken` 11, `rsa` 0.9.10, `crypto-bigint` 0.5.5,
    `curve25519-dalek` 4.1.3 and `quick-xml` 0.39.4 leave the router's graph.
+   This workspace records both as accepted, with a review date, because neither
+   Hive nor the router uses the reconnect helper that needs them. A consumer that
+   audits its own lockfile needs its own decision.
+8. **Run large operations against 0.38.0 if you raised `requestLimits.maxFields`.**
+   An operation that repeats the same selections very many times on wide
+   interfaces or unions can now be refused with `OPERATION_LIMIT_EXCEEDED`,
+   because Hive 0.3 takes much longer to plan it. No setting raises this limit.
+   Selecting `__typename` at the top of a query or mutation no longer counts
+   towards `maxFields`.
+9. **Expect a new fingerprint if your graph has unions.** The composed graph now
+   names the subgraphs of each union, which Hive 0.3 needs to plan fields that
+   return one.
 
 Hosts that also depend on `hive-router` directly must move to `=0.3.27`.
+
+## 0.37.3 to 0.37.4: router cache and panic-containment follow-ups (#1551)
+
+**No action.** No API, configuration, dependency, or wire-format change.
+Refresh consumer lockfiles with `graphql-orm-router` `0.37.4`.
+
+- A long-lived WebSocket connection now restores one private-transport
+  replacement (out of 3) for each quiet period of at least 60 seconds (or
+  `idleTimeoutMs`, whichever is longer) without a failure. Connections that
+  keep failing still close with `1011`. See
+  [unexpected panics](docs/operations.md#unexpected-panics).
+- Already-measured parsed documents stay cached instead of being re-parsed
+  after a contained panic in cache-memory accounting, and an entry whose size
+  measurement panics is removed so the round continues enforcing the budget.
+
 ## 0.37.2 to 0.37.3: replace fixed waits, tight timeouts and port-reuse checks in router tests (#1542)
 
 **No action.** Only test code changes: no API, configuration, dependency, or

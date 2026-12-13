@@ -19,7 +19,9 @@ use serde_json::{Value, json};
 #[path = "fixtures/ordinary_operations.rs"]
 mod ordinary_operations;
 
-const TIMEOUT: Duration = Duration::from_secs(20);
+/// A bound for a router that hangs. An unoptimized build on a busy machine needs
+/// most of a minute to plan the widest operations.
+const TIMEOUT: Duration = Duration::from_secs(120);
 const SDL: &str = r#"
     scalar JSON
     type Query { hello(value: JSON): String self: Query item: Item }

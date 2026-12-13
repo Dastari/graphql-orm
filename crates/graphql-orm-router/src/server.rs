@@ -80,10 +80,11 @@ static PLUGIN_RUNTIMES: OnceLock<Mutex<BTreeMap<u64, PluginRuntime>>> = OnceLock
 
 /// Prepares and runs a router on its owned Ntex runtime.
 ///
-/// Embedders that already manage an Ntex runtime can instead await
+/// Call it from a thread that is not running an asynchronous runtime. Embedders
+/// that already manage an Ntex runtime can instead await
 /// [`RouterConfig::prepare`] and [`PreparedRouter::run`] directly. It must be
-/// Ntex 4, which this crate is built with. On any other runtime they return
-/// [`RouterErrorKind::Runtime`].
+/// Ntex 4, which this crate is built with. On any other runtime the `run`
+/// methods return [`RouterErrorKind::Runtime`]; `prepare` needs only Tokio.
 pub fn run(config: RouterConfig) -> Result<(), RouterError> {
     run_on_owned_runtime(config, None)
 }
@@ -254,7 +255,8 @@ fn unsupported_host_runtime(found: &str) -> RouterError {
         RouterErrorKind::Runtime,
         format!(
             "{found}; a host that awaits the router itself must do so on an ntex 4 system, \
-             so move its own `ntex` dependency to 4, or call `graphql_orm_router::run`"
+             so move its own `ntex` dependency to 4, or call `graphql_orm_router::run` \
+             from a thread that is not running an async runtime"
         ),
     )
 }
@@ -2288,6 +2290,153 @@ mod tests {
             .expect("test runtime")
             .block_on(task.run(token));
         assert_eq!(metrics.snapshot().authentication_refresh_failure_total(), 1);
+    }
+
+    #[test]
+    fn authentication_refresh_task_survives_a_panic_and_retries_on_the_next_interval() {
+        use std::time::Duration;
+
+        use hive_router::background_tasks::BackgroundTask as _;
+
+        #[derive(Debug)]
+        struct PanickingOnceRefresh {
+            calls: Arc<std::sync::atomic::AtomicUsize>,
+            token: background_tasks::CancellationToken,
+        }
+
+        impl AuthenticationProvider for PanickingOnceRefresh {
+            fn authenticate_bearer(
+                &self,
+                token: &str,
+            ) -> Result<AuthenticatedPrincipal, crate::AuthenticationError> {
+                RejectingProvider.authenticate_bearer(token)
+            }
+
+            fn refresh(
+                &self,
+            ) -> futures::future::BoxFuture<'_, Result<(), crate::AuthenticationError>>
+            {
+                Box::pin(async {
+                    let call = self.calls.fetch_add(1, Ordering::AcqRel);
+                    assert_ne!(call, 0, "synthetic key refresh failure");
+                    self.token.cancel();
+                    Ok(())
+                })
+            }
+        }
+
+        let token = background_tasks::CancellationToken::new();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let metrics = Arc::new(crate::metrics::RouterMetrics::default());
+        let task = AuthenticationRefreshTask {
+            id: "test-authentication-refresh-panic",
+            provider: Arc::new(PanickingOnceRefresh {
+                calls: calls.clone(),
+                token: token.clone(),
+            }),
+            metrics: metrics.clone(),
+            interval: Duration::from_secs(1),
+        };
+        hive_router::tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("paused test runtime")
+            .block_on(task.run(token));
+        assert_eq!(calls.load(Ordering::Acquire), 2);
+        assert_eq!(metrics.snapshot().authentication_refresh_failure_total(), 1);
+    }
+
+    #[test]
+    fn schema_refresh_task_survives_a_panic_and_retries_on_the_next_interval() {
+        use std::{
+            io::{Read as _, Write as _},
+            time::Duration,
+        };
+
+        use hive_router::background_tasks::BackgroundTask as _;
+
+        const SDL: &str = "type Query { value: String! }";
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback SDL listener");
+        let address = listener.local_addr().expect("listener address");
+        let token = background_tasks::CancellationToken::new();
+        let server_token = token.clone();
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let server_fetches = fetches.clone();
+        let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server_stopping = stopping.clone();
+        let server = std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                if server_stopping.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut buffer = [0_u8; 1024];
+                let _ = stream.read(&mut buffer);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{SDL}",
+                    SDL.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                server_fetches.fetch_add(1, Ordering::AcqRel);
+                server_token.cancel();
+            }
+        });
+
+        let subgraph = StaticSubgraph::new(
+            "products",
+            format!("http://{address}/graphql"),
+            format!("http://{address}/sdl"),
+        );
+        let fetched = vec![crate::lifecycle::FetchedSubgraph::for_test_sdl(
+            &subgraph, SDL,
+        )];
+        let client = Client::builder().no_proxy().build().expect("schema client");
+        let lifecycle = GraphLifecycle::new(
+            &[subgraph],
+            fetched,
+            client,
+            FetchLimits {
+                max_sdl_bytes: 1024 * 1024,
+                max_descriptor_bytes: 1024 * 1024,
+                max_extension_payload_bytes: 1024 * 1024,
+            },
+            1,
+            Duration::from_millis(10),
+            Duration::from_secs(1),
+            false,
+            false,
+            Default::default(),
+            None,
+        )
+        .expect("lifecycle");
+        lifecycle.panic_next_refresh();
+
+        let task = SchemaRefreshTask {
+            lifecycle: lifecycle.clone(),
+            interval: Duration::from_secs(1),
+        };
+        hive_router::tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .enable_io()
+            .start_paused(true)
+            .build()
+            .expect("paused test runtime")
+            .block_on(task.run(token));
+
+        stopping.store(true, Ordering::Release);
+        let _ = std::net::TcpStream::connect(address);
+        server.join().expect("loopback SDL server thread");
+
+        assert!(
+            lifecycle.metrics().snapshot().schema_refresh_total() >= 2,
+            "schema refresh task must run again after a contained panic"
+        );
+        assert!(
+            fetches.load(Ordering::Acquire) >= 1,
+            "recovery refresh must reach the schema source after the panic"
+        );
+        assert_eq!(lifecycle.load().graph.version, 1);
     }
 
     #[test]

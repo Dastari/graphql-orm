@@ -336,8 +336,10 @@ The router contains it as follows:
   subscription can end that subscription with a normal `complete` instead.
 - **The gateway's private connection to the engine:** if it is lost, its
   subscriptions end with `SUBSCRIPTION_CONTINUITY_LOST` and the router opens
-  another one. After repeated failures the WebSocket connection closes with
-  `1011`, and the client should connect again.
+  another one. A connection replaces its private transport up to three times
+  before closing with `1011`, and the client should connect again; each period
+  of at least 60 seconds (or `idleTimeoutMs`, whichever is longer) without a
+  failure restores one replacement.
 - **Authentication or supervision of a WebSocket connection:** the connection
   closes with `1011`, because its authority can no longer be checked.
 - **Background work:** the refresh of schemas or keys is tried again at its next

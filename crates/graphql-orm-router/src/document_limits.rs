@@ -83,6 +83,18 @@ pub(crate) enum DocumentRefusal {
 }
 
 impl DocumentRefusal {
+    pub(crate) const ALL: [Self; 9] = [
+        Self::Nesting,
+        Self::FragmentCycle,
+        Self::ExpandedSize,
+        Self::Overlap,
+        Self::Conflicts,
+        Self::VariableUses,
+        Self::NameLength,
+        Self::IntrospectionNesting,
+        Self::Fields,
+    ];
+
     pub(crate) const fn message(self) -> &'static str {
         match self {
             Self::Nesting => "GraphQL operation exceeds the nesting limit",

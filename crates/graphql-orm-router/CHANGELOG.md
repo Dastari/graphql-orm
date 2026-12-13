@@ -18,9 +18,10 @@ supersedes: []
   ntex 4. Rust signatures, configuration and defaults are unchanged.
   - **Embedding hosts:** a program that awaits `RouterConfig::prepare` or
     `PreparedRouter::run*` on its own ntex runtime must move its `ntex`
-    dependency to 4. On any other runtime they return a
-    `RouterErrorKind::Runtime` error that says so. `run`, `run_with_listener`
-    and the binary are unaffected.
+    dependency to 4. Otherwise the program fails to compile, or gets a
+    `RouterErrorKind::Runtime` error that says so. `prepare` also works on a
+    plain Tokio runtime. `run`, `run_with_listener` and the binary are
+    unaffected.
   - **Kept as before:** Hive 0.3 and ntex 4 changed several defaults. The router
     sets the earlier value for each one: literals in a client's operation are
     not turned into subgraph variables, unknown input fields and large integers
@@ -30,8 +31,9 @@ supersedes: []
   - **Security:** ntex 4 reads any UTF-8 header value as text. The router checks
     for visible ASCII itself, so a bearer token, internal secret or connection
     token outside that range is still refused before it reaches an
-    authentication provider. This covers HTTP requests, byte routes, the
-    administrative API and the `connection_init` message of a WebSocket.
+    authentication provider. This covers HTTP requests, byte routes and the
+    administrative API. The `connection_init` message of a WebSocket now follows
+    the same rule: such a token closes the connection with `4401`, not `1011`.
   - **Stricter requests:** a missing, empty or repeated `Host`, an unencoded
     non-ASCII request target, and unsupported transfer codings are refused. An
     `Accept` header that rules out every response type gets `406`
@@ -51,8 +53,38 @@ supersedes: []
     beginning `_entities`. `extensions.affectedPath` still names the field.
   - **Dependencies:** the router no longer uses `jsonwebtoken` 11, `rsa` 0.9,
     `crypto-bigint` 0.5, `curve25519-dalek` 4 or `quick-xml` 0.39. ntex 4 adds
-    `backoff` 0.4.0 and `instant` 0.1.13, both reported as unmaintained.
-  [Migration](MIGRATION.md#0370-to-0380-hive-router-0327-and-ntex-4-1496)
+    `backoff` 0.4.0 and `instant` 0.1.13, both reported as unmaintained. The
+    workspace records both as accepted, with a review date.
+  - **Operation limits:** selecting `__typename` at the top of a query or
+    mutation no longer counts towards `maxFields`, because no subgraph answers
+    it. An operation with very many copies of the same selections on
+    interfaces or unions is refused with `OPERATION_LIMIT_EXCEEDED` when
+    planning them would take too long. This mostly concerns deployments that
+    raised `maxFields`.
+  - **Composition:** the composed graph now names the subgraphs of each union,
+    as Hive 0.3 requires to plan fields that return one. The fingerprint of a
+    graph with unions changes.
+  [Migration](MIGRATION.md#0374-to-0380-hive-router-0327-and-ntex-4-1496)
+
+## Unreleased - 0.37.4
+
+- **No action (#1551):** Small follow-ups to the cache bounds and panic
+  containment introduced in 0.37.2. No API, configuration, or message-format
+  change.
+  - Restores one replacement against the per-connection WebSocket
+    private-transport limit (3) for each failure-free period of at least
+    60 seconds (or `idleTimeoutMs`, whichever is longer); a connection that
+    keeps failing still closes with `1011`.
+  - Preserves safely measured parsed-document sizes across a contained panic
+    in background cache-memory accounting so already-cached documents are not
+    evicted and re-parsed, and contains single-entry measurement panics by
+    removing the unmeasurable entry so the round still enforces the budget.
+  - Adds regression coverage for schema-refresh, authentication-refresh, and
+    `spawn_connection_task` panic containment, for single-entry cache
+    measurement containment, and for running the `graphql-orm-router`
+    executable with a closed standard output pipe.
+  [Migration](MIGRATION.md#0373-to-0374-router-cache-and-panic-containment-follow-ups-1551)
+
 ## Unreleased - 0.37.3
 
 - **No action (refs #1542):** Replaces fixed waits, tight wall-clock bounds,

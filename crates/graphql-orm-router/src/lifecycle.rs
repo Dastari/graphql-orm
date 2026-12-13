@@ -472,6 +472,8 @@ pub(crate) struct GraphLifecycle {
     graph_options: GraphOptions,
     node_lookup: Option<NodeLookupConfig>,
     metrics: Arc<RouterMetrics>,
+    #[cfg(test)]
+    panic_next_refresh: std::sync::atomic::AtomicBool,
 }
 
 impl GraphLifecycle {
@@ -569,7 +571,15 @@ impl GraphLifecycle {
             graph_options,
             node_lookup,
             metrics,
+            #[cfg(test)]
+            panic_next_refresh: std::sync::atomic::AtomicBool::new(false),
         }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn panic_next_refresh(&self) {
+        self.panic_next_refresh
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub(crate) fn load(&self) -> Arc<ActiveRouterGraph> {
@@ -590,6 +600,13 @@ impl GraphLifecycle {
         // they fetch, so status, removal, registration, and subgraph execution
         // never wait for a slow schema endpoint.
         let _round = self.refresh_round.lock().await;
+        #[cfg(test)]
+        assert!(
+            !self
+                .panic_next_refresh
+                .swap(false, std::sync::atomic::Ordering::AcqRel),
+            "synthetic schema refresh failure"
+        );
         let enabled = {
             let state = self.state.lock().await;
             state

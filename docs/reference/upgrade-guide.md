@@ -70,7 +70,40 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.331.0**; **`graphql-orm-macros` 0.331.0**; `graphql-orm-operation-catalog` 0.24.0; **`graphql-orm-storage` 0.35.1**; **`graphql-orm-backup` 0.45.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.411.1**; **`graphql-orm-ai-harnesses` 0.9.1**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.3**.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.331.0; `graphql-orm-macros` 0.331.0; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.1; `graphql-orm-backup` 0.45.1; `graphql-orm-ai-tool-profiles` 0.53.0; `graphql-orm-ai` 0.411.1; `graphql-orm-ai-harnesses` 0.9.1; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.4**.
+
+- **Action needed** for hosts that run the router on their own ntex runtime, and
+  for non-conforming clients (router 0.38.0, #1496). Moves the pinned engine to
+  `hive-router` 0.3.27 and ntex 4. A host that awaits `prepare()` or
+  `PreparedRouter::run*` itself must move its own `ntex` dependency to 4;
+  otherwise it fails to compile or gets a `RouterErrorKind::Runtime` error.
+  Configuration and Rust signatures are unchanged. Errors from entity fetches no
+  longer carry a `path` beginning `_entities`. The listeners refuse malformed
+  HTTP/1 requests, an unsatisfiable `Accept` header gets `406`, and the router
+  refuses some invalid input values that a subgraph refused before.
+  `subgraphRequestTimeoutMs` also covers the wait for a connection and reading
+  the response body. An operation that asks only for `__typename` no longer calls
+  a subgraph, one whose fields are all skipped returns empty data instead of an
+  error, and every subgraph request carries an explicit `accept` header. Queries
+  and mutations with `Accept: text/event-stream` or `multipart/mixed` now return
+  data. Chunked trailers are accepted and dropped, and `HTTP/1.2` request lines
+  are served as HTTP/1.1. Deployments that raised `requestLimits.maxFields` can
+  meet a further size limit on heavily expanded operations. Audits lose the
+  `jsonwebtoken` 11 and `quick-xml` 0.39 findings and gain two unmaintained
+  notices (`backoff`, `instant`).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0374-to-0380-hive-router-0327-and-ntex-4-1496)
+- **No action** (router 0.37.4, #1551). Restores one WebSocket private-transport
+  replacement for each failure-free period of at least 60 seconds (or
+  `idleTimeoutMs`, whichever is longer), preserves safely measured
+  parsed-document sizes across contained cache-accounting panics, and removes
+  any single cache entry whose size measurement panics.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0373-to-0374-router-cache-and-panic-containment-follow-ups-1551)
+
+### workspace-2026.12.13.4
+
+Commit `220a96f6179e` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.13.4)
+
+Packages (changed in bold): **`graphql-orm` 0.331.0**; **`graphql-orm-macros` 0.331.0**; `graphql-orm-operation-catalog` 0.24.0; **`graphql-orm-storage` 0.35.1**; **`graphql-orm-backup` 0.45.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.411.1**; **`graphql-orm-ai-harnesses` 0.9.1**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.3**.
 
 - **Action needed** (ORM/macros 0.331.0, #1522) on SQLite: a read of `NULL` in a
   non-`Option` field fails with an error naming the column instead of returning a
@@ -260,25 +293,6 @@ Packages (changed in bold): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1;
   requests beyond a limit receive a 400 response. The WebSocket gateway now
   always closes its private connection when a client disconnects during setup.
   [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0370-to-0371-bound-request-documents)
-
-- **Action needed** for hosts that run the router on their own ntex runtime, and
-  for non-conforming clients (router 0.38.0, #1496). Moves the pinned engine to
-  `hive-router` 0.3.27 and ntex 4. A host that awaits `prepare()` or
-  `PreparedRouter::run*` itself must move its own `ntex` dependency to 4;
-  otherwise it fails to compile or gets a `RouterErrorKind::Runtime` error.
-  Configuration and Rust signatures are unchanged. Errors from entity fetches no
-  longer carry a `path` beginning `_entities`. The listeners refuse malformed
-  HTTP/1 requests, an unsatisfiable `Accept` header gets `406`, and the router
-  refuses some invalid input values that a subgraph refused before.
-  `subgraphRequestTimeoutMs` also covers the wait for a connection and reading the response body. An operation
-  that asks only for `__typename`, or whose fields are all skipped, no longer
-  calls a subgraph, and every subgraph request carries an explicit `accept`
-  header. Queries and mutations with `Accept: text/event-stream` or
-  `multipart/mixed` now return data. Chunked trailers are accepted and dropped,
-  and `HTTP/1.2` request lines are served as HTTP/1.1. Audits lose the
-  `jsonwebtoken` 11 and `quick-xml` 0.39 findings and gain two unmaintained
-  notices (`backoff`, `instant`).
-  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0370-to-0380-hive-router-0327-and-ntex-4-1496)
 
 - **No action** (AI 0.404.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
   refs #506). Decomposes five more oversized internal modules

@@ -54,6 +54,9 @@ const REVIEWS_ENDPOINT_ENV: &str = "GRAPHQL_ORM_ROUTER_PRIVATE_WIRE_REVIEWS_ENDP
 const CACHE_BUDGET_ENV: &str = "GRAPHQL_ORM_ROUTER_PRIVATE_WIRE_CACHE_BUDGET";
 /// An operation of this name panics while Hive plans it.
 const PANICKING_OPERATION: &str = "Panicking";
+/// The parse hook refuses an operation of this name, as the router's own hook
+/// does when the graph changed after the gateway accepted the document.
+const REFUSED_OPERATION: &str = "Refused";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 const PRODUCTS_V1: &str = r#"
@@ -173,6 +176,14 @@ async fn run_wire_app() {
                     hive_router::configure_ntex_app(routes, &paths, None);
                     let state = cached_state.clone();
                     let cache_memory = cache_memory.clone();
+                    let cache_memory_for_panic = cache_memory.clone();
+                    routes.route(
+                        "/caches/panic-next-round",
+                        web::post().to(move || {
+                            cache_memory_for_panic.panic_next_round();
+                            async move { web::HttpResponse::Ok().build() }
+                        }),
+                    );
                     routes.route(
                         "/caches",
                         web::get().to(move || {
@@ -187,6 +198,10 @@ async fn run_wire_app() {
                                 "entries": entries,
                                 "retained": latest.retained_bytes,
                                 "removed": latest.removed_entries,
+                                "rounds": latest.rounds,
+                                "panics": latest.panics,
+                                "parse_hits": PARSE_HITS.load(Ordering::Acquire),
+                                "parse_misses": PARSE_MISSES.load(Ordering::Acquire),
                             });
                             async move { web::HttpResponse::Ok().json(&report) }
                         }),
@@ -228,6 +243,8 @@ impl AuthenticationProvider for PrivateWireAuthProvider {
 /// the app of this child process.
 static PRIVATE: std::sync::OnceLock<(InternalSubscriptionEndpoint, Arc<CacheMemory>)> =
     std::sync::OnceLock::new();
+static PARSE_HITS: AtomicUsize = AtomicUsize::new(0);
+static PARSE_MISSES: AtomicUsize = AtomicUsize::new(0);
 
 struct WireProofPlugin {
     store: GraphStore,
@@ -330,10 +347,24 @@ impl RouterPlugin for WireProofPlugin {
         payload: OnGraphQLParseStartHookPayload<'execution>,
     ) -> OnGraphQLParseHookResult<'execution> {
         let query = &payload.graphql_params.query;
+        let operation_name = payload.graphql_params.operation_name.clone();
         payload.on_end(move |payload| {
             if matches!(payload.cache_hint, CacheHint::Miss) {
+                PARSE_MISSES.fetch_add(1, Ordering::AcqRel);
                 let cache_memory = &PRIVATE.get().unwrap().1;
                 cache_memory.document_parsed(query, &payload.document);
+            } else {
+                PARSE_HITS.fetch_add(1, Ordering::AcqRel);
+            }
+            if operation_name.as_deref() == Some(REFUSED_OPERATION) {
+                let refused = crate::document_limits::DocumentRefusal::Fields;
+                return payload.end_with_graphql_error(
+                    hive_router::GraphQLError::from_message_and_code(
+                        refused.message(),
+                        refused.code(),
+                    ),
+                    hive_router::http::StatusCode::BAD_REQUEST,
+                );
             }
             payload.proceed()
         })
@@ -640,6 +671,42 @@ fn a_panicked_websocket_operation_keeps_its_connection() {
     router.stop();
 }
 
+/// Hive answers a refusal of the parse hook with `next` and `complete`, which
+/// the gateway sends as one `error` message.
+#[test]
+fn a_document_refused_after_the_gateway_ends_with_an_error_message() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let temp = TemporaryConfig::new();
+    let mut router = TestRouter::spawn(&temp, products.endpoint(), reviews.endpoint());
+    router.wait_until_ready();
+
+    let mut socket = TestWebSocket::connect(router.address);
+    socket.connection_init();
+    let query = "query Refused { product(id: \"p1\") { name } }";
+    socket.send_json(&json!({
+        "id": "1",
+        "type": "subscribe",
+        "payload": {"query": query, "operationName": REFUSED_OPERATION}
+    }));
+    assert_eq!(
+        socket.next_message(),
+        json!({"id": "1", "type": "error", "payload": [{
+            "message": "GraphQL operation exceeds the configured field limit",
+            "extensions": {"code": "OPERATION_LIMIT_EXCEEDED"}
+        }]})
+    );
+    // The ID is free again, and no late `complete` ends its next operation.
+    socket.subscribe("1", "query { product(id: \"p1\") { name } }");
+    let result = socket.next_message();
+    assert_eq!(result["payload"]["data"]["product"]["name"], "desk");
+    assert_eq!(
+        socket.next_message(),
+        json!({"id": "1", "type": "complete"})
+    );
+    router.stop();
+}
+
 #[test]
 fn a_panicked_websocket_operation_spares_operations_in_progress() {
     let products = LoopbackSubgraph::start(SubgraphKind::Products);
@@ -812,6 +879,90 @@ fn operation_caches_stay_within_their_memory_budget() {
     }
     // The small operations were worth keeping.
     assert!(entries(&large)[0] >= OPERATIONS as u64, "{large}");
+    router.stop();
+}
+
+#[test]
+fn parsed_documents_survive_a_contained_cache_accounting_panic() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let temp = TemporaryConfig::new();
+    let mut router = TestRouter::spawn(&temp, products.endpoint(), reviews.endpoint());
+    router.wait_until_ready();
+    let caches = || {
+        let response = raw_http(router.address, "GET", "/caches", &[], &[]).unwrap();
+        serde_json::from_slice::<Value>(&response.body).unwrap()
+    };
+    let wait_until = |predicate: &dyn Fn(&Value) -> bool, label: &str| {
+        let deadline = Instant::now() + TEST_TIMEOUT;
+        loop {
+            let current = caches();
+            if predicate(&current) {
+                return current;
+            }
+            assert!(Instant::now() < deadline, "{label}: {current}");
+            thread::sleep(Duration::from_millis(25));
+        }
+    };
+
+    let kept = json!({"query": "query KeptAcrossPanic { product(id: \"p1\") { name } }"});
+    router.graphql(kept.clone(), &[]);
+    let after_first = wait_until(
+        &|snapshot| snapshot["rounds"].as_u64().unwrap() >= 1,
+        "first accounting round",
+    );
+    assert_eq!(after_first["parse_misses"].as_u64().unwrap(), 1);
+    assert_eq!(after_first["entries"][0].as_u64().unwrap(), 1);
+
+    // Arm a panic in the next accounting round and wait for it to be contained.
+    let response = raw_http(router.address, "POST", "/caches/panic-next-round", &[], &[]).unwrap();
+    assert_eq!(response.status, 200);
+    let after_panic = wait_until(
+        &|snapshot| snapshot["panics"].as_u64().unwrap() >= 1,
+        "contained accounting panic",
+    );
+    let rounds_at_panic = after_panic["rounds"].as_u64().unwrap();
+
+    // Trigger two healthy accounting rounds after the panic. If the panic
+    // discarded known parsed-document sizes, two rounds are enough for the
+    // kept document to be marked unreported and evicted from parse_cache.
+    router.graphql(
+        json!({"query": "query PostPanicOne { product(id: \"p1\") { id } }"}),
+        &[],
+    );
+    let after_round_one = wait_until(
+        &|snapshot| snapshot["rounds"].as_u64().unwrap() > rounds_at_panic,
+        "first post-panic accounting round",
+    );
+    let rounds_after_one = after_round_one["rounds"].as_u64().unwrap();
+    router.graphql(
+        json!({"query": "query PostPanicTwo { product(id: \"p1\") { id name } }"}),
+        &[],
+    );
+    let after_round_two = wait_until(
+        &|snapshot| snapshot["rounds"].as_u64().unwrap() > rounds_after_one,
+        "second post-panic accounting round",
+    );
+
+    assert_eq!(
+        after_round_two["removed"].as_u64().unwrap(),
+        0,
+        "kept parsed document must not be evicted after a contained panic: {after_round_two}"
+    );
+    assert_eq!(
+        after_round_two["entries"][0].as_u64().unwrap(),
+        3,
+        "all parsed documents must stay cached: {after_round_two}"
+    );
+
+    let misses_before = after_round_two["parse_misses"].as_u64().unwrap();
+    router.graphql(kept, &[]);
+    let after_reuse = caches();
+    assert_eq!(
+        after_reuse["parse_misses"].as_u64().unwrap(),
+        misses_before,
+        "parsed document must hit parse_cache without re-parsing: {after_reuse}"
+    );
     router.stop();
 }
 

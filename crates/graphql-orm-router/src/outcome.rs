@@ -11,6 +11,8 @@
 use hive_router::{GraphQLError, sonic_rs};
 use serde_json::{Map, Value};
 
+use crate::document_limits::DocumentRefusal;
+
 /// The extension key, beside `code`.
 pub(crate) const OUTCOME_EXTENSION: &str = "outcome";
 
@@ -81,28 +83,32 @@ pub(crate) fn mark_refused_frame(message: &mut Value) {
     }
 }
 
-/// Restores the code of a refusal from the router's own parse hook, and
-/// returns whether `message` is one.
+/// Turns a refusal from the router's own parse hook into an `error` frame, and
+/// returns whether `message` was one.
 ///
-/// Hive 0.2.19 drops the hook's response on a WebSocket and sends the error
-/// below instead. On the private endpoint the hook only refuses a document
-/// that exceeds the document limits, after the gateway accepted the same
-/// document against an earlier graph. Review this whenever the pinned Hive
-/// version changes.
+/// Hive 0.3.27 sends the hook's response on a WebSocket as a `next` frame and
+/// then `complete`, as if the operation had run. On the private endpoint the
+/// hook only refuses a document that exceeds the document limits, after the
+/// gateway accepted the same document against an earlier graph. Review this
+/// whenever the pinned Hive version changes.
 pub(crate) fn restore_document_refusal(message: &mut Value) -> bool {
-    let early_response = message.pointer("/payload/0").is_some_and(|error| {
-        error.pointer("/message").and_then(Value::as_str)
-            == Some("Unexpected early response during parse")
-            && error.pointer("/extensions/code").and_then(Value::as_str)
-                == Some("INTERNAL_SERVER_ERROR")
-    });
-    if early_response {
-        message["payload"] = serde_json::json!([{
-            "message": "GraphQL operation exceeds the document limits",
-            "extensions": {"code": "OPERATION_LIMIT_EXCEEDED"}
-        }]);
+    let refused = message.get("type").and_then(Value::as_str) == Some("next")
+        && message.pointer("/payload/data").is_none_or(Value::is_null)
+        && message
+            .pointer("/payload/errors")
+            .and_then(Value::as_array)
+            .is_some_and(|errors| {
+                errors.len() == 1
+                    && DocumentRefusal::ALL.iter().any(|refusal| {
+                        errors[0]["message"] == refusal.message()
+                            && errors[0]["extensions"]["code"] == refusal.code()
+                    })
+            });
+    if refused {
+        message["payload"] = message["payload"]["errors"].take();
+        message["type"] = Value::from("error");
     }
-    early_response
+    refused
 }
 
 /// Marks a Hive `error` frame refused when every error in it carries a code
@@ -198,31 +204,33 @@ mod tests {
     }
 
     #[test]
-    fn document_refusals_get_their_code_back() {
-        let frame = |message: &str, code: &str| {
-            json!({"id": "1", "type": "error", "payload": [
-                {"message": message, "extensions": {"code": code}}
-            ]})
-        };
-        let mut refusal = frame(
-            "Unexpected early response during parse",
-            "INTERNAL_SERVER_ERROR",
-        );
-        assert!(restore_document_refusal(&mut refusal));
-        assert_eq!(
-            refusal,
-            frame(
-                "GraphQL operation exceeds the document limits",
-                "OPERATION_LIMIT_EXCEEDED"
-            )
-        );
-        for (message, code) in [
-            ("Internal server error", "INTERNAL_SERVER_ERROR"),
-            ("Unexpected early response during parse", "OTHER"),
+    fn document_refusals_become_error_frames() {
+        for refusal in DocumentRefusal::ALL {
+            let errors = json!([{
+                "message": refusal.message(),
+                "extensions": {"code": refusal.code()}
+            }]);
+            let mut frame = json!({"id": "1", "type": "next", "payload": {"errors": errors}});
+            assert!(restore_document_refusal(&mut frame));
+            assert_eq!(
+                frame,
+                json!({"id": "1", "type": "error", "payload": errors})
+            );
+        }
+        let message = DocumentRefusal::Fields.message();
+        for payload in [
+            json!({"data": {"value": 1}}),
+            json!({"data": null, "errors": [
+                {"message": message, "extensions": {"code": "OTHER"}}
+            ]}),
+            json!({"data": {"value": null}, "errors": [
+                {"message": message, "extensions": {"code": "OPERATION_LIMIT_EXCEEDED"}}
+            ]}),
         ] {
-            let mut other = frame(message, code);
+            let mut other = json!({"id": "1", "type": "next", "payload": payload});
+            let before = other.clone();
             assert!(!restore_document_refusal(&mut other));
-            assert_eq!(other, frame(message, code));
+            assert_eq!(other, before);
         }
     }
 

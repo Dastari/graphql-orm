@@ -214,7 +214,7 @@ fn unsupported_host_runtimes_are_reported_as_errors() {
     let products = LoopbackSubgraph::start(SubgraphKind::Products);
     let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
     let config = || {
-        RouterConfig::new("127.0.0.1:0".parse().unwrap())
+        RouterConfig::new(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
             .allow_anonymous_development(true)
             .with_subgraph(
                 StaticSubgraph::new("products", products.endpoint(), products_sdl.endpoint())
@@ -460,8 +460,8 @@ impl SubscriptionFixture {
     }
 }
 
-/// The test provider would accept this token, so an acknowledgement means the
-/// router handed it over.
+/// The router refuses this token itself. Handed to the provider, it would close
+/// the connection with 1011 instead.
 #[test]
 fn connection_init_refuses_a_bearer_outside_ascii() {
     let fixture = SubscriptionFixture::start("auth-subscriptions");

@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-router
 
+Version 0.37.4 follows up on 0.37.2's cache bounds and panic containment
+(#1551): the WebSocket private-connection replacement limit restores one
+replacement for each quiet period of at least 60 seconds (or `idleTimeoutMs`,
+whichever is longer), and parsed-document sizes survive a contained accounting
+panic while any single unmeasurable cache entry is removed. No API,
+configuration, or message-format change. See
+[MIGRATION.md](MIGRATION.md#0373-to-0374-router-cache-and-panic-containment-follow-ups-1551).
+
 Version 0.37.3 replaces fixed waits, tight wall-clock bounds, short timeouts,
 and freed-port reuse assumptions in router tests with explicit signals, paused
 virtual clocks, dedicated loopback re-bind checks, and generous bounds (refs
