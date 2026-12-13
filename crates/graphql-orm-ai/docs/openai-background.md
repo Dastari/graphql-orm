@@ -257,8 +257,8 @@ work continues with the next pass after the policy or the data is corrected.
 - Three refusals in a row end the pass: a failure that lasts would otherwise make
   every pass try and rewrite the whole window. The next pass starts behind the
   submissions that were moved back. Missing bound rows do not count, and neither
-  does a submission that could not be moved back, because the next pass would
-  meet it first again.
+  does a submission that was not moved, because the next pass would meet it first
+  again. A pass never examines more than its two scan windows.
 - Each pass that refused something logs one warning without identifiers. Its
   `code` is `background_submission_refused`, `refusals` is the number of
   submissions, and `error_code` the first error code, such as `INTERNAL_ERROR`,
