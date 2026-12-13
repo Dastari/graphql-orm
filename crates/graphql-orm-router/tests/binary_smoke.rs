@@ -741,8 +741,16 @@ fn read_http_head(stream: &mut TcpStream) -> std::io::Result<String> {
         }
         bytes.extend_from_slice(&buffer[..read]);
         if let Some(boundary) = bytes.windows(4).position(|value| value == b"\r\n\r\n") {
-            return String::from_utf8(bytes[..boundary].to_vec())
-                .map_err(|_| std::io::Error::other("HTTP head is not UTF-8"));
+            let head = String::from_utf8(bytes[..boundary].to_vec())
+                .map_err(|_| std::io::Error::other("HTTP head is not UTF-8"))?;
+            // Read the body too. Closing a socket with unread data resets it, and
+            // the client can then lose the answer.
+            let length = header_value(&head, "content-length")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(0);
+            let unread = (boundary + 4 + length).saturating_sub(bytes.len());
+            std::io::copy(&mut stream.take(unread as u64), &mut std::io::sink())?;
+            return Ok(head);
         }
         if bytes.len() > 64 * 1024 {
             return Err(std::io::Error::other("HTTP head is too large"));
