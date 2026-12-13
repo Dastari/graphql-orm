@@ -1112,7 +1112,7 @@ async fn uncommitted_concurrent_references_cannot_escape_authorization() {
                     // ensure overlap. Keep a one-sided hold so the competing
                     // BEGIN IMMEDIATE starts before the commit; a slower runner
                     // only extends the hold within SQLite's 5 s busy timeout
-                    // and cannot cause a false failure.
+                    // and practically cannot cause a false failure.
                     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
                 }
                 tx.commit().await.unwrap();

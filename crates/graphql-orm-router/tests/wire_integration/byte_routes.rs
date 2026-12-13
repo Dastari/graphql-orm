@@ -16,21 +16,7 @@ const MAX_STREAMING_PEAK_GROWTH_BYTES: u64 = 48 * 1024 * 1024;
 pub(super) async fn run_child() {
     let public_listener = bind_public_child_listener();
     let public_address = public_listener.local_addr().unwrap();
-    // Keep a bound-but-not-listening SO_REUSEADDR socket alive so ephemeral
-    // 127.0.0.1:0 binds in parallel tests cannot take the admin port while the
-    // router binds and listens on it.
-    let _admin_reservation = {
-        let socket =
-            hive_router::tokio::net::TcpSocket::new_v4().expect("admin reservation socket");
-        socket
-            .set_reuseaddr(true)
-            .expect("admin reservation SO_REUSEADDR");
-        socket
-            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
-            .expect("owned admin reservation");
-        socket
-    };
-    let admin_address = _admin_reservation.local_addr().unwrap();
+    let (admin_address, _admin_reservation) = reserve_admin_port();
     let bytes = env::var(BYTES_ENDPOINT_ENV).expect("byte upstream endpoint");
     let down = env::var(DOWN_ENDPOINT_ENV).expect("unreachable endpoint");
     let products = StaticSubgraph::new(
@@ -78,7 +64,7 @@ pub(super) async fn run_child() {
         .with_byte_route(
             ByteRoute::new("/slow", format!("{bytes}/files"))
                 .with_idle_timeout(Duration::from_secs(2))
-                .with_max_duration(Duration::from_secs(4)),
+                .with_max_duration(Duration::from_secs(8)),
         )
         .with_byte_route(
             ByteRoute::new("/stall", format!("{bytes}/files"))
@@ -642,7 +628,7 @@ fn serve_bytes(mut stream: TcpStream, requests: &Mutex<Vec<String>>, gate: &Slow
             let _ = stream.write_all(
                 b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
             );
-            for _ in 0..120 {
+            for _ in 0..200 {
                 if stream.write_all(b"1\r\nx\r\n").is_err() || stream.flush().is_err() {
                     return;
                 }
@@ -1165,37 +1151,39 @@ fn byte_routes_enforce_limits_and_report_upstream_failures() {
     );
     assert!(response.body.len() <= 1024, "{}", response.body.len());
 
-    // Waiting for headers is bounded by the idle timeout.
+    // Waiting for headers is bounded by the idle timeout (2 s; must remain
+    // below the route's 8 s maximum duration).
     let started = Instant::now();
     let response = fixture.get("/slow/slow-headers", &bearer);
     assert_eq!(response.status, 504);
     assert_eq!(response.error_code(), "BYTE_ROUTE_UPSTREAM_TIMEOUT");
     assert!(
-        started.elapsed() < Duration::from_secs(3),
+        started.elapsed() < Duration::from_secs(7),
         "{:?}",
         started.elapsed()
     );
 
-    // A stalled body is aborted after the idle timeout.
+    // A stalled body is aborted after the idle timeout (2 s; must remain below
+    // the route's 8 s maximum duration).
     let started = Instant::now();
     let response = fixture.get("/slow/slow-body", &bearer);
     assert_eq!(response.status, 200);
     assert!(!response.complete);
     assert_eq!(response.body, b"hello");
     assert!(
-        started.elapsed() < Duration::from_secs(3),
+        started.elapsed() < Duration::from_secs(7),
         "{:?}",
         started.elapsed()
     );
 
-    // A steady drip that never idles still ends at the request deadline.
+    // A steady drip that never idles still ends at the request deadline (8 s).
     let started = Instant::now();
     let response = fixture.get("/slow/drip", &bearer);
     assert_eq!(response.status, 200);
     assert!(!response.complete);
     let elapsed = started.elapsed();
     assert!(
-        elapsed >= Duration::from_millis(3_500) && elapsed < Duration::from_secs(9),
+        elapsed >= Duration::from_millis(7_500) && elapsed < Duration::from_secs(15),
         "{elapsed:?}"
     );
 

@@ -141,21 +141,7 @@ fn router_child_entrypoint() {
             if mode == "admin" {
                 let public_listener = bind_public_child_listener();
                 let public_address = public_listener.local_addr().unwrap();
-                // Keep a bound-but-not-listening SO_REUSEADDR socket alive so
-                // ephemeral 127.0.0.1:0 binds in parallel tests cannot take the
-                // admin port while the router binds and listens on it.
-                let _admin_reservation = {
-                    let socket = hive_router::tokio::net::TcpSocket::new_v4()
-                        .expect("admin reservation socket");
-                    socket
-                        .set_reuseaddr(true)
-                        .expect("admin reservation SO_REUSEADDR");
-                    socket
-                        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
-                        .expect("owned admin reservation");
-                    socket
-                };
-                let admin_address = _admin_reservation.local_addr().unwrap();
+                let (admin_address, _admin_reservation) = reserve_admin_port();
                 let products_endpoint = env::var(PRODUCTS_ENDPOINT_ENV).unwrap();
                 let products_sdl = env::var(PRODUCTS_SDL_ENDPOINT_ENV).unwrap();
                 let products_protocol = env::var(PRODUCTS_PROTOCOL_ENDPOINT_ENV).unwrap();
@@ -509,6 +495,36 @@ fn router_child_entrypoint() {
 fn bind_public_child_listener() -> TcpListener {
     TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("owned public child listener")
+}
+
+/// Reserves an ephemeral loopback port for the router's administrative listener.
+///
+/// On Linux, holding a bound-but-not-listening `SO_REUSEADDR` socket prevents
+/// parallel ephemeral `127.0.0.1:0` binds from taking the port while still
+/// allowing `ntex::web::HttpServer::bind` (`SO_REUSEADDR`) to bind and listen.
+/// On non-Linux targets (such as macOS, where an exact address/port reuse
+/// requires `SO_REUSEPORT` on both sockets), bind and release a plain loopback
+/// port before the router binds.
+#[cfg(target_os = "linux")]
+fn reserve_admin_port() -> (SocketAddr, Option<hive_router::tokio::net::TcpSocket>) {
+    let socket = hive_router::tokio::net::TcpSocket::new_v4().expect("admin reservation socket");
+    socket
+        .set_reuseaddr(true)
+        .expect("admin reservation SO_REUSEADDR");
+    socket
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("owned admin reservation");
+    let address = socket.local_addr().expect("admin reservation local addr");
+    (address, Some(socket))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn reserve_admin_port() -> (SocketAddr, Option<hive_router::tokio::net::TcpSocket>) {
+    let listener = TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("ephemeral admin port");
+    let address = listener.local_addr().expect("admin local addr");
+    drop(listener);
+    (address, None)
 }
 
 fn report_bound_listener(kind: &str, address: SocketAddr) {
@@ -3918,8 +3934,10 @@ fn server_initiated_websocket_close_shuts_down_transport_after_grace_period() {
     // Helper: assert the server shuts down the TCP transport after the grace
     // period even though the client never echoes a Close frame or closes TCP.
     let assert_transport_closed = |label: &str, stream: &mut TcpStream| {
+        // 5 s of headroom over the 1 s close grace period, while still catching
+        // multi-second stalls in transport teardown.
         stream
-            .set_read_timeout(Some(TEST_TIMEOUT))
+            .set_read_timeout(Some(Duration::from_secs(6)))
             .expect("set read timeout");
         let mut buf = [0_u8; 64];
         loop {

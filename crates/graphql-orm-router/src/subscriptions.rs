@@ -3407,7 +3407,8 @@ mod tests {
 
         // Failed connect against a bound-but-not-listening loopback socket must
         // clean up the token map. Holding the socket reserves the port so no
-        // parallel test can reuse it while refusing every connection attempt.
+        // parallel test can reuse it; on Linux connections are refused at once
+        // and on macOS/BSD they time out at connection_init_timeout.
         let _closed_socket = {
             let socket = hive_router::tokio::net::TcpSocket::new_v4().unwrap();
             socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
