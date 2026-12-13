@@ -158,7 +158,6 @@ pub(crate) async fn run_consequential_tool_dispatch_possible(
         })
         .order_by(AiAuditEventRecordOrderByInput {
             created_at: Some(OrderDirection::Desc),
-            ..Default::default()
         })
         .internal_limit(MAXIMUM_CALLS as i64 + 1)
         .fetch_all()

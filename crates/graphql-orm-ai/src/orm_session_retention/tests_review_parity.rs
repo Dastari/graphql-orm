@@ -1,8 +1,11 @@
 //! Backend-parity regression tests added for PR #1553 review findings 1–6.
 
+#[cfg(not(feature = "_mssql"))]
 use std::sync::Arc;
 
-use agql_auth::{Clock as _, FixedClock};
+use agql_auth::Clock as _;
+#[cfg(not(feature = "_mssql"))]
+use agql_auth::FixedClock;
 use graphql_orm::graphql::filters::StringFilter;
 use graphql_orm::graphql::orm::TransactionMode;
 use time::Duration;
@@ -15,11 +18,11 @@ use crate::persistence::*;
 use crate::runtime::ai_schema_module_fingerprint;
 #[cfg(not(feature = "_mssql"))]
 use crate::{
-    AiApprovalDecision, AiApprovalService as _, AiSessionRetentionLimits,
+    AiApprovalDecision, AiApprovalService as _, AiRunId, AiSessionId, AiSessionRetentionLimits,
     AiSessionRetentionService as _, DecideAiApprovalInput, OrmAiSessionRetentionService,
 };
 use crate::{
-    AiError, AiRunCancellationService as _, AiRunId, AiRunState, AiSessionId, CancelAiRunInput,
+    AiError, AiRunCancellationService as _, AiRunState, CancelAiRunInput,
     OrmAiRestoreFactCollector, OrmAiRuntimeRecoveryService,
 };
 
