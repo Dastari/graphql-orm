@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.406.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
 
 - **No action** (AI 0.408.0, #1523, #1524). A deleted session can be purged while
   its run waits on an approval or a subscription, also when its owner no longer
@@ -145,6 +145,12 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   signals. Test changes only; no API, SDL, schema or behavior change.
   [Migration](../../MIGRATION.md#03252-order-a-timing-dependent-hook-test-1536) ·
   [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0440-to-0441-order-a-timing-dependent-restore-test-1536)
+
+### workspace-2026.12.13.1
+
+Commit `501bffe8b676` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.13.1)
+
+Packages (changed in bold): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.405.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.1**.
 
 - **No action** (AI 0.405.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
   refs #506). Decomposes four more oversized internal modules
