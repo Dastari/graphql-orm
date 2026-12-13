@@ -63,8 +63,9 @@ and RLS remain authoritative after router preflight.
 - Cached operations are bounded by entry count and by an
   [estimated size](configuration.md#memory-for-cached-operations).
 - An [unexpected panic](operations.md#unexpected-panics) ends the request or
-  WebSocket operation that caused it, not the connection, and is logged without
-  its message.
+  WebSocket operation that caused it, and is logged without its message.
+- The router closes an HTTP connection when it answers [before it has read the
+  request body](operations.md#connections-after-an-early-answer).
 - Subscriptions run only through the public `graphql-transport-ws` gateway,
   which requires a bearer, ends the connection at credential expiry, limits
   connection attempts and signals continuity loss. Authenticated connection

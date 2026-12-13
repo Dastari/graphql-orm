@@ -189,7 +189,7 @@ async fn run_wire_app() {
                     }),
                 );
             });
-        ntex::service::apply(crate::containment::PanicContainment, app.finish())
+        ntex::service::apply(crate::containment::OutermostLayer, app.finish())
     })
     .workers(1)
     .listen(listener)
@@ -595,6 +595,10 @@ fn a_panicked_websocket_operation_keeps_its_connection() {
         assert_eq!(result["payload"]["data"]["product"]["name"], "desk");
         socket.wait_for_operation_message(id, "complete");
     }
+    socket.close();
+
+    let mut socket = TestWebSocket::connect(router.address);
+    socket.connection_init();
     // A subscription that fails this way must not tell the client to retry.
     socket.subscribe("failing", &panicking_subscription);
     assert_internal_error(&socket.wait_for_operation_message("failing", "error"));
@@ -662,6 +666,73 @@ fn a_panicked_websocket_operation_spares_operations_in_progress() {
     products.wait_for_streams(1);
     drop(socket);
     products.wait_for_streams(0);
+    router.stop();
+}
+
+#[test]
+fn a_connection_whose_operations_keep_panicking_is_closed() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let temp = TemporaryConfig::new();
+    let mut router = TestRouter::spawn(&temp, products.endpoint(), reviews.endpoint());
+    router.wait_until_ready();
+    let panicking = format!("query {PANICKING_OPERATION} {{ product(id: \"p1\") {{ name }} }}");
+
+    let mut socket = TestWebSocket::connect(router.address);
+    socket.connection_init();
+    for _ in 0..3 {
+        socket.subscribe("panicked", &panicking);
+        assert_internal_error(&socket.wait_for_operation_message("panicked", "error"));
+    }
+    socket.subscribe("panicked", &panicking);
+    assert_eq!(socket.wait_for_close(), 1011);
+
+    let mut socket = TestWebSocket::connect(router.address);
+    socket.connection_init();
+    router.stop();
+}
+
+#[test]
+fn a_closed_connection_leaves_no_transport_behind() {
+    const ROUNDS: usize = 8;
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let temp = TemporaryConfig::new();
+    let mut router = TestRouter::spawn(&temp, products.endpoint(), reviews.endpoint());
+    router.wait_until_ready();
+    let round = |subscribed: bool| {
+        let mut socket = TestWebSocket::connect(router.address);
+        socket.connection_init();
+        if subscribed {
+            socket.subscribe("live", "subscription { productChanged(id: \"p1\") { id } }");
+            socket.wait_for_operation_message("live", "next");
+        }
+        socket.subscribe("slow", "query { product(id: \"slow\") { name } }");
+        products.wait_for_slow_request();
+        socket.subscribe(
+            "panicked",
+            &format!("query {PANICKING_OPERATION} {{ product(id: \"p1\") {{ name }} }}"),
+        );
+        assert_internal_error(&socket.wait_for_operation_message("panicked", "error"));
+        products.release_slow_request();
+        socket.wait_for_operation_message("slow", "complete");
+        drop(socket);
+    };
+    round(true);
+    let before = router.open_descriptors();
+    for index in 0..ROUNDS {
+        round(index % 2 == 0);
+    }
+    products.wait_for_streams(0);
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    while router.open_descriptors() > before {
+        assert!(
+            Instant::now() < deadline,
+            "{before} descriptors became {}",
+            router.open_descriptors()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
     router.stop();
 }
 
@@ -824,6 +895,12 @@ impl TestRouter {
         serde_json::from_slice(&response.body).expect("response JSON")
     }
 
+    fn open_descriptors(&self) -> usize {
+        let child = self.child.lock().unwrap();
+        let pid = child.as_ref().expect("running router child").id();
+        fs::read_dir(format!("/proc/{pid}/fd")).unwrap().count()
+    }
+
     fn stop(&mut self) {
         if let Some(mut child) = self.child.lock().unwrap().take() {
             let _ = child.kill();
@@ -926,6 +1003,15 @@ impl TestWebSocket {
         let _ = write_masked_frame(&mut self.stream, 0x8, &1000_u16.to_be_bytes());
     }
 
+    fn wait_for_close(&mut self) -> u16 {
+        loop {
+            let (opcode, payload) = read_unmasked_frame(&mut self.stream).expect("WS frame");
+            if opcode == 0x8 {
+                return u16::from_be_bytes([payload[0], payload[1]]);
+            }
+        }
+    }
+
     fn next_message(&mut self) -> Value {
         loop {
             let (opcode, payload) = read_unmasked_frame(&mut self.stream).expect("WS frame");
@@ -1025,6 +1111,8 @@ impl SlowGate {
         while !guard.1 {
             guard = self.condvar.wait(guard).unwrap();
         }
+        *guard = (false, false);
+        self.condvar.notify_all();
     }
 
     fn wait_for_request(&self) {
@@ -1040,6 +1128,10 @@ impl SlowGate {
         let mut guard = self.state.lock().unwrap();
         guard.1 = true;
         self.condvar.notify_all();
+        // The gate can be used again once the request has passed.
+        while guard.0 {
+            guard = self.condvar.wait(guard).unwrap();
+        }
     }
 }
 

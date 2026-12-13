@@ -12,17 +12,23 @@ supersedes: []
 
 ## Unreleased - 0.37.2
 
-- **No action (#1538).** No API, configuration or wire-format change. Upgrading
-  is recommended for every router deployment.
+- **No action (#1538).** No API, configuration or message-format change.
+  Upgrading is recommended for every router deployment.
+  - The router now closes the HTTP connection, with `Connection: close`, when it
+    answers before it has read the request body. Clients open a new connection
+    for their next request. Connections whose request body was read stay open.
   - Bounds the memory for cached operations by size as well as by count. The
     caches still keep up to 1,000 entries each. Once they hold an estimated 512
     MiB together, the router removes the largest entries and logs a warning.
   - Contains unexpected panics. The request or WebSocket operation that failed
-    receives a generic `INTERNAL_SERVER_ERROR`, its connection stays open, and
-    its slots are released. The log names the stage that failed, without the
-    panic message.
+    receives a generic `INTERNAL_SERVER_ERROR`, and its slots are released. The
+    log names the stage that failed, without the panic message. A WebSocket
+    connection closes with `1011` after repeated failures.
   - The `graphql-orm-router` executable reports a panic by its source location
-    only, because a panic message can quote request contents.
+    only, because a panic message can quote request contents. It also keeps
+    running when its standard output or standard error is closed.
+  - The WebSocket gateway closes its private connection within a short time after
+    the client has left.
   - Documents how to choose `maxFields` and `maxDepth`, and the larger stack that
     an unoptimized build needs.
   [Migration](MIGRATION.md#0371-to-0372-bound-cache-memory-and-contain-panics)

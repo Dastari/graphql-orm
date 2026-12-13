@@ -10,8 +10,9 @@ supersedes: []
 
 # graphql-orm-router
 
-Version 0.37.2 bounds the memory for cached operations by size, and contains an
-unexpected panic to the request or WebSocket operation that caused it. It needs
+Version 0.37.2 bounds the memory for cached operations by size, contains an
+unexpected panic to the request or WebSocket operation that caused it, and closes
+the HTTP connection when it answers before it has read the request body. It needs
 no configuration. Upgrading is recommended for every router deployment. See
 [MIGRATION.md](MIGRATION.md#0371-to-0372-bound-cache-memory-and-contain-panics).
 

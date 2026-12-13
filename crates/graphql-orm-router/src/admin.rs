@@ -306,7 +306,7 @@ pub(crate) fn build_admin_server(
             .service(web::resource("/_router/subgraphs/{name}").route(
                 web::delete().to(move |request| removal_handler(request, removal_runtime.clone())),
             ));
-        hive_router::ntex::service::apply(crate::containment::PanicContainment, app.finish())
+        hive_router::ntex::service::apply(crate::containment::OutermostLayer, app.finish())
     })
     .shutdown_timeout(hive_router::ntex::time::Seconds(shutdown_timeout));
     #[cfg(target_family = "unix")]

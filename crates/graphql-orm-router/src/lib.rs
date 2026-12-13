@@ -34,6 +34,7 @@ mod network;
 mod node_lookup;
 mod outcome;
 mod persisted;
+mod request_body;
 mod server;
 mod subgraph_errors;
 mod subscription_continuity;

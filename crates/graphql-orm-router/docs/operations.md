@@ -167,7 +167,8 @@ is not supported; requests without the supported subprotocol close with 4406.
   past its maximum staleness. Subscriptions end; retry operations after backoff
   on the same connection once the catalogue recovers.
 - `INTERNAL_SERVER_ERROR`: the operation failed unexpectedly. The connection
-  remains usable. Do not repeat a mutation before you have checked its effect.
+  remains usable unless it closes with `1011`. Do not repeat a mutation before
+  you have checked its effect.
 - `SERVICE_UNAVAILABLE` or `1011`: back off, query authoritative state, and
   reconnect. Missed events are not replayed.
 
@@ -313,13 +314,18 @@ A panic is a defect, in the router, in its engine or in code the host supplies.
 The router contains it as follows:
 
 - **HTTP request:** the client receives 500 with the code
-  `INTERNAL_SERVER_ERROR`, and the connection stays open. A response that is
-  already being sent ends early instead.
+  `INTERNAL_SERVER_ERROR`. The connection closes if the router had not read the
+  whole request body, as for [any other early
+  answer](#connections-after-an-early-answer). A response that is already being
+  sent ends early instead.
 - **WebSocket operation:** the client receives an `error` or `next` message with
-  the same code, and the connection stays open. The answer can take some seconds
-  while other operations run on the connection. If the private connection to the
-  engine is lost, the router opens another one. Subscriptions on it then end with
-  `SUBSCRIPTION_CONTINUITY_LOST`.
+  the same code. The answer can take about 10 seconds while other operations run
+  on the connection. A failure while the engine handles one event of a
+  subscription can end that subscription with a normal `complete` instead.
+- **The gateway's private connection to the engine:** if it is lost, its
+  subscriptions end with `SUBSCRIPTION_CONTINUITY_LOST` and the router opens
+  another one. After repeated failures the WebSocket connection closes with
+  `1011`, and the client should connect again.
 - **Authentication or supervision of a WebSocket connection:** the connection
   closes with `1011`, because its authority can no longer be checked.
 - **Background work:** the refresh of schemas or keys is tried again at its next
@@ -339,16 +345,23 @@ Some limits remain:
 - A binary built with `panic = "abort"` ends at the first panic.
 - A stack overflow or an exhausted memory limit is not a panic and ends the
   process.
-- When the private connection to the engine is lost, an upstream subscription
-  stream it carried can stay open until the subgraph ends it.
 
 ### Unoptimized builds
 
-Use release builds for every deployment that others can reach. An unoptimized
-build needs several times as much stack for the same operation. Deeply nested
-operations within the limits can exhaust the default of 2 MiB for each thread,
-which ends the process. For local work with such operations, set
-`RUST_MIN_STACK=16777216` in the environment of the router.
+Use release builds for every deployment. An unoptimized build needs a larger
+stack. For local work, set `RUST_MIN_STACK=16777216`.
+
+## Connections after an early answer
+
+The router closes an HTTP connection when it answers before it has read the
+request body, for example when it refuses the method, the credentials or the
+size of a request. The answer then has the header `Connection: close`, and the
+client sends its next request on a new connection. The same applies to a refused
+WebSocket upgrade and to the administrative listener.
+
+A small rest of the body is read first, so that the client can still receive the
+answer. A connection whose request had no body, or whose body was read, stays
+open.
 
 ## Shutdown
 

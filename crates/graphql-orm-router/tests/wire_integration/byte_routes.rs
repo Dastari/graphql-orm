@@ -96,9 +96,9 @@ pub(super) async fn run_child() {
 }
 
 /// Disposable subgraphs, byte upstream, and router child for one test.
-struct Fixture {
-    router: TestRouter,
-    admin: SocketAddr,
+pub(super) struct Fixture {
+    pub(super) router: TestRouter,
+    pub(super) admin: SocketAddr,
     upstream: ByteUpstream,
     _down: ByteUpstream,
     _subgraphs: (LoopbackSubgraph, LoopbackSubgraph),
@@ -107,7 +107,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn start() -> Self {
+    pub(super) fn start() -> Self {
         let products = LoopbackSubgraph::start(SubgraphKind::Products);
         let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
         let products_sdl = LoopbackSdl::start(PRODUCTS_V1);

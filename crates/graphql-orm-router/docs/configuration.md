@@ -606,9 +606,10 @@ With 1,000 distinct operations of one kind, a release build took:
 Neither reaches the budget. Plan the memory of a deployment with these points in
 mind:
 
-- The sizes are estimates. The process can hold up to about twice as much for
-  cached operations, because the allocator cannot return all the memory between
-  values that stay.
+- The sizes are estimates. They include the enum values and type names that a
+  cached operation keeps from the schema. The process can still hold more than
+  the estimate, usually less than twice as much, because the allocator cannot
+  return all the memory between values that stay.
 - The router measures new entries every 100 milliseconds, so the caches can
   exceed the budget for that long.
 - Requests in progress need memory of their own, which the budget does not

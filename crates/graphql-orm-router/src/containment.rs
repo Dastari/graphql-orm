@@ -1,9 +1,8 @@
 //! Contains panics to the request or WebSocket operation that caused them.
 //!
-//! A panic that unwinds out of a request handler would end the connection task
-//! that runs it, and with it every other request on that connection. These
-//! helpers turn it into the same generic internal error that clients get for
-//! any other unexpected failure.
+//! A panic that unwinds out of a request handler would end the task that runs
+//! the whole connection. These helpers turn it into the same generic internal
+//! error that clients get for any other unexpected failure.
 //!
 //! The log entry names the stage only. A panic message can quote a document, a
 //! variable or a credential, so it is never logged here. The process-wide panic
@@ -17,11 +16,13 @@ use hive_router::{
     http::StatusCode,
     ntex::{
         SharedCfg,
-        http::{Request, Response},
+        http::{ConnectionType, Request, Response},
         service::{Middleware, Service, ServiceCtx},
         web,
     },
 };
+
+use crate::request_body::RequestBody;
 
 /// Message and code of the error that replaces the result of a panicked
 /// request.
@@ -61,26 +62,28 @@ pub(crate) fn contain_now<T>(stage: &'static str, work: impl FnOnce() -> T) -> O
     }
 }
 
-/// Answers a panicked HTTP request with a generic internal error.
+/// The outermost layer of a listener. It answers a panicked request with a
+/// generic internal error, and closes the connection after any answer that was
+/// made before the request body was read ([`RequestBody`]).
 ///
 /// This wraps the whole application, including its routing and middleware, and
 /// works on plain HTTP requests because the inner request no longer exists
 /// after unwinding.
-pub(crate) struct PanicContainment;
+pub(crate) struct OutermostLayer;
 
-impl<S> Middleware<S, SharedCfg> for PanicContainment {
-    type Service = PanicContainmentService<S>;
+impl<S> Middleware<S, SharedCfg> for OutermostLayer {
+    type Service = OutermostLayerService<S>;
 
     fn create(&self, service: S, _cfg: SharedCfg) -> Self::Service {
-        PanicContainmentService { service }
+        OutermostLayerService { service }
     }
 }
 
-pub(crate) struct PanicContainmentService<S> {
+pub(crate) struct OutermostLayerService<S> {
     service: S,
 }
 
-impl<S> PanicContainmentService<S>
+impl<S> OutermostLayerService<S>
 where
     S: Service<Request, Response = web::WebResponse, Error = web::Error>,
 {
@@ -97,7 +100,7 @@ where
     }
 }
 
-impl<S> Service<Request> for PanicContainmentService<S>
+impl<S> Service<Request> for OutermostLayerService<S>
 where
     S: Service<Request, Response = web::WebResponse, Error = web::Error>,
 {
@@ -108,13 +111,22 @@ where
 
     async fn call(
         &self,
-        request: Request,
+        mut request: Request,
         ctx: ServiceCtx<'_, Self>,
     ) -> Result<Self::Response, Self::Error> {
-        match contain("HTTP request", self.handle(request, &ctx)).await {
-            Some(result) => result.map(Into::into),
-            None => Ok(internal_error_response()),
+        let body = RequestBody::watch(&mut request);
+        let mut response: Response = match contain("HTTP request", self.handle(request, &ctx)).await
+        {
+            // The connection closes after an error from here in any case.
+            Some(result) => result?.into(),
+            None => internal_error_response(),
+        };
+        if !body.finish(response.status()).await {
+            response
+                .head_mut()
+                .set_connection_type(ConnectionType::Close);
         }
+        Ok(response)
     }
 }
 

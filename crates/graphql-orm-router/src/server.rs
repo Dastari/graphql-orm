@@ -49,7 +49,7 @@ use serde_json::json;
 
 use crate::auth::VariableResolution;
 use crate::cache_memory::CacheMemory;
-use crate::containment::{INTERNAL_ERROR, PanicContainment, contain, contain_now};
+use crate::containment::{INTERNAL_ERROR, OutermostLayer, contain, contain_now};
 use crate::document_limits::{DocumentLimits, DocumentRefusal, DocumentSchema, ErrorLimit};
 use crate::{
     AuthenticatedPrincipal, AuthenticationProvider, RouterConfig, RouterError, RouterErrorKind,
@@ -605,7 +605,7 @@ impl PreparedRouter {
                         }
                         hive_router::configure_ntex_app(routes, &paths, None);
                     });
-            apply(PanicContainment, app.finish())
+            apply(OutermostLayer, app.finish())
         })
         .shutdown_timeout(graceful_shutdown_timeout);
         #[cfg(target_family = "unix")]

@@ -27,7 +27,7 @@ use std::{
 use futures::FutureExt as _;
 use hive_router::{
     RouterSharedState, SchemaState,
-    executor::projection::plan::{Condition, ProjectionPlan},
+    executor::projection::plan::{Condition, Guard, ProjectionPlan, Range},
     graphql_tools::{
         parser::query::{
             Definition, Directive, Document, OperationDefinition, Selection, SelectionSet, Value,
@@ -372,32 +372,65 @@ fn structure_bytes(value: &impl Serialize) -> usize {
 }
 
 /// Estimates the response projection of an operation. It can list far more
-/// fields than the normalized operation, because it is built first.
+/// fields than the normalized operation, because it is built first. It also keeps
+/// the values of the enums and the types of the abstract types it selects.
 fn projection_bytes(projection: &ProjectionPlan) -> usize {
-    let mut bytes = 0;
-    let mut conditions = HashSet::new();
+    // Every table that grows with the operation counts twice, because it doubles
+    // as it grows and leaves about its own size in holes.
+    let mut tables = 0;
+    // Names, and the sets of names that come from the schema.
+    let mut text = 0;
+    let (mut guards, mut sets) = (HashSet::new(), HashSet::new());
+    let (mut conditions, mut names) = (HashSet::new(), HashSet::new());
+    let mut set_bytes = |set| {
+        if !sets.insert(set) {
+            return 0;
+        }
+        let members = projection.members(set);
+        let new = members.iter().filter(|name| names.insert(**name));
+        let new = new.map(|name| size_of::<Range>() + projection.text(*name).len());
+        size_of::<Range>() + size_of_val(members) + new.sum::<usize>()
+    };
     let mut pending = vec![projection.root_fields()];
     while let Some(fields) = pending.pop() {
         for field in fields {
-            // Twice, because the table doubles as it grows and leaves about its
-            // own size in holes. Repeated names count more than once.
-            bytes += 2 * size_of_val(field) + projection.response_key(field).len();
+            // Repeated names count more than once.
+            text += projection.response_key(field).len();
+            tables += size_of_val(field);
             if field.has_children() {
                 pending.push(projection.fields(field.children));
             }
+            let mut field_guards = Vec::from_iter(field.parent_guard);
             let mut tests = Vec::from_iter(field.condition);
             while let Some(id) = tests.pop() {
-                if conditions.insert(id) {
-                    let condition = projection.condition(id);
-                    bytes += 2 * size_of_val(&condition);
-                    if let Condition::And(left, right) | Condition::Or(left, right) = condition {
+                if !conditions.insert(id) {
+                    continue;
+                }
+                let condition = projection.condition(id);
+                tables += size_of_val(&condition);
+                match condition {
+                    Condition::And(left, right) | Condition::Or(left, right) => {
                         tests.extend([left, right]);
+                    }
+                    Condition::EnumValues(values) => text += set_bytes(values),
+                    Condition::ParentType(guard) | Condition::FieldType(guard) => {
+                        field_guards.push(guard);
+                    }
+                    Condition::Include(_) | Condition::Skip(_) => {}
+                }
+            }
+            for guard in field_guards {
+                if guards.insert(guard) {
+                    let guard = projection.guard(guard);
+                    tables += size_of_val(&guard);
+                    if let Guard::Set(types) = guard {
+                        text += set_bytes(types);
                     }
                 }
             }
         }
     }
-    bytes
+    2 * tables + text
 }
 
 /// Estimates a cached document: its syntax tree and the text Hive keeps of it.
@@ -499,5 +532,64 @@ fn value_bytes(value: &Value<'static, String>) -> usize {
         Value::List(values) => list_bytes(values) + values.iter().map(value_bytes).sum::<usize>(),
         Value::Object(fields) => arguments_bytes(fields),
         Value::Int(_) | Value::Float(_) | Value::Boolean(_) | Value::Null => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hive_router::{
+        executor::introspection::schema::SchemaWithMetadata,
+        query_planner::{
+            ast::normalization::normalize_operation,
+            consumer_schema::ConsumerSchema,
+            state::supergraph_state::SupergraphState,
+            utils::parsing::{parse_operation, parse_schema},
+        },
+    };
+
+    use super::*;
+
+    const NAMES: usize = 50;
+
+    fn projection(sdl: &str, query: &str) -> usize {
+        let schema = parse_schema(sdl);
+        let metadata = ConsumerSchema::new_from_supergraph(&schema).schema_metadata();
+        let operation = parse_operation(query);
+        let operation =
+            normalize_operation(&SupergraphState::new(&schema), &operation, None).unwrap();
+        let (_, plan) = ProjectionPlan::from_operation(operation.executable_operation(), &metadata);
+        projection_bytes(&plan)
+    }
+
+    #[test]
+    fn a_selected_enum_counts_all_its_values() {
+        let values = (0..NAMES)
+            .map(|value| format!("VALUE_{value:03} "))
+            .collect::<String>();
+        let sdl = format!(
+            "type Query {{ few: Few, many: Many, other: Many }} \
+             enum Few {{ VALUE_000 }} enum Many {{ {values} }}"
+        );
+        let few = projection(&sdl, "{ few }");
+        let many = projection(&sdl, "{ many }");
+        assert!(many > few + NAMES * "VALUE_000".len(), "{few} {many}");
+        // The same set is stored once, however many fields select it.
+        let both = projection(&sdl, "{ many other }");
+        assert!(both < many + few, "{few} {many} {both}");
+    }
+
+    #[test]
+    fn a_selected_abstract_type_counts_all_its_types() {
+        let types = (0..NAMES)
+            .map(|index| format!("type Member{index:03} implements Many {{ id: ID }} "))
+            .collect::<String>();
+        let sdl = format!(
+            "type Query {{ few: Few, many: Many }} \
+             interface Few {{ id: ID }} interface Many {{ id: ID }} \
+             type Single implements Few {{ id: ID }} {types}"
+        );
+        let few = projection(&sdl, "{ few { id } }");
+        let many = projection(&sdl, "{ many { id } }");
+        assert!(many > few + NAMES * "Member000".len(), "{few} {many}");
     }
 }

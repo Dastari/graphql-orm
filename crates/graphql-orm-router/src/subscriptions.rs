@@ -846,15 +846,10 @@ impl ConnectionState {
         }
         self.phase = ConnectionPhase::Closed;
         self.pending_subscribes.clear();
-        let Recovery { stalled, .. } = std::mem::take(&mut self.recovery);
-        let open = if stalled {
-            self.internal_to_public.keys().cloned().collect()
-        } else {
-            Vec::new()
-        };
+        self.recovery = Recovery::default();
         self.gateway.remove_operations(self.operations.len());
         self.operations.clear();
-        self.internal_to_public.clear();
+        let open = self.internal_to_public.drain().map(|(id, _)| id).collect();
         self.permit.take();
         ConnectionTermination {
             first: true,

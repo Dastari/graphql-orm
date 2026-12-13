@@ -12,7 +12,7 @@ supersedes: []
 
 ## 0.37.1 to 0.37.2: bound cache memory and contain panics
 
-**No action.** The release has no API, configuration or wire-format change, and
+**No action.** The release has no API, configuration or message-format change, and
 accepts the same operations as 0.37.1. Refresh the consumer lockfile with
 `graphql-orm-router` `0.37.2`. Upgrading is recommended for every router
 deployment.
@@ -27,14 +27,22 @@ What an operator can newly meet:
   operation failed with a panic. Report it with the event's `stage`. See
   [unexpected panics](docs/operations.md#unexpected-panics).
 
-What a client can newly meet, only after such a panic:
+What a client can newly meet:
+
+- **The connection closes after an early answer.** The router now closes the HTTP
+  connection, with the header `Connection: close`, when it answers before it has
+  read the request body. HTTP clients handle this themselves and open a new
+  connection. Connections whose request body was read stay open. See
+  [connections after an early answer](docs/operations.md#connections-after-an-early-answer).
+
+What a client can newly meet only after such a panic:
 
 - An HTTP request is answered with 500 and the code `INTERNAL_SERVER_ERROR`. The
   connection used to close without an answer.
-- A WebSocket operation ends with the same code, and its connection stays open.
-  Other subscriptions on the connection can end with
-  `SUBSCRIPTION_CONTINUITY_LOST`, and other operations in progress with
-  `INTERNAL_SERVER_ERROR`.
+- A WebSocket operation ends with the same code. Other subscriptions on the
+  connection can end with `SUBSCRIPTION_CONTINUITY_LOST`, and other operations in
+  progress with `INTERNAL_SERVER_ERROR`. After repeated failures the connection
+  closes with `1011`.
 
 A host that embeds the crate keeps its own panic hook, which still receives the
 original panic message. Panics cannot be contained in a binary built with

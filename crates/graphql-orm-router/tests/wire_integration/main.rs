@@ -43,6 +43,7 @@ use graphql_orm_router::{
 };
 
 mod byte_routes;
+mod early_answers;
 
 /// Wire-level protocol boundary for internal persisted subscription frames (64 KiB).
 const INTERNAL_FRAME_BYTES: usize = 64 * 1024;

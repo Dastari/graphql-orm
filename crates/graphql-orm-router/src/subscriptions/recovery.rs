@@ -1,15 +1,9 @@
 //! Keeps a public WebSocket usable after an operation panicked.
 //!
 //! The gateway forwards operations over one private WebSocket to Hive, whose
-//! message handler this crate cannot wrap. Where a panic in Hive ends up
-//! depends on what else runs on the private connection:
-//!
-//! * If nothing else is in progress, it ends the private connection. The
-//!   gateway answers every operation that was using it and connects again
-//!   ([`replace_private_connection`]).
-//! * Otherwise only the operation ends, without any answer. The gateway finds
-//!   it by watching the request identifiers Hive holds for each operation
-//!   ([`answer_vanished_operations`]).
+//! message handler this crate cannot wrap. A panic there either ends the private
+//! connection, which [`replace_private_connection`] handles, or only the
+//! operation, which [`answer_vanished_operations`] handles.
 //!
 //! Panics in the gateway's own code are contained where they happen.
 
@@ -35,6 +29,11 @@ pub(super) const VANISHED_OPERATION_CHECK: Duration = if cfg!(test) {
     Duration::from_secs(5)
 };
 
+/// How often a connection replaces its private transport. One that keeps
+/// failing is closed, so that its client connects again under the limits for
+/// new connections.
+const MAX_REPLACEMENTS: u32 = 3;
+
 /// Lives as long as Hive works on one operation.
 pub(crate) type OperationLife = std::sync::Weak<RequestIdentifiers>;
 
@@ -50,9 +49,8 @@ pub(super) struct Recovery {
     probe: Option<Probe>,
     /// The last operation sent over an earlier private connection.
     replaced_after: u64,
-    /// Hive's side can no longer shut the private connection down by itself,
-    /// because an operation on it never finished.
-    pub(super) stalled: bool,
+    /// How many private connections were replaced.
+    replacements: u32,
 }
 
 /// Operations that Hive has stopped working on while the gateway still waits
@@ -66,20 +64,23 @@ struct Probe {
 /// The private side of a connection that is being closed.
 pub(super) struct PrivateSink {
     pub(super) sink: ws::WsSink,
-    /// Operations to end first, because Hive will not do so itself.
+    /// Operations that were still in progress.
     pub(super) open: Vec<String>,
 }
 
 impl ControlSink for PrivateSink {
-    async fn send_control(&self, message: ws::Message) -> bool {
+    /// Ends the open operations and then the transport, without a close
+    /// message. After such a message Hive stops reading and waits for all its
+    /// operations, so one that panicked would keep the transport open.
+    async fn send_control(&self, _close: ws::Message) -> bool {
+        let mut sent = true;
         for internal_id in &self.open {
             let complete = json!({"id": internal_id, "type": "complete"});
             let complete = ws::Message::Text(complete.to_string().into());
-            if !self.sink.send_control(complete).await {
-                return false;
-            }
+            sent &= self.sink.send_control(complete).await;
         }
-        self.sink.send_control(message).await
+        self.sink.io().close();
+        sent
     }
 }
 
@@ -208,7 +209,6 @@ pub(super) async fn answer_vanished_operations(
                     vanished.push(id);
                 }
             }
-            state.recovery.stalled |= !vanished.is_empty();
         }
         let mut ask = false;
         if state.recovery.probe.is_none() {
@@ -256,7 +256,10 @@ pub(super) async fn replace_private_connection(
     let (gateway, bearer, answers) = {
         let mut state = state.borrow_mut();
         let given = state.next_operation;
-        if state.phase != ConnectionPhase::Ready || given == state.recovery.replaced_after {
+        if state.phase != ConnectionPhase::Ready
+            || given == state.recovery.replaced_after
+            || state.recovery.replacements == MAX_REPLACEMENTS
+        {
             return false;
         }
         let Some(bearer) = state.recovery.bearer.clone() else {
@@ -281,8 +284,8 @@ pub(super) async fn replace_private_connection(
         }
         state.internal_sink = None;
         state.recovery.probe = None;
-        state.recovery.stalled = false;
         state.recovery.replaced_after = given;
+        state.recovery.replacements += 1;
         (state.gateway.clone(), bearer, answers)
     };
     hive_router::tracing::error!(
