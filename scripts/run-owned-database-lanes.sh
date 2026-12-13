@@ -295,6 +295,8 @@ run_ai_postgres() {
 run_ai_parity() {
   local backend=$1
   cargo test -p graphql-orm-ai --locked --no-default-features \
+    --features "${backend},provider-openai" --test schema_module -- --test-threads=1
+  cargo test -p graphql-orm-ai --locked --no-default-features \
     --features "${backend},provider-openai" --test durable_parity -- --test-threads=1
   scripts/run-filtered-cargo-test.sh -p graphql-orm-ai --locked --no-default-features \
     --features "${backend},provider-openai" --lib backup_identity::tests:: -- --test-threads=1

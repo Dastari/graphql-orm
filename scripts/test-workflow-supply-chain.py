@@ -422,6 +422,21 @@ default = [
                   "cargo test -p graphql-orm-macros\n")
         self.assertReported("missing locked macros test")
 
+    def test_ai_parity_lane_must_run_schema_module_tests(self):
+        self.edit(
+            "scripts/run-owned-database-lanes.sh",
+            '  cargo test -p graphql-orm-ai --locked --no-default-features \\\n'
+            '    --features "${backend},provider-openai" --test schema_module -- --test-threads=1\n',
+            "",
+        )
+        self.assertReported("run_ai_parity is missing required AI parity test")
+
+    def test_ai_parity_lanes_must_route_postgres_and_mssql_through_run_ai_parity(self):
+        self.edit("scripts/run-owned-database-lanes.sh", "  run_ai_parity postgres\n", "")
+        self.assertReported("run_ai_postgres must invoke run_ai_parity postgres")
+        self.edit("scripts/run-owned-database-lanes.sh", "  ai-mssql) run_ai_parity mssql ;;\n", "  ai-mssql) true ;;\n")
+        self.assertReported("ai-mssql lane must invoke run_ai_parity mssql")
+
     def test_samba_image_must_be_digest_pinned(self):
         # The #495 regression: the SMB fixture pulled a floating tag.
         path = self.root / "crates/graphql-orm-storage/tests/samba/run.sh"
