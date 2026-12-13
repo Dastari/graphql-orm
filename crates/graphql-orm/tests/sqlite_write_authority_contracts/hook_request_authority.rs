@@ -121,6 +121,9 @@ struct Observed {
     deferred_admitted: Vec<bool>,
     /// Handles the hook kept past its invocation.
     kept: Vec<Database>,
+    /// Signalled when a `Cleanup::Hang` hook has reached the point where it
+    /// hangs.
+    hanging: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -210,11 +213,11 @@ impl MutationHook for CleanupHook {
                 ]
             };
             if self.cleanup == Cleanup::Hang {
-                self.observed
-                    .lock()
-                    .unwrap()
-                    .kept
-                    .extend(reachable(hook_ctx));
+                {
+                    let mut observed = self.observed.lock().unwrap();
+                    observed.kept.extend(reachable(hook_ctx));
+                    observed.hanging.notify_one();
+                }
                 graphql_orm::futures::future::pending::<()>().await;
             }
             if self.cleanup == Cleanup::Probe {
@@ -962,12 +965,18 @@ async fn a_repository_write_gives_its_hook_no_request_authority() {
 async fn an_abandoned_hook_invocation_leaves_no_authority_behind() {
     let fixture = setup(Policy::Explicit, true, Cleanup::Hang).await;
     let db = fixture.db.clone();
-    let request = tokio::time::timeout(
-        std::time::Duration::from_millis(200),
-        delete_order(&db, subject(&["lines.write"])),
-    )
-    .await;
-    assert!(request.is_err(), "the hook never completes");
+    let hanging = fixture.observed.lock().unwrap().hanging.clone();
+    // Drop the request only once its hook is hanging. The deadline only stops a
+    // hung test run.
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        tokio::select! {
+            biased;
+            _ = delete_order(&db, subject(&["lines.write"])) => panic!("the hook never completes"),
+            () = hanging.notified() => {}
+        }
+    })
+    .await
+    .expect("the request reaches the hanging hook");
     let kept = fixture.observed.lock().unwrap().kept.clone();
     assert_eq!(kept.len(), 2);
     for kept in &kept {

@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.325.2 stays aligned with
+[ORM 0.325.2](../../MIGRATION.md#03252-order-a-timing-dependent-hook-test-1536)
+(#1536; no macro change).
+
 Version 0.325.1 stays aligned with
 [ORM 0.325.1](../../MIGRATION.md#03251-document-database-client-tls-key-exchange-1467)
 for the database client TLS key-exchange documentation (#1467; no macro change).
