@@ -3,12 +3,43 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.330.0: opt-in hybrid post-quantum TLS for PostgreSQL (#1467)
+
+**No action.** The default features and every existing feature selection keep their
+dependencies, TLS provider and behavior. No API, SDL, schema or database migration
+is involved. `graphql-orm-ai` 0.411.0, `graphql-orm-ai-harnesses` 0.9.0 and
+`graphql-orm-backup` 0.45.0 forward the new selection.
+
+The new `postgres-hybrid-tls` feature is the `postgres` backend with SQLx's
+`aws-lc-rs` provider. It offers the hybrid post-quantum group `X25519MLKEM768`
+first and falls back to classical key exchange. To opt in:
+
+1. Replace `postgres` with `postgres-hybrid-tls` on `graphql-orm`, `graphql-orm-ai`
+   and `graphql-orm-ai-harnesses`, and `orm-postgres` with
+   `orm-postgres-hybrid-tls` on `graphql-orm-backup`, in every crate of the build.
+   Both selections together fail the build.
+2. In your own `sqlx` dependency, replace `runtime-tokio-rustls` with
+   `runtime-tokio`, and remove other `tls-*` features. SQLx prefers `ring` to
+   `aws-lc-rs`, so otherwise the ORM refuses to connect with
+   `Error::Configuration`.
+3. If your application builds its own `PgPool`, call
+   `graphql_orm::db::verify_postgres_hybrid_tls()` at startup. The ORM can only log
+   an error for a pool that is already open.
+4. On the server, use PostgreSQL 18 with OpenSSL 3.5 or later and put the hybrid
+   group first: `ssl_groups = 'X25519MLKEM768:X25519:prime256v1'`. Other servers
+   keep working with classical key exchange.
+
+Your own `#[cfg(feature = "postgres")]` refers to your crate's features and does
+not change. SQL Server connections are not covered; #1467 stays open for them.
+See [Database client TLS](docs/reference/graphql-orm/backends.md#database-client-tls-and-post-quantum-key-exchange)
+for verification steps and limits.
 
 ## 0.328.0: let an index supply the order of keyset reads (#1517, #1520)
 

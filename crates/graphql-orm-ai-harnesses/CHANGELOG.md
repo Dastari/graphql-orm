@@ -3,12 +3,18 @@ title: "graphql-orm-ai-harnesses changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.9.0
+
+- **No action (refs #1467):** Adds the opt-in `postgres-hybrid-tls` feature, which
+  forwards `graphql-orm-ai/postgres-hybrid-tls`. Existing features are unchanged.
+  [Migration](MIGRATION.md#090-opt-in-hybrid-post-quantum-tls-for-postgresql-1467)
 
 ## Unreleased - 0.8.0 (breaking release)
 

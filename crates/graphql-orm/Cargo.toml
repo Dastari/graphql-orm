@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm"
-version = "0.328.0"
+version = "0.330.0"
 edition = "2024"
 description = "Runtime support crate for graphql-orm-macros"
 license = "MIT"
@@ -30,9 +30,21 @@ sqlite = [
   "sqlx/sqlite",
   "sqlx/uuid",
 ]
-postgres = [
+postgres = ["_postgres", "sqlx/runtime-tokio-rustls"]
+# PostgreSQL with the rustls aws-lc-rs provider, which offers the hybrid
+# post-quantum group X25519MLKEM768 first. Select it instead of `postgres`:
+# `postgres` adds SQLx's ring provider, which SQLx prefers when both are on.
+# build.rs turns on every `feature = "postgres"` cfg for this selection.
+postgres-hybrid-tls = [
+  "_postgres",
+  "sqlx/runtime-tokio",
+  "sqlx/tls-rustls-aws-lc-rs",
+  "dep:rustls",
+  "dep:sqlx-core",
+]
+# Internal feature for the PostgreSQL backend shared by both TLS selections.
+_postgres = [
   "graphql-orm-macros/postgres",
-  "sqlx/runtime-tokio-rustls",
   "sqlx/postgres",
   "sqlx/json",
   "sqlx/rust_decimal",
@@ -83,13 +95,17 @@ futures = "0.3"
 geo = { version = "0.33", optional = true, default-features = false }
 geo-types = { version = "0.7", optional = true }
 geojson = { version = "1", optional = true, default-features = true }
-graphql-orm-macros = { path = "../graphql-orm-macros", version = "0.328.0", default-features = false }
+graphql-orm-macros = { path = "../graphql-orm-macros", version = "0.330.0", default-features = false }
 graphql-orm-operation-catalog = { workspace = true }
 rust_decimal = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"], optional = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true }
+# SQLx's own TLS handshake function. `db/postgres_hybrid_tls.rs` calls it to see
+# which key-exchange group this build's connections offer.
+sqlx-core = { version = "0.8", default-features = false, optional = true }
 tiberius = { workspace = true, optional = true }
 time = { version = "0.3.53", features = ["macros", "parsing"] }
 tokio = { version = "1", features = ["sync", "time"] }
@@ -109,6 +125,7 @@ graphql-orm-router-protocol = { workspace = true }
 time = { version = "0.3.53", features = ["serde"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "test-util"] }
 trybuild = "1"
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
 proptest = { workspace = true }
 
 [[example]]

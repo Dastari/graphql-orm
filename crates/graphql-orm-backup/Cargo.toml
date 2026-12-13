@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm-backup"
-version = "0.44.1"
+version = "0.45.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Dastari/graphql-orm"
@@ -19,12 +19,14 @@ workspace = true
 default = ["local"]
 local = ["tokio/fs", "graphql-orm-storage/local"]
 smb = ["graphql-orm-storage/smb"]
-# Select orm-sqlite or orm-postgres in applications. Using orm directly
+# Select one orm-sqlite or orm-postgres* feature in applications. Using orm directly
 # uses graphql-orm's default backend, so it is only correct when that is
 # SQLite or PostgreSQL and no other ORM backend is unified into the build.
 orm = ["dep:graphql-orm"]
 orm-sqlite = ["orm", "graphql-orm/sqlite"]
 orm-postgres = ["orm", "graphql-orm/postgres"]
+# The same adapter over graphql-orm's hybrid post-quantum TLS selection.
+orm-postgres-hybrid-tls = ["orm", "graphql-orm/postgres-hybrid-tls"]
 # Exact JSON float decoding preserves the binary identity across restore.
 canonical-journal-keys = ["serde_json/float_roundtrip"]
 

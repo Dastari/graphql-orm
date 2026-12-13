@@ -13,6 +13,10 @@ use std::sync::{Arc, RwLock};
 #[cfg(feature = "_mssql")]
 /// SQL Server connection pools, transport policy, and query notifications.
 pub mod mssql;
+#[cfg(feature = "postgres-hybrid-tls")]
+mod postgres_hybrid_tls;
+#[cfg(feature = "postgres-hybrid-tls")]
+pub use postgres_hybrid_tls::verify_postgres_hybrid_tls;
 
 #[derive(Default)]
 struct EventSenders {
@@ -399,6 +403,10 @@ impl<B: OrmBackend> Database<B> {
     }
 
     fn base(pool: B::Pool, schema_policy: SchemaPolicy) -> Self {
+        #[cfg(feature = "postgres-hybrid-tls")]
+        if B::DIALECT == crate::graphql::orm::DatabaseBackend::Postgres {
+            postgres_hybrid_tls::report_host_pool();
+        }
         Self {
             identity: HandleIdentity::fresh(),
             inner: Arc::new(DatabaseInner {
@@ -2873,7 +2881,9 @@ impl Database<crate::graphql::orm::PostgresBackend> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the URL is invalid or the pool cannot connect.
+    /// Returns an error if the URL is invalid or the pool cannot connect. With
+    /// the `postgres-hybrid-tls` feature it also refuses, before connecting, a
+    /// build whose SQLx does not offer hybrid post-quantum key exchange.
     pub async fn connect_postgres_with_options(
         database_url: impl AsRef<str>,
         options: ConnectionOptions,
@@ -2882,7 +2892,10 @@ impl Database<crate::graphql::orm::PostgresBackend> {
         if let Some(max_connections) = options.max_connections {
             pool_options = pool_options.max_connections(max_connections);
         }
-        let pool = pool_options.connect(database_url.as_ref()).await?;
+        let connect_options: sqlx::postgres::PgConnectOptions = database_url.as_ref().parse()?;
+        #[cfg(feature = "postgres-hybrid-tls")]
+        postgres_hybrid_tls::prepare(&connect_options)?;
+        let pool = pool_options.connect_with(connect_options).await?;
         Ok(Self::new(pool))
     }
 

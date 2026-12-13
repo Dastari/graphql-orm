@@ -102,6 +102,23 @@ def check():
             f"(found forbidden dependencies: {', '.join(sorted(forbidden)) or 'none'})"
         )
 
+    # SQLx prefers ring over aws-lc-rs, so the opt-in must not resolve ring itself.
+    graph = packages(
+        "-p", "graphql-orm", "--no-default-features",
+        "--features", "postgres-hybrid-tls", "-e", "normal,build", "--target", "all",
+    )
+    forbidden = {"async-native-tls", "native-tls", "openssl-sys", "ring"} & graph.keys()
+    if (
+        "sqlx-postgres" not in graph
+        or "aws-lc-rs" not in graph
+        or len(graph.get("rustls", set())) != 1
+        or forbidden
+    ):
+        errors.append(
+            "ORM postgres-hybrid-tls must resolve one rustls+aws-lc-rs stack without native TLS or ring "
+            f"(found forbidden dependencies: {', '.join(sorted(forbidden)) or 'none'})"
+        )
+
     fixture = "crates/graphql-orm-macros/fixtures/full-stack/Cargo.toml"
     graph = packages("--manifest-path", fixture, "--no-default-features", "--features", "sqlite")
     unexpected = {"sqlx-postgres", "rustls", "native-tls"} & graph.keys()

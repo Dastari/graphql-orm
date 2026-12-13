@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,6 +13,22 @@ supersedes: []
 This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
+
+## Unreleased - 0.330.0
+
+- **No action (refs #1467):** Adds the opt-in `postgres-hybrid-tls` feature:
+  the `postgres` backend with SQLx's `aws-lc-rs` TLS provider, which offers the
+  hybrid post-quantum group `X25519MLKEM768` first and falls back to classical key
+  exchange. Certificate, host name and `sslmode` handling and TLS versions are the
+  same with both selections. SQLx prefers `ring` when any crate in the build
+  enables it, so a build with both `postgres` and `postgres-hybrid-tls` fails, and
+  the ORM's connect functions refuse a build whose SQLx does not offer the hybrid
+  group first. `db::verify_postgres_hybrid_tls()` makes the same check for pools
+  that the application builds. `graphql-orm-ai` 0.411.0,
+  `graphql-orm-ai-harnesses` 0.9.0 and `graphql-orm-backup` 0.45.0 forward the
+  selection. Default features and existing selections keep their dependencies. SQL
+  Server connections are unchanged.
+  [Migration](MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467)
 
 ## Unreleased - 0.328.0
 

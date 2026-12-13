@@ -3,7 +3,7 @@ title: "Backend Features"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -27,6 +27,9 @@ Available backend features:
 - `postgres` - PostgreSQL read/write/query/migration support using SQLx's
   PostgreSQL driver, Tokio runtime, and Rustls; it does not activate
   `sqlx-sqlite`
+- `postgres-hybrid-tls` - the `postgres` backend with hybrid post-quantum TLS key
+  exchange through `aws-lc-rs`; select it
+  [instead of `postgres`](#opting-in-on-postgresql)
 - `mssql` - Microsoft SQL Server reads and deliberate external-schema DML
   through Tiberius with native TLS; compatibility constructors remain physically
   read-only, and the feature activates neither SQLx SQLite nor SQLx PostgreSQL
@@ -87,49 +90,109 @@ generated repository helpers and runtime query APIs now return `graphql_orm::Res
 
 ## Database client TLS and post-quantum key exchange
 
-Rustls database client connections from `graphql-orm` (`postgres` and
-`mssql-rustls`) use **classical TLS key exchange only** and do not negotiate
-the hybrid post-quantum `X25519MLKEM768` group, while `mssql` (`native-tls`)
-leaves group selection to the platform TLS library and is neither configured
-nor tested for `X25519MLKEM768` by `graphql-orm`:
+By default, rustls database connections from `graphql-orm` use **classical TLS
+key exchange only**. PostgreSQL connections can opt in to the hybrid
+post-quantum group `X25519MLKEM768`:
 
-| Feature | TLS stack | Locked crates | Hybrid `X25519MLKEM768` |
-| --- | --- | --- | --- |
-| `postgres` | SQLx rustls, `ring` provider (`sqlx/runtime-tokio-rustls`) | `sqlx` 0.8.6 | No |
-| `mssql-rustls` | Tiberius rustls, `ring`-only provider | `tiberius` 0.12.4 (workspace fork) | No |
-| `mssql` | Platform native TLS (`native-tls`) | `tiberius` 0.12.4 (workspace fork) | Not configured by `graphql-orm` |
-| `sqlite` | No network transport | n/a | n/a |
+| Feature | TLS stack | Hybrid `X25519MLKEM768` |
+| --- | --- | --- |
+| `postgres` | SQLx 0.8.6 rustls, `ring` provider | No |
+| `postgres-hybrid-tls` | SQLx 0.8.6 rustls, `aws-lc-rs` provider | Offered first, with classical fallback |
+| `mssql-rustls` | Tiberius 0.12.4 (workspace fork) rustls, `ring` by default | No |
+| `mssql` | Tiberius 0.12.4 (workspace fork), platform native TLS | Not configured or tested by `graphql-orm` |
+| `sqlite` | No network transport | n/a |
 
-- `ring` has no ML-KEM implementation, so a rustls client built on the `ring`
-  provider cannot offer `X25519MLKEM768`. `graphql-orm` currently selects the
-  `ring` variant of each driver's TLS stack, and the Tiberius fork keeps
-  `tokio-rustls` `ring`-only. The `mssql-rustls` and `postgres` features
-  therefore negotiate classical key exchange (such as `X25519`) regardless of
-  how the server is configured.
-- With `mssql`, the operating system's TLS library (OpenSSL, Schannel or
-  Security Framework) chooses the key-exchange groups. `graphql-orm` neither
-  configures nor tests post-quantum groups on that path, so do not assume it
-  negotiates a hybrid group.
-- Adopting an `aws-lc-rs` provider with `rustls/prefer-post-quantum` for these
-  database clients depends on the SQLx and Tiberius TLS stacks and is tracked
-  in [#1467](https://github.com/Dastari/graphql-orm/issues/1467). Enabling an
-  `aws-lc-rs` feature on the driver crates in your own manifest does not change
-  this: `graphql-orm` already enables the `ring` variant, and Cargo features
-  are additive.
+`ring` has no ML-KEM implementation, so a rustls client built on it cannot
+offer a hybrid group.
+
+### Opting in on PostgreSQL
+
+Select `postgres-hybrid-tls` **instead of** `postgres`:
+
+```toml
+graphql-orm = { git = "https://github.com/Dastari/graphql-orm.git", rev = "<reviewed-full-40-character-commit-sha>", default-features = false, features = ["postgres-hybrid-tls"] }
+```
+
+It is the same PostgreSQL backend: `backend = "postgres"` in macros, the same API
+and the same `sslmode`, certificate and host name checks, root certificates and
+TLS versions (1.2 and 1.3). Only the cryptographic provider changes. The build
+needs a C compiler for `aws-lc-sys`. Other packages forward the selection as
+`graphql-orm-ai/postgres-hybrid-tls`, `graphql-orm-ai-harnesses/postgres-hybrid-tls`
+and `graphql-orm-backup/orm-postgres-hybrid-tls`.
+
+**One crate can undo it.** Cargo combines the features of every crate in the
+build, and SQLx uses `ring` whenever anything enables it, with or without
+`aws-lc-rs`. The opt-in therefore guards against three cases:
+
+- `postgres` and `postgres-hybrid-tls` together, also through a companion
+  package, fail the build.
+- A direct `sqlx` dependency with `runtime-tokio-rustls`, `tls-rustls`, any
+  `tls-rustls-ring*` or a native TLS feature cannot be seen at compile time.
+  `Database::connect_postgres` and `connect_postgres_with_options` inspect what
+  SQLx offers and return `Error::Configuration` before they connect. Use
+  `sqlx/runtime-tokio` in your own manifest; `graphql-orm` supplies the TLS
+  feature. `cargo tree -e features -i sqlx-core` names the crate responsible.
+- A pool that your application builds itself is already connected when the ORM
+  receives it, so the ORM can only log an error. Call
+  `graphql_orm::db::verify_postgres_hybrid_tls()` at startup and stop if it fails:
+
+```rust,ignore
+graphql_orm::db::verify_postgres_hybrid_tls()?;
+let pool = sqlx::PgPool::connect(&database_url).await?;
+```
+
+**The server decides.** The check proves what the client offers. PostgreSQL then
+applies its own order, so configure it too:
+
+- PostgreSQL 18 with OpenSSL 3.5 or later supports the group, but does not enable
+  it by default. List it first:
+  `ssl_groups = 'X25519MLKEM768:X25519:prime256v1'`. If `X25519` comes first, the
+  server selects classical key exchange even for a hybrid client.
+- PostgreSQL 17 and earlier accept a single elliptic curve and cannot select the
+  hybrid group. Connections still work through classical key exchange, and no
+  error or log entry reports it.
+
+`openssl s_client -starttls postgres -connect <host>:5432` (OpenSSL 3.5 or later)
+prints `Negotiated TLS1.3 group: X25519MLKEM768` when the server is ready. To
+check the application's own connections, capture one and read the key-share group
+of the `ServerHello`: `0x11EC` (4588) is `X25519MLKEM768`.
+
+**Encryption is still your setting.** The feature does not change `sslmode`. SQLx's
+default, `prefer`, accepts a plaintext connection, and `require` does not verify the
+server. Use `sslmode=verify-full` with `sslrootcert`. Hybrid key exchange protects
+recorded traffic against later decryption; server certificates and their
+signatures stay classical.
+
+**Two rustls providers in one process.** A build can contain `ring` for another
+client, such as `mssql-rustls`, without affecting PostgreSQL. With
+`sslmode=verify-ca`, SQLx verifies certificates with rustls's process-wide
+provider, and rustls panics when it has to choose between two. For that mode the
+ORM's connect functions install `aws-lc-rs` as the process-wide provider if the
+application has not installed one. Clients that use the process-wide provider,
+`mssql-rustls` among them, then use it as well. To decide yourself, or if you build
+the pool, call `CryptoProvider::install_default()` at startup.
+
+### SQL Server
+
+Hybrid key exchange for SQL Server is not supported yet and remains tracked in
+[#1467](https://github.com/Dastari/graphql-orm/issues/1467). `mssql-rustls` uses
+`ring` unless the process installs another provider; `graphql-orm` does not test
+SQL Server with one. With `mssql`, the platform's TLS library (OpenSSL, Schannel
+or Security Framework) chooses the groups, so do not assume that it negotiates a
+hybrid one.
+
+### Other clients and network protection
 
 Outbound HTTPS, JWKS, AI provider and S3 clients in the companion packages are
-different. `graphql-orm-ai` (`provider-tls-aws-lc`), `graphql-orm-storage`
-(`s3`) and `graphql-orm-router` prefer hybrid `X25519MLKEM768` with classical
-`X25519` fallback through `rustls/prefer-post-quantum` (#1463). That change does
-not reach database sessions opened by `graphql-orm`.
+separate. `graphql-orm-ai` (`provider-tls-aws-lc`), `graphql-orm-storage` (`s3`)
+and `graphql-orm-router` prefer hybrid `X25519MLKEM768` with classical `X25519`
+fallback (#1463). That does not affect database connections.
 
-If your threat model requires post-quantum protection for database traffic
-today, do not rely on database-client TLS alone. Protect the network path with a
-layer that provides it: a private network or VPC, a loopback connection to a
-co-located database, a WireGuard or IPsec tunnel configured for post-quantum
-resistance, or a post-quantum-capable TLS proxy in front of the database. Keep
-database-client TLS and certificate validation enabled as well. It still
-authenticates the server and protects the session against classical attackers.
+If you need post-quantum protection for database traffic that the table above
+does not cover, protect the network path: a private network or VPC, a loopback
+connection to a co-located database, a WireGuard or IPsec tunnel configured for
+post-quantum resistance, or a post-quantum-capable TLS proxy in front of the
+database. Keep database TLS and certificate validation enabled as well.
 
 ## Spatial Support
 

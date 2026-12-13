@@ -10,6 +10,11 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.411.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) adds the
+opt-in `postgres-hybrid-tls` feature, which selects hybrid post-quantum TLS for
+PostgreSQL connections instead of `postgres` (refs #1467).
+See the [migration guide](MIGRATION.md#04100-to-04110-opt-in-hybrid-post-quantum-tls-for-postgresql-1467).
+
 AI 0.410.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) fixes
 SQL Server identifier and index assertions in `tests/schema_module.rs` and runs
 `--test schema_module` in both the PostgreSQL and SQL Server parity lanes in CI
@@ -1677,6 +1682,7 @@ See the [session reliability adoption contract](docs/session-reliability-adoptio
 | --- | --- | --- |
 | `sqlite` | Yes | Managed schema and runtime lane. |
 | `postgres` | No | PostgreSQL lane. |
+| `postgres-hybrid-tls` | No | The PostgreSQL lane with [hybrid post-quantum TLS](../../docs/reference/graphql-orm/backends.md#opting-in-on-postgresql); mutually exclusive with `postgres`. |
 | `mssql` | No | Durable runtime on an externally provisioned SQL Server schema using `native-tls`. |
 | `mssql-rustls` | No | Durable runtime on an externally provisioned SQL Server schema using `rustls` with `ring` (no `native-tls`, OpenSSL, or `aws-lc-sys`); mutually exclusive with `mssql`. |
 | `provider-*` | No | Opt-in OpenAI, Anthropic, xAI, Ollama, or managed OpenAI-compatible adapters. |

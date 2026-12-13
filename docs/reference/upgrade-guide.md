@@ -72,6 +72,17 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
 
+- **No action** (ORM/macros 0.330.0, AI 0.411.0, AI harnesses 0.9.0, backup
+  0.45.0, refs #1467). PostgreSQL connections can opt in to hybrid post-quantum
+  TLS key exchange (`X25519MLKEM768`) with `postgres-hybrid-tls` instead of
+  `postgres`, and with `orm-postgres-hybrid-tls` in the backup package. Existing
+  feature selections keep their dependencies and behavior. Before you opt in,
+  change every crate that enables `postgres` or a SQLx `ring` feature: the two
+  selections together fail the build, and the ORM refuses to connect if SQLx
+  would still use `ring`. The server needs PostgreSQL 18 with `X25519MLKEM768`
+  first in `ssl_groups`; others connect with classical key exchange. SQL Server is
+  unchanged.
+  [Migration](../../MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467)
 - **No action** (AI 0.410.0, #1535). Test-only package bump: `tests/schema_module.rs`
   now passes on SQL Server by normalizing quoted identifiers and checking SQL
   Server's `NVARCHAR(MAX)` and queue-index contracts explicitly, and both the

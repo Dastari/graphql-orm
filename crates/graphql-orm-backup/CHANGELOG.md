@@ -3,12 +3,19 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.45.0
+
+- **No action (refs #1467):** Adds the opt-in `orm-postgres-hybrid-tls` feature, the
+  PostgreSQL adapter over `graphql-orm/postgres-hybrid-tls`. Select it instead of
+  `orm-postgres`. Repositories, formats and existing features are unchanged.
+  - [Migration](MIGRATION.md#0441-to-0450-opt-in-hybrid-post-quantum-tls-for-postgresql-1467).
 
 ## Unreleased - 0.44.1
 

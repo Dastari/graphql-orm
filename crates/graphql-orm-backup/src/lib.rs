@@ -95,12 +95,18 @@ mod lock;
 mod manifest;
 mod metadata;
 mod object_index;
-#[cfg(all(feature = "orm-sqlite", feature = "orm-postgres"))]
+#[cfg(all(
+    feature = "orm-sqlite",
+    any(feature = "orm-postgres", feature = "orm-postgres-hybrid-tls")
+))]
 compile_error!("select only one graphql-orm-backup adapter feature: orm-sqlite or orm-postgres");
 
 #[cfg(all(
     feature = "orm",
-    not(all(feature = "orm-sqlite", feature = "orm-postgres"))
+    not(all(
+        feature = "orm-sqlite",
+        any(feature = "orm-postgres", feature = "orm-postgres-hybrid-tls")
+    ))
 ))]
 mod orm;
 mod payload;
@@ -162,7 +168,10 @@ pub use object_index::{
 };
 #[cfg(all(
     feature = "orm",
-    not(all(feature = "orm-sqlite", feature = "orm-postgres"))
+    not(all(
+        feature = "orm-sqlite",
+        any(feature = "orm-postgres", feature = "orm-postgres-hybrid-tls")
+    ))
 ))]
 pub use orm::{OrmBackupAdapter, OrmBackupObjectIndex, OrmObjectIndexColumns};
 pub use planner::{FullBackupPlan, plan_full_backup};

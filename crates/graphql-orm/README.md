@@ -3,12 +3,19 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.330.0 adds the opt-in `postgres-hybrid-tls` feature: PostgreSQL
+connections that prefer hybrid post-quantum key exchange (`X25519MLKEM768`), with
+classical fallback and a refusal to connect if another crate makes SQLx use
+`ring` (refs #1467). Existing feature selections are unchanged.
+[Migration](../../MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467) ·
+[Database client TLS](../../docs/reference/graphql-orm/backends.md#opting-in-on-postgresql).
 
 Version 0.328.0 leaves the null rank and null checks out of keyset reads for
 `NOT NULL` order columns, so a matching index can supply the order, and resumed
@@ -1642,6 +1649,7 @@ repository reference, or build matching local rustdoc with
 | --- | --- | --- |
 | `sqlite` (default) | SQLx SQLite, Tokio runtime, migrations, GeoJSON spatial support | spatial predicates run in Rust; no SQLite spatial index is created |
 | `postgres` | SQLx PostgreSQL + Rustls, migrations, native PostGIS/FTS paths | requires a PostgreSQL deployment and compatible extensions for spatial use |
+| `postgres-hybrid-tls` | the `postgres` backend with hybrid post-quantum TLS key exchange through `aws-lc-rs` | select it instead of `postgres`, never with it; needs server support; [reference](../../docs/reference/graphql-orm/backends.md#opting-in-on-postgresql) |
 | `mssql` | Tiberius SQL Server with native TLS | compatibility constructors remain physically read-only; no managed migrations, backup/restore, search maintenance, or runtime-schema row decoding |
 | `mssql-rustls` | Tiberius SQL Server with `rustls` + `ring` (no `aws-lc-sys`, `openssl-sys`, or `native-tls`) | same SQL Server capabilities and limits as `mssql`; honors `CryptoProvider::install_default()`; default trust caches OS CA roots and returns a TLS error if none are installed (or use `trust_cert_ca(..)`) |
 | `change-journal` | change-journal API surface | does not itself configure a journal |
@@ -1671,6 +1679,11 @@ inside `graphql-orm` (`cfg(feature = "_mssql")`). Do not enable `_mssql`
 directly in application manifests (selecting `_mssql` without `mssql` or
 `mssql-rustls` fails at compile time); new SQL Server code inside `graphql-orm`
 should gate on `cfg(feature = "_mssql")` rather than `cfg(feature = "mssql")`.
+
+`postgres-hybrid-tls` compiles everything that `postgres` does: the build script
+turns on `cfg(feature = "postgres")` for it, so PostgreSQL code gates on
+`feature = "postgres"` alone. `_postgres` only shares the Cargo dependencies of
+the two selections; do not enable it directly.
 
 Companion capabilities remain separate packages rather than core features.
 Depending on `graphql-orm` does not compile or link `graphql-orm-ai`,

@@ -10,6 +10,14 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.411.0
+
+- **No action (refs #1467):** Adds the opt-in `postgres-hybrid-tls` feature, which
+  forwards `graphql-orm/postgres-hybrid-tls`. Select it instead of `postgres` for
+  hybrid post-quantum TLS key exchange with PostgreSQL. No schema, GraphQL or Rust
+  API change; existing features keep their dependencies.
+  [Migration](MIGRATION.md#04100-to-04110-opt-in-hybrid-post-quantum-tls-for-postgresql-1467)
+
 ## Unreleased - 0.410.0
 
 No library, schema, GraphQL or Rust API change. The

@@ -3,12 +3,16 @@ title: "graphql-orm-backup"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # graphql-orm-backup
+
+Version 0.45.0 adds the opt-in `orm-postgres-hybrid-tls` feature: the PostgreSQL
+adapter with hybrid post-quantum TLS (refs #1467).
+[Migration](MIGRATION.md#0441-to-0450-opt-in-hybrid-post-quantum-tls-for-postgresql-1467).
 
 Version 0.44.1 orders a timing-dependent restore scheduling test by explicit
 signals (#1536; no API or behavior change).
@@ -318,6 +322,7 @@ cargo test -p graphql-orm-backup --test backup_core full_backup_creation::
 | `smb` | No | Native SMB transport through storage; no backup-owned SMB code. |
 | `orm` | No | Lower-level host-selected ORM integration. |
 | `orm-sqlite` / `orm-postgres` | No | One explicit ready-made ORM adapter lane. |
+| `orm-postgres-hybrid-tls` | No | The PostgreSQL adapter with [hybrid post-quantum TLS](../../docs/reference/graphql-orm/backends.md#opting-in-on-postgresql); select it instead of `orm-postgres`. |
 
 The backup repository is untrusted storage. Manifests are sealed with
 HMAC-SHA256 under the host's `ManifestKey`, bound to their snapshot path, and

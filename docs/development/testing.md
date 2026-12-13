@@ -3,7 +3,7 @@ title: "Testing and verification"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-03-11
 supersedes: []
 ---
@@ -83,7 +83,7 @@ so their steps, timeout and toolchain cannot drift apart:
 | [`lane-sqlserver-security.yml`](../../.github/workflows/lane-sqlserver-security.yml) | The owned SQL Server lane, TLS and query notifications |
 | [`lane-orm-security-sqlite.yml`](../../.github/workflows/lane-orm-security-sqlite.yml) | Current authority and subscription privacy on SQLite |
 | [`lane-orm-sqlite-features.yml`](../../.github/workflows/lane-orm-sqlite-features.yml) | SQLite with `chrono`, `time`, `spatial`, `change-journal`, `owned-planning-replay`, and `router-protocol` with PascalCase names |
-| [`lane-orm-backend-contracts.yml`](../../.github/workflows/lane-orm-backend-contracts.yml) | PostgreSQL and SQL Server contracts that need no owned server, the SQL Server suites with native TLS and Rustls, and PostgreSQL write, sort and hidden-key contracts on an owned container |
+| [`lane-orm-backend-contracts.yml`](../../.github/workflows/lane-orm-backend-contracts.yml) | PostgreSQL and SQL Server contracts that need no owned server, the SQL Server suites with native TLS and Rustls, and PostgreSQL client TLS, write, sort and hidden-key contracts on an owned container |
 | [`lane-orm-case-features.yml`](../../.github/workflows/lane-orm-case-features.yml) | The suites that spell names, with snake_case naming |
 | [`lane-ai-postgres-parity.yml`](../../.github/workflows/lane-ai-postgres-parity.yml) | Durable AI services on an owned PostgreSQL container |
 | [`lane-ai-mssql-parity.yml`](../../.github/workflows/lane-ai-mssql-parity.yml) | Durable AI services on an owned SQL Server container |
@@ -543,6 +543,12 @@ scripts/run-owned-database-lanes.sh mssql
 scripts/run-owned-database-lanes.sh ai-postgres
 ```
 
+`scripts/run-owned-database-lanes.sh postgres-client-tls` runs `postgres_client_tls`
+on owned PostgreSQL 17 and 18 containers with `postgres`, `postgres-hybrid-tls`, and
+`postgres-hybrid-tls` beside `mssql-rustls`. It reads the key-exchange group from
+the server's handshake bytes, checks classical fallback and the refusal of untrusted
+certificates and wrong host names, and proves that a build in which SQLx selects
+`ring` is refused. The `orm-backend-contracts` lane runs it in CI and in releases.
 `scripts/run-owned-database-lanes.sh page-limit-contract` runs
 `page_limit_contract` (the opt-in oversized page refusal, the declared
 `schema_roots!` maximum, host keyset maxima and exact host `paginate` reads) on SQLite, an owned PostgreSQL
