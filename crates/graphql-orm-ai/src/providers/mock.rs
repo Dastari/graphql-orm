@@ -56,7 +56,7 @@ pub struct MockProvider {
     #[cfg(test)]
     background_submission: Option<(String, String, i64)>,
     #[cfg(test)]
-    background_delay: Option<std::time::Duration>,
+    background_gate: Option<Arc<tokio::sync::Notify>>,
     #[cfg(test)]
     background_binding: Option<(String, u64, bool)>,
     #[cfg(test)]
@@ -155,7 +155,7 @@ impl MockProvider {
             #[cfg(test)]
             background_submission: None,
             #[cfg(test)]
-            background_delay: None,
+            background_gate: None,
             #[cfg(test)]
             background_binding: None,
             #[cfg(test)]
@@ -287,8 +287,8 @@ impl MockProvider {
         not(all(feature = "sqlite", feature = "provider-openai-core")),
         allow(dead_code)
     )]
-    pub(crate) fn with_background_delay(mut self, delay: std::time::Duration) -> Self {
-        self.background_delay = Some(delay);
+    pub(crate) fn with_background_gate(mut self, gate: Arc<tokio::sync::Notify>) -> Self {
+        self.background_gate = Some(gate);
         self
     }
 
@@ -457,8 +457,8 @@ impl AiProvider for MockProvider {
         }
         #[cfg(test)]
         {
-            if let Some(delay) = self.background_delay {
-                tokio::time::sleep(delay).await;
+            if let Some(gate) = &self.background_gate {
+                gate.notified().await;
             }
             let (response_id, status, created_at) = self
                 .background_submission

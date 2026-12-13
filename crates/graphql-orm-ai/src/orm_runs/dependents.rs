@@ -16,4 +16,4 @@ pub(crate) use dispatch::{
     run_provider_dispatch_possible,
 };
 pub(super) use quarantine::quarantine_unclaimable_run;
-pub(crate) use tool_calls::close_open_tool_calls_of_run;
+pub(crate) use tool_calls::{MissingToolStepPolicy, close_open_tool_calls_of_run};

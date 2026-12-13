@@ -26,22 +26,23 @@ use crate::orm_runs::{
     PreparedCoordinatorCheckpoint, PreparedToolCallStart, coordinator_checkpoint_hash,
 };
 use crate::persistence::*;
+use crate::{
+    AiAccessDecision, AiAccessPolicy, AiApprovalAccessPolicy, AiApprovalAction, AiApprovalBinding,
+    AiApprovalDecision, AiApprovalResourceBinding, AiApprovalService as _,
+    AiCanonicalActionPreview, AiContentProtectionMode, AiContentProtectionPolicy,
+    AiContentProtectionPolicyResolver, AiDisclosureRule, AiDisclosureSchema, AiDisclosureShape,
+    AiError, AiOrmBackend, AiRequestedApproval, AiRunCancellationLimits, AiRunId, AiRunLease,
+    AiRunServiceLimits, AiScope, AiSessionAction, AiSessionId, AiToolCallId, AiToolCatalog,
+    AiToolDescriptor, AiToolOperationKind, AiToolRisk, DecideAiApprovalInput,
+    GraphqlExecutionTargetId, GraphqlOperationContract, OrmAiApprovalService,
+    OrmAiRunCancellationService, OrmAiRunService, ToolMaturity,
+};
 #[cfg(not(feature = "_mssql"))]
 use crate::{
-    AiAccessDecision, AiAccessPolicy, AiApprovalWaitPolicyContext, AiApprovalWaitPolicyDecision,
-    AiApprovalWaitReconciliationLimits, AiApprovalWaitReconciliationPolicy, AiSessionAction,
-    AiSessionRetentionLimits, AiSessionRetentionService as _, AiSessionService as _,
-    OrmAiApprovalWaitReconciliationService, OrmAiSessionRetentionService, OrmAiSessionService,
-};
-use crate::{
-    AiApprovalAccessPolicy, AiApprovalAction, AiApprovalBinding, AiApprovalDecision,
-    AiApprovalResourceBinding, AiApprovalService as _, AiCanonicalActionPreview,
-    AiContentProtectionMode, AiContentProtectionPolicy, AiContentProtectionPolicyResolver,
-    AiDisclosureRule, AiDisclosureSchema, AiDisclosureShape, AiError, AiOrmBackend,
-    AiRequestedApproval, AiRunId, AiRunLease, AiRunServiceLimits, AiScope, AiSessionId,
-    AiToolCallId, AiToolCatalog, AiToolDescriptor, AiToolOperationKind, AiToolRisk,
-    DecideAiApprovalInput, GraphqlExecutionTargetId, GraphqlOperationContract,
-    OrmAiApprovalService, OrmAiRunService, ToolMaturity,
+    AiApprovalWaitPolicyContext, AiApprovalWaitPolicyDecision, AiApprovalWaitReconciliationLimits,
+    AiApprovalWaitReconciliationPolicy, AiSessionRetentionLimits, AiSessionRetentionService as _,
+    AiSessionService as _, OrmAiApprovalWaitReconciliationService, OrmAiSessionRetentionService,
+    OrmAiSessionService,
 };
 
 #[cfg(not(feature = "_mssql"))]
@@ -71,10 +72,8 @@ impl CurrentPrincipalResolver for Resolver {
     }
 }
 
-#[cfg(not(feature = "_mssql"))]
-struct AllowAccess;
+pub(super) struct AllowAccess;
 
-#[cfg(not(feature = "_mssql"))]
 #[async_trait]
 impl AiAccessPolicy for AllowAccess {
     async fn can_access_scope(
@@ -111,7 +110,7 @@ impl AiApprovalAccessPolicy for AllowApprovals {
     }
 }
 
-struct Protection(AiScope);
+pub(super) struct Protection(pub(super) AiScope);
 
 #[async_trait]
 impl AiContentProtectionPolicyResolver for Protection {
@@ -148,21 +147,21 @@ impl AiApprovalWaitReconciliationPolicy for ContinueWaiting {
     }
 }
 
-struct PurgeFixture {
-    database: Database<AiOrmBackend>,
-    run_service: OrmAiRunService,
-    approval_service: OrmAiApprovalService,
-    clock: Arc<FixedClock>,
-    principal: AuthPrincipal,
-    scope: AiScope,
-    operation: GraphqlOperationContract,
-    tool_fingerprint: String,
+pub(super) struct PurgeFixture {
+    pub(super) database: Database<AiOrmBackend>,
+    pub(super) run_service: OrmAiRunService,
+    pub(super) approval_service: OrmAiApprovalService,
+    pub(super) clock: Arc<FixedClock>,
+    pub(super) principal: AuthPrincipal,
+    pub(super) scope: AiScope,
+    pub(super) operation: GraphqlOperationContract,
+    pub(super) tool_fingerprint: String,
     #[cfg(not(feature = "sqlite"))]
     _server: crate::durable_database::OwnedServer,
 }
 
 impl PurgeFixture {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         #[cfg(feature = "sqlite")]
         let database = Database::<AiOrmBackend>::connect_sqlite("sqlite::memory:")
             .await
@@ -303,7 +302,7 @@ impl PurgeFixture {
     }
 
     #[cfg(not(feature = "_mssql"))]
-    fn reconciler(&self, scan_window: usize) -> OrmAiApprovalWaitReconciliationService {
+    pub(super) fn reconciler(&self, scan_window: usize) -> OrmAiApprovalWaitReconciliationService {
         OrmAiApprovalWaitReconciliationService::new(
             self.database.clone(),
             self.run_service.clone(),
@@ -326,7 +325,26 @@ impl PurgeFixture {
         )
     }
 
-    fn approval_binding(
+    pub(super) fn cancellation_service(
+        &self,
+        database: Database<AiOrmBackend>,
+    ) -> OrmAiRunCancellationService {
+        OrmAiRunCancellationService::new(
+            database,
+            Arc::new(AllowAccess),
+            Arc::new(Protection(self.scope.clone())),
+            Arc::new(crate::DatabaseManagedContentProtector),
+            Arc::new(Resolver {
+                principal: self.principal.clone(),
+                clock: self.clock.clone(),
+            }),
+            self.clock.clone(),
+            AiRunCancellationLimits::default(),
+            Arc::new(crate::AiRunCancellationHub::new(8).unwrap()),
+        )
+    }
+
+    pub(super) fn approval_binding(
         &self,
         lease: &AiRunLease,
         tool_call_id: AiToolCallId,
@@ -363,7 +381,10 @@ impl PurgeFixture {
         (binding, preview)
     }
 
-    async fn stage_executing_tool(&self, risk: &str) -> (AiRunLease, AiToolCallId, Uuid) {
+    pub(super) async fn stage_executing_tool(
+        &self,
+        risk: &str,
+    ) -> (AiRunLease, AiToolCallId, Uuid) {
         let session_id = AiSessionId::new();
         let run_id = AiRunId::new();
         let message_id = Uuid::new_v4();
@@ -543,7 +564,7 @@ impl PurgeFixture {
         (lease, tool_call_id, budget.id)
     }
 
-    async fn stage_approval_wait(&self) -> (AiRequestedApproval, AiToolCallId, Uuid) {
+    pub(super) async fn stage_approval_wait(&self) -> (AiRequestedApproval, AiToolCallId, Uuid) {
         let (lease, tool_call_id, budget_id) = self.stage_executing_tool("high_impact").await;
         let (binding, preview) = self.approval_binding(&lease, tool_call_id);
         let requested = self
@@ -561,7 +582,7 @@ impl PurgeFixture {
     }
 
     #[cfg(not(feature = "_mssql"))]
-    async fn ensure_retention_policy(&self) {
+    pub(super) async fn ensure_retention_policy(&self) {
         let scope_key = crate::ai_scope_key(&self.scope);
         if AiRetentionPolicyRecord::query(self.database.pool())
             .filter(AiRetentionPolicyRecordWhereInput {
@@ -600,7 +621,7 @@ impl PurgeFixture {
     }
 
     #[cfg(not(feature = "_mssql"))]
-    async fn delete_session(&self, session_id: Uuid) {
+    pub(super) async fn delete_session(&self, session_id: Uuid) {
         let sessions = OrmAiSessionService::new(
             self.database.clone(),
             Arc::new(AllowAccess),
@@ -617,7 +638,7 @@ impl PurgeFixture {
     }
 
     #[cfg(not(feature = "_mssql"))]
-    async fn purge_to_deleted(&self, session_id: Uuid) -> bool {
+    pub(super) async fn purge_to_deleted(&self, session_id: Uuid) -> bool {
         self.ensure_retention_policy().await;
         let retention = OrmAiSessionRetentionService::new(
             self.database.clone(),
@@ -1272,13 +1293,12 @@ fn split_sql_statements(block: &str) -> Vec<String> {
 )]
 async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotently() {
     let blocks =
-        extract_sql_blocks_under(include_str!("../../MIGRATION.md"), "## 0.410.0 to 0.412.0:");
+        extract_sql_blocks_under(include_str!("../../MIGRATION.md"), "## 0.411.1 to 0.412.0:");
     assert_eq!(blocks.len(), 2, "expected detection and repair SQL blocks");
     let detection_sql = &blocks[0];
     let repair_statements = split_sql_statements(&blocks[1]);
-    assert_eq!(
-        repair_statements.len(),
-        3,
+    assert!(
+        repair_statements.len() >= 3,
         "expected step, tool-call, and approval repair statements"
     );
 
@@ -1356,6 +1376,94 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
     .await
     .unwrap();
 
+    // Case 3 (Finding 2): owner cancelled a run while `step` was hidden ->
+    // `run` cancelled, `call` cancelled, `approval` revoked, `step` still open.
+    let (step_open_wait, step_open_call_id, _) = fixture.stage_approval_wait().await;
+    let step_open_session_id = step_open_wait.lease().session_id().0;
+    let step_open_run_id = step_open_wait.lease().run_id().0;
+    let step_open_approval_id = step_open_wait.approval_id().0;
+    AiRunRecord::update_by_id(
+        &fixture.database,
+        &step_open_run_id,
+        UpdateAiRunRecordInput {
+            state: Some("cancelled".to_owned()),
+            attempt_id: Some(None),
+            lease_owner: Some(None),
+            lease_expires_at: Some(None),
+            lease_heartbeat_at: Some(None),
+            error_code: Some(Some("owner_cancelled".to_owned())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    AiToolCallRecord::update_by_id(
+        &fixture.database,
+        &step_open_call_id.0,
+        UpdateAiToolCallRecordInput {
+            state: Some("cancelled".to_owned()),
+            authorization_code: Some(Some("run_cancelled".to_owned())),
+            completed_at: Some(Some(fixture.clock.now().unix_timestamp())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    AiApprovalRecord::update_by_id(
+        &fixture.database,
+        &step_open_approval_id,
+        UpdateAiApprovalRecordInput {
+            state: Some("revoked".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // Case 4 (Finding 2): owner cancelled a run while `tool_call` was hidden ->
+    // `run` cancelled, `step` cancelled, `approval` revoked, `call` still waiting_approval.
+    let (call_open_wait, call_open_call_id, _) = fixture.stage_approval_wait().await;
+    let call_open_session_id = call_open_wait.lease().session_id().0;
+    let call_open_run_id = call_open_wait.lease().run_id().0;
+    let call_open_approval_id = call_open_wait.approval_id().0;
+    AiRunRecord::update_by_id(
+        &fixture.database,
+        &call_open_run_id,
+        UpdateAiRunRecordInput {
+            state: Some("cancelled".to_owned()),
+            attempt_id: Some(None),
+            lease_owner: Some(None),
+            lease_expires_at: Some(None),
+            lease_heartbeat_at: Some(None),
+            error_code: Some(Some("owner_cancelled".to_owned())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    AiRunStepRecord::update_by_id(
+        &fixture.database,
+        &call_open_call_id.0,
+        UpdateAiRunStepRecordInput {
+            state: Some("cancelled".to_owned()),
+            error_code: Some(Some("run_cancelled".to_owned())),
+            finished_at: Some(Some(fixture.clock.now().unix_timestamp())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    AiApprovalRecord::update_by_id(
+        &fixture.database,
+        &call_open_approval_id,
+        UpdateAiApprovalRecordInput {
+            state: Some("revoked".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
     // Detection query executes cleanly on all three backends.
     crate::seeded_rows::execute(&fixture.database, detection_sql).await;
 
@@ -1389,6 +1497,22 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
             .await
             .unwrap()
             .unwrap();
+        let c3 = AiToolCallRecord::find_by_id(&fixture.database, &step_open_call_id.0)
+            .await
+            .unwrap()
+            .unwrap();
+        let s3 = AiRunStepRecord::find_by_id(&fixture.database, &step_open_call_id.0)
+            .await
+            .unwrap()
+            .unwrap();
+        let c4 = AiToolCallRecord::find_by_id(&fixture.database, &call_open_call_id.0)
+            .await
+            .unwrap()
+            .unwrap();
+        let s4 = AiRunStepRecord::find_by_id(&fixture.database, &call_open_call_id.0)
+            .await
+            .unwrap()
+            .unwrap();
 
         assert_eq!(c1.state, "recovery_required", "pass {pass}");
         assert_eq!(
@@ -1412,6 +1536,21 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
         assert_eq!(a2.state, "expired", "unconsumed approval must expire");
         assert_eq!(a2.consumed_uses, 0);
 
+        assert_eq!(c3.state, "cancelled", "pass {pass}");
+        assert_eq!(
+            s3.state, "cancelled",
+            "pass {pass}: open step must close to match cancelled call"
+        );
+        assert!(s3.finished_at.is_some(), "pass {pass}");
+
+        assert_eq!(c4.state, "recovery_required", "pass {pass}");
+        assert!(c4.completed_at.is_some(), "pass {pass}");
+        assert_eq!(
+            s4.state, "recovery_required",
+            "pass {pass}: already-cancelled step must align with recovery_required call"
+        );
+        assert!(s4.finished_at.is_some(), "pass {pass}");
+
         let versions = (
             c1.row_version,
             s1.row_version,
@@ -1419,6 +1558,10 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
             c2.row_version,
             s2.row_version,
             a2.row_version,
+            c3.row_version,
+            s3.row_version,
+            c4.row_version,
+            s4.row_version,
         );
         if let Some(first_versions) = after_first {
             assert_eq!(
@@ -1432,7 +1575,12 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
 
     #[cfg(not(feature = "_mssql"))]
     {
-        for session_id in [consumed_session_id, pending_session_id] {
+        for session_id in [
+            consumed_session_id,
+            pending_session_id,
+            step_open_session_id,
+            call_open_session_id,
+        ] {
             fixture.delete_session(session_id).await;
             assert!(
                 fixture.purge_to_deleted(session_id).await,
@@ -1441,7 +1589,12 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
         }
     }
     #[cfg(feature = "_mssql")]
-    let _ = (consumed_session_id, pending_session_id);
+    let _ = (
+        consumed_session_id,
+        pending_session_id,
+        step_open_session_id,
+        call_open_session_id,
+    );
 }
 
 /// #1532 documented detection and settlement SQL in `docs/recovery-and-restore.md`
@@ -1489,12 +1642,34 @@ async fn database_parity_recovery_guide_sql_detects_and_settles_owner_mismatch_i
     let healthy_session_id = healthy_wait.lease().session_id().0;
     fixture.delete_session(healthy_session_id).await;
 
+    // Also seed a session whose run.principal_reference disagrees only on tenant_id
+    // (same owner subject and kind) to verify Finding 7's tenant-mismatch detection.
+    let (tenant_wait, _, _) = fixture.stage_approval_wait().await;
+    let tenant_session_id = tenant_wait.lease().session_id().0;
+    let tenant_run_id = tenant_wait.lease().run_id().0;
+    fixture.delete_session(tenant_session_id).await;
+    let mut wrong_tenant_ref = fixture.principal.reference().clone();
+    wrong_tenant_ref.tenant_id = Some("other-tenant".to_owned());
+    AiRunRecord::update_by_id(
+        &fixture.database,
+        &tenant_run_id,
+        UpdateAiRunRecordInput {
+            principal_reference: Some(serde_json::to_value(&wrong_tenant_ref).unwrap()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
     let detect = || crate::seeded_rows::query_uuids(&fixture.database, detection_sql);
 
+    let mut detected = detect().await;
+    detected.sort();
+    let mut expected_detected = vec![mismatched_session_id, tenant_session_id];
+    expected_detected.sort();
     assert_eq!(
-        detect().await,
-        vec![mismatched_session_id],
-        "detection query must find only the mismatched session"
+        detected, expected_detected,
+        "detection query must find both subject-mismatched and tenant-mismatched sessions"
     );
 
     let repair_sql = repair_template
@@ -1524,9 +1699,10 @@ async fn database_parity_recovery_guide_sql_detects_and_settles_owner_mismatch_i
         }
     }
 
-    assert!(
-        detect().await.is_empty(),
-        "detection query must return no rows after settlement"
+    assert_eq!(
+        detect().await,
+        vec![tenant_session_id],
+        "only the unsettled tenant-mismatched session should remain detected after settling the drifted session"
     );
 
     let rec = fixture
@@ -1535,12 +1711,40 @@ async fn database_parity_recovery_guide_sql_detects_and_settles_owner_mismatch_i
         .await
         .unwrap();
     assert_eq!(rec.cancelled_expired, 2, "{rec:?}");
-    assert!(
-        fixture.purge_to_deleted(mismatched_session_id).await,
-        "settled session must purge to deleted"
+    assert_eq!(
+        rec.skipped, 1,
+        "unsettled tenant-mismatched wait must remain skipped: {rec:?}"
     );
-    assert!(
-        fixture.purge_to_deleted(healthy_session_id).await,
-        "healthy session must also purge to deleted"
+    fixture.ensure_retention_policy().await;
+    let retention = OrmAiSessionRetentionService::new(
+        fixture.database.clone(),
+        Arc::new(FixedClock::new(fixture.clock.now() + Duration::minutes(5))),
+        AiSessionRetentionLimits::default(),
+    );
+    for _ in 0..8 {
+        let report = retention.prune_session_content(None).await.unwrap();
+        assert_eq!(
+            report.sessions_failed, 1,
+            "only the unsettled tenant-mismatched session should fail retention: {report:?}"
+        );
+    }
+    for session_id in [mismatched_session_id, healthy_session_id] {
+        let session = AiSessionRecord::find_by_id(&fixture.database, &session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            session.state, "deleted",
+            "settled/healthy session {session_id} must purge to deleted"
+        );
+        assert!(session.title.is_empty());
+    }
+    let tenant_after = AiSessionRecord::find_by_id(&fixture.database, &tenant_session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        tenant_after.state, "deleting",
+        "unsettled tenant-mismatched session must remain refused"
     );
 }

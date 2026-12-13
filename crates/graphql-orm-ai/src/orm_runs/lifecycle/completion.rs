@@ -6,9 +6,9 @@ use time::{Duration, OffsetDateTime};
 
 use crate::orm_runs::fencing::{persisted_state, valid_safe_code};
 use crate::orm_runs::{
-    AiRunCompletion, AiRunLease, OrmAiRunService, append_attempt_outcome,
-    append_terminal_run_event_with_filtering, canonical_second, exact_state,
-    load_and_validate_active_lease, recovery_filtering_excluded, retry_transaction,
+    AiRunCompletion, AiRunLease, MissingToolStepPolicy, OrmAiRunService, append_attempt_outcome,
+    append_terminal_run_event_with_step_policy, canonical_second, exact_state,
+    load_and_validate_active_lease, retry_transaction,
 };
 use crate::orm_support::map_transaction;
 use crate::persistence::{AiRunRecord, UpdateAiRunRecordInput};
@@ -31,14 +31,8 @@ impl OrmAiRunService {
         completion: AiRunCompletion,
     ) -> Result<(), AiError> {
         let now = canonical_second(self.clock.now());
-        let filtering_excluded = recovery_filtering_excluded(&self.database).await;
         retry_transaction(self.limits.maximum_transaction_retries, || {
-            self.finish_once_with_filtering(
-                lease.clone(),
-                completion.clone(),
-                now,
-                filtering_excluded,
-            )
+            self.finish_once(lease.clone(), completion.clone(), now)
         })
         .await
         .map_err(map_transaction)
@@ -48,7 +42,6 @@ impl OrmAiRunService {
     /// lease fence, so a retry after an attempt that committed but whose
     /// acknowledgement was lost finds the run already closed and is refused
     /// with `Conflict` instead of writing a second outcome.
-    #[cfg(all(test, feature = "sqlite"))]
     #[allow(
         clippy::result_large_err,
         reason = "the completion future passes the original ORM transaction failure to the fenced retry helper"
@@ -58,20 +51,6 @@ impl OrmAiRunService {
         lease: AiRunLease,
         completion: AiRunCompletion,
         now: OffsetDateTime,
-    ) -> impl std::future::Future<Output = Result<(), TransactionError>> + '_ {
-        self.finish_once_with_filtering(lease, completion, now, false)
-    }
-
-    #[allow(
-        clippy::result_large_err,
-        reason = "the completion future passes the original ORM transaction failure to the fenced retry helper"
-    )]
-    fn finish_once_with_filtering(
-        &self,
-        lease: AiRunLease,
-        completion: AiRunCompletion,
-        now: OffsetDateTime,
-        filtering_excluded: bool,
     ) -> impl std::future::Future<Output = Result<(), TransactionError>> + '_ {
         self.database
             .transaction(TransactionMode::StateMachine, move |tx| {
@@ -118,13 +97,18 @@ impl OrmAiRunService {
                         now,
                     )
                     .await?;
-                    append_terminal_run_event_with_filtering(
+                    append_terminal_run_event_with_step_policy(
                         tx,
                         &current,
                         completion.final_state,
                         terminal_error_code.as_deref(),
                         now,
-                        filtering_excluded,
+                        MissingToolStepPolicy::SkipAndAudit {
+                            actor_principal_kind: "ai_worker",
+                            actor_subject: &lease.worker_id,
+                            action: "ai.run.finish.tool_step_missing",
+                            reason_code: "finish_tool_step_missing",
+                        },
                     )
                     .await
                 })

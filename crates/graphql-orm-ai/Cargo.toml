@@ -25,6 +25,9 @@ sqlite = [
 postgres = [
   "graphql-orm/postgres",
 ]
+# PostgreSQL with hybrid post-quantum TLS. Select it instead of `postgres`;
+# build.rs turns on every `feature = "postgres"` cfg for it.
+postgres-hybrid-tls = ["graphql-orm/postgres-hybrid-tls"]
 mssql = ["_mssql", "graphql-orm/mssql"]
 mssql-rustls = ["_mssql", "graphql-orm/mssql-rustls"]
 # Internal feature for the SQL Server backend shared by both TLS selections.

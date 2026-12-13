@@ -889,7 +889,7 @@ mod tests {
         });
 
         let result = rx
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(Duration::from_secs(10))
             .expect("open_regular_file_nofollow must not block on a FIFO");
         assert!(
             matches!(result, Err(AiError::InvalidConfiguration(_))),

@@ -10,9 +10,40 @@ use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_runs::missing_linked_row;
 use crate::persisted_state::ToolCallState;
 use crate::persistence::{
-    AiRunStepRecord, AiRunStepRecordWhereInput, AiToolCallRecord, AiToolCallRecordWhereInput,
-    UpdateAiRunStepRecordInput, UpdateAiToolCallRecordInput,
+    AiAuditEventRecord, AiRunStepRecord, AiRunStepRecordWhereInput, AiToolCallRecord,
+    AiToolCallRecordWhereInput, CreateAiAuditEventRecordInput, UpdateAiRunStepRecordInput,
+    UpdateAiToolCallRecordInput,
 };
+
+/// How [`close_open_tool_calls_of_run`] handles a missing tool step row.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MissingToolStepPolicy<'a> {
+    /// Fail the transaction with [`missing_linked_row`] because row filtering
+    /// may be hiding the step.
+    FailIfMissing,
+    /// Skip the missing step because row filtering has been excluded and the
+    /// step is proven absent.
+    SkipMissing,
+    /// Close the tool call without its step and append a redacted audit event
+    /// recording the skipped step (used for restore closure and active worker
+    /// completion so a missing or hidden step cannot block closing the run).
+    SkipAndAudit {
+        actor_principal_kind: &'a str,
+        actor_subject: &'a str,
+        action: &'a str,
+        reason_code: &'a str,
+    },
+}
+
+impl MissingToolStepPolicy<'_> {
+    pub(crate) fn from_filtering_excluded(filtering_excluded: bool) -> Self {
+        if filtering_excluded {
+            Self::SkipMissing
+        } else {
+            Self::FailIfMissing
+        }
+    }
+}
 
 /// Closes every still-open tool call of `run_id`, and its matching step, as
 /// `recovery_required` in the caller's transaction.
@@ -22,16 +53,13 @@ use crate::persistence::{
 /// its approval, provenance, and retained output intact for operator review,
 /// and lets session retention purge a deleted session.
 ///
-/// A step row that is not found is skipped only when `missing_row_is_defect`
-/// proves nothing can be filtering this worker's reads; otherwise the call is
-/// not closed without its step and the transaction fails with
-/// [`missing_linked_row`].
+/// Missing step handling follows `missing_step_policy`.
 pub(crate) async fn close_open_tool_calls_of_run(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     run_id: Uuid,
     reason_code: &str,
     now: i64,
-    missing_row_is_defect: bool,
+    missing_step_policy: MissingToolStepPolicy<'_>,
 ) -> Result<(), OrmPublicError> {
     const MAXIMUM_CALLS: usize = 4_096;
     let calls = crate::orm_support::heap_future(|| {
@@ -67,7 +95,7 @@ pub(crate) async fn close_open_tool_calls_of_run(
         let step = crate::orm_support::heap_future(|| tx.find_by_id::<AiRunStepRecord>(&call.id))
             .await
             .map_err(OrmPublicError::from)?;
-        if step.is_none() && !missing_row_is_defect {
+        if step.is_none() && matches!(missing_step_policy, MissingToolStepPolicy::FailIfMissing) {
             return Err(missing_linked_row(false));
         }
         let call_update = crate::orm_support::heap_future(|| {
@@ -94,29 +122,53 @@ pub(crate) async fn close_open_tool_calls_of_run(
         if !matches!(call_update, ConditionalUpdateOutcome::Updated(_)) {
             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
         }
-        if let Some(step) = step
-            && step.run_id == run_id
-            && step.lease_generation == call.lease_generation
-            && step.finished_at.is_none()
+        if let Some(step) = step {
+            if step.run_id == run_id
+                && step.lease_generation == call.lease_generation
+                && step.finished_at.is_none()
+            {
+                let step_update = crate::orm_support::heap_future(|| {
+                    tx.compare_and_swap::<AiRunStepRecord>(
+                        &step.id,
+                        step.row_version,
+                        AiRunStepRecordWhereInput::default(),
+                        UpdateAiRunStepRecordInput {
+                            state: Some("recovery_required".to_owned()),
+                            finished_at: Some(Some(now)),
+                            error_code: Some(Some(reason_code.to_owned())),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .await
+                .map_err(OrmPublicError::from)?;
+                if !matches!(step_update, ConditionalUpdateOutcome::Updated(_)) {
+                    return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+                }
+            }
+        } else if let MissingToolStepPolicy::SkipAndAudit {
+            actor_principal_kind,
+            actor_subject,
+            action,
+            reason_code: audit_reason,
+        } = missing_step_policy
         {
-            let step_update = crate::orm_support::heap_future(|| {
-                tx.compare_and_swap::<AiRunStepRecord>(
-                    &step.id,
-                    step.row_version,
-                    AiRunStepRecordWhereInput::default(),
-                    UpdateAiRunStepRecordInput {
-                        state: Some("recovery_required".to_owned()),
-                        finished_at: Some(Some(now)),
-                        error_code: Some(Some(reason_code.to_owned())),
-                        ..Default::default()
-                    },
-                )
+            crate::orm_support::heap_future(|| {
+                tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
+                    actor_principal_kind: actor_principal_kind.to_owned(),
+                    actor_subject: actor_subject.to_owned(),
+                    action: action.to_owned(),
+                    resource_kind: "ai_run_step".to_owned(),
+                    resource_reference: call.id.to_string(),
+                    outcome: "skipped".to_owned(),
+                    reason_code: audit_reason.to_owned(),
+                    correlation_id: run_id.to_string(),
+                    causation_id: Some(run_id.to_string()),
+                    policy_version: None,
+                })
             })
             .await
             .map_err(OrmPublicError::from)?;
-            if !matches!(step_update, ConditionalUpdateOutcome::Updated(_)) {
-                return Err(OrmPublicError::new(OrmErrorCode::Conflict));
-            }
         }
     }
     Ok(())

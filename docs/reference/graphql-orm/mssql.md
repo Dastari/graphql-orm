@@ -3,7 +3,7 @@ title: "Microsoft SQL Server Backend"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -318,9 +318,11 @@ any process-installed `CryptoProvider::install_default()`), pulling no
 
 `graphql-orm` does not configure or guarantee hybrid post-quantum
 `X25519MLKEM768` key exchange on either SQL Server TLS feature: `mssql-rustls`
-is `ring`-only (`ring` has no ML-KEM, so it uses classical key exchange only),
-and `mssql` leaves group selection to the platform TLS library (neither
-configured nor tested for `X25519MLKEM768`). See
+uses `ring` by default (`ring` has no ML-KEM, so it uses classical key exchange
+only), and `mssql` leaves group selection to the platform TLS library (neither
+configured nor tested for `X25519MLKEM768`). The PostgreSQL opt-in
+`postgres-hybrid-tls` does not cover SQL Server; that work is tracked in
+[#1467](https://github.com/Dastari/graphql-orm/issues/1467). See
 [Database client TLS and post-quantum key exchange](backends.md#database-client-tls-and-post-quantum-key-exchange).
 
 ### Transport security
@@ -894,6 +896,16 @@ operands that exceed their declared integer range are refused with
 String filters, including filters on declared VARCHAR columns, bind as
 NVARCHAR. The ASCII VARCHAR conversion introduced in 0.215.0 could match
 different rows under legacy `SQL_` collations and was removed.
+
+Keyset bounds differ, because they have to agree with `ORDER BY`. On a field declared
+`VARCHAR(n)`, `VARCHAR(MAX)` or `CHAR(n)` the cursor value is converted to `VARCHAR`,
+so that an index can seek under every collation. The code page and the collation are
+those of the live column: for a value outside ASCII the ORM first reads the collation
+with one query on `sys.dm_exec_describe_first_result_set`. A live column that is
+`NVARCHAR` after all, or wider than declared, pages as well. Without `mssql_type` the
+bound stays `NVARCHAR`, which can skip rows of a `VARCHAR` or `CHAR` column with an
+`SQL_` collation, or with a binary collation and characters outside ASCII. Declare the
+type of such a column when a keyset orders by it.
 
 In the disposable SQL Server fixture, equality filters on Windows CP1252
 and UTF-8 VARCHAR indexes used an index seek with the NVARCHAR parameter.

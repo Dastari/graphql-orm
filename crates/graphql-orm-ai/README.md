@@ -26,15 +26,29 @@ worker after an approval no longer keeps its deleted session (#1556). See the
 
 AI 0.412.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) fixes
 four remaining cases where a deleted AI session could not be purged or a run
-could not be closed. Any non-completed run closure now closes still-open tool
-calls and steps as `recovery_required` so worker crashes and invalid approval
-waits no longer block retention (#1529); owner cancellation closes the run and
-every readable linked row even when a linked row is missing or hidden, auditing
-each skipped row (#1530); waits of a deleting session close even when
-`principal_reference` cannot be decoded while active and archived sessions stay
-open (#1531); and owner-mismatched sessions keep refusing automatically while
-logging `session_id` and documenting operator detection and settlement (#1532).
-See the [migration guide](MIGRATION.md#04100-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532).
+could not be closed. Non-completed run closures now close still-open tool calls
+and steps as `recovery_required` (with restore closure and active worker
+completion auditing any missing step instead of failing) so worker crashes and
+invalid approval waits no longer block retention (#1529); owner cancellation
+closes the run and every readable linked row even when a linked row is missing
+or hidden, audits each missing row, keeps retry evidence conservative, and lets
+retention close leftover rows once visible (#1530); waits of a deleting session
+close even when `principal_reference` cannot be decoded while active and
+archived sessions stay open (#1531); and owner-mismatched sessions keep refusing
+automatically while logging `session_id` and documenting operator detection and
+settlement (#1532).
+See the [migration guide](MIGRATION.md#04111-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532).
+
+AI 0.411.1 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`)
+replaces fixed sleeps, tight wall-clock bounds, and short deadlines in AI tests
+with explicit signals, durable state polling, and generous bounds (refs #1542;
+test changes only, no API, schema or behavior change).
+See the [migration guide](MIGRATION.md#04110-to-04111-replace-fixed-waits-and-tight-timeouts-in-ai-tests-1542).
+
+AI 0.411.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) adds the
+opt-in `postgres-hybrid-tls` feature, which selects hybrid post-quantum TLS for
+PostgreSQL connections instead of `postgres` (refs #1467).
+See the [migration guide](MIGRATION.md#04100-to-04110-opt-in-hybrid-post-quantum-tls-for-postgresql-1467).
 
 AI 0.410.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) fixes
 SQL Server identifier and index assertions in `tests/schema_module.rs` and runs
@@ -1703,6 +1717,7 @@ See the [session reliability adoption contract](docs/session-reliability-adoptio
 | --- | --- | --- |
 | `sqlite` | Yes | Managed schema and runtime lane. |
 | `postgres` | No | PostgreSQL lane. |
+| `postgres-hybrid-tls` | No | The PostgreSQL lane with [hybrid post-quantum TLS](../../docs/reference/graphql-orm/backends.md#opting-in-on-postgresql); mutually exclusive with `postgres`. |
 | `mssql` | No | Durable runtime on an externally provisioned SQL Server schema using `native-tls`. |
 | `mssql-rustls` | No | Durable runtime on an externally provisioned SQL Server schema using `rustls` with `ring` (no `native-tls`, OpenSSL, or `aws-lc-sys`); mutually exclusive with `mssql`. |
 | `provider-*` | No | Opt-in OpenAI, Anthropic, xAI, Ollama, or managed OpenAI-compatible adapters. |

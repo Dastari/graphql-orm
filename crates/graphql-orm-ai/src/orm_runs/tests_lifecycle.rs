@@ -496,13 +496,35 @@ async fn tool_execution_renews_the_lease_until_it_finishes() {
         .expect("claim should succeed")
         .expect("run should be eligible");
     let lease = service.start(&lease).await.expect("run should start");
-    let clock = fixture.clock.clone();
-    // A resolver that outlasts several heartbeat intervals. The clock
-    // moves once, so any renewal extends the lease past its original
-    // expiry; no timing race with the simulated clock is involved.
+    let database = fixture.database.clone();
+    let run_id = lease.run_id().0;
+    let initial_expiry = lease.lease_expires_at().unix_timestamp();
+    // Advance the simulated clock before starting the tool future so any
+    // renewal extends the lease past its original expiry. Observe the durable
+    // renewal from a separate task so `execution` never holds a pooled SQLite
+    // connection while suspended inside `run_with_lease_heartbeat`'s `select!`.
+    fixture.clock.advance_seconds(1);
+    let observer = tokio::spawn(async move {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let record = AiRunRecord::find_by_id(&database, &run_id)
+                    .await
+                    .expect("run lookup should succeed")
+                    .expect("run should exist");
+                if record
+                    .lease_expires_at
+                    .is_some_and(|expires| expires > initial_expiry)
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("lease heartbeat should renew the running lease");
+    });
     let execution = async move {
-        clock.advance_seconds(1);
-        tokio::time::sleep(std::time::Duration::from_millis(4_500)).await;
+        observer.await.expect("observer task should complete");
         "done"
     };
     let (output, renewed) = service.run_with_lease_heartbeat(&lease, execution).await;

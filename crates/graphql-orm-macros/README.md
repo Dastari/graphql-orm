@@ -3,12 +3,26 @@ title: "graphql-orm-macros"
 kind: reference
 status: active
 owner: graphql-orm-macros-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm-macros`
+
+Version 0.331.0 generates SQLite decoders that refuse `NULL` in a non-`Option` field
+with an error naming the column, instead of returning a default value (#1522). See
+[ORM 0.331.0](../../MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546).
+
+Version 0.330.2 stays aligned with
+[ORM 0.330.2](../../MIGRATION.md#03302-replace-fixed-waits-and-tight-timeouts-in-orm-tests-1542)
+(refs #1542; no macro change).
+
+Version 0.330.1 stays aligned with [ORM 0.330.1](../../MIGRATION.md#03301-postgresql-sslmodeverify-ca-with-two-rustls-providers-1545)
+for the PostgreSQL `sslmode=verify-ca` fix (#1545; no macro change).
+
+Version 0.330.0 stays aligned with [ORM 0.330.0](../../MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467)
+for the opt-in PostgreSQL hybrid TLS feature (refs #1467; no macro change).
 
 Version 0.328.0 marks the `NOT NULL` columns of generated keyset orders with
 `KeysetOrderColumn::not_null()`, so

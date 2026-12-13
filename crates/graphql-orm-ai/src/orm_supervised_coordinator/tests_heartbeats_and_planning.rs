@@ -147,7 +147,7 @@ async fn native_heartbeat_case(retained: bool) {
         }
     };
     assert!(
-        tokio::time::timeout(std::time::Duration::from_secs(2), work)
+        tokio::time::timeout(std::time::Duration::from_secs(10), work)
             .await
             .expect("provider-held write must make progress while renewal waits")
             .is_ok()

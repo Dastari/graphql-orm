@@ -3,12 +3,23 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.35.1
+
+- **No action (#1542):** Test-only release removing fixed-time waits and tight
+  fixed timeouts from `graphql-orm-storage` unit and integration tests (using
+  paused Tokio clocks for SMB listing-deadline and write-pipeline unit tests,
+  a single-blocking-thread flush for local write abandonment, explicit
+  part/socket/select signals for S3 multipart cancellation and Samba
+  proxy/credit-close tests, and generous deadlines/timeouts). No public API or
+  runtime behavior changes.
+  [Migration](MIGRATION.md#0350-to-0351-replace-fixed-waits-and-tight-timeouts-in-tests-1542)
 
 ## Unreleased - 0.35.0
 

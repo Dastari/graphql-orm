@@ -39,12 +39,22 @@ pub(super) async fn validate_eligible_tool_graph(
         if !eligible_call_ids.contains(&call.id) {
             continue;
         }
+        let interrupted_call_closed =
+            matches!(call.state.as_str(), "recovery_required" | "cancelled")
+                && call.completed_at.is_some();
         let allow_missing_linked_row = mode == ToolPayloadRetentionMode::DeletingSession
             && filtering_excluded
-            && matches!(call.state.as_str(), "recovery_required" | "cancelled");
+            && interrupted_call_closed;
         if let Some(step) = steps_by_id.get(&call.id) {
             validate_tool_step(step, call)?;
-        } else if !allow_missing_linked_row || call.completed_at.is_none() {
+        } else if interrupted_call_closed && filtering_excluded {
+            // Step is proven absent for an interrupted closed call (#1529/#1530),
+            // so both deleting-session and active raw-payload retention may proceed.
+        } else if interrupted_call_closed && !filtering_excluded {
+            // Row filtering may be hiding the step: wait until it is readable
+            // instead of failing or purging half the graph.
+            return Ok(None);
+        } else {
             return Err(OrmPublicError::new(OrmErrorCode::InternalError));
         }
         let approval = call

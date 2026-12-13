@@ -10,7 +10,7 @@ use crate::orm_runs::expire_open_approvals_of_run;
 use crate::persistence::{AiAuditEventRecord, AiRunRecord, CreateAiAuditEventRecordInput};
 use crate::{AiOrmBackend, AiRunState};
 
-use super::close_open_tool_calls_of_run;
+use super::{MissingToolStepPolicy, close_open_tool_calls_of_run};
 
 /// Closes everything that only a live run may still use, in the caller's
 /// transaction: every unconsumed approval, and a provider session parked on
@@ -40,7 +40,14 @@ pub(crate) async fn close_run_dependents_with_calls(
     close_run_dependents(tx, run).await?;
     if final_state != AiRunState::Completed {
         let reason = outcome_code.unwrap_or("run_closed_recovery_required");
-        close_open_tool_calls_of_run(tx, run.id, reason, now, missing_row_is_defect).await?;
+        close_open_tool_calls_of_run(
+            tx,
+            run.id,
+            reason,
+            now,
+            MissingToolStepPolicy::from_filtering_excluded(missing_row_is_defect),
+        )
+        .await?;
     }
     Ok(())
 }

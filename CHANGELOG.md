@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,6 +13,83 @@ supersedes: []
 This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
+
+## Unreleased - 0.331.0
+
+- **Action needed on SQLite for tables that hold `NULL` in a column read as a
+  non-`Option` field (#1522).** Such a read returned `0`, `0.0`, `false`, `""` or an
+  empty `Vec`. It now fails with `sqlx::Error::ColumnDecode` naming the column, as on
+  PostgreSQL and SQL Server. This covers generated entities and projections,
+  `SqliteBackend::try_get_i64`, `try_get_f64` and `try_get_string`, and the ORM's own
+  journal and migration-history reads. A host scalar whose decoder accepts `NULL`
+  itself is refused too: declare the field `Option<T>`.
+- **Keyset traversals visit every row once, whatever form the order value is stored
+  in (#1525).** A cursor was built from the decoded value. Where that does not compare
+  equal to the stored one, the next page skipped rows, repeated them or never ended.
+  A cursor now carries the value as it is stored. This covers generated pages,
+  transaction pages, authorized scans, runtime-schema pages and relation pages, in
+  both directions:
+  - SQLite: UUIDs in upper case or without hyphens, runtime-schema dates such as
+    `2024-01-01T00:00:00Z`, booleans other than `0` and `1`, `f32` fields, infinities,
+    and numbers stored in another storage class.
+  - PostgreSQL: `CHAR(n)`, `citext` and domains over them, infinities and `NaN`.
+  - SQL Server: columns declared `VARCHAR` or `CHAR` with `mssql_type`, compared in
+    the collation and code page of the live column, and booleans in `INT` columns.
+
+  Cursors over canonical values are unchanged, and so are SDL, catalogues, order
+  fingerprints and index plans. A row callback still decides alone which rows a scan
+  shows; the position of a hidden row appears only in the encrypted continuation.
+- **Runtime-schema cursors return every float exactly (#1546).** Reads and relation
+  pages ordered by a float, and searches ordered by relevance, refused their own
+  cursor as invalid for some values with 17 significant digits. Cursors that 0.328.0
+  accepts are unchanged.
+- **Continuing is refused with `CURSOR_INVALID` where a cursor cannot hold the stored
+  value (#1525):** an order field that a read transform changes by more than case and
+  surrounding space, since cursors are readable, and a handwritten PostgreSQL entity
+  that gives a text cursor value for a column of another type. The page itself is
+  returned.
+
+  [Migration](MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+
+## Unreleased - 0.330.2
+
+- **No action (refs #1542):** Replaces fixed waits, short timeouts, tight
+  wall-clock assertions, and a bind-then-drop router port helper in
+  `graphql-orm` tests with explicit signals, paused virtual clocks, bounded
+  polling, direct listener handoff, and generous bounds so tests stay
+  deterministic on busy runners. Version bump to `graphql-orm` /
+  `graphql-orm-macros` `0.330.2` for the changed packaged tests; no API, SDL,
+  schema or behavior change.
+  - [Migration](MIGRATION.md#03302-replace-fixed-waits-and-tight-timeouts-in-orm-tests-1542).
+
+## Unreleased - 0.330.1
+
+- **No action, unless the application builds its own `PgPool` with
+  `sslmode=verify-ca` (fixes #1545):** PostgreSQL connections with
+  `sslmode=verify-ca` no longer panic in a build that contains both the rustls
+  `ring` and `aws-lc-rs` providers. For that mode, the ORM's connect functions now
+  install `ring` as rustls's process-wide provider with the `postgres` feature, as
+  they do `aws-lc-rs` with `postgres-hybrid-tls`, and only if the process has none.
+  A provider that the application installed stays. Other `sslmode` values and all
+  certificate checks are unchanged. The `postgres` feature now depends on `rustls`
+  directly; it adds no crate, provider or rustls feature to the build.
+  [Migration](MIGRATION.md#03301-postgresql-sslmodeverify-ca-with-two-rustls-providers-1545)
+
+## Unreleased - 0.330.0
+
+- **No action (refs #1467):** Adds the opt-in `postgres-hybrid-tls` feature:
+  the `postgres` backend with SQLx's `aws-lc-rs` TLS provider, which offers the
+  hybrid post-quantum group `X25519MLKEM768` first and falls back to classical key
+  exchange. Certificate, host name and `sslmode` handling and TLS versions are the
+  same with both selections. SQLx prefers `ring` when any crate in the build
+  enables it, so a build with both `postgres` and `postgres-hybrid-tls` fails, and
+  the ORM's connect functions refuse a build whose SQLx does not offer the hybrid
+  group first. `db::verify_postgres_hybrid_tls()` makes the same check for pools
+  that the application builds. `graphql-orm-ai` 0.411.0,
+  `graphql-orm-ai-harnesses` 0.9.0 and `graphql-orm-backup` 0.45.0 forward the
+  selection. Default features and existing selections keep their dependencies. SQL
+  Server connections are unchanged.
+  [Migration](MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467)
 
 ## Unreleased - 0.328.0
 

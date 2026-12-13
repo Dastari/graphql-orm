@@ -19,6 +19,8 @@ mod tests_attachments;
 mod tests_deleted_purge_parity;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests_native_checkpoints;
+#[cfg(test)]
+mod tests_review_parity;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests_session_pruning;
 #[cfg(all(test, feature = "sqlite"))]

@@ -1099,6 +1099,7 @@ struct RelationCursorEnvelope {
     version: u8,
     schema: SchemaFingerprint,
     relation: RelationId,
+    #[serde(with = "super::runtime_query::cursor_values")]
     parent: Vec<RuntimeValue>,
     target: CollectionId,
     order: Vec<(
@@ -1106,6 +1107,7 @@ struct RelationCursorEnvelope {
         super::RuntimeOrderDirection,
         super::RuntimeNullPlacement,
     )>,
+    #[serde(with = "super::runtime_query::cursor_values")]
     values: Vec<RuntimeValue>,
     checksum: String,
 }
@@ -1187,6 +1189,7 @@ fn encode_relation_cursor(
 
 fn decode_relation_cursor(
     request: &RuntimeRelationBatchRequest,
+    backend: DatabaseBackend,
     anchor: &RuntimeParentAnchor,
     cursor: &str,
 ) -> Result<Vec<RuntimeValue>, RuntimeRelationError> {
@@ -1237,9 +1240,7 @@ fn decode_relation_cursor(
             .iter()
             .zip(request.order.terms())
             .any(|(value, term)| {
-                (matches!(value, RuntimeValue::Null) && !term.field().nullable())
-                    || (!matches!(value, RuntimeValue::Null)
-                        && value.kind() != Some(term.field().value_kind()))
+                !super::runtime_query::is_cursor_value(backend, term.field(), value)
             })
     {
         return Err(
@@ -1354,7 +1355,7 @@ fn render_relation_rows(
         let terms = effective_terms(&request.order, backward);
         if let Some(cursor) = cursor {
             let anchor = &request.anchors[group.anchor_indexes[0]];
-            let cursor_values = decode_relation_cursor(request, anchor, cursor)?;
+            let cursor_values = decode_relation_cursor(request, backend, anchor, cursor)?;
             predicates.push(cursor_after_sql(
                 backend,
                 &terms,
@@ -1700,7 +1701,7 @@ where
         let count_sets = sets.split_off(row_statements.len());
         let rows = sets.into_iter().flatten();
         let count_rows = counts_requested.then(|| count_sets.into_iter().flatten());
-        let mut decoded = BTreeMap::<usize, Vec<RuntimeRecord>>::new();
+        let mut decoded = BTreeMap::<usize, Vec<(RuntimeRecord, Vec<RuntimeValue>)>>::new();
         for row in rows {
             let group = usize::try_from(B::try_get_i64(&row, GROUP_ALIAS).map_err(|error| {
                 RuntimeRelationError::new(RuntimeRelationErrorCode::Decode).source(error)
@@ -1708,10 +1709,16 @@ where
             .map_err(|error| {
                 RuntimeRelationError::new(RuntimeRelationErrorCode::Decode).source(error)
             })?;
+            let record = request.decode_projection.decode_row::<B>(&row)?;
+            let cursor_values = if matches!(request.selection, RuntimeRelationSelection::ToOne) {
+                Vec::new()
+            } else {
+                super::runtime_query::runtime_cursor_values::<B>(&row, &request.order, &record)?
+            };
             decoded
                 .entry(group)
                 .or_default()
-                .push(request.decode_projection.decode_row::<B>(&row)?);
+                .push((record, cursor_values));
         }
         let exhausted = groups
             .iter()
@@ -1795,7 +1802,7 @@ where
                     }
                     let value = records
                         .pop()
-                        .map(|record| {
+                        .map(|(record, _)| {
                             let anchors = record_anchors(&record, &request.target_anchors, 0)?;
                             Ok::<_, RuntimeRelationError>((
                                 record.into_projection(&request.output_projection)?,
@@ -1845,19 +1852,7 @@ where
                         } else {
                             records.clone()
                         };
-                        for (edge_index, record) in owned.into_iter().enumerate() {
-                            let cursor_values = request
-                                .order
-                                .terms()
-                                .iter()
-                                .map(|term| match record.state(term.field())? {
-                                    RuntimeFieldState::Value(value) => Ok(value.clone()),
-                                    RuntimeFieldState::Null => Ok(RuntimeValue::Null),
-                                    RuntimeFieldState::Unloaded => Err(RuntimeRelationError::new(
-                                        RuntimeRelationErrorCode::Decode,
-                                    )),
-                                })
-                                .collect::<Result<Vec<_>, RuntimeRelationError>>()?;
+                        for (edge_index, (record, cursor_values)) in owned.into_iter().enumerate() {
                             nested_anchors.push(record_anchors(
                                 &record,
                                 &request.target_anchors,

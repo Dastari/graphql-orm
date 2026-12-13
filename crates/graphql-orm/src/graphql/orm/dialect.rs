@@ -1667,6 +1667,21 @@ impl DatabaseBackend {
         false
     }
 
+    /// The name a result set gives a selected column path: its last part, without
+    /// delimiters.
+    pub(crate) fn result_column_name(self, path: &str) -> String {
+        let name = identifier_path_parts(self, path).last().unwrap_or(path);
+        if !self.is_one_delimited_identifier(name) {
+            return name.to_string();
+        }
+        let inner = &name[1..name.len() - 1];
+        match name.as_bytes()[0] {
+            b'[' => inner.replace("]]", "]"),
+            b'"' => inner.replace("\"\"", "\""),
+            _ => inner.replace("``", "`"),
+        }
+    }
+
     /// `name` delimited as exactly one identifier that names `name` itself,
     /// even when `name` already looks delimited. For raw names read back from
     /// a database catalog, which are names rather than SQL text: a table
@@ -2058,6 +2073,19 @@ impl DatabaseBackend {
 #[cfg(test)]
 mod identifier_rendering_tests {
     use super::*;
+
+    #[test]
+    fn a_result_column_has_the_undelimited_last_name() {
+        use DatabaseBackend::{Mssql, Postgres, Sqlite};
+        for (backend, path, name) in [
+            (Postgres, r#""t"."a""b""#, r#"a"b"#),
+            (Sqlite, "t.`a``b`", "a`b"),
+            (Mssql, "[t].[a]]b]", "a]b"),
+            (Sqlite, "t.label", "label"),
+        ] {
+            assert_eq!(backend.result_column_name(path), name);
+        }
+    }
 
     #[test]
     fn string_literals_quote_for_each_dialect() {

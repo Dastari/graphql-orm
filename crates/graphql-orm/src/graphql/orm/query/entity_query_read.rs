@@ -92,6 +92,26 @@ where
         self.apply_in_memory_filtering(rows, pagination_config, false)
     }
 
+    /// [`Self::fetch_all_with_auth_and_pagination`] with the database row each one
+    /// was decoded from. The caller refuses filters that need in-memory matching.
+    pub(crate) async fn fetch_rows_with_source<P>(
+        &self,
+        provider: &P,
+        auth: Option<&DbAuthContext>,
+        pagination_config: PaginationConfig,
+    ) -> crate::Result<Vec<(B::Row, T)>>
+    where
+        P: PoolProvider<B> + ?Sized,
+    {
+        let rendered = self.render_select_with_config(pagination_config, false)?;
+        let rows =
+            B::fetch_rows_with_auth(provider.pool(), &rendered.sql, &rendered.values, auth).await?;
+        provider.observe_read(&rendered.sql, rows.len());
+        rows.into_iter()
+            .map(|row| T::from_row(&row).map(|entity| (row, entity)))
+            .collect()
+    }
+
     /// [`Self::fetch_all`] on an executor. It cannot see a `Database`
     /// configuration, so an explicit page limit is checked against
     /// [`PaginationConfig::DEFAULT_MAX_LIMIT`] (or [`Self::with_max_limit`]):

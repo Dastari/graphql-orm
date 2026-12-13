@@ -266,7 +266,7 @@ pub(super) async fn cancel_active_tool_calls(
         )
     {
         missing_rows.push(MissingLinkedRow {
-            resource_kind: "ai_tool_call",
+            resource_kind: "ai_run",
             resource_reference: run.id,
             reason_code: "owner_cancelled_tool_call_missing",
         });
