@@ -9,7 +9,7 @@ use super::super::native_checkpoints;
 use super::super::support::{
     BoundedRetentionRows, PROTECTED_RUN_CHECKPOINT_KINDS, bounded_retention_rows,
 };
-use super::super::validation::validate_tool_call;
+use super::super::validation::{stamped_by_end_of_attempt, validate_tool_call};
 use super::context::{ExpiredCheckpointLimits, ExpiredCheckpointTarget};
 use super::final_output::validate_final_output_proof;
 use super::selection::SelectedExpiredCheckpoints;
@@ -302,7 +302,7 @@ async fn validate_attempt_and_outcome(
         return Err(OrmPublicError::new(OrmErrorCode::InternalError));
     }
     // An adopted subscription outcome is written after its attempt ended.
-    if outcome.finished_at < checkpoint.created_at
+    if !stamped_by_end_of_attempt(checkpoint, &outcome)
         && checkpoint.checkpoint_kind != "subscription_wait_adopted"
     {
         return Ok(None);

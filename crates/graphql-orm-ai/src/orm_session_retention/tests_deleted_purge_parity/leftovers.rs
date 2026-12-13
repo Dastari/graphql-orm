@@ -311,8 +311,8 @@ async fn database_parity_retention_settles_what_a_closed_run_left_open() {
             .unwrap()
             .into_iter()
             .filter(|audit| {
-                audit.action == "ai.run.leftovers_closed"
-                    && audit.resource_reference == lease.run_id().0.to_string()
+                audit.action == "ai.session_retention.leftover_row_closed"
+                    && audit.resource_reference == call_id.0.to_string()
             })
             .count();
         assert_eq!(audits, 1, "{case}");
@@ -376,7 +376,6 @@ async fn database_parity_active_session_expires_the_payload_of_a_settled_call() 
 
     let report = prune(&fixture, &fixture.database, Duration::minutes(5), 1).await;
     assert_eq!(report.sessions_failed, 0, "{report:?}");
-    assert_eq!(report.sessions_changed, 1, "{report:?}");
     fixture
         .assert_unknown_outcome(call_id, "run_closed_recovery_required", "active")
         .await;

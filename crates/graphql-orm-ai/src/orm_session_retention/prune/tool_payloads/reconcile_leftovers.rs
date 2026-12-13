@@ -1,6 +1,7 @@
-//! Closure of leftover open tool calls, steps, and approvals on closed
-//! non-completed runs when a row that was hidden during run closure or owner
-//! cancellation becomes visible again during session retention (#1529, #1530).
+//! Closure of leftover open tool calls, steps, and approvals on closed runs: a
+//! row that was hidden during run closure or owner cancellation and becomes
+//! visible again during session retention (#1529, #1530), or a call that an
+//! earlier version left open when its run retried or completed (#1559).
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,8 +12,11 @@ use uuid::Uuid;
 
 use super::super::context::PruneLimits;
 use super::collect::CollectedToolPayloads;
-use crate::AiOrmBackend;
 use crate::orm_read_bounds::InternalReadBound as _;
+use crate::orm_runs::{
+    MissingToolStepPolicy, abandon_native_approval_candidates, close_open_tool_calls_of_run,
+    expire_open_approvals_of_run,
+};
 use crate::orm_session_retention::support::{ToolPayloadRetentionMode, bounded_retention_rows};
 use crate::orm_session_retention::validation::{
     approval_state_is_terminal, tool_call_state_is_terminal,
@@ -24,6 +28,7 @@ use crate::persistence::{
     CreateAiAuditEventRecordInput, UpdateAiApprovalRecordInput, UpdateAiRunStepRecordInput,
     UpdateAiToolCallRecordInput,
 };
+use crate::{AiOrmBackend, AiRunState};
 
 const RETENTION_ACTOR_KIND: &str = "ai_session_retention";
 const RETENTION_ACTOR_SUBJECT: &str = "session-retention";
@@ -52,8 +57,9 @@ fn is_leftover_open_approval(approval: &AiApprovalRecord) -> bool {
         )
 }
 
-/// Closes leftover open tool calls, steps, and approvals of closed
-/// non-completed runs in the caller's retention transaction.
+/// Closes leftover open tool calls, steps, and approvals of closed runs in the
+/// caller's retention transaction. A run that is not closed, or that a worker
+/// still holds, keeps everything.
 ///
 /// Returns `Ok(false)` when row filtering cannot be excluded and a linked row
 /// is missing (or a bounded scan overflows), so retention waits without
@@ -80,6 +86,7 @@ pub(super) async fn reconcile_leftover_open_rows(
             .await
         }
         ToolPayloadRetentionMode::ExpiredRaw => {
+            reconcile_expired_raw_leftover_calls(tx, now, collected).await?;
             reconcile_expired_raw_leftover_steps(tx, now, collected).await?;
             Ok(true)
         }
@@ -162,10 +169,12 @@ async fn reconcile_deleting_session_leftovers(
         }
     }
 
+    abandon_leftover_prepared_actions(tx, now, collected, &mut tool_steps_by_id).await?;
+
     // 1. Close leftover open tool calls (and align/close their steps) on closed
-    //    non-completed runs.
+    //    runs.
     for call in &mut collected.calls {
-        let Some(run_error_code) = collected.closed_non_completed_runs.get(&call.run_id) else {
+        let Some(run_error_code) = collected.closed_runs.get(&call.run_id) else {
             if !tool_call_state_is_terminal(&call.state) {
                 return Ok(false);
             }
@@ -308,13 +317,13 @@ async fn reconcile_deleting_session_leftovers(
     }
 
     // 2. When filtering is excluded and a tool call is proven absent, close any
-    //    still-open orphan step belonging to a closed non-completed run.
+    //    still-open orphan step belonging to a closed run.
     if filtering_excluded {
         for step in tool_steps_by_id.values() {
             if step.finished_at.is_some() || call_ids.contains(&step.id) {
                 continue;
             }
-            let Some(run_error_code) = collected.closed_non_completed_runs.get(&step.run_id) else {
+            let Some(run_error_code) = collected.closed_runs.get(&step.run_id) else {
                 continue;
             };
             let reason_code = run_error_code
@@ -350,24 +359,24 @@ async fn reconcile_deleting_session_leftovers(
     }
 
     // 3. Expire leftover unconsumed open approvals whose call belongs to a
-    //    closed non-completed run (or whose call is proven absent and all runs
-    //    of the deleting session are closed non-completed).
+    //    closed run (or whose call is proven absent and all runs of the
+    //    deleting session are closed).
     let calls_by_id = collected
         .calls
         .iter()
         .map(|call| (call.id, call.run_id))
         .collect::<HashMap<_, _>>();
-    let all_runs_closed_non_completed = collected
+    let all_runs_closed = collected
         .run_ids
         .iter()
-        .all(|run_id| collected.closed_non_completed_runs.contains_key(run_id));
+        .all(|run_id| collected.closed_runs.contains_key(run_id));
     for approval in &mut collected.approvals {
         if !is_leftover_open_approval(approval) {
             continue;
         }
         let eligible_to_expire = match calls_by_id.get(&approval.tool_call_id) {
-            Some(run_id) => collected.closed_non_completed_runs.contains_key(run_id),
-            None => filtering_excluded && all_runs_closed_non_completed,
+            Some(run_id) => collected.closed_runs.contains_key(run_id),
+            None => filtering_excluded && all_runs_closed,
         };
         if !eligible_to_expire {
             continue;
@@ -412,8 +421,102 @@ async fn reconcile_deleting_session_leftovers(
     Ok(true)
 }
 
+/// Abandons an action that a native provider only prepared for a run that closed
+/// without it. It needs an approval before it can run, so it never ran.
+async fn abandon_leftover_prepared_actions(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    now: i64,
+    collected: &mut CollectedToolPayloads,
+    tool_steps_by_id: &mut HashMap<Uuid, AiRunStepRecord>,
+) -> Result<(), OrmPublicError> {
+    for call in &mut collected.calls {
+        if ToolCallState::from_persisted(&call.state) != Some(ToolCallState::ApprovalPrepared)
+            || !collected.closed_runs.contains_key(&call.run_id)
+        {
+            continue;
+        }
+        let Some(step) = tool_steps_by_id.get_mut(&call.id) else {
+            continue;
+        };
+        crate::orm_support::heap_future(|| {
+            abandon_native_approval_candidates(tx, call.run_id, AiRunState::RecoveryRequired, now)
+        })
+        .await?;
+        *call = crate::orm_support::heap_future(|| tx.find_by_id::<AiToolCallRecord>(&call.id))
+            .await
+            .map_err(OrmPublicError::from)?
+            .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        *step = crate::orm_support::heap_future(|| tx.find_by_id::<AiRunStepRecord>(&call.id))
+            .await
+            .map_err(OrmPublicError::from)?
+            .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        if tool_call_state_is_terminal(&call.state) {
+            append_leftover_audit(
+                tx,
+                "ai_tool_call",
+                call.id,
+                "leftover_prepared_action_abandoned",
+                call.run_id,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// For active/archived sessions in `ExpiredRaw` mode, closes the open tool calls
+/// of closed runs, so that their payload expires like that of any other closed
+/// call. It expires `raw_payload_retention_seconds` after this closure. A step
+/// that cannot be read is closed later by
+/// [`reconcile_expired_raw_leftover_steps`].
+async fn reconcile_expired_raw_leftover_calls(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    now: i64,
+    collected: &CollectedToolPayloads,
+) -> Result<(), OrmPublicError> {
+    let mut closed = HashSet::new();
+    for call in &collected.calls {
+        let Some(run_error_code) = collected.closed_runs.get(&call.run_id) else {
+            continue;
+        };
+        if !is_leftover_open_call(call) {
+            continue;
+        }
+        if closed.insert(call.run_id) {
+            crate::orm_support::heap_future(|| expire_open_approvals_of_run(tx, call.run_id))
+                .await?;
+            crate::orm_support::heap_future(|| {
+                close_open_tool_calls_of_run(
+                    tx,
+                    call.run_id,
+                    run_error_code
+                        .as_deref()
+                        .unwrap_or("run_closed_recovery_required"),
+                    now,
+                    MissingToolStepPolicy::SkipAndAudit {
+                        actor_principal_kind: RETENTION_ACTOR_KIND,
+                        actor_subject: RETENTION_ACTOR_SUBJECT,
+                        action: "ai.session_retention.tool_step_missing",
+                        reason_code: "retention_tool_step_missing",
+                    },
+                )
+            })
+            .await?;
+        }
+        append_leftover_audit(
+            tx,
+            "ai_tool_call",
+            call.id,
+            "expired_raw_leftover_tool_call_closed",
+            call.run_id,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// For active/archived sessions in `ExpiredRaw` mode, closes a still-open step
-/// whose call on a closed non-completed run is already closed (`cancelled` or
+/// whose call on a closed run is already closed (`cancelled` or
 /// `recovery_required`) and eligible for raw-payload retention (for example
 /// after a step was hidden during owner cancellation and later reappeared).
 async fn reconcile_expired_raw_leftover_steps(
@@ -430,7 +533,7 @@ async fn reconcile_expired_raw_leftover_steps(
         let Some(completed_at) = call.completed_at else {
             continue;
         };
-        let Some(run_error_code) = collected.closed_non_completed_runs.get(&call.run_id) else {
+        let Some(run_error_code) = collected.closed_runs.get(&call.run_id) else {
             continue;
         };
         let Some(step) =

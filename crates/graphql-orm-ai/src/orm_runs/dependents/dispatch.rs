@@ -92,10 +92,11 @@ pub(crate) async fn run_provider_dispatch_possible(
 ///
 /// Absence is proof-bearing only for calls that never reached execution: a
 /// call still awaiting native preparation or approval, a control-blocked call,
-/// or a call cancelled while waiting for an approval that was never consumed.
-/// Cancellation records an executing or source-retained call as `cancelled`
-/// without approval consumption evidence, so such a call stays possible, as
-/// does any unknown state or an unbounded call set.
+/// or a call closed while waiting for an approval that was never consumed.
+/// Cancellation records an executing or source-retained call as `cancelled`,
+/// and every other closure as `recovery_required`, without approval consumption
+/// evidence, so such a call stays possible, as does any unknown state or an
+/// unbounded call set.
 pub(crate) async fn run_consequential_tool_dispatch_possible(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     run_id: Uuid,
@@ -178,19 +179,22 @@ pub(crate) async fn run_consequential_tool_dispatch_possible(
                 | ToolCallState::ApprovalPrepared
                 | ToolCallState::WaitingApproval,
             ) => true,
-            Some(ToolCallState::Cancelled) => match call.approval_id {
-                Some(approval_id) => tx
-                    .find_by_id::<AiApprovalRecord>(&approval_id)
-                    .await
-                    .map_err(OrmPublicError::from)?
-                    .is_some_and(|approval| {
-                        approval.tool_call_id == call.id
-                            && approval.consumed_uses == 0
-                            && approval.consumed_at.is_none()
-                            && approval.state != "consumed"
-                    }),
-                None => false,
-            },
+            // One transaction consumes the approval and starts the call.
+            Some(ToolCallState::Cancelled | ToolCallState::RecoveryRequired) => {
+                match call.approval_id {
+                    Some(approval_id) => tx
+                        .find_by_id::<AiApprovalRecord>(&approval_id)
+                        .await
+                        .map_err(OrmPublicError::from)?
+                        .is_some_and(|approval| {
+                            approval.tool_call_id == call.id
+                                && approval.consumed_uses == 0
+                                && approval.consumed_at.is_none()
+                                && approval.state != "consumed"
+                        }),
+                    None => false,
+                }
+            }
             _ => false,
         };
         if !never_dispatched {

@@ -125,6 +125,8 @@ pub(in crate::orm_session_retention) fn tool_call_state_is_terminal(state: &str)
             | "approval_denied"
             | "approval_revoked"
             | "approval_expired"
+            // A subscription wait that closed as failed.
+            | "failed"
             | "recovery_required"
     )
 }

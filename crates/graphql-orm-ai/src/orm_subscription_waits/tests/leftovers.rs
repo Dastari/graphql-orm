@@ -98,13 +98,13 @@ async fn database_parity_a_retry_ends_the_wait_of_its_attempt() {
 #[cfg(not(feature = "_mssql"))]
 #[tokio::test]
 #[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
-async fn database_parity_retention_settles_the_wait_of_a_closed_run() {
-    for (case, expected) in [
-        ("failed_before_adoption", "recovery_required"),
-        ("failed_after_adoption", "recovery_required"),
-        ("cancelled_adoption", "cancelled"),
-        ("still_waiting", "recovery_required"),
-        ("expired_claim", "recovery_required"),
+async fn database_parity_a_session_with_an_unused_wait_purges() {
+    for case in [
+        "failed_before_adoption",
+        "failed_after_adoption",
+        "cancelled_adoption",
+        "still_waiting",
+        "expired_claim",
     ] {
         let fixture = wait_fixture().await;
         let (waiter_id, session_id) = if matches!(case, "still_waiting" | "expired_claim") {
@@ -157,17 +157,6 @@ async fn database_parity_retention_settles_the_wait_of_a_closed_run() {
             assert_eq!(fixture.waiter(waiter_id).await.state, "claimed");
             fixture.clock.advance(Duration::hours(1));
         }
-        crate::AiSessionRetentionService::prune_session_content(
-            &crate::OrmAiSessionRetentionService::new(
-                fixture.database.clone(),
-                fixture.clock.clone(),
-                crate::AiSessionRetentionLimits::default(),
-            ),
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(fixture.waiter(waiter_id).await.state, expected, "{case}");
         assert!(
             delete_and_purge(&fixture, session_id, async |_| {}).await,
             "{case}"

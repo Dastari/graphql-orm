@@ -548,6 +548,17 @@ async fn active_tool_authority_blocks_deleting_session_payload_retention() {
         Some("approved"),
     )
     .await;
+    AiRunRecord::update_by_id(
+        &database,
+        &run_id,
+        UpdateAiRunRecordInput {
+            state: Some("waiting_approval".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("run should update")
+    .expect("run should exist");
     mark_session_deleting(&database, session_id, 120).await;
     let service = OrmAiSessionRetentionService::new(
         database.clone(),

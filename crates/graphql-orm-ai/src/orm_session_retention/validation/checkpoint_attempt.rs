@@ -10,7 +10,33 @@ use std::collections::HashMap;
 
 use uuid::Uuid;
 
-use crate::persistence::{AiRunAttemptRecord, AiRunCheckpointRetentionProjection, AiRunRecord};
+use crate::persistence::{
+    AiRunAttemptOutcomeRecord, AiRunAttemptRecord, AiRunCheckpointRetentionProjection, AiRunRecord,
+};
+
+/// How many seconds the stored `created_at` of a row can be ahead of the second
+/// in which it was written.
+///
+/// The service clock cuts the fraction off. SQLite's default `unixepoch()` does
+/// so as well, but PostgreSQL's `EXTRACT(EPOCH FROM NOW())::bigint` rounds to
+/// the nearest second. A time less than one second after `s` is stored as at
+/// most `s + 1`, so one second covers the rounding and no less does.
+const STAMPED_AHEAD_SECONDS: i64 = if cfg!(feature = "postgres") { 1 } else { 0 };
+
+/// Whether the stored time of a checkpoint is one that a write before the end
+/// of its attempt can have.
+///
+/// This is a plausibility check on the time alone and not what ties a
+/// checkpoint to its attempt: that is the run, the attempt and the generation,
+/// which the write under the live lease recorded. At the one time that this
+/// accepts beyond the end, a late write and a timely one are stored alike, so
+/// nothing in the row could tell them apart. Every later time is refused.
+pub(in crate::orm_session_retention) fn stamped_by_end_of_attempt(
+    checkpoint: &AiRunCheckpointRetentionProjection,
+    outcome: &AiRunAttemptOutcomeRecord,
+) -> bool {
+    checkpoint.created_at <= outcome.finished_at.saturating_add(STAMPED_AHEAD_SECONDS)
+}
 
 /// The last lease generation of a run, and the attempt the run still names.
 #[derive(Clone, Copy, Debug)]

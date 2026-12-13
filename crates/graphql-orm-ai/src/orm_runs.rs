@@ -35,10 +35,10 @@ mod tests_recovery_policy;
 mod tests_support;
 
 pub(crate) use dependents::{
-    MissingToolStepPolicy, abandon_native_approval_candidates, close_open_tool_calls_of_run,
-    close_run_dependents, close_run_dependents_with_calls, expire_open_approvals_of_run,
-    run_consequential_tool_dispatch_possible, run_produced_assistant_output,
-    run_provider_dispatch_possible,
+    MissingToolStepPolicy, abandon_native_approval_candidates, close_abandoned_run_work,
+    close_open_tool_calls_of_run, close_run_dependents, close_run_dependents_with_calls,
+    closed_wait_state, expire_open_approvals_of_run, run_consequential_tool_dispatch_possible,
+    run_produced_assistant_output, run_provider_dispatch_possible,
 };
 pub(crate) use events::{
     PROVIDER_SESSION_REBOUND_EVENT, PROVIDER_SESSION_RESET_EVENT, append_attempt_outcome,

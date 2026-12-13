@@ -533,21 +533,6 @@ async fn database_parity_the_published_repair_closes_waits_that_were_left_open()
         .into_iter()
         .enumerate()
     {
-        let graph = Graph::load(&fixture, waiter_id).await;
-        if waiter_id == only_call {
-            AiRunRecord::update_by_id(
-                &fixture.database,
-                &graph.waiter.run_id,
-                UpdateAiRunRecordInput {
-                    state: Some("recovery_required".to_owned()),
-                    error_code: Some(Some(REASON.to_owned())),
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("run updates")
-            .expect("run exists");
-        }
         execute(
             &fixture,
             &format!(
@@ -579,10 +564,9 @@ async fn database_parity_the_published_repair_closes_waits_that_were_left_open()
         .expect("session exists");
     }
     // `claim_next` does not close them by itself, and an open run still blocks
-    // a purge. (As of 0.412.0 retention itself closes leftover open calls/steps
-    // of an already-closed run on a deleting session, so `only_call`'s session
-    // is deleted after this pre-repair check to still exercise the 0.408.0
-    // repair SQL on both cases.)
+    // a purge. (Retention itself closes the open calls and steps of an
+    // already-closed run, so the run of `only_call` closes after this pre-repair
+    // check to still exercise the 0.408.0 repair SQL on both cases.)
     while let Some(claim) = fixture
         .service
         .claim_next("repair-worker")
@@ -593,11 +577,24 @@ async fn database_parity_the_published_repair_closes_waits_that_were_left_open()
     }
     let left = Graph::load(&fixture, with_run).await;
     assert_eq!(left.states()[1..], ALL_WAITING[1..]);
-    let only_call_session = Graph::load(&fixture, only_call).await.waiter.session_id;
+    let only_call_waiter = Graph::load(&fixture, only_call).await.waiter;
+    let only_call_session = only_call_waiter.session_id;
     #[cfg(not(feature = "_mssql"))]
     let stuck_sessions = [only_call_session, left.waiter.session_id];
     #[cfg(not(feature = "_mssql"))]
     assert!(!delete_and_purge(&fixture, left.waiter.session_id, async |_| {}).await);
+    AiRunRecord::update_by_id(
+        &fixture.database,
+        &only_call_waiter.run_id,
+        UpdateAiRunRecordInput {
+            state: Some("recovery_required".to_owned()),
+            error_code: Some(Some(REASON.to_owned())),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("run updates")
+    .expect("run exists");
     AiSessionRecord::update_by_id(
         &fixture.database,
         &only_call_session,
