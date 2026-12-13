@@ -104,7 +104,7 @@ run_keyset_decimals() {
 
 run_keyset_index_order() {
   cargo test -p graphql-orm --locked --no-default-features --features "$1" \
-    --test keyset_index_order -- --include-ignored --test-threads=1
+    --test keyset_index_order --test keyset_cursor_equality --test null_column_decode -- --include-ignored --test-threads=1
 }
 
 run_sort_normalizer_parity() {

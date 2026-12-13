@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.331.0 makes keyset cursors carry the order value as it is stored, so a
+traversal visits every row once for upper-case UUIDs and `...Z` dates on SQLite,
+`CHAR(n)` and `citext` on PostgreSQL, and declared `VARCHAR` columns on SQL Server
+(#1525). SQLite reads of `NULL` in a non-`Option` field fail with an error naming the
+column instead of returning a default value (#1522).
+[Migration](../../MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546).
+
 Version 0.330.2 replaces fixed waits, short timeouts, tight wall-clock
 assertions, and a freed-port assumption in ORM tests with explicit signals,
 paused virtual clocks, bounded polling, and generous bounds (refs #1542; test

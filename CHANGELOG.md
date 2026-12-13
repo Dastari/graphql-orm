@@ -14,6 +14,43 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.331.0
+
+- **Action needed on SQLite for tables that hold `NULL` in a column read as a
+  non-`Option` field (#1522).** Such a read returned `0`, `0.0`, `false`, `""` or an
+  empty `Vec`. It now fails with `sqlx::Error::ColumnDecode` naming the column, as on
+  PostgreSQL and SQL Server. This covers generated entities and projections,
+  `SqliteBackend::try_get_i64`, `try_get_f64` and `try_get_string`, and the ORM's own
+  journal and migration-history reads. A host scalar whose decoder accepts `NULL`
+  itself is refused too: declare the field `Option<T>`.
+- **Keyset traversals visit every row once, whatever form the order value is stored
+  in (#1525).** A cursor was built from the decoded value. Where that does not compare
+  equal to the stored one, the next page skipped rows, repeated them or never ended.
+  A cursor now carries the value as it is stored. This covers generated pages,
+  transaction pages, authorized scans, runtime-schema pages and relation pages, in
+  both directions:
+  - SQLite: UUIDs in upper case or without hyphens, runtime-schema dates such as
+    `2024-01-01T00:00:00Z`, booleans other than `0` and `1`, `f32` fields, infinities,
+    and numbers stored in another storage class.
+  - PostgreSQL: `CHAR(n)`, `citext` and domains over them, infinities and `NaN`.
+  - SQL Server: columns declared `VARCHAR` or `CHAR` with `mssql_type`, compared in
+    the collation and code page of the live column, and booleans in `INT` columns.
+
+  Cursors over canonical values are unchanged, and so are SDL, catalogues, order
+  fingerprints and index plans. A row callback still decides alone which rows a scan
+  shows; the position of a hidden row appears only in the encrypted continuation.
+- **Runtime-schema cursors return every float exactly (#1546).** Reads and relation
+  pages ordered by a float, and searches ordered by relevance, refused their own
+  cursor as invalid for some values with 17 significant digits. Cursors that 0.328.0
+  accepts are unchanged.
+- **Continuing is refused with `CURSOR_INVALID` where a cursor cannot hold the stored
+  value (#1525):** an order field that a read transform changes by more than case and
+  surrounding space, since cursors are readable, and a handwritten PostgreSQL entity
+  that gives a text cursor value for a column of another type. The page itself is
+  returned.
+
+  [Migration](MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+
 ## Unreleased - 0.330.2
 
 - **No action (refs #1542):** Replaces fixed waits, short timeouts, tight

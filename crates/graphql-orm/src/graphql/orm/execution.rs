@@ -856,8 +856,8 @@ async fn load_sqlite_applied_migrations(
     rows.into_iter()
         .map(|row| {
             Ok(AppliedMigrationRecord {
-                version: sqlx::Row::try_get(&row, "version")?,
-                description: sqlx::Row::try_get(&row, "description")?,
+                version: super::sqlite_try_get_required(&row, "version")?,
+                description: super::sqlite_try_get_required(&row, "description")?,
                 applied_at: sqlx::Row::try_get(&row, "applied_at")?,
                 backend: sqlx::Row::try_get(&row, "backend")?,
                 graphql_orm_version: sqlx::Row::try_get(&row, "graphql_orm_version")?,

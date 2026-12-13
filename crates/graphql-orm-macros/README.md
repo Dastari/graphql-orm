@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.331.0 generates SQLite decoders that refuse `NULL` in a non-`Option` field
+with an error naming the column, instead of returning a default value (#1522). See
+[ORM 0.331.0](../../MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546).
+
 Version 0.330.2 stays aligned with
 [ORM 0.330.2](../../MIGRATION.md#03302-replace-fixed-waits-and-tight-timeouts-in-orm-tests-1542)
 (refs #1542; no macro change).

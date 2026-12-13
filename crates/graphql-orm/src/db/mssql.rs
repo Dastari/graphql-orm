@@ -14,6 +14,7 @@ use crate::graphql::orm::{
     BackupRestoreExternallyManaged, MssqlParameterType, MssqlTemporalType, SqlValue,
     TemporalParameter, placeholder_spans,
 };
+use crate::graphql::pagination::KeysetValue;
 use crate::temporal;
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
@@ -1582,6 +1583,34 @@ impl MssqlRow {
         .map_err(map_tiberius_error)
     }
 
+    /// See [`crate::graphql::orm::OrmBackend::stored_keyset_value`]. A boolean may
+    /// be decoded from any integer, and a read transform may change text.
+    pub(crate) fn stored_keyset_value(
+        &self,
+        column: &str,
+        decoded: &KeysetValue,
+    ) -> Option<KeysetValue> {
+        if !matches!(decoded, KeysetValue::Bool(_) | KeysetValue::String(_)) {
+            return None;
+        }
+        let RawColumn(cell) = column.try_get_raw::<RawColumn<'_>>(&self.inner).ok()??;
+        let integer = |value: i64, decoded: bool| {
+            (value != i64::from(decoded)).then_some(KeysetValue::Int(value))
+        };
+        match (cell, decoded) {
+            (ColumnData::I32(Some(value)), KeysetValue::Bool(decoded)) => {
+                integer(i64::from(*value), *decoded)
+            }
+            (ColumnData::I16(Some(value)), KeysetValue::Bool(decoded)) => {
+                integer(i64::from(*value), *decoded)
+            }
+            (ColumnData::String(Some(value)), KeysetValue::String(decoded)) => {
+                (value.as_ref() != decoded).then(|| KeysetValue::String(value.to_string()))
+            }
+            _ => None,
+        }
+    }
+
     /// Decode a column by name or ordinal into the requested Rust type.
     ///
     /// # Errors
@@ -2306,7 +2335,9 @@ fn statement_failure(error: tiberius::error::Error) -> StatementFailure {
 impl MssqlParamValue {
     fn from_value(value: &SqlValue, options: &MssqlPoolOptions) -> crate::Result<Self> {
         Ok(match value {
-            SqlValue::String(value) => Self::String(value.clone()),
+            SqlValue::String(value) | SqlValue::PgKeysetString(value) => {
+                Self::String(value.clone())
+            }
             SqlValue::Temporal(value) if options.typed_temporal_parameters || value.is_typed() => {
                 Self::Native(encode_temporal(value.parameter())?)
             }

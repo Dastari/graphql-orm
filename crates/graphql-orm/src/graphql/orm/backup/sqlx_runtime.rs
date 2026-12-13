@@ -1179,7 +1179,7 @@ macro_rules! sqlx_backup_runtime {
                     quote_table_identifier(table_name)
                 );
                 let row = sqlx::query(&sql).fetch_one(&mut **tx).await?;
-                row.try_get::<i64, _>("count")
+                orm::sqlite_try_get_required::<i64>(&row, "count")
             }
 
             #[cfg($sqlite)]
@@ -1416,15 +1416,15 @@ macro_rules! sqlx_backup_runtime {
 
             #[cfg($sqlite)]
             fn decode_backup_change(row: DbRow) -> crate::Result<BackupChange> {
-                let id: String = row.try_get("id")?;
+                let id: String = orm::sqlite_try_get_required(&row, "id")?;
                 decode_backup_change_parts(
-                    row.try_get(CHANGE_JOURNAL_SEQUENCE_COLUMN)?,
+                    orm::sqlite_try_get_required(&row, CHANGE_JOURNAL_SEQUENCE_COLUMN)?,
                     uuid::Uuid::parse_str(&id).map_err(|error| sqlx::Error::Decode(Box::new(error)))?,
-                    row.try_get("entity_name")?,
-                    row.try_get("table_name")?,
-                    row.try_get("primary_key")?,
-                    row.try_get("action")?,
-                    row.try_get("changed_at")?,
+                    orm::sqlite_try_get_required(&row, "entity_name")?,
+                    orm::sqlite_try_get_required(&row, "table_name")?,
+                    orm::sqlite_try_get_required(&row, "primary_key")?,
+                    orm::sqlite_try_get_required(&row, "action")?,
+                    orm::sqlite_try_get_required(&row, "changed_at")?,
                     row.try_get("transaction_id")?,
                     row.try_get("row_hash")?,
                     row.try_get("actor_id")?,

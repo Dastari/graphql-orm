@@ -10,6 +10,93 @@ supersedes: []
 
 # Migration Guide
 
+## 0.331.0: page every stored form and reject SQLite NULLs in required columns (#1522, #1525, #1546)
+
+**Action needed** on SQLite if a live table holds `NULL` in a column that an entity
+reads as a non-`Option` field, and on SQL Server if a keyset orders by a `VARCHAR` or
+`CHAR` column with an `SQL_` or binary collation that has no `mssql_type`. **No
+action** otherwise. SDL, catalogues, order fingerprints, authorization predicates and
+index plans are unchanged, and no database migration is needed.
+
+### 1. SQLite `NULL` in a non-`Option` field (#1522)
+
+`sqlx` skips its type check for `NULL` on SQLite, so such a read returned `0`, `0.0`,
+`false`, `""` or an empty `Vec`. It now fails with `sqlx::Error::ColumnDecode`
+(`UnexpectedNullError`) naming the column, as on PostgreSQL and SQL Server. The same
+applies to `SqliteBackend::try_get_i64`, `try_get_f64` and `try_get_string`.
+`Option<T>` fields still return `None`.
+
+To find the rows before upgrading:
+
+1. Run `SchemaManager::validate_against_entities` (or `validate_target`). It lists
+   every live column that lacks its `NOT NULL` constraint as
+   `SchemaDiagnosticKind::NullabilityMismatch`.
+2. For each one, run `SELECT rowid, * FROM <table> WHERE <column> IS NULL`.
+3. Backfill those rows and add the constraint, or declare the field `Option<T>`.
+
+A host scalar may decode `NULL` to a value of its own. `sqlx` gives the ORM no way to
+tell it from a newtype that passes `NULL` on to `i64`, so `NULL` in a required field
+of that type fails too. Declare the field `Option<T>` and map `None` in the host:
+
+```rust,ignore
+// Before: Level decoded NULL to Level::Unknown.
+level: Level,
+// After: None is the former Level::Unknown.
+level: Option<Level>,
+```
+
+### 2. Keyset cursors carry the stored value (#1525)
+
+A cursor used to carry the decoded value of the last row. When that did not compare
+equal to the stored value, the next page skipped rows, repeated them or never ended.
+A cursor now carries the stored value, so these listings page completely in both
+directions without changes to the data:
+
+- **SQLite:** upper-case and unhyphenated UUIDs, RFC 3339 dates of runtime schemas in
+  any accepted spelling (typed entities write `2024-01-01T00:00:00Z`), booleans other
+  than `0` and `1`, `f32` fields, infinities, and values in another storage class.
+- **PostgreSQL:** `CHAR(n)`, `citext` and domains over them, infinities and `NaN`. The
+  cursor parameter takes the type of the column, so its index is still used.
+- **SQL Server:** columns with `mssql_type = "VARCHAR(n)"`, `"VARCHAR(MAX)"` or
+  `"CHAR(n)"` under every collation, and booleans in `INT` and `SMALLINT` columns.
+
+Runtime-schema cursors also return every float exactly (#1546). Before, a listing
+ordered by a float, or a search ordered by relevance, could refuse its own cursor as
+invalid.
+
+**Cursors issued by an earlier version.** A cursor over a canonical value is the same
+in both versions. One over another stored form keeps its earlier, possibly wrong,
+position: start such a listing again. During a rolling upgrade 0.328.0 refuses
+runtime-schema cursors with a stored form, and cursors with an infinity, with `NaN` or
+with a float that it could not read back exactly, as `CURSOR_INVALID`.
+
+**Cursors that cannot continue.** The page is returned, and only continuing from the
+row fails, with `CURSOR_INVALID`:
+
+- A keyset connection orders by a field with `#[transform(read = "...")]`, and the
+  transform changed the value by more than case or surrounding space. Generated
+  GraphQL does not offer such orders. A connection cursor is readable, so it must not
+  contain what the transform hides. Use an authorized scan, whose continuation is
+  encrypted, or order by another field.
+- A handwritten PostgreSQL entity returns `KeysetValue::String` for a column that is
+  not text. Return the variant of the column type, such as `KeysetValue::Int`.
+
+**SQL Server columns without `mssql_type`.** Their cursor bound is `NVARCHAR`, as in
+0.328.0. Under an `SQL_` collation, or a binary collation with characters outside
+ASCII, SQL Server sorts `VARCHAR` differently from `NVARCHAR`, and a traversal can
+still skip rows. The ORM does not look up the type of each text column, because that
+would add a query to every page. Find the columns with:
+
+```sql
+SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLLATION_NAME
+FROM INFORMATION_SCHEMA.COLUMNS
+WHERE DATA_TYPE IN ('varchar', 'char')
+  AND (COLLATION_NAME LIKE 'SQL[_]%' OR COLLATION_NAME LIKE '%[_]BIN%');
+```
+
+Declare `#[graphql_orm(mssql_type = "VARCHAR(n)")]` (or `"CHAR(n)"`) on those that a
+keyset orders by.
+
 ## 0.330.2: replace fixed waits and tight timeouts in ORM tests (#1542)
 
 **No action** in `graphql-orm` / `graphql-orm-macros` `0.330.2`. Only test code

@@ -96,12 +96,14 @@ pub(crate) use pagination::{
     scan_budget_exhausted, slice_matching_candidates,
 };
 
-pub(crate) use keyset::keyset_sql_value;
+#[cfg(feature = "postgres")]
+pub(super) use keyset::UNUSABLE_KEYSET_VALUE;
 pub use keyset::{
     KeysetDirection, KeysetNulls, KeysetOrderColumn, render_keyset_after, render_keyset_before,
 };
 pub(super) use keyset::{
-    KeysetTermNulls, ResolvedKeysetTerm, native_nulls_last, null_in_not_null_column,
+    KeysetRowReader, ResolvedKeysetTerm, apply_mssql_collations, bind_entity_keyset_cursor,
+    mssql_collation_lookup, native_nulls_last, null_in_not_null_column, readable_cursor_values,
     render_keyset_bound_terms, unreached_null_predicate,
 };
 
