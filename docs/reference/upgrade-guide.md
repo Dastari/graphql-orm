@@ -92,21 +92,21 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   survive those cases); `restore_target_is_empty` awaits `ROLLBACK` on its
   read-only transaction before returning on SQLite and PostgreSQL.
   [Migration](../../crates/graphql-orm-backup/MIGRATION.md#0441-to-0442-take-sqlite-write-locks-immediately-and-guard-cancellation-in-clear_restore_target-1534)
-- **Action needed** (ORM/macros 0.329.0, #1522) on SQLite: a read of `NULL` in a
+- **Action needed** (ORM/macros 0.331.0, #1522) on SQLite: a read of `NULL` in a
   non-`Option` field fails with an error naming the column instead of returning a
   default value. Find the columns with `validate_against_entities`, then backfill the
   rows or declare the field `Option<T>`, also for host scalars that accept `NULL`.
-  [Migration](../../MIGRATION.md#03290-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
-- **Action needed** (ORM/macros 0.329.0, #1525) on SQL Server: declare `mssql_type` on
+  [Migration](../../MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+- **Action needed** (ORM/macros 0.331.0, #1525) on SQL Server: declare `mssql_type` on
   `VARCHAR` and `CHAR` columns with an `SQL_` or binary collation that a keyset orders
   by. Without it a traversal can still skip rows, as before.
-  [Migration](../../MIGRATION.md#03290-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
-- **No action** (ORM/macros 0.329.0, #1525, #1546): keyset cursors carry the stored order
+  [Migration](../../MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+- **No action** (ORM/macros 0.331.0, #1525, #1546): keyset cursors carry the stored order
   value, so traversals are complete for every stored form. Continuing is refused only
   from a value that a read transform changed or that a handwritten PostgreSQL entity
   returns as text for another type. Runtime-schema cursors return every float exactly
   (#1546). Cursors over canonical values are unchanged.
-  [Migration](../../MIGRATION.md#03290-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+  [Migration](../../MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
 - **No action** (router 0.37.2, #1538). Bounds the memory for cached operations
   by size, and contains an unexpected panic to the request or WebSocket operation
   that caused it. The router now closes the HTTP connection when it answers before

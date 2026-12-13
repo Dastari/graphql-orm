@@ -1678,7 +1678,7 @@ impl DatabaseBackend {
         match name.as_bytes()[0] {
             b'[' => inner.replace("]]", "]"),
             b'"' => inner.replace("\"\"", "\""),
-            _ => inner.to_string(),
+            _ => inner.replace("``", "`"),
         }
     }
 
@@ -2073,6 +2073,19 @@ impl DatabaseBackend {
 #[cfg(test)]
 mod identifier_rendering_tests {
     use super::*;
+
+    #[test]
+    fn a_result_column_has_the_undelimited_last_name() {
+        use DatabaseBackend::{Mssql, Postgres, Sqlite};
+        for (backend, path, name) in [
+            (Postgres, r#""t"."a""b""#, r#"a"b"#),
+            (Sqlite, "t.`a``b`", "a`b"),
+            (Mssql, "[t].[a]]b]", "a]b"),
+            (Sqlite, "t.label", "label"),
+        ] {
+            assert_eq!(backend.result_column_name(path), name);
+        }
+    }
 
     #[test]
     fn string_literals_quote_for_each_dialect() {

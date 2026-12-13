@@ -14,9 +14,9 @@ Version 0.332.0 aligns the proc-macro crate version with `graphql-orm` 0.332.0
 (#1534; no macro code changes). See
 [ORM 0.332.0](../../MIGRATION.md#03320-take-sqlite-restore-write-locks-immediately-and-finish-rollback-before-returning-1534).
 
-Version 0.329.0 generates SQLite decoders that refuse `NULL` in a non-`Option` field
+Version 0.331.0 generates SQLite decoders that refuse `NULL` in a non-`Option` field
 with an error naming the column, instead of returning a default value (#1522). See
-[ORM 0.329.0](../../MIGRATION.md#03290-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546).
+[ORM 0.331.0](../../MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546).
 
 Version 0.328.0 marks the `NOT NULL` columns of generated keyset orders with
 `KeysetOrderColumn::not_null()`, so

@@ -17,12 +17,12 @@ unrecoverable SQLite restore connections without discarding clean
 caller-built in-memory pools (#1534).
 [Migration](../../MIGRATION.md#03320-take-sqlite-restore-write-locks-immediately-and-finish-rollback-before-returning-1534).
 
-Version 0.329.0 makes keyset cursors carry the order value as it is stored, so a
+Version 0.331.0 makes keyset cursors carry the order value as it is stored, so a
 traversal visits every row once for upper-case UUIDs and `...Z` dates on SQLite,
 `CHAR(n)` and `citext` on PostgreSQL, and declared `VARCHAR` columns on SQL Server
 (#1525). SQLite reads of `NULL` in a non-`Option` field fail with an error naming the
 column instead of returning a default value (#1522).
-[Migration](../../MIGRATION.md#03290-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546).
+[Migration](../../MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546).
 
 Version 0.328.0 leaves the null rank and null checks out of keyset reads for
 `NOT NULL` order columns, so a matching index can supply the order, and resumed
