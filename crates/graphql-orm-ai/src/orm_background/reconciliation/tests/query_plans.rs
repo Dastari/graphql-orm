@@ -172,17 +172,17 @@ fn assert_reads_one_window(plan: &str) {
     assert!(rows.iter().all(|rows| *rows <= 2 * WINDOW), "{plan}");
 }
 
-/// The servers SQL Server plans each scan for: CPUs, memory in megabytes, and
-/// the parallelism it then expects. Its costs depend on both, so a plan that
-/// only the machine running this test gets proves little.
+/// The servers SQL Server plans each scan for: CPUs and memory in megabytes.
+/// Its costs depend on both, so a plan that only the machine running this test
+/// gets proves little.
 #[cfg(feature = "_mssql")]
-const PLANNED_SERVERS: [(u32, u32, u32); 6] = [
-    (1, 2_048, 1),
-    (2, 2_048, 2),
-    (4, 3_072, 2),
-    (8, 16_384, 4),
-    (16, 65_536, 8),
-    (64, 262_144, 32),
+const PLANNED_SERVERS: [(u32, u32); 6] = [
+    (1, 2_048),
+    (2, 2_048),
+    (4, 3_072),
+    (8, 16_384),
+    (16, 65_536),
+    (64, 262_144),
 ];
 /// Pages one scan may read. The index and the rows of one window take about 100;
 /// the table has several thousand.
@@ -204,34 +204,33 @@ async fn assert_seeks_on_every_server(queue: &Queue, sql: &str, index: &str) {
         .map(|position| format!("@P{position} BIGINT"))
         .collect::<Vec<_>>()
         .join(", ");
-    for (cpus, memory, parallelism) in PLANNED_SERVERS {
+    let mut parallelism = Vec::new();
+    for (cpus, memory) in PLANNED_SERVERS {
         // `OPTIMIZER_WHATIF` holds for this connection only. It is not
-        // documented, so the plan has to confirm it below.
+        // documented, so the plans have to confirm it below.
         queue
             .execute(&format!(
                 "DBCC FREEPROCCACHE WITH NO_INFOMSGS;
                  DBCC OPTIMIZER_WHATIF('CPUs', {cpus}) WITH NO_INFOMSGS;
                  DBCC OPTIMIZER_WHATIF('MemoryMBs', {memory}) WITH NO_INFOMSGS;
-                 EXEC sp_executesql N'{sql}', N'{parameters}', {};",
+                 EXEC sp_executesql N'{sql}', N'{parameters}', {};
+                 DBCC OPTIMIZER_WHATIF('ResetAll') WITH NO_INFOMSGS;",
                 values.join(", ")
             ))
             .await;
         let plan = query_plan::query_plan(&queue.database, sql, &values)
             .await
             .expect("the plan should still be cached");
-        assert!(
-            plan.contains(&format!(
-                "EstimatedAvailableDegreeOfParallelism=\"{parallelism}\""
-            )),
-            "not planned for {cpus} CPUs\n{plan}"
-        );
+        let number = |attribute: &str| {
+            plan.split(&format!("{attribute}=\""))
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .and_then(|value| value.parse::<f64>().ok())
+                .unwrap_or_else(|| panic!("the plan should have {attribute}\n{plan}"))
+        };
+        parallelism.push(number("EstimatedAvailableDegreeOfParallelism"));
         assert_ordered_seek(sql, &plan, index);
-        let cost = plan
-            .split("StatementSubTreeCost=\"")
-            .nth(1)
-            .and_then(|rest| rest.split('"').next())
-            .and_then(|cost| cost.parse::<f64>().ok())
-            .expect("the plan should have a cost");
+        let cost = number("StatementSubTreeCost");
         assert!(cost < MAXIMUM_COST, "cost {cost}\n{sql}\n{plan}");
         let pages = queue
             .database
@@ -250,6 +249,15 @@ async fn assert_seeks_on_every_server(queue: &Queue, sql: &str, index: &str) {
             .expect("logical reads");
         assert!(pages <= MAXIMUM_PAGES, "{pages} pages\n{sql}\n{plan}");
     }
+    // How SQL Server derives the parallelism is its own matter. But it has to
+    // follow the number of CPUs, or every plan was made for this machine.
+    let [one, two, .., most] = parallelism[..] else {
+        panic!("several servers should be planned for");
+    };
+    assert!(
+        one < two && two < most && parallelism.is_sorted(),
+        "the planned CPUs had no effect: {parallelism:?}"
+    );
 }
 
 /// No sort, no scan of a table or an index, and the rows from `index`.
@@ -290,11 +298,13 @@ async fn database_parity_queue_scans_read_their_window_in_index_order() {
     .await;
     seeded_rows::refresh_statistics(&queue.database, SUBMISSIONS).await;
 
-    // Considers a parallel plan for every statement, however cheap it is.
+    // Considers a parallel plan for every statement, however cheap it is, with
+    // as many CPUs as the server has.
     #[cfg(feature = "_mssql")]
     queue
         .execute(
             "EXEC sp_configure 'show advanced options', 1; RECONFIGURE;
+             EXEC sp_configure 'max degree of parallelism', 0; RECONFIGURE;
              EXEC sp_configure 'cost threshold for parallelism', 0; RECONFIGURE;",
         )
         .await;

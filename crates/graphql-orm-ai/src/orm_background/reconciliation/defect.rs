@@ -70,7 +70,7 @@ pub(super) struct PassFailures {
     defect: Option<AiError>,
     refusals: usize,
     /// Refusals in a row whose submission was moved back. Any other result
-    /// starts over, except one whose submission could not be moved.
+    /// starts over, except a refusal whose submission was not moved.
     consecutive_refusals: usize,
     /// Safe code of the first refusal that was not a missing row.
     refusal_code: Option<&'static str>,
@@ -101,6 +101,12 @@ impl PassFailures {
     /// Notes a refusal that the database or a policy reported as `error`.
     pub(super) fn refuse(&mut self, error: TransactionError) {
         self.refusals += 1;
+        self.note_cause(error);
+    }
+
+    /// Keeps the first code and error of the pass, without counting another
+    /// refused submission.
+    fn note_cause(&mut self, error: TransactionError) {
         self.refusal_code
             .get_or_insert(error.public_error().code.as_str());
         self.refusal.get_or_insert(map_transaction(error));
@@ -195,20 +201,23 @@ impl OrmAiOpenAiBackgroundReconciliationService {
             None
         };
         let moved = match postpone {
-            Some(reason) => {
-                self.postpone_submission(pass, reason, candidate, actor, now)
-                    .await
-            }
+            Some(reason) => self
+                .postpone_submission(pass, reason, candidate, actor, now)
+                .await
+                .map(|()| true),
             None => self.rotate_refused_submission(pass, candidate, now).await,
         };
         match moved {
             // A row that was not found does not count: the statements worked.
-            Ok(()) if postpone.is_some() || link_missing => failures.candidate_passed(),
-            Ok(()) => failures.consecutive_refusals += 1,
+            Ok(_) if postpone.is_some() || link_missing => failures.candidate_passed(),
+            Ok(true) => failures.consecutive_refusals += 1,
             Err(error) if ends_pass(&error) => return Err(map_transaction(error)),
             // The submission keeps its place. That must not stop the others, so
-            // it does not count either: a pass that ended here would meet the
-            // same submissions again next time.
+            // it does not count towards the end of the pass: the next one would
+            // meet the same submissions first again.
+            Ok(false) => {}
+            // The refusal of this submission is counted already.
+            Err(error) if postpone.is_none() => failures.note_cause(error),
             Err(error) => failures.refuse(error),
         }
         Ok(())
@@ -219,6 +228,10 @@ impl OrmAiOpenAiBackgroundReconciliationService {
     /// Nothing proves that the cause is this submission, so nothing is audited
     /// and no defect is recorded. Without this, the refused submissions that
     /// are due longest would fill the window of every pass.
+    ///
+    /// Returns whether it moved the submission. It does not if the submission
+    /// changed since the scan, or already has this place because another pass
+    /// moved it within the same second.
     #[allow(
         clippy::result_large_err,
         reason = "the caller tells a refused write from one that must end the pass"
@@ -228,7 +241,7 @@ impl OrmAiOpenAiBackgroundReconciliationService {
         pass: QueuePass,
         candidate: QueueCandidate,
         now: OffsetDateTime,
-    ) -> Result<(), TransactionError> {
+    ) -> Result<bool, TransactionError> {
         let now = now.unix_timestamp();
         retry_transaction(self.limits.maximum_transaction_retries, || {
             self.worker_database
@@ -236,24 +249,25 @@ impl OrmAiOpenAiBackgroundReconciliationService {
                     Box::pin(async move {
                         crate::orm_runtime_recovery::require_live_epoch(tx).await?;
                         let Some(current) = candidate.reload(tx, pass, now).await? else {
-                            return Ok(());
+                            return Ok(false);
                         };
                         if current.reconciliation_examine_after == now {
-                            return Ok(());
+                            return Ok(false);
                         }
                         // A lost race needs no second try: the row changed.
-                        tx.compare_and_swap::<AiProviderBackgroundSubmissionRecord>(
-                            &current.id,
-                            current.row_version,
-                            exact_background_state(&current.state),
-                            UpdateAiProviderBackgroundSubmissionRecordInput {
-                                reconciliation_examine_after: Some(now),
-                                ..Default::default()
-                            },
-                        )
-                        .await
-                        .map_err(OrmPublicError::from)?;
-                        Ok(())
+                        let moved = tx
+                            .compare_and_swap::<AiProviderBackgroundSubmissionRecord>(
+                                &current.id,
+                                current.row_version,
+                                exact_background_state(&current.state),
+                                UpdateAiProviderBackgroundSubmissionRecordInput {
+                                    reconciliation_examine_after: Some(now),
+                                    ..Default::default()
+                                },
+                            )
+                            .await
+                            .map_err(OrmPublicError::from)?;
+                        Ok(matches!(moved, ConditionalUpdateOutcome::Updated(_)))
                     })
                 })
         })

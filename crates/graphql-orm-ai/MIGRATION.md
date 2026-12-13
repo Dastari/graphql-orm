@@ -14,9 +14,9 @@ supersedes: []
 
 **Action needed.** Apply AI schema module `0.93.0` (from `0.92.0`) before you
 start the new version. 0.406.0 and 0.407.0 ship in the same release, so follow
-this section once; it covers both. The upgrade adds three columns and, depending
-on the backend, four or five indexes to these tables. No data migration, Rust
-change or GraphQL change is needed.
+this section once; it covers both. The upgrade adds three columns and five
+indexes to these tables. No data migration, Rust change or GraphQL change is
+needed.
 
 - `graphql_orm_ai_subscription_waiters`
 - `graphql_orm_ai_provider_background_submissions`

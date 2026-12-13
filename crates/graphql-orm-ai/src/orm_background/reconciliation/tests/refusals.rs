@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use graphql_orm::futures::future::BoxFuture;
 use graphql_orm::graphql::orm::{EntityAccessSurface, RowPolicy};
 
-use super::super::defect::MAXIMUM_CONSECUTIVE_REFUSALS;
+use super::super::defect::{MAXIMUM_CONSECUTIVE_REFUSALS, PassFailures};
+use super::super::queue::{QueueCandidate, QueuePass};
 use super::defects::{LATER, claimed};
 use super::*;
 use crate::AiError;
@@ -313,6 +314,104 @@ async fn database_parity_refusals_that_are_not_in_a_row_do_not_end_a_pass() {
     for seeded in &healthy {
         assert_eq!(queue.submission(seeded.id).await.state, "recovery_required");
     }
+}
+
+/// `refusals` in the warning is the number of submissions. One that can neither
+/// be handled nor moved back, or whose postponement is refused, is still one.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_a_submission_that_cannot_be_moved_back_is_counted_once() {
+    let queue = Queue::new().await;
+    let healthy = queue.seed_due(150, LATER).await;
+    let defective = queue.seed_due(150, LATER).await;
+    queue
+        .set_submission(&defective, "provider_model = 'another-model'")
+        .await;
+    let mut database = queue.database.clone();
+    database.set_row_policy(KeepSubmissions(vec![healthy.id, defective.id]));
+    let service = queue.service_on(database, NOW, 8, MAXIMUM_RETRIES);
+    let now = OffsetDateTime::from_unix_timestamp(NOW).expect("test time should be valid");
+    let mut failures = PassFailures::default();
+    for (count, seeded) in [(1, &healthy), (2, &defective)] {
+        let candidate = QueueCandidate {
+            submission_id: seeded.id,
+            row_version: queue.submission(seeded.id).await.row_version,
+        };
+        let Err(error) = service
+            .claim_candidate_once("reconciler".to_owned(), candidate, now)
+            .await
+        else {
+            panic!("the claim should be refused");
+        };
+        service
+            .set_aside(
+                QueuePass::Claim,
+                candidate,
+                "reconciler",
+                now,
+                error,
+                &mut failures,
+            )
+            .await
+            .expect("a refusal does not end the pass");
+        assert_eq!(failures.refusal_summary(), Some(("FORBIDDEN", count)));
+    }
+}
+
+/// Several passes can run within one second. A submission that an earlier one
+/// moved back keeps its place then. If it counted, each pass would end at the
+/// same submissions and not reach a postponed one that is due behind them.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_submissions_moved_in_the_same_second_do_not_end_a_pass() {
+    let queue = Queue::new().await;
+    queue.fill_inbox("full-inbox").await;
+    let mut refused = Vec::new();
+    for position in 0..=MAXIMUM_CONSECUTIVE_REFUSALS as i64 {
+        let seeded = queue.seed_for("full-inbox").await;
+        queue
+            .set_times(
+                &seeded,
+                Times {
+                    created_at: NOW - 300,
+                    next_attempt_at: Some(NOW - 150),
+                    deadline: Some(NOW - 100 + position),
+                },
+            )
+            .await;
+        refused.push(seeded);
+    }
+    let postponed = queue.seed_due(150, NOW).await;
+    for seeded in refused.iter().chain([&postponed]) {
+        queue
+            .set_submission(seeded, &format!("reconciliation_examine_after = {NOW}"))
+            .await;
+    }
+    let mut before = Vec::new();
+    for seeded in &refused {
+        before.push(queue.submission(seeded.id).await);
+    }
+
+    assert!(matches!(
+        queue.service(64).close_expired().await,
+        Err(AiError::PersistenceFailed)
+    ));
+    assert_eq!(
+        queue.submission(postponed.id).await.state,
+        "recovery_required"
+    );
+    // The longer pass wrote nothing to them.
+    for (seeded, before) in refused.iter().zip(before) {
+        assert_eq!(queue.submission(seeded.id).await, before);
+    }
+
+    // The scan window still bounds such a pass: it holds only the first two.
+    let behind = queue.seed_due(150, NOW).await;
+    queue
+        .set_submission(&behind, &format!("reconciliation_examine_after = {NOW}"))
+        .await;
+    assert!(queue.service(2).close_expired().await.is_err());
+    assert_eq!(queue.submission(behind.id).await.state, "waiting_provider");
 }
 
 /// Submissions that cannot even be moved back keep their place. If they ended
