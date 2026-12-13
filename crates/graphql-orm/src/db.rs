@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use crate::graphql::auth::AuthorizationMode;
 use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
 use crate::graphql::orm::{

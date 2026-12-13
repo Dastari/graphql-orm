@@ -10,6 +10,14 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.44.1
+
+- **No action (#1536):** The test that `restore_objects` stops scheduling writes
+  after a failure now fails the first write only while the second is in flight,
+  so its result no longer depends on which write finishes first. No API,
+  repository format or behavior change.
+  - [Migration](MIGRATION.md#0440-to-0441-order-a-timing-dependent-restore-test-1536).
+
 ## Unreleased - 0.44.0
 
 - **Fixed (No action, #1148):** Pre-latch the failure state on built-in

@@ -14,9 +14,17 @@ impl<B: OrmBackend + RuntimeRowDecoder> RuntimeReadBackend for B {}
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct RuntimeGraphqlOptions {
+    /// Text prepended to each collection's API type name to form its GraphQL object
+    /// type name. Empty by default; use it to keep the type names of several installed
+    /// modules apart. A clash is reported as `name_collision`.
     pub type_prefix: String,
     pub(super) live_source: Option<super::live::Source>,
+    /// Per-collection override of the root query field name. A collection without an
+    /// entry uses its plural API name with the first letter lowercased. An id that is
+    /// not in the schema makes [`RuntimeGraphqlModule::compile`] fail with
+    /// `invalid_composition`.
     pub root_names: BTreeMap<CollectionId, String>,
+    /// Cursor privacy profile; defaults to [`RuntimeCursorProfile::AuthenticatedEncryption`].
     pub cursor_profile: RuntimeCursorProfile,
     pub(super) mutations: Option<RuntimeGraphqlMutationOptions>,
     pub(super) projections: BTreeMap<FieldId, super::projection::ProjectorRef>,
@@ -162,21 +170,47 @@ impl RuntimeGraphqlOptions {
 /// Hard schema and execution bounds. Hosts may lower these limits.
 #[derive(Clone, Copy, Debug)]
 pub struct RuntimeGraphqlLimits {
+    /// Most GraphQL type names the composed schema may register, built-in scalars
+    /// included. Exceeding it is reported as `name_collision`.
     pub max_types: usize,
+    /// Longest registered type name, in bytes.
     pub max_name_bytes: usize,
+    /// Largest generated runtime schema description, in bytes, a module may have when
+    /// it is installed. Exceeding it is reported as `cost_exceeded`.
     pub max_schema_bytes: usize,
+    /// Longest GraphQL request document, in bytes. A longer request is refused with
+    /// `cost_exceeded` before parsing.
     pub max_query_bytes: usize,
+    /// Largest total size of a request's variables, in bytes, counting names, string,
+    /// enum and binary lengths and a fixed amount for other values. A larger set is
+    /// refused with `cost_exceeded`. Also the longest accepted `NodeId`.
     pub max_variable_bytes: usize,
+    /// Most nodes (values, list items and object entries) in a request's variables.
     pub max_variable_nodes: usize,
+    /// Deepest nesting allowed in a query, in selection sets, and in variable values.
+    /// Deeper requests are refused with `cost_exceeded` or by the GraphQL depth limit.
     pub max_depth: usize,
+    /// Largest query complexity in selections, also the limit on built-in directives
+    /// per field.
     pub max_selections: usize,
+    /// Most database statements one operation may be estimated to need. The estimate
+    /// counts one statement per layer plus one for each requested count.
     pub max_statements: usize,
+    /// Most rows (parents times page size) one operation may be estimated to
+    /// materialize.
     pub max_materialized_nodes: usize,
+    /// Largest serialized response, in bytes. A larger response fails with
+    /// `cost_exceeded` instead of being returned.
     pub max_response_bytes: usize,
+    /// Most cursor seal and open calls one operation may make.
     pub max_crypto_calls: usize,
+    /// Bounds on filters, ordering, paging and cursors of runtime reads.
     pub query: RuntimeQueryLimits,
+    /// Bounds on relation loading.
     pub relation: RuntimeRelationLimits,
+    /// Bounds on runtime scalar text, decoded bytes and JSON.
     pub scalars: RuntimeScalarLimits,
+    /// Bounds on host-projected fields.
     pub projection: super::RuntimeProjectionLimits,
 }
 impl Default for RuntimeGraphqlLimits {
@@ -230,9 +264,15 @@ impl RuntimeGraphqlLimits {
 /// Checked upper-bound admission estimate, not a bound on database scan rows.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RuntimeGraphqlCost {
+    /// Database statements estimated for the operation: one per read layer, plus one
+    /// for a requested count.
     pub statements: usize,
+    /// Rows estimated to be materialized: parents times page size.
     pub materialized_nodes: usize,
+    /// Cursor seal and open calls estimated: one per row and one per parent when
+    /// cursors are protected, otherwise none.
     pub crypto_calls: usize,
+    /// Batched relation layers whose parents are loaded together.
     pub relation_groups: usize,
     /// Host projector calls; one per projected field per batched layer.
     pub projection_calls: usize,
@@ -318,6 +358,7 @@ pub struct RuntimeGraphqlDescriptor {
     cost: RuntimeGraphqlCost,
 }
 impl RuntimeGraphqlDescriptor {
+    /// Names of the GraphQL types this module registers, in sorted order.
     pub fn type_names(&self) -> impl Iterator<Item = &str> {
         self.names.iter().map(String::as_str)
     }
@@ -363,6 +404,12 @@ pub(super) fn valid_name(name: &str, upper: bool) -> bool {
         }
 }
 impl RuntimeGraphqlModule {
+    /// Validate `schema` and `options` and build a module. Fails with a diagnostic
+    /// code such as `repository_only_schema`, `cost_exceeded` (more than 512
+    /// collections, more than 1024 fields or 128 relations in one collection, or a
+    /// schema larger than the default byte bound), `name_collision`, or
+    /// `invalid_composition` (for example a root-name override for an unknown
+    /// collection). Compilation reads no database and grants no access.
     pub fn compile(
         schema: Arc<ValidatedRuntimeSchema>,
         options: RuntimeGraphqlOptions,
@@ -516,6 +563,7 @@ impl RuntimeGraphqlModule {
         }
         Ok(module)
     }
+    /// Metadata describing the module without any authority.
     pub fn descriptor(&self) -> &RuntimeGraphqlDescriptor {
         &self.descriptor
     }
@@ -597,6 +645,9 @@ pub struct RuntimeHostField {
     semantic: Option<GraphqlSemanticOperationDescriptor>,
 }
 impl RuntimeHostField {
+    /// Describe a root field called `name` of type `ty`, answered by `resolver`. The
+    /// composer checks the name when the field is added. The resolver runs only after
+    /// the installed assurance enforcement admits this root.
     pub fn new<F>(name: impl Into<String>, ty: TypeRef, resolver: F) -> Self
     where
         F: for<'a> Fn(ResolverContext<'a>) -> FieldFuture<'a> + Send + Sync + 'static,
@@ -753,6 +804,10 @@ pub struct RuntimeGraphqlComposer<B: RuntimeReadBackend> {
     assurance: Option<crate::graphql::assurance::AssuranceEnforcement>,
 }
 impl<B: RuntimeReadBackend> RuntimeGraphqlComposer<B> {
+    /// Start a composition on `database` whose query root is `query_name`, bounded by
+    /// `limits`. Fails with `unsupported_backend` if the backend cannot decode runtime
+    /// rows, `invalid_composition` for an invalid name, and `name_collision` if the
+    /// name clashes with a built-in scalar.
     pub fn new(
         database: Database<B>,
         query_name: impl Into<String>,
@@ -796,6 +851,9 @@ impl<B: RuntimeReadBackend> RuntimeGraphqlComposer<B> {
             assurance: None,
         })
     }
+    /// Add a host-authored query root field. Fails with `name_collision` if the field's
+    /// name is invalid or already used by another root, and with the field's own
+    /// descriptor errors.
     pub fn query_field(mut self, spec: RuntimeHostField) -> Result<Self, RuntimeGraphqlError> {
         let (name, field, semantic) =
             spec.into_parts(GraphqlOperationKind::Query, self.limits.scalars)?;
@@ -814,6 +872,9 @@ impl<B: RuntimeReadBackend> RuntimeGraphqlComposer<B> {
         self.semantic.entities.push(entity);
         self
     }
+    /// Register a host GraphQL type. Fails with `name_collision` if its name is longer
+    /// than [`RuntimeGraphqlLimits::max_name_bytes`], starts with `__`, is already
+    /// registered, or would exceed [`RuntimeGraphqlLimits::max_types`].
     pub fn register(mut self, ty: Type) -> Result<Self, RuntimeGraphqlError> {
         let name = match &ty {
             Type::Scalar(t) => t.type_name(),
@@ -836,6 +897,12 @@ impl<B: RuntimeReadBackend> RuntimeGraphqlComposer<B> {
             .push(Box::new(move |builder| builder.register(ty)));
         Ok(self)
     }
+    /// Install a compiled module: registers its types, root fields, `Node` interface,
+    /// mutations and live subscriptions, and records its semantic catalogue entries.
+    /// A module with the authenticated-encryption cursor profile needs
+    /// [`Self::cursor_protection`] first, otherwise this fails with `invalid_composition`.
+    /// Other failures are `name_collision`, `cost_exceeded` and subscription
+    /// configuration errors such as `subscription_source_missing`.
     pub fn install(
         mut self,
         module: RuntimeGraphqlModule,
@@ -1037,6 +1104,9 @@ impl<B: RuntimeReadBackend> RuntimeGraphqlComposer<B> {
         self.modules.push(module);
         Ok(self)
     }
+    /// Install the host cursor protector, audience and bounds used by every installed
+    /// module. Fails with `invalid_composition` if the plaintext, key id or token
+    /// limit is zero.
     pub fn cursor_protection(
         mut self,
         protector: Arc<dyn RuntimeCursorProtector>,
@@ -1070,6 +1140,7 @@ impl<B: RuntimeReadBackend> RuntimeGraphqlComposer<B> {
             .push(Box::new(move |builder| builder.data(data)));
         self
     }
+    /// Add an async-graphql extension to the finished schema.
     pub fn extension(mut self, extension: impl ExtensionFactory + 'static) -> Self {
         self.actions
             .push(Box::new(move |builder| builder.extension(extension)));
@@ -1092,6 +1163,7 @@ impl<B: RuntimeReadBackend> RuntimeGraphqlComposer<B> {
         self
     }
 
+    /// Turn off GraphQL introspection for the finished schema.
     pub fn disable_introspection(mut self) -> Self {
         self.actions
             .push(Box::new(SchemaBuilder::disable_introspection));
@@ -1118,10 +1190,13 @@ impl<B: RuntimeReadBackend> RuntimeGraphqlComposer<B> {
         self.semantic.subscription_described = true;
         Ok(self)
     }
+    /// Lower the maximum query depth to `limit`; it can never raise the current limit.
     pub fn limit_depth(mut self, limit: usize) -> Self {
         self.limits.max_depth = self.limits.max_depth.min(limit);
         self
     }
+    /// Lower the maximum query complexity (selections) to `limit`; it can never raise
+    /// the current limit.
     pub fn limit_complexity(mut self, limit: usize) -> Self {
         self.limits.max_selections = self.limits.max_selections.min(limit);
         self
@@ -1251,6 +1326,11 @@ impl<B: RuntimeReadBackend> RuntimeGraphqlComposer<B> {
         Ok(())
     }
 
+    /// Finish the schema without a semantic catalogue. Fails with
+    /// `assurance_unclassified` under strict mutation classification when installed
+    /// assurance does not cover every mutation root, `name_collision`, or
+    /// `invalid_composition` if cursor protection is missing for a module that needs
+    /// it or the schema is invalid.
     pub fn finish(mut self) -> Result<Schema, RuntimeGraphqlError> {
         if let Some(enforcement) = &self.assurance {
             let registry = enforcement.registry();

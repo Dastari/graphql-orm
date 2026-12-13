@@ -1,9 +1,8 @@
 //! Plans of the production usage reads with a time range, on SQLite and
 //! PostgreSQL. SQL Server has no index that starts with the usage scope.
 //!
-//! Pages without a range are left out on purpose: the ORM orders them by a null
-//! rank that no index provides, so the database sorts the whole scope and may
-//! pick any index that finds it (#1517).
+//! Pages without a range are left out on purpose: this test covers reads that
+//! the range bounds.
 
 use std::sync::{Arc, Mutex};
 
@@ -99,9 +98,10 @@ fn literals(sql: &str, scope: &AiScope, cursor: &(i64, Uuid)) -> Vec<String> {
             ("principal_kind", "=") => "'user'".to_owned(),
             ("principal_subject", "=") => "'reader'".to_owned(),
             ("created_at", ">=") => WINDOW_START.to_string(),
-            // The range bound stands alone; the cursor is part of a null check.
+            // The range bound stands alone; the cursor is part of a comparison group.
             ("created_at", "<") if rest[..at].ends_with("(created_at < ") => NOW.to_string(),
-            ("created_at", "<" | ">" | "=") => cursor.0.to_string(),
+            // `<=` is the bound that starts a resumed page at its cursor (#1517).
+            ("created_at", "<" | ">" | "<=" | "=") => cursor.0.to_string(),
             ("id", "<" | ">") => format!("'{}'", cursor.1),
             other => panic!("unexpected bind {other:?}: {sql}"),
         });

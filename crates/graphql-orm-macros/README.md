@@ -3,12 +3,30 @@ title: "graphql-orm-macros"
 kind: reference
 status: active
 owner: graphql-orm-macros-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm-macros`
+
+Version 0.328.0 marks the `NOT NULL` columns of generated keyset orders with
+`KeysetOrderColumn::not_null()`, so
+[ORM 0.328.0](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520)
+renders them without null handling (#1517). Generated SDL, order fingerprints and
+cursors are unchanged.
+
+Version 0.327.0 stays aligned with
+[ORM 0.327.0](../../MIGRATION.md#03270-document-the-core-orm-api-and-enforce-missing_docs-545)
+for the core API documentation (#545; no macro change).
+
+Version 0.326.0 emits the generated query and mutation root objects directly
+instead of expanding async-graphql's `#[Object]` for each entity (#677). It
+needs [ORM 0.326.0](../../MIGRATION.md#03260-hand-emitted-query-and-mutation-roots-677).
+
+Version 0.325.2 stays aligned with
+[ORM 0.325.2](../../MIGRATION.md#03252-order-a-timing-dependent-hook-test-1536)
+(#1536; no macro change).
 
 Version 0.325.1 stays aligned with
 [ORM 0.325.1](../../MIGRATION.md#03251-document-database-client-tls-key-exchange-1467)

@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,6 +13,93 @@ supersedes: []
 This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
+
+## Unreleased - 0.328.0
+
+- **Action needed on PostgreSQL for filtered keyset reads without an index on the
+  filter columns followed by the order, whose first and last pages can become much
+  slower.
+  Also for a live column that accepts `NULL` although its metadata declares
+  `NOT NULL`, and for an expression index on the previous null-rank order (#1517,
+  #1520):** Keyset reads no longer render a null rank for `NOT NULL` order columns,
+  so a matching index supplies the order instead of a sort of every match. The
+  cursor predicate starts with a bound on the first order column, so a page deep in
+  the order starts at its position instead of reading the rows before it. This
+  covers configured and runtime-selected orders of generated entities, authorized
+  scans, transaction keyset pages, runtime-schema reads and runtime relation pages,
+  forward and backward. Nullable columns, stored sort keys, derived scalars and
+  handwritten orders keep their SQL. Row order, cursor format, fingerprints, SDL
+  and authorization predicates are unchanged, and earlier cursors continue. A
+  traversal that selects a `NULL` in a column declared `NOT NULL` fails or returns
+  the row. A generated keyset page without a cursor no longer runs a statement to
+  look before itself: `hasPreviousPage`, or `hasNextPage` on a `last` page, is
+  `false` there, also when a row is written during the read. With a cursor and no row
+  callback, that statement only asks whether a row exists: it reads no column, so a
+  row behind the page that does not decode no longer fails it. Adds the opt-in
+  `KeysetOrderColumn::not_null()`.
+  [Migration](MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520)
+
+## Unreleased - 0.327.0
+
+- **No action (refs #545):** Documents the public `graphql-orm` filter types,
+  every `graphql::orm::core` submodule (`helpers`, `metadata`,
+  `migration_types`, `mutation_context`, `mutation_ops`, `mutation_query`,
+  `mutation_types`, `policies`, `schema_model`, `schema_snapshot`,
+  `transient_input`, plus the already-documented `auth_context`, `decimal`,
+  `policy_handle`, `retention`, `sql_value`) and the `graphql::orm` modules
+  `runtime_schema`, `runtime_query`, `runtime_mutation` (with its link
+  submodule), `backup`, `dialect` and `query::traits`, and turns on
+  `#![deny(missing_docs)]` for them. Doc comments state units, limits,
+  error conditions and whether a check is enforced or advisory. The filter,
+  backup-metadata, ordering and change-action GraphQL types carry a narrow
+  `#[allow(missing_docs, reason = "...")]` and are described in module
+  documentation, because async-graphql copies doc comments into SDL
+  descriptions and that would change reviewed schema output. The
+  `@transientInput` directive function now sits in a private module that carries
+  the allow, because `async_graphql::TypeDirective` generates its items without
+  doc comments; it is re-exported at its original path and its expansion and
+  SDL are unchanged. The rest of the public API is documented in the same
+  release: the pagination, loader, query builder and renderer modules
+  (`query/*`, `authorized_pagination/*`, `graphql::pagination`,
+  `graphql::loaders`), `execution`, `migrations`, `schema_manager`,
+  `runtime_relation`, `runtime_key_read`, `runtime_backup`, `search`, and the
+  `runtime-graphql` module tree (`graphql::runtime`). One crate-wide
+  `#![deny(missing_docs)]` in `lib.rs` replaces the per-module attributes and
+  the module-level `#![allow(missing_docs)]` in `graphql::federation`; the crate
+  passes it on `sqlite`, `postgres`, `mssql`, `mssql-rustls` and with every
+  optional feature enabled. `PageInfo`, `KeysetPageInput`, `AuthorizedScanInput`,
+  `ScanStatus` and `ScanPageInfo` carry the narrow allow and are described in
+  module documentation, like the filter types. The `@changedWhere`,
+  `@federation__authenticated` and `@federation__requiresScopes` directive
+  functions sit in private modules that carry the allow and are re-exported at
+  their original paths. A few struct-variant enums were reflowed onto
+  multiple lines so their fields can carry docs. The exported SDL
+  (plain and Federation) is byte-identical before and after on `sqlite`,
+  `postgres` and `mssql`, and the generated-surface comparison is unchanged.
+  Version bump to `graphql-orm` / `graphql-orm-macros` `0.327.0` only; no API,
+  SDL, schema or behavior change.
+  [Migration](MIGRATION.md#03270-document-the-core-orm-api-and-enforce-missing_docs-545)
+
+## Unreleased - ORM/macros 0.326.0
+
+- **No action (#677):** Entity derives generate the query and mutation root
+  objects directly instead of expanding async-graphql's `#[Object]` for each
+  one. The generated roots are data plus one thin dispatch arm per operation,
+  and share their argument decoding, error paths, response boxing and Federation
+  `_entities` matching through `graphql-orm`. An entity crate compiles with
+  7–9% less peak memory. SDL, operation and resolver catalogues, public Rust
+  items, error text and the order of argument and authority checks are
+  unchanged. The generated subscription root still uses `#[Subscription]`.
+  [Migration](MIGRATION.md#03260-hand-emitted-query-and-mutation-roots-677)
+
+## Unreleased - 0.325.2
+
+- **No action (#1536):** The `graphql-orm` test for an abandoned hook
+  invocation now drops the request only after the hook signals that it hangs,
+  instead of after a fixed 200 ms, so it no longer depends on runner load.
+  Version bump to `graphql-orm` / `graphql-orm-macros` `0.325.2` for the changed
+  packaged test; no API, SDL, schema or behavior change.
+  - [Migration](MIGRATION.md#03252-order-a-timing-dependent-hook-test-1536).
 
 ## Unreleased - 0.325.1
 

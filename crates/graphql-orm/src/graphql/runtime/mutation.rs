@@ -7,9 +7,15 @@ use async_graphql::dynamic::*;
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct RuntimeGraphqlMutationOptions {
+    /// Generate `create<Object>` mutations, for collections that have creatable fields.
+    /// Defaults to `true`.
     pub create: bool,
+    /// Generate `update<Object>` mutations, for collections that have updatable fields.
+    /// Defaults to `true`.
     pub update: bool,
+    /// Generate `delete<Object>` mutations. Defaults to `true`.
     pub delete: bool,
+    /// Bounds on the input, values and records a mutation handles.
     pub limits: RuntimeMutationLimits,
     /// Bounds only post-commit record authorization, not the transaction itself.
     pub output_authorization_timeout: std::time::Duration,
@@ -309,6 +315,9 @@ pub(super) type FieldFactory = Box<
 >;
 
 impl<B: RuntimeMutationBackend> RuntimeGraphqlRequest<B> {
+    /// Attach the host-verified mutation environment (the physical dependency
+    /// certificate for the pinned schema). A mutation request without one is refused
+    /// with `authorization_missing`.
     pub fn with_mutation_environment(
         mut self,
         environment: Arc<RuntimeMutationEnvironment>,
@@ -316,16 +325,22 @@ impl<B: RuntimeMutationBackend> RuntimeGraphqlRequest<B> {
         self.mutation_environment = Some(environment);
         self
     }
+    /// Attach the host's write authority, which must approve every write. There is no
+    /// default; a mutation request without one is refused with `authorization_missing`.
     pub fn with_write_authority(mut self, authority: Arc<dyn RuntimeWriteAuthority<B>>) -> Self {
         self.write_authority = Some(Arc::new(authority));
         self
     }
+    /// Attach an optional hook that runs in the mutation's transaction before commit.
     pub fn with_mutation_hook(mut self, hook: Arc<dyn RuntimeMutationHook<B>>) -> Self {
         self.mutation_hook = Some(Arc::new(hook));
         self
     }
 }
 impl<B: RuntimeMutationBackend> RuntimeGraphqlComposer<B> {
+    /// Start the mutation root type called `name`. Fails with `unsupported_backend` if
+    /// the backend cannot run runtime mutations, and with `name_collision` if a
+    /// mutation root is already set or `name` is invalid or already registered.
     pub fn mutation_root(mut self, name: impl Into<String>) -> Result<Self, RuntimeGraphqlError> {
         let name = name.into();
         if !B::RUNTIME_MUTATIONS_SUPPORTED {
@@ -343,6 +358,10 @@ impl<B: RuntimeMutationBackend> RuntimeGraphqlComposer<B> {
         self.mutation_fields = Some(Box::new(move |module| fields(database.clone(), module)));
         Ok(self)
     }
+    /// Add a host-authored mutation root field. The mutation root must have been
+    /// started with [`Self::mutation_root`], otherwise this fails with
+    /// `invalid_composition`. Fails with `name_collision` if the field's name is
+    /// invalid or already used by another mutation root.
     pub fn mutation_field(mut self, field: RuntimeHostField) -> Result<Self, RuntimeGraphqlError> {
         let (name, field, semantic) =
             field.into_parts(GraphqlOperationKind::Mutation, self.limits.scalars)?;
@@ -1352,17 +1371,25 @@ async fn execute_once<B: RuntimeMutationBackend>(
 /// The immutable transaction-captured image presented after confirmed commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeMutationRecordKind {
+    /// The row as the committed create or update wrote it, captured in the
+    /// transaction.
     CommittedResult,
     /// The deleted row's authorized preimage; never a post-commit database reread.
     DeletedPreimage,
 }
 /// Independent release check. Unselected/internal fields remain unloaded.
 pub struct RuntimeMutationOutputCheck<'a> {
+    /// The validated runtime schema the mutation ran against.
     pub schema: &'a ValidatedRuntimeSchema,
+    /// The collection that was written.
     pub collection: &'a RuntimeCollectionHandle,
+    /// Whether the write was a create, an update or a delete.
     pub action: RuntimeMutationAction,
+    /// Whether `record` is the committed result or the deleted preimage.
     pub kind: RuntimeMutationRecordKind,
+    /// Fields the client selected from the payload's record.
     pub projection: &'a RuntimeProjection,
+    /// The transaction-captured record to authorize for release.
     pub record: &'a RuntimeRecord,
     /// Projected fields whose host objects will be resolved after this release check.
     pub projections: Vec<super::RuntimeProjectedSelection<'a>>,

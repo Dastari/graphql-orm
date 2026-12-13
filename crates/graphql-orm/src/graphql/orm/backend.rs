@@ -1,5 +1,3 @@
-#![deny(missing_docs)]
-
 use super::core::{
     AppliedMigrationRecord, DbAuthContext, MigrationApplicationMetadata, SchemaModel, SqlValue,
 };
