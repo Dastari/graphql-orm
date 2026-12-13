@@ -251,9 +251,14 @@ async fn validate_attempt_and_outcome(
         || attempt.worker_id.trim().is_empty()
         || attempt.worker_id.len() > 256
         || attempt.worker_id.chars().any(char::is_control)
-        || attempt.claimed_at > checkpoint.created_at
     {
         return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+    }
+    // The database stamps the checkpoint and the service clock stamps the
+    // attempt. An order that the two clocks do not prove blocks the purge, but
+    // it does not make the rows malformed.
+    if attempt.claimed_at > checkpoint.created_at {
+        return Ok(None);
     }
     let mut outcomes = maintenance
         .query::<AiRunAttemptOutcomeRecord>()
@@ -282,8 +287,6 @@ async fn validate_attempt_and_outcome(
         || outcome.outcome_code.len() > 200
         || outcome.outcome_code.chars().any(char::is_control)
         || outcome.finished_at < attempt.claimed_at
-        || (outcome.finished_at < checkpoint.created_at
-            && checkpoint.checkpoint_kind != "subscription_wait_adopted")
         || !matches!(
             outcome_state,
             AiRunState::Queued
@@ -297,6 +300,12 @@ async fn validate_attempt_and_outcome(
         )
     {
         return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+    }
+    // An adopted subscription outcome is written after its attempt ended.
+    if outcome.finished_at < checkpoint.created_at
+        && checkpoint.checkpoint_kind != "subscription_wait_adopted"
+    {
+        return Ok(None);
     }
     Ok(Some(outcome))
 }

@@ -74,10 +74,11 @@ impl RowPolicy<AiOrmBackend> for HiddenAttempts {
 }
 
 impl PurgeFixture {
-    /// Checkpoint times come from the database clock, so the checks of
-    /// expired checkpoints need a service clock that follows it.
-    fn follow_wall_clock(&self) {
-        self.clock.set(OffsetDateTime::now_utc());
+    /// The database stamps checkpoints with its own clock, in whole seconds.
+    /// Attempts start clearly before that time and end clearly after it.
+    fn set_clock(&self, seconds_from_now: i64) {
+        self.clock
+            .set(OffsetDateTime::now_utc() + Duration::seconds(seconds_from_now));
     }
 
     async fn open_session(&self) -> Uuid {
@@ -110,6 +111,7 @@ impl PurgeFixture {
 
     /// Queues a run and claims it. No other run may be claimable.
     async fn start_run(&self, session_id: Uuid) -> AiRunLease {
+        self.set_clock(-2);
         AiRunRecord::insert(
             &self.database,
             CreateAiRunRecordInput {
@@ -231,6 +233,7 @@ impl PurgeFixture {
     }
 
     async fn retry(&self, lease: &AiRunLease, code: &str) {
+        self.set_clock(2);
         self.run_service
             .schedule_retry(lease, Duration::ZERO, code)
             .await
@@ -238,6 +241,7 @@ impl PurgeFixture {
     }
 
     async fn fail(&self, lease: &AiRunLease) {
+        self.set_clock(2);
         self.run_service
             .finish(
                 lease,
@@ -437,7 +441,6 @@ async fn database_parity_deleted_session_with_a_restored_approval_wait_purges() 
 )]
 async fn database_parity_deleted_session_keeps_checkpoints_that_fit_no_attempt() {
     let fixture = PurgeFixture::new().await;
-    fixture.follow_wall_clock();
     let other_session = fixture.open_session().await;
     let (other_run, _) = fixture.retried_run(other_session).await;
     for case in [
@@ -596,23 +599,19 @@ async fn database_parity_deleted_session_purges_the_last_generation_without_its_
 )]
 async fn database_parity_active_session_purges_expired_checkpoints_of_earlier_attempts() {
     let fixture = PurgeFixture::new().await;
-    fixture.follow_wall_clock();
     let session_id = fixture.open_session().await;
 
     // Closed after a retry. The last turn stays the current checkpoint.
     let first = fixture.start_run(session_id).await;
     let (first, expired) = fixture.write_turn(&first).await;
-    fixture.follow_wall_clock();
     fixture.retry(&first, "provider_unavailable").await;
     let second = fixture.claim().await;
     let (second, current) = fixture.write_turn(&second).await;
-    fixture.follow_wall_clock();
     fixture.fail(&second).await;
 
     // Adopts the checkpoint of its first attempt right now.
     let adopting = fixture.start_run(session_id).await;
     let (adopting, adopted) = fixture.write_turn(&adopting).await;
-    fixture.follow_wall_clock();
     fixture.retry(&adopting, "checkpoint_adoption_ready").await;
     let adopting = fixture.claim().await;
     assert_eq!(adopting.latest_checkpoint_id(), Some(adopted));
@@ -621,7 +620,6 @@ async fn database_parity_active_session_purges_expired_checkpoints_of_earlier_at
     let waiting = fixture.start_run(session_id).await;
     let (waiting, earlier) = fixture.write_turn(&waiting).await;
     let (waiting, resumable) = fixture.write_turn(&waiting).await;
-    fixture.follow_wall_clock();
     fixture.retry(&waiting, "checkpoint_adoption_ready").await;
 
     let early = prune(&fixture, &fixture.database, Duration::hours(1), 1).await;
@@ -648,11 +646,9 @@ async fn database_parity_active_session_purges_expired_checkpoints_of_earlier_at
 )]
 async fn database_parity_active_session_blocks_on_a_current_checkpoint_without_an_attempt() {
     let fixture = PurgeFixture::new().await;
-    fixture.follow_wall_clock();
     let session_id = fixture.open_session().await;
     let first = fixture.start_run(session_id).await;
     let (first, checkpoint_id) = fixture.write_turn(&first).await;
-    fixture.follow_wall_clock();
     fixture.retry(&first, "checkpoint_adoption_ready").await;
     let second = fixture.claim().await;
     fixture.fail(&second).await;

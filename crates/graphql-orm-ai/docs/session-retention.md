@@ -170,8 +170,9 @@ not clear lifecycle pointers to bypass either dependency.
 
 All selected rows validate before one exact-cardinality purge and redacted
 audit. A missing attempt outcome, untombstoned call/approval, incomplete
-final-output proof, lookahead overflow, or malformed correlation blocks this
-phase without a partial delete. Checkpoints of nonterminal runs, current
+final-output proof, lookahead overflow, malformed correlation, or a database
+checkpoint time outside the service times of its attempt blocks this phase
+without a partial delete. Checkpoints of nonterminal runs, current
 checkpoints, and native pairs of recovery-required runs are skipped; other
 checkpoints of a recovery-required run are eligible. Sessions past the deleting
 cutoff use the stronger dependency-ordered whole-session workflow instead. The

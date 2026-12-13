@@ -30,7 +30,9 @@ by the next retention passes without a repair. See the
   runs.** One retried, restored or resumed run could block this phase
   (`raw_checkpoint_purges_blocked`) or fail the whole session in every pass. A
   closed run that still points at its `approval_wait_parked` checkpoint blocks
-  the phase in an active session as before.
+  the phase in an active session as before. If the database time of a checkpoint
+  and the service times of its attempt are not in order, the phase is now blocked
+  instead of counting the session in `sessions_failed`.
   Runs that are not closed, and the current checkpoint of every run, keep their
   checkpoints as before.
 

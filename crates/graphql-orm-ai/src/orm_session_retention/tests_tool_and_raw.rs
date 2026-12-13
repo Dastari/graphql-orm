@@ -269,6 +269,45 @@ async fn raw_checkpoint_retention_requires_exact_attempt_outcome_history() {
     );
 }
 
+/// The database stamps a checkpoint and the worker's clock stamps its attempt,
+/// so a small difference between them is not a malformed row: the phase is
+/// blocked and the session does not count as failed.
+#[tokio::test]
+async fn raw_checkpoint_retention_is_blocked_by_an_unproven_time_order() {
+    let database = database().await;
+    let scope = AiScope::new("tenant", "retention").with_tenant_id("retention");
+    seed_policy_with_message_retention(&database, &scope, None).await;
+    let session_id = seed_session(&database, &scope).await;
+    let (_, run_id) = seed_message(&database, session_id, "completed", false).await;
+    let turn = seed_protected_checkpoint_history(&database, session_id, run_id, false, false).await;
+    AiRunAttemptOutcomeRecord::insert(
+        &database,
+        CreateAiRunAttemptOutcomeRecordInput {
+            attempt_id: turn.attempt_id,
+            run_id,
+            lease_generation: 1,
+            worker_id: format!("checkpoint-retention-{run_id}"),
+            final_state: "retry_scheduled".to_owned(),
+            outcome_code: "provider_unavailable".to_owned(),
+            provider_response_id: None,
+            finished_at: turn.created_at - 1,
+        },
+    )
+    .await
+    .unwrap();
+    let report = OrmAiSessionRetentionService::new(
+        database.clone(),
+        Arc::new(FixedClock::new(now())),
+        AiSessionRetentionLimits::default(),
+    )
+    .prune_session_content(None)
+    .await
+    .unwrap();
+    assert_eq!(report.sessions_failed, 0, "{report:?}");
+    assert_eq!(report.raw_checkpoint_purges_blocked, 1, "{report:?}");
+    assert_eq!(report.expired_run_checkpoints_deleted, 0, "{report:?}");
+}
+
 /// A wait for a subscription ends its attempt while the run stays open. The
 /// adoption checkpoint is written for that attempt afterwards, and the next
 /// claim raises the run's generation (#1556).
