@@ -305,16 +305,16 @@ jobs:
             cargo test --manifest-path crates/graphql-orm/tests/fixtures/migration-api-compatibility/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features "$backend"
           done
           cargo test -p graphql-orm --no-default-features --features postgres --test projection_visibility --test cross_crate_fixtures --test repository_counts --locked
-          cargo test -p graphql-orm --no-default-features --features postgres --test grouped_aggregates_postgres --test portable_group_pages --test host_timestamps --test point_read_visibility_backends --test visible_row_pages --locked -- --ignored --test-threads=1
+          scripts/run-filtered-cargo-test.sh -p graphql-orm --no-default-features --features postgres --test grouped_aggregates_postgres --test portable_group_pages --test host_timestamps --test point_read_visibility_backends --test visible_row_pages --locked -- --ignored --test-threads=1
           cargo test -p graphql-orm --locked --no-default-features --features postgres --test runtime_strings --test full_text_search -- --include-ignored --test-threads=1
           cargo test -p graphql-orm --locked --no-default-features --features postgres --test postgres_rls --test postgres_rls_drift -- --include-ignored --test-threads=1
           cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal --test postgres_rls_coverage --test postgres_change_journal_paths --test dependent_delete_repro -- --include-ignored --test-threads=1
-          cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation -- --include-ignored --test-threads=1
-          cargo test --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test runtime_strings -- --ignored --test-threads=1
+          scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation -- --include-ignored --test-threads=1
+          scripts/run-filtered-cargo-test.sh --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test runtime_strings -- --ignored --test-threads=1
           cargo run --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features sqlite --example runtime_strings
           cargo run --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features sqlite --example policy_projections
           cargo run --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features sqlite --example complete_events
-          cargo test --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test portable_groups --test host_timestamps -- --ignored --test-threads=1
+          scripts/run-filtered-cargo-test.sh --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test portable_groups --test host_timestamps -- --ignored --test-threads=1
           cargo check -p graphql-orm --no-default-features --features mssql --locked
           cargo test -p graphql-orm --no-default-features --features mssql --test mssql_federation_contracts --test runtime_record_contracts --locked
 
@@ -645,6 +645,17 @@ jobs:
     with:
       ref: ${{ inputs.target_ref }}
 
+  standalone-fixtures:
+    if: inputs.validation_profile == 'full'
+    name: Backup adapter, AI backup preflight and skill examples
+    needs: guard
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lane-standalone-fixtures.yml
+    with:
+      ref: ${{ inputs.target_ref }}
+      ci: false
+
   validate:
     if: inputs.validation_profile == 'full'
     name: Release validation complete
@@ -675,6 +686,7 @@ jobs:
       - orm-case-features
       - ai-mssql-parity
       - ai-provider-tls
+      - standalone-fixtures
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
