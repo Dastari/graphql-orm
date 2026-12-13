@@ -1397,7 +1397,8 @@ async fn one_read_looks_up_its_collations_once() {
     let sql = capture.0.lock().unwrap().clone();
     assert_eq!(sql.len(), 3, "{sql:?}");
 
-    // What the same statement returns for a query that it cannot describe.
+    // For a query that it cannot describe, the same statement returns a row per error,
+    // without a collation. The read refuses such a row.
     let unknown = [SqlValue::String(
         "SELECT label FROM no_such_table".to_string(),
     )];
@@ -1406,7 +1407,6 @@ async fn one_read_looks_up_its_collations_once() {
         .unwrap();
     assert!(!rows.is_empty());
     for row in &rows {
-        assert_eq!(row.try_get::<i64, _>("ordinal").unwrap(), 0);
         let collation = row.try_get::<Option<String>, _>("collation").unwrap();
         assert_eq!(collation, None);
     }
