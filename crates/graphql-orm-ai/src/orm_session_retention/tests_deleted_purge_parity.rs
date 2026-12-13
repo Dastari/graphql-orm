@@ -44,6 +44,9 @@ use crate::{
     OrmAiApprovalService, OrmAiRunService, ToolMaturity,
 };
 
+#[cfg(not(feature = "_mssql"))]
+mod earlier_attempts;
+
 const STATIC_TOOL_SDL: &str = r#"
 type Query { status: String }
 type Mutation { applyReviewedChange(id: ID!): Record! }
