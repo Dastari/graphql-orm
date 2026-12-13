@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.330.0**; **`graphql-orm-macros` 0.330.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.45.0**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.411.0**; **`graphql-orm-ai-harnesses` 0.9.0**; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.2.
 
 - **No action** (ORM/macros 0.330.0, AI 0.411.0, AI harnesses 0.9.0, backup
   0.45.0, refs #1467). PostgreSQL connections can opt in to hybrid post-quantum
@@ -83,12 +83,32 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   first in `ssl_groups`; others connect with classical key exchange. SQL Server is
   unchanged.
   [Migration](../../MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467)
+
+### workspace-2026.12.13.3
+
+Commit `2156be18e660` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.13.3)
+
+Packages (changed in bold): `graphql-orm` 0.328.0; `graphql-orm-macros` 0.328.0; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.1; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.410.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.2**.
+
+- **No action** (router 0.37.2, #1538). Bounds the memory for cached operations
+  by size, and contains an unexpected panic to the request or WebSocket operation
+  that caused it. The router now closes the HTTP connection when it answers before
+  it has read the request body; HTTP clients open a new one. No API, configuration
+  or message-format change. Upgrading is recommended for every router deployment.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0371-to-0372-bound-cache-memory-and-contain-panics)
 - **No action** (AI 0.410.0, #1535). Test-only package bump: `tests/schema_module.rs`
   now passes on SQL Server by normalizing quoted identifiers and checking SQL
   Server's `NVARCHAR(MAX)` and queue-index contracts explicitly, and both the
   PostgreSQL and SQL Server AI parity lanes now run `--test schema_module` in CI
   and release validation.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04080-to-04100-sql-server-and-postgresql-schema-module-test-coverage-1535)
+
+### workspace-2026.12.13.2
+
+Commit `7234af32cd03` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.13.2)
+
+Packages (changed in bold): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
+
 - **No action** (AI 0.408.0, #1523, #1524). A deleted session can be purged while
   its run waits on an approval or a subscription, also when its owner no longer
   resolves. A linked row that a row policy or database row security may hide from
