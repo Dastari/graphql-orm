@@ -937,7 +937,7 @@ async fn the_owner_can_cancel_a_run_whose_submission_is_defective() {
 #[cfg(feature = "provider-openai-core")]
 #[tokio::test]
 async fn a_session_ended_during_a_background_run_closes_and_a_deleted_one_is_purged() {
-    for delete in [true, false] {
+    for end in [SessionEnd::Deleted, SessionEnd::Archived] {
         let test = background_reconciliation_fixture(
             AiOpenAiBackgroundReconciliationWindows::default(),
             AiOpenAiBackgroundReconciliationLimits::default(),
@@ -947,26 +947,16 @@ async fn a_session_ended_during_a_background_run_closes_and_a_deleted_one_is_pur
         let session_id = test.fixture.lease.session_id();
         let run_id = test.fixture.lease.run_id().0;
         let message_id = seed_message_of_run(&test).await;
-        let sessions = OrmAiSessionService::new(
-            database.clone(),
-            Arc::new(AllowAccess),
-            Arc::new(ProtectionPolicy),
-            Arc::new(DatabaseManagedContentProtector),
-        );
-        if delete {
-            assert!(
-                sessions
-                    .delete_session(&test.fixture.principal, session_id)
-                    .await
-                    .expect("the owner should delete the session")
-            );
-        } else {
-            sessions
-                .archive_session(&test.fixture.principal, session_id)
+        let delete = end == SessionEnd::Deleted;
+        end.apply(database, &test.fixture.principal, session_id)
+            .await;
+        assert!(
+            test.service
+                .claim_next("reconciler")
                 .await
-                .expect("the owner should archive the session");
-        }
-        assert!(test.service.claim_next("reconciler").await.is_err());
+                .expect("an ended session is no error")
+                .is_none()
+        );
 
         let deadline = AiProviderBackgroundSubmissionRecord::find_by_id(
             database,

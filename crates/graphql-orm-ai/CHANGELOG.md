@@ -66,8 +66,8 @@ describes the changed outcomes.
   `reconciliation_examine_after` and `reconciliation_failure_kinds`, the
   generated index on the first, and two queue indexes,
   `idx_graphql_orm_ai_provider_background_submissions_claim` and
-  `idx_graphql_orm_ai_provider_background_submissions_expiry`. All steps are
-  additive. The
+  `idx_graphql_orm_ai_provider_background_submissions_expiry`. SQL Server also
+  gets the generated index on `reconciled_at`. All steps are additive. The
   [migration guide](MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518)
   covers both versions.
 - **Fixed (#1518): one defective background submission no longer blocks the
@@ -86,6 +86,10 @@ describes the changed outcomes.
     not postponed or audited and moves behind the others, and the pass goes on.
     Once the cause is corrected, the next pass handles it. SQL Server does not
     report its row security, so a missing bound row is always a refusal there.
+  - Three refusals in a row end the pass, unless a bound row was only missing, so
+    a lasting failure does not rewrite every due submission. The next passes go on
+    behind them. Each pass that refused something logs one
+    `background_submission_refused` warning with the first error code.
   - A closed runtime epoch, lasting contention and a lost database still end the
     pass and change nothing.
   - A defective submission stays open after its deadline, with its budget
@@ -94,7 +98,9 @@ describes the changed outcomes.
 - **Fixed (#1518): a run whose session was archived or deleted while the provider
   worked closes after its deadline.** `close_expired` refused it, so the run
   stayed `waiting_provider` for good, and retention could not purge the title and
-  messages of the deleted session. Such a submission is still never claimed.
+  messages of the deleted session. Such a submission is still never claimed. It is
+  audited once with the reason `background_submission_session_ended`, so the
+  reasons that end in `_invalid` always mean a defect.
 - **Fixed (#1518): a restore closes open background submissions with their
   runs.** `reconcile_restore` moves them to `recovery_required` and audits each
   as `ai.provider_background_submission.recovery_required`. It left them open
@@ -106,7 +112,9 @@ describes the changed outcomes.
   `claim_next` does.
 - **Performance (#1518): background reconciliation reads its queue in index
   order** instead of sorting every eligible submission, or on SQL Server the
-  whole table. Cancelling a run now clears the submission's next-attempt time.
+  whole table. SQL Server cannot have the state in an index, so its scans find
+  open submissions by `reconciled_at` and the next-attempt time, and never read
+  finished ones. Cancelling a run now clears the submission's next-attempt time.
 - **Fixed (#1514): queries with several sort keys use the intended precedence.**
   One generated `OrderByInput` value with several fields sorts in the entity's
   field declaration order, so five internal queries sorted by the wrong key

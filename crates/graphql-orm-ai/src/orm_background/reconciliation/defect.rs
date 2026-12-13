@@ -6,6 +6,7 @@ use time::OffsetDateTime;
 
 use super::super::graph::{
     exact_background_state, is_submission_invalid, is_submission_link_missing,
+    is_submission_session_ended,
 };
 use super::queue::{QueueCandidate, QueuePass};
 use super::service::OrmAiOpenAiBackgroundReconciliationService;
@@ -17,19 +18,47 @@ use crate::persistence::{
     UpdateAiProviderBackgroundSubmissionRecordInput,
 };
 
-impl QueuePass {
-    /// Persisted in `reconciliation_failure_kinds`: never reuse a bit.
-    const fn failure_bit(self) -> i64 {
-        match self {
-            Self::Claim => 1 << 0,
-            Self::Expiry => 1 << 1,
+/// How many refusals in a row end a pass. A failure that lasts, for example of
+/// one table, refuses every submission, and each refusal costs up to two
+/// transactions and one write.
+pub(super) const MAXIMUM_CONSECUTIVE_REFUSALS: usize = 3;
+
+/// Logged instead of an error code for a bound row that a read did not return.
+const BOUND_ROW_NOT_READ: &str = "BOUND_ROW_NOT_READ";
+
+/// Why a submission is postponed and audited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PostponeReason {
+    /// A stored defect that a claim found.
+    ClaimInvalid,
+    /// A stored defect that a close after the deadline found.
+    ExpiryInvalid,
+    /// Nothing is wrong, but the session was archived or deleted.
+    SessionEnded,
+}
+
+impl PostponeReason {
+    const fn defect(pass: QueuePass) -> Self {
+        match pass {
+            QueuePass::Claim => Self::ClaimInvalid,
+            QueuePass::Expiry => Self::ExpiryInvalid,
         }
     }
 
-    const fn failure_reason(self) -> &'static str {
+    /// Persisted in `reconciliation_failure_kinds`: never reuse a bit.
+    const fn bit(self) -> i64 {
         match self {
-            Self::Claim => "background_submission_claim_invalid",
-            Self::Expiry => "background_submission_expiry_invalid",
+            Self::ClaimInvalid => 1 << 0,
+            Self::ExpiryInvalid => 1 << 1,
+            Self::SessionEnded => 1 << 2,
+        }
+    }
+
+    const fn code(self) -> &'static str {
+        match self {
+            Self::ClaimInvalid => "background_submission_claim_invalid",
+            Self::ExpiryInvalid => "background_submission_expiry_invalid",
+            Self::SessionEnded => "background_submission_session_ended",
         }
     }
 }
@@ -39,6 +68,12 @@ impl QueuePass {
 pub(super) struct PassFailures {
     refusal: Option<AiError>,
     defect: Option<AiError>,
+    refusals: usize,
+    /// Refusals in a row whose submission was moved back. Any other result
+    /// starts over, except one whose submission could not be moved.
+    consecutive_refusals: usize,
+    /// Safe code of the first refusal that was not a missing row.
+    refusal_code: Option<&'static str>,
     /// Whether a row that was not found certainly does not exist. Decided for
     /// the first missing row of the pass and kept for the rest.
     filtering_excluded: Option<bool>,
@@ -50,16 +85,57 @@ impl PassFailures {
         self.refusal.is_some()
     }
 
+    /// Notes a candidate for which every statement worked: the refusals before
+    /// it did not concern all submissions.
+    pub(super) const fn candidate_passed(&mut self) {
+        self.consecutive_refusals = 0;
+    }
+
+    /// Whether so many submissions in a row were refused that the next one
+    /// probably will be too. Each of them moved behind the others, so the next
+    /// pass starts with those that this one did not reach.
+    pub(super) const fn end_pass(&self) -> bool {
+        self.consecutive_refusals >= MAXIMUM_CONSECUTIVE_REFUSALS
+    }
+
+    /// Notes a refusal that the database or a policy reported as `error`.
+    pub(super) fn refuse(&mut self, error: TransactionError) {
+        self.refusals += 1;
+        self.refusal_code
+            .get_or_insert(error.public_error().code.as_str());
+        self.refusal.get_or_insert(map_transaction(error));
+    }
+
+    /// Notes a bound row that was not found. Perhaps it is only hidden, so the
+    /// error does not report it as absent.
+    pub(super) fn refuse_missing_row(&mut self) {
+        self.refusals += 1;
+        self.refusal.get_or_insert(AiError::PersistenceFailed);
+    }
+
     /// The failure to report. A refusal goes first: no audit row records it.
     pub(super) fn into_error(self) -> Option<AiError> {
         self.refusal.or(self.defect)
     }
 
-    /// Reports a refusal that the result of a successful pass does not show.
-    pub(super) fn warn_of_refusal(&self) {
-        if self.refused() {
+    /// The safe error code and the number of refusals to log, if there were any.
+    pub(super) fn refusal_summary(&self) -> Option<(&'static str, usize)> {
+        self.refused().then(|| {
+            (
+                self.refusal_code.unwrap_or(BOUND_ROW_NOT_READ),
+                self.refusals,
+            )
+        })
+    }
+
+    /// Writes one warning for all refusals of the pass, if there were any. It
+    /// names the first error code, which the result of the pass does not.
+    pub(super) fn warn_of_refusals(&self) {
+        if let Some((error_code, refusals)) = self.refusal_summary() {
             tracing::warn!(
                 code = "background_submission_refused",
+                error_code,
+                refusals,
                 "AI background reconciliation passed over a submission it could not handle"
             );
         }
@@ -78,8 +154,8 @@ fn ends_pass(error: &TransactionError) -> bool {
 
 impl OrmAiOpenAiBackgroundReconciliationService {
     /// Moves a candidate that failed with `error` out of the way of the others
-    /// and records the failure, so that the pass can go on. A stored defect
-    /// postpones it; anything else only moves it behind the others.
+    /// and records the failure, so that the pass can go on. A stored defect or an
+    /// ended session postpones it; anything else only moves it behind the others.
     ///
     /// # Errors
     ///
@@ -97,36 +173,45 @@ impl OrmAiOpenAiBackgroundReconciliationService {
             return Err(map_transaction(error));
         }
         let link_missing = is_submission_link_missing(error.public_error());
-        let defective = is_submission_invalid(error.public_error())
+        let postpone = if is_submission_session_ended(error.public_error()) {
+            Some(PostponeReason::SessionEnded)
+        } else if is_submission_invalid(error.public_error())
             || (link_missing
                 && match failures.filtering_excluded {
                     Some(excluded) => excluded,
                     None => *failures
                         .filtering_excluded
                         .insert(self.filtering_excluded().await),
-                });
-        let moved = if defective {
+                })
+        {
             failures.defect.get_or_insert(map_transaction(error));
-            self.postpone_invalid_submission(pass, candidate, actor, now)
-                .await
+            Some(PostponeReason::defect(pass))
         } else {
-            failures.refusal.get_or_insert(if link_missing {
-                // Perhaps only hidden: do not report it as absent.
-                AiError::PersistenceFailed
+            if link_missing {
+                failures.refuse_missing_row();
             } else {
-                map_transaction(error)
-            });
-            self.rotate_refused_submission(pass, candidate, now).await
+                failures.refuse(error);
+            }
+            None
+        };
+        let moved = match postpone {
+            Some(reason) => {
+                self.postpone_submission(pass, reason, candidate, actor, now)
+                    .await
+            }
+            None => self.rotate_refused_submission(pass, candidate, now).await,
         };
         match moved {
-            Ok(()) => Ok(()),
-            Err(error) if ends_pass(&error) => Err(map_transaction(error)),
-            // The submission keeps its place. That must not stop the others.
-            Err(error) => {
-                failures.refusal.get_or_insert(map_transaction(error));
-                Ok(())
-            }
+            // A row that was not found does not count: the statements worked.
+            Ok(()) if postpone.is_some() || link_missing => failures.candidate_passed(),
+            Ok(()) => failures.consecutive_refusals += 1,
+            Err(error) if ends_pass(&error) => return Err(map_transaction(error)),
+            // The submission keeps its place. That must not stop the others, so
+            // it does not count either: a pass that ended here would meet the
+            // same submissions again next time.
+            Err(error) => failures.refuse(error),
         }
+        Ok(())
     }
 
     /// Moves a submission behind the others without a delay: `now` is the last
@@ -175,17 +260,17 @@ impl OrmAiOpenAiBackgroundReconciliationService {
         .await
     }
 
-    /// Leaves a submission with a stored defect alone for
-    /// `maximum_retry_delay`, so that the passes until then reach the
-    /// submissions behind it.
+    /// Leaves a submission alone for `maximum_retry_delay` because of `reason`,
+    /// so that the passes until then reach the submissions behind it.
     ///
     /// Nothing else on the row changes: not its state, lease, due time or
     /// deadline, which validation reads. The submission is neither claimed nor
     /// closed, and is checked in full again afterwards. A failed claim never
     /// postpones past the deadline, where expiry takes over.
     ///
-    /// The first failure of each [`QueuePass`] since the last claim writes one
-    /// audit row and one warning. The kinds already audited are stored on the
+    /// The first failure for each [`PostponeReason`] since the last claim writes
+    /// one audit row and one log entry, a warning unless the session only ended.
+    /// The reasons already audited are stored on the
     /// submission by the same compare-and-swap, so that bound holds across
     /// passes, workers and restarts. A submission that changed since the scan
     /// is left as it is.
@@ -193,9 +278,10 @@ impl OrmAiOpenAiBackgroundReconciliationService {
         clippy::result_large_err,
         reason = "the caller tells a refused write from one that must end the pass"
     )]
-    pub(super) async fn postpone_invalid_submission(
+    pub(super) async fn postpone_submission(
         &self,
         pass: QueuePass,
+        reason: PostponeReason,
         candidate: QueueCandidate,
         actor: &str,
         now: OffsetDateTime,
@@ -224,7 +310,7 @@ impl OrmAiOpenAiBackgroundReconciliationService {
                                 UpdateAiProviderBackgroundSubmissionRecordInput {
                                     reconciliation_examine_after: Some(examine_after),
                                     reconciliation_failure_kinds: Some(
-                                        audited_kinds | pass.failure_bit(),
+                                        audited_kinds | reason.bit(),
                                     ),
                                     ..Default::default()
                                 },
@@ -232,7 +318,7 @@ impl OrmAiOpenAiBackgroundReconciliationService {
                             .await
                             .map_err(OrmPublicError::from)?;
                         if !matches!(updated, ConditionalUpdateOutcome::Updated(_))
-                            || audited_kinds & pass.failure_bit() != 0
+                            || audited_kinds & reason.bit() != 0
                         {
                             return Ok(false);
                         }
@@ -243,7 +329,7 @@ impl OrmAiOpenAiBackgroundReconciliationService {
                             resource_kind: "ai_provider_background_submission".to_owned(),
                             resource_reference: current.id.to_string(),
                             outcome: "failed".to_owned(),
-                            reason_code: pass.failure_reason().to_owned(),
+                            reason_code: reason.code().to_owned(),
                             correlation_id: current.id.to_string(),
                             causation_id: Some(current.run_id.to_string()),
                             policy_version: Some(
@@ -257,18 +343,21 @@ impl OrmAiOpenAiBackgroundReconciliationService {
                 })
         })
         .await?;
-        if audited {
-            // The identifiers are in the audit row only: this module redacts
-            // them everywhere else.
-            tracing::warn!(
-                code = pass.failure_reason(),
+        // The identifiers are in the audit row only: this module redacts them
+        // everywhere else.
+        match (audited, reason) {
+            (true, PostponeReason::SessionEnded) => tracing::info!(
+                code = reason.code(),
+                "AI background submission of an ended session waits for its deadline"
+            ),
+            (true, _) => tracing::warn!(
+                code = reason.code(),
                 "AI background submission failed validation and was postponed"
-            );
-        } else {
-            tracing::debug!(
-                code = pass.failure_reason(),
-                "AI background submission failed validation again or changed meanwhile"
-            );
+            ),
+            (false, _) => tracing::debug!(
+                code = reason.code(),
+                "AI background submission was postponed again or changed meanwhile"
+            ),
         }
         Ok(())
     }

@@ -24,7 +24,8 @@ migration as 0.406.0) keeps one defective OpenAI background submission from
 blocking the others. Claims and expiry postpone it, audit it once and go on, and
 they read their queue in index order (#1518). Expiry also closes the run of an
 archived or deleted session, so that retention can purge it, and a restore closes
-open submissions with their runs. `close_expired` now needs a live runtime epoch. Five internal queries also sort by their intended key first:
+open submissions with their runs. `close_expired` now needs a live runtime
+epoch. Five internal queries also sort by their intended key first:
 reconciliation claims the longest-due submission and closes the oldest deadlines
 first, and expired run checkpoints are no longer left behind a recent one with a
 lower ID (#1514).

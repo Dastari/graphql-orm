@@ -517,18 +517,21 @@ After any restore, stop every worker and writer, then:
      submission is bound to the attempt and lease generation that the previous
      step changed, so it could never be claimed or expired again. The provider
      response is not retrieved, and the budget reservation stays uncertain. At
-     most `maximum_runs` submissions may be open;
+     most `maximum_runs` submissions may be open. That includes every
+     submission that a worker left `prepared` because it stopped before it sent
+     the request. `with_limits` raises the limit (10,000 by default, at most
+     1,000,000);
    - verifies that no reusable approval, unrevoked consent or held lease
      remains; and
    - records a `restore_closed` epoch with the facts and plan digests and
      redacted closure counts. It is never live.
 
    Releases before AI 0.407.0 left those submissions open. After such a
-   restore, each one is audited once as
-   `postpone_provider_background_reconciliation` and stays open. Cancel its run,
-   which the owner of an active or archived session can do, or stop the workers
-   and repeat this procedure: it closes these submissions too, but also every
-   run that is open by then.
+   restore, each one is audited at most twice as
+   `postpone_provider_background_reconciliation`, once by a claim and once by
+   expiry, and stays open. Cancel its run, which the owner of an active or
+   archived session can do, or stop the workers and repeat this procedure: it
+   closes these submissions too, but also every run that is open by then.
 
    A repeat call that finds nothing to change returns the existing closure
    epoch instead of recording another. Exceeding a bound aborts the

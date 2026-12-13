@@ -85,14 +85,15 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
 - **Action needed** (AI 0.407.0, the same schema migration as 0.406.0 below,
   #1514, #1518). One defective OpenAI background submission no longer blocks the
   others: claims and expiry postpone it, audit it once as
-  `postpone_provider_background_reconciliation` and go on. Alert on that action.
+  `postpone_provider_background_reconciliation` and go on. Alert on that action,
+  except with the reason `background_submission_session_ended`.
   `close_expired` now needs a live runtime epoch and closes each submission in
   its own transaction. It also closes the run of a session that was archived or
   deleted meanwhile, so retention can purge the deleted session, and a restore
-  closes open submissions with their runs. On SQL Server, run the one-time
-  `UPDATE` in the guide. Claims take the longest-due submission, expiry the oldest
-  deadline, and run-checkpoint retention the oldest checkpoint first. The
-  migration also adds two defaulted columns and three indexes to
+  closes open submissions with their runs. Claims take the longest-due
+  submission, expiry the oldest deadline, and run-checkpoint retention the oldest
+  checkpoint first. The migration also adds two defaulted columns and three
+  indexes, on SQL Server four, to
   `graphql_orm_ai_provider_background_submissions`.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518)
 - **Action needed** (AI 0.406.0, schema module `"0.92.0"` to `"0.93.0"`, #1127,

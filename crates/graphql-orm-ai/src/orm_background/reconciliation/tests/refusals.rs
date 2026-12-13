@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use graphql_orm::futures::future::BoxFuture;
 use graphql_orm::graphql::orm::{EntityAccessSurface, RowPolicy};
 
+use super::super::defect::MAXIMUM_CONSECUTIVE_REFUSALS;
 use super::defects::{LATER, claimed};
 use super::*;
 use crate::AiError;
@@ -41,6 +42,38 @@ impl RowPolicy<AiOrmBackend> for HideEntity {
         _row: &'a (dyn std::any::Any + Send + Sync),
     ) -> BoxFuture<'a, async_graphql::Result<bool>> {
         Box::pin(async { Ok(true) })
+    }
+}
+
+/// A host row policy that refuses every write to the named submissions.
+struct KeepSubmissions(Vec<Uuid>);
+
+impl RowPolicy<AiOrmBackend> for KeepSubmissions {
+    fn can_read_row<'a>(
+        &'a self,
+        _ctx: Option<&'a async_graphql::Context<'_>>,
+        _db: &'a Database<AiOrmBackend>,
+        _entity_name: &'static str,
+        _policy_key: Option<&'static str>,
+        _surface: EntityAccessSurface,
+        _row: &'a (dyn std::any::Any + Send + Sync),
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn can_write_row<'a>(
+        &'a self,
+        _ctx: Option<&'a async_graphql::Context<'_>>,
+        _db: &'a Database<AiOrmBackend>,
+        _entity_name: &'static str,
+        _policy_key: Option<&'static str>,
+        _surface: EntityAccessSurface,
+        row: &'a (dyn std::any::Any + Send + Sync),
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        let kept = row
+            .downcast_ref::<AiProviderBackgroundSubmissionRecord>()
+            .is_some_and(|submission| self.0.contains(&submission.id));
+        Box::pin(async move { Ok(!kept) })
     }
 }
 
@@ -204,6 +237,144 @@ async fn database_parity_refused_submissions_do_not_hold_the_window() {
     );
 }
 
+/// A pass ends after a few refusals, so more refused submissions than that in
+/// front of a healthy one must not be met again before it: that would be #1518.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_more_refused_submissions_than_end_a_pass_do_not_hold_it() {
+    const REFUSED: usize = 2 * MAXIMUM_CONSECUTIVE_REFUSALS + 1;
+    let queue = Queue::new().await;
+    queue.fill_inbox("full-inbox").await;
+    let mut refused = Vec::new();
+    for position in 0..REFUSED as i64 {
+        let seeded = queue.seed_for("full-inbox").await;
+        queue
+            .set_times(
+                &seeded,
+                Times {
+                    created_at: NOW - 300,
+                    next_attempt_at: Some(NOW - 150),
+                    deadline: Some(NOW - 100 + position),
+                },
+            )
+            .await;
+        refused.push(seeded);
+    }
+    let healthy = queue.seed_due(150, NOW - 1).await;
+    for pass in 1..=REFUSED.div_ceil(MAXIMUM_CONSECUTIVE_REFUSALS) {
+        assert_eq!(
+            queue.submission(healthy.id).await.state,
+            "waiting_provider",
+            "before pass {pass}"
+        );
+        // Later passes run later, as they do for a worker.
+        let service = queue.service_at(NOW + pass as i64, 64, MAXIMUM_RETRIES);
+        assert!(matches!(
+            service.close_expired().await,
+            Err(AiError::PersistenceFailed)
+        ));
+    }
+    assert_eq!(
+        queue.submission(healthy.id).await.state,
+        "recovery_required"
+    );
+    for seeded in &refused {
+        assert_eq!(queue.run_state(seeded).await, "waiting_provider");
+        assert!(queue.postponements(seeded).await.is_empty());
+    }
+}
+
+/// Refusals with a close between them are not a general failure: one owner with
+/// a full inbox does not slow down the others.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_refusals_that_are_not_in_a_row_do_not_end_a_pass() {
+    let queue = Queue::new().await;
+    queue.fill_inbox("full-inbox").await;
+    let mut healthy = Vec::new();
+    for position in 0..=MAXIMUM_CONSECUTIVE_REFUSALS as i64 {
+        let refused = queue.seed_for("full-inbox").await;
+        queue
+            .set_times(
+                &refused,
+                Times {
+                    created_at: NOW - 300,
+                    next_attempt_at: Some(NOW - 150),
+                    deadline: Some(NOW - 100 + 2 * position),
+                },
+            )
+            .await;
+        healthy.push(queue.seed_due(150, NOW - 99 + 2 * position).await);
+    }
+    assert!(matches!(
+        queue.service(64).close_expired().await,
+        Err(AiError::PersistenceFailed)
+    ));
+    for seeded in &healthy {
+        assert_eq!(queue.submission(seeded.id).await.state, "recovery_required");
+    }
+}
+
+/// Submissions that cannot even be moved back keep their place. If they ended
+/// the pass, every pass would end there.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_submissions_that_cannot_be_moved_back_do_not_end_a_pass() {
+    let queue = Queue::new().await;
+    let mut kept = Vec::new();
+    for position in 0..=MAXIMUM_CONSECUTIVE_REFUSALS as i64 {
+        kept.push(queue.seed_due(150 - position, LATER).await);
+        kept.push(queue.seed_due(150, NOW - 100 + position).await);
+    }
+    let healthy = queue.seed_due(20, LATER).await;
+    let expired = queue.seed_due(150, NOW).await;
+    let mut before = Vec::new();
+    for seeded in &kept {
+        before.push(queue.submission(seeded.id).await);
+    }
+    let mut database = queue.database.clone();
+    database.set_row_policy(KeepSubmissions(
+        kept.iter().map(|seeded| seeded.id).collect(),
+    ));
+    let service = queue.service_on(database, NOW, 64, MAXIMUM_RETRIES);
+    assert_eq!(claimed(&service, "reconciler").await, Some(healthy.id));
+    assert!(service.close_expired().await.is_err());
+    assert_eq!(
+        queue.submission(expired.id).await.state,
+        "recovery_required"
+    );
+    for (seeded, before) in kept.iter().zip(before) {
+        assert_eq!(queue.submission(seeded.id).await, before);
+    }
+}
+
+/// A missing row stops nobody: it says that the statements work.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_missing_bound_rows_do_not_end_a_pass() {
+    let queue = Queue::new().await;
+    let mut missing = Vec::new();
+    for position in 0..=MAXIMUM_CONSECUTIVE_REFUSALS as i64 {
+        let seeded = queue.seed_due(150 - position, LATER).await;
+        queue
+            .set_submission(&seeded, "egress_decision_id = budget_reservation_id")
+            .await;
+        missing.push(seeded);
+    }
+    let healthy = queue.seed_due(20, LATER).await;
+    // A row policy, even one that hides nothing, makes absence unprovable.
+    let mut database = queue.database.clone();
+    database.set_row_policy(HideEntity {
+        entity: "AiEgressEventRecord",
+        active: Arc::new(AtomicBool::new(false)),
+    });
+    let service = queue.service_on(database, NOW, 64, MAXIMUM_RETRIES);
+    assert_eq!(claimed(&service, "reconciler").await, Some(healthy.id));
+    for seeded in &missing {
+        queue.assert_still_due(seeded, "a missing row").await;
+    }
+}
+
 #[tokio::test]
 #[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
 async fn database_parity_expiry_passes_a_refused_submission_in_the_same_pass() {
@@ -233,6 +404,28 @@ async fn database_parity_expiry_passes_a_refused_submission_in_the_same_pass() {
     );
     assert_eq!(queue.run_state(&healthy).await, "recovery_required");
     queue.assert_still_due(&refused, "a refused close").await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn more_unreadable_submissions_than_end_a_pass_do_not_stop_claims() {
+    const UNREADABLE: usize = 2 * MAXIMUM_CONSECUTIVE_REFUSALS + 1;
+    let queue = Queue::new().await;
+    for position in 0..UNREADABLE as i64 {
+        queue.seed_unreadable(150 - position).await;
+    }
+    let healthy = queue.seed_due(20, LATER).await;
+    for pass in 1..UNREADABLE.div_ceil(MAXIMUM_CONSECUTIVE_REFUSALS) {
+        let service = queue.service_at(NOW + pass as i64, 64, MAXIMUM_RETRIES);
+        assert!(matches!(
+            service.claim_next("reconciler").await,
+            Err(AiError::PersistenceFailed)
+        ));
+    }
+    // Work that arrived meanwhile does not delay it further.
+    queue.seed_due(-1, LATER).await;
+    let service = queue.service_at(NOW + 10, 64, MAXIMUM_RETRIES);
+    assert_eq!(claimed(&service, "reconciler").await, Some(healthy.id));
 }
 
 #[cfg(feature = "sqlite")]
