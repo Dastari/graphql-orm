@@ -23,7 +23,8 @@ use hive_router::ntex::{
 };
 use serde_json::{Value, json};
 
-use crate::document_limits::DocumentLimits;
+use crate::document_limits::{DocumentLimits, DocumentSchema, is_selected};
+use crate::lifecycle::GraphLifecycle;
 use crate::{
     AuthenticationErrorKind, AuthenticationProvider, RouterError, RouterErrorKind,
     SubscriptionConfig, metrics::RouterMetrics,
@@ -227,8 +228,9 @@ pub(crate) struct SubscriptionGateway {
     persisted_documents: Option<crate::persisted::PersistedDocuments>,
     /// Whether refusals before any subgraph request carry `outcome: refused`.
     refusal_outcome: bool,
-    /// Configured field depth, for the document nesting limit.
     document_limits: DocumentLimits,
+    /// Serves the graph that operations are checked against.
+    lifecycle: Option<Arc<GraphLifecycle>>,
     config: SubscriptionConfig,
     authentication: Arc<dyn AuthenticationProvider>,
     internal: InternalSubscriptionEndpoint,
@@ -271,6 +273,7 @@ impl SubscriptionGateway {
         persisted_documents: Option<crate::persisted::PersistedDocuments>,
         refusal_outcome: bool,
         document_limits: DocumentLimits,
+        lifecycle: Option<Arc<GraphLifecycle>>,
     ) -> Arc<Self> {
         let connect_address = loopback_connect_address(bound_address);
         let internal_url = format!("ws://localhost:{}{}", connect_address.port(), internal.path);
@@ -282,6 +285,7 @@ impl SubscriptionGateway {
             persisted_documents,
             refusal_outcome,
             document_limits,
+            lifecycle,
             config,
             authentication,
             internal,
@@ -1397,6 +1401,7 @@ const AMBIGUOUS_OPERATION: OperationRefusal = (
 fn selected_subscription(
     message: &Value,
     document_limits: DocumentLimits,
+    schema: Option<&DocumentSchema>,
 ) -> Result<bool, OperationRefusal> {
     use hive_router::graphql_tools::parser::query::{Definition, OperationDefinition};
 
@@ -1405,17 +1410,18 @@ fn selected_subscription(
         .get("query")
         .and_then(Value::as_str)
         .ok_or(AMBIGUOUS_OPERATION)?;
-    // Hive's own parser, so the gateway and Hive accept the same documents
-    // under the same syntax nesting limit.
-    let document = hive_router::graphql_tools::parser::parse_query::<&str>(query)
-        .map_err(|_| AMBIGUOUS_OPERATION)?;
-    document_limits
-        .check(&document)
-        .map_err(|refused| (refused.message(), refused.code()))?;
     let name = match payload.get("operationName") {
         None | Some(Value::Null) => None,
         Some(value) => Some(value.as_str().ok_or(AMBIGUOUS_OPERATION)?),
     };
+    // Hive's own parser, so the gateway and Hive accept the same documents
+    // under the same syntax nesting limit.
+    let document = hive_router::graphql_tools::parser::parse_query::<String>(query)
+        .map_err(|_| AMBIGUOUS_OPERATION)?
+        .into_static();
+    document_limits
+        .check(&document, name, schema)
+        .map_err(|refused| (refused.message(), refused.code()))?;
     let mut operations = document
         .definitions
         .iter()
@@ -1423,15 +1429,7 @@ fn selected_subscription(
             Definition::Operation(operation) => Some(operation),
             Definition::Fragment(_) => None,
         })
-        .filter(|operation| {
-            let operation_name = match operation {
-                OperationDefinition::Query(query) => query.name,
-                OperationDefinition::Mutation(mutation) => mutation.name,
-                OperationDefinition::Subscription(subscription) => subscription.name,
-                OperationDefinition::SelectionSet(_) => None,
-            };
-            name.is_none_or(|name| operation_name == Some(name))
-        });
+        .filter(|operation| is_selected(operation, name));
     let operation = operations.next().ok_or(AMBIGUOUS_OPERATION)?;
     if operations.next().is_some() {
         return Err(AMBIGUOUS_OPERATION);
@@ -1737,8 +1735,15 @@ fn public_server_message(mut message: Value, state: &SharedConnectionState) -> O
             if kind != "next" {
                 state.remove_operation(&id);
             }
-            if kind == "error" && state.gateway.refusal_outcome {
-                crate::outcome::mark_hive_websocket_refusal(&mut message);
+            if kind == "error" {
+                let document_refusal = crate::outcome::restore_document_refusal(&mut message);
+                if state.gateway.refusal_outcome {
+                    if document_refusal {
+                        crate::outcome::mark_refused_frame(&mut message);
+                    } else {
+                        crate::outcome::mark_hive_websocket_refusal(&mut message);
+                    }
+                }
             }
             message["id"] = Value::String(id);
         }
@@ -1846,19 +1851,22 @@ async fn forward_subscribe(
                 .into(),
             ));
         }
-        let subscription = match selected_subscription(&message, state.gateway.document_limits) {
-            Ok(subscription) => subscription,
-            Err((reason, code)) => {
-                return Some(ws::Message::Text(
-                    json!({"id": id, "type": "error", "payload": [{
-                        "message": reason,
-                        "extensions": {"code": code}
-                    }]})
-                    .to_string()
-                    .into(),
-                ));
-            }
-        };
+        let graph = state.gateway.lifecycle.as_ref().map(|graph| graph.load());
+        let schema = graph.as_ref().map(|active| &*active.graph.document_schema);
+        let subscription =
+            match selected_subscription(&message, state.gateway.document_limits, schema) {
+                Ok(subscription) => subscription,
+                Err((reason, code)) => {
+                    return Some(ws::Message::Text(
+                        json!({"id": id, "type": "error", "payload": [{
+                            "message": reason,
+                            "extensions": {"code": code}
+                        }]})
+                        .to_string()
+                        .into(),
+                    ));
+                }
+            };
         if state.operations.len() >= state.gateway.config.max_operations_per_connection {
             return Some(operation_limit_error(&id));
         }
@@ -2757,6 +2765,7 @@ mod tests {
                     subscription: selected_subscription(
                         &json!({"payload": {"query": query}}),
                         DocumentLimits::default(),
+                        None,
                     )
                     .unwrap(),
                     lost: false,
@@ -2795,6 +2804,7 @@ mod tests {
             None,
             false,
             DocumentLimits::default(),
+            None,
         )
     }
 
@@ -2953,7 +2963,8 @@ mod tests {
             assert_eq!(
                 selected_subscription(
                     &json!({"payload": {"query": query, "operationName": name}}),
-                    DocumentLimits::default()
+                    DocumentLimits::default(),
+                    None,
                 ),
                 Ok(expected)
             );
@@ -2961,14 +2972,16 @@ mod tests {
         assert_eq!(
             selected_subscription(
                 &json!({"payload": {"query": query}}),
-                DocumentLimits::default()
+                DocumentLimits::default(),
+                None,
             ),
             Err(AMBIGUOUS_OPERATION)
         );
         assert_eq!(
             selected_subscription(
                 &json!({"payload": {"query": "{ value }"}}),
-                DocumentLimits::default()
+                DocumentLimits::default(),
+                None,
             ),
             Ok(false)
         );
@@ -2989,7 +3002,8 @@ mod tests {
             assert_eq!(
                 selected_subscription(
                     &json!({"payload": {"query": list_type(levels)}}),
-                    DocumentLimits::default()
+                    DocumentLimits::default(),
+                    None,
                 ),
                 expected,
                 "{levels} list levels"
@@ -3007,7 +3021,8 @@ mod tests {
         assert_eq!(
             selected_subscription(
                 &json!({"payload": {"query": chained}}),
-                DocumentLimits::default()
+                DocumentLimits::default(),
+                None,
             ),
             Err((
                 "GraphQL operation exceeds the nesting limit",
@@ -3036,6 +3051,7 @@ mod tests {
             None,
             false,
             DocumentLimits::default(),
+            None,
         );
         let state = Rc::new(RefCell::new(ConnectionState {
             gateway: gateway.clone(),
@@ -3403,6 +3419,7 @@ mod tests {
             None,
             false,
             DocumentLimits::default(),
+            None,
         );
         let state = operation_test_state(failing_gateway.clone());
         let result =
@@ -3426,6 +3443,7 @@ mod tests {
             None,
             false,
             DocumentLimits::default(),
+            None,
         );
         let state = operation_test_state(hanging_gateway.clone());
         let timed_out = hive_router::tokio::time::timeout(
@@ -3546,6 +3564,7 @@ mod tests {
                 None,
                 false,
                 DocumentLimits::default(),
+                None,
             );
 
             let (client, server) = hive_router::ntex::io::testing::IoTest::create();
@@ -3731,6 +3750,7 @@ mod tests {
             None,
             false,
             DocumentLimits::default(),
+            None,
         );
 
         let (public_client, _public_peer) = hive_router::ntex::io::testing::IoTest::create();
@@ -4011,6 +4031,7 @@ mod tests {
             None,
             false,
             DocumentLimits::default(),
+            None,
         );
 
         let mut rx1 = gateway.subscribe_authority_watch();
@@ -4094,6 +4115,7 @@ mod tests {
             None,
             false,
             DocumentLimits::default(),
+            None,
         );
 
         // Subscribe at generation 1, record generation 1, and rotate to 2 +
@@ -4157,6 +4179,7 @@ mod tests {
             None,
             false,
             DocumentLimits::default(),
+            None,
         );
 
         let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
@@ -4239,6 +4262,7 @@ mod tests {
             None,
             false,
             DocumentLimits::default(),
+            None,
         );
 
         let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
@@ -4340,6 +4364,7 @@ mod tests {
                 None,
                 false,
                 DocumentLimits::default(),
+                None,
             );
 
             // Deterministic contention right at the `all_closed` shutdown
@@ -4491,6 +4516,7 @@ mod tests {
             None,
             false,
             DocumentLimits::default(),
+            None,
         );
 
         let principal = provider.authenticate_bearer("token").unwrap();
@@ -4554,6 +4580,7 @@ mod tests {
                 None,
                 false,
                 DocumentLimits::default(),
+                None,
             )
             .bridge_queue_capacity()
         };

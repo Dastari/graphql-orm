@@ -11,10 +11,12 @@ supersedes: []
 # graphql-orm-router
 
 Version 0.37.1 bounds nesting in request JSON, requires a JSON parser version
-with a nesting limit, and limits the nesting, expanded size and overlap of
-GraphQL documents before validation. Requests beyond a limit receive a 400
-response. Upgrading is recommended for every router deployment. See
-[MIGRATION.md](MIGRATION.md#0370-to-0371-bound-request-documents).
+with a nesting limit, and limits the nesting, expanded size, overlap and
+conflicts of GraphQL documents before validation. Requests beyond a limit
+receive a 400 response. Upgrading is recommended for every router deployment.
+Deployments with raised request limits should check them first. See
+[MIGRATION.md](MIGRATION.md#0370-to-0371-bound-request-documents) and
+[memory for cached operations](docs/configuration.md#memory-for-cached-operations).
 
 Version 0.37.0 aligns `JwksAuthenticationProvider` ML-DSA bearer-token
 validation under `--features pqc` with the classical JWKS path (#1470, refs

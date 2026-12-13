@@ -16,6 +16,9 @@ use std::{
 
 use serde_json::{Value, json};
 
+#[path = "fixtures/ordinary_operations.rs"]
+mod ordinary_operations;
+
 const TIMEOUT: Duration = Duration::from_secs(20);
 const SDL: &str = r#"
     scalar JSON
@@ -39,8 +42,29 @@ impl Router {
     /// `subgraph_response`. `stack` sets the worker stack size for tests that
     /// decode nested values in an unoptimized build.
     fn start(subgraph_response: String, stack: Option<usize>) -> Self {
+        Self::start_with(&[SDL], subgraph_response, stack, json!({}))
+    }
+
+    /// Starts the executable in front of one subgraph for each of `sdls`.
+    fn start_with(
+        sdls: &[&str],
+        subgraph_response: String,
+        stack: Option<usize>,
+        request_limits: Value,
+    ) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let subgraph = serve_subgraph(subgraph_response);
+        let subgraphs = sdls
+            .iter()
+            .enumerate()
+            .map(|(index, sdl)| {
+                let subgraph = serve_subgraph((*sdl).to_owned(), subgraph_response.clone());
+                json!({
+                    "name": format!("subgraph{index}"),
+                    "graphqlUrl": format!("http://{subgraph}/graphql"),
+                    "sdlUrl": format!("http://{subgraph}/sdl"),
+                })
+            })
+            .collect::<Vec<_>>();
         let config = std::env::temp_dir().join(format!(
             "graphql-orm-router-nesting-{}-{}.json",
             std::process::id(),
@@ -52,11 +76,8 @@ impl Router {
                 "listener": SocketAddr::from(([127, 0, 0, 1], 0)),
                 "graphqlPath": "/graphql",
                 "anonymousDevelopment": true,
-                "subgraphs": [{
-                    "name": "hello",
-                    "graphqlUrl": format!("http://{subgraph}/graphql"),
-                    "sdlUrl": format!("http://{subgraph}/sdl"),
-                }],
+                "requestLimits": request_limits,
+                "subgraphs": subgraphs,
             })
             .to_string(),
         )
@@ -145,6 +166,14 @@ impl Router {
         response
     }
 
+    fn assert_accepted(&self, case: &str, query: &str, operation_name: Option<&str>) {
+        let body = json!({"query": query, "operationName": operation_name}).to_string();
+        let (status, response) = self.answer(case, "POST", "/graphql", &body);
+        assert_eq!(status, 200, "{case}: {response}");
+        assert!(response["data"].is_object(), "{case}: {response}");
+        assert!(response["errors"].is_null(), "{case}: {response}");
+    }
+
     /// Checks that `query` is refused with only `message`.
     fn assert_operation_refused(&self, query: &str, message: &str, code: &str) {
         let body = json!({"query": query}).to_string();
@@ -163,13 +192,13 @@ impl Drop for Router {
     }
 }
 
-fn serve_subgraph(response: String) -> SocketAddr {
+fn serve_subgraph(sdl: String, response: String) -> SocketAddr {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
-            let response = response.clone();
+            let (sdl, response) = (sdl.clone(), response.clone());
             thread::spawn(move || {
                 let mut request = Vec::new();
                 let mut buffer = [0_u8; 4096];
@@ -180,7 +209,7 @@ fn serve_subgraph(response: String) -> SocketAddr {
                     }
                 }
                 let (content_type, body) = if request.starts_with(b"GET ") {
-                    ("text/plain", SDL)
+                    ("text/plain", sdl.as_str())
                 } else {
                     ("application/json", response.as_str())
                 };
@@ -274,17 +303,17 @@ fn rejects_operations_beyond_the_expanded_size_limit() {
     let fields = "hello ".repeat(40);
     let query = format!(
         "{{ {} }} fragment F on Query {{ {fields} }}",
-        "...F ".repeat(400)
+        "...F ".repeat(3_000)
     );
     let message = "GraphQL operation exceeds the size limit for expanded fragments";
     router.assert_operation_refused(&query, message, "OPERATION_LIMIT_EXCEEDED");
 
     // A fragment on an interface counts for each type it can apply to.
-    let fields = fields.replace("hello", "id");
-    let nested = (0..5).fold(format!("{{ {fields} }}"), |inner, _| {
-        format!("{{ related {{ ... on Named {inner} }} }}")
+    let books = format!("{{ {} }}", "... on Book { id } ".repeat(600));
+    let nested = (0..4).fold(books, |inner, _| {
+        format!("{{ ... on Named {{ related {inner} }} }}")
     });
-    let query = format!("{{ item {{ ... on Named {nested} }} }}");
+    let query = format!("{{ item {nested} }}");
     router.assert_operation_refused(&query, message, "OPERATION_LIMIT_EXCEEDED");
 }
 
@@ -292,7 +321,7 @@ fn rejects_operations_beyond_the_expanded_size_limit() {
 fn rejects_operations_beyond_the_other_document_limits() {
     let router = Router::start(HELLO.to_owned(), None);
     router.assert_operation_refused(
-        &format!("{{ {} }}", "hello ".repeat(400)),
+        &format!("{{ {} }}", "hello ".repeat(1_000)),
         "GraphQL operation exceeds the limit for overlapping selections",
         "OPERATION_LIMIT_EXCEEDED",
     );
@@ -304,6 +333,254 @@ fn rejects_operations_beyond_the_other_document_limits() {
     router.assert_operation_refused(
         "{ __schema { types { fields { type { fields { type { fields { name } } } } } } } }",
         "GraphQL introspection exceeds the nesting limit",
+        "OPERATION_LIMIT_EXCEEDED",
+    );
+}
+
+#[test]
+fn rejects_documents_with_too_many_conflicts() {
+    let router = Router::start(HELLO.to_owned(), None);
+    let query = |blocks: usize| {
+        let set = "a: hello a: __typename ".repeat(10);
+        format!("{{ {} }}", format!("self {{ {set} }} ").repeat(blocks))
+    };
+    router.assert_operation_refused(
+        &query(14),
+        "GraphQL document exceeds the limit for conflicting selections",
+        "OPERATION_LIMIT_EXCEEDED",
+    );
+    // Within the limit validation reports the conflicts, in a bounded response.
+    let body = json!({"query": query(2)}).to_string();
+    let (status, response) = router.answer("conflicts", "POST", "/graphql", &body);
+    assert_eq!(status, 200, "{response}");
+    let errors = response["errors"].as_array().unwrap();
+    assert!(!errors.is_empty() && errors.len() <= 100, "{response}");
+    for error in errors {
+        assert_eq!(
+            error["extensions"]["code"], "OverlappingFieldsCanBeMerged",
+            "{error}"
+        );
+        assert!(error["message"].as_str().unwrap().len() <= 1_024);
+    }
+    assert!(response.to_string().len() <= 128 * 1_024);
+}
+
+/// The types that the ordinary operations select from.
+fn ordinary_types() -> String {
+    let fields = (0..40)
+        .map(|index| format!("field{index}: String "))
+        .collect::<String>();
+    let item = "id: ID title: String name: String related: Item owner: User meta: Meta";
+    format!(
+        "interface Item {{ id: ID title: String related: Item owner: User meta: Meta }} \
+         interface Named {{ name: String related: Item }} \
+         type Book implements Item & Named @key(fields: \"id\") {{ {item} {fields} }} \
+         type Film implements Item & Named @key(fields: \"id\") {{ {item} }} \
+         type Song implements Item & Named @key(fields: \"id\") {{ {item} }} \
+         type User {{ id: ID name: String email: String avatar(size: Int): Image }} \
+         type Image {{ url: String width: Int height: Int }} \
+         type Meta {{ createdAt: String updatedAt: String }} \
+         type ItemConnection {{ edges: [ItemEdge] pageInfo: PageInfo }} \
+         type ItemEdge {{ cursor: String node: Item }} \
+         type PageInfo {{ hasNextPage: Boolean endCursor: String }} "
+    )
+}
+
+/// Many operations in one document, as a client bundle sends them, with the
+/// fragments they share.
+fn bundle(operations: usize) -> String {
+    let operations = (0..operations)
+        .map(|index| format!("query Op{index}($size: Int) {{ item {{ ...SharedA ...SharedB }} }} "))
+        .collect::<String>();
+    let fields = |range: std::ops::Range<usize>| {
+        range
+            .map(|index| format!("field{index} "))
+            .collect::<String>()
+    };
+    format!(
+        "{operations} fragment SharedA on Item {{ id title ... on Book {{ {} }} }} \
+         fragment SharedB on Item {{ id owner {{ name avatar(size: $size) {{ url }} }} \
+         ... on Book {{ {} }} }}",
+        fields(0..18),
+        fields(18..35)
+    )
+}
+
+#[test]
+fn accepts_screens_that_reuse_components() {
+    let sdl = format!(
+        "type Query {{ items(first: Int): ItemConnection item: Item }} {}",
+        ordinary_types()
+    );
+    let router = Router::start_with(&[&sdl], r#"{"data":{}}"#.to_owned(), None, json!({}));
+    for (lists, components) in [(6, 25), (4, 30), (5, 30), (3, 40), (4, 40)] {
+        let query = ordinary_operations::screen(lists, components, "items(first: 20)");
+        router.assert_accepted(&format!("{lists}x{components}"), &query, None);
+    }
+    let bundle = bundle(150);
+    for name in ["Op0", "Op149"] {
+        router.assert_accepted("bundle", &bundle, Some(name));
+    }
+    for (case, query) in [
+        (
+            "one fragment often",
+            format!(
+                "{{ item {{ {} }} }} fragment F on Item {{ id title }}",
+                "...F ".repeat(100)
+            ),
+        ),
+        (
+            "one fragment below aliases",
+            format!(
+                "{{ {} }} fragment F on Item {{ id title owner {{ id }} }}",
+                (0..50)
+                    .map(|index| format!("a{index}: item {{ ...F }} "))
+                    .collect::<String>()
+            ),
+        ),
+        (
+            // One response name for different fields of types that cannot both
+            // apply.
+            "aliases on object types",
+            format!(
+                "{{ {} }} {}",
+                "item { ...Books0 ...Films0 ...Books1 ...Films1 } ".repeat(4),
+                (0..2)
+                    .map(|index| {
+                        format!(
+                            "fragment Books{index} on Book {{ label: title by: owner {{ label: name }} }} \
+                             fragment Films{index} on Film {{ label: name by: meta {{ label: createdAt }} }} "
+                        )
+                    })
+                    .collect::<String>()
+            ),
+        ),
+    ] {
+        router.assert_accepted(case, &query, None);
+    }
+}
+
+#[test]
+fn accepts_large_arguments_next_to_expansion() {
+    let sdl = format!(
+        "type Query {{ item: Item }} \
+         type Mutation {{ save(title: String, body: String): Result }} \
+         type Result {{ id: ID ok: Boolean item: Item }} {}",
+        ordinary_types()
+    );
+    let router = Router::start_with(&[&sdl], r#"{"data":{}}"#.to_owned(), None, json!({}));
+    for bytes in [600_000, 640_000, 700_000, 1_000_000] {
+        let save = format!("save(title: \"t\", body: \"{}\")", "a".repeat(bytes));
+        for query in [
+            format!("mutation {{ {save} {{ id item {{ ... on Named {{ name }} }} }} }}"),
+            format!("mutation {{ {save} {{ ...R ...R }} }} fragment R on Result {{ id ok }}"),
+        ] {
+            router.assert_accepted(&format!("{bytes} bytes"), &query, None);
+        }
+    }
+}
+
+#[test]
+fn accepts_operations_on_wide_unions_and_interfaces() {
+    let types = |kind: &str| {
+        (0..200)
+            .map(|index| {
+                let implements = if kind == "Part" {
+                    "implements Wide "
+                } else {
+                    ""
+                };
+                format!("type {kind}{index} {implements}{{ id: ID name: String }} ")
+            })
+            .collect::<String>()
+    };
+    let members = (0..200).map(|index| format!("Member{index}"));
+    let sdl = format!(
+        "type Query {{ hello: String union: Union wide: Wide }} \
+         interface Wide {{ id: ID name: String }} union Union = {} {} {}",
+        members.collect::<Vec<_>>().join(" | "),
+        types("Member"),
+        types("Part")
+    );
+    let selections = |kind: &str, fields: &str| {
+        (0..200)
+            .map(|index| format!("... on {kind}{index} {{ {fields} }} "))
+            .collect::<String>()
+    };
+    let wide = format!(
+        "{{ wide {{ {} }} }}",
+        selections("Part", "__typename id name")
+    );
+    let limits = json!({
+        "maxFields": 1000, "maxParserTokens": 50_000, "maxDepth": 30,
+        "maxAliases": 200, "maxDirectives": 200
+    });
+    let start = |limits| Router::start_with(&[&sdl], r#"{"data":{}}"#.to_owned(), None, limits);
+    let router = start(limits);
+    router.assert_accepted("interface", &wide, None);
+    let union = format!(
+        "{{ union {{ {} }} }}",
+        selections("Member", "__typename id name")
+    );
+    router.assert_accepted("union", &union, None);
+    let named = format!(
+        "{{ union {{ {} }} }} {}",
+        (0..200)
+            .map(|index| format!("...F{index} "))
+            .collect::<String>(),
+        (0..200)
+            .map(|index| format!("fragment F{index} on Member{index} {{ id name }} "))
+            .collect::<String>()
+    );
+    router.assert_accepted("named fragments", &named, None);
+
+    // A large operation does not stop a small one in the same document.
+    let router = start(json!({}));
+    let both = format!("query Small {{ hello }} query Large {wide}");
+    router.assert_accepted("small", &both, Some("Small"));
+}
+
+#[test]
+fn accepts_selections_that_constant_conditions_drop() {
+    let items = format!(
+        "type Query {{ hello: String item: Item }} {}",
+        ordinary_types()
+    );
+    // Defines `Item` without all of its fields, so those are copied for each
+    // object type.
+    let ratings = "interface Item { id: ID rating: Int } \
+                   type Book implements Item @key(fields: \"id\") { id: ID rating: Int } \
+                   type Film implements Item @key(fields: \"id\") { id: ID rating: Int } \
+                   type Song implements Item @key(fields: \"id\") { id: ID rating: Int }";
+    let router = Router::start_with(
+        &[&items, ratings],
+        r#"{"data":{}}"#.to_owned(),
+        None,
+        json!({}),
+    );
+    let related = |levels: usize, inner: &str| {
+        (0..levels).fold(format!("{{ {inner} }}"), |inner, _| {
+            format!("{{ related {inner} }}")
+        })
+    };
+    for condition in ["@skip(if: true)", "@include(if: false)"] {
+        for query in [
+            format!(
+                "{{ item {} }}",
+                related(9, &format!("... on Book {{ id {condition} }}"))
+            ),
+            format!(
+                "{{ hello item {condition} {} }}",
+                related(9, &"id ".repeat(50))
+            ),
+        ] {
+            router.assert_accepted(condition, &query, None);
+        }
+    }
+    // The same operation counts in full when the condition keeps it.
+    router.assert_operation_refused(
+        &format!("{{ hello item @skip(if: false) {} }}", related(9, "id")),
+        "GraphQL operation exceeds the configured field limit",
         "OPERATION_LIMIT_EXCEEDED",
     );
 }

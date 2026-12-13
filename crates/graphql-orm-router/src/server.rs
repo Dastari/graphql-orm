@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::auth::VariableResolution;
-use crate::document_limits::{DocumentLimits, DocumentRefusal, ErrorLimit};
+use crate::document_limits::{DocumentLimits, DocumentRefusal, DocumentSchema, ErrorLimit};
 use crate::{
     AuthenticatedPrincipal, AuthenticationProvider, RouterConfig, RouterError, RouterErrorKind,
     ScopeMatcher,
@@ -531,6 +531,7 @@ impl PreparedRouter {
                 self.config.persisted_documents.clone(),
                 self.config.refusal_outcome,
                 DocumentLimits::new(&self.config.request_limits),
+                Some(self.lifecycle.clone()),
             )
         });
         let public_graphql_path = self.config.graphql_path.clone();
@@ -685,14 +686,14 @@ fn selected_node_lookup(
 
 /// How far operations can expand against the graph this request is pinned to.
 #[derive(Clone)]
-struct SelectedTypeExpansion(Arc<crate::type_expansion::TypeExpansion>);
+struct SelectedDocumentSchema(Arc<DocumentSchema>);
 
 // As with the policy: hold no shard read lock while the document is checked.
-fn selected_type_expansion(
+fn selected_document_schema(
     context: &hive_router::plugins::plugin_context::PluginContext,
-) -> Option<Arc<crate::type_expansion::TypeExpansion>> {
+) -> Option<Arc<DocumentSchema>> {
     context
-        .get_ref::<SelectedTypeExpansion>()
+        .get_ref::<SelectedDocumentSchema>()
         .map(|selected| selected.0.clone())
 }
 
@@ -1039,9 +1040,9 @@ impl RouterPlugin for StaticGraphPlugin {
             payload
                 .context
                 .insert(SelectedExecutionTargets(selected.execution_targets.clone()));
-            payload
-                .context
-                .insert(SelectedTypeExpansion(selected.graph.type_expansion.clone()));
+            payload.context.insert(SelectedDocumentSchema(
+                selected.graph.document_schema.clone(),
+            ));
             if let Some(internal) = &self.runtime.internal_subscription {
                 let is_internal_subscription = payload.router_http_request.path() == internal.path;
                 let mut internal_headers = payload
@@ -1303,8 +1304,7 @@ impl RouterPlugin for StaticGraphPlugin {
         let metrics = self.runtime.lifecycle.metrics();
         let refusal_outcome = self.runtime.refusal_outcome;
         let limits = DocumentLimits::new(&self.runtime.request_limits);
-        let max_fields = self.runtime.request_limits.max_fields;
-        let type_expansion = selected_type_expansion(payload.context);
+        let schema = selected_document_schema(payload.context);
         // Hive refuses introspection itself unless it is enabled. When it is
         // enabled on an authenticated router it still needs a validated
         // caller, as every described root field does.
@@ -1316,22 +1316,12 @@ impl RouterPlugin for StaticGraphPlugin {
                 .is_none();
         payload.on_end(move |payload| {
             // Bound the document before validation and planning. The WebSocket
-            // gateway applies the limits that need no schema before it
-            // forwards an operation.
-            let within_limits = limits.check(&payload.document).and_then(|allowed| {
-                let Some(expansion) = type_expansion else {
-                    return Ok(());
-                };
-                expansion
-                    .check(
-                        &payload.document,
-                        operation_name.as_deref(),
-                        allowed,
-                        max_fields,
-                    )
-                    .map(drop)
-            });
-            if let Err(refused) = within_limits {
+            // gateway has done so already, but the graph can have changed.
+            if let Err(refused) = limits.check(
+                &payload.document,
+                operation_name.as_deref(),
+                schema.as_deref(),
+            ) {
                 metrics.graphql_error();
                 return payload.end_with_graphql_error(
                     crate::outcome::refusal(
@@ -1928,6 +1918,12 @@ fn build_graph_options(
     })
 }
 
+/// Documents that Hive keeps parsed, and operations that it keeps normalized,
+/// where its default is 1,000 each. Hive counts entries and not their size. What
+/// is no longer kept is only parsed and normalized again: validation results
+/// and query plans, which take longer to make, have caches of their own.
+const KEPT_DOCUMENTS: u64 = 256;
+
 fn build_hive_config(
     config: &RouterConfig,
     runtime_id: u64,
@@ -1998,6 +1994,10 @@ fn build_hive_config(
                 .to_string(),
             "port": config.listener.port(),
             "graphql_endpoint": config.graphql_path,
+        },
+        "cache": {
+            "router": {"parsing": {"max_entries": KEPT_DOCUMENTS}},
+            "supergraph": {"normalization": {"max_entries": KEPT_DOCUMENTS}}
         },
         "laboratory": {"enabled": false},
         "introspection": config.introspection,

@@ -12,26 +12,47 @@ supersedes: []
 
 ## 0.37.0 to 0.37.1: bound request documents
 
-**No action.** Upgrading is recommended for every router deployment. The
-release has no API, configuration or wire-format change. Refresh the consumer
-lockfile with `graphql-orm-router` `0.37.1`.
+Upgrading is recommended for every router deployment. The release has no API,
+configuration or wire-format change. Refresh the consumer lockfile with
+`graphql-orm-router` `0.37.1`.
 
-- Nesting in request JSON is bounded. An over-nested request receives a 400
-  response with the code `BAD_REQUEST`.
-- A GraphQL document is checked against fixed limits before validation. An
-  operation beyond one of them receives a 400 response with the code
-  `OPERATION_LIMIT_EXCEEDED`, or an `error` message with that code over the
-  WebSocket gateway. A client can meet these refusals:
-  - The operation nests too deeply once its fragments are expanded. A larger
-    `requestLimits.maxDepth` raises this limit, up to 512 levels.
-  - The operation becomes too large once its fragments are expanded, or once
-    fragments and fields on interfaces and unions are expanded for each object
-    type. The limit is 10,000 selections and argument values, or ten times
-    `requestLimits.maxFields` where that is more, up to 200,000. It never
-    refuses a document for the size it was written with.
-  - Too many selections overlap: the same response name, or many different
-    fragments, selected in one place. The limit is 50,000 pairs, or 50 times
-    `requestLimits.maxFields` where that is more, up to 500,000.
+**No action** for a deployment with the default `requestLimits`. **Action
+needed** in these cases:
+
+- **You pin a `sonic-rs` older than 0.5.12.** Remove that pin. The manifest
+  requires 0.5.12 or a later 0.5 release, a JSON parser version with a nesting
+  limit.
+- **Clients send JSON nested more than 200 levels deep,** in a body or in the
+  `variables` and `extensions` query parameters. Such a request now receives 400
+  `BAD_REQUEST`, and no setting raises this limit. Flatten the input.
+- **You raised `requestLimits.maxDepth` above 512.** The setting is still
+  accepted, but an operation that nests more than 512 selection sets once its
+  fragments are expanded is refused.
+- **You raised `requestLimits.maxFields` above 1,000.** The setting is still
+  accepted and still limits the normalized operation, but two of the limits
+  below stop growing: the one for overlapping selections at `maxFields` 1,000,
+  and the one for expanded size at 1,250. Run your largest operations that
+  reuse fragments against 0.37.1 before you upgrade.
+
+What a client can newly meet:
+
+- A GraphQL document is checked before validation. One that is beyond a limit
+  receives a 400 response with the code `OPERATION_LIMIT_EXCEEDED`, or an
+  `error` message with that code over the WebSocket gateway:
+  - It nests more than 256 selection sets once its fragments are expanded. A
+    `maxDepth` above 256 raises this limit, up to 512.
+  - The selected operation grows by more than 80,000 selections and argument
+    values once its fragments, and its fields on interfaces and unions, are
+    expanded for each object type. This is on top of the size the document was
+    written with, so a large document is never refused for its own size. A
+    `maxFields` above 500 raises the limit by 160 for each field, up to 200,000.
+  - Its overlapping selections need more than 250,000 comparisons, on top of one
+    for each selection written. Selections overlap when they give the same
+    response name in one place. A `maxFields` above 500 raises the limit by 500
+    for each field, up to 500,000.
+  - It has so many conflicting selections that the report of them would be very
+    large. A document without conflicts is never refused for this.
+  - Many operations in it share fragments that use variables many times.
   - A name is longer than 1,024 bytes.
   - An introspection query nests its lists of fields, interfaces, possible types
     or input fields more than two deep. The standard introspection query is
@@ -41,17 +62,22 @@ lockfile with `graphql-orm-router` `0.37.1`.
   response. It was invalid before, and the response used to come from
   validation.
 - A document that fails validation is answered with at most 100 validation
-  errors. An operation far beyond `maxFields` can be refused for that before its
+  errors, each with a message of at most 1 KiB and 64 KiB together. They come in
+  the same order every time.
+- An operation at or beyond `maxFields` can be refused for that before its
   validation errors are reported.
-- Operations that reuse fragments normally are not affected. An operation at the
-  default `maxFields` can still select each of its fields about ten times.
-  [Request limits](docs/configuration.md#request-and-websocket-limits) lists the
-  limits.
+- The router keeps at most 256 parsed documents and 256 normalized operations in
+  memory, where it kept 1,000 of each. A client that uses more distinct
+  operations than that sees no difference except that some are parsed and
+  normalized again. Validation results and query plans are kept as before.
 - The WebSocket gateway now always closes its private connection when a client
   disconnects during setup.
-- The manifest requires `sonic-rs` 0.5.12 or a later 0.5 release, a JSON parser
-  version with a nesting limit. A consumer that pins an older `sonic-rs` must
-  remove that pin.
+
+Operations that reuse fragments normally are not affected, including screens
+that spread the same components many times, documents with many operations that
+share fragments, and selections on wide unions and interfaces.
+[Request limits](docs/configuration.md#request-and-websocket-limits) lists the
+limits.
 
 ## 0.36.0 to 0.37.0: align ML-DSA JWKS bearer claim and expiry validation with classical path (#1470)
 

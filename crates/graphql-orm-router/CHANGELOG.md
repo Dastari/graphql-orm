@@ -12,19 +12,31 @@ supersedes: []
 
 ## Unreleased - 0.37.1
 
-- **No action.** Bounds nesting in request JSON and requires a JSON parser
-  version with a nesting limit. Over-nested requests receive a 400 response.
-  Adds limits that apply to a GraphQL document before validation: its nesting
-  and size once fragments are expanded, how many of its selections overlap, the
-  length of its names and the nesting of introspection lists. Fragments that
-  spread themselves are refused at the same point. A refused operation receives
-  a 400 response, or an `error` message over the WebSocket gateway. The size and
-  overlap limits grow with `requestLimits.maxFields`, and the nesting limit with
-  `requestLimits.maxDepth`, up to a maximum. A document that fails validation is
-  answered with at most 100 validation errors. The WebSocket gateway now reads
-  operations with the same GraphQL parser as the HTTP path. The WebSocket
-  gateway now always closes its private connection when a client disconnects
-  during setup. Upgrading is recommended for every router deployment.
+- **No action** for default deployments. **Action needed** if you pin an older
+  `sonic-rs`, send request JSON nested more than 200 levels deep, or raise
+  `requestLimits.maxDepth` above 512 or `requestLimits.maxFields` above 1,000:
+  check those against the migration guide. Upgrading is recommended for every
+  router deployment.
+  - Bounds nesting in request JSON and requires a JSON parser version with a
+    nesting limit. Over-nested requests receive a 400 response.
+  - Adds limits that apply to a GraphQL document before validation: its nesting
+    and size once fragments are expanded, how many comparisons its overlapping
+    selections need, how many of them conflict, how many variable uses its
+    operations share, the length of its names and the nesting of introspection
+    lists. Fragments that spread themselves are refused at the same point. A
+    refused operation receives a 400 response, or an `error` message over the
+    WebSocket gateway. The limits are sized so that operations which reuse
+    fragments normally stay within them.
+  - A document that fails validation is answered with at most 100 validation
+    errors, each with a message of at most 1 KiB and 64 KiB together, in the
+    same order every time.
+  - Keeps at most 256 parsed documents and 256 normalized operations in memory,
+    where Hive Router keeps 1,000 of each. Validation results and query plans
+    are kept as before.
+  - The WebSocket gateway now reads operations with the same GraphQL parser as
+    the HTTP path.
+  - The WebSocket gateway now always closes its private connection when a client
+    disconnects during setup.
   [Migration](MIGRATION.md#0370-to-0371-bound-request-documents)
 
 ## Unreleased - 0.37.0

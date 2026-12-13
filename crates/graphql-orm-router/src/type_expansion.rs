@@ -9,14 +9,13 @@
 use std::collections::{BTreeSet, HashMap};
 
 use hive_router::graphql_tools::parser::query::{
-    Definition, Directive, Document, Field, OperationDefinition, Selection, SelectionSet,
-    TypeCondition, Value,
+    Field, OperationDefinition, Selection, SelectionSet, TypeCondition,
 };
 use hive_router::query_planner::state::supergraph_state::{
     SupergraphDefinition, SupergraphInterfaceType, SupergraphObjectType, SupergraphState,
 };
 
-use crate::document_limits::{DocumentRefusal, Fragments, field_size, selection_set};
+use crate::document_limits::{DocumentRefusal, Fragments, field_size, is_dropped, selection_set};
 
 /// The parts of one supergraph that decide how far an operation expands.
 pub(crate) struct TypeExpansion {
@@ -135,52 +134,40 @@ impl TypeExpansion {
         }
     }
 
-    /// Checks the operation that `operation_name` selects against the expanded
-    /// size that [`crate::document_limits::DocumentLimits::check`] allowed and
-    /// against the configured field limit. That check must have accepted the
-    /// document. Returns the size and the number of fields.
+    /// Checks the operation that will run against the expanded size that is
+    /// `allowed` and against the configured field limit. The other limits on
+    /// the document must hold already. Returns the size and the number of
+    /// fields.
     ///
     /// The field limit applies to the cost of the normalized operation, which
     /// is more than the number of fields found here. A refusal here only comes
     /// earlier than the one after normalization.
     pub(crate) fn check(
         &self,
-        document: &Document<'static, String>,
-        operation_name: Option<&str>,
+        operation: &OperationDefinition<'static, String>,
+        fragments: &Fragments<'_>,
         allowed: u64,
         max_fields: usize,
     ) -> Result<(u64, usize), DocumentRefusal> {
-        let selected = document
-            .definitions
-            .iter()
-            .filter_map(|definition| match definition {
-                Definition::Operation(operation) => Some(operation),
-                Definition::Fragment(_) => None,
-            })
-            .map(|operation| match operation {
-                OperationDefinition::SelectionSet(_) => (operation, None, self.query),
-                OperationDefinition::Query(query) => (operation, query.name.as_deref(), self.query),
-                OperationDefinition::Mutation(mutation) => {
-                    (operation, mutation.name.as_deref(), self.mutation)
-                }
-                OperationDefinition::Subscription(subscription) => {
-                    (operation, subscription.name.as_deref(), self.subscription)
-                }
-            })
-            // Hive runs the first operation when the request names none.
-            .find(|(_, name, _)| operation_name.is_none_or(|selected| *name == Some(selected)));
-        let Some((operation, _, root)) = selected else {
-            return Ok((0, 0));
+        let root = match operation {
+            OperationDefinition::SelectionSet(_) | OperationDefinition::Query(_) => self.query,
+            OperationDefinition::Mutation(_) => self.mutation,
+            OperationDefinition::Subscription(_) => self.subscription,
         };
-        let fragments = Fragments::new(document);
         let mut walk = Walk {
             expansion: self,
-            fragments: &fragments,
+            fragments,
             remaining: allowed,
+            parents: Vec::new(),
+            copies: Vec::new(),
+            sets: 0,
             fields: 0,
             max_fields,
         };
         walk.check(selection_set(operation), root)?;
+        if walk.merging() > allowed.saturating_mul(MERGING_PER_UNIT) {
+            return Err(DocumentRefusal::ExpandedSize);
+        }
         Ok((allowed - walk.remaining, walk.fields))
     }
 
@@ -255,18 +242,29 @@ fn copied_per_object(
     !from_interface_object && resolved_in < defined_in
 }
 
+/// Merging visits that each unit of the allowed size makes room for. Merging
+/// two copies reads what they contain again.
+const MERGING_PER_UNIT: u64 = 128;
+
+/// Comparisons of names that take as long as one visit while merging.
+const NAMES_PER_VISIT: u64 = 16;
+
 /// A selection set below one merged field.
 #[derive(Clone, Copy)]
 struct Member<'d> {
     set: &'d SelectionSet<'static, String>,
+    /// Which copy of a selection set this is, or is an inlined part of.
+    copy: usize,
+    /// The index in [`Walk::copies`] of what contains that copy.
+    within: Option<usize>,
     /// The type Hive flattens fragments against, if the schema has it. It
     /// follows the declared types of the fields above.
     parent: Option<usize>,
     /// The type Hive copies fields for. It follows the object type of each
     /// copy, whose fields can return a narrower type than the interface's.
     expanded: Option<usize>,
-    /// Whether its fields count towards the field limit. Introspection and
-    /// selections with a constant `@skip` or `@include` do not.
+    /// Whether its fields count towards the field limit. Introspection does
+    /// not.
     counted: bool,
 }
 
@@ -275,15 +273,49 @@ struct Member<'d> {
 #[derive(Default)]
 struct Merged<'d> {
     counted: bool,
+    leaf: bool,
+    selections: u64,
+    /// Selections with directives, which may stay apart.
+    conditional: u64,
     sets: Vec<Member<'d>>,
 }
 
-type MergedFields<'d> = HashMap<(Option<usize>, &'d str), Merged<'d>>;
+/// A merged field with a selection set.
+struct Parent {
+    above: Option<usize>,
+    /// Whether the field limit counts it already or never. A field counts once
+    /// a leaf is found below it, because the planner drops a field that nothing
+    /// is left of.
+    counted: bool,
+    /// Selections that were merged into it.
+    selections: u64,
+    /// Visits that reading the merged selections once takes.
+    visits: u64,
+}
+
+/// The fragments on one object type in one copy of a selection set. They are
+/// merged before the fields in them are.
+struct Copies {
+    within: Option<usize>,
+    fragments: u64,
+    size: u64,
+}
+
+/// What is read for one merged field.
+#[derive(Default)]
+struct Level<'d> {
+    fields: HashMap<(Option<usize>, &'d str), Merged<'d>>,
+    /// Indexes in [`Walk::copies`] by copy and object type.
+    copies: HashMap<(usize, Option<usize>), usize>,
+}
 
 struct Walk<'d> {
     expansion: &'d TypeExpansion,
-    fragments: &'d Fragments<'d, 'static, String>,
+    fragments: &'d Fragments<'d>,
     remaining: u64,
+    parents: Vec<Parent>,
+    copies: Vec<Copies>,
+    sets: usize,
     fields: usize,
     max_fields: usize,
 }
@@ -297,72 +329,175 @@ impl<'d> Walk<'d> {
         Ok(())
     }
 
+    fn count_field(&mut self) -> Result<(), DocumentRefusal> {
+        self.fields += 1;
+        // The cost counts the operation itself as well.
+        if self.fields >= self.max_fields {
+            return Err(DocumentRefusal::Fields);
+        }
+        Ok(())
+    }
+
+    /// Counts the fields around a leaf, innermost first.
+    fn count_parents(&mut self, mut parent: Option<usize>) -> Result<(), DocumentRefusal> {
+        while let Some(index) = parent
+            && !self.parents[index].counted
+        {
+            self.parents[index].counted = true;
+            self.count_field()?;
+            parent = self.parents[index].above;
+        }
+        Ok(())
+    }
+
+    /// Adds `size` to the operation, in the copy that `member` belongs to and
+    /// below a fragment on `object`.
+    fn spend_in(
+        &mut self,
+        level: &mut Level<'d>,
+        member: Member<'d>,
+        object: Option<usize>,
+        size: u64,
+        is_fragment: bool,
+    ) -> Result<(), DocumentRefusal> {
+        self.spend(size)?;
+        let next = self.copies.len();
+        let index = *level.copies.entry((member.copy, object)).or_insert(next);
+        if index == next {
+            self.copies.push(Copies {
+                within: member.within,
+                fragments: 0,
+                size: 0,
+            });
+        }
+        self.copies[index].size += size;
+        self.copies[index].fragments += u64::from(is_fragment);
+        Ok(())
+    }
+
+    /// Visits that merging equal selections takes. Each time one is merged into
+    /// another, the planner reads the result again.
+    fn merging(&self) -> u64 {
+        let mut visits = 0_u64;
+        // What contains a copy comes before it.
+        let mut sizes = self
+            .copies
+            .iter()
+            .map(|copies| copies.size)
+            .collect::<Vec<_>>();
+        for (index, copies) in self.copies.iter().enumerate().rev() {
+            visits = visits.saturating_add(copies.fragments.saturating_mul(sizes[index]));
+            if let Some(within) = copies.within {
+                sizes[within] += sizes[index];
+            }
+        }
+        let mut below = self
+            .parents
+            .iter()
+            .map(|parent| parent.visits)
+            .collect::<Vec<_>>();
+        for (index, parent) in self.parents.iter().enumerate().rev() {
+            visits = visits.saturating_add((parent.selections - 1).saturating_mul(below[index]));
+            if let Some(above) = parent.above {
+                below[above] += below[index];
+            }
+        }
+        visits
+    }
+
     /// Visits every copy of every selection, so the size bounds the work.
     fn check(
         &mut self,
         root: &'d SelectionSet<'static, String>,
         root_type: Option<usize>,
     ) -> Result<(), DocumentRefusal> {
-        let mut pending = vec![vec![Member {
+        let root = Member {
             set: root,
+            copy: 0,
+            within: None,
             parent: root_type,
             expanded: root_type,
             counted: true,
-        }]];
-        while let Some(members) = pending.pop() {
-            let mut fields = MergedFields::new();
+        };
+        let mut pending = vec![(None::<usize>, vec![root])];
+        while let Some((above, members)) = pending.pop() {
+            let mut level = Level::default();
             // The object type is set below a fragment that narrows the type.
-            let mut reading = members
-                .into_iter()
-                .map(|member| (member, None))
-                .collect::<Vec<_>>();
-            while let Some((member, object)) = reading.pop() {
-                for selection in &member.set.items {
-                    match selection {
-                        Selection::Field(field) => {
-                            self.field(&mut fields, field, member, object)?;
-                        }
-                        Selection::InlineFragment(fragment) => {
-                            let inner = Member {
-                                set: &fragment.selection_set,
-                                counted: member.counted && !has_constant(&fragment.directives),
-                                ..member
-                            };
-                            let condition = fragment.type_condition.as_ref();
-                            let has_directives = !fragment.directives.is_empty();
-                            self.fragment(&mut reading, condition, has_directives, inner, object)?;
-                        }
-                        Selection::FragmentSpread(spread) => {
-                            for fragment in self.fragments.named(&spread.fragment_name) {
-                                let inner = Member {
-                                    set: &fragment.selection_set,
-                                    counted: member.counted && !has_constant(&spread.directives),
-                                    ..member
-                                };
-                                let condition = Some(&fragment.type_condition);
-                                let has_directives = !spread.directives.is_empty();
-                                self.fragment(
-                                    &mut reading,
-                                    condition,
-                                    has_directives,
-                                    inner,
-                                    object,
-                                )?;
-                            }
-                        }
-                    }
+            let mut reading = Vec::new();
+            for member in members {
+                let before = self.remaining;
+                reading.push((member, None));
+                while let Some((member, object)) = reading.pop() {
+                    self.read(&mut level, &mut reading, member, object)?;
+                }
+                if self.remaining == before {
+                    // The planner selects `__typename` where nothing is left.
+                    self.spend(1)?;
                 }
             }
-            for merged in fields.into_values() {
-                if merged.counted {
-                    self.fields += 1;
-                    // The cost counts the operation itself as well.
-                    if self.fields >= self.max_fields {
-                        return Err(DocumentRefusal::Fields);
+            if let Some(above) = above {
+                let mut names = HashMap::<Option<usize>, u64>::new();
+                for ((object, _), merged) in &level.fields {
+                    *names.entry(*object).or_default() += 1 + merged.conditional;
+                }
+                let compared = |count: u64| count + count * count / NAMES_PER_VISIT;
+                self.parents[above].visits = compared(names.len() as u64)
+                    + names.values().copied().map(compared).sum::<u64>();
+            }
+            for merged in level.fields.into_values() {
+                if merged.leaf {
+                    self.count_parents(above)?;
+                    if merged.counted {
+                        self.count_field()?;
                     }
                 }
                 if !merged.sets.is_empty() {
-                    pending.push(merged.sets);
+                    let parent = self.parents.len();
+                    self.parents.push(Parent {
+                        above,
+                        counted: merged.leaf || !merged.counted,
+                        selections: merged.selections,
+                        visits: 0,
+                    });
+                    pending.push((Some(parent), merged.sets));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn read(
+        &mut self,
+        level: &mut Level<'d>,
+        reading: &mut Vec<(Member<'d>, Option<usize>)>,
+        member: Member<'d>,
+        object: Option<usize>,
+    ) -> Result<(), DocumentRefusal> {
+        for selection in &member.set.items {
+            match selection {
+                Selection::Field(field) if is_dropped(&field.directives) => {}
+                Selection::InlineFragment(fragment) if is_dropped(&fragment.directives) => {}
+                Selection::FragmentSpread(spread) if is_dropped(&spread.directives) => {}
+                Selection::Field(field) => self.field(level, field, member, object)?,
+                Selection::InlineFragment(fragment) => {
+                    let inner = Member {
+                        set: &fragment.selection_set,
+                        ..member
+                    };
+                    let condition = fragment.type_condition.as_ref();
+                    let has_directives = !fragment.directives.is_empty();
+                    self.fragment(level, reading, condition, has_directives, inner, object)?;
+                }
+                Selection::FragmentSpread(spread) => {
+                    for fragment in self.fragments.named(&spread.fragment_name) {
+                        let inner = Member {
+                            set: &fragment.selection_set,
+                            ..member
+                        };
+                        let condition = Some(&fragment.type_condition);
+                        let has_directives = !spread.directives.is_empty();
+                        self.fragment(level, reading, condition, has_directives, inner, object)?;
+                    }
                 }
             }
         }
@@ -371,45 +506,58 @@ impl<'d> Walk<'d> {
 
     fn field(
         &mut self,
-        fields: &mut MergedFields<'d>,
+        level: &mut Level<'d>,
         field: &'d Field<'static, String>,
         member: Member<'d>,
         object: Option<usize>,
     ) -> Result<(), DocumentRefusal> {
         let types = &self.expansion.types;
         let response_name = field.alias.as_ref().unwrap_or(&field.name).as_str();
-        let counted =
-            member.counted && !field.name.starts_with("__") && !has_constant(&field.directives);
+        let counted = member.counted && !field.name.starts_with("__");
+        let leaf = field.selection_set.items.is_empty() && (counted || field.name == "__typename");
         let definition_on =
             |parent: Option<usize>| parent.and_then(|parent| types[parent].fields.get(&field.name));
         let parent = definition_on(member.parent).and_then(|definition| definition.output);
-        let mut add = |object, expanded| {
-            let merged = fields.entry((object, response_name)).or_default();
+        let size = field_size(field);
+        let definition = definition_on(member.expanded);
+        let output = definition.and_then(|definition| definition.output);
+        let (objects, is_copied) = match (member.expanded, definition) {
+            (Some(interface), Some(definition)) if definition.copied => {
+                (types[interface].objects.as_slice(), true)
+            }
+            _ => (&[][..], false),
+        };
+        let copies = objects
+            .iter()
+            .map(|&copy| {
+                let on_copy = definition_on(Some(copy));
+                (Some(copy), on_copy.map_or(output, |on_copy| on_copy.output))
+            })
+            .chain((!is_copied).then_some((object, output)));
+        for (object, expanded) in copies {
+            // Each copy gets a fragment of its own.
+            self.spend_in(
+                level,
+                member,
+                object,
+                size + u64::from(is_copied),
+                is_copied,
+            )?;
+            let merged = level.fields.entry((object, response_name)).or_default();
             merged.counted |= counted;
+            merged.leaf |= leaf;
+            merged.selections += 1;
+            merged.conditional += u64::from(!field.directives.is_empty());
             if !field.selection_set.items.is_empty() {
+                self.sets += 1;
                 merged.sets.push(Member {
                     set: &field.selection_set,
+                    copy: self.sets,
+                    within: level.copies.get(&(member.copy, object)).copied(),
                     parent,
                     expanded,
                     counted,
                 });
-            }
-        };
-        let size = field_size(field);
-        let definition = definition_on(member.expanded);
-        let output = definition.and_then(|definition| definition.output);
-        match (member.expanded, definition) {
-            (Some(interface), Some(definition)) if definition.copied => {
-                for &copy in &types[interface].objects {
-                    // Each copy gets a fragment of its own.
-                    self.spend(size + 1)?;
-                    let on_copy = definition_on(Some(copy));
-                    add(Some(copy), on_copy.map_or(output, |on_copy| on_copy.output));
-                }
-            }
-            _ => {
-                self.spend(size)?;
-                add(object, output);
             }
         }
         Ok(())
@@ -417,6 +565,7 @@ impl<'d> Walk<'d> {
 
     fn fragment(
         &mut self,
+        level: &mut Level<'d>,
         reading: &mut Vec<(Member<'d>, Option<usize>)>,
         condition: Option<&TypeCondition<'static, String>>,
         has_directives: bool,
@@ -433,7 +582,7 @@ impl<'d> Walk<'d> {
             ..member
         };
         let (Some(target), Some(parent)) = (target, member.parent) else {
-            self.spend(1)?;
+            self.spend_in(level, member, object, 1, true)?;
             reading.push((on(target), object));
             return Ok(());
         };
@@ -447,35 +596,24 @@ impl<'d> Walk<'d> {
             }
         };
         if target == parent && !has_directives {
-            self.spend(1)?;
+            self.spend_in(level, member, object, 1, false)?;
             reading.push((member, object));
         } else if target == parent && condition.is_some() {
-            self.spend(1)?;
+            self.spend_in(level, member, object, 1, true)?;
             reading.push((on(Some(target)), object));
         } else if types[target].is_abstract {
             for copy in self.expansion.common_objects(target, parent) {
-                self.spend(1)?;
+                self.spend_in(level, member, narrowed(copy), 1, true)?;
                 reading.push((on(Some(copy)), narrowed(copy)));
             }
         } else if target == parent || types[parent].is_abstract {
-            self.spend(1)?;
+            self.spend_in(level, member, narrowed(target), 1, true)?;
             reading.push((on(Some(target)), narrowed(target)));
         }
         // What is left is a fragment on another object type, which never
         // applies.
         Ok(())
     }
-}
-
-/// Whether normalization can drop the selection that has `directives`.
-fn has_constant(directives: &[Directive<'static, String>]) -> bool {
-    directives.iter().any(|directive| {
-        matches!(directive.name.as_str(), "skip" | "include")
-            && directive
-                .arguments
-                .iter()
-                .any(|(_, value)| !matches!(value, Value::Variable(_)))
-    })
 }
 
 #[cfg(test)]
@@ -486,7 +624,9 @@ mod tests {
         federation::{ActiveGraph, CandidateSubgraph, build_active_graph},
     };
     use hive_router::{
-        graphql_tools::parser::parse_query, query_planner::ast::normalization::normalize_operation,
+        executor::introspection::partition::partition_operation,
+        graphql_tools::parser::{parse_query, query::Document},
+        query_planner::ast::normalization::normalize_operation,
     };
     use std::sync::Arc;
 
@@ -535,17 +675,26 @@ mod tests {
         name: Option<&str>,
         max_fields: usize,
     ) -> Result<(u64, usize), DocumentRefusal> {
-        let document = document(query);
-        let allowed = DocumentLimits::default().check(&document).unwrap();
-        graph
-            .type_expansion
-            .check(&document, name, allowed, max_fields)
+        DocumentLimits::default()
+            .with_max_fields(max_fields)
+            .expand(&document(query), name, Some(&graph.document_schema))
+            .map(|expansion| expansion.selected.unwrap_or_default())
     }
 
     fn normalized_cost(graph: &ActiveGraph, query: &str) -> u64 {
         normalize_operation(&graph.hive.planner.supergraph, &document(query), None)
             .unwrap()
             .operation
+            .selection_set
+            .cost()
+    }
+
+    /// The cost that the field limit applies to.
+    fn planned_cost(graph: &ActiveGraph, query: &str) -> u64 {
+        let normalized =
+            normalize_operation(&graph.hive.planner.supergraph, &document(query), None).unwrap();
+        partition_operation(normalized.operation.clone())
+            .downstream_operation
             .selection_set
             .cost()
     }
@@ -566,21 +715,20 @@ mod tests {
                 "{ found { ... on Item { related { ... on Book { related { title } } } } } }",
                 "{ item { related { id title ... on Film { id title related { id } } } } }",
                 "query($a: Boolean!) { item { ... @include(if: $a) { title } } }",
+                // The planner selects `__typename` where nothing is left.
+                "{ item { related { related { id @skip(if: true) } } } }",
+                "{ found { ... on Person { related { ... on Film { id @include(if: false) } } } } }",
                 "{ ...A } fragment A on Query { item { ...B } items { ...B } } \
                  fragment B on Item { related { ...C } } fragment C on Named { name }",
             ] {
                 let (size, fields) = check(&graph, query, None, usize::MAX).unwrap();
                 let normalized = normalized_cost(&graph, query);
-                // The planner also counts the operation itself, and a
-                // `__typename` for a field that nothing is left of.
-                assert!(
-                    size + fields as u64 + 1 >= normalized,
-                    "{size} < {normalized}: {query}"
-                );
+                // The planner also counts the operation itself.
+                assert!(size + 1 >= normalized, "{size} < {normalized}: {query}");
                 assert!(size <= 2 * normalized, "{size} > 2 * {normalized}: {query}");
                 assert!(
-                    (fields as u64) < normalized,
-                    "{fields} >= {normalized}: {query}"
+                    (fields as u64) < planned_cost(&graph, query),
+                    "{fields}: {query}"
                 );
             }
         }
@@ -615,7 +763,26 @@ mod tests {
         let (size, fields) = check(&graph, &query, None, usize::MAX).unwrap();
         let normalized = normalized_cost(&graph, &query);
         assert!(size + 1 >= normalized, "{size} < {normalized}");
-        assert!((fields as u64) < normalized, "{fields} >= {normalized}");
+        assert!((fields as u64) < planned_cost(&graph, &query), "{fields}");
+    }
+
+    #[test]
+    fn size_limit_covers_merging_copies() {
+        let graph = graph(&[LIBRARY, RATINGS]);
+        let query = |nested: usize, copies: usize| {
+            format!(
+                "{{ item {{ ...A {} }} }} \
+                 fragment A on Named {{ related {{ {} }} }} fragment B on Named {{ name }}",
+                "...B ".repeat(copies),
+                "related { id } ".repeat(nested),
+            )
+        };
+        assert!(check(&graph, &query(10, 1_000), None, 500).is_ok());
+        assert!(check(&graph, &query(1_000, 10), None, 500).is_ok());
+        assert_eq!(
+            check(&graph, &query(1_000, 1_500), None, 500),
+            Err(DocumentRefusal::ExpandedSize)
+        );
     }
 
     #[test]
@@ -626,18 +793,39 @@ mod tests {
             ("{ ...A ...A } fragment A on Query { item { id } }", 2),
             // Copies on one object type merge.
             ("{ item { ... on Book { name } ... on Named { name } } }", 3),
+            // A field counts only if a selection below it is left.
+            ("{ item { id @skip(if: true) other: id } }", 2),
+            (
+                "{ item { related { ... on Book { id @skip(if: true) } } } }",
+                0,
+            ),
             (
                 "{ item { id @skip(if: true) ... @include(if: false) { id } } }",
+                0,
+            ),
+            (
+                "{ item { __typename } items @include(if: false) { related { id } } }",
                 1,
             ),
+            (
+                "{ item { ...A @skip(if: true) id } } fragment A on Item { related { title } }",
+                2,
+            ),
+            ("{ item { ... on Book { id @skip(if: false) } } }", 2),
             (
                 "{ __typename item { __typename } __schema { types { name } } }",
                 1,
             ),
         ] {
-            let (_, fields) = check(&graph, query, None, usize::MAX).unwrap();
+            let (size, fields) = check(&graph, query, None, usize::MAX).unwrap();
             assert_eq!(fields, expected, "{query}");
-            assert!((fields as u64) < normalized_cost(&graph, query), "{query}");
+            assert!((fields as u64) < planned_cost(&graph, query), "{query}");
+            let normalized = normalized_cost(&graph, query);
+            // A `__typename` can replace what was dropped.
+            assert!(
+                size + fields as u64 + 2 >= normalized,
+                "{size} < {normalized}: {query}"
+            );
         }
     }
 
@@ -651,11 +839,14 @@ mod tests {
         };
         let size = |query: &str, name| check(&graph, query, name, usize::MAX).map(drop);
         assert_eq!(size(&nested(10), None), Ok(()));
-        assert_eq!(size(&nested(300), None), Err(DocumentRefusal::ExpandedSize));
+        assert_eq!(
+            size(&nested(2_000), None),
+            Err(DocumentRefusal::ExpandedSize)
+        );
         // Only the operation that runs is expanded.
         let two = format!(
             "query Small {{ item {{ id }} }} query Large {}",
-            nested(300)
+            nested(2_000)
         );
         assert_eq!(size(&two, Some("Small")), Ok(()));
         assert_eq!(size(&two, None), Ok(()));
@@ -678,7 +869,7 @@ mod tests {
                 count < 500,
                 "{count}"
             );
-            assert!(normalized_cost(&graph, &query) > count);
+            assert!(planned_cost(&graph, &query) > count);
         }
     }
 

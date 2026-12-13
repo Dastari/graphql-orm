@@ -3,57 +3,60 @@
 //! The configured request limits describe the operation a client wrote or the
 //! operation that remains after normalization. These limits cover the document
 //! in between, where fragment spreads are followed and repeated selections are
-//! compared. Every pass is iterative and linear in what it accepts.
+//! compared. They are loose on purpose: `max_fields`, `max_depth` and the token
+//! limit are how a host makes the router strict.
 
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    ops::RangeInclusive,
+use std::{cmp::Ordering, collections::BTreeMap, ops::RangeInclusive};
+
+use hive_router::{
+    graphql_tools::{
+        ast::{OperationVisitor, OperationVisitorContext},
+        parser::query::{
+            Definition, Directive, Document, Field, FragmentDefinition, OperationDefinition,
+            Selection, SelectionSet, Type, TypeCondition, Value, VariableDefinition,
+        },
+        validation::{
+            rules::{ValidationRule, ValidationVisitor},
+            utils::{ValidationError, ValidationErrorContext},
+        },
+    },
+    query_planner::planner::Planner,
 };
 
-use hive_router::graphql_tools::{
-    ast::{OperationVisitor, OperationVisitorContext},
-    parser::query::{
-        Definition, Directive, Document, Field, FragmentDefinition, OperationDefinition, Selection,
-        SelectionSet, Text, Type, TypeCondition, Value, VariableDefinition,
-    },
-    validation::{
-        rules::{ValidationRule, ValidationVisitor},
-        utils::ValidationErrorContext,
-    },
+use crate::{
+    config::RequestLimits,
+    type_expansion::TypeExpansion,
+    validation_work::{COMPARISON, ValidationSchema, ValidationWork},
 };
-
-use crate::config::RequestLimits;
 
 /// Most selection sets that may enclose a selection once fragment spreads are
 /// followed, and how far a raised `max_depth` can raise it.
 const NESTING: RangeInclusive<usize> = 256..=512;
 
-/// Largest expanded size in the units of [`Body::size`], and how far a raised
+/// How far fragments and object types may expand a document beyond the size it
+/// was written with, in the units of [`Size::units`], and how far a raised
 /// `max_fields` can raise it.
-const EXPANDED_SIZE: RangeInclusive<u64> = 10_000..=200_000;
+const EXPANSION: RangeInclusive<u64> = 80_000..=200_000;
 
-/// Expanded size allowed for each field of `max_fields`.
-const EXPANDED_SIZE_PER_FIELD: u64 = 10;
+/// Expansion allowed for each field of `max_fields`.
+const EXPANSION_PER_FIELD: u64 = 160;
 
 /// Most comparisons between overlapping selections, and how far a raised
 /// `max_fields` can raise it.
-const COMPARISONS: RangeInclusive<u64> = 50_000..=500_000;
+const COMPARISONS: RangeInclusive<u64> = 250_000..=500_000;
 
 /// Comparisons allowed for each field of `max_fields`.
-const COMPARISONS_PER_FIELD: u64 = 50;
+const COMPARISONS_PER_FIELD: u64 = 500;
 
 /// Longest GraphQL name in bytes.
 const MAX_NAME_BYTES: usize = 1_024;
 
-/// Introspection lists that may be nested in each other, plus one. The
-/// standard introspection query nests one.
-const INTROSPECTION_LIST_LIMIT: usize = 3;
+/// Introspection lists that may be nested in each other. The standard
+/// introspection query nests one.
+const INTROSPECTION_LISTS: usize = 2;
 
 /// Bytes of names and strings that count as one selection.
 const BYTES_PER_UNIT: u64 = 64;
-
-/// Selections read for a comparison that cost as much as the comparison.
-const READS_PER_COMPARISON: u64 = 8;
 
 /// Why a document is refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,6 +65,8 @@ pub(crate) enum DocumentRefusal {
     FragmentCycle,
     ExpandedSize,
     Overlap,
+    Conflicts,
+    VariableUses,
     NameLength,
     IntrospectionNesting,
     /// The configured `max_fields`.
@@ -75,6 +80,8 @@ impl DocumentRefusal {
             Self::FragmentCycle => "GraphQL fragments must not spread themselves",
             Self::ExpandedSize => "GraphQL operation exceeds the size limit for expanded fragments",
             Self::Overlap => "GraphQL operation exceeds the limit for overlapping selections",
+            Self::Conflicts => "GraphQL document exceeds the limit for conflicting selections",
+            Self::VariableUses => "GraphQL document exceeds the limit for shared variable uses",
             Self::NameLength => "GraphQL document contains a name that is too long",
             Self::IntrospectionNesting => "GraphQL introspection exceeds the nesting limit",
             Self::Fields => "GraphQL operation exceeds the configured field limit",
@@ -89,12 +96,37 @@ impl DocumentRefusal {
     }
 }
 
+/// The parts of one supergraph that the limits need.
+pub(crate) struct DocumentSchema {
+    expansion: TypeExpansion,
+    validation: ValidationSchema,
+}
+
+impl DocumentSchema {
+    pub(crate) fn new(planner: &Planner) -> Self {
+        Self {
+            expansion: TypeExpansion::new(&planner.supergraph),
+            validation: ValidationSchema::new(&planner.consumer_schema.document),
+        }
+    }
+}
+
 /// The document limits that follow from the configured request limits.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DocumentLimits {
     nesting: usize,
-    expanded_size: u64,
+    expansion: u64,
     comparisons: u64,
+    max_fields: usize,
+}
+
+/// What a document that is within the limits expands to.
+pub(crate) struct Expansion {
+    /// Units of the whole document as written.
+    written: u64,
+    /// Units and fields of the selected operation, if there is a schema.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) selected: Option<(u64, usize)>,
 }
 
 impl DocumentLimits {
@@ -106,45 +138,78 @@ impl DocumentLimits {
         };
         Self {
             nesting: limits.max_depth.clamp(*NESTING.start(), *NESTING.end()),
-            expanded_size: scaled(EXPANDED_SIZE, EXPANDED_SIZE_PER_FIELD),
+            expansion: scaled(EXPANSION, EXPANSION_PER_FIELD),
             comparisons: scaled(COMPARISONS, COMPARISONS_PER_FIELD),
+            max_fields: limits.max_fields,
         }
     }
 
-    /// Checks every definition of `document`, used or not.
+    /// Checks `document` and the operation that `operation_name` selects.
     ///
-    /// Returns the largest expanded size the document may have. A document is
-    /// never refused for the size it was written with, which the body and
-    /// token limits bound.
-    pub(crate) fn check<'a, T: Text<'a>>(
+    /// Validation reads every definition, so nesting, cycles, names and the
+    /// work of validation cover all of them. Only the selected operation is
+    /// normalized and run, so only that one is limited in size, fields and
+    /// introspection. Without a schema nothing runs and those limits that need
+    /// one are left out.
+    pub(crate) fn check(
         &self,
-        document: &Document<'a, T>,
-    ) -> Result<u64, DocumentRefusal> {
+        document: &Document<'static, String>,
+        operation_name: Option<&str>,
+        schema: Option<&DocumentSchema>,
+    ) -> Result<(), DocumentRefusal> {
+        let Expansion { written, .. } = self.expand(document, operation_name, schema)?;
+        let Some(schema) = schema else {
+            return Ok(());
+        };
+        let units = (self.comparisons + written) * COMPARISON;
+        ValidationWork::new(&schema.validation, document, units).check(document)
+    }
+
+    /// Everything in [`Self::check`] except the work of validation.
+    pub(crate) fn expand(
+        &self,
+        document: &Document<'static, String>,
+        operation_name: Option<&str>,
+        schema: Option<&DocumentSchema>,
+    ) -> Result<Expansion, DocumentRefusal> {
         let fragments = Fragments::new(document);
-        let bodies = bodies(document, &fragments);
+        let (bodies, operations) = bodies(document, &fragments);
         if bodies.iter().any(|body| body.longest_name > MAX_NAME_BYTES) {
             return Err(DocumentRefusal::NameLength);
         }
-        let written = bodies.iter().map(Body::size).sum::<u64>();
-        let allowed = self.expanded_size.max(written);
-        let spread = expand(&bodies, self.nesting, allowed)?;
-
-        let mut overlap = Overlap {
-            fragments: &fragments,
-            remaining: self.comparisons,
-        };
-        for definition in &document.definitions {
-            match definition {
-                Definition::Operation(operation) => overlap.check(selection_set(operation))?,
-                // A spread fragment is covered by what spreads it.
-                Definition::Fragment(fragment) => {
-                    if !spread[fragments.indexes[fragment.name.as_ref()]] {
-                        overlap.check(&fragment.selection_set)?;
-                    }
-                }
-            }
+        // A document is never refused for the size it was written with, which
+        // the body and token limits bound.
+        let written = bodies.iter().map(|body| body.written.units()).sum::<u64>();
+        let allowed = written + self.expansion;
+        let selected = operations
+            .iter()
+            .position(|operation| is_selected(operation, operation_name));
+        let spread = Spread::new(&bodies, self.nesting)?;
+        // Normalization expands every fragment definition as well.
+        let expanded = (0..fragments.definitions.len()).fold(0, |total: u64, index| {
+            total.saturating_add(spread.size[index])
+        });
+        let selected_size =
+            selected.map_or(0, |index| spread.size[fragments.definitions.len() + index]);
+        if expanded.max(selected_size) > allowed {
+            return Err(DocumentRefusal::ExpandedSize);
         }
-        Ok(allowed)
+        if let Some(index) = selected
+            && spread.lists_from_outside[fragments.definitions.len() + index] > INTROSPECTION_LISTS
+        {
+            return Err(DocumentRefusal::IntrospectionNesting);
+        }
+
+        let selected = match (selected, schema) {
+            (Some(index), Some(schema)) => Some(schema.expansion.check(
+                operations[index],
+                &fragments,
+                allowed,
+                self.max_fields,
+            )?),
+            _ => None,
+        };
+        Ok(Expansion { written, selected })
     }
 }
 
@@ -155,15 +220,32 @@ impl Default for DocumentLimits {
     }
 }
 
-/// The fragment definitions of a document by name. Definitions that share a
-/// name are invalid GraphQL and are treated as one.
-pub(crate) struct Fragments<'d, 'a, T: Text<'a>> {
-    indexes: BTreeMap<&'d str, usize>,
-    definitions: Vec<Vec<&'d FragmentDefinition<'a, T>>>,
+#[cfg(test)]
+impl DocumentLimits {
+    /// Changes the field limit alone, not the limits that follow from it.
+    pub(crate) fn with_max_fields(self, max_fields: usize) -> Self {
+        Self { max_fields, ..self }
+    }
 }
 
-impl<'d, 'a, T: Text<'a>> Fragments<'d, 'a, T> {
-    pub(crate) fn new(document: &'d Document<'a, T>) -> Self {
+/// Whether Hive runs `operation` for a request. It runs the first operation
+/// when the request names none.
+pub(crate) fn is_selected(
+    operation: &OperationDefinition<'static, String>,
+    operation_name: Option<&str>,
+) -> bool {
+    operation_name.is_none_or(|selected| name(operation) == Some(selected))
+}
+
+/// The fragment definitions of a document by name. Definitions that share a
+/// name are invalid GraphQL and are treated as one.
+pub(crate) struct Fragments<'d> {
+    indexes: BTreeMap<&'d str, usize>,
+    definitions: Vec<Vec<&'d FragmentDefinition<'static, String>>>,
+}
+
+impl<'d> Fragments<'d> {
+    pub(crate) fn new(document: &'d Document<'static, String>) -> Self {
         let mut fragments = Self {
             indexes: BTreeMap::new(),
             definitions: Vec::new(),
@@ -171,10 +253,7 @@ impl<'d, 'a, T: Text<'a>> Fragments<'d, 'a, T> {
         for definition in &document.definitions {
             if let Definition::Fragment(fragment) = definition {
                 let next = fragments.definitions.len();
-                let index = *fragments
-                    .indexes
-                    .entry(fragment.name.as_ref())
-                    .or_insert(next);
+                let index = *fragments.indexes.entry(&fragment.name).or_insert(next);
                 if index == next {
                     fragments.definitions.push(Vec::new());
                 }
@@ -184,16 +263,16 @@ impl<'d, 'a, T: Text<'a>> Fragments<'d, 'a, T> {
         fragments
     }
 
-    pub(crate) fn named(&self, name: &str) -> &[&'d FragmentDefinition<'a, T>] {
+    pub(crate) fn named(&self, name: &str) -> &[&'d FragmentDefinition<'static, String>] {
         self.indexes
             .get(name)
             .map_or(&[], |index| &self.definitions[*index])
     }
 }
 
-pub(crate) fn selection_set<'d, 'a, T: Text<'a>>(
-    operation: &'d OperationDefinition<'a, T>,
-) -> &'d SelectionSet<'a, T> {
+pub(crate) fn selection_set<'d>(
+    operation: &'d OperationDefinition<'static, String>,
+) -> &'d SelectionSet<'static, String> {
     match operation {
         OperationDefinition::Query(query) => &query.selection_set,
         OperationDefinition::Mutation(mutation) => &mutation.selection_set,
@@ -202,41 +281,136 @@ pub(crate) fn selection_set<'d, 'a, T: Text<'a>>(
     }
 }
 
-/// One operation, or every fragment definition that shares a name, as written.
-#[derive(Default)]
-struct Body {
-    /// Deepest selection set.
-    depth: usize,
+pub(crate) fn name<'d>(operation: &'d OperationDefinition<'static, String>) -> Option<&'d str> {
+    match operation {
+        OperationDefinition::Query(query) => query.name.as_deref(),
+        OperationDefinition::Mutation(mutation) => mutation.name.as_deref(),
+        OperationDefinition::Subscription(subscription) => subscription.name.as_deref(),
+        OperationDefinition::SelectionSet(_) => None,
+    }
+}
+
+pub(crate) fn variable_definitions<'d>(
+    operation: &'d OperationDefinition<'static, String>,
+) -> &'d [VariableDefinition<'static, String>] {
+    match operation {
+        OperationDefinition::Query(query) => &query.variable_definitions,
+        OperationDefinition::Mutation(mutation) => &mutation.variable_definitions,
+        OperationDefinition::Subscription(subscription) => &subscription.variable_definitions,
+        OperationDefinition::SelectionSet(_) => &[],
+    }
+}
+
+pub(crate) fn directives<'d>(
+    operation: &'d OperationDefinition<'static, String>,
+) -> &'d [Directive<'static, String>] {
+    match operation {
+        OperationDefinition::Query(query) => &query.directives,
+        OperationDefinition::Mutation(mutation) => &mutation.directives,
+        OperationDefinition::Subscription(subscription) => &subscription.directives,
+        OperationDefinition::SelectionSet(_) => &[],
+    }
+}
+
+/// Whether normalization drops the selection that has `directives`, before it
+/// follows any spread. Mirrors `drop_skipped_fields` in the pinned planner.
+pub(crate) fn is_dropped(directives: &[Directive<'static, String>]) -> bool {
+    let constant = |name: &str| {
+        directives
+            .iter()
+            .filter(|directive| directive.name == name)
+            .flat_map(|directive| &directive.arguments)
+            .find_map(|(argument, value)| match value {
+                Value::Boolean(value) if argument == "if" => Some(*value),
+                _ => None,
+            })
+    };
+    constant("skip") == Some(true) || constant("include") == Some(false)
+}
+
+/// How large a part of a document is.
+#[derive(Clone, Copy, Default)]
+struct Size {
     /// Selections, directives and argument values.
     nodes: u64,
     /// Bytes of names and strings.
     bytes: u64,
+}
+
+impl Size {
+    fn units(self) -> u64 {
+        self.nodes + self.bytes / BYTES_PER_UNIT
+    }
+}
+
+/// One operation, or every fragment definition that shares a name, as written.
+#[derive(Default)]
+struct Body {
+    written: Size,
+    /// What normalization drops again.
+    dropped: Size,
     longest_name: usize,
-    /// Spread fragments, with the number of selection sets around each spread.
-    spreads: Vec<(usize, usize)>,
+    /// Deepest selection set.
+    depth: usize,
+    /// Most introspection lists nested in each other, if the body is spread
+    /// inside introspection and if it is not.
+    lists_from_inside: usize,
+    lists_from_outside: usize,
+    spreads: Vec<SpreadAt>,
+}
+
+/// Where a body spreads a fragment.
+struct SpreadAt {
+    target: usize,
+    /// Selection sets around the spread.
+    around: usize,
+    /// Whether normalization follows it.
+    followed: bool,
+    position: Introspection,
+}
+
+/// Introspection lists around a selection within one body.
+#[derive(Clone, Copy, Default)]
+struct Introspection {
+    /// If the body is spread inside introspection.
+    from_inside: usize,
+    /// If it is not: none until `__schema` or `__type`.
+    from_outside: Option<usize>,
+}
+
+impl Introspection {
+    fn enter(mut self, field: &str) -> Self {
+        match field {
+            "__schema" | "__type" => {
+                self.from_outside.get_or_insert(0);
+            }
+            "fields" | "interfaces" | "possibleTypes" | "inputFields" => {
+                self.from_inside += 1;
+                self.from_outside = self.from_outside.map(|lists| lists + 1);
+            }
+            _ => {}
+        }
+        self
+    }
 }
 
 impl Body {
-    fn size(&self) -> u64 {
-        self.nodes.saturating_add(self.bytes / BYTES_PER_UNIT)
-    }
-
     fn name(&mut self, name: &str) {
-        self.bytes += name.len() as u64;
+        self.written.bytes += name.len() as u64;
         self.longest_name = self.longest_name.max(name.len());
     }
 
-    fn value<'a, T: Text<'a>>(&mut self, root: &Value<'a, T>) {
+    fn value(&mut self, root: &Value<'static, String>) {
         let mut pending = vec![root];
         while let Some(value) = pending.pop() {
-            self.nodes += 1;
+            self.written.nodes += 1;
             match value {
-                Value::Variable(name) | Value::Enum(name) => self.name(name.as_ref()),
-                Value::String(text) => self.bytes += text.len() as u64,
+                Value::Variable(name) | Value::Enum(name) => self.name(name),
+                Value::String(text) => self.written.bytes += text.len() as u64,
                 Value::List(values) => pending.extend(values),
                 Value::Object(entries) => {
                     for (name, value) in entries {
-                        self.name(name.as_ref());
+                        self.name(name);
                         pending.push(value);
                     }
                 }
@@ -245,337 +419,287 @@ impl Body {
         }
     }
 
-    fn arguments<'a, T: Text<'a>>(&mut self, arguments: &[(T::Value, Value<'a, T>)]) {
+    fn arguments(&mut self, arguments: &[(String, Value<'static, String>)]) {
         for (name, value) in arguments {
-            self.name(name.as_ref());
+            self.name(name);
             self.value(value);
         }
     }
 
-    fn directives<'a, T: Text<'a>>(&mut self, directives: &[Directive<'a, T>]) {
+    fn directives(&mut self, directives: &[Directive<'static, String>]) {
         for directive in directives {
-            self.nodes += 1;
-            self.name(directive.name.as_ref());
-            self.arguments::<T>(&directive.arguments);
+            self.written.nodes += 1;
+            self.name(&directive.name);
+            self.arguments(&directive.arguments);
         }
     }
 
-    fn field<'a, T: Text<'a>>(&mut self, field: &Field<'a, T>) {
-        self.nodes += 1;
-        self.name(field.name.as_ref());
+    fn field(&mut self, field: &Field<'static, String>) {
+        self.written.nodes += 1;
+        self.name(&field.name);
         if let Some(alias) = &field.alias {
-            self.name(alias.as_ref());
+            self.name(alias);
         }
-        self.arguments::<T>(&field.arguments);
+        self.arguments(&field.arguments);
         self.directives(&field.directives);
     }
 
-    fn variables<'a, T: Text<'a>>(&mut self, variables: &[VariableDefinition<'a, T>]) {
+    fn variables(&mut self, variables: &[VariableDefinition<'static, String>]) {
         for variable in variables {
-            self.nodes += 1;
-            self.name(variable.name.as_ref());
-            let mut var_type = &variable.var_type;
-            loop {
-                match var_type {
-                    Type::NamedType(name) => break self.name(name.as_ref()),
-                    Type::ListType(inner) | Type::NonNullType(inner) => var_type = inner,
-                }
-            }
+            self.written.nodes += 1;
+            self.name(&variable.name);
+            self.name(type_name(&variable.var_type));
             if let Some(value) = &variable.default_value {
                 self.value(value);
             }
         }
     }
 
-    fn selections<'a, T: Text<'a>>(
-        &mut self,
-        root: &SelectionSet<'a, T>,
-        fragments: &Fragments<'_, 'a, T>,
-    ) {
-        let mut pending = vec![(root, 1_usize)];
-        while let Some((set, level)) = pending.pop() {
+    fn selections(&mut self, root: &SelectionSet<'static, String>, fragments: &Fragments<'_>) {
+        let mut pending = vec![(root, 1_usize, true, Introspection::default())];
+        while let Some((set, level, kept, position)) = pending.pop() {
             self.depth = self.depth.max(level);
             for selection in &set.items {
-                match selection {
+                let before = self.written;
+                let kept = match selection {
                     Selection::Field(field) => {
                         self.field(field);
+                        let kept = kept && !is_dropped(&field.directives);
+                        let position = position.enter(&field.name);
+                        self.lists_from_inside = self.lists_from_inside.max(position.from_inside);
+                        self.lists_from_outside = self
+                            .lists_from_outside
+                            .max(position.from_outside.unwrap_or(0));
                         if !field.selection_set.items.is_empty() {
-                            pending.push((&field.selection_set, level + 1));
+                            pending.push((&field.selection_set, level + 1, kept, position));
                         }
+                        kept
                     }
                     Selection::InlineFragment(fragment) => {
-                        self.nodes += 1;
+                        self.written.nodes += 1;
                         if let Some(TypeCondition::On(name)) = &fragment.type_condition {
-                            self.name(name.as_ref());
+                            self.name(name);
                         }
                         self.directives(&fragment.directives);
-                        pending.push((&fragment.selection_set, level + 1));
+                        let kept = kept && !is_dropped(&fragment.directives);
+                        pending.push((&fragment.selection_set, level + 1, kept, position));
+                        kept
                     }
                     Selection::FragmentSpread(spread) => {
-                        self.nodes += 1;
-                        self.name(spread.fragment_name.as_ref());
+                        self.written.nodes += 1;
+                        self.name(&spread.fragment_name);
                         self.directives(&spread.directives);
-                        if let Some(&target) = fragments.indexes.get(spread.fragment_name.as_ref())
+                        let kept = kept && !is_dropped(&spread.directives);
+                        if let Some(&target) = fragments.indexes.get(spread.fragment_name.as_str())
                         {
-                            self.spreads.push((target, level));
+                            self.spreads.push(SpreadAt {
+                                target,
+                                around: level,
+                                followed: kept,
+                                position,
+                            });
                         }
+                        kept
                     }
+                };
+                if !kept {
+                    self.dropped.nodes += self.written.nodes - before.nodes;
+                    self.dropped.bytes += self.written.bytes - before.bytes;
                 }
             }
+        }
+    }
+
+    fn normalized(&self) -> Size {
+        Size {
+            nodes: self.written.nodes - self.dropped.nodes,
+            bytes: self.written.bytes - self.dropped.bytes,
+        }
+    }
+}
+
+/// The name in a type, without its list and non-null wrappers.
+pub(crate) fn type_name<'d>(mut wrapped: &'d Type<'static, String>) -> &'d str {
+    loop {
+        match wrapped {
+            Type::NamedType(name) => return name,
+            Type::ListType(inner) | Type::NonNullType(inner) => wrapped = inner,
         }
     }
 }
 
 /// The size a field counts with, without its selection set.
-pub(crate) fn field_size<'a, T: Text<'a>>(field: &Field<'a, T>) -> u64 {
+pub(crate) fn field_size(field: &Field<'static, String>) -> u64 {
     let mut body = Body::default();
     body.field(field);
-    body.size()
+    body.written.units()
 }
 
-/// The fragment bodies in index order, then one body for each operation.
-fn bodies<'a, T: Text<'a>>(
-    document: &Document<'a, T>,
-    fragments: &Fragments<'_, 'a, T>,
-) -> Vec<Body> {
+/// The fragment bodies in index order followed by one body for each operation,
+/// and the operations in the same order.
+fn bodies<'d>(
+    document: &'d Document<'static, String>,
+    fragments: &Fragments<'_>,
+) -> (Vec<Body>, Vec<&'d OperationDefinition<'static, String>>) {
     let mut bodies = Vec::new();
+    let mut operations = Vec::new();
     bodies.resize_with(fragments.definitions.len(), Body::default);
     for definition in &document.definitions {
         match definition {
             Definition::Fragment(fragment) => {
-                let body = &mut bodies[fragments.indexes[fragment.name.as_ref()]];
+                let body = &mut bodies[fragments.indexes[fragment.name.as_str()]];
                 let TypeCondition::On(type_name) = &fragment.type_condition;
-                body.name(fragment.name.as_ref());
-                body.name(type_name.as_ref());
+                body.name(&fragment.name);
+                body.name(type_name);
                 body.directives(&fragment.directives);
                 body.selections(&fragment.selection_set, fragments);
             }
             Definition::Operation(operation) => {
                 let mut body = Body::default();
-                let (name, variables, directives) = match operation {
-                    OperationDefinition::Query(query) => (
-                        &query.name,
-                        &query.variable_definitions[..],
-                        &query.directives[..],
-                    ),
-                    OperationDefinition::Mutation(mutation) => (
-                        &mutation.name,
-                        &mutation.variable_definitions[..],
-                        &mutation.directives[..],
-                    ),
-                    OperationDefinition::Subscription(subscription) => (
-                        &subscription.name,
-                        &subscription.variable_definitions[..],
-                        &subscription.directives[..],
-                    ),
-                    OperationDefinition::SelectionSet(_) => (&None, &[][..], &[][..]),
-                };
-                if let Some(name) = name {
-                    body.name(name.as_ref());
+                if let Some(name) = name(operation) {
+                    body.name(name);
                 }
-                body.variables(variables);
-                body.directives(directives);
+                body.variables(variable_definitions(operation));
+                body.directives(directives(operation));
                 body.selections(selection_set(operation), fragments);
                 bodies.push(body);
+                operations.push(operation);
             }
         }
     }
-    bodies
+    (bodies, operations)
 }
 
-/// Follows the spreads of `bodies` and checks nesting, cycles and size.
-///
-/// The size covers every operation and every fragment that nothing spreads,
-/// because validation reads them all. Returns which bodies are spread.
-fn expand(bodies: &[Body], nesting: usize, allowed: u64) -> Result<Vec<bool>, DocumentRefusal> {
-    // Resolve each body after everything it spreads. `waiting` counts a body's
-    // unresolved spreads and `users` is the reverse of `spreads`.
-    let mut waiting = bodies
-        .iter()
-        .map(|body| body.spreads.len())
-        .collect::<Vec<_>>();
-    let mut depth = bodies.iter().map(|body| body.depth).collect::<Vec<_>>();
-    let mut size = bodies.iter().map(Body::size).collect::<Vec<_>>();
-    let mut users = vec![Vec::new(); bodies.len()];
-    for (user, body) in bodies.iter().enumerate() {
-        for &(target, around) in &body.spreads {
-            users[target].push((user, around));
-        }
-    }
-    let mut ready = (0..bodies.len())
-        .filter(|&index| waiting[index] == 0)
-        .collect::<Vec<_>>();
-    let mut resolved = 0;
-    let mut total = 0_u64;
-    while let Some(index) = ready.pop() {
-        resolved += 1;
-        if depth[index] > nesting {
-            return Err(DocumentRefusal::Nesting);
-        }
-        if users[index].is_empty() {
-            total = total.saturating_add(size[index]);
-        }
-        if size[index].max(total) > allowed {
-            return Err(DocumentRefusal::ExpandedSize);
-        }
-        for &(user, around) in &users[index] {
-            depth[user] = depth[user].max(around + depth[index]);
-            size[user] = size[user].saturating_add(size[index]);
-            waiting[user] -= 1;
-            if waiting[user] == 0 {
-                ready.push(user);
+/// What each body becomes when its spreads are followed.
+struct Spread {
+    /// Units after normalization drops and expands selections.
+    size: Vec<u64>,
+    /// [`Body::lists_from_outside`] with spreads.
+    lists_from_outside: Vec<usize>,
+}
+
+impl Spread {
+    /// Refuses cycles and more than `nesting` levels in any body.
+    fn new(bodies: &[Body], nesting: usize) -> Result<Self, DocumentRefusal> {
+        // Resolve each body after everything it spreads. `waiting` counts a
+        // body's unresolved spreads and `users` is the reverse of `spreads`.
+        let mut waiting = bodies
+            .iter()
+            .map(|body| body.spreads.len())
+            .collect::<Vec<_>>();
+        let mut users = vec![Vec::new(); bodies.len()];
+        for (user, body) in bodies.iter().enumerate() {
+            for spread in &body.spreads {
+                users[spread.target].push(user);
             }
         }
-    }
-    // What is left spreads itself, directly or through other fragments.
-    if resolved < bodies.len() {
-        return Err(DocumentRefusal::FragmentCycle);
-    }
-    Ok(users.iter().map(|users| !users.is_empty()).collect())
-}
-
-/// Fields that share a response name in one merged selection set.
-struct Overlapping<'d, 'a, T: Text<'a>> {
-    fields: u64,
-    /// Cost of comparing two of the fields, without their selection sets.
-    weight: u64,
-    introspection: Introspection,
-    sets: Vec<&'d SelectionSet<'a, T>>,
-}
-
-/// Position relative to the introspection entry points.
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
-enum Introspection {
-    #[default]
-    Outside,
-    /// Inside, below this many nested lists.
-    Inside(usize),
-}
-
-impl Introspection {
-    fn enter(self, field: &str) -> Self {
-        match (self, field) {
-            (Self::Outside, "__schema" | "__type") => Self::Inside(0),
-            (Self::Inside(lists), "fields" | "interfaces" | "possibleTypes" | "inputFields") => {
-                Self::Inside(lists + 1)
-            }
-            _ => self,
-        }
-    }
-}
-
-/// Counts the comparisons GraphQL validation makes between selections that can
-/// overlap: every pair of fields with one response name, and every pair of
-/// fragments spread together.
-struct Overlap<'d, 'a, T: Text<'a>> {
-    fragments: &'d Fragments<'d, 'a, T>,
-    remaining: u64,
-}
-
-impl<'d, 'a, T: Text<'a>> Overlap<'d, 'a, T> {
-    fn spend(&mut self, comparisons: u64) -> Result<(), DocumentRefusal> {
-        self.remaining = self
-            .remaining
-            .checked_sub(comparisons)
-            .ok_or(DocumentRefusal::Overlap)?;
-        Ok(())
-    }
-
-    /// Follows spreads, so the caller must have refused cycles and bounded the
-    /// expanded size.
-    fn check(&mut self, root: &'d SelectionSet<'a, T>) -> Result<(), DocumentRefusal> {
-        let mut pending = vec![(vec![root], Introspection::Outside)];
-        while let Some((sets, introspection)) = pending.pop() {
-            let mut groups = HashMap::<&str, Overlapping<'d, 'a, T>>::new();
-            let (mut selections, mut spreads, mut spread_selections) = (0_u64, 0_u64, 0_u64);
-            let members = sets.len() as u64;
-            for set in sets {
-                // Validation reads a fragment once for each selection set.
-                let mut seen = HashSet::new();
-                let mut reading = vec![(set, false)];
-                while let Some((set, in_spread)) = reading.pop() {
-                    selections += set.items.len() as u64;
-                    if in_spread {
-                        spread_selections += set.items.len() as u64;
-                    }
-                    for selection in &set.items {
-                        match selection {
-                            Selection::Field(field) => {
-                                let introspection = introspection.enter(field.name.as_ref());
-                                if introspection >= Introspection::Inside(INTROSPECTION_LIST_LIMIT)
-                                {
-                                    return Err(DocumentRefusal::IntrospectionNesting);
-                                }
-                                add_field(&mut groups, field, introspection);
-                            }
-                            Selection::InlineFragment(fragment) => {
-                                reading.push((&fragment.selection_set, in_spread));
-                            }
-                            Selection::FragmentSpread(spread) => {
-                                let name = spread.fragment_name.as_ref();
-                                if seen.insert(name) {
-                                    spreads += 1;
-                                    for fragment in self.fragments.named(name) {
-                                        reading.push((&fragment.selection_set, true));
-                                    }
-                                }
-                            }
-                        }
-                    }
+        let mut depth = vec![0; bodies.len()];
+        let mut size = vec![0; bodies.len()];
+        let mut lists_from_inside = vec![0; bodies.len()];
+        let mut lists_from_outside = vec![0; bodies.len()];
+        let mut ready = (0..bodies.len())
+            .filter(|&index| waiting[index] == 0)
+            .collect::<Vec<_>>();
+        let mut resolved = 0;
+        while let Some(index) = ready.pop() {
+            resolved += 1;
+            let body = &bodies[index];
+            let mut deepest = body.depth;
+            let mut units = body.normalized().units();
+            let mut inside = body.lists_from_inside;
+            let mut outside = body.lists_from_outside;
+            for spread in &body.spreads {
+                let target = spread.target;
+                deepest = deepest.max(spread.around + depth[target]);
+                if spread.followed {
+                    units = units.saturating_add(size[target]);
                 }
+                inside = inside.max(spread.position.from_inside + lists_from_inside[target]);
+                outside = outside.max(match spread.position.from_outside {
+                    Some(lists) => lists + lists_from_inside[target],
+                    None => lists_from_outside[target],
+                });
             }
-            self.spend(pairs(spreads))?;
-            self.spend(
-                (members - 1).saturating_mul(selections) / READS_PER_COMPARISON
-                    + spreads.saturating_sub(1).saturating_mul(spread_selections)
-                        / READS_PER_COMPARISON,
-            )?;
-            for group in groups.into_values() {
-                self.spend(pairs(group.fields).saturating_mul(group.weight))?;
-                if !group.sets.is_empty() {
-                    pending.push((group.sets, group.introspection));
+            if deepest > nesting {
+                return Err(DocumentRefusal::Nesting);
+            }
+            depth[index] = deepest;
+            size[index] = units;
+            lists_from_inside[index] = inside;
+            lists_from_outside[index] = outside;
+            for &user in &users[index] {
+                waiting[user] -= 1;
+                if waiting[user] == 0 {
+                    ready.push(user);
                 }
             }
         }
-        Ok(())
+        // What is left spreads itself, directly or through other fragments.
+        if resolved < bodies.len() {
+            return Err(DocumentRefusal::FragmentCycle);
+        }
+        Ok(Self {
+            size,
+            lists_from_outside,
+        })
     }
-}
-
-fn add_field<'d, 'a, T: Text<'a>>(
-    groups: &mut HashMap<&'d str, Overlapping<'d, 'a, T>>,
-    field: &'d Field<'a, T>,
-    introspection: Introspection,
-) {
-    let name = field.name.as_ref();
-    let response_name = field.alias.as_ref().map_or(name, AsRef::as_ref);
-    let group = groups.entry(response_name).or_insert_with(|| Overlapping {
-        fields: 0,
-        weight: 0,
-        introspection,
-        sets: Vec::new(),
-    });
-    group.fields += 1;
-    group.weight = group.weight.max(
-        1 + (name.len() + response_name.len()) as u64 / BYTES_PER_UNIT
-            + field.arguments.len() as u64 / 4,
-    );
-    group.introspection = group.introspection.max(introspection);
-    if !field.selection_set.items.is_empty() {
-        group.sets.push(&field.selection_set);
-    }
-}
-
-fn pairs(count: u64) -> u64 {
-    count.saturating_mul(count.saturating_sub(1)) / 2
 }
 
 /// Most errors that validation reports for one document.
 const MAX_VALIDATION_ERRORS: usize = 100;
 
-/// A validation rule that reports nothing and drops errors beyond
-/// [`MAX_VALIDATION_ERRORS`]. Rules share one list, and each step runs the
+/// Longest message of one validation error in bytes.
+const MAX_ERROR_MESSAGE_BYTES: usize = 1_024;
+
+/// Longest messages of all validation errors together in bytes.
+const MAX_ERROR_TEXT_BYTES: usize = 64 * 1_024;
+
+/// Most source positions that one validation error reports.
+const MAX_ERROR_LOCATIONS: usize = 16;
+
+/// A validation rule that reports nothing and keeps the errors of the other
+/// rules within the limits above. Rules share one list, and each step runs the
 /// rules in the order they were added.
 pub(crate) struct ErrorLimit;
+
+/// Source order. Some rules report errors in the order of a hash map, which
+/// differs from run to run.
+fn error_order(left: &ValidationError, right: &ValidationError) -> Ordering {
+    left.locations
+        .cmp(&right.locations)
+        .then_with(|| left.error_code.cmp(right.error_code))
+        .then_with(|| left.message.cmp(&right.message))
+}
+
+/// Keeps the first errors in source order, so the errors that are left do not
+/// depend on when this runs.
+fn keep_first_errors(errors: &mut Vec<ValidationError>) {
+    if errors.len() > MAX_VALIDATION_ERRORS {
+        errors.select_nth_unstable_by(MAX_VALIDATION_ERRORS, error_order);
+        errors.truncate(MAX_VALIDATION_ERRORS);
+    }
+}
+
+fn bound_errors(errors: &mut Vec<ValidationError>) {
+    keep_first_errors(errors);
+    errors.sort_unstable_by(error_order);
+    let mut text = 0;
+    errors.retain_mut(|error| {
+        if error.message.len() > MAX_ERROR_MESSAGE_BYTES {
+            let end = error
+                .message
+                .floor_char_boundary(MAX_ERROR_MESSAGE_BYTES - 3);
+            error.message.truncate(end);
+            error.message.push_str("...");
+            error.message.shrink_to_fit();
+        }
+        error.locations.truncate(MAX_ERROR_LOCATIONS);
+        error.locations.shrink_to_fit();
+        text += error.message.len();
+        text <= MAX_ERROR_TEXT_BYTES
+    });
+    errors.shrink_to_fit();
+}
 
 impl ValidationRule for ErrorLimit {
     fn visitor<'doc>(&self) -> ValidationVisitor<'doc> {
@@ -594,7 +718,7 @@ impl<'doc> OperationVisitor<'doc, ValidationErrorContext> for ErrorLimit {
         context: &mut ValidationErrorContext,
         _: &'doc SelectionSet<'static, String>,
     ) {
-        context.errors.truncate(MAX_VALIDATION_ERRORS);
+        keep_first_errors(&mut context.errors);
     }
 
     fn leave_document(
@@ -603,8 +727,7 @@ impl<'doc> OperationVisitor<'doc, ValidationErrorContext> for ErrorLimit {
         context: &mut ValidationErrorContext,
         _: &Document<'static, String>,
     ) {
-        context.errors.truncate(MAX_VALIDATION_ERRORS);
-        context.errors.shrink_to_fit();
+        bound_errors(&mut context.errors);
     }
 }
 
@@ -612,7 +735,7 @@ impl<'doc> OperationVisitor<'doc, ValidationErrorContext> for ErrorLimit {
 mod tests {
     use super::*;
     use hive_router::graphql_tools::{
-        parser::{parse_query, parse_schema},
+        parser::{Pos, parse_query, parse_schema},
         validation::{rules::default_rules_validation_plan, validate::validate},
     };
 
@@ -648,10 +771,17 @@ mod tests {
         }
     "#;
 
+    fn check_selected(
+        query: &str,
+        name: Option<&str>,
+        limits: &RequestLimits,
+    ) -> Result<(), DocumentRefusal> {
+        let document = parse_query::<String>(query).unwrap().into_static();
+        DocumentLimits::new(limits).check(&document, name, None)
+    }
+
     fn check_with(query: &str, limits: &RequestLimits) -> Result<(), DocumentRefusal> {
-        DocumentLimits::new(limits)
-            .check(&parse_query::<&str>(query).unwrap())
-            .map(drop)
+        check_selected(query, None, limits)
     }
 
     fn check(query: &str) -> Result<(), DocumentRefusal> {
@@ -730,67 +860,96 @@ mod tests {
         assert_eq!(check("{ ...Missing }"), Ok(()));
     }
 
-    #[test]
-    fn size_limit_counts_each_spread() {
-        let limit = *EXPANDED_SIZE.start() as usize;
-        // Two spreads of a fragment with one field, its list and the elements.
-        let twice = |elements: usize| {
-            format!(
-                "{{ ...F ...F }} fragment F on Query {{ a(b: [{}]) }}",
-                "1 ".repeat(elements)
-            )
-        };
-        let elements = (limit - 2) / 2 - 2;
-        assert_eq!(check(&twice(elements)), Ok(()));
-        assert_eq!(
-            check(&twice(elements + 1)),
-            Err(DocumentRefusal::ExpandedSize)
-        );
-        // The size a document is written with is not limited here.
-        let once = twice(3 * limit).replacen("...F ...F", "...F", 1);
-        assert_eq!(check(&once), Ok(()));
-        // Strings count, and so does every operation that spreads a fragment.
-        let text = format!(
-            "{{ ...F ...F }} fragment F on Query {{ a(b: \"{}\") }}",
-            "a".repeat(limit * BYTES_PER_UNIT as usize)
-        );
-        assert_eq!(check(&text), Err(DocumentRefusal::ExpandedSize));
-        let operations = format!(
-            "query A {{ ...F }} query B {{ ...F }} {}",
-            &twice(elements + 1)["{ ...F ...F }".len()..]
-        );
-        assert_eq!(check(&operations), Err(DocumentRefusal::ExpandedSize));
+    /// Spreads a fragment `spreads` times that has one field, a list argument
+    /// and its elements.
+    fn repeated(spreads: usize, elements: usize) -> String {
+        format!(
+            "{{ {} }} fragment F on Query {{ a(b: [{}]) }}",
+            "...F ".repeat(spreads),
+            "1 ".repeat(elements)
+        )
     }
 
     #[test]
-    fn overlap_limit_counts_pairs() {
-        // 316 selections make 49,770 pairs and 317 make 50,086.
-        let fields = |count: usize| format!("{{ {} }}", "a ".repeat(count));
-        assert_eq!(check(&fields(316)), Ok(()));
-        assert_eq!(check(&fields(317)), Err(DocumentRefusal::Overlap));
-        let fragments = |count: usize| {
-            let spreads = (0..count)
-                .map(|index| format!("...F{index}"))
-                .collect::<Vec<_>>();
-            format!("{{ {} }}", spreads.join(" "))
+    fn size_limit_allows_expansion_beyond_the_written_size() {
+        let limit = *EXPANSION.start() as usize;
+        // Written once and spread 11 times, so ten copies are expansion.
+        let elements = limit / 10 - 2;
+        assert_eq!(check(&repeated(11, elements)), Ok(()));
+        assert_eq!(
+            check(&repeated(11, elements + 2)),
+            Err(DocumentRefusal::ExpandedSize)
+        );
+        // The size a document is written with leaves all of it to expansion.
+        let large = "a".repeat(BYTES_PER_UNIT as usize * 2 * limit);
+        let with_text = |elements| {
+            repeated(11, elements).replacen('{', &format!("{{ text(of: \"{large}\")"), 1)
         };
-        assert_eq!(check(&fragments(316)), Ok(()));
-        assert_eq!(check(&fragments(317)), Err(DocumentRefusal::Overlap));
-        // Different response names do not overlap.
-        let distinct = (0..3_000)
-            .map(|index| format!("a{index}: a"))
-            .collect::<Vec<_>>();
-        assert_eq!(check(&format!("{{ {} }}", distinct.join(" "))), Ok(()));
-        // A fragment is compared once in one selection set, but again in each
-        // selection set that overlaps with it.
-        let body = "fragment F on Query { b c }";
-        let spreads = format!("{{ {} }} {body}", "...F ".repeat(1_000));
-        assert_eq!(check(&spreads), Ok(()));
-        let sets = format!("{{ {} }} {body}", "a { ...F } ".repeat(200));
-        assert_eq!(check(&sets), Err(DocumentRefusal::Overlap));
-        // Fragments that nothing spreads are validated too.
-        let unused = format!("{{ a }} fragment F on Query {}", fields(317));
-        assert_eq!(check(&unused), Err(DocumentRefusal::Overlap));
+        assert_eq!(check(&with_text(elements)), Ok(()));
+        assert_eq!(
+            check(&with_text(elements + 2)),
+            Err(DocumentRefusal::ExpandedSize)
+        );
+        // Strings count as well.
+        let text = format!(
+            "{{ ...F ...F ...F }} fragment F on Query {{ a(b: \"{}\") }}",
+            "a".repeat(limit * BYTES_PER_UNIT as usize)
+        );
+        assert_eq!(check(&text), Err(DocumentRefusal::ExpandedSize));
+    }
+
+    #[test]
+    fn size_limit_covers_the_selected_operation_and_the_fragments() {
+        let limit = *EXPANSION.start() as usize;
+        let defaults = RequestLimits::default();
+        let large = repeated(30, limit / 20);
+        let query = format!("query Small {{ a }} query Large {large}");
+        let select = |query: &str, name| check_selected(query, name, &defaults);
+        assert_eq!(select(&query, Some("Small")), Ok(()));
+        assert_eq!(select(&query, None), Ok(()));
+        assert_eq!(select(&query, Some("Missing")), Ok(()));
+        assert_eq!(
+            select(&query, Some("Large")),
+            Err(DocumentRefusal::ExpandedSize)
+        );
+        // Many operations can share a fragment.
+        let shared = (0..150).map(|index| format!("query Q{index} {{ ...F }} "));
+        let shared = shared.collect::<String>() + &large[large.find("fragment").unwrap()..];
+        assert_eq!(select(&shared, Some("Q7")), Ok(()));
+        // Fragments expand whether or not the operation uses them.
+        let nested = large.replacen('{', "{ a } fragment Unused on Query {", 1);
+        assert_eq!(select(&nested, None), Err(DocumentRefusal::ExpandedSize));
+    }
+
+    #[test]
+    fn constant_conditions_drop_selections_before_they_expand() {
+        let limit = *EXPANSION.start() as usize;
+        let with = |directive: &str| {
+            format!(
+                "{{ a {directive} {} }}",
+                repeated(30, limit / 20).replacen(" }", " } }", 1)
+            )
+            .replacen("{ a", "{ a { b } a", 1)
+        };
+        let with = |directive: &str| {
+            let query = with(directive);
+            query[..query.len() - 2].to_owned()
+        };
+        for dropped in ["@skip(if: true)", "@include(if: false)"] {
+            assert_eq!(check(&with(dropped)), Ok(()), "{dropped}");
+        }
+        for kept in [
+            "",
+            "@skip(if: false)",
+            "@include(if: true)",
+            "@skip(if: $a)",
+        ] {
+            assert_eq!(
+                check(&with(kept)),
+                Err(DocumentRefusal::ExpandedSize),
+                "{kept}"
+            );
+        }
     }
 
     #[test]
@@ -844,6 +1003,17 @@ mod tests {
             ),
             Err(DocumentRefusal::IntrospectionNesting)
         );
+        // Only the operation that runs introspects.
+        let other = format!(
+            "query A {{ a }} query B {}",
+            nested.replace("name", "fields { name }")
+        );
+        let defaults = RequestLimits::default();
+        assert_eq!(check_selected(&other, Some("A"), &defaults), Ok(()));
+        assert_eq!(
+            check_selected(&other, Some("B"), &defaults),
+            Err(DocumentRefusal::IntrospectionNesting)
+        );
         // The same names outside introspection are ordinary fields.
         assert_eq!(
             check("{ fields { fields { fields { fields { name } } } } }"),
@@ -853,42 +1023,17 @@ mod tests {
 
     #[test]
     fn size_and_overlap_limits_follow_the_configured_fields_up_to_their_maximum() {
-        let fields = |fields| DocumentLimits::new(&RequestLimits::new().with_max_fields(fields));
         for (configured, size, comparisons) in [
-            (1, 10_000, 50_000),
-            (500, 10_000, 50_000),
-            (1_000, 10_000, 50_000),
-            (2_000, 20_000, 100_000),
+            (1, 80_000, 250_000),
+            (500, 80_000, 250_000),
+            (600, 96_000, 300_000),
+            (1_000, 160_000, 500_000),
             (1_000_000, 200_000, 500_000),
         ] {
-            let limits = fields(configured);
-            assert_eq!(limits.expanded_size, size, "{configured}");
+            let limits = DocumentLimits::new(&RequestLimits::new().with_max_fields(configured));
+            assert_eq!(limits.expansion, size, "{configured}");
             assert_eq!(limits.comparisons, comparisons, "{configured}");
         }
-    }
-
-    /// A screen built from components: each declares the fields it needs on an
-    /// object, several share a smaller component, and lists nest.
-    #[test]
-    fn accepts_ordinary_fragment_reuse() {
-        let components = 25;
-        let mut query = String::from("query Screen($first: Int!) {");
-        for list in 0..6 {
-            query.push_str(&format!(" list{list}(first: $first) {{ edges {{ node {{"));
-            for component in 0..components {
-                query.push_str(&format!(" ...Component{component}"));
-            }
-            query.push_str(" } cursor } pageInfo { hasNextPage endCursor } }");
-        }
-        query.push('}');
-        for component in 0..components {
-            query.push_str(&format!(
-                " fragment Component{component} on Item {{ __typename id name field{component} \
-                 owner {{ __typename id ...Avatar }} }}"
-            ));
-        }
-        query.push_str(" fragment Avatar on User { __typename id name image(size: 64) { url } }");
-        assert_eq!(check(&query), Ok(()));
     }
 
     #[test]
@@ -917,9 +1062,36 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join(" } "),
         ] {
-            let errors = errors(format!("{{ {query} }}"));
-            assert_eq!(errors.len(), MAX_VALIDATION_ERRORS);
-            assert!(errors.iter().all(|error| error.error_code != "ErrorLimit"));
+            let query = format!("{{ {query} }}");
+            let first = errors(query.clone());
+            assert_eq!(first.len(), MAX_VALIDATION_ERRORS);
+            assert!(first.iter().all(|error| error.error_code != "ErrorLimit"));
+            // Every run reports the same errors.
+            for _ in 0..5 {
+                assert_eq!(format!("{first:?}"), format!("{:?}", errors(query.clone())));
+            }
         }
+    }
+
+    #[test]
+    fn validation_errors_have_a_bounded_length() {
+        let error = |line: usize, length: usize| ValidationError {
+            locations: vec![Pos { line, column: 1 }; 40],
+            message: "é".repeat(length / 2),
+            error_code: "Rule",
+        };
+        let mut errors = (0..80).rev().map(|line| error(line, 5_000)).collect();
+        bound_errors(&mut errors);
+        assert_eq!(errors.len(), MAX_ERROR_TEXT_BYTES / MAX_ERROR_MESSAGE_BYTES);
+        for (line, error) in errors.iter().enumerate() {
+            assert!(error.message.len() <= MAX_ERROR_MESSAGE_BYTES);
+            assert!(error.message.ends_with("é..."));
+            assert_eq!(error.locations.len(), MAX_ERROR_LOCATIONS);
+            assert_eq!(error.locations[0].line, line);
+        }
+        let mut short = vec![error(2, 100), error(1, 100)];
+        bound_errors(&mut short);
+        assert_eq!(short[0].locations[0].line, 1);
+        assert_eq!(short[0].message, "é".repeat(50));
     }
 }

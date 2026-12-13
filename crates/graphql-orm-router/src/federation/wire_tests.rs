@@ -122,6 +122,7 @@ async fn run_wire_app() {
         None,
         false,
         crate::document_limits::DocumentLimits::default(),
+        None,
     );
     let public_path = config.websocket_path().unwrap().to_owned();
     web::HttpServer::new(async move || {

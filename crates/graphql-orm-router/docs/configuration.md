@@ -520,37 +520,63 @@ must remain within the crate's hard safety ceiling.
 
 Request JSON, in a body or in the `variables` and `extensions` query
 parameters, also has a fixed nesting limit. It is refused with 400 `BAD_REQUEST`
-when arrays and objects nest too deeply.
+when arrays and objects nest more than 200 levels deep.
 
 The router checks every GraphQL document before validation, over HTTP and the
-WebSocket gateway. These limits need no configuration and grow with the matching
-`requestLimits` field:
+WebSocket gateway. These limits need no configuration. Two grow with
+`maxFields` and one with `maxDepth`, from the default upward, and each stops at
+a maximum:
 
-| Limit on the document | Default | When the host raises a limit |
-| --- | --- | --- |
-| Selection sets around a selection once fragments are expanded | 256 | Follows `maxDepth`, up to 512 |
-| Size once fragments are expanded: selections, directives and argument values, with long names and strings counted by length | 10,000 | Ten times `maxFields`, up to 200,000 |
-| Pairs of selections that overlap: one response name, or two different fragments, in one place | 50,000 | 50 times `maxFields`, up to 500,000 |
-| Bytes in one name | 1,024 | Fixed |
-| Introspection lists (`fields`, `interfaces`, `possibleTypes`, `inputFields`) inside each other | 2 | Fixed |
+| Limit | Default | When the host raises a limit | Counts |
+| --- | --- | --- | --- |
+| Selection sets around a selection once fragments are expanded | 256 | Follows a `maxDepth` above 256, up to 512 | Every operation and fragment |
+| Growth once fragments and object types are expanded: selections, directives and argument values, with long names and strings counted by length | 80,000 above the size written | 160 for each field of a `maxFields` above 500, up to 200,000 | The selected operation, and all fragments together without object types |
+| Comparisons between overlapping selections | 250,000 above the size written | 500 for each field of a `maxFields` above 500, up to 500,000 | Every operation and fragment |
+| Text needed to report conflicting selections | 1 MiB | Fixed | Every operation and fragment |
+| Text needed to check variable uses in shared fragments | 8 MiB | Fixed | Every operation |
+| Bytes in one name | 1,024 | Fixed | Every operation and fragment |
+| Introspection lists (`fields`, `interfaces`, `possibleTypes`, `inputFields`) inside each other | 2 | Fixed | The selected operation |
 
-Lowering `maxFields` or `maxDepth` does not lower these limits. The size counts
-every operation in the document and every fragment that nothing spreads, and a
-document is never refused for the size it was written with. It also counts a
-fragment or field on an interface or union once for each object type the router
-expands it to. `maxFields` still limits the result, where repeated selections
-are merged, so an operation at the default field limit can still select each of
-its fields about ten times. An overlapping pair counts as more than one when its
-fields have many arguments or a very long response name.
+Lowering `maxFields` or `maxDepth` does not lower these limits, and neither does
+raising `maxFields` to 500 or `maxDepth` to 256 raise them.
+
+- **Growth.** A document is never refused for the size it was written with. A
+  fragment or field on an interface or union counts once for each object type
+  the router expands it to, and repeating one very many times counts for merging
+  the copies as well. A selection that a constant `@skip(if: true)` or
+  `@include(if: false)` drops does not count.
+- **Comparisons.** Validation compares selections that give the same response
+  name in one place, and remembers which fragments it has compared. The limit
+  counts the same work, so spreading one fragment many times costs little. A
+  comparison of fields with many arguments, or of very large types, counts as
+  more than one.
+- **Conflicts.** Only a document that fails validation can reach this limit.
+  Different fields may share a response name on object types that cannot both
+  apply, and those do not count.
+
+`maxFields` still limits the result, where repeated selections are merged. The
+router can also find that an operation is at or beyond `maxFields` before it
+validates the document; the refusal is the same as after validation.
 
 An operation beyond a limit is refused with 400 `OPERATION_LIMIT_EXCEEDED`. A
 fragment that spreads itself, directly or through other fragments, is refused
 with 400 `GRAPHQL_VALIDATION_FAILED`. Over the WebSocket gateway the client
 receives an `error` message with the same code, and the connection stays open.
+An operation that only exceeds `maxFields` after normalization receives the same
+code in a `next` message, followed by `complete`.
 
-The router can also find that an operation exceeds `maxFields` before it
-validates the document; the refusal is the same as after validation. A document
-that fails validation is answered with at most 100 validation errors.
+A document that fails validation is answered with at most 100 validation errors,
+each with a message of at most 1 KiB and 64 KiB together. They come in the same
+order every time.
+
+### Memory for cached operations
+
+The router keeps recent work for distinct operations: 256 parsed documents, 256
+normalized operations, 1,000 validation results and 1,000 query plans. The
+caches count entries, not bytes. An ordinary operation takes some kilobytes in
+each. An operation close to the body, token and expansion limits takes up to a
+few megabytes, so plan memory for the largest operations your clients send, or
+lower `maxRequestBodyBytes`, `maxParserTokens` and `maxFields` to what they need.
 
 The default `subscriptions` limits are 1024 process-wide authenticated
 connections, 384 process-wide connections waiting for `connection_init`, 128

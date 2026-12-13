@@ -37,6 +37,7 @@ mod subgraph_errors;
 mod subscription_continuity;
 mod subscriptions;
 mod type_expansion;
+mod validation_work;
 
 pub use byte_route::ByteRoute;
 pub use config::{
