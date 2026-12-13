@@ -743,14 +743,17 @@ async fn tokio_command_runner_uses_empty_working_dir_and_kills_process_group_on_
     assert_eq!(lines[2], "LEAK=");
 
     // Process-group timeout kill test: spawn a child that spawns a background
-    // grandchild (`sleep 30`), record grandchild PID, and verify the grandchild
-    // is terminated when the timeout fires.
+    // grandchild (`sleep 30`), record grandchild PID atomically, and verify the
+    // grandchild is terminated when the timeout fires.
     let pid_file = dir.path().join("grandchild.pid");
+    let pid_tmp = dir.path().join("grandchild.pid.tmp");
     let group_script = dir.path().join("spawn-grandchild");
     fs::write(
         &group_script,
         format!(
-            "#!/bin/sh\nsleep 30 &\necho $! > {}\nwait\n",
+            "#!/bin/sh\nsleep 30 &\necho $! > {} && mv {} {}\nwait\n",
+            pid_tmp.display(),
+            pid_tmp.display(),
             pid_file.display()
         ),
     )
@@ -763,47 +766,53 @@ async fn tokio_command_runner_uses_empty_working_dir_and_kills_process_group_on_
             args: Vec::new(),
             env: BTreeMap::new(),
             current_dir: None,
-            timeout: Duration::from_millis(250),
+            timeout: Duration::from_secs(5),
             maximum_stdout_bytes: 1024,
             maximum_stderr_bytes: 1024,
         })
         .await;
     assert!(matches!(timed_out, Err(AiError::ProviderFailed)));
 
-    if let Ok(raw_pid) = fs::read_to_string(&pid_file)
-        && let Ok(grandchild_pid) = raw_pid.trim().parse::<u32>()
-    {
-        // Give the kernel a short window to reap the killed grandchild.
-        let proc_dir = PathBuf::from(format!("/proc/{grandchild_pid}"));
-        let mut alive = true;
-        for _ in 0..20 {
-            if !proc_dir.exists() {
-                alive = false;
-                break;
-            }
-            // Treat zombie state as terminated too.
-            if let Ok(stat) = fs::read_to_string(proc_dir.join("stat"))
-                && stat.contains(") Z ")
-            {
-                alive = false;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+    let raw_pid = fs::read_to_string(&pid_file)
+        .expect("grandchild PID file should have been written before timeout");
+    let grandchild_pid: u32 = raw_pid
+        .trim()
+        .parse()
+        .expect("grandchild PID file should contain a valid PID");
+    // Give the kernel a generous window to reap the killed grandchild.
+    let proc_dir = PathBuf::from(format!("/proc/{grandchild_pid}"));
+    let reap_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut alive = true;
+    while std::time::Instant::now() < reap_deadline {
+        if !proc_dir.exists() {
+            alive = false;
+            break;
         }
-        assert!(
-            !alive,
-            "grandchild process {grandchild_pid} survived process-group timeout kill"
-        );
+        // Treat zombie state as terminated too.
+        if let Ok(stat) = fs::read_to_string(proc_dir.join("stat"))
+            && stat.contains(") Z ")
+        {
+            alive = false;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    assert!(
+        !alive,
+        "grandchild process {grandchild_pid} survived process-group timeout kill"
+    );
 
     // R2-S3: Cancelling/dropping an in-flight command future must also kill
     // the entire Unix process group (including grandchildren).
     let cancel_pid_file = dir.path().join("cancel-grandchild.pid");
+    let cancel_pid_tmp = dir.path().join("cancel-grandchild.pid.tmp");
     let cancel_script = dir.path().join("spawn-cancel-grandchild");
     fs::write(
         &cancel_script,
         format!(
-            "#!/bin/sh\nsleep 30 &\necho $! > {}\nwait\n",
+            "#!/bin/sh\nsleep 30 &\necho $! > {} && mv {} {}\nwait\n",
+            cancel_pid_tmp.display(),
+            cancel_pid_tmp.display(),
             cancel_pid_file.display()
         ),
     )
@@ -826,42 +835,42 @@ async fn tokio_command_runner_uses_empty_working_dir_and_kills_process_group_on_
     });
 
     // Wait until the grandchild PID file appears, then abort the task.
-    for _ in 0..40 {
-        if cancel_pid_file.exists()
-            && fs::read_to_string(&cancel_pid_file)
-                .ok()
-                .is_some_and(|text| !text.trim().is_empty())
+    let spawn_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut grandchild_pid = None;
+    while std::time::Instant::now() < spawn_deadline {
+        if let Ok(text) = fs::read_to_string(&cancel_pid_file)
+            && let Ok(pid) = text.trim().parse::<u32>()
         {
+            grandchild_pid = Some(pid);
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    let grandchild_pid =
+        grandchild_pid.expect("cancel grandchild PID file did not appear before deadline");
     handle.abort();
     let _ = handle.await;
 
-    if let Ok(raw_pid) = fs::read_to_string(&cancel_pid_file)
-        && let Ok(grandchild_pid) = raw_pid.trim().parse::<u32>()
-    {
-        let proc_dir = PathBuf::from(format!("/proc/{grandchild_pid}"));
-        let mut alive = true;
-        for _ in 0..20 {
-            if !proc_dir.exists() {
-                alive = false;
-                break;
-            }
-            if let Ok(stat) = fs::read_to_string(proc_dir.join("stat"))
-                && stat.contains(") Z ")
-            {
-                alive = false;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+    let proc_dir = PathBuf::from(format!("/proc/{grandchild_pid}"));
+    let cancel_reap_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut alive = true;
+    while std::time::Instant::now() < cancel_reap_deadline {
+        if !proc_dir.exists() {
+            alive = false;
+            break;
         }
-        assert!(
-            !alive,
-            "grandchild process {grandchild_pid} survived task cancellation drop"
-        );
+        if let Ok(stat) = fs::read_to_string(proc_dir.join("stat"))
+            && stat.contains(") Z ")
+        {
+            alive = false;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    assert!(
+        !alive,
+        "grandchild process {grandchild_pid} survived task cancellation drop"
+    );
 }
 
 /// S4 & S5 regression test: `apply_update` verifies SHA-256, requires actual

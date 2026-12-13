@@ -7,7 +7,8 @@
 //! object metadata. Host applications supply entity metadata and column names;
 //! this module stays free of application domain assumptions.
 //!
-//! Select the adapter backend with `orm-sqlite` or `orm-postgres`.
+//! Select the adapter backend with `orm-sqlite`, `orm-postgres` or
+//! `orm-postgres-hybrid-tls`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -34,9 +35,13 @@ use crate::{
 
 #[cfg(feature = "orm-sqlite")]
 type AdapterBackend = graphql_orm::SqliteBackend;
-#[cfg(feature = "orm-postgres")]
+#[cfg(any(feature = "orm-postgres", feature = "orm-postgres-hybrid-tls"))]
 type AdapterBackend = graphql_orm::PostgresBackend;
-#[cfg(not(any(feature = "orm-sqlite", feature = "orm-postgres")))]
+#[cfg(not(any(
+    feature = "orm-sqlite",
+    feature = "orm-postgres",
+    feature = "orm-postgres-hybrid-tls"
+)))]
 type AdapterBackend = graphql_orm::DefaultBackend;
 
 type Database = graphql_orm::db::Database<AdapterBackend>;

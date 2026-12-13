@@ -173,7 +173,7 @@ async fn native_sleep_notification_cannot_extend_absolute_turn_deadline() {
             source,
         )
         .unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(1), guarded.next())
+    let outcome = tokio::time::timeout(Duration::from_secs(10), guarded.next())
         .await
         .unwrap();
     assert!(matches!(

@@ -3,7 +3,7 @@ title: "Backup configuration and limits"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -23,8 +23,9 @@ only when implemented by the crate.
 | `orm` | No | Enables adapter traits for a host that has already selected exactly one ORM backend. |
 | `orm-sqlite` | No | Enables the SQLite ORM adapter lane. |
 | `orm-postgres` | No | Enables the PostgreSQL ORM adapter lane. |
+| `orm-postgres-hybrid-tls` | No | Enables the PostgreSQL ORM adapter lane with [hybrid post-quantum TLS](../../../docs/reference/graphql-orm/backends.md#opting-in-on-postgresql). |
 
-Do not enable both ORM backend features. The package has no cloud credential
+Enable only one ORM adapter feature. The package has no cloud credential
 configuration of its own; adapt a configured `graphql-orm-storage::BlobStore`.
 
 ## Public configuration catalogue

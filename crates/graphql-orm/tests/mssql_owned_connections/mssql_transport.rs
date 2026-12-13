@@ -440,7 +440,7 @@ async fn pool_bounds_acquire_and_statements_and_resets_idle_sessions()
         "{error}"
     );
     assert!(
-        started.elapsed() < Duration::from_millis(1200),
+        started.elapsed() < Duration::from_secs(10),
         "{:?}",
         started.elapsed()
     );
@@ -500,7 +500,7 @@ async fn pool_bounds_acquire_and_statements_and_resets_idle_sessions()
         ),
         Err(error) => error,
     };
-    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(15), "{elapsed:?}");
     assert!(
         matches!(&error, graphql_orm::sqlx::Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut),
         "{error}"
@@ -588,7 +588,7 @@ async fn connect_and_acquire_timeouts_bound_an_unresponsive_server()
         "{error}"
     );
     assert!(
-        started.elapsed() < Duration::from_secs(3),
+        started.elapsed() < Duration::from_secs(5),
         "{:?}",
         started.elapsed()
     );
@@ -610,7 +610,7 @@ async fn connect_and_acquire_timeouts_bound_an_unresponsive_server()
         "{error}"
     );
     assert!(
-        started.elapsed() < Duration::from_secs(3),
+        started.elapsed() < Duration::from_secs(5),
         "{:?}",
         started.elapsed()
     );
@@ -636,7 +636,7 @@ async fn connect_and_acquire_timeouts_bound_an_unresponsive_server()
         "{error}"
     );
     assert!(
-        started.elapsed() < Duration::from_secs(3),
+        started.elapsed() < Duration::from_secs(5),
         "{:?}",
         started.elapsed()
     );

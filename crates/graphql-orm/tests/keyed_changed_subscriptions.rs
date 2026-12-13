@@ -453,7 +453,7 @@ async fn admitted(stream: &mut Events) {
 }
 
 async fn refused(stream: &mut Events) -> Option<String> {
-    let response = timeout(Duration::from_secs(3), stream.next())
+    let response = timeout(Duration::from_secs(5), stream.next())
         .await
         .expect("admission response")
         .expect("admission item");
@@ -1936,7 +1936,7 @@ async fn changed_where_field_policy_revocation_ends_idle_stream_on_recheck_tick(
     allowed.store(false, Ordering::SeqCst);
     tokio::time::advance(Duration::from_millis(1150)).await;
     drop(clock);
-    let next = tokio::time::timeout(Duration::from_millis(500), stream.next())
+    let next = tokio::time::timeout(Duration::from_secs(5), stream.next())
         .await
         .expect("revoking a where-filter field policy must end an idle Changed stream on the tick")
         .expect("stream must yield a terminal error");

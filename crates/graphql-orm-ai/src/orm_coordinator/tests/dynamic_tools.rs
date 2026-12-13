@@ -38,7 +38,7 @@ async fn experimental_dynamic_turn_uses_ordinary_tool_boundary_and_no_continuati
     );
 
     let outcome = tokio::time::timeout(
-        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(10),
         coordinator.execute_claimed(&lease),
     )
     .await

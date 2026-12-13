@@ -3,12 +3,28 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.45.1
+
+- **No action (#1542):** Test-only release synchronizing the concurrent object
+  restore test with an explicit barrier instead of a fixed `yield_now()` loop,
+  and replacing the fixed 500 ms post-`pg_isready` sleep in the owned
+  PostgreSQL test helper with direct authenticated connection probing under a
+  deadline. No API, repository format, or runtime behavior changes.
+  - [Migration](MIGRATION.md#0450-to-0451-replace-fixed-waits-in-restore-and-postgres-test-helpers-1542).
+
+## Unreleased - 0.45.0
+
+- **No action (refs #1467):** Adds the opt-in `orm-postgres-hybrid-tls` feature, the
+  PostgreSQL adapter over `graphql-orm/postgres-hybrid-tls`. Select it instead of
+  `orm-postgres`. Repositories, formats and existing features are unchanged.
+  - [Migration](MIGRATION.md#0441-to-0450-opt-in-hybrid-post-quantum-tls-for-postgresql-1467).
 
 ## Unreleased - 0.44.1
 
