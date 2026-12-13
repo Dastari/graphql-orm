@@ -1203,22 +1203,43 @@ where
     .await;
 
     if suspend_foreign_keys {
-        sqlx::query(&format!("PRAGMA foreign_keys = {restore_foreign_keys}"))
-            .execute(lease.connection_mut())
-            .await?;
-        if owned.is_some() || live_unique {
-            let enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
-                .fetch_one(lease.connection_mut())
+        let ready_for_pragma = if clean {
+            true
+        } else {
+            lease.probe_clean().await
+        };
+        if !ready_for_pragma {
+            lease.close_now().await;
+            return final_result;
+        }
+        let restore_fk_result = async {
+            sqlx::query(&format!("PRAGMA foreign_keys = {restore_foreign_keys}"))
+                .execute(lease.connection_mut())
                 .await?;
-            if enabled != restore_foreign_keys {
-                return Err(
-                    sqlx::Error::Protocol("SQLite FK enforcement was not restored".into()).into(),
-                );
+            if owned.is_some() || live_unique {
+                let enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+                    .fetch_one(lease.connection_mut())
+                    .await?;
+                if enabled != restore_foreign_keys {
+                    return Err(RuntimeMigrationError::from(sqlx::Error::Protocol(
+                        "SQLite FK enforcement was not restored".into(),
+                    )));
+                }
+            }
+            Ok::<_, RuntimeMigrationError>(())
+        }
+        .await;
+        match restore_fk_result {
+            Ok(()) => lease.mark_clean(),
+            Err(fk_error) => {
+                lease.close_now().await;
+                return match final_result {
+                    Err(orig) => Err(orig),
+                    Ok(_) => Err(fk_error),
+                };
             }
         }
-    }
-
-    if clean {
+    } else if clean {
         lease.mark_clean();
     } else {
         lease.close_uncertain().await;

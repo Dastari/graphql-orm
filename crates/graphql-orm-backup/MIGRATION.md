@@ -3,14 +3,14 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
 
-## 0.44.1 to 0.44.2: take SQLite write locks immediately and guard cancellation in clear_restore_target (#1534)
+## 0.45.1 to 0.45.2: take SQLite write locks immediately and guard cancellation in clear_restore_target (#1534)
 
 **No action** required for callers, repositories, or existing snapshots.
 
@@ -30,7 +30,19 @@ supersedes: []
 - `OrmBackupAdapter::restore_target_is_empty` now awaits `ROLLBACK` on its
   read-only transaction before returning (on both SQLite and PostgreSQL, so on
   a stalled PostgreSQL connection the return waits for the rollback to finish
-  or time out).
+  or time out) and closes the connection if rollback fails or cancellation
+  leaves SQLx's transaction depth stuck (such as after a SQLite read I/O error).
+
+## 0.45.0 to 0.45.1: replace fixed waits in restore and Postgres test helpers (#1542)
+
+**No action** required for callers, repositories, or existing snapshots. Only
+test code changes.
+
+## 0.44.1 to 0.45.0: opt-in hybrid post-quantum TLS for PostgreSQL (#1467)
+
+**No action** required for callers, repositories, or existing snapshots. To opt in,
+replace `orm-postgres` with `orm-postgres-hybrid-tls` and follow the
+[workspace migration guide](../../MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467).
 
 ## 0.44.0 to 0.44.1: order a timing-dependent restore test (#1536)
 

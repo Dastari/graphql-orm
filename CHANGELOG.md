@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -30,9 +30,12 @@ for historical context.
   `Database::retention_transaction` (in `StateMachine` mode), sort-key rebuilds,
   and the fixed write paths now finish rolling back before returning the
   original error and share one `SqliteWriteLease` implementation that rolls back
-  in-flight `BEGIN IMMEDIATE` cancellations cleanly without closing caller-built
-  single-connection `sqlite::memory:` pools. PostgreSQL and SQL Server behaviour
-  is unchanged.
+  and probes cancelled connections via a short Tokio cleanup task (retaining the
+  pool permit until verification/close completes, preserving caller-built
+  single-connection `sqlite::memory:` pools on ordinary cancellation, and
+  closing connections when no Tokio runtime is available, the runtime shuts down
+  first, `PRAGMA foreign_keys = OFF` is active, or SQLx's transaction depth is
+  stuck). PostgreSQL and SQL Server behaviour is unchanged.
 
   [Migration](MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-search-migration-and-write-transactions-1554)
 
@@ -93,6 +96,46 @@ for historical context.
   returned.
 
   [Migration](MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+
+## Unreleased - 0.330.2
+
+- **No action (refs #1542):** Replaces fixed waits, short timeouts, tight
+  wall-clock assertions, and a bind-then-drop router port helper in
+  `graphql-orm` tests with explicit signals, paused virtual clocks, bounded
+  polling, direct listener handoff, and generous bounds so tests stay
+  deterministic on busy runners. Version bump to `graphql-orm` /
+  `graphql-orm-macros` `0.330.2` for the changed packaged tests; no API, SDL,
+  schema or behavior change.
+  - [Migration](MIGRATION.md#03302-replace-fixed-waits-and-tight-timeouts-in-orm-tests-1542).
+
+## Unreleased - 0.330.1
+
+- **No action, unless the application builds its own `PgPool` with
+  `sslmode=verify-ca` (fixes #1545):** PostgreSQL connections with
+  `sslmode=verify-ca` no longer panic in a build that contains both the rustls
+  `ring` and `aws-lc-rs` providers. For that mode, the ORM's connect functions now
+  install `ring` as rustls's process-wide provider with the `postgres` feature, as
+  they do `aws-lc-rs` with `postgres-hybrid-tls`, and only if the process has none.
+  A provider that the application installed stays. Other `sslmode` values and all
+  certificate checks are unchanged. The `postgres` feature now depends on `rustls`
+  directly; it adds no crate, provider or rustls feature to the build.
+  [Migration](MIGRATION.md#03301-postgresql-sslmodeverify-ca-with-two-rustls-providers-1545)
+
+## Unreleased - 0.330.0
+
+- **No action (refs #1467):** Adds the opt-in `postgres-hybrid-tls` feature:
+  the `postgres` backend with SQLx's `aws-lc-rs` TLS provider, which offers the
+  hybrid post-quantum group `X25519MLKEM768` first and falls back to classical key
+  exchange. Certificate, host name and `sslmode` handling and TLS versions are the
+  same with both selections. SQLx prefers `ring` when any crate in the build
+  enables it, so a build with both `postgres` and `postgres-hybrid-tls` fails, and
+  the ORM's connect functions refuse a build whose SQLx does not offer the hybrid
+  group first. `db::verify_postgres_hybrid_tls()` makes the same check for pools
+  that the application builds. `graphql-orm-ai` 0.411.0,
+  `graphql-orm-ai-harnesses` 0.9.0 and `graphql-orm-backup` 0.45.0 forward the
+  selection. Default features and existing selections keep their dependencies. SQL
+  Server connections are unchanged.
+  [Migration](MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467)
 
 ## Unreleased - 0.328.0
 

@@ -745,6 +745,7 @@ dependencies = [
  "graphql-orm-macros",
  "graphql-orm-operation-catalog",
  "rust_decimal",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

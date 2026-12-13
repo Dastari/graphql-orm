@@ -3,7 +3,7 @@ title: "Microsoft SQL Server Backend"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -318,9 +318,11 @@ any process-installed `CryptoProvider::install_default()`), pulling no
 
 `graphql-orm` does not configure or guarantee hybrid post-quantum
 `X25519MLKEM768` key exchange on either SQL Server TLS feature: `mssql-rustls`
-is `ring`-only (`ring` has no ML-KEM, so it uses classical key exchange only),
-and `mssql` leaves group selection to the platform TLS library (neither
-configured nor tested for `X25519MLKEM768`). See
+uses `ring` by default (`ring` has no ML-KEM, so it uses classical key exchange
+only), and `mssql` leaves group selection to the platform TLS library (neither
+configured nor tested for `X25519MLKEM768`). The PostgreSQL opt-in
+`postgres-hybrid-tls` does not cover SQL Server; that work is tracked in
+[#1467](https://github.com/Dastari/graphql-orm/issues/1467). See
 [Database client TLS and post-quantum key exchange](backends.md#database-client-tls-and-post-quantum-key-exchange).
 
 ### Transport security

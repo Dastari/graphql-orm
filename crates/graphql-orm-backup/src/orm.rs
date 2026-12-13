@@ -7,7 +7,8 @@
 //! object metadata. Host applications supply entity metadata and column names;
 //! this module stays free of application domain assumptions.
 //!
-//! Select the adapter backend with `orm-sqlite` or `orm-postgres`.
+//! Select the adapter backend with `orm-sqlite`, `orm-postgres` or
+//! `orm-postgres-hybrid-tls`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -34,9 +35,13 @@ use crate::{
 
 #[cfg(feature = "orm-sqlite")]
 type AdapterBackend = graphql_orm::SqliteBackend;
-#[cfg(feature = "orm-postgres")]
+#[cfg(any(feature = "orm-postgres", feature = "orm-postgres-hybrid-tls"))]
 type AdapterBackend = graphql_orm::PostgresBackend;
-#[cfg(not(any(feature = "orm-sqlite", feature = "orm-postgres")))]
+#[cfg(not(any(
+    feature = "orm-sqlite",
+    feature = "orm-postgres",
+    feature = "orm-postgres-hybrid-tls"
+)))]
 type AdapterBackend = graphql_orm::DefaultBackend;
 
 type Database = graphql_orm::db::Database<AdapterBackend>;
@@ -465,8 +470,9 @@ impl OrmBackupAdapter {
             lease.finished = true;
         } else if let Some(connection) = lease.connection.take() {
             // Never return a connection with foreign keys disabled or an
-            // uncertain transaction state to the pool.
-            let _ = connection.detach().close().await;
+            // uncertain transaction state to the pool. `close()` retains the
+            // pool permit until closing finishes.
+            let _ = connection.close().await;
         }
 
         cleared?;
@@ -525,40 +531,154 @@ impl GraphqlOrmBackupAdapter for OrmBackupAdapter {
     }
 
     async fn restore_target_is_empty(&self) -> Result<bool, BackupError> {
-        self.ensure_backup_restore_allowed()?;
-        let mut tx = self
-            .database
-            .pool()
-            .begin()
-            .await
-            .map_err(database_error("begin target preflight"))?;
-        let result = async {
-            if AdapterBackend::DIALECT == DatabaseBackend::Postgres {
-                graphql_orm::sqlx::query("SET LOCAL row_security = off")
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(database_error("disable filtered target reads"))?;
-            }
-            for descriptor in self.descriptors()? {
-                let sql = format!(
-                    "SELECT 1 FROM {} LIMIT 1",
-                    quote_table_identifier(&descriptor.table_name)
-                );
-                let row = graphql_orm::sqlx::query(&sql)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(database_error(&format!(
-                        "check emptiness of table {}",
-                        descriptor.table_name
-                    )))?;
-                if row.is_some() {
-                    return Ok(false);
+        use graphql_orm::sqlx::{Connection as _, TransactionManager as _};
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum PreflightState {
+            NotBegun,
+            Begun,
+            Finished,
+        }
+
+        struct PreflightLease<DB: graphql_orm::sqlx::Database> {
+            connection: Option<graphql_orm::sqlx::pool::PoolConnection<DB>>,
+            state: PreflightState,
+        }
+
+        impl<DB: graphql_orm::sqlx::Database> Drop for PreflightLease<DB> {
+            fn drop(&mut self) {
+                match self.state {
+                    PreflightState::Finished => {}
+                    PreflightState::NotBegun => {
+                        if let Some(connection) = self.connection.as_mut() {
+                            connection.close_on_drop();
+                        }
+                    }
+                    PreflightState::Begun => {
+                        let Some(mut connection) = self.connection.take() else {
+                            return;
+                        };
+                        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                            handle.spawn(async move {
+                                struct ProbeGuard<D: graphql_orm::sqlx::Database>(
+                                    Option<graphql_orm::sqlx::pool::PoolConnection<D>>,
+                                );
+                                impl<D: graphql_orm::sqlx::Database> Drop for ProbeGuard<D> {
+                                    fn drop(&mut self) {
+                                        if let Some(conn) = self.0.as_mut() {
+                                            conn.close_on_drop();
+                                        }
+                                    }
+                                }
+
+                                let mut guard = ProbeGuard(Some(connection));
+                                let clean = match guard.0.as_mut() {
+                                    Some(conn) => {
+                                        conn.ping().await.is_ok()
+                                            && DB::TransactionManager::get_transaction_depth(conn)
+                                                == 0
+                                    }
+                                    None => true,
+                                };
+                                if let Some(conn) = guard.0.take() {
+                                    if clean {
+                                        drop(conn);
+                                    } else {
+                                        let _ = conn.close().await;
+                                    }
+                                }
+                            });
+                        } else {
+                            connection.close_on_drop();
+                        }
+                    }
                 }
             }
-            Ok(true)
         }
-        .await;
-        let _ = tx.rollback().await;
+
+        impl<DB: graphql_orm::sqlx::Database> PreflightLease<DB> {
+            async fn begin(
+                &mut self,
+            ) -> Result<graphql_orm::sqlx::Transaction<'_, DB>, BackupError> {
+                let connection = self
+                    .connection
+                    .as_mut()
+                    .expect("preflight lease owns its connection");
+                let tx = connection
+                    .begin()
+                    .await
+                    .map_err(database_error("begin target preflight"))?;
+                self.state = PreflightState::Begun;
+                Ok(tx)
+            }
+
+            async fn close_uncertain(mut self) {
+                self.state = PreflightState::NotBegun;
+                let clean = match self.connection.as_mut() {
+                    Some(connection) => {
+                        connection.ping().await.is_ok()
+                            && DB::TransactionManager::get_transaction_depth(connection) == 0
+                    }
+                    None => true,
+                };
+                if clean {
+                    self.state = PreflightState::Finished;
+                } else if let Some(connection) = self.connection.take() {
+                    let _ = connection.close().await;
+                }
+            }
+        }
+
+        self.ensure_backup_restore_allowed()?;
+        let mut lease = PreflightLease {
+            connection: Some(
+                self.database
+                    .pool()
+                    .acquire()
+                    .await
+                    .map_err(database_error("begin target preflight"))?,
+            ),
+            state: PreflightState::NotBegun,
+        };
+        let (result, rollback_ok) = {
+            let mut tx = lease.begin().await?;
+            let result = async {
+                if AdapterBackend::DIALECT == DatabaseBackend::Postgres {
+                    graphql_orm::sqlx::query("SET LOCAL row_security = off")
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(database_error("disable filtered target reads"))?;
+                }
+                for descriptor in self.descriptors()? {
+                    let sql = format!(
+                        "SELECT 1 FROM {} LIMIT 1",
+                        quote_table_identifier(&descriptor.table_name)
+                    );
+                    let row = graphql_orm::sqlx::query(&sql)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(database_error(&format!(
+                            "check emptiness of table {}",
+                            descriptor.table_name
+                        )))?;
+                    if row.is_some() {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            .await;
+            let rollback_ok = tx.rollback().await.is_ok();
+            (result, rollback_ok)
+        };
+        if rollback_ok {
+            lease.state = PreflightState::Finished;
+        } else {
+            // Rollback failed (for example after an I/O error where SQLite ended the
+            // transaction itself while SQLx's depth stayed at 1). Probe before returning
+            // the connection and close it while holding the pool permit if still stuck.
+            lease.close_uncertain().await;
+        }
         result
     }
 

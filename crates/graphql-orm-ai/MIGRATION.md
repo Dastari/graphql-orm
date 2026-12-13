@@ -10,6 +10,19 @@ supersedes: []
 
 # Migration Guide
 
+## 0.411.0 to 0.411.1: replace fixed waits and tight timeouts in AI tests (#1542)
+
+**No action.** Only test code changes: no schema, data, GraphQL or Rust API
+change, and `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`. Workers on 0.411.0
+and 0.411.1 can run together.
+
+## 0.410.0 to 0.411.0: opt-in hybrid post-quantum TLS for PostgreSQL (#1467)
+
+**No action.** The schema module stays at `0.93.0`, and existing features keep
+their dependencies and behavior. To opt in, replace `postgres` with
+`postgres-hybrid-tls` on every `graphql-orm*` package in the build, and follow the
+[workspace migration guide](../../MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467).
+
 ## 0.408.0 to 0.410.0: SQL Server and PostgreSQL schema module test coverage (#1535)
 
 **No action.** There is no library, schema, data, GraphQL or Rust API change,

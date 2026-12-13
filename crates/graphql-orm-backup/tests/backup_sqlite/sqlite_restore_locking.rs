@@ -204,6 +204,7 @@ async fn cancelled_clear_restore_target_poll_sweep_preserves_foreign_keys_and_cl
     .unwrap();
 
     let mut cancelled_points = 0usize;
+    let mut finished = false;
     for polls in 1..100 {
         let clear_adapter = Arc::clone(&adapter);
         let outcome = CancelAfterPolls {
@@ -265,10 +266,15 @@ async fn cancelled_clear_restore_target_poll_sweep_preserves_foreign_keys_and_cl
             }
             PollOutcome::Finished(result) => {
                 result.unwrap();
+                finished = true;
                 break;
             }
         }
     }
+    assert!(
+        finished,
+        "clear poll sweep did not reach completion within 100 polls"
+    );
     assert!(
         cancelled_points >= 2,
         "clear poll sweep only observed {cancelled_points} cancellation points"
@@ -404,4 +410,215 @@ async fn raw_in_memory_refused_clear_restore_target_preserves_database_and_forei
         .await
         .unwrap();
     assert_eq!(fk_enabled, 1);
+}
+
+/// When `clear_restore_target`'s `COMMIT` fails with `SQLITE_BUSY` (for example in `DELETE`
+/// journal mode while a reader holds a shared lock), SQLx rolls the transaction back cleanly;
+/// the ping/depth probe keeps the same pooled connection open and re-enables
+/// `PRAGMA foreign_keys = ON`.
+#[tokio::test]
+async fn busy_commit_in_clear_restore_target_keeps_connection_and_reenables_foreign_keys() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("clear-busy-commit.sqlite3");
+    let url = format!("sqlite://{}?mode=rwc", db_path.display());
+    let base_options = SqliteConnectOptions::from_str(&url)
+        .unwrap()
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Delete)
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .min_connections(1)
+        .max_connections(1)
+        .connect_with(base_options.clone().busy_timeout(Duration::from_millis(50)))
+        .await
+        .unwrap();
+    let reader_pool = SqlitePoolOptions::new()
+        .min_connections(1)
+        .max_connections(1)
+        .connect_with(base_options.busy_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap();
+
+    for ddl in [
+        "CREATE TABLE clear_lock_aa_parents (id TEXT PRIMARY KEY, label TEXT NOT NULL)",
+        "CREATE TABLE clear_lock_zz_children (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES clear_lock_aa_parents(id), label TEXT NOT NULL)",
+    ] {
+        sqlx::query(ddl).execute(&pool).await.unwrap();
+    }
+    let parent_id = Uuid::new_v4().to_string();
+    let child_id = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO clear_lock_aa_parents (id, label) VALUES (?1, 'p')")
+        .bind(&parent_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO clear_lock_zz_children (id, parent_id, label) VALUES (?1, ?2, 'c')")
+        .bind(&child_id)
+        .bind(&parent_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Connection-local TEMP table: survives only if the exact same pooled connection is kept.
+    sqlx::query("CREATE TEMP TABLE clear_busy_commit_marker (id INTEGER PRIMARY KEY)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO temp.clear_busy_commit_marker (id) VALUES (1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Hold a shared read lock in DELETE mode: lets BEGIN IMMEDIATE + DELETE run, then blocks COMMIT.
+    let mut reader = reader_pool.acquire().await.unwrap();
+    sqlx::query("BEGIN").execute(&mut *reader).await.unwrap();
+    let seen: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clear_lock_aa_parents")
+        .fetch_one(&mut *reader)
+        .await
+        .unwrap();
+    assert_eq!(seen, 1);
+
+    let db = Arc::new(Database::<SqliteBackend>::new(pool.clone()));
+    let adapter = OrmBackupAdapter::new(
+        Arc::clone(&db),
+        vec![ClearLockParent::metadata(), ClearLockChild::metadata()],
+    );
+    let err = adapter
+        .clear_restore_target()
+        .await
+        .expect_err("shared read lock in DELETE mode must fail COMMIT with SQLITE_BUSY");
+    assert!(
+        err.to_string().contains("commit") || format!("{err:?}").contains("locked"),
+        "expected commit busy failure, got: {err:?}"
+    );
+
+    sqlx::query("ROLLBACK").execute(&mut *reader).await.unwrap();
+    drop(reader);
+
+    let marker_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM temp.clear_busy_commit_marker")
+        .fetch_one(&pool)
+        .await
+        .unwrap_or_else(|error| {
+            panic!("busy COMMIT in clear_restore_target closed the pooled connection: {error}");
+        });
+    assert_eq!(marker_rows, 1);
+
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(!conn.is_in_transaction());
+    let fk_enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        fk_enabled, 1,
+        "foreign keys must be re-enabled after a busy COMMIT in clear_restore_target"
+    );
+    let tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    tx.rollback().await.unwrap();
+    drop(conn);
+
+    // Rows must remain intact after the failed commit rolled back.
+    let parents: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clear_lock_aa_parents")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(parents, 1);
+
+    reader_pool.close().await;
+    pool.close().await;
+}
+
+/// If a read I/O error makes SQLite end `restore_target_is_empty`'s read transaction on its own,
+/// the explicit `ROLLBACK` fails and SQLx's transaction depth stays at 1. `restore_target_is_empty`
+/// must return the original error and close the stuck connection rather than returning it to the
+/// pool.
+#[cfg(unix)]
+#[tokio::test]
+async fn restore_target_is_empty_discards_stuck_connection_after_read_io_error() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("empty-ioerr.sqlite3");
+    let url = format!("sqlite://{}?mode=rwc", db_path.display());
+    let options = SqliteConnectOptions::from_str(&url)
+        .unwrap()
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Delete)
+        .pragma("cache_size", "1")
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .min_connections(1)
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap();
+
+    for ddl in [
+        "CREATE TABLE clear_lock_aa_parents (id TEXT PRIMARY KEY, label TEXT NOT NULL)",
+        "CREATE TABLE clear_lock_zz_children (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES clear_lock_aa_parents(id), label TEXT NOT NULL)",
+    ] {
+        sqlx::query(ddl).execute(&pool).await.unwrap();
+    }
+    let padding = "x".repeat(400);
+    let mut seed = pool.begin().await.unwrap();
+    for i in 0..200_u32 {
+        sqlx::query("INSERT INTO clear_lock_aa_parents (id, label) VALUES (?1, ?2)")
+            .bind(format!("p-{i:04}"))
+            .bind(format!("label-{i:04}-{padding}"))
+            .execute(&mut *seed)
+            .await
+            .unwrap();
+    }
+    seed.commit().await.unwrap();
+
+    // Place an unreadable/unrecoverable hot rollback journal beside the DELETE-mode database
+    // file (valid SQLite journal magic + 1 page count, truncated short) so `SELECT 1` enters
+    // hot-journal recovery and fails with `SQLITE_IOERR_SHORT_READ`, making SQLite end the
+    // transaction itself while SQLx's transaction depth stays at 1.
+    let saved_bytes = std::fs::read(&db_path).unwrap();
+    let journal_path = format!("{}-journal", db_path.display());
+    let mut hot_journal = vec![0u8; 512];
+    hot_journal[..8].copy_from_slice(&[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]);
+    hot_journal[16..20].copy_from_slice(&((saved_bytes.len() / 4096) as i32).to_be_bytes());
+    hot_journal[20..24].copy_from_slice(&512_i32.to_be_bytes());
+    hot_journal[24..28].copy_from_slice(&4096_i32.to_be_bytes());
+    std::fs::write(&journal_path, &hot_journal).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Making the directory read-only causes hot-journal unlink to fail with
+        // `SQLITE_IOERR_DELETE` (2570), which makes SQLite end the transaction itself
+        // while SQLx's transaction depth stays at 1.
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+
+    let db = Arc::new(Database::<SqliteBackend>::new(pool.clone()));
+    let adapter = OrmBackupAdapter::new(
+        Arc::clone(&db),
+        vec![ClearLockParent::metadata(), ClearLockChild::metadata()],
+    );
+    let err = graphql_orm_backup::GraphqlOrmBackupAdapter::restore_target_is_empty(&adapter)
+        .await
+        .expect_err("undeletable hot journal must fail restore_target_is_empty");
+    assert!(
+        err.to_string().contains("clear_lock_aa_parents"),
+        "expected original emptiness-check error, got: {err:?}"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700));
+    }
+    let _ = std::fs::remove_file(&journal_path);
+    std::fs::write(&db_path, &saved_bytes).unwrap();
+
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(
+        !conn.is_in_transaction(),
+        "restore_target_is_empty returned a connection with stuck transaction depth after I/O error"
+    );
+    let tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    tx.rollback().await.unwrap();
+    drop(conn);
+
+    pool.close().await;
 }

@@ -575,7 +575,7 @@ macro_rules! sqlx_backup_runtime {
             /// journal is rebuilt in one immediate transaction: existing entries are
             /// copied in `changed_at` and then insertion (`rowid`) order. The transaction
             /// guard rolls the rebuild back when a statement or the commit fails, and a
-            /// cancelled call closes its connection, which also rolls back, so the pool
+            /// cancelled call rolls back and probes or closes its connection, so the pool
             /// never hands out a connection that is still inside the upgrade.
             ///
             /// The rebuild needs the name `__graphql_orm_change_log_sequenced` for a

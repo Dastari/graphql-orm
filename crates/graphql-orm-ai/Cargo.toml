@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm-ai"
-version = "0.410.0"
+version = "0.411.1"
 edition = "2024"
 authors = ["Toby Martin <toby@dastari.net>"]
 description = "Project-agnostic AI agent runtime for graphql-orm applications"
@@ -25,6 +25,9 @@ sqlite = [
 postgres = [
   "graphql-orm/postgres",
 ]
+# PostgreSQL with hybrid post-quantum TLS. Select it instead of `postgres`;
+# build.rs turns on every `feature = "postgres"` cfg for it.
+postgres-hybrid-tls = ["graphql-orm/postgres-hybrid-tls"]
 mssql = ["_mssql", "graphql-orm/mssql"]
 mssql-rustls = ["_mssql", "graphql-orm/mssql-rustls"]
 # Internal feature for the SQL Server backend shared by both TLS selections.

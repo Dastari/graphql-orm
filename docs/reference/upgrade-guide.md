@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.0**; **`graphql-orm-macros` 0.333.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.1; **`graphql-orm-backup` 0.45.2**; `graphql-orm-ai-tool-profiles` 0.53.0; `graphql-orm-ai` 0.411.1; `graphql-orm-ai-harnesses` 0.9.1; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.4**.
 
 - **No action** (ORM/macros 0.333.0, #1554) on SQLite: managed search reset and
   backfill, SQLite migration history/apply, `rebuild_search_index`,
@@ -80,8 +80,10 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   immediately with `database is locked`; public `TransactionMode::Default` stays
   deferred for readers. Refused or failed SQLite change-journal upgrades and
   write paths finish rollback before returning errors and share one
-  `SqliteWriteLease` helper that preserves caller-built `sqlite::memory:` pools
-  across cancellation. PostgreSQL and SQL Server behaviour is unchanged.
+  `SqliteWriteLease` helper that probes cancelled connections before returning
+  them to the pool (preserving caller-built `sqlite::memory:` pools on ordinary
+  cancellation and closing unrecoverable or stuck connections). PostgreSQL and
+  SQL Server behaviour is unchanged.
   [Migration](../../MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-search-migration-and-write-transactions-1554)
 - **No action** (ORM/macros 0.332.0, #1534) on SQLite: `restore_backup_rows` and
   `import_table_rows` now take their write lock at transaction start with
@@ -95,14 +97,28 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   restore now awaits `ROLLBACK` before returning the error, while statements,
   safety checks and SQL Server behaviour are unchanged.
   [Migration](../../MIGRATION.md#03320-take-sqlite-restore-write-locks-immediately-and-finish-rollback-before-returning-1534)
-- **No action** (backup 0.44.2, #1534) on SQLite: `OrmBackupAdapter::clear_restore_target`
+- **No action** (backup 0.45.2, #1534) on SQLite: `OrmBackupAdapter::clear_restore_target`
   now opens its delete transaction with `BEGIN IMMEDIATE`, finishes rollback
   before returning errors, and closes connections that are cancelled while
   `PRAGMA foreign_keys = OFF` or whose transaction depth cannot be cleared (use
   `Database::connect_sqlite` for single-connection in-memory databases that must
   survive those cases); `restore_target_is_empty` awaits `ROLLBACK` on its
-  read-only transaction before returning on SQLite and PostgreSQL.
-  [Migration](../../crates/graphql-orm-backup/MIGRATION.md#0441-to-0442-take-sqlite-write-locks-immediately-and-guard-cancellation-in-clear_restore_target-1534)
+  read-only transaction before returning on SQLite and PostgreSQL and closes
+  the connection if rollback fails or leaves SQLx's transaction depth stuck.
+  [Migration](../../crates/graphql-orm-backup/MIGRATION.md#0451-to-0452-take-sqlite-write-locks-immediately-and-guard-cancellation-in-clear_restore_target-1534)
+- **No action** (router 0.37.4, #1551). Restores one WebSocket private-transport
+  replacement for each failure-free period of at least 60 seconds (or
+  `idleTimeoutMs`, whichever is longer), preserves safely measured
+  parsed-document sizes across contained cache-accounting panics, and removes
+  any single cache entry whose size measurement panics.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0373-to-0374-router-cache-and-panic-containment-follow-ups-1551)
+
+### workspace-2026.12.13.4
+
+Commit `220a96f6179e` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.13.4)
+
+Packages (changed in bold): **`graphql-orm` 0.331.0**; **`graphql-orm-macros` 0.331.0**; `graphql-orm-operation-catalog` 0.24.0; **`graphql-orm-storage` 0.35.1**; **`graphql-orm-backup` 0.45.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.411.1**; **`graphql-orm-ai-harnesses` 0.9.1**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.3**.
+
 - **Action needed** (ORM/macros 0.331.0, #1522) on SQLite: a read of `NULL` in a
   non-`Option` field fails with an error naming the column instead of returning a
   default value. Find the columns with `validate_against_entities`, then backfill the
@@ -118,19 +134,66 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   returns as text for another type. Runtime-schema cursors return every float exactly
   (#1546). Cursors over canonical values are unchanged.
   [Migration](../../MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+- **No action** (storage 0.35.1, backup 0.45.1, AI harnesses 0.9.1, refs #1542).
+  Test-only package bumps replacing fixed-time waits and tight fixed timeouts in
+  unit and integration tests with paused Tokio clocks, explicit signals, and
+  generous deadlines. No public API, storage layout, repository format, or
+  runtime behavior changes.
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0350-to-0351-replace-fixed-waits-and-tight-timeouts-in-tests-1542) ·
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0450-to-0451-replace-fixed-waits-in-restore-and-postgres-test-helpers-1542) ·
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#090-to-091-replace-tight-timeouts-and-short-polling-windows-in-tests-1542)
+- **No action** (ORM/macros 0.330.2, AI 0.411.1, router 0.37.3, refs #1542).
+  Replaces fixed waits, short timeouts, tight wall-clock assertions, and
+  freed-port reuse assumptions in ORM, AI, and router tests with explicit
+  signals, paused virtual clocks, bounded polling, and generous bounds. Test
+  changes only; no API, SDL, schema, configuration or runtime behavior change.
+  [ORM migration](../../MIGRATION.md#03302-replace-fixed-waits-and-tight-timeouts-in-orm-tests-1542) ·
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#04110-to-04111-replace-fixed-waits-and-tight-timeouts-in-ai-tests-1542) ·
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0372-to-0373-replace-fixed-waits-tight-timeouts-and-port-reuse-checks-in-router-tests-1542)
+- **No action** (ORM/macros 0.330.1, #1545). PostgreSQL connections with
+  `sslmode=verify-ca` no longer panic when the build contains both the rustls
+  `ring` and `aws-lc-rs` providers. The ORM's connect functions install `ring` for
+  that mode if the process has no provider; one that you installed stays. If you
+  build the `PgPool` yourself with that mode, or HTTPS clients in the same process
+  must keep hybrid key exchange, install a provider at startup.
+  [Migration](../../MIGRATION.md#03301-postgresql-sslmodeverify-ca-with-two-rustls-providers-1545)
+- **No action** (ORM/macros 0.330.0, AI 0.411.0, AI harnesses 0.9.0, backup
+  0.45.0, refs #1467). PostgreSQL connections can opt in to hybrid post-quantum
+  TLS key exchange (`X25519MLKEM768`) with `postgres-hybrid-tls` instead of
+  `postgres`, and with `orm-postgres-hybrid-tls` in the backup package. Existing
+  feature selections keep their dependencies and behavior. Before you opt in,
+  change every crate that enables `postgres` or a SQLx `ring` feature: the two
+  selections together fail the build, and the ORM refuses to connect if SQLx
+  would still use `ring`. The server needs PostgreSQL 18 with `X25519MLKEM768`
+  first in `ssl_groups`; others connect with classical key exchange. SQL Server is
+  unchanged.
+  [Migration](../../MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467)
+
+### workspace-2026.12.13.3
+
+Commit `2156be18e660` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.13.3)
+
+Packages (changed in bold): `graphql-orm` 0.328.0; `graphql-orm-macros` 0.328.0; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.1; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.410.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.2**.
+
 - **No action** (router 0.37.2, #1538). Bounds the memory for cached operations
   by size, and contains an unexpected panic to the request or WebSocket operation
   that caused it. The router now closes the HTTP connection when it answers before
   it has read the request body; HTTP clients open a new one. No API, configuration
   or message-format change. Upgrading is recommended for every router deployment.
   [Migration](../../crates/graphql-orm-router/MIGRATION.md#0371-to-0372-bound-cache-memory-and-contain-panics)
-
 - **No action** (AI 0.410.0, #1535). Test-only package bump: `tests/schema_module.rs`
   now passes on SQL Server by normalizing quoted identifiers and checking SQL
   Server's `NVARCHAR(MAX)` and queue-index contracts explicitly, and both the
   PostgreSQL and SQL Server AI parity lanes now run `--test schema_module` in CI
   and release validation.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04080-to-04100-sql-server-and-postgresql-schema-module-test-coverage-1535)
+
+### workspace-2026.12.13.2
+
+Commit `7234af32cd03` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.13.2)
+
+Packages (changed in bold): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
+
 - **No action** (AI 0.408.0, #1523, #1524). A deleted session can be purged while
   its run waits on an approval or a subscription, also when its owner no longer
   resolves. A linked row that a row policy or database row security may hide from

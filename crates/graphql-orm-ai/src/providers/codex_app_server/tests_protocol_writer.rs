@@ -205,18 +205,28 @@ async fn codex_resolution_expires_while_waiting_for_the_writer_lock() {
     use tokio::io::AsyncReadExt;
 
     let (counters, process, mut actor, mut dispatch) = reference_dispatch_fixture().await;
-    dispatch.resolved.as_mut().unwrap().deadline =
-        std::time::Instant::now() + Duration::from_millis(30);
     let (transport, mut reader) = tokio::io::duplex(4096);
     let writer = AiCodexAppServerWriter::new(transport);
     let lock = writer.state.lock().await;
+    let queued = Arc::new(tokio::sync::Notify::new());
+    let queued_tx = queued.clone();
+    // Give the turn plenty of time to enter `write_turn` and queue on the
+    // writer lock before expiry, then hold the lock past the deadline.
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    dispatch.resolved.as_mut().unwrap().deadline = deadline;
     let (result, ()) = tokio::join!(
         process.with_turn_dispatch(dispatch, |dispatch| async {
+            queued_tx.notify_one();
             actor.write_turn("thread-1", dispatch, &writer).await?;
             Ok(Box::pin(stream::empty()) as ProviderEventStream)
         }),
         async {
-            tokio::time::sleep(Duration::from_millis(60)).await;
+            queued.notified().await;
+            tokio::task::yield_now().await;
+            tokio::time::sleep_until(
+                tokio::time::Instant::from_std(deadline) + Duration::from_millis(20),
+            )
+            .await;
             drop(lock);
         },
     );
@@ -292,15 +302,23 @@ async fn failed_codex_start_cannot_reuse_dispatch_but_can_encode_marker_clone() 
 async fn timed_out_codex_start_cannot_write_its_dispatch_later() {
     let (counters, process, mut actor, dispatch) = reference_dispatch_fixture().await;
     let mut saved = None;
-    let result = tokio::time::timeout(
-        Duration::from_millis(10),
-        process.with_turn_dispatch(dispatch, |dispatch| {
-            saved = Some(dispatch);
-            std::future::pending()
-        }),
-    )
-    .await;
-    assert!(result.is_err());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let entered_tx = entered.clone();
+    // Drop the start call only once the callback has captured the dispatch and
+    // is hanging. The deadline only stops a hung test run.
+    tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::select! {
+            biased;
+            _ = process.with_turn_dispatch(dispatch, |dispatch| {
+                saved = Some(dispatch);
+                entered_tx.notify_one();
+                std::future::pending()
+            }) => panic!("pending start never completes"),
+            () = entered.notified() => {}
+        }
+    })
+    .await
+    .expect("start callback captures the dispatch before cancellation");
     let writer = AiCodexAppServerWriter::new(tokio::io::sink());
     assert!(matches!(
         actor.write_turn("thread-1", saved.unwrap(), &writer).await,

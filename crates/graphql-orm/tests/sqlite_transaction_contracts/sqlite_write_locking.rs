@@ -133,6 +133,7 @@ struct LockFileDb {
     path: PathBuf,
     db: Database<SqliteBackend>,
     holder_pool: sqlx::SqlitePool,
+    short_busy_pool: sqlx::SqlitePool,
     zero_timeout_pool: sqlx::SqlitePool,
 }
 
@@ -170,6 +171,16 @@ impl LockFileDb {
             .connect_with(base_options.clone())
             .await
             .unwrap();
+        let short_busy_pool = SqlitePoolOptions::new()
+            .min_connections(1)
+            .max_connections(1)
+            .connect_with(
+                base_options
+                    .clone()
+                    .busy_timeout(Duration::from_millis(100)),
+            )
+            .await
+            .unwrap();
         let zero_timeout_pool = SqlitePoolOptions::new()
             .min_connections(1)
             .max_connections(1)
@@ -186,6 +197,7 @@ impl LockFileDb {
             path,
             db,
             holder_pool,
+            short_busy_pool,
             zero_timeout_pool,
         }
     }
@@ -293,7 +305,11 @@ async fn sqlite_ensure_migration_history_table_waits_for_concurrent_writer_lock(
 
         let finished_early = tokio::select! {
             result = &mut task => Some(result.unwrap()),
-            _ = tokio::time::sleep(Duration::from_millis(100)) => None,
+            busy = target.short_busy_pool.begin_with("BEGIN IMMEDIATE") => {
+                let err = busy.expect_err("holder must still own the SQLite write lock");
+                assert!(is_sqlite_busy(&err), "expected SQLITE_BUSY from probe, got {err}");
+                None
+            }
         };
         if let Some(result) = finished_early {
             let _ = holder.rollback().await;
@@ -358,7 +374,11 @@ async fn sqlite_legacy_migration_apply_waits_for_concurrent_writer_lock() {
 
         let finished_early = tokio::select! {
             result = &mut task => Some(result.unwrap()),
-            _ = tokio::time::sleep(Duration::from_millis(100)) => None,
+            busy = target.short_busy_pool.begin_with("BEGIN IMMEDIATE") => {
+                let err = busy.expect_err("holder must still own the SQLite write lock");
+                assert!(is_sqlite_busy(&err), "expected SQLITE_BUSY from probe, got {err}");
+                None
+            }
         };
         if let Some(result) = finished_early {
             let _ = holder.rollback().await;
@@ -425,7 +445,11 @@ async fn sqlite_compare_and_swap_waits_for_concurrent_writer_lock() {
 
         let finished_early = tokio::select! {
             result = &mut task => Some(result.unwrap()),
-            _ = tokio::time::sleep(Duration::from_millis(100)) => None,
+            busy = target.short_busy_pool.begin_with("BEGIN IMMEDIATE") => {
+                let err = busy.expect_err("holder must still own the SQLite write lock");
+                assert!(is_sqlite_busy(&err), "expected SQLITE_BUSY from probe, got {err}");
+                None
+            }
         };
         if let Some(result) = finished_early {
             let _ = holder.rollback().await;
@@ -521,7 +545,11 @@ async fn sqlite_composite_key_mutations_wait_for_concurrent_writer_lock() {
 
             let finished_early = tokio::select! {
                 result = &mut task => Some(result.unwrap()),
-                _ = tokio::time::sleep(Duration::from_millis(100)) => None,
+                busy = target.short_busy_pool.begin_with("BEGIN IMMEDIATE") => {
+                    let err = busy.expect_err("holder must still own the SQLite write lock");
+                    assert!(is_sqlite_busy(&err), "expected SQLITE_BUSY from probe, got {err}");
+                    None
+                }
             };
             if let Some(result) = finished_early {
                 let _ = holder.rollback().await;
@@ -574,7 +602,11 @@ async fn sqlite_rebuild_search_index_waits_for_concurrent_writer_lock() {
 
         let finished_early = tokio::select! {
             result = &mut task => Some(result.unwrap()),
-            _ = tokio::time::sleep(Duration::from_millis(100)) => None,
+            busy = target.short_busy_pool.begin_with("BEGIN IMMEDIATE") => {
+                let err = busy.expect_err("holder must still own the SQLite write lock");
+                assert!(is_sqlite_busy(&err), "expected SQLITE_BUSY from probe, got {err}");
+                None
+            }
         };
         if let Some(result) = finished_early {
             let _ = holder.rollback().await;

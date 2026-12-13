@@ -855,6 +855,7 @@ dependencies = [
  "graphql-orm-operation-catalog",
  "quick-xml",
  "rust_decimal",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

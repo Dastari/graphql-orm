@@ -3,7 +3,7 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -33,13 +33,16 @@ supersedes: []
 - Backup restore/import, SQLite change-journal upgrade, `Database::transaction` /
   `Database::retention_transaction` (`StateMachine` mode), SQLite migration
   history/apply, `rebuild_sort_keys`, and `rebuild_search_index` share a single
-  `SqliteWriteLease` helper. Dropping a cancelled future while `BEGIN IMMEDIATE`
-  is in flight queues `SqliteTransactionManager::start_rollback` so the worker
-  clears any started transaction before returning the connection to the pool,
-  preserving caller-built single-connection `sqlite::memory:` pools
-  (`Database::new(pool)`) as long as the pool disables `test_before_acquire` and
-  neither `PRAGMA foreign_keys = OFF` nor a stuck transaction depth (such as
-  `RAISE(ROLLBACK, ...)`) requires retiring the connection.
+  `SqliteWriteLease` helper. Dropping a cancelled future during or after
+  `BEGIN IMMEDIATE` queues rollback when needed and probes the connection via a
+  short Tokio cleanup task (retaining the pool permit until verification or
+  close finishes), preserving caller-built single-connection `sqlite::memory:`
+  pools (`Database::new(pool)`) across ordinary cancellation while closing the
+  connection if no Tokio runtime is available, the runtime shuts down before
+  cleanup completes, `PRAGMA foreign_keys = OFF` is active, or SQLx's
+  transaction depth is stuck (such as after `RAISE(ROLLBACK, ...)` or a full
+  database). Use `Database::connect_sqlite("sqlite::memory:")` when an in-memory
+  database must survive connection retirement in those rarer cases.
 - PostgreSQL and SQL Server isolation levels and behaviour are unchanged.
 
 ## 0.332.0: take SQLite restore write locks immediately and finish rollback before returning (#1534)
@@ -58,14 +61,16 @@ supersedes: []
   fails (for example, when a trigger rolls the transaction back).
 - **Caller-built single-connection `sqlite::memory:` pools (`Database::new(pool)`):**
   ordinary refused restores, failed commits that roll back cleanly, and
-  restores cancelled after `BEGIN IMMEDIATE` keep the pooled connection open
-  and preserve the in-memory database. In the rarer cases where the connection
-  cannot safely return to the pool—cancellation while `BEGIN IMMEDIATE` itself
-  is in flight, or a `RAISE(ROLLBACK, ...)` trigger that leaves SQLx's
-  transaction depth stuck—closing that sole connection clears the in-memory
-  database. Use `Database::connect_sqlite("sqlite::memory:")`, which retains a
-  keeper connection, when an in-memory database must survive connection
-  retirement.
+  restores cancelled after `BEGIN IMMEDIATE` on an active Tokio runtime keep
+  the pooled connection open and preserve the in-memory database. In the rarer
+  cases where the connection cannot safely return to the pool—cancellation
+  while `BEGIN IMMEDIATE` itself is in flight, cancellation outside a Tokio
+  runtime or while the runtime is shutting down, or a `RAISE(ROLLBACK, ...)`
+  trigger / full database that leaves SQLx's transaction depth stuck (including
+  when cancelled at that moment)—closing that sole connection clears the
+  in-memory database. Use `Database::connect_sqlite("sqlite::memory:")`, which
+  retains a keeper connection, when an in-memory database must survive
+  connection retirement.
 - `RestoreMode::DryRun` stays free of writes and takes no database lock.
 - On PostgreSQL, a refused or failed restore now awaits `ROLLBACK` before
   returning the error, so on a stalled connection the original error arrives
@@ -158,6 +163,76 @@ WHERE DATA_TYPE IN ('varchar', 'char')
 
 Declare `#[graphql_orm(mssql_type = "VARCHAR(n)")]` (or `"CHAR(n)"`) on those that a
 keyset orders by.
+
+## 0.330.2: replace fixed waits and tight timeouts in ORM tests (#1542)
+
+**No action** in `graphql-orm` / `graphql-orm-macros` `0.330.2`. Only test code
+changes: no API, SDL, schema, dependency or runtime behavior changes, and no
+database or AI schema-module migration is needed.
+
+## 0.330.1: PostgreSQL `sslmode=verify-ca` with two rustls providers (#1545)
+
+**No action** if the ORM opens your PostgreSQL connections, or if you do not use
+`sslmode=verify-ca`. No API, SDL, schema or database migration is involved.
+
+For `sslmode=verify-ca`, SQLx verifies certificates with rustls's process-wide
+provider. A build with both `ring` and `aws-lc-rs`, for example the `postgres`
+feature beside an HTTPS client, panicked there unless the application had installed
+a provider. `Database::connect_postgres` and `connect_postgres_with_options` now
+install the provider of the selected PostgreSQL feature, `ring` for `postgres`, if
+the process has none. Certificate checks are unchanged.
+
+If your application installs a provider itself, it must do so before the first
+connect: during or after a `verify-ca` connect, `install_default()` can return an
+error, so `install_default().expect(..)` can panic. Install one at startup if:
+
+- your application builds its own `PgPool` with `sslmode=verify-ca`. That pool
+  connects before the ORM sees it, so the panic remains possible; or
+- HTTPS clients in the same process must keep hybrid post-quantum key exchange.
+  Clients that follow the process-wide provider, such as the AI provider and
+  router clients, use `ring` when they are created after such a connection.
+
+```rust,ignore
+rustls::crypto::aws_lc_rs::default_provider()
+    .install_default()
+    .expect("no other rustls provider is installed yet");
+```
+
+See [two rustls providers](docs/reference/graphql-orm/backends.md#sslmodeverify-ca-with-two-rustls-providers).
+
+## 0.330.0: opt-in hybrid post-quantum TLS for PostgreSQL (#1467)
+
+**No action.** The default features and every existing feature selection keep their
+dependencies, TLS provider and behavior. No API, SDL, schema or database migration
+is involved. `graphql-orm-ai` 0.411.0, `graphql-orm-ai-harnesses` 0.9.0 and
+`graphql-orm-backup` 0.45.0 forward the new selection.
+
+The new `postgres-hybrid-tls` feature is the `postgres` backend with SQLx's
+`aws-lc-rs` provider. It offers the hybrid post-quantum group `X25519MLKEM768`
+first and falls back to classical key exchange. To opt in:
+
+1. Replace `postgres` with `postgres-hybrid-tls` on `graphql-orm`, `graphql-orm-ai`
+   and `graphql-orm-ai-harnesses`, and `orm-postgres` with
+   `orm-postgres-hybrid-tls` on `graphql-orm-backup`, in every crate of the build.
+   Both selections together fail the build.
+2. In your own `sqlx` dependency, replace `runtime-tokio-rustls` with
+   `runtime-tokio`, and remove other `tls-*` features. SQLx prefers `ring` to
+   `aws-lc-rs`, so otherwise the ORM refuses to connect with
+   `Error::Configuration`. Native TLS features replace `aws-lc-rs` and its root
+   certificates, and are refused only if the platform's library does not offer
+   the hybrid group first.
+3. If your application builds its own `PgPool`, call
+   `graphql_orm::db::verify_postgres_hybrid_tls()` at startup. The ORM only logs
+   an error when such a pool is wrapped in `Database`, and reports nothing for a
+   `PgPool` that is passed to it directly.
+4. On the server, use PostgreSQL 18 with OpenSSL 3.5 or later and put the hybrid
+   group first: `ssl_groups = 'X25519MLKEM768:X25519:prime256v1'`. Other servers
+   keep working with classical key exchange.
+
+Your own `#[cfg(feature = "postgres")]` refers to your crate's features and does
+not change. SQL Server connections are not covered; #1467 stays open for them.
+See [Database client TLS](docs/reference/graphql-orm/backends.md#database-client-tls-and-post-quantum-key-exchange)
+for verification steps and limits.
 
 ## 0.328.0: let an index supply the order of keyset reads (#1517, #1520)
 

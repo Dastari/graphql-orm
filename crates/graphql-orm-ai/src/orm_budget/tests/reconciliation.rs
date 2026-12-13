@@ -143,7 +143,24 @@ async fn reservations_still_owned_cannot_hide_a_stranded_one_from_settlement() {
         .await
         .expect("reservation should succeed");
     cancel_running_run(&fixture.database, stranded.1).await;
-    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    let stranded_created_at =
+        AiBudgetReservationRecord::find_by_id(&fixture.database, &stranded_reservation.id().0)
+            .await
+            .unwrap()
+            .unwrap()
+            .created_at;
+    // Wait until the wall clock's whole-second timestamp advances past the
+    // stranded reservation so subsequent reservations sort strictly newer.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if time::OffsetDateTime::now_utc().unix_timestamp() > stranded_created_at {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("wall-clock second should advance past stranded reservation");
     for index in 0..2 {
         let live = seed_running_run(&fixture.database, &fixture.principal, fixture.now).await;
         fixture

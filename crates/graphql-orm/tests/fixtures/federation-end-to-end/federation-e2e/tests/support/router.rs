@@ -29,15 +29,6 @@ impl Drop for RunningRouter {
     }
 }
 
-/// Picks a free loopback port by binding and releasing it.
-///
-/// The router binds by address rather than accepting a listener, so the port
-/// has to be chosen before it starts.
-fn free_port() -> SocketAddr {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("reserve a router port");
-    listener.local_addr().expect("reserved router address")
-}
-
 /// Starts the router on its own Ntex system thread.
 ///
 /// The preparation result crosses back before the server starts so a
@@ -47,7 +38,8 @@ pub(super) fn start_router(
     zones: SocketAddr,
     readings: SocketAddr,
 ) -> Result<RunningRouter, String> {
-    let address = free_port();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind a router listener");
+    let address = listener.local_addr().expect("bound router address");
     let (ready_sender, ready_receiver) = std::sync::mpsc::channel();
     let (shutdown, shutdown_signal) = tokio::sync::oneshot::channel();
     let thread = std::thread::Builder::new()
@@ -82,9 +74,12 @@ pub(super) fn start_router(
                     };
                     let _ = ready_sender.send(Ok(prepared.composition_warnings().to_vec()));
                     prepared
-                        .run_until_shutdown(async move {
-                            let _ = shutdown_signal.await;
-                        })
+                        .run_until_shutdown_with_listener(
+                            async move {
+                                let _ = shutdown_signal.await;
+                            },
+                            listener,
+                        )
                         .await
                         .expect("the router runs until it is asked to stop");
                 });
