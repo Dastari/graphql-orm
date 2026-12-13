@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.325.2 orders a timing-dependent test of an abandoned hook invocation
+by an explicit signal (#1536; no API or behavior change).
+[Migration](../../MIGRATION.md#03252-order-a-timing-dependent-hook-test-1536).
+
 Version 0.325.1 documents the current database client TLS key-exchange posture:
 `postgres` (SQLx rustls with `ring`) and `mssql-rustls` (Tiberius rustls with
 `ring`) use classical key exchange only and do not offer hybrid post-quantum
