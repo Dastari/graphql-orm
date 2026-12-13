@@ -30,8 +30,8 @@ const CLASSICAL_TLS: &str = "`postgres-hybrid-tls` is enabled, but SQLx does not
 ///
 /// `Database::connect_postgres` and `connect_postgres_with_options` make this
 /// check themselves. Call it at startup when the application builds its own
-/// `PgPool`: a pool is open before the ORM sees it, so the ORM can only log an
-/// error when such a pool is wrapped.
+/// `PgPool`: the ORM only logs an error when such a pool is wrapped in
+/// `Database`, and reports nothing when it is passed to a query directly.
 ///
 /// The check inspects the TLS `ClientHello` that SQLx produces. It opens no
 /// connection and its result is cached. It proves what this client offers, not
