@@ -169,9 +169,11 @@ impl CacheMemory {
                 () = time::sleep(UNREPORTED_MISS_INTERVAL) => false,
             };
             if self.used.swap(false, Ordering::Relaxed) || reported {
-                self.run_round(&mut sizes, async |known| {
-                    self.round(known, &shared_state, &schema_state).await
-                })
+                self.run_round(
+                    &mut sizes,
+                    |key| shared_state.parse_cache.contains_key(&key),
+                    async |known| self.round(known, &shared_state, &schema_state).await,
+                )
                 .await;
             }
             time::sleep(ROUND_INTERVAL).await;
@@ -209,11 +211,16 @@ impl CacheMemory {
     ///
     /// `work` borrows `sizes` immutably and returns the replacement map only on
     /// completion, so a panic cannot leave `sizes` half-changed. After a panic,
-    /// parsed-document entries that were already measured safely are kept
-    /// because Hive does not expose cached ASTs for re-measurement; other cache
-    /// slots are cleared and re-measured from Hive on the next round.
-    async fn run_round<F>(&self, sizes: &mut Sizes, work: F)
-    where
+    /// parsed-document entries that were already measured safely and are still
+    /// present in Hive's parse cache are kept because Hive does not expose
+    /// cached ASTs for re-measurement; evicted parsed entries and all other
+    /// cache slots are dropped.
+    async fn run_round<F>(
+        &self,
+        sizes: &mut Sizes,
+        mut parsed_still_cached: impl FnMut(u64) -> bool,
+        work: F,
+    ) where
         F: AsyncFnOnce(&Sizes) -> Sizes,
     {
         self.ingest_parsed_documents(sizes);
@@ -223,7 +230,16 @@ impl CacheMemory {
             Ok(live) => *sizes = live,
             Err(panic) => {
                 crate::containment::report("operation cache accounting", panic);
-                sizes.retain(|slot, _| matches!(slot, Slot::Parsed(_)));
+                if crate::containment::contain_now("operation cache accounting", || {
+                    sizes.retain(|slot, _| match *slot {
+                        Slot::Parsed(key) => parsed_still_cached(key),
+                        _ => false,
+                    });
+                })
+                .is_none()
+                {
+                    sizes.clear();
+                }
                 #[cfg(test)]
                 {
                     self.latest
@@ -733,28 +749,39 @@ mod tests {
     fn run_round_keeps_parsed_sizes_and_clears_other_slots_after_a_panic() {
         let cache_memory = CacheMemory::default();
         let query = Some("query Kept { hello }".to_owned());
+        let evicted_query = Some("query Evicted { hello }".to_owned());
         let document = Arc::new(parse_operation(query.as_deref().unwrap()));
         let parsed_key = parse_cache_key(&query);
+        let evicted_key = parse_cache_key(&evicted_query);
         cache_memory.document_parsed(&query, &document);
 
         let mut sizes = Sizes::from([
+            (Slot::Parsed(evicted_key), Some(2_048)),
             (Slot::Validated { runtime: 1, key: 1 }, Some(512)),
             (Slot::Normalized { runtime: 1, key: 2 }, Some(4_096)),
             (Slot::Planned { runtime: 1, key: 3 }, Some(8_192)),
         ]);
 
-        futures::executor::block_on(cache_memory.run_round(&mut sizes, async |_| {
-            panic!("synthetic size calculation failure");
-        }));
+        futures::executor::block_on(cache_memory.run_round(
+            &mut sizes,
+            |key| key == parsed_key,
+            async |_| {
+                panic!("synthetic size calculation failure");
+            },
+        ));
 
         assert!(
             matches!(sizes.get(&Slot::Parsed(parsed_key)), Some(Some(bytes)) if *bytes > 0),
             "parsed document size must survive a contained round panic: {sizes:?}"
         );
+        assert!(
+            !sizes.contains_key(&Slot::Parsed(evicted_key)),
+            "evicted parsed document sizes must be dropped on a contained panic: {sizes:?}"
+        );
         assert_eq!(
             sizes.len(),
             1,
-            "non-parsed slots must be cleared for fresh re-measurement: {sizes:?}"
+            "evicted parsed and non-parsed slots must be cleared: {sizes:?}"
         );
         assert_eq!(cache_memory.latest().panics, 1);
     }
