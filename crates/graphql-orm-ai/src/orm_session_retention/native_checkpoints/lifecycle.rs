@@ -95,7 +95,10 @@ pub(super) async fn verify_candidate_lifecycle(
                 || pending.state != "cancelled"
                 || pending.lease_generation != source.lease_generation
                 || outcome.is_some()
-                || !matches!(source_attempt.final_state.as_str(), "failed" | "cancelled")
+                || !matches!(
+                    source_attempt.final_state.as_str(),
+                    "failed" | "cancelled" | "retry_scheduled"
+                )
             {
                 return Ok(false);
             }
@@ -142,12 +145,10 @@ pub(super) async fn verify_candidate_lifecycle(
                 let Some(terminal) = attempt_outcome(tx, outcome).await? else {
                     return Ok(false);
                 };
-                if !(matches!(
+                if !matches!(
                     terminal.final_state.as_str(),
-                    "completed" | "failed" | "cancelled"
-                ) || (terminal.final_state == "retry_scheduled"
-                    && terminal.outcome_code == "checkpoint_adoption_ready"))
-                {
+                    "completed" | "failed" | "cancelled" | "retry_scheduled"
+                ) {
                     return Ok(false);
                 }
             } else if !matches!(approval.state.as_str(), "denied" | "expired" | "revoked")

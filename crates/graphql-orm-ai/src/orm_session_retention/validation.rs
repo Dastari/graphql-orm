@@ -3,6 +3,7 @@
 
 mod attachment_artifacts;
 mod attachments;
+mod checkpoint_attempt;
 mod execution;
 mod policy;
 mod session;
@@ -13,6 +14,7 @@ pub(super) use attachment_artifacts::{
 };
 pub(super) use attachments::{attachment_cleanup_pending, attachment_ready_for_metadata_delete};
 pub(crate) use attachments::{attachment_retention_cleanup_pending, validate_attachment};
+pub(super) use checkpoint_attempt::{RunFence, checkpoint_fits_attempt};
 #[cfg(all(test, feature = "sqlite"))]
 pub(super) use execution::tool_call_result_required;
 pub(super) use execution::{

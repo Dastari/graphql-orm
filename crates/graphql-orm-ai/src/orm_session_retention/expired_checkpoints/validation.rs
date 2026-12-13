@@ -178,19 +178,50 @@ async fn validate_standard_checkpoint(
         .iter()
         .filter(|call| {
             call.run_id == checkpoint.run_id
-                && call.lease_generation == checkpoint.lease_generation
+                && call_belongs_to_turn(call, checkpoint, run, &outcome)
                 && call.provider_response_id == checkpoint.provider_response_id
                 && call.budget_reservation_id == Some(budget.id)
         })
         .collect::<Vec<_>>();
     if checkpoint.checkpoint_kind == "provider_turn_persisted"
         && relevant_calls.is_empty()
+        && !turn_was_given_up_for_retry(checkpoint, &outcome, graph)
         && !validate_final_output_proof(maintenance, target, run, checkpoint, &outcome, &budget)
             .await?
     {
         return Ok(false);
     }
     validate_tool_call_graph(maintenance, target, checkpoint, &relevant_calls, graph).await
+}
+
+/// Whether the call carries the generation of the turn that requested it. An
+/// approved call that another worker resumed moves on to the next one.
+fn call_belongs_to_turn(
+    call: &AiToolCallRecord,
+    checkpoint: &AiRunCheckpointRetentionProjection,
+    run: &AiRunRecord,
+    outcome: &AiRunAttemptOutcomeRecord,
+) -> bool {
+    call.lease_generation == checkpoint.lease_generation
+        || (call.approval_id.is_some()
+            && outcome.final_state == AiRunState::WaitingApproval.as_str()
+            && checkpoint.lease_generation.checked_add(1) == Some(call.lease_generation)
+            && call.lease_generation <= run.lease_generation)
+}
+
+/// Whether the attempt ended for a retry after a turn without tool calls. No
+/// final output of that attempt can exist then, and the run is closed, so
+/// nothing can continue from the turn.
+fn turn_was_given_up_for_retry(
+    checkpoint: &AiRunCheckpointRetentionProjection,
+    outcome: &AiRunAttemptOutcomeRecord,
+    graph: &CheckpointToolGraph<'_>,
+) -> bool {
+    outcome.final_state == AiRunState::RetryScheduled.as_str()
+        && !graph.calls.iter().any(|call| {
+            call.run_id == checkpoint.run_id
+                && call.budget_reservation_id == checkpoint.budget_reservation_id
+        })
 }
 
 async fn validate_attempt_and_outcome(
@@ -251,11 +282,14 @@ async fn validate_attempt_and_outcome(
         || outcome.outcome_code.len() > 200
         || outcome.outcome_code.chars().any(char::is_control)
         || outcome.finished_at < attempt.claimed_at
-        || outcome.finished_at < checkpoint.created_at
+        || (outcome.finished_at < checkpoint.created_at
+            && checkpoint.checkpoint_kind != "subscription_wait_adopted")
         || !matches!(
             outcome_state,
             AiRunState::Queued
                 | AiRunState::RetryScheduled
+                | AiRunState::WaitingApproval
+                | AiRunState::WaitingSubscription
                 | AiRunState::RecoveryRequired
                 | AiRunState::Completed
                 | AiRunState::Failed

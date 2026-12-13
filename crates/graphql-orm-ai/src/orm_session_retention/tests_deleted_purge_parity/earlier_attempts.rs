@@ -437,6 +437,7 @@ async fn database_parity_deleted_session_with_a_restored_approval_wait_purges() 
 )]
 async fn database_parity_deleted_session_keeps_checkpoints_that_fit_no_attempt() {
     let fixture = PurgeFixture::new().await;
+    fixture.follow_wall_clock();
     let other_session = fixture.open_session().await;
     let (other_run, _) = fixture.retried_run(other_session).await;
     for case in [

@@ -8,8 +8,9 @@ use uuid::Uuid;
 use super::super::native_checkpoints;
 use super::super::support::{
     PROTECTED_RUN_CHECKPOINT_KINDS, RawCheckpointPurgeOutcome, bounded_retention_rows,
+    checkpoint_attempts,
 };
-use super::super::validation::run_state_is_retention_closed;
+use super::super::validation::{RunFence, checkpoint_fits_attempt, run_state_is_retention_closed};
 use super::context::ExpiredCheckpointLimits;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::persistence::{
@@ -117,11 +118,20 @@ async fn load_terminal_runs(
             } else {
                 current_kind_is_protected && current.assistant_message_id.is_none()
             };
+            // A checkpoint of the attempt that the run names has the run's
+            // generation. Any other one belongs to an attempt whose row must
+            // be readable: a retry, a resume or a restore came after it.
+            let attempt_is_valid = if run.attempt_id == Some(current.attempt_id) {
+                current.lease_generation == run.lease_generation
+            } else {
+                let attempts = checkpoint_attempts!(maintenance, [current]);
+                attempts.contains_key(&current.attempt_id)
+                    && checkpoint_fits_attempt(current, RunFence::from(&run), &attempts, false)
+            };
             if current.id != checkpoint_id
                 || current.run_id != run.id
                 || current.attempt_id.is_nil()
-                || run.attempt_id != Some(current.attempt_id)
-                || current.lease_generation != run.lease_generation
+                || !attempt_is_valid
                 || current.budget_reservation_id.is_none()
                 || current.checkpoint_hash.len() != 64
                 || !current_shape_is_valid
