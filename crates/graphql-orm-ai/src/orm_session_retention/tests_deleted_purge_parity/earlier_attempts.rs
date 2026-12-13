@@ -15,14 +15,14 @@ const TURN: &str = "provider_turn_persisted";
 /// SQL: retention reads them as projections, which a policy that decides them
 /// row by row refuses.
 #[derive(Clone, Default)]
-struct HiddenAttempts(HiddenRows);
+pub(super) struct HiddenAttempts(pub(super) HiddenRows);
 
 impl HiddenAttempts {
     fn hide(&self, attempt_id: Uuid) {
         self.0.hide("AiRunAttemptRecord", attempt_id);
     }
 
-    fn guard(&self, database: &Database<AiOrmBackend>) -> Database<AiOrmBackend> {
+    pub(super) fn guard(&self, database: &Database<AiOrmBackend>) -> Database<AiOrmBackend> {
         let mut database = database.clone();
         database.set_row_policy(self.clone());
         database
@@ -76,12 +76,12 @@ impl RowPolicy<AiOrmBackend> for HiddenAttempts {
 impl PurgeFixture {
     /// The database stamps checkpoints with its own clock, in whole seconds.
     /// Attempts start clearly before that time and end clearly after it.
-    fn set_clock(&self, seconds_from_now: i64) {
+    pub(super) fn set_clock(&self, seconds_from_now: i64) {
         self.clock
             .set(OffsetDateTime::now_utc() + Duration::seconds(seconds_from_now));
     }
 
-    async fn open_session(&self) -> Uuid {
+    pub(super) async fn open_session(&self) -> Uuid {
         let id = Uuid::new_v4();
         AiSessionRecord::insert(
             &self.database,
@@ -110,7 +110,7 @@ impl PurgeFixture {
     }
 
     /// Queues a run and claims it. No other run may be claimable.
-    async fn start_run(&self, session_id: Uuid) -> AiRunLease {
+    pub(super) async fn start_run(&self, session_id: Uuid) -> AiRunLease {
         self.set_clock(-2);
         AiRunRecord::insert(
             &self.database,
@@ -141,7 +141,7 @@ impl PurgeFixture {
         self.claim().await
     }
 
-    async fn claim(&self) -> AiRunLease {
+    pub(super) async fn claim(&self) -> AiRunLease {
         let lease = self
             .run_service
             .claim_next("earlier-attempts-worker")
@@ -152,7 +152,7 @@ impl PurgeFixture {
     }
 
     /// Writes one settled provider turn without tool calls.
-    async fn write_turn(&self, lease: &AiRunLease) -> (AiRunLease, Uuid) {
+    pub(super) async fn write_turn(&self, lease: &AiRunLease) -> (AiRunLease, Uuid) {
         let id = Uuid::new_v4();
         let now = self.clock.now().unix_timestamp();
         let budget = AiBudgetReservationRecord::insert(
@@ -232,7 +232,86 @@ impl PurgeFixture {
         (lease, id)
     }
 
-    async fn retry(&self, lease: &AiRunLease, code: &str) {
+    /// Writes the final answer of the turn and makes it the run's checkpoint.
+    async fn write_output(&self, lease: &AiRunLease, turn: Uuid) -> Uuid {
+        let turn = AiRunCheckpointRecord::find_by_id(&self.database, &turn)
+            .await
+            .unwrap()
+            .unwrap();
+        let budget_id = turn.budget_reservation_id.unwrap();
+        let id = Uuid::new_v4();
+        AiMessageRecord::insert(
+            &self.database,
+            CreateAiMessageRecordInput {
+                id,
+                session_id: lease.session_id().0,
+                run_id: Some(lease.run_id().0),
+                sequence: 1,
+                message_role: "assistant".to_owned(),
+                author_principal_kind: None,
+                author_subject: None,
+                client_message_id: None,
+                content_hash: None,
+                protected_preview: Some(serde_json::json!({"protection": "database_managed"})),
+                block_count: 1,
+                content_purged_at: None,
+                provider_kind: Some("local_harness".to_owned()),
+                provider_model: Some("purge-test".to_owned()),
+                completion_state: "complete".to_owned(),
+                finalized_at: Some(self.clock.now().unix_timestamp()),
+            },
+        )
+        .await
+        .unwrap();
+        AiSessionRecord::update_by_id(
+            &self.database,
+            &lease.session_id().0,
+            UpdateAiSessionRecordInput {
+                message_head: Some(1),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let checkpoint_hash = crate::orm_runs::final_output_checkpoint_hash(
+            lease.run_id(),
+            lease.attempt_id(),
+            lease.lease_generation(),
+            id,
+            turn.provider_response_id.as_deref(),
+            budget_id,
+        );
+        AiRunCheckpointRecord::insert(
+            &self.database,
+            CreateAiRunCheckpointRecordInput {
+                id,
+                run_id: lease.run_id().0,
+                attempt_id: lease.attempt_id(),
+                lease_generation: lease.lease_generation(),
+                checkpoint_kind: "assistant_output_persisted".to_owned(),
+                provider_response_id: turn.provider_response_id,
+                budget_reservation_id: Some(budget_id),
+                assistant_message_id: Some(id),
+                protected_state: None,
+                checkpoint_hash,
+            },
+        )
+        .await
+        .unwrap();
+        AiRunRecord::update_by_id(
+            &self.database,
+            &lease.run_id().0,
+            UpdateAiRunRecordInput {
+                latest_checkpoint_id: Some(Some(id)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        id
+    }
+
+    pub(super) async fn retry(&self, lease: &AiRunLease, code: &str) {
         self.set_clock(2);
         self.run_service
             .schedule_retry(lease, Duration::ZERO, code)
@@ -240,7 +319,7 @@ impl PurgeFixture {
             .unwrap();
     }
 
-    async fn fail(&self, lease: &AiRunLease) {
+    pub(super) async fn fail(&self, lease: &AiRunLease) {
         self.set_clock(2);
         self.run_service
             .finish(
@@ -258,7 +337,7 @@ impl PurgeFixture {
     }
 
     /// A failed run whose only checkpoint is from the attempt before.
-    async fn retried_run(&self, session_id: Uuid) -> (AiRunLease, Uuid) {
+    pub(super) async fn retried_run(&self, session_id: Uuid) -> (AiRunLease, Uuid) {
         let first = self.start_run(session_id).await;
         let (first, checkpoint_id) = self.write_turn(&first).await;
         self.retry(&first, "provider_unavailable").await;
@@ -268,21 +347,21 @@ impl PurgeFixture {
         (first, checkpoint_id)
     }
 
-    async fn run(&self, id: Uuid) -> AiRunRecord {
+    pub(super) async fn run(&self, id: Uuid) -> AiRunRecord {
         AiRunRecord::find_by_id(&self.database, &id)
             .await
             .unwrap()
             .unwrap()
     }
 
-    async fn checkpoint_exists(&self, id: Uuid) -> bool {
+    pub(super) async fn checkpoint_exists(&self, id: Uuid) -> bool {
         AiRunCheckpointRecord::find_by_id(&self.database, &id)
             .await
             .unwrap()
             .is_some()
     }
 
-    async fn session_state(&self, id: Uuid) -> String {
+    pub(super) async fn session_state(&self, id: Uuid) -> String {
         AiSessionRecord::find_by_id(&self.database, &id)
             .await
             .unwrap()
@@ -290,7 +369,11 @@ impl PurgeFixture {
             .state
     }
 
-    async fn copy_checkpoint(&self, source: Uuid, change: impl FnOnce(&mut AiRunCheckpointRecord)) {
+    async fn copy_checkpoint(
+        &self,
+        source: Uuid,
+        change: impl FnOnce(&mut AiRunCheckpointRecord),
+    ) -> Uuid {
         let mut row = AiRunCheckpointRecord::find_by_id(&self.database, &source)
             .await
             .unwrap()
@@ -313,13 +396,14 @@ impl PurgeFixture {
             },
         )
         .await
-        .unwrap();
+        .unwrap()
+        .id
     }
 }
 
 /// Runs `passes` retention passes `after` the fixture's time and returns the
 /// report of the last one.
-async fn prune(
+pub(super) async fn prune(
     fixture: &PurgeFixture,
     database: &Database<AiOrmBackend>,
     after: Duration,
@@ -689,4 +773,143 @@ async fn database_parity_active_session_blocks_on_a_current_checkpoint_without_a
     assert_eq!(report.expired_run_checkpoints_deleted, 1, "{report:?}");
     assert!(!fixture.checkpoint_exists(expired).await);
     assert!(fixture.checkpoint_exists(checkpoint_id).await);
+}
+
+/// Both databases stamp a checkpoint in whole seconds. PostgreSQL rounds its
+/// clock, so that the stored time can be one second above the second in which
+/// the attempt ended. SQLite cuts the fraction off.
+const STAMPED_AHEAD: i64 = if cfg!(feature = "postgres") { 1 } else { 0 };
+
+/// A checkpoint time that only the rounding put after the end of its attempt
+/// does not keep the checkpoint. One second more still does.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "uses test-owned disposable PostgreSQL container"
+)]
+async fn database_parity_rounded_checkpoint_times_do_not_keep_a_turn() {
+    #[cfg(feature = "postgres")]
+    assert_eq!(
+        graphql_orm::sqlx::query_scalar::<_, i64>(
+            "SELECT EXTRACT(EPOCH FROM TIMESTAMPTZ '2030-01-01 00:00:00.5+00')::bigint",
+        )
+        .fetch_one(PurgeFixture::new().await.database.pool())
+        .await
+        .unwrap(),
+        1_893_456_001
+    );
+    for (with_output, ahead) in [(false, 0), (false, 1), (false, 2), (true, 1), (true, 2)] {
+        let fixture = PurgeFixture::new().await;
+        let case = format!("output: {with_output}, {ahead} s ahead");
+        let session_id = fixture.open_session().await;
+        let lease = fixture.start_run(session_id).await;
+        let (lease, turn) = fixture.write_turn(&lease).await;
+        let mut last = turn;
+        if with_output {
+            last = fixture.write_output(&lease, turn).await;
+        }
+        let stamped = AiRunCheckpointRecord::find_by_id(&fixture.database, &last)
+            .await
+            .unwrap()
+            .unwrap()
+            .created_at;
+        fixture
+            .clock
+            .set(OffsetDateTime::from_unix_timestamp(stamped - ahead).unwrap());
+        if with_output {
+            fixture
+                .run_service
+                .finish(
+                    &lease,
+                    AiRunCompletion::new(AiRunState::Completed, "completed", None, None).unwrap(),
+                )
+                .await
+                .unwrap();
+        } else {
+            fixture
+                .run_service
+                .schedule_retry(&lease, Duration::ZERO, "provider_unavailable")
+                .await
+                .unwrap();
+            let second = fixture.claim().await;
+            fixture.fail(&second).await;
+        }
+
+        let report = prune(&fixture, &fixture.database, Duration::days(2), 1).await;
+        assert_eq!(report.sessions_failed, 0, "{case}: {report:?}");
+        let kept = ahead > STAMPED_AHEAD;
+        assert_eq!(
+            report.raw_checkpoint_purges_blocked,
+            u32::from(kept),
+            "{case}: {report:?}"
+        );
+        assert_eq!(fixture.checkpoint_exists(turn).await, kept, "{case}");
+        if with_output {
+            assert!(fixture.checkpoint_exists(last).await, "{case}");
+        }
+    }
+}
+
+/// A closed run that still points at its parked approval wait keeps its own
+/// checkpoints. It does not keep those of the session's other runs.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "uses test-owned disposable PostgreSQL container"
+)]
+async fn database_parity_a_parked_approval_wait_keeps_only_its_own_checkpoints() {
+    let fixture = PurgeFixture::new().await;
+    for run_state in ["failed", "waiting_approval"] {
+        let session_id = fixture.open_session().await;
+        let lease = fixture.start_run(session_id).await;
+        let (lease, source) = fixture.write_turn(&lease).await;
+        let parked = fixture
+            .copy_checkpoint(source, |row| {
+                row.checkpoint_kind = "approval_wait_parked".to_owned();
+            })
+            .await;
+        fixture.fail(&lease).await;
+        AiRunRecord::update_by_id(
+            &fixture.database,
+            &lease.run_id().0,
+            UpdateAiRunRecordInput {
+                state: Some(run_state.to_owned()),
+                attempt_id: Some(None),
+                latest_checkpoint_id: Some(Some(parked)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let (_, expired) = fixture.retried_run(session_id).await;
+
+        let report = prune(&fixture, &fixture.database, Duration::days(2), 1).await;
+        assert_eq!(report.sessions_failed, 0, "{run_state}: {report:?}");
+        assert_eq!(
+            report.expired_run_checkpoints_deleted, 1,
+            "{run_state}: {report:?}"
+        );
+        assert!(!fixture.checkpoint_exists(expired).await, "{run_state}");
+
+        // What the closed wait keeps is still reported once nothing else is left.
+        let report = prune(&fixture, &fixture.database, Duration::days(2), 1).await;
+        assert_eq!(
+            report.raw_checkpoint_purges_blocked,
+            u32::from(run_state == "failed"),
+            "{run_state}: {report:?}"
+        );
+        assert!(fixture.checkpoint_exists(source).await, "{run_state}");
+        assert!(fixture.checkpoint_exists(parked).await, "{run_state}");
+        // Out of the way of the next case.
+        AiSessionRecord::update_by_id(
+            &fixture.database,
+            &session_id,
+            UpdateAiSessionRecordInput {
+                state: Some("deleted".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
 }

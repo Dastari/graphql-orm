@@ -41,7 +41,7 @@ impl WaitFixture {
         .with_provider_session_service(self.provider_sessions.clone())
     }
 
-    async fn waiter(&self, id: Uuid) -> AiSubscriptionWaiterRecord {
+    pub(super) async fn waiter(&self, id: Uuid) -> AiSubscriptionWaiterRecord {
         AiSubscriptionWaiterRecord::find_by_id(&self.database, &id)
             .await
             .expect("waiter lookup")
