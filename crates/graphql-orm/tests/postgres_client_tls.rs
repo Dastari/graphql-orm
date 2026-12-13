@@ -14,12 +14,18 @@ mod owned_postgres;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use graphql_orm::PostgresBackend;
 use graphql_orm::db::{ConnectionOptions, Database};
 use graphql_orm::sqlx::{self, Connection, PgConnection};
 use owned_postgres::{OwnedPostgres, POSTGRES_IMAGE};
+#[cfg(feature = "postgres-hybrid-tls")]
+use rustls::crypto::aws_lc_rs as selected;
+#[cfg(not(feature = "postgres-hybrid-tls"))]
+use rustls::crypto::ring as selected;
+use rustls::{NamedGroup, crypto::CryptoProvider};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -298,9 +304,21 @@ async fn servers_that_do_not_select_the_hybrid_group_still_connect() -> TestResu
 async fn certificate_host_name_and_sslmode_rules_hold() -> TestResult {
     let server = TlsPostgres::start("tls-trust", POSTGRES_18_IMAGE, HYBRID_SERVER).await?;
 
-    // `verify-ca` first: it must work before anything else in this process has
-    // chosen a rustls provider, also when the build contains two of them.
-    for mode in ["verify-ca", "verify-full"] {
+    // The weaker modes keep their documented meaning.
+    for (mode, version) in [
+        ("require", "TLSv1.3"),
+        ("prefer", "TLSv1.3"),
+        ("disable", "plaintext"),
+    ] {
+        let tls = format!("sslmode={mode}");
+        assert_eq!(server.connect("127.0.0.1", &tls).await?, version, "{mode}");
+    }
+
+    // `verify-ca` last: it alone needs rustls's process-wide provider, and no
+    // other mode installs one. The ORM must then do so, because rustls panics
+    // when a build contains two providers and nothing has chosen.
+    for mode in ["verify-full", "verify-ca"] {
+        assert!(CryptoProvider::get_default().is_none(), "before {mode}");
         let trusted = server.trusting(mode, "trusted.pem");
         assert_eq!(server.connect("localhost", &trusted).await?, "TLSv1.3");
         // Neither the configured certificate nor the public roots vouch for it.
@@ -317,6 +335,12 @@ async fn certificate_host_name_and_sslmode_rules_hold() -> TestResult {
             "InvalidCertificate(",
         );
     }
+    let installed = CryptoProvider::get_default().expect("installed for verify-ca");
+    assert_eq!(
+        installed.kx_groups[0].name(),
+        NamedGroup::from(PREFERRED_GROUP)
+    );
+
     // A trusted certificate for another name.
     assert_tls_refusal(
         server
@@ -324,16 +348,33 @@ async fn certificate_host_name_and_sslmode_rules_hold() -> TestResult {
             .await,
         "InvalidCertificate(NotValidForName",
     );
+    Ok(())
+}
 
-    // The weaker modes keep their documented meaning.
-    for (mode, version) in [
-        ("require", "TLSv1.3"),
-        ("prefer", "TLSv1.3"),
-        ("disable", "plaintext"),
-    ] {
-        let tls = format!("sslmode={mode}");
-        assert_eq!(server.connect("127.0.0.1", &tls).await?, version, "{mode}");
-    }
+/// A provider that the application installed stays, and `verify-ca` works with it.
+/// A process has one provider for its lifetime, so run this test alone.
+#[tokio::test]
+#[ignore = "needs a process of its own"]
+async fn a_provider_installed_by_the_application_is_kept() -> TestResult {
+    let mut provider = selected::default_provider();
+    provider.kx_groups = vec![selected::kx_group::SECP384R1];
+    provider
+        .install_default()
+        .expect("nothing installed before");
+    let installed = CryptoProvider::get_default().expect("installed");
+
+    let server = TlsPostgres::start("tls-host-provider", POSTGRES_18_IMAGE, HYBRID_SERVER).await?;
+    let trusted = server.trusting("verify-ca", "trusted.pem");
+    assert_eq!(server.connect("localhost", &trusted).await?, "TLSv1.3");
+    assert_tls_refusal(
+        server
+            .connect("localhost", &server.trusting("verify-ca", "other.pem"))
+            .await,
+        "InvalidCertificate(",
+    );
+
+    let kept = CryptoProvider::get_default().expect("still installed");
+    assert!(Arc::ptr_eq(installed, kept));
     Ok(())
 }
 

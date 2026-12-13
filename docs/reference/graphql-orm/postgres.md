@@ -20,6 +20,8 @@ provider, which negotiates classical TLS key exchange only. The opt-in `postgres
 selects `aws-lc-rs` instead and offers hybrid post-quantum `X25519MLKEM768` first. It needs a matching
 `ssl_groups` setting on PostgreSQL 18 or later. See
 [Database client TLS and post-quantum key exchange](backends.md#database-client-tls-and-post-quantum-key-exchange).
+If your application builds its own pool with `sslmode=verify-ca`, install a rustls provider at startup:
+see [two rustls providers](backends.md#sslmodeverify-ca-with-two-rustls-providers).
 
 ## Entity Attribute
 

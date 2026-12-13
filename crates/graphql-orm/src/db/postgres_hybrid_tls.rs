@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 
 use futures::FutureExt;
-use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use sqlx_core::io::ReadBuf;
 use sqlx_core::net::tls::{TlsConfig, handshake};
 use sqlx_core::net::{Socket, SocketIntoBox};
@@ -49,24 +48,6 @@ pub fn verify_postgres_hybrid_tls() -> crate::Result<()> {
     } else {
         Err(sqlx::Error::Configuration(CLASSICAL_TLS.into()))
     }
-}
-
-/// Refuse a classical build, and keep `sslmode=verify-ca` working when the
-/// graph also has rustls `ring`, for example through `mssql-rustls`.
-///
-/// For that mode alone, SQLx verifies certificates with rustls's process-wide
-/// provider. rustls installs the only compiled-in provider on first use and
-/// panics when there are two. This installs aws-lc-rs at the same point, and
-/// only if the application has not chosen a provider.
-pub(super) fn prepare(options: &PgConnectOptions) -> crate::Result<()> {
-    verify_postgres_hybrid_tls()?;
-    if matches!(options.get_ssl_mode(), PgSslMode::VerifyCa)
-        && rustls::crypto::CryptoProvider::get_default().is_none()
-    {
-        // An error means another thread installed one first, which is as good.
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    }
-    Ok(())
 }
 
 /// Log, once, that a host-built pool uses classical key exchange.

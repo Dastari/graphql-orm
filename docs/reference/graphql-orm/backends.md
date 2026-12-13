@@ -25,8 +25,10 @@ Available backend features:
 - `sqlite` - SQLite read/write/query/migration support using SQLx's SQLite
   driver and Tokio runtime; it does not activate `sqlx-postgres` or SQLx TLS
 - `postgres` - PostgreSQL read/write/query/migration support using SQLx's
-  PostgreSQL driver, Tokio runtime, and Rustls; it does not activate
-  `sqlx-sqlite`
+  PostgreSQL driver, Tokio runtime, and Rustls with `ring`; it does not activate
+  `sqlx-sqlite`. With `sslmode=verify-ca` the ORM's connect functions may install
+  `ring` process-wide, and a pool that you build needs
+  [a startup call](#sslmodeverify-ca-with-two-rustls-providers)
 - `postgres-hybrid-tls` - the `postgres` backend with hybrid post-quantum TLS key
   exchange through `aws-lc-rs`; select it
   [instead of `postgres`](#opting-in-on-postgresql)
@@ -172,14 +174,51 @@ server. Use `sslmode=verify-full` with `sslrootcert`. Hybrid key exchange protec
 recorded traffic against later decryption; server certificates and their
 signatures stay classical.
 
-**Two rustls providers in one process.** A build can contain `ring` for another
-client, such as `mssql-rustls`, without affecting PostgreSQL. With
-`sslmode=verify-ca`, SQLx verifies certificates with rustls's process-wide
-provider, and rustls panics when it has to choose between two. For that mode the
-ORM's connect functions install `aws-lc-rs` as the process-wide provider if the
-application has not installed one. Clients that use the process-wide provider,
-`mssql-rustls` among them, then use it as well. To decide yourself, or if you build
-the pool, call `CryptoProvider::install_default()` at startup.
+A build can also contain `ring` for another client, such as `mssql-rustls`,
+without affecting PostgreSQL; see the next section for `sslmode=verify-ca`.
+
+### `sslmode=verify-ca` with two rustls providers
+
+Many builds contain both rustls providers: `ring` from the `postgres` feature and
+`aws-lc-rs` from an HTTPS client. With `sslmode=verify-ca`, and only with that
+mode, SQLx verifies certificates with rustls's process-wide provider. rustls
+panics when a build has two providers and the process has not installed one.
+
+For that mode, `Database::connect_postgres` and `connect_postgres_with_options`
+install the provider of the selected feature, `ring` for `postgres` and
+`aws-lc-rs` for `postgres-hybrid-tls`, if the process has none. They never replace
+a provider that your application installed. Certificate checks are the same in both
+cases.
+
+rustls accepts one installation per process, so your application must install its
+own provider before the first connect. During or after a `verify-ca` connect,
+`install_default()` can return an error, and `install_default().expect(..)` then
+panics. Install a provider at startup in these cases:
+
+- **You build the `PgPool` yourself.** The ORM receives it after it has
+  connected, so SQLx can panic before the ORM can help.
+- **Other clients should use a different provider.** Clients that follow the
+  process-wide provider use whatever is installed when they are created. Among
+  them are `mssql-rustls`, the AI provider clients and the router's HTTP clients.
+  With `ring`, they cannot offer hybrid `X25519MLKEM768`. Installing `aws-lc-rs`
+  keeps it for them and does not change the key exchange of `postgres`, where SQLx
+  still uses `ring`.
+
+Add `rustls` 0.23 with the feature of the provider that you choose, and enable its
+`prefer-post-quantum` feature if you want `aws-lc-rs` to offer the hybrid group
+first:
+
+```rust,ignore
+// Before any database pool or HTTPS client is created.
+rustls::crypto::aws_lc_rs::default_provider()
+    .install_default()
+    .expect("no other rustls provider is installed yet");
+let pool = sqlx::PgPool::connect(&database_url).await?;
+```
+
+`rustls::crypto::ring::default_provider()` works the same way with the `ring`
+feature. Use `sslmode=verify-full` where you can: `verify-ca` does not check the
+host name.
 
 ### SQL Server
 

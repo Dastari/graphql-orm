@@ -10,6 +10,36 @@ supersedes: []
 
 # Migration Guide
 
+## 0.330.1: PostgreSQL `sslmode=verify-ca` with two rustls providers (#1545)
+
+**No action** if the ORM opens your PostgreSQL connections, or if you do not use
+`sslmode=verify-ca`. No API, SDL, schema or database migration is involved.
+
+For `sslmode=verify-ca`, SQLx verifies certificates with rustls's process-wide
+provider. A build with both `ring` and `aws-lc-rs`, for example the `postgres`
+feature beside an HTTPS client, panicked there unless the application had installed
+a provider. `Database::connect_postgres` and `connect_postgres_with_options` now
+install the provider of the selected PostgreSQL feature, `ring` for `postgres`, if
+the process has none. Certificate checks are unchanged.
+
+If your application installs a provider itself, it must do so before the first
+connect: during or after a `verify-ca` connect, `install_default()` can return an
+error, so `install_default().expect(..)` can panic. Install one at startup if:
+
+- your application builds its own `PgPool` with `sslmode=verify-ca`. That pool
+  connects before the ORM sees it, so the panic remains possible; or
+- HTTPS clients in the same process must keep hybrid post-quantum key exchange.
+  Clients that follow the process-wide provider, such as the AI provider and
+  router clients, use `ring` when they are created after such a connection.
+
+```rust,ignore
+rustls::crypto::aws_lc_rs::default_provider()
+    .install_default()
+    .expect("no other rustls provider is installed yet");
+```
+
+See [two rustls providers](docs/reference/graphql-orm/backends.md#sslmodeverify-ca-with-two-rustls-providers).
+
 ## 0.330.0: opt-in hybrid post-quantum TLS for PostgreSQL (#1467)
 
 **No action.** The default features and every existing feature selection keep their

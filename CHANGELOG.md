@@ -14,6 +14,19 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.330.1
+
+- **No action, unless the application builds its own `PgPool` with
+  `sslmode=verify-ca` (fixes #1545):** PostgreSQL connections with
+  `sslmode=verify-ca` no longer panic in a build that contains both the rustls
+  `ring` and `aws-lc-rs` providers. For that mode, the ORM's connect functions now
+  install `ring` as rustls's process-wide provider with the `postgres` feature, as
+  they do `aws-lc-rs` with `postgres-hybrid-tls`, and only if the process has none.
+  A provider that the application installed stays. Other `sslmode` values and all
+  certificate checks are unchanged. The `postgres` feature now depends on `rustls`
+  directly; it adds no crate, provider or rustls feature to the build.
+  [Migration](MIGRATION.md#03301-postgresql-sslmodeverify-ca-with-two-rustls-providers-1545)
+
 ## Unreleased - 0.330.0
 
 - **No action (refs #1467):** Adds the opt-in `postgres-hybrid-tls` feature:
