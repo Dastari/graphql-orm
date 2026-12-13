@@ -78,8 +78,7 @@ claimed nothing and a candidate failed this way. Work continues with the next
 pass after the row is readable again. Give the AI worker role access to all AI
 tables, and do not put a row policy that hides AI rows on its handle.
 
-Candidates that cannot be read keep their place, so each worker also looks
-behind them. A subscription waiter moves to the back of its queue. The
+Candidates that cannot be read stay open, so each worker also looks behind them. A subscription waiter moves to the back of its queue. The
 approved-run claim examines the oldest approvals in every call, and then up to
 three more windows of `maximum_candidate_scan` behind them. Provider cleanup
 examines one further page of parked sessions in every call. Both go on where the
@@ -103,7 +102,8 @@ expired approval does not close the run either. What is left depends on the row:
 
 On SQLite and PostgreSQL, one pass by a worker that reads every row, without a
 row policy or active row security, closes such a wait as `recovery_required`. On
-SQL Server it stays open until #1530 is fixed.
+SQL Server it stays open; #1530 will let the owner cancel it when the approval,
+the step or the checkpoint is missing.
 
 ### Known gaps
 
