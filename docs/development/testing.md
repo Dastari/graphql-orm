@@ -88,6 +88,7 @@ so their steps, timeout and toolchain cannot drift apart:
 | [`lane-ai-postgres-parity.yml`](../../.github/workflows/lane-ai-postgres-parity.yml) | Durable AI services on an owned PostgreSQL container |
 | [`lane-ai-mssql-parity.yml`](../../.github/workflows/lane-ai-mssql-parity.yml) | Durable AI services on an owned SQL Server container |
 | [`lane-ai-provider-tls.yml`](../../.github/workflows/lane-ai-provider-tls.yml) | AI provider TLS selection: the ring build's dependencies and the one-stack guard |
+| [`lane-standalone-fixtures.yml`](../../.github/workflows/lane-standalone-fixtures.yml) | Locked standalone fixtures: backup adapter backend selection, AI backup preflight end-to-end fixture, and `graphql-orm-usage` skill examples |
 
 `ci.yml` and `release.yml` keep each lane's trigger condition, dependencies and
 token permissions. The `ref` input selects the commit; release validation passes
@@ -116,6 +117,9 @@ When you change a shared lane:
   as `BASH_ENV`, can replace the commands that follow.
 - Use only the local actions listed in `LOCAL_ACTIONS`. When you change the script
   of an action that prepares the runner, update its digest there.
+- Run filtered `cargo test` commands through `scripts/run-filtered-cargo-test.sh`
+  (or `cargo nextest run` in CI without weakening `--no-tests`), so a filter that
+  matches zero tests always fails.
 
 `scripts/check-workflow-supply-chain.py` enforces the security rules for shared
 lanes and for every release lane; see the
@@ -132,8 +136,6 @@ Release validation leaves out these CI checks:
   diagnostics. The release `orm` job runs the complete default `compile_ui` suite.
 - `--lib` tests with only `sqlite` or only `postgres`. Release runs the same tests
   with `runtime-graphql` enabled as well.
-- The AI backup preflight fixture, the backup adapter selection check and the skill
-  examples in `orm-fixtures`. The release `orm` job runs the other fixtures.
 - Some Clippy, Rustdoc and `cargo check` feature combinations.
 - `fresh-consumers`, which builds storage consumers without a lockfile. It resolves
   the newest allowed dependency versions, so a new third-party release can fail it

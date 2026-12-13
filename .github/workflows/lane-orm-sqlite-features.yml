@@ -42,14 +42,14 @@ jobs:
       - name: Check explicit chrono host support on SQLite
         run: |
           cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --features chrono,time --test temporal_bind_compatibility
-          cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --features chrono,time --test sqlite_sql_and_metadata_contracts temporal_engine_compatibility::
+          ${{ inputs.ci && 'cargo nextest run' || 'scripts/run-filtered-cargo-test.sh' }} -p graphql-orm --locked --features chrono,time --test sqlite_sql_and_metadata_contracts temporal_engine_compatibility::
       # The default suite verifies the missing-feature diagnostic.
-      - run: cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --features chrono,time --test compile_ui chrono_fields_require_explicit_orm_support
+      - run: ${{ inputs.ci && 'cargo nextest run' || 'scripts/run-filtered-cargo-test.sh' }} -p graphql-orm --locked --features chrono,time --test compile_ui chrono_fields_require_explicit_orm_support
       - run: cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --features time --test time_host_fields --test implicit_timestamp_defaults
       - name: Check opt-in spatial support on SQLite
         run: |
           cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --features sqlite,spatial --test filter_spatial_and_redaction_contracts --test sqlite_sql_and_metadata_contracts --test sqlite_query_inputs --test sqlite_schema_contracts --test sqlite_missing_database
-          cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --features sqlite,spatial --test compile_ui spatial_field_ui::
+          ${{ inputs.ci && 'cargo nextest run' || 'scripts/run-filtered-cargo-test.sh' }} -p graphql-orm --locked --features sqlite,spatial --test compile_ui spatial_field_ui::
           cargo clippy -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features sqlite,spatial --all-targets -- -D warnings
           RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features sqlite,spatial --no-deps
       - name: Check change-journal writes, backups and error sanitization on SQLite
@@ -67,4 +67,4 @@ jobs:
         run: |
           unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
           cargo clippy -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib -- -D warnings
-          cargo test -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib replay_positive
+          scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib replay_positive

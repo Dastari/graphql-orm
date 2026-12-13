@@ -277,9 +277,20 @@ publication. In `release.yml` it requires:
 - `validate`, or `replay-scoped-validate` for the scoped profile, to need every job
   of its profile that does not publish. The script reads that set from the
   workflow, so it reports a new lane that is missing from `needs`;
-- the bundle and publisher jobs to need that validator;
+- the bundle and publisher jobs to need that validator, with bundle jobs limited
+  to reviewed keys (`container` and `defaults` are rejected), outputs and step
+  lists in `scripts/reviewed_release_steps.py`;
 - each publisher to verify the bundle with the exact reviewed steps before it
   attests, tags or publishes, with no other step in between;
+- `replay-scoped-integrity` and `replay-scoped-positive` to run their pinned
+  commands, and `replay-scoped-validate` to match its reviewed validation steps;
+- every non-calling workflow job to run on a reviewed GitHub-hosted runner label
+  (no `self-hosted` or custom labels);
+- `ci.yml` to keep an unfiltered `pull_request` trigger and set neither
+  `BASH_ENV` nor a default shell;
+- every filtered `cargo test` command across workflows to run through the
+  reviewed `scripts/run-filtered-cargo-test.sh` wrapper (or `cargo nextest run`
+  without weakening `--no-tests`), so a zero-test match fails closed;
 - every checkout to use `target_ref` of this repository.
 
 Many lanes run in

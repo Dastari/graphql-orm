@@ -27,6 +27,7 @@ COPIED = [
     ".github",
     "compose.yaml",
     "scripts/check-schema-export.sh",
+    "scripts/run-filtered-cargo-test.sh",
     "crates/graphql-orm-storage/tests/samba/run.sh",
 ]
 COPIED += [str(p.relative_to(ROOT)) for p in supply_chain.test_source_files(ROOT)]
@@ -255,7 +256,7 @@ default = [
 
     def test_ci_and_release_call_the_same_shared_lanes(self):
         lanes = [path.stem.removeprefix("lane-") for path in (self.root / ".github/workflows").glob("lane-*.yml")]
-        self.assertGreaterEqual(len(lanes), 11)
+        self.assertGreaterEqual(len(lanes), 12)
         for file, ci in [("ci.yml", "true"), ("release.yml", "false")]:
             workflow = supply_chain.jobs((self.root / ".github/workflows" / file).read_text())
             for name in lanes:
@@ -476,6 +477,11 @@ TOOLS_ACTION = ".github/actions/ci-rust-test-tools/action.yml"
 CASES = ".github/workflows/lane-orm-case-features.yml"
 SQLITE = ".github/workflows/lane-orm-sqlite-features.yml"
 CONTRACTS = ".github/workflows/lane-orm-backend-contracts.yml"
+STANDALONE = ".github/workflows/lane-standalone-fixtures.yml"
+FILTERED_TEST_MSG = "filtered cargo test must use scripts/run-filtered-cargo-test.sh or cargo nextest run"
+RUNNER_MSG = "runs-on must select a reviewed GitHub-hosted runner"
+BUNDLE_CHANGED = "steps differ from the reviewed bundle steps"
+SCOPED_VALIDATE_CHANGED = "replay-scoped-validate: steps differ from the reviewed scoped validation"
 NOT_RUN = "full release validation does not run "
 PROOF_START = '          test "$protection" = true\n'
 IDENTITY = "      - name: Verify the bundle artifact identity\n"
@@ -837,6 +843,151 @@ THIRD_REVIEW = [
      "          RELEASE_ID: ${{ inputs.release_id }}\n          GH_TOKEN: ${{ github.token }}\n        run: |\n"
      "          set -euo pipefail\n          git config user.name", SCOPED_FINAL),
 ]
+# Issue #1539: zero-test filters, bundle/scoped/runner/CI checker gaps and standalone fixtures.
+ISSUE_1539 = [
+    # Item 1: filtered cargo test and nextest --no-tests.
+    ("CI runs a bare filtered cargo test", CI, "orm-backends",
+     'cargo nextest run -p graphql-orm --locked --no-default-features --features "$backend" --test compile_ui chrono_fields_require_explicit_orm_support',
+     'cargo test -p graphql-orm --locked --no-default-features --features "$backend" --test compile_ui chrono_fields_require_explicit_orm_support',
+     "orm-backends: " + FILTERED_TEST_MSG),
+    ("release runs a bare filtered cargo test", RELEASE, "orm-backends",
+     "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation",
+     "cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation",
+     "orm-backends: " + FILTERED_TEST_MSG),
+    ("SQLite lane runs bare replay_positive cargo test", SQLITE, None,
+     "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib replay_positive",
+     "cargo test -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib replay_positive",
+     "orm-sqlite-features: " + FILTERED_TEST_MSG),
+    ("backend contracts lane runs bare chrono cargo test", CONTRACTS, None,
+     "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql,chrono --lib chrono",
+     "cargo test -p graphql-orm --locked --no-default-features --features mssql,chrono --lib chrono",
+     "orm-backend-contracts: " + FILTERED_TEST_MSG),
+    ("shared lane release branch runs bare filtered cargo test", CASES, None,
+     "${{ inputs.ci && 'cargo nextest run' || 'scripts/run-filtered-cargo-test.sh' }} -p graphql-orm --locked --no-default-features --features sqlite --test compile_ui record_version_ui",
+     "cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --no-default-features --features sqlite --test compile_ui record_version_ui",
+     "orm-case-features: " + FILTERED_TEST_MSG),
+    ("cargo test filters after --", RELEASE, "router", ROUTER_TEST,
+     "          cargo test -p graphql-orm-router-protocol --locked -- protocol_test\n",
+     "router: " + FILTERED_TEST_MSG),
+    ("cargo test uses --skip after --", RELEASE, "router", ROUTER_TEST,
+     "          cargo test -p graphql-orm-router-protocol --locked -- --skip slow\n",
+     "router: " + FILTERED_TEST_MSG),
+    ("cargo test with global flag before subcommand", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: cargo --locked test -p graphql-orm-router-protocol --lib foo\n",
+     "router: " + FILTERED_TEST_MSG),
+    ("nextest weakens --no-tests to pass", CI, "orm-backends",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "cargo nextest run --no-tests pass -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "orm-backends: cargo nextest run must not weaken --no-tests"),
+    ("nextest weakens --no-tests=warn", CI, "orm-backends",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "cargo nextest run --no-tests=warn -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "orm-backends: cargo nextest run must not weaken --no-tests"),
+    ("CI sets NEXTEST_NO_TESTS in workflow env", CI, None, "\nenv:\n", "\nenv:\n  NEXTEST_NO_TESTS: pass\n",
+     "CI workflow: may not set the variable NEXTEST_NO_TESTS"),
+    ("CI sets NEXTEST_NO_TESTS inline", CI, "orm-backends",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "NEXTEST_NO_TESTS=pass cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "orm-backends: may not set the variable NEXTEST_NO_TESTS"),
+    # Item 2a: bundle jobs step lists and job keys.
+    ("release-bundle sets container", RELEASE, "release-bundle", "    runs-on: ubuntu-latest\n",
+     "    runs-on: ubuntu-latest\n    container: rust@sha256:" + "a" * 64 + "\n",
+     "release-bundle: bundle may not set container"),
+    ("release-bundle sets defaults", RELEASE, "release-bundle", "    runs-on: ubuntu-latest\n",
+     "    runs-on: ubuntu-latest\n    defaults:\n      run:\n        shell: bash {0}\n",
+     "release-bundle: bundle may not set defaults"),
+    ("release-scoped-bundle sets container", RELEASE, "release-scoped-bundle", "    runs-on: ubuntu-latest\n",
+     "    runs-on: ubuntu-latest\n    container: rust@sha256:" + "a" * 64 + "\n",
+     "release-scoped-bundle: bundle may not set container"),
+    ("release-scoped-bundle sets defaults", RELEASE, "release-scoped-bundle", "    runs-on: ubuntu-latest\n",
+     "    runs-on: ubuntu-latest\n    defaults:\n      run:\n        shell: bash {0}\n",
+     "release-scoped-bundle: bundle may not set defaults"),
+    ("release-bundle restores a cache", RELEASE, "release-bundle", "      - name: Create checksums\n",
+     f"      - uses: {CACHE}\n      - name: Create checksums\n",
+     "release-bundle: " + BUNDLE_CHANGED),
+    ("release-bundle alters Create checksums", RELEASE, "release-bundle", "          sha256sum -- * > SHA256SUMS\n",
+     "          touch SHA256SUMS\n", "release-bundle: " + BUNDLE_CHANGED),
+    ("release-bundle alters outputs", RELEASE, "release-bundle",
+     "      checksums-sha256: ${{ steps.checksums.outputs.sha256 }}\n",
+     "      checksums-sha256: fixed\n",
+     "release-bundle: bundle outputs differ"),
+    ("release-scoped-bundle alters evidence step", RELEASE, "release-scoped-bundle",
+     "          python3 scripts/replay_release.py bundle",
+     "          echo scripts/replay_release.py bundle",
+     "release-scoped-bundle: " + BUNDLE_CHANGED),
+    # Item 2b: replay-scoped-integrity commands and replay-scoped-validate script.
+    ("replay-scoped-integrity drops its command", RELEASE, "replay-scoped-integrity",
+     "        run: python3 scripts/run-replay-release-positive.py metadata --output target/release-evidence/replay-scoped-integrity\n",
+     "        run: echo ok\n",
+     "replay-scoped-integrity: scoped release validation does not run"),
+    ("replay-scoped-positive drops its command", RELEASE, "replay-scoped-positive",
+     '        run: python3 scripts/run-replay-release-positive.py "${REPLAY_TOOLCHAIN}" --output "target/release-evidence/replay-scoped-${REPLAY_TOOLCHAIN}"\n',
+     "        run: echo ok\n",
+     "replay-scoped-positive: scoped release validation does not run"),
+    ("replay-scoped-validate weakens result check", RELEASE, "replay-scoped-validate",
+     "any(lane['result'] != 'success' for lane in lanes.values())",
+     "any(lane['result'] == 'failure' for lane in lanes.values())",
+     SCOPED_VALIDATE_CHANGED),
+    ("replay-scoped-validate drops a required gate from expected", RELEASE, "replay-scoped-validate",
+     "expected = {'guard', 'replay-scoped-integrity', 'replay-scoped-positive'}",
+     "expected = {'guard', 'replay-scoped-positive'}",
+     SCOPED_VALIDATE_CHANGED),
+    ("replay-scoped-validate alters bundle check", RELEASE, "replay-scoped-validate",
+     "python3 scripts/replay_release.py bundle",
+     "echo scripts/replay_release.py bundle",
+     SCOPED_VALIDATE_CHANGED),
+    # Item 2c: reject self-hosted runs-on labels.
+    ("CI job uses self-hosted runner", CI, "router", "    runs-on: ubuntu-latest\n", "    runs-on: self-hosted\n",
+     "router: " + RUNNER_MSG),
+    ("CI job uses self-hosted runner list", CI, "router", "    runs-on: ubuntu-latest\n",
+     "    runs-on: [self-hosted, linux]\n", "router: " + RUNNER_MSG),
+    ("release job uses self-hosted runner", RELEASE, "router", "    runs-on: ubuntu-latest\n",
+     "    runs-on: self-hosted\n", "router: " + RUNNER_MSG),
+    ("shared lane uses custom runner label", S3, None, "    runs-on: ubuntu-latest\n",
+     "    runs-on: custom-runner\n", "s3-security: " + RUNNER_MSG),
+    ("workflow job uses runner group mapping", ".github/workflows/fuzz.yml", "bearer-fuzz",
+     "    runs-on: ubuntu-latest\n", "    runs-on:\n      group: self-hosted-pool\n",
+     "bearer-fuzz: " + RUNNER_MSG),
+    # Item 2d: ci.yml BASH_ENV, workflow-level defaults, and pull_request trigger.
+    ("CI sets BASH_ENV at workflow level", CI, None, "\nenv:\n", "\nenv:\n  BASH_ENV: scripts/x.sh\n",
+     "CI workflow: may not set the variable BASH_ENV"),
+    ("CI sets BASH_ENV at job level", CI, "orm", "    timeout-minutes: 70\n",
+     "    timeout-minutes: 70\n    env:\n      BASH_ENV: scripts/x.sh\n",
+     "orm: may not set the variable BASH_ENV"),
+    ("CI sets BASH_ENV at step level", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n        env:\n          BASH_ENV: scripts/x.sh\n",
+     "router: may not set the variable BASH_ENV"),
+    ("CI sets BASH_ENV inline", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: BASH_ENV=scripts/x.sh cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "router: may not set the variable BASH_ENV"),
+    ("CI sets workflow-level defaults", CI, None, "\njobs:\n",
+     "\ndefaults:\n  run:\n    shell: bash {0}\n\njobs:\n",
+     "CI workflow may not set defaults"),
+    ("CI sets job-level defaults", CI, "workspace-integrity", "    timeout-minutes: 45\n",
+     "    timeout-minutes: 45\n    defaults:\n      run:\n        shell: bash {0}\n",
+     "workspace-integrity: job may not set defaults"),
+    ("CI removes pull_request trigger", CI, None, "  pull_request:\n", "",
+     "ci.yml must keep an unfiltered pull_request trigger"),
+    ("CI narrows pull_request trigger with paths", CI, None, "  pull_request:\n",
+     "  pull_request:\n    paths:\n      - README.md\n",
+     "ci.yml must keep an unfiltered pull_request trigger"),
+    # Item 3: standalone-fixtures shared lane commands.
+    ("standalone-fixtures drops backup adapter check", STANDALONE, None,
+     "        run: bash scripts/check-backup-backend-fixture.sh\n",
+     "        run: echo ok\n",
+     "standalone-fixtures: " + NOT_RUN + "bash scripts/check-backup-backend-fixture.sh"),
+    ("standalone-fixtures drops AI backup preflight test", STANDALONE, None,
+     "          cargo test --manifest-path crates/graphql-orm/tests/fixtures/ai-backup-preflight/Cargo.toml --target-dir target/fixtures --locked\n",
+     "",
+     "standalone-fixtures: " + NOT_RUN + "cargo test --manifest-path crates/graphql-orm/tests/fixtures/ai-backup-preflight/Cargo.toml"),
+    ("standalone-fixtures drops skill examples", STANDALONE, None,
+     "        run: cargo test --manifest-path skills/verify/Cargo.toml --target-dir target/fixtures --locked\n",
+     "        run: echo ok\n",
+     "standalone-fixtures: " + NOT_RUN + "cargo test --manifest-path skills/verify/Cargo.toml"),
+]
 
 
 class MutationTests(unittest.TestCase):
@@ -846,7 +997,7 @@ class MutationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory(prefix="workflow-mutations-")
         cls.root = Path(cls.directory.name)
-        for name in [".github", "scripts/check-schema-export.sh"]:
+        for name in [".github", "scripts/check-schema-export.sh", "scripts/run-filtered-cargo-test.sh"]:
             source, target = ROOT / name, cls.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(source, target) if source.is_dir() else shutil.copy2(source, target)
@@ -876,7 +1027,8 @@ class MutationTests(unittest.TestCase):
         self.assertEqual(self.messages(), [])
 
     def test_mutations_are_reported(self):
-        for label, file, job, old, new, message in REVIEW_CAUGHT + REVIEW_MISSED + VARIANTS + SECOND_REVIEW + THIRD_REVIEW:
+        for label, file, job, old, new, message in (
+                REVIEW_CAUGHT + REVIEW_MISSED + VARIANTS + SECOND_REVIEW + THIRD_REVIEW + ISSUE_1539):
             with self.subTest(label):
                 self.assertMutationReported(file, job, old, new, message)
 
@@ -956,6 +1108,68 @@ class MutationTests(unittest.TestCase):
                                  env={**os.environ, "LANE_RESULTS": json.dumps(results)})
             with self.subTest(result):
                 self.assertEqual(run.returncode, status, run.stderr)
+
+    def test_replay_scoped_validate_script_rejects_every_unsuccessful_result(self):
+        step = workflow_yaml.parse((ROOT / RELEASE).read_text())["jobs"]["replay-scoped-validate"]["steps"][1]
+        base = {"guard": {"result": "success"}, "replay-scoped-integrity": {"result": "success"},
+                "replay-scoped-positive": {"result": "success"}}
+        for label, results, status in [
+            ("all success", base, 0),
+            ("integrity failure", {**base, "replay-scoped-integrity": {"result": "failure"}}, 1),
+            ("positive skipped", {**base, "replay-scoped-positive": {"result": "skipped"}}, 1),
+            ("positive cancelled", {**base, "replay-scoped-positive": {"result": "cancelled"}}, 1),
+            ("missing lane", {"guard": {"result": "success"}, "replay-scoped-positive": {"result": "success"}}, 1),
+        ]:
+            run = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True,
+                                 env={**os.environ, "LANE_RESULTS": json.dumps(results)})
+            with self.subTest(label):
+                self.assertEqual(run.returncode, status, run.stderr)
+
+    def test_every_scoped_lane_command_is_required(self):
+        for lane, commands in supply_chain.SCOPED_LANE_COMMANDS.items():
+            self.assertTrue(commands, lane)
+            for command in commands:
+                with self.subTest(lane=lane, command=command), unittest.mock.patch.dict(
+                        supply_chain.SCOPED_LANE_COMMANDS, {lane: [command + " --changed"]}):
+                    self.assertTrue(any(f"{lane}: scoped release validation does not run {command} --changed"
+                                        in found for found in self.messages()))
+
+    def test_a_changed_filtered_test_wrapper_reports_its_new_digest(self):
+        path = self.root / supply_chain.FILTERED_TEST_SCRIPT
+        original = path.read_bytes()
+        modified = original + b"# altered\n"
+        digest = hashlib.sha256(modified).hexdigest()
+        path.write_bytes(modified)
+        try:
+            self.assertTrue(any(f"FILTERED_TEST_SCRIPT_SHA256 in scripts/check-workflow-supply-chain.py to {digest}"
+                                in found for found in self.messages()))
+        finally:
+            path.write_bytes(original)
+
+    def test_filtered_cargo_test_wrapper_fails_on_zero_tests(self):
+        wrapper = ROOT / supply_chain.FILTERED_TEST_SCRIPT
+        with tempfile.TemporaryDirectory(prefix="filtered-cargo-test-") as directory:
+            binary = Path(directory) / "bin"
+            binary.mkdir()
+            cargo = binary / "cargo"
+            cargo.write_text('#!/bin/bash\nprintf "%b" "${STUB_OUT:-}"\nexit "${STUB_EXIT:-0}"\n')
+            cargo.chmod(0o755)
+            base_env = {**os.environ, "PATH": str(binary) + ":" + os.environ["PATH"]}
+            empty = subprocess.run([str(wrapper)], capture_output=True, env=base_env)
+            self.assertEqual(empty.returncode, 2)
+            for label, output, exit_code, expected in [
+                ("zero passed", "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out\n", "0", 1),
+                ("zero passed with ignored", "running 1 test\ntest a ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored\n", "0", 1),
+                ("no summary line", "   Compiling example v0.1.0\n", "0", 1),
+                ("one passed", "running 1 test\ntest a ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored\n", "0", 0),
+                ("ansi colored summary", "\\033[32mtest result: ok. 2 passed; 0 failed; 0 ignored\\033[0m\n", "0", 0),
+                ("cargo failure propagates", "test result: ok. 1 passed; 0 failed;\n", "101", 101),
+            ]:
+                with self.subTest(label):
+                    run = subprocess.run([str(wrapper), "-p", "example", "--lib", "foo"],
+                                         capture_output=True, text=True,
+                                         env={**base_env, "STUB_OUT": output, "STUB_EXIT": exit_code})
+                    self.assertEqual(run.returncode, expected, run.stderr)
 
     def test_commands_that_can_hide_a_failure(self):
         for script in ["cargo test || true", "cargo test ||\n  true", "cargo test \\\n  || :", "cargo test; true",

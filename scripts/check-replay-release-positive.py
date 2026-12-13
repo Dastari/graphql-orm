@@ -102,7 +102,7 @@ ORM_JOBS = ["orm", "orm-runtime-graphql", "orm-backends"]
 # counterpart; the scoped verification record lists them as unexecuted (#494).
 ADDED_FULL_JOBS = ["schema-export", "dependency-audit", "owned-postgres-complete", "ai-harnesses",
                    "orm-sqlite-features", "orm-backend-contracts", "orm-case-features",
-                   "ai-mssql-parity", "ai-provider-tls"]
+                   "ai-mssql-parity", "ai-provider-tls", "standalone-fixtures"]
 # Reviewed changes to qualified lanes: (current text, qualified text). Each entry
 # adds verification or renames a test target; none removes a qualified command.
 REVIEWED_LANE_CHANGES = {
@@ -307,7 +307,8 @@ def check_orm_split(old, new):
     expected += [
         'cargo test -p graphql-orm --locked --no-default-features --features postgres --test postgres_rls --test postgres_rls_drift -- --include-ignored --test-threads=1',
         'cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal --test postgres_rls_coverage --test postgres_change_journal_paths --test dependent_delete_repro -- --include-ignored --test-threads=1',
-        'cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation -- --include-ignored --test-threads=1',
+        # Fail closed if the filtered catalog_read_cancellation test matches nothing (#1539).
+        'scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation -- --include-ignored --test-threads=1',
     ]
     # The naming features became build variables (#508): the same test under
     # the same PascalCase-field, snake_case-argument contract.
