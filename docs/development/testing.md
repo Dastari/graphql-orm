@@ -551,11 +551,11 @@ container and an owned SQL Server container.
 authorized page regressions (`authorized_page_context_binding`) on SQLite,
 PostgreSQL and SQL Server. The `postgres` lane includes the same test binary.
 `scripts/run-owned-database-lanes.sh keyset-index-order` runs
-`keyset_index_order`, `keyset_cursor_equality` and `null_column_decode` on SQLite, an owned PostgreSQL container and an owned SQL
-Server container: keyset pages against a fully null-ranked reference, cursors
+`keyset_index_order`, `keyset_cursor_equality` and `null_column_decode` on SQLite, an
+owned PostgreSQL container and an owned SQL Server container: keyset pages against a fully null-ranked reference, cursors
 issued by an earlier version, rows deleted between pages, `NULL` in a column
 declared `NOT NULL`, cross-backend `NULL` decoding for non-`Option` columns,
-cursor/stored value equality across types and collations, the single statement
+complete traversals over every stored form, collation and code page, the single statement
 of a page without a cursor, the existence query of a page with one, row-level
 security on PostgreSQL, the exact SQL difference, the plan and rows read that
 a matching index gives for first and deep pages, and on PostgreSQL the plan of

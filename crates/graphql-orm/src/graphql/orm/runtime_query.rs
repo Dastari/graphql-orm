@@ -14,6 +14,7 @@ use super::{
     RuntimeRecord, RuntimeRecordError, RuntimeRelationHandle, RuntimeRowDecoder, RuntimeValue,
     RuntimeValueKind, SchemaFingerprint, SqlDialect, SqlValue, ValidatedRuntimeSchema,
 };
+use crate::graphql::pagination::exact_float;
 
 mod checked;
 pub use checked::*;
@@ -1633,12 +1634,85 @@ impl ValidatedRuntimeSchema {
     }
 }
 
+/// The values of a runtime cursor as [`RuntimeValue`] writes them, except that a float
+/// which JSON would not return exactly is text. See [`exact_float`].
+pub(crate) mod cursor_values {
+    use super::{RuntimeValue, exact_float};
+    use crate::graphql::orm::RuntimeFloat;
+    use serde::de::Error;
+
+    struct Written<'a>(&'a RuntimeValue);
+    impl serde::Serialize for Written<'_> {
+        fn serialize<S: serde::Serializer>(&self, output: S) -> Result<S::Ok, S::Error> {
+            if let RuntimeValue::Float(value) = self.0
+                && let Some(text) = exact_float::text(value.get())
+            {
+                return output.serialize_newtype_variant("RuntimeValue", 3, "float", &text);
+            }
+            self.0.serialize(output)
+        }
+    }
+
+    pub(crate) fn serialize<S: serde::Serializer>(
+        values: &[RuntimeValue],
+        output: S,
+    ) -> Result<S::Ok, S::Error> {
+        output.collect_seq(values.iter().map(Written))
+    }
+
+    pub(crate) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        input: D,
+    ) -> Result<Vec<RuntimeValue>, D::Error> {
+        let values = <Vec<serde_json::Value> as serde::Deserialize>::deserialize(input)?;
+        values
+            .into_iter()
+            .map(
+                |value| match value.get("float").filter(|float| float.is_string()) {
+                    Some(float) => exact_float::read(float)
+                        .and_then(|float| RuntimeFloat::new(float).ok())
+                        .map(RuntimeValue::Float)
+                        .ok_or_else(|| D::Error::custom("expected a finite number")),
+                    None => serde_json::from_value(value).map_err(D::Error::custom),
+                },
+            )
+            .collect()
+    }
+}
+
+/// [`exact_float`] for the relevance of a ranked search.
+mod cursor_score {
+    use super::exact_float;
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        score: &Option<f64>,
+        output: S,
+    ) -> Result<S::Ok, S::Error> {
+        match score {
+            Some(score) => exact_float::serialize(score, output),
+            None => output.serialize_none(),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        input: D,
+    ) -> Result<Option<f64>, D::Error> {
+        let score = <Option<serde_json::Value> as serde::Deserialize>::deserialize(input)?;
+        score
+            .map(|score| {
+                exact_float::read(&score)
+                    .ok_or_else(|| serde::de::Error::custom("expected a number"))
+            })
+            .transpose()
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct CursorEnvelope {
     version: u8,
     schema: SchemaFingerprint,
     collection: CollectionId,
     order: Vec<(FieldId, RuntimeOrderDirection, RuntimeNullPlacement)>,
+    #[serde(with = "cursor_values")]
     values: Vec<RuntimeValue>,
     checksum: String,
     /// Digest of the search the cursor belongs to; absent without a search, so
@@ -1646,7 +1720,11 @@ struct CursorEnvelope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     search: Option<String>,
     /// Relevance of the cursor's record when the search ranks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "cursor_score"
+    )]
     score: Option<f64>,
 }
 
@@ -1748,6 +1826,7 @@ fn encode_cursor(
 
 fn decode_cursor(
     request: &RuntimeReadRequest,
+    backend: DatabaseBackend,
     cursor: &str,
 ) -> Result<(Vec<RuntimeValue>, Option<f64>), RuntimeQueryError> {
     if cursor.len()
@@ -1812,12 +1891,7 @@ fn decode_cursor(
             .collection(request.collection.id()));
     }
     for (value, term) in envelope.values.iter().zip(&request.order.terms) {
-        if !matches!(value, RuntimeValue::Null) && value.kind() != Some(term.field.value_kind()) {
-            return Err(
-                RuntimeQueryError::new(RuntimeQueryErrorCode::CursorInvalid).field(&term.field)
-            );
-        }
-        if matches!(value, RuntimeValue::Null) && !term.field.nullable() {
+        if !is_cursor_value(backend, &term.field, value) {
             return Err(
                 RuntimeQueryError::new(RuntimeQueryErrorCode::CursorInvalid).field(&term.field)
             );
@@ -1838,21 +1912,73 @@ pub(crate) fn cursor_value_bind(
     value_bind(backend, value)
 }
 
-pub(crate) fn validate_runtime_keyset_row<B: OrmBackend>(
+/// The cursor values of `record`, as `row` stores them.
+///
+/// SQLite keeps UUIDs and date-times as text in more than one accepted spelling and
+/// booleans as any integer, and compares what is stored. A value in another form is
+/// carried in that form: see [`is_cursor_value`].
+pub(crate) fn runtime_cursor_values<B: OrmBackend>(
     row: &B::Row,
     order: &RuntimeOrder,
     record: &RuntimeRecord,
-) -> Result<(), Box<(RuntimeFieldHandle, sqlx::Error)>> {
-    for term in &order.terms {
-        let bound = match record.state(&term.field) {
-            Ok(super::RuntimeFieldState::Null) => None,
-            Ok(super::RuntimeFieldState::Value(value)) => cursor_value_bind(B::DIALECT, value),
-            _ => continue,
-        };
-        B::validate_keyset_row_value(row, term.field.physical_column(), bound.as_ref())
-            .map_err(|error| Box::new((term.field.clone(), error)))?;
+) -> Result<Vec<RuntimeValue>, RuntimeRecordError> {
+    use crate::graphql::pagination::KeysetValue;
+    order
+        .terms
+        .iter()
+        .map(|term| {
+            let value = match record.state(&term.field)? {
+                super::RuntimeFieldState::Null => return Ok(RuntimeValue::Null),
+                super::RuntimeFieldState::Value(value) => value,
+                super::RuntimeFieldState::Unloaded => {
+                    return Err(RuntimeRecordError::new(
+                        super::RuntimeRecordErrorCode::MissingColumn,
+                    )
+                    .for_field(&term.field));
+                }
+            };
+            let bound = match value {
+                RuntimeValue::Uuid(value) => KeysetValue::Uuid(value.to_string()),
+                RuntimeValue::DateTime(value) => KeysetValue::String(value.as_str().to_owned()),
+                RuntimeValue::Boolean(value) => KeysetValue::Bool(*value),
+                value => return Ok(value.clone()),
+            };
+            let stored = (B::DIALECT == DatabaseBackend::Sqlite)
+                .then(|| B::stored_keyset_value(row, term.field.physical_column(), &bound))
+                .flatten();
+            Ok(match stored {
+                Some(KeysetValue::String(text)) => RuntimeValue::String(text),
+                Some(KeysetValue::Int(number)) => RuntimeValue::Integer(number),
+                _ => value.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Whether a cursor may carry `value` for `field`: a value of its kind, `NULL` for a
+/// nullable field, or on SQLite another stored form that decodes to its kind.
+pub(crate) fn is_cursor_value(
+    backend: DatabaseBackend,
+    field: &RuntimeFieldHandle,
+    value: &RuntimeValue,
+) -> bool {
+    if value.kind().is_none() {
+        return field.nullable();
     }
-    Ok(())
+    if value.kind() == Some(field.value_kind()) {
+        return true;
+    }
+    backend == DatabaseBackend::Sqlite
+        && match (field.value_kind(), value) {
+            (RuntimeValueKind::Uuid, RuntimeValue::String(text)) => {
+                uuid::Uuid::parse_str(text).is_ok()
+            }
+            (RuntimeValueKind::DateTime, RuntimeValue::String(text)) => {
+                super::RuntimeDateTime::parse_stored(text).is_ok()
+            }
+            (RuntimeValueKind::Boolean, RuntimeValue::Integer(_)) => true,
+            _ => false,
+        }
 }
 
 pub(crate) fn value_bind(backend: DatabaseBackend, value: &RuntimeValue) -> Option<SqlValue> {
@@ -2509,7 +2635,7 @@ fn render_request(
     };
     let effective = effective_terms(&request.order, backward);
     if let Some(cursor) = cursor {
-        let (cursor_values, cursor_score) = decode_cursor(request, cursor)?;
+        let (cursor_values, cursor_score) = decode_cursor(request, backend, cursor)?;
         let filter_binds = request
             .predicate
             .as_ref()
@@ -2789,38 +2915,16 @@ where
                     .decode_projection
                     .decode_row::<B>(&row)
                     .map_err(RuntimeQueryError::from)?;
-                validate_runtime_keyset_row::<B>(&row, &request.order, &record).map_err(|err| {
-                    let (field, error) = *err;
-                    RuntimeQueryError::new(RuntimeQueryErrorCode::Decode)
-                        .field(&field)
-                        .source(error)
-                })?;
-                Ok::<_, RuntimeQueryError>((record, score))
+                let cursor_values = runtime_cursor_values::<B>(&row, &request.order, &record)
+                    .map_err(RuntimeQueryError::from)?;
+                Ok::<_, RuntimeQueryError>((record, cursor_values, score))
             })
             .collect::<Result<Vec<_>, _>>()?;
         if backward {
             decoded.reverse();
         }
         let mut edges = Vec::with_capacity(decoded.len());
-        for (decoded_record, score) in decoded {
-            let cursor_values = request
-                .order
-                .terms
-                .iter()
-                .map(|term| {
-                    match decoded_record
-                        .state(&term.field)
-                        .map_err(RuntimeQueryError::from)?
-                    {
-                        super::RuntimeFieldState::Null => Ok(RuntimeValue::Null),
-                        super::RuntimeFieldState::Value(value) => Ok(value.clone()),
-                        super::RuntimeFieldState::Unloaded => {
-                            Err(RuntimeQueryError::new(RuntimeQueryErrorCode::Decode)
-                                .field(&term.field))
-                        }
-                    }
-                })
-                .collect::<Result<Vec<_>, RuntimeQueryError>>()?;
+        for (decoded_record, cursor_values, score) in decoded {
             let cursor = encode_cursor(request, cursor_values, score)?;
             let node = decoded_record
                 .into_projection(&request.output_projection)
@@ -3064,7 +3168,18 @@ mod tests {
     }
 
     fn schema() -> ValidatedRuntimeSchema {
+        schema_with(Vec::new())
+    }
+
+    fn schema_with(more: Vec<RuntimeField>) -> ValidatedRuntimeSchema {
         let id = field("id", RuntimeValueKind::Integer, false);
+        let mut fields = vec![
+            id.clone(),
+            field("name", RuntimeValueKind::String, false),
+            field("note", RuntimeValueKind::String, true),
+            field("data", RuntimeValueKind::Json, true),
+        ];
+        fields.extend(more);
         RuntimeSchema {
             repository_only: false,
             format_version: 1,
@@ -3080,12 +3195,7 @@ mod tests {
                 primary_key: vec![id.id.clone()],
                 append_only: false,
                 retention_purge: false,
-                fields: vec![
-                    id.clone(),
-                    field("name", RuntimeValueKind::String, false),
-                    field("note", RuntimeValueKind::String, true),
-                    field("data", RuntimeValueKind::Json, true),
-                ],
+                fields,
                 relations: vec![],
                 indexes: vec![],
                 composite_unique: vec![],
@@ -3099,6 +3209,107 @@ mod tests {
         }
         .validate()
         .unwrap()
+    }
+
+    /// Values that JSON returns exactly keep the form that every version reads.
+    #[test]
+    fn cursors_return_every_value_exactly() {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Cursor {
+            #[serde(with = "cursor_values")]
+            values: Vec<RuntimeValue>,
+            #[serde(with = "cursor_score")]
+            score: Option<f64>,
+        }
+        let float =
+            |value| RuntimeValue::Float(crate::graphql::orm::RuntimeFloat::new(value).unwrap());
+        let decimal = r#"{"decimal":{"value":"12.50","definition":{"precision":12,"scale":2}}}"#;
+        let unchanged = vec![
+            RuntimeValue::Null,
+            RuntimeValue::Boolean(true),
+            RuntimeValue::Integer(i64::MIN),
+            float(-0.5),
+            float(100.07),
+            float(f64::MAX),
+            RuntimeValue::String("é".into()),
+            RuntimeValue::Uuid(uuid::Uuid::from_u128(10)),
+            RuntimeValue::Json(serde_json::json!({"float": "1"})),
+            RuntimeValue::Bytes(vec![0, 255]),
+            RuntimeValue::DateTime(RuntimeDateTime::parse_stored("2024-01-01T00:00:00Z").unwrap()),
+            serde_json::from_str(decimal).unwrap(),
+        ];
+        let before = serde_json::to_string(&unchanged).unwrap();
+        let cursor = Cursor {
+            values: unchanged.clone(),
+            score: Some(0.25),
+        };
+        let json = serde_json::to_string(&cursor).unwrap();
+        assert_eq!(json, format!(r#"{{"values":{before},"score":0.25}}"#));
+        let read: Cursor = serde_json::from_str(&json).unwrap();
+        assert_eq!((read.values, read.score), (unchanged, Some(0.25)));
+
+        let mut as_text = 0;
+        for step in 0..5_000 {
+            let value = f64::from(step) * 0.000_123;
+            let cursor = Cursor {
+                values: vec![float(value)],
+                score: Some(value),
+            };
+            let json = serde_json::to_string(&cursor).unwrap();
+            as_text += usize::from(json.contains(r#"{"float":""#));
+            let read: Cursor = serde_json::from_str(&json).unwrap();
+            assert_eq!((read.values, read.score), (cursor.values, Some(value)));
+        }
+        assert!(as_text > 0);
+        for forged in ["NaN", "inf", "x"] {
+            let json = format!(r#"{{"values":[{{"float":"{forged}"}}],"score":null}}"#);
+            assert!(serde_json::from_str::<Cursor>(&json).is_err());
+        }
+    }
+
+    /// A cursor can be forged: what is not a stored form of the field is refused, so
+    /// it cannot compare a column with a value of another kind.
+    #[test]
+    fn cursor_values_are_of_the_kind_of_their_field() {
+        use RuntimeValueKind::{Boolean, DateTime, Uuid};
+        let schema = schema_with(vec![
+            field("token", Uuid, false),
+            field("at", DateTime, true),
+            field("flag", Boolean, false),
+        ]);
+        let items = schema.resolve_collection(&collection_id("items")).unwrap();
+        let text = |value: &str| RuntimeValue::String(value.to_string());
+        for (name, value, sqlite, elsewhere) in [
+            (
+                "token",
+                text("0AABCDEF00004000800000000000ABCD"),
+                true,
+                false,
+            ),
+            ("token", text("not a UUID"), false, false),
+            ("token", RuntimeValue::Null, false, false),
+            ("at", text("2024-01-01T00:00:00Z"), true, false),
+            ("at", text("zzzz"), false, false),
+            ("at", RuntimeValue::Integer(1), false, false),
+            ("at", RuntimeValue::Null, true, true),
+            ("flag", RuntimeValue::Integer(-1), true, false),
+            ("flag", text("1"), false, false),
+            ("flag", RuntimeValue::Boolean(true), true, true),
+            ("name", text("any"), true, true),
+            ("name", RuntimeValue::Integer(1), false, false),
+        ] {
+            let field = schema.resolve_field(&items, &field_id(name)).unwrap();
+            for (backend, accepted) in [
+                (DatabaseBackend::Sqlite, sqlite),
+                (DatabaseBackend::Postgres, elsewhere),
+            ] {
+                assert_eq!(
+                    is_cursor_value(backend, &field, &value),
+                    accepted,
+                    "{name}, {value:?}, {backend:?}"
+                );
+            }
+        }
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]

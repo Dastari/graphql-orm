@@ -895,16 +895,15 @@ String filters, including filters on declared VARCHAR columns, bind as
 NVARCHAR. The ASCII VARCHAR conversion introduced in 0.215.0 could match
 different rows under legacy `SQL_` collations and was removed.
 
-Keyset cursor bounds on fields declared with `#[graphql_orm(mssql_type = "VARCHAR(n)")]`
-(or `"VARCHAR(MAX)"` / `"CHAR(n)"`) convert the bound cursor parameter with
-`CAST(@P AS <declared_type>)` so `ORDER BY` and the cursor predicate compare
-under the column's own collation (including legacy `SQL_` collations) and can
-seek the index. Values that exceed the declared width or cannot round-trip
-through the column's code page fail clearly. Undeclared `VARCHAR`/`CHAR`
-columns keep `NVARCHAR` cursor binds: Windows collations order `varchar` and
-`nvarchar` identically, while undeclared `SQL_`-collation `VARCHAR`/`CHAR`
-keyset columns need an explicit `mssql_type` declaration to avoid collation
-mismatches.
+Keyset bounds differ, because they have to agree with `ORDER BY`. On a field declared
+`VARCHAR(n)`, `VARCHAR(MAX)` or `CHAR(n)` the cursor value is converted to `VARCHAR`,
+so that an index can seek under every collation. The code page and the collation are
+those of the live column: for a value outside ASCII the ORM first reads the collation
+with one query on `sys.dm_exec_describe_first_result_set`. A live column that is
+`NVARCHAR` after all, or wider than declared, pages as well. Without `mssql_type` the
+bound stays `NVARCHAR`, which can skip rows of a `VARCHAR` or `CHAR` column with an
+`SQL_` collation, or with a binary collation and characters outside ASCII. Declare the
+type of such a column when a keyset orders by it.
 
 In the disposable SQL Server fixture, equality filters on Windows CP1252
 and UTF-8 VARCHAR indexes used an index seek with the NVARCHAR parameter.

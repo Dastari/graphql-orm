@@ -72,24 +72,21 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
 
-- **Action needed** — ORM/macros 0.329.0 (#1522, #1525):
-  SQLite reads of `NULL` in a non-`Option` column that previously returned a
-  default (`0`, `0.0`, `false`, `""` or empty `Vec`) now fail with a
-  `ColumnDecode` error naming the column, matching PostgreSQL and SQL Server
-  (`Option<T>` columns are unchanged); run `validate_against_entities` and
-  `SELECT ... WHERE <column> IS NULL` to find affected rows. Keyset reads now
-  bind PostgreSQL text cursors with column-inferred types so `CHAR(n)`,
-  `citext`, `name`, enums and domains traverse every row once without losing
-  index scans on `TEXT`/`VARCHAR`; convert SQL Server keyset cursor bounds on
-  declared `mssql_type = "VARCHAR(n)"`/`"CHAR(n)"` columns to the declared type
-  (seeking under `SQL_` collations and rejecting values that cannot round-trip,
-  while leaving undeclared `VARCHAR`/`CHAR` reads as in 0.328.0 — declare
-  `mssql_type` on `SQL_`-collation `VARCHAR`/`CHAR` keyset columns); and verify
-  directly selected physical keyset columns in memory so non-canonical
-  UUID/date-time text, non-`0`/`1` booleans, precision-losing or non-finite
-  floats, and SQLite affinity mismatches fail clearly instead of ending early
-  or looping.
-  [Migration](../../MIGRATION.md#03290-reject-sqlite-nulls-in-required-columns-and-mismatched-keyset-cursor-values-1522-1525)
+- **Action needed** (ORM/macros 0.329.0, #1522) on SQLite: a read of `NULL` in a
+  non-`Option` field fails with an error naming the column instead of returning a
+  default value. Find the columns with `validate_against_entities`, then backfill the
+  rows or declare the field `Option<T>`, also for host scalars that accept `NULL`.
+  [Migration](../../MIGRATION.md#03290-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+- **Action needed** (ORM/macros 0.329.0, #1525) on SQL Server: declare `mssql_type` on
+  `VARCHAR` and `CHAR` columns with an `SQL_` or binary collation that a keyset orders
+  by. Without it a traversal can still skip rows, as before.
+  [Migration](../../MIGRATION.md#03290-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+- **No action** (ORM/macros 0.329.0, #1525, #1546): keyset cursors carry the stored order
+  value, so traversals are complete for every stored form. Continuing is refused only
+  from a value that a read transform changed or that a handwritten PostgreSQL entity
+  returns as text for another type. Runtime-schema cursors return every float exactly
+  (#1546). Cursors over canonical values are unchanged.
+  [Migration](../../MIGRATION.md#03290-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
 
 - **No action** (AI 0.410.0, #1535). Test-only package bump: `tests/schema_module.rs`
   now passes on SQL Server by normalizing quoted identifiers and checking SQL

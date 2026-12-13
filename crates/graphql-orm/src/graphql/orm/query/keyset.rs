@@ -1,6 +1,9 @@
-use super::super::core::SqlValue;
+use super::super::OrmBackend;
+use super::super::core::{BackupValueKind, ColumnDef, SqlValue};
 use super::super::dialect::{DatabaseBackend, SqlDialect};
 use super::expressions::SortExpression;
+use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
+use crate::graphql::pagination::KeysetValue;
 
 /// Sort direction of one keyset order column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,35 +118,39 @@ impl KeysetOrderColumn {
     }
 }
 
-pub(crate) fn keyset_sql_value(
-    value: &crate::graphql::pagination::KeysetValue,
-) -> Option<SqlValue> {
-    use crate::graphql::pagination::KeysetValue;
+fn keyset_sql_value(backend: DatabaseBackend, value: &KeysetValue) -> Option<SqlValue> {
     match value {
         KeysetValue::Null => None,
         KeysetValue::String(value) => Some(SqlValue::String(value.clone())),
         KeysetValue::Int(value) => Some(SqlValue::Int(*value)),
-        KeysetValue::Float(value) => value.is_finite().then_some(SqlValue::Float(*value)),
+        // PostgreSQL orders NaN and the infinities, SQLite stores only the infinities,
+        // and SQL Server has neither.
+        KeysetValue::Float(value) => (value.is_finite()
+            || backend == DatabaseBackend::Postgres
+            || (backend == DatabaseBackend::Sqlite && !value.is_nan()))
+        .then_some(SqlValue::Float(*value)),
         KeysetValue::Bool(value) => Some(SqlValue::Bool(*value)),
         KeysetValue::Uuid(value) => uuid::Uuid::parse_str(value).ok().map(SqlValue::Uuid),
         KeysetValue::Bytes(value) => Some(SqlValue::Bytes(value.clone())),
     }
 }
 
+/// The cursor value of a column that no page can continue from. Every version
+/// refuses it with `CURSOR_INVALID`, because it is not a UUID.
+pub(in crate::graphql::orm) const UNUSABLE_KEYSET_VALUE: KeysetValue =
+    KeysetValue::Uuid(String::new());
+
 /// Convert decoded keyset cursor values into exact backend bind parameters for
 /// `T` and `order`.
 pub(in crate::graphql::orm) fn bind_entity_keyset_cursor<T, B>(
     order: &[KeysetOrderColumn],
-    values: &[crate::graphql::pagination::KeysetValue],
-) -> Result<Vec<Option<SqlValue>>, crate::graphql::errors::OrmPublicError>
+    values: &[KeysetValue],
+) -> Result<Vec<Option<SqlValue>>, OrmPublicError>
 where
-    B: super::super::OrmBackend,
+    B: OrmBackend,
     T: super::traits::Entity,
 {
-    use super::super::core::BackupValueKind;
     use super::super::runtime_decimal::{canonical_runtime_decimal, parse_runtime_decimal};
-    use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
-    use crate::graphql::pagination::KeysetValue;
 
     let invalid_cursor = || OrmPublicError::new(OrmErrorCode::CursorInvalid);
     if order.len() != values.len() {
@@ -154,13 +161,18 @@ where
         .iter()
         .zip(values)
         .map(|(column, value)| {
-            let col_meta = T::columns().iter().find(|field| {
-                dialect.quote_identifier_path(field.name)
-                    == dialect.quote_identifier_path(column.column)
-            });
-            if let Some(field) = col_meta
+            if *value == UNUSABLE_KEYSET_VALUE {
+                return Err(OrmPublicError::with_message(
+                    OrmErrorCode::CursorInvalid,
+                    "no page can continue from this row: the cursor cannot hold its stored order value",
+                ));
+            }
+            let field = column_def::<T>(dialect, column.column);
+            if let Some(field) = field
                 && let Some(definition) = field.decimal.filter(|def| !def.is_mssql_money())
             {
+                // Decimal cursor values are canonical text. The column's
+                // definition supplies the scale and selects the exact bind.
                 return match value {
                     KeysetValue::Null if field.nullable => Ok(None),
                     KeysetValue::String(text) => parse_runtime_decimal(definition, text)
@@ -174,275 +186,263 @@ where
             if matches!(value, KeysetValue::Null) {
                 return Ok(None);
             }
-            let mut bound = keyset_sql_value(value).ok_or_else(invalid_cursor)?;
-            if dialect == DatabaseBackend::Postgres
-                && let SqlValue::String(text) = bound
-            {
-                let is_native_non_text =
-                    col_meta.is_some_and(|field| field.logical_type != BackupValueKind::String);
-                bound = if is_native_non_text {
-                    SqlValue::String(text)
-                } else {
+            let bound = keyset_sql_value(dialect, value).ok_or_else(invalid_cursor)?;
+            Ok(Some(match bound {
+                SqlValue::String(text)
+                    if dialect == DatabaseBackend::Postgres && !is_native_non_text(field) =>
+                {
                     SqlValue::PgKeysetString(text)
-                };
-            } else if dialect == DatabaseBackend::Mssql {
-                bound = bound.with_mssql_type(
+                }
+                bound if dialect == DatabaseBackend::Mssql => bound.with_mssql_type(
                     super::traits::mssql_parameter_type::<T>(column.column).unwrap_or(""),
-                );
-            }
-            Ok(Some(bound))
+                ),
+                bound => bound,
+            }))
         })
         .collect()
 }
 
-/// Declared non-Unicode SQL Server character type (`VARCHAR(n|MAX)` or `CHAR(n)`)
-/// for a keyset column, if the entity declared `#[graphql_orm(mssql_type = "...")]`.
-pub(in crate::graphql::orm) fn mssql_non_unicode_keyset_cast<T: super::traits::DatabaseEntity>(
-    column: &str,
-) -> Option<&'static str> {
-    let sql_type = super::traits::mssql_parameter_type::<T>(column)?;
-    (sql_type.starts_with("VARCHAR(") || sql_type.starts_with("CHAR(")).then_some(sql_type)
-}
-
-fn mssql_non_unicode_length_and_check_type(sql_type: &str) -> (Option<usize>, String) {
-    if let Some(len_str) = sql_type
-        .strip_prefix("CHAR(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        let max_len = len_str.parse::<usize>().ok();
-        return (max_len, format!("VARCHAR({len_str})"));
-    }
-    if let Some(len_str) = sql_type
-        .strip_prefix("VARCHAR(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        let max_len = len_str.parse::<usize>().ok();
-        return (max_len, sql_type.to_string());
-    }
-    (None, "VARCHAR(MAX)".to_string())
-}
-
-pub(in crate::graphql::orm) struct MssqlRoundtripCheck {
-    pub(in crate::graphql::orm) sql: String,
-    pub(in crate::graphql::orm) binds: Vec<SqlValue>,
-    pub(in crate::graphql::orm) columns: Vec<String>,
-}
-
-/// Build the single SQL Server round-trip check statement (if any non-ASCII
-/// cursor values need server code-page verification) for declared `VARCHAR`/`CHAR`
-/// keyset columns. Pure ASCII values within declared width require no query;
-/// pure ASCII values exceeding declared width fail immediately.
-pub(in crate::graphql::orm) fn build_mssql_non_unicode_roundtrip_check(
+fn column_def<T: super::traits::DatabaseSchema>(
     dialect: DatabaseBackend,
-    terms: &[ResolvedKeysetTerm],
-    value_sets: &[&[crate::graphql::pagination::KeysetValue]],
-) -> crate::Result<Option<MssqlRoundtripCheck>> {
-    use crate::graphql::pagination::KeysetValue;
-
-    if dialect != DatabaseBackend::Mssql {
-        return Ok(None);
-    }
-    let mut projections = Vec::new();
-    let mut binds = Vec::new();
-    let mut checked_columns = Vec::new();
-    for values in value_sets {
-        for (term, value) in terms.iter().zip(*values) {
-            let Some(sql_type) = term.mssql_keyset_cast else {
-                continue;
-            };
-            let KeysetValue::String(text) = value else {
-                continue;
-            };
-            let (max_len, check_type) = mssql_non_unicode_length_and_check_type(sql_type);
-            if text.is_ascii() {
-                if let Some(limit) = max_len
-                    && text.len() > limit
-                {
-                    return Err(sqlx::Error::ColumnDecode {
-                        index: super::super::unquote_keyset_column(dialect, &term.expr)
-                            .into_owned(),
-                        source: "keyset cursor value exceeds declared SQL Server column width"
-                            .into(),
-                    });
-                }
-                continue;
-            }
-            let p1 = dialect.placeholder(binds.len() + 1);
-            binds.push(SqlValue::String(text.clone()));
-            let p2 = dialect.placeholder(binds.len() + 1);
-            binds.push(SqlValue::String(text.clone()));
-            let idx = checked_columns.len();
-            projections.push(format!(
-                "CASE WHEN CAST(CAST({p1} AS {check_type}) AS NVARCHAR(MAX)) + N'.' COLLATE Latin1_General_100_BIN2 = CONVERT(NVARCHAR(MAX), {p2}) + N'.' COLLATE Latin1_General_100_BIN2 THEN CAST(1 AS BIGINT) ELSE CAST(0 AS BIGINT) END AS [c{idx}]"
-            ));
-            checked_columns
-                .push(super::super::unquote_keyset_column(dialect, &term.expr).into_owned());
-        }
-    }
-    if projections.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(MssqlRoundtripCheck {
-        sql: format!("SELECT {}", projections.join(", ")),
-        binds,
-        columns: checked_columns,
-    }))
+    column: &str,
+) -> Option<&'static ColumnDef> {
+    let column = dialect.quote_identifier_path(column);
+    T::columns()
+        .iter()
+        .find(|field| dialect.quote_identifier_path(field.name) == column)
 }
 
-pub(in crate::graphql::orm) async fn verify_mssql_non_unicode_roundtrip_on_pool<B, P>(
-    provider: &P,
-    auth: Option<&super::super::core::DbAuthContext>,
-    terms: &[ResolvedKeysetTerm],
-    value_sets: &[&[crate::graphql::pagination::KeysetValue]],
-) -> crate::Result<()>
-where
-    B: super::super::OrmBackend,
-    P: super::super::PoolProvider<B> + ?Sized,
-{
-    let Some(check) = build_mssql_non_unicode_roundtrip_check(B::DIALECT, terms, value_sets)?
-    else {
-        return Ok(());
-    };
-    let rows = B::fetch_rows_with_auth(provider.pool(), &check.sql, &check.binds, auth).await?;
-    verify_mssql_roundtrip_rows::<B>(&rows, &check.columns)
+/// Whether the metadata declares a type other than text, such as a date that the
+/// entity reads as a `String`.
+fn is_native_non_text(field: Option<&ColumnDef>) -> bool {
+    field.is_some_and(|field| field.logical_type != BackupValueKind::String)
 }
 
-pub(in crate::graphql::orm) fn verify_mssql_roundtrip_rows<B: super::super::OrmBackend>(
-    rows: &[B::Row],
-    columns: &[String],
-) -> crate::Result<()> {
-    let Some(row) = rows.first() else {
-        return Err(sqlx::Error::Protocol(
-            "SQL Server non-Unicode keyset round-trip check returned no row".into(),
-        ));
-    };
-    for (idx, col) in columns.iter().enumerate() {
-        let ok = B::try_get_i64(row, &format!("c{idx}"))?;
-        if ok != 1 {
-            return Err(sqlx::Error::ColumnDecode {
-                index: col.clone(),
-                source: "keyset cursor value cannot round-trip through declared SQL Server column code page or width".into(),
-            });
-        }
-    }
-    Ok(())
+/// Reads keyset positions from database rows.
+pub(in crate::graphql::orm) struct KeysetRowReader {
+    /// For each order term, the result column that holds its stored value and
+    /// whether the order places `NULL`. `None` keeps the decoded value.
+    stored: Vec<Option<(String, bool)>>,
 }
 
-/// Whether `selected` in `T::column_names()` is a bare column reference (optionally
-/// table-qualified) rather than a projected expression or `AS` alias.
-fn is_bare_column_reference(dialect: DatabaseBackend, selected: &str) -> bool {
-    let bytes = selected.trim().as_bytes();
-    if bytes.is_empty() {
-        return false;
+impl KeysetRowReader {
+    pub(in crate::graphql::orm) fn new<T, B>(
+        order: &[KeysetOrderColumn],
+        terms: &[ResolvedKeysetTerm],
+    ) -> Self
+    where
+        B: OrmBackend,
+        T: super::traits::Entity,
+    {
+        let dialect = B::DIALECT;
+        let stored = order
+            .iter()
+            .zip(terms)
+            .map(|(column, term)| {
+                // Only a column that the read selects by itself: a projected
+                // expression can have the column's name and another value.
+                let name = dialect.quote_identifier_path(column.column);
+                let selected = T::column_names()
+                    .iter()
+                    .any(|selected| dialect.quote_identifier_path(selected) == name);
+                let field = column_def::<T>(dialect, column.column);
+                (selected
+                    && !term.is_derived
+                    // A decimal's cursor text has a bind of its own.
+                    && field.is_none_or(|field| field.decimal.is_none())
+                    && !(dialect == DatabaseBackend::Postgres && is_native_non_text(field)))
+                .then(|| {
+                    (
+                        dialect.result_column_name(column.column),
+                        term.nulls_kind == KeysetTermNulls::Nullable,
+                    )
+                })
+            })
+            .collect();
+        Self { stored }
     }
-    let mut i = 0;
-    let mut expect_segment = true;
-    while i < bytes.len() {
-        if !expect_segment {
-            if bytes[i] == b'.' {
-                i += 1;
-                expect_segment = true;
-                continue;
-            }
-            return false;
-        }
-        if dialect == DatabaseBackend::Mssql && bytes[i] == b'[' {
-            i += 1;
-            let mut closed = false;
-            while i < bytes.len() {
-                if bytes[i] == b']' {
-                    if i + 1 < bytes.len() && bytes[i + 1] == b']' {
-                        i += 2;
-                    } else {
-                        i += 1;
-                        closed = true;
-                        break;
-                    }
-                } else {
-                    i += 1;
-                }
-            }
-            if !closed {
-                return false;
-            }
-            expect_segment = false;
-        } else if dialect != DatabaseBackend::Mssql && bytes[i] == b'"' {
-            i += 1;
-            let mut closed = false;
-            while i < bytes.len() {
-                if bytes[i] == b'"' {
-                    if i + 1 < bytes.len() && bytes[i + 1] == b'"' {
-                        i += 2;
-                    } else {
-                        i += 1;
-                        closed = true;
-                        break;
-                    }
-                } else {
-                    i += 1;
-                }
-            }
-            if !closed {
-                return false;
-            }
-            expect_segment = false;
-        } else {
-            let start = i;
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric()
-                    || matches!(bytes[i], b'_' | b'$' | b'@' | b'#'))
+
+    /// The exact position of `row`, whose decoded order values are `decoded`.
+    pub(in crate::graphql::orm) fn position<B: OrmBackend>(
+        &self,
+        row: &B::Row,
+        mut decoded: Vec<KeysetValue>,
+    ) -> Vec<KeysetValue> {
+        for (value, stored) in decoded.iter_mut().zip(&self.stored) {
+            if let Some((column, nullable)) = stored
+                && let Some(stored) = B::stored_keyset_value(row, column, value)
+                && (*nullable || stored != KeysetValue::Null)
             {
-                i += 1;
+                *value = stored;
             }
-            if i == start {
-                return false;
+        }
+        decoded
+    }
+}
+
+/// The values that a cursor for the row at `position` carries.
+///
+/// Such a cursor is readable by its holder. A decoded value that is more than another
+/// form of the stored one went through a read transform, for example one that masks
+/// it, so the stored value must not appear there.
+pub(in crate::graphql::orm) fn readable_cursor_values(
+    decoded: &[KeysetValue],
+    position: Vec<KeysetValue>,
+) -> Vec<KeysetValue> {
+    position
+        .into_iter()
+        .zip(decoded)
+        .map(|(stored, decoded)| {
+            if is_other_form(&stored, decoded) {
+                stored
+            } else {
+                UNUSABLE_KEYSET_VALUE
             }
-            expect_segment = false;
+        })
+        .collect()
+}
+
+/// Whether `stored` tells no more than `decoded`: the same value in another type,
+/// spelling or precision, or text with other case or surrounding space.
+fn is_other_form(stored: &KeysetValue, decoded: &KeysetValue) -> bool {
+    use KeysetValue::{Bool, Bytes, Float, Int, Null, String, Uuid};
+    let uuid = |text: &str| uuid::Uuid::parse_str(text).ok();
+    match (stored, decoded) {
+        (Null, _) => true,
+        (String(stored), String(decoded)) => {
+            stored == decoded || stored.trim().to_lowercase() == decoded.trim().to_lowercase()
+        }
+        (String(stored), Uuid(decoded)) => {
+            uuid(stored).is_some_and(|stored| Some(stored) == uuid(decoded))
+        }
+        (String(stored), Int(decoded)) => stored.parse() == Ok(*decoded),
+        (String(stored), Float(decoded)) => stored.parse() == Ok(*decoded),
+        (Int(stored), Bool(decoded)) => (*stored != 0) == *decoded,
+        (Int(stored), Float(decoded)) => *stored as f64 == *decoded,
+        (Int(stored), String(decoded)) => decoded.parse() == Ok(*stored),
+        (Float(stored), Float(decoded)) => {
+            stored.total_cmp(decoded).is_eq()
+                || stored == decoded
+                || f64::from(*stored as f32) == *decoded
+        }
+        (Float(stored), Int(decoded)) => *stored == *decoded as f64,
+        (Float(stored), String(decoded)) => decoded.parse() == Ok(*stored),
+        (Bytes(stored), String(decoded)) => stored == decoded.as_bytes(),
+        (Bytes(stored), Uuid(decoded)) => {
+            uuid::Uuid::from_slice(stored).is_ok_and(|stored| Some(stored) == uuid(decoded))
+        }
+        _ => stored == decoded,
+    }
+}
+
+/// How SQL Server receives the cursor text of a column.
+///
+/// A parameter is `NVARCHAR`. Under an `SQL_` or a binary collation `VARCHAR` and
+/// `NVARCHAR` sort differently, so a `VARCHAR` or `CHAR` column needs a `VARCHAR`
+/// bound, converted in the code page of the column.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::graphql::orm) enum MssqlCursorText {
+    /// Not declared as `VARCHAR` or `CHAR`, or a Unicode column after all.
+    Unicode,
+    /// Declared as `VARCHAR` or `CHAR`. Enough for ASCII, which is the same in
+    /// every code page.
+    NonUnicode,
+    /// The collation of the live `VARCHAR` or `CHAR` column.
+    Collation(String),
+}
+
+impl MssqlCursorText {
+    fn declared<T: super::traits::DatabaseEntity>(column: &str) -> Self {
+        match super::traits::mssql_parameter_type::<T>(column) {
+            Some(sql_type) if sql_type.starts_with("VARCHAR(") || sql_type.starts_with("CHAR(") => {
+                Self::NonUnicode
+            }
+            _ => Self::Unicode,
         }
     }
-    !expect_segment
+
+    fn bound(&self, placeholder: String, value: &SqlValue) -> String {
+        let SqlValue::String(text) = value.without_mssql_type() else {
+            return placeholder;
+        };
+        // The live column can be wider than declared, and must not truncate. No
+        // code page needs more than twice the bytes of UTF-8.
+        let length = if text.len() <= 4000 { "8000" } else { "MAX" };
+        match self {
+            Self::Collation(collation) => {
+                format!("CAST({placeholder} COLLATE {collation} AS VARCHAR({length}))")
+            }
+            Self::NonUnicode if text.is_ascii() => {
+                format!("CAST({placeholder} AS VARCHAR({length}))")
+            }
+            _ => placeholder,
+        }
+    }
 }
 
-fn is_directly_selected_column<T: super::traits::DatabaseEntity>(
-    dialect: DatabaseBackend,
-    column: &str,
-) -> bool {
-    let target = super::super::unquote_keyset_column(dialect, column);
-    T::column_names().iter().any(|selected| {
-        if !is_bare_column_reference(dialect, selected) {
-            return false;
-        }
-        let selected_name = super::super::unquote_keyset_column(dialect, selected);
-        if dialect == DatabaseBackend::Mssql {
-            selected_name.eq_ignore_ascii_case(target.as_ref())
-        } else {
-            selected_name == target
-        }
-    })
-}
-
-/// Validate that every physical, directly selected keyset order column in `row`
-/// compares equal to the value that will be bound back from `cursor_values`.
-pub(in crate::graphql::orm) fn validate_entity_keyset_row<T, B>(
-    row: &B::Row,
-    order: &[KeysetOrderColumn],
+/// The statement that reads the live collation of each declared `VARCHAR` or `CHAR`
+/// term whose cursor value is not ASCII, and the terms it describes. `None` when
+/// every collation that `values` needs is known.
+pub(in crate::graphql::orm) fn mssql_collation_lookup<T: super::traits::DatabaseEntity>(
     terms: &[ResolvedKeysetTerm],
-    cursor_values: &[crate::graphql::pagination::KeysetValue],
-) -> crate::Result<()>
-where
-    B: super::super::OrmBackend,
-    T: super::traits::Entity,
-{
-    let binds = bind_entity_keyset_cursor::<T, B>(order, cursor_values).map_err(|_| {
-        sqlx::Error::Decode(
-            "decoded keyset row value cannot be encoded into a valid keyset cursor".into(),
-        )
-    })?;
-    for ((column, term), bound) in order.iter().zip(terms).zip(&binds) {
-        if term.is_derived || !is_directly_selected_column::<T>(B::DIALECT, column.column) {
-            continue;
+    values: &[KeysetValue],
+) -> Option<(String, Vec<SqlValue>, Vec<usize>)> {
+    let wanted = terms
+        .iter()
+        .zip(values)
+        .enumerate()
+        .filter(|(_, (term, value))| {
+            term.mssql_text == MssqlCursorText::NonUnicode
+                && matches!(value, KeysetValue::String(text) if !text.is_ascii())
+        })
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if wanted.is_empty() {
+        return None;
+    }
+    let columns = wanted
+        .iter()
+        .map(|index| terms[*index].expr.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let described = format!(
+        "SELECT {columns} FROM {}",
+        DatabaseBackend::Mssql.render_identifier_path(T::TABLE_NAME)
+    );
+    // 167 is VARCHAR and 175 is CHAR.
+    Some((
+        "SELECT CAST(column_ordinal AS BIGINT) AS ordinal, CAST(collation_name AS NVARCHAR(128)) AS collation \
+         FROM sys.dm_exec_describe_first_result_set(@P1, NULL, 0) \
+         WHERE system_type_id IN (167, 175)"
+            .to_string(),
+        vec![SqlValue::String(described)],
+        wanted,
+    ))
+}
+
+/// Record the result of [`mssql_collation_lookup`]. A column without a row in it is
+/// not `VARCHAR` or `CHAR` and takes a Unicode bound.
+pub(in crate::graphql::orm) fn apply_mssql_collations<B: OrmBackend>(
+    terms: &mut [ResolvedKeysetTerm],
+    wanted: &[usize],
+    rows: &[B::Row],
+) -> crate::Result<()> {
+    for index in wanted {
+        terms[*index].mssql_text = MssqlCursorText::Unicode;
+    }
+    for row in rows {
+        let described = usize::try_from(B::try_get_i64(row, "ordinal")?)
+            .ok()
+            .and_then(|ordinal| wanted.get(ordinal.checked_sub(1)?));
+        let collation = B::try_get_string(row, "collation")?;
+        // It becomes part of the statement.
+        if let Some(index) = described
+            && collation
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            terms[*index].mssql_text = MssqlCursorText::Collation(collation);
         }
-        B::validate_keyset_row_value(row, column.column, bound.as_ref())?;
     }
     Ok(())
 }
@@ -452,13 +452,13 @@ where
 pub fn render_keyset_after(
     backend: DatabaseBackend,
     columns: &[KeysetOrderColumn],
-    cursor: &[crate::graphql::pagination::KeysetValue],
+    cursor: &[KeysetValue],
     start_index: usize,
-) -> Result<(String, Vec<SqlValue>), crate::graphql::errors::OrmPublicError> {
+) -> Result<(String, Vec<SqlValue>), OrmPublicError> {
     render_keyset_bound(
         backend,
         columns,
-        &keyset_scalar_binds(cursor)?,
+        &keyset_scalar_binds(backend, cursor)?,
         start_index,
         false,
     )
@@ -469,28 +469,27 @@ pub fn render_keyset_after(
 pub fn render_keyset_before(
     backend: DatabaseBackend,
     columns: &[KeysetOrderColumn],
-    cursor: &[crate::graphql::pagination::KeysetValue],
+    cursor: &[KeysetValue],
     start_index: usize,
-) -> Result<(String, Vec<SqlValue>), crate::graphql::errors::OrmPublicError> {
+) -> Result<(String, Vec<SqlValue>), OrmPublicError> {
     render_keyset_bound(
         backend,
         columns,
-        &keyset_scalar_binds(cursor)?,
+        &keyset_scalar_binds(backend, cursor)?,
         start_index,
         true,
     )
 }
 
 fn keyset_scalar_binds(
-    cursor: &[crate::graphql::pagination::KeysetValue],
-) -> Result<Vec<Option<SqlValue>>, crate::graphql::errors::OrmPublicError> {
-    use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
-    use crate::graphql::pagination::KeysetValue;
+    backend: DatabaseBackend,
+    cursor: &[KeysetValue],
+) -> Result<Vec<Option<SqlValue>>, OrmPublicError> {
     cursor
         .iter()
         .map(|value| match value {
             KeysetValue::Null => Ok(None),
-            value => keyset_sql_value(value)
+            value => keyset_sql_value(backend, value)
                 .map(Some)
                 .ok_or_else(|| OrmPublicError::new(OrmErrorCode::CursorInvalid)),
         })
@@ -558,6 +557,7 @@ pub(in crate::graphql::orm) fn null_in_not_null_column() -> sqlx::Error {
     sqlx::Error::Decode(Box::new(sqlx::error::UnexpectedNullError))
 }
 
+#[derive(Clone)]
 pub(in crate::graphql::orm) struct ResolvedKeysetTerm {
     pub(in crate::graphql::orm) expr: String,
     pub(in crate::graphql::orm) binds: Vec<SqlValue>,
@@ -565,7 +565,7 @@ pub(in crate::graphql::orm) struct ResolvedKeysetTerm {
     pub(in crate::graphql::orm) direction: KeysetDirection,
     pub(in crate::graphql::orm) nulls: KeysetNulls,
     pub(in crate::graphql::orm) is_derived: bool,
-    pub(in crate::graphql::orm) mssql_keyset_cast: Option<&'static str>,
+    pub(in crate::graphql::orm) mssql_text: MssqlCursorText,
 }
 
 impl ResolvedKeysetTerm {
@@ -581,23 +581,32 @@ impl ResolvedKeysetTerm {
             direction: column.direction,
             nulls: column.nulls,
             is_derived: false,
-            mssql_keyset_cast: None,
+            mssql_text: MssqlCursorText::Unicode,
         }
     }
 
-    pub(in crate::graphql::orm) fn physical_for<T: super::traits::DatabaseEntity>(
+    /// The term of one order column of `T` at `clock`.
+    pub(in crate::graphql::orm) fn resolve<T: super::super::AuthorizedKeysetEntity>(
+        backend: DatabaseBackend,
         column: KeysetOrderColumn,
-    ) -> Self {
+        clock: Option<super::super::PolicyClock>,
+    ) -> async_graphql::Result<Self> {
         let mut term = Self::physical(column);
-        term.mssql_keyset_cast = mssql_non_unicode_keyset_cast::<T>(column.column);
-        term
+        if let Some((expr, binds, nullable)) =
+            T::render_derived_keyset_column(backend, column.column, clock)?
+        {
+            term.expr = expr;
+            term.binds = binds;
+            term.nulls_kind = KeysetTermNulls::derived(nullable);
+            term.is_derived = true;
+        } else if backend == DatabaseBackend::Mssql {
+            term.mssql_text = MssqlCursorText::declared::<T>(column.column);
+        }
+        Ok(term)
     }
 
     pub(in crate::graphql::orm) fn reversed(&self) -> Self {
         Self {
-            expr: self.expr.clone(),
-            binds: self.binds.clone(),
-            nulls_kind: self.nulls_kind,
             direction: match self.direction {
                 KeysetDirection::Asc => KeysetDirection::Desc,
                 KeysetDirection::Desc => KeysetDirection::Asc,
@@ -606,8 +615,7 @@ impl ResolvedKeysetTerm {
                 KeysetNulls::First => KeysetNulls::Last,
                 KeysetNulls::Last => KeysetNulls::First,
             },
-            is_derived: self.is_derived,
-            mssql_keyset_cast: self.mssql_keyset_cast,
+            ..self.clone()
         }
     }
 
@@ -646,7 +654,7 @@ fn render_keyset_bound(
     cursor: &[Option<SqlValue>],
     start_index: usize,
     before: bool,
-) -> Result<(String, Vec<SqlValue>), crate::graphql::errors::OrmPublicError> {
+) -> Result<(String, Vec<SqlValue>), OrmPublicError> {
     let terms = columns
         .iter()
         .copied()
@@ -668,8 +676,7 @@ pub(in crate::graphql::orm) fn render_keyset_bound_terms(
     start_index: usize,
     before: bool,
     inclusive: bool,
-) -> Result<(String, Vec<SqlValue>), crate::graphql::errors::OrmPublicError> {
-    use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
+) -> Result<(String, Vec<SqlValue>), OrmPublicError> {
     if terms.len() != cursor.len() || terms.is_empty() {
         return Err(OrmPublicError::new(OrmErrorCode::CursorInvalid));
     }
@@ -680,14 +687,6 @@ pub(in crate::graphql::orm) fn render_keyset_bound_terms(
             let rendered = backend.normalize_sql(&term.expr, start_index + values.len());
             values.extend(term.binds.iter().cloned());
             rendered
-        }
-    };
-    let format_bound = |term: &ResolvedKeysetTerm, placeholder: String| -> String {
-        match (backend, term.mssql_keyset_cast) {
-            (DatabaseBackend::Mssql, Some(sql_type)) => {
-                format!("CAST({placeholder} AS {sql_type})")
-            }
-            _ => placeholder,
         }
     };
     let mut branches = Vec::new();
@@ -709,7 +708,9 @@ pub(in crate::graphql::orm) fn render_keyset_bound_terms(
             } else {
                 "<="
             };
-            let placeholder = format_bound(first, backend.placeholder(start_index));
+            let placeholder = first
+                .mssql_text
+                .bound(backend.placeholder(start_index), value);
             values.push(value.clone());
             let bound = format!("{} {operator} {placeholder}", first.expr);
             Some(
@@ -733,8 +734,9 @@ pub(in crate::graphql::orm) fn render_keyset_bound_terms(
                 }
                 Some(value) => {
                     let expr = emit_expr(term, &mut values);
-                    let placeholder =
-                        format_bound(term, backend.placeholder(start_index + values.len()));
+                    let placeholder = term
+                        .mssql_text
+                        .bound(backend.placeholder(start_index + values.len()), value);
                     values.push(value.clone());
                     branch_terms.push(format!("{expr} = {placeholder}"));
                 }
@@ -745,15 +747,7 @@ pub(in crate::graphql::orm) fn render_keyset_bound_terms(
         let term = if before {
             terms[index].reversed()
         } else {
-            ResolvedKeysetTerm {
-                expr: terms[index].expr.clone(),
-                binds: terms[index].binds.clone(),
-                nulls_kind: terms[index].nulls_kind,
-                direction: terms[index].direction,
-                nulls: terms[index].nulls,
-                is_derived: terms[index].is_derived,
-                mssql_keyset_cast: terms[index].mssql_keyset_cast,
-            }
+            terms[index].clone()
         };
         let comparison = match &cursor[index] {
             None => match term.nulls {
@@ -770,8 +764,9 @@ pub(in crate::graphql::orm) fn render_keyset_bound_terms(
                 };
                 if term.nulls_kind != KeysetTermNulls::Nullable {
                     let expr = emit_expr(&term, &mut values);
-                    let placeholder =
-                        format_bound(&term, backend.placeholder(start_index + values.len()));
+                    let placeholder = term
+                        .mssql_text
+                        .bound(backend.placeholder(start_index + values.len()), value);
                     values.push(value.clone());
                     let scalar = format!("{expr} {operator} {placeholder}");
                     if nulls_follow(&terms[index])
@@ -784,8 +779,9 @@ pub(in crate::graphql::orm) fn render_keyset_bound_terms(
                 } else {
                     let null_expr = emit_expr(&term, &mut values);
                     let cmp_expr = emit_expr(&term, &mut values);
-                    let placeholder =
-                        format_bound(&term, backend.placeholder(start_index + values.len()));
+                    let placeholder = term
+                        .mssql_text
+                        .bound(backend.placeholder(start_index + values.len()), value);
                     values.push(value.clone());
                     let scalar = format!("{cmp_expr} {operator} {placeholder}");
                     match term.nulls {
@@ -805,8 +801,9 @@ pub(in crate::graphql::orm) fn render_keyset_bound_terms(
             let expr = emit_expr(term, &mut values);
             equal.push(match value {
                 Some(value) => {
-                    let placeholder =
-                        format_bound(term, backend.placeholder(start_index + values.len()));
+                    let placeholder = term
+                        .mssql_text
+                        .bound(backend.placeholder(start_index + values.len()), value);
                     values.push(value.clone());
                     format!("{expr} = {placeholder}")
                 }
@@ -823,4 +820,53 @@ pub(in crate::graphql::orm) fn render_keyset_bound_terms(
         },
         values,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_readable_cursor_tells_no_more_than_the_decoded_value() {
+        use KeysetValue::{Bool, Bytes, Float, Int, Null, String, Uuid};
+        let text = |value: &str| String(value.to_string());
+        let id = "0aabcdef-0000-4000-8000-00000000abcd";
+        for (stored, decoded, shown) in [
+            (text("x"), text("x"), true),
+            (text("Alpha  "), text("alpha"), true),
+            (text("secret"), text("s..."), false),
+            (text(&id.to_uppercase()), Uuid(id.to_string()), true),
+            (text("another"), Uuid(id.to_string()), false),
+            (text("5"), Int(5), true),
+            (text("5"), Int(0), false),
+            (text("1.50"), Float(1.5), true),
+            (Int(-1), Bool(true), true),
+            (Int(2), Bool(false), false),
+            (
+                Int(9_007_199_254_740_993),
+                Float(9_007_199_254_740_992.0),
+                true,
+            ),
+            (Int(1234), Float(0.0), false),
+            (Int(1234), Int(0), false),
+            (Int(1234), text("1234"), true),
+            (Int(1234), text("***"), false),
+            (Float(0.1), Float(f64::from(0.1_f32)), true),
+            (Float(12.5), Float(0.0), false),
+            (Float(2.0), Int(2), true),
+            (Float(2.5), Int(2), false),
+            (Float(2.5), text("2.5"), true),
+            (Bytes(b"key".to_vec()), text("key"), true),
+            (Bytes(b"key".to_vec()), text("***"), false),
+            (Bytes(vec![1; 16]), Uuid(id.to_string()), false),
+            (Null, Int(0), true),
+        ] {
+            let cursor =
+                readable_cursor_values(std::slice::from_ref(&decoded), vec![stored.clone()]);
+            let expected = if shown { stored } else { UNUSABLE_KEYSET_VALUE };
+            assert_eq!(cursor, [expected], "{decoded:?}");
+        }
+        let nan = readable_cursor_values(&[Float(f64::NAN)], vec![Float(f64::NAN)]);
+        assert!(matches!(nan[..], [Float(value)] if value.is_nan()));
+    }
 }

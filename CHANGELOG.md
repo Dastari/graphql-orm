@@ -16,48 +16,40 @@ for historical context.
 
 ## Unreleased - 0.329.0
 
-- **Action needed on SQLite for live tables holding `NULL` in columns declared
-  non-`Option`, and on any backend for keyset order columns holding
-  non-canonical or mismatched stored values (#1522, #1525):**
-  - **SQLite `NULL` decoding (#1522):** Generated SQLite entity and projection
-    decoders and SQLite runtime required-column decoders (`SqliteBackend::try_get_i64`,
-    `try_get_f64`, `try_get_string`, change-journal reads and migration-history
-    reads) now decode required fields as `Option<T>` and fail with
-    `sqlx::Error::ColumnDecode` naming the column (`UnexpectedNullError`) when a
-    non-`Option` column holds `NULL`, matching PostgreSQL and SQL Server. Reads
-    that previously returned a default (`0`, `0.0`, `false`, `""` or an empty
-    `Vec`) now fail instead of silently substituting defaults. `Option<T>`
-    columns continue to return `None`.
-  - **Keyset cursor value equality (#1525):** Every keyset read path (generated
-    pages, transaction pages, authorized scans, runtime-schema pages and runtime
-    relation pages, forward and backward) now ensures each cursor value compares
-    equal to the stored row under the query's ordering and predicate rules:
-    - On PostgreSQL, keyset string cursor parameters on text columns bind with
-      server-inferred parameter type (`Oid(0)`), so `CHAR(n)` (`bpchar`),
-      `citext`, `name`, enums, domains over text types and date-filtered `String`
-      columns compare under their own rules and keep using their index, while
-      `TEXT` and `VARCHAR` keep exact text semantics and index seeks.
-    - On SQL Server, keyset bounds on columns declared with
-      `#[graphql_orm(mssql_type = "VARCHAR(n|MAX)")]` or `"CHAR(n)"` convert the
-      cursor parameter with `CAST(@P AS <declared_type>)` (keyset bounds only;
-      filters stay `NVARCHAR`), so `ORDER BY` and cursor predicates agree under
-      `SQL_` collations and indexes seek, while values that cannot round-trip
-      through the column's code page or declared width fail clearly. Undeclared
-      `VARCHAR`/`CHAR` columns are not refused (Windows collations continue to
-      page cleanly; undeclared `SQL_`-collation `VARCHAR`/`CHAR` columns remain
-      as in `0.328.0` until `mssql_type` is declared).
-    - Across SQLite, PostgreSQL and SQL Server, directly selected physical keyset
-      columns are verified against their bound cursor value in memory (skipping
-      derived/computed and aliased/projected columns, with zero extra SQL and
-      unchanged index plans for healthy data): non-canonical SQLite UUID text
-      (such as uppercase or unhyphenated UUIDs), non-canonical SQLite RFC 3339
-      date/time text, SQLite/SQL Server integer booleans outside `0`/`1`,
-      precision-losing `f32`/`f64` or non-finite floats, and SQLite storage-class
-      mismatches fail with a clear decode error naming the column instead of
-      ending early or looping.
-    - Transaction keyset reads share the same column-aware cursor binder as
-      repository keyset reads.
-  [Migration](MIGRATION.md#03290-reject-sqlite-nulls-in-required-columns-and-mismatched-keyset-cursor-values-1522-1525)
+- **Action needed on SQLite for tables that hold `NULL` in a column read as a
+  non-`Option` field (#1522).** Such a read returned `0`, `0.0`, `false`, `""` or an
+  empty `Vec`. It now fails with `sqlx::Error::ColumnDecode` naming the column, as on
+  PostgreSQL and SQL Server. This covers generated entities and projections,
+  `SqliteBackend::try_get_i64`, `try_get_f64` and `try_get_string`, and the ORM's own
+  journal and migration-history reads. A host scalar whose decoder accepts `NULL`
+  itself is refused too: declare the field `Option<T>`.
+- **Keyset traversals visit every row once, whatever form the order value is stored
+  in (#1525).** A cursor was built from the decoded value. Where that does not compare
+  equal to the stored one, the next page skipped rows, repeated them or never ended.
+  A cursor now carries the value as it is stored. This covers generated pages,
+  transaction pages, authorized scans, runtime-schema pages and relation pages, in
+  both directions:
+  - SQLite: UUIDs in upper case or without hyphens, runtime-schema dates such as
+    `2024-01-01T00:00:00Z`, booleans other than `0` and `1`, `f32` fields, infinities,
+    and numbers stored in another storage class.
+  - PostgreSQL: `CHAR(n)`, `citext` and domains over them, infinities and `NaN`.
+  - SQL Server: columns declared `VARCHAR` or `CHAR` with `mssql_type`, compared in
+    the collation and code page of the live column, and booleans in `INT` columns.
+
+  Cursors over canonical values are unchanged, and so are SDL, catalogues, order
+  fingerprints and index plans. A row callback still decides alone which rows a scan
+  shows; the position of a hidden row appears only in the encrypted continuation.
+- **Runtime-schema cursors return every float exactly (#1546).** Reads and relation
+  pages ordered by a float, and searches ordered by relevance, refused their own
+  cursor as invalid for some values with 17 significant digits. Cursors that 0.328.0
+  accepts are unchanged.
+- **Continuing is refused with `CURSOR_INVALID` where a cursor cannot hold the stored
+  value (#1525):** an order field that a read transform changes by more than case and
+  surrounding space, since cursors are readable, and a handwritten PostgreSQL entity
+  that gives a text cursor value for a column of another type. The page itself is
+  returned.
+
+  [Migration](MIGRATION.md#03290-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
 
 ## Unreleased - 0.328.0
 

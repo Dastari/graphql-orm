@@ -92,12 +92,14 @@ where
         self.apply_in_memory_filtering(rows, pagination_config, false)
     }
 
-    pub(crate) async fn fetch_raw_rows_with_auth_and_pagination<P>(
+    /// [`Self::fetch_all_with_auth_and_pagination`] with the database row each one
+    /// was decoded from. The caller refuses filters that need in-memory matching.
+    pub(crate) async fn fetch_rows_with_source<P>(
         &self,
         provider: &P,
         auth: Option<&DbAuthContext>,
         pagination_config: PaginationConfig,
-    ) -> crate::Result<Vec<B::Row>>
+    ) -> crate::Result<Vec<(B::Row, T)>>
     where
         P: PoolProvider<B> + ?Sized,
     {
@@ -105,7 +107,9 @@ where
         let rows =
             B::fetch_rows_with_auth(provider.pool(), &rendered.sql, &rendered.values, auth).await?;
         provider.observe_read(&rendered.sql, rows.len());
-        Ok(rows)
+        rows.into_iter()
+            .map(|row| T::from_row(&row).map(|entity| (row, entity)))
+            .collect()
     }
 
     /// [`Self::fetch_all`] on an executor. It cannot see a `Database`

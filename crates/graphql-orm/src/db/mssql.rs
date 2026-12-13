@@ -14,6 +14,7 @@ use crate::graphql::orm::{
     BackupRestoreExternallyManaged, MssqlParameterType, MssqlTemporalType, SqlValue,
     TemporalParameter, placeholder_spans,
 };
+use crate::graphql::pagination::KeysetValue;
 use crate::temporal;
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
@@ -1582,160 +1583,31 @@ impl MssqlRow {
         .map_err(map_tiberius_error)
     }
 
-    pub(crate) fn validate_keyset_value(
+    /// See [`crate::graphql::orm::OrmBackend::stored_keyset_value`]. A boolean may
+    /// be decoded from any integer, and a read transform may change text.
+    pub(crate) fn stored_keyset_value(
         &self,
         column: &str,
-        bound: Option<&SqlValue>,
-    ) -> crate::Result<()> {
-        let Some(index) = self
-            .inner
-            .columns()
-            .iter()
-            .position(|c| c.name() == column)
-            .or_else(|| {
-                self.inner
-                    .columns()
-                    .iter()
-                    .position(|c| c.name().eq_ignore_ascii_case(column))
-            })
-        else {
-            return Ok(());
-        };
-        let raw = index
-            .try_get_raw::<RawColumn<'_>>(&self.inner)
-            .map_err(map_tiberius_error)?;
-        let Some(RawColumn(cell)) = raw else {
-            return if bound.is_none() {
-                Ok(())
-            } else {
-                Err(sqlx::Error::ColumnDecode {
-                    index: column.to_string(),
-                    source: "stored SQL Server NULL does not match non-NULL keyset cursor value"
-                        .into(),
-                })
-            };
-        };
-        let mismatch = |reason: &'static str| sqlx::Error::ColumnDecode {
-            index: column.to_string(),
-            source: reason.into(),
-        };
-        let is_cell_null = matches!(
-            cell,
-            ColumnData::U8(None)
-                | ColumnData::I16(None)
-                | ColumnData::I32(None)
-                | ColumnData::I64(None)
-                | ColumnData::F32(None)
-                | ColumnData::F64(None)
-                | ColumnData::Bit(None)
-                | ColumnData::String(None)
-                | ColumnData::Guid(None)
-                | ColumnData::Binary(None)
-                | ColumnData::Numeric(None)
-                | ColumnData::Xml(None)
-                | ColumnData::DateTime(None)
-                | ColumnData::SmallDateTime(None)
-                | ColumnData::Time(None)
-                | ColumnData::Date(None)
-                | ColumnData::DateTime2(None)
-                | ColumnData::DateTimeOffset(None)
-        );
-        let Some(bound) = bound else {
-            return if is_cell_null {
-                Ok(())
-            } else {
-                Err(mismatch(
-                    "stored SQL Server value is not NULL but keyset cursor value is NULL",
-                ))
-            };
-        };
-        if is_cell_null {
-            return Err(mismatch(
-                "stored SQL Server NULL does not match non-NULL keyset cursor value",
-            ));
+        decoded: &KeysetValue,
+    ) -> Option<KeysetValue> {
+        if !matches!(decoded, KeysetValue::Bool(_) | KeysetValue::String(_)) {
+            return None;
         }
-        match bound.without_mssql_type() {
-            SqlValue::String(expected) | SqlValue::PgKeysetString(expected) => match cell {
-                ColumnData::String(Some(actual)) if actual.as_ref() == expected.as_str() => Ok(()),
-                ColumnData::String(Some(_)) => Err(mismatch(
-                    "decoded keyset string does not equal the stored SQL Server value",
-                )),
-                ColumnData::DateTime(_)
-                | ColumnData::SmallDateTime(_)
-                | ColumnData::DateTime2(_)
-                | ColumnData::DateTimeOffset(_)
-                | ColumnData::Date(_)
-                | ColumnData::Time(_)
-                | ColumnData::Guid(_)
-                | ColumnData::Numeric(_) => Ok(()),
-                _ => Err(mismatch(
-                    "stored SQL Server column type does not match text keyset cursor value",
-                )),
-            },
-            SqlValue::Bool(expected) => match cell {
-                ColumnData::Bit(Some(actual)) if actual == expected => Ok(()),
-                ColumnData::U8(Some(actual)) if *actual == u8::from(*expected) => Ok(()),
-                ColumnData::I16(Some(actual)) if *actual == i16::from(*expected) => Ok(()),
-                ColumnData::I32(Some(actual)) if *actual == i32::from(*expected) => Ok(()),
-                ColumnData::I64(Some(actual)) if *actual == i64::from(*expected) => Ok(()),
-                _ => Err(mismatch(
-                    "stored SQL Server boolean value does not compare equal to its keyset cursor value",
-                )),
-            },
-            SqlValue::Int(expected) => match cell {
-                ColumnData::I64(Some(actual)) if actual == expected => Ok(()),
-                ColumnData::I32(Some(actual)) if i64::from(*actual) == *expected => Ok(()),
-                ColumnData::I16(Some(actual)) if i64::from(*actual) == *expected => Ok(()),
-                ColumnData::U8(Some(actual)) if i64::from(*actual) == *expected => Ok(()),
-                _ => Err(mismatch(
-                    "stored SQL Server integer value does not compare equal to its keyset cursor value",
-                )),
-            },
-            SqlValue::Float(expected) => {
-                if !expected.is_finite() {
-                    return Err(mismatch(
-                        "non-finite floating-point value cannot be used in a keyset cursor",
-                    ));
-                }
-                match cell {
-                    ColumnData::F64(Some(actual)) if *actual == *expected => Ok(()),
-                    ColumnData::F32(Some(actual)) if f64::from(*actual) == *expected => Ok(()),
-                    _ => Err(mismatch(
-                        "stored SQL Server floating-point value does not compare equal to its keyset cursor value",
-                    )),
-                }
+        let RawColumn(cell) = column.try_get_raw::<RawColumn<'_>>(&self.inner).ok()??;
+        let integer = |value: i64, decoded: bool| {
+            (value != i64::from(decoded)).then_some(KeysetValue::Int(value))
+        };
+        match (cell, decoded) {
+            (ColumnData::I32(Some(value)), KeysetValue::Bool(decoded)) => {
+                integer(i64::from(*value), *decoded)
             }
-            SqlValue::Uuid(expected) => match cell {
-                ColumnData::Guid(Some(actual)) if actual == expected => Ok(()),
-                _ => Err(mismatch(
-                    "stored SQL Server UUID value does not compare equal to its keyset cursor value",
-                )),
-            },
-            SqlValue::Bytes(expected) => match cell {
-                ColumnData::Binary(Some(actual)) if actual.as_ref() == expected.as_slice() => {
-                    Ok(())
-                }
-                _ => Err(mismatch(
-                    "stored SQL Server binary value does not compare equal to its keyset cursor value",
-                )),
-            },
-            SqlValue::Decimal(expected) => match cell {
-                ColumnData::Numeric(Some(numeric)) => {
-                    let decoded = decimal_from_numeric(numeric.value(), numeric.scale())
-                        .map_err(|_| mismatch("stored SQL Server DECIMAL value is out of range"))?;
-                    if decoded == expected.value() {
-                        Ok(())
-                    } else {
-                        Err(mismatch(
-                            "stored SQL Server DECIMAL value does not compare equal to its keyset cursor value",
-                        ))
-                    }
-                }
-                _ => Err(mismatch(
-                    "stored SQL Server DECIMAL value does not compare equal to its keyset cursor value",
-                )),
-            },
-            _ => Ok(()),
+            (ColumnData::I16(Some(value)), KeysetValue::Bool(decoded)) => {
+                integer(i64::from(*value), *decoded)
+            }
+            (ColumnData::String(Some(value)), KeysetValue::String(decoded)) => {
+                (value.as_ref() != decoded).then(|| KeysetValue::String(value.to_string()))
+            }
+            _ => None,
         }
     }
 

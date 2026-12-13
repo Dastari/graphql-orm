@@ -9,7 +9,7 @@ use super::scan_cursor::{
 use super::visibility::{ReadVisibility, keyset_read_visibility_refusal};
 use super::{input_error, invalid, query_error};
 use crate::db::Database;
-use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
+use crate::graphql::errors::OrmPublicError;
 use crate::graphql::pagination::*;
 
 impl<T, B> EntityQuery<T, B>
@@ -169,25 +169,30 @@ where
         order
             .iter()
             .map(|part| {
-                if let Some((expr, binds, nullable)) =
-                    T::render_derived_keyset_column(B::DIALECT, part.column, clock)?
-                {
-                    Ok(super::super::query::ResolvedKeysetTerm {
-                        expr,
-                        binds,
-                        nulls_kind: super::super::query::KeysetTermNulls::derived(nullable),
-                        direction: part.direction,
-                        nulls: part.nulls,
-                        is_derived: true,
-                        mssql_keyset_cast: None,
-                    })
-                } else {
-                    Ok(super::super::query::ResolvedKeysetTerm::physical_for::<T>(
-                        *part,
-                    ))
-                }
+                super::super::query::ResolvedKeysetTerm::resolve::<T>(B::DIALECT, *part, clock)
             })
             .collect()
+    }
+
+    /// Look up what the bound of `values` needs to know about the live columns: see
+    /// [`super::super::query::MssqlCursorText`].
+    async fn prepare_keyset_bound(
+        db: &Database<B>,
+        auth: Option<&DbAuthContext>,
+        terms: &mut [super::super::query::ResolvedKeysetTerm],
+        values: &[KeysetValue],
+    ) -> async_graphql::Result<()> {
+        if let Some((sql, binds, wanted)) =
+            super::super::query::mssql_collation_lookup::<T>(terms, values)
+        {
+            let rows = B::fetch_rows_with_auth(db.pool(), &sql, &binds, auth)
+                .await
+                .map_err(query_error)?;
+            db.observe_read(&sql, rows.len());
+            super::super::query::apply_mssql_collations::<B>(terms, &wanted, &rows)
+                .map_err(query_error)?;
+        }
+        Ok(())
     }
 
     fn keyset_sorts(
@@ -217,27 +222,18 @@ where
     }
 
     fn keyset_bound(
-        self,
-        values: &[KeysetValue],
-        before: bool,
-        inclusive: bool,
-    ) -> async_graphql::Result<Self> {
-        self.keyset_bound_with_order(T::KEYSET_ORDER, values, before, inclusive)
-    }
-
-    fn keyset_bound_with_order(
         mut self,
         order: &[KeysetOrderColumn],
+        terms: &[super::super::query::ResolvedKeysetTerm],
         values: &[KeysetValue],
         before: bool,
         inclusive: bool,
     ) -> async_graphql::Result<Self> {
-        let terms = Self::resolve_keyset_terms(order, self.policy_clock)?;
         let cursor = super::super::query::bind_entity_keyset_cursor::<T, B>(order, values)
             .map_err(|e| e.into_graphql_error())?;
         let (clause, binds) = super::super::query::render_keyset_bound_terms(
             B::DIALECT,
-            &terms,
+            terms,
             &cursor,
             self.values.len() + 1,
             before,
@@ -352,51 +348,41 @@ where
             .map_err(query_error)
     }
 
-    async fn bounded_raw_and_decoded_rows(
+    /// [`Self::bounded_rows`] with the database row each one was decoded from.
+    async fn bounded_rows_with_source(
         &self,
         db: &Database<B>,
         auth: Option<&DbAuthContext>,
         limit: i64,
     ) -> async_graphql::Result<Vec<(B::Row, T)>> {
-        let raw_rows = self
-            .clone()
+        self.clone()
             .paginate(&PageInput {
                 limit: Some(limit),
                 offset: Some(0),
             })
-            .fetch_raw_rows_with_auth_and_pagination(db, auth, PaginationConfig::unbounded())
+            .fetch_rows_with_source(db, auth, PaginationConfig::unbounded())
             .await
-            .map_err(query_error)?;
-        raw_rows
-            .into_iter()
-            .map(|raw| {
-                let entity = T::from_row(&raw).map_err(query_error)?;
-                Ok((raw, entity))
-            })
-            .collect()
+            .map_err(query_error)
     }
 
-    async fn check_repository_candidates(
+    async fn check_repository_candidate(
         db: &Database<B>,
         visibility: &ReadVisibility,
-        rows: &[T],
+        row: &T,
     ) -> async_graphql::Result<()> {
-        if visibility.requires_residual_checks() {
-            for row in rows {
-                if !db
-                    .can_read_row(
-                        None,
-                        T::entity_name(),
-                        T::metadata().read_policy,
-                        EntityAccessSurface::Repository,
-                        row,
-                    )
-                    .await
-                    .map_err(crate::graphql::errors::graphql_error_from_callback)?
-                {
-                    return Err(OrmPublicError::forbidden().into_graphql_error());
-                }
-            }
+        if visibility.requires_residual_checks()
+            && !db
+                .can_read_row(
+                    None,
+                    T::entity_name(),
+                    T::metadata().read_policy,
+                    EntityAccessSurface::Repository,
+                    row,
+                )
+                .await
+                .map_err(crate::graphql::errors::graphql_error_from_callback)?
+        {
+            return Err(OrmPublicError::forbidden().into_graphql_error());
         }
         Ok(())
     }
@@ -530,7 +516,7 @@ where
         if let Some(clock) = effective_clock {
             base.record_policy_clock(clock);
         }
-        let resolved_terms = Self::resolve_keyset_terms(order, effective_clock)?;
+        let mut resolved_terms = Self::resolve_keyset_terms(order, effective_clock)?;
         base.page = None;
         Self::apply_keyset_order_terms(&mut base, &resolved_terms, false);
         // A per-read maximum set with `with_max_limit` replaces the
@@ -578,23 +564,9 @@ where
             })
             .transpose()?;
         let mut query = if let Some(values) = &after {
-            super::super::query::verify_mssql_non_unicode_roundtrip_on_pool(
-                db,
-                auth,
-                &resolved_terms,
-                &[values.as_slice()],
-            )
-            .await
-            .map_err(|error| match error {
-                sqlx::Error::ColumnDecode { .. } => OrmPublicError::with_message(
-                    OrmErrorCode::CursorInvalid,
-                    "keyset cursor value cannot round-trip through declared SQL Server column",
-                )
-                .into_graphql_error(),
-                other => query_error(other),
-            })?;
+            Self::prepare_keyset_bound(db, auth, &mut resolved_terms, values).await?;
             base.clone()
-                .keyset_bound_with_order(order, values, backward, false)?
+                .keyset_bound(order, &resolved_terms, values, backward, false)?
         } else {
             base.clone()
         };
@@ -606,52 +578,25 @@ where
         if backward {
             Self::apply_keyset_order_terms(&mut query, &resolved_terms, true);
         }
-        let mut pairs = query
-            .bounded_raw_and_decoded_rows(db, auth, limit.saturating_add(1))
+        let mut rows = query
+            .bounded_rows_with_source(db, auth, limit.saturating_add(1))
             .await?;
-        if visibility.requires_residual_checks() {
-            for (_, row) in &pairs {
-                if !db
-                    .can_read_row(
-                        None,
-                        T::entity_name(),
-                        T::metadata().read_policy,
-                        EntityAccessSurface::Repository,
-                        row,
-                    )
-                    .await
-                    .map_err(crate::graphql::errors::graphql_error_from_callback)?
-                {
-                    return Err(OrmPublicError::forbidden().into_graphql_error());
-                }
+        for (_, row) in &rows {
+            Self::check_repository_candidate(db, &visibility, row).await?;
+        }
+        let has_more = rows.len() > limit as usize;
+        rows.truncate(limit as usize);
+        let reader = super::super::query::KeysetRowReader::new::<T, B>(order, &resolved_terms);
+        let mut first_position = None;
+        let mut page_rows = Vec::with_capacity(rows.len());
+        for (source, node) in rows {
+            let decoded = values_for(&node)?;
+            let position = reader.position::<B>(&source, decoded.clone());
+            if first_position.is_none() && after.is_some() {
+                first_position = Some(position.clone());
             }
-        }
-        let has_more = pairs.len() > limit as usize;
-        pairs.truncate(limit as usize);
-        let mut nodes = Vec::with_capacity(pairs.len());
-        let mut row_values = Vec::with_capacity(pairs.len());
-        for (raw, node) in pairs {
-            let values = values_for(&node)?;
-            super::super::query::validate_entity_keyset_row::<T, B>(
-                &raw,
-                order,
-                &resolved_terms,
-                &values,
-            )
-            .map_err(query_error)?;
-            row_values.push(values);
-            nodes.push(node);
-        }
-        if !row_values.is_empty() {
-            let slices: Vec<&[KeysetValue]> = row_values.iter().map(Vec::as_slice).collect();
-            super::super::query::verify_mssql_non_unicode_roundtrip_on_pool(
-                db,
-                auth,
-                &resolved_terms,
-                &slices,
-            )
-            .await
-            .map_err(query_error)?;
+            let cursor_values = super::super::query::readable_cursor_values(&decoded, position);
+            page_rows.push((node, cursor_values));
         }
         // Rows on the side the cursor came from. A read without a cursor starts at
         // the end of the order, so nothing it may see comes before it. It also
@@ -661,17 +606,21 @@ where
                 base.refuse_unreached_null(db, auth, &resolved_terms, backward)
                     .await?;
             }
-            let values = nodes.first().map(values_for).transpose()?.unwrap_or(cursor);
-            let probe = base.clone().keyset_bound_with_order(
+            let values = first_position.unwrap_or(cursor);
+            Self::prepare_keyset_bound(db, auth, &mut resolved_terms, &values).await?;
+            let probe = base.clone().keyset_bound(
                 order,
+                &resolved_terms,
                 &values,
                 !backward,
-                nodes.is_empty(),
+                page_rows.is_empty(),
             )?;
             let found = if visibility.requires_residual_checks() {
                 // The row callback has to allow one fixed row: the first in order.
                 let rows = probe.bounded_rows(db, auth, 1).await?;
-                Self::check_repository_candidates(db, &visibility, &rows).await?;
+                for row in &rows {
+                    Self::check_repository_candidate(db, &visibility, row).await?;
+                }
                 !rows.is_empty()
             } else {
                 // Outward from the page: the row next to it, usually the cursor's, is
@@ -691,8 +640,9 @@ where
             false
         };
         if backward {
-            nodes.reverse();
+            page_rows.reverse();
         }
+        let (nodes, cursors): (Vec<T>, Vec<Vec<KeysetValue>>) = page_rows.into_iter().unzip();
         let (has_next_page, has_previous_page) = if backward {
             (opposite, has_more)
         } else {
@@ -706,13 +656,12 @@ where
         Self::authorize_keyset_order_fields(db, ctx, order, runtime.is_some(), None).await?;
         let edges = nodes
             .into_iter()
-            .map(|node| {
-                Ok(Edge {
-                    cursor: encode_keyset_cursor(fingerprint, values_for(&node)?),
-                    node,
-                })
+            .zip(cursors)
+            .map(|(node, values)| Edge {
+                cursor: encode_keyset_cursor(fingerprint, values),
+                node,
             })
-            .collect::<async_graphql::Result<Vec<_>>>()?;
+            .collect::<Vec<_>>();
         Ok(Connection {
             page_info: PageInfo {
                 has_next_page,
@@ -941,24 +890,9 @@ where
         if let Some(clock) = effective_clock {
             base.apply_verified_policy_clock(clock)?;
         }
-        let resolved_terms = Self::resolve_keyset_terms(T::KEYSET_ORDER, effective_clock)?;
-        if let Some(values) = &position {
-            super::super::query::verify_mssql_non_unicode_roundtrip_on_pool(
-                db,
-                auth,
-                &resolved_terms,
-                &[values.as_slice()],
-            )
-            .await
-            .map_err(|error| match error {
-                sqlx::Error::ColumnDecode { .. } => OrmPublicError::with_message(
-                    OrmErrorCode::CursorInvalid,
-                    "keyset cursor value cannot round-trip through declared SQL Server column",
-                )
-                .into_graphql_error(),
-                other => query_error(other),
-            })?;
-        }
+        let mut resolved_terms = Self::resolve_keyset_terms(T::KEYSET_ORDER, effective_clock)?;
+        let reader =
+            super::super::query::KeysetRowReader::new::<T, B>(T::KEYSET_ORDER, &resolved_terms);
         Self::apply_keyset_order_terms(&mut base, &resolved_terms, false);
         let total_count = if include_total_count {
             Some(base.count_with_auth(db, auth).await.map_err(query_error)?)
@@ -972,47 +906,33 @@ where
                 .min(max_scanned_rows - scanned)
                 .min((limit - nodes.len()).min(u32::MAX as usize) as u32);
             let query = if let Some(values) = &position {
-                base.clone().keyset_bound(values, false, false)?
+                Self::prepare_keyset_bound(db, auth, &mut resolved_terms, values).await?;
+                base.clone()
+                    .keyset_bound(T::KEYSET_ORDER, &resolved_terms, values, false, false)?
             } else {
                 base.clone()
             };
             let rows = query
-                .bounded_raw_and_decoded_rows(db, auth, i64::from(batch_size))
+                .bounded_rows_with_source(db, auth, i64::from(batch_size))
                 .await?;
             let short = rows.len() < batch_size as usize;
             if short && position.is_some() {
                 base.refuse_unreached_null_in_scan(db, ctx, auth, visibility, &resolved_terms)
                     .await?;
             }
-            let mut batch_values = Vec::with_capacity(rows.len());
-            for (raw, row) in rows {
-                let values = row.keyset_values_at(effective_clock)?;
-                super::super::query::validate_entity_keyset_row::<T, B>(
-                    &raw,
-                    T::KEYSET_ORDER,
-                    &resolved_terms,
-                    &values,
-                )
-                .map_err(query_error)?;
-                batch_values.push(values.clone());
-                position = Some(values);
+            // Only the last row examined is a position. Its stored value goes into the
+            // next bound or the encrypted continuation, never to the caller.
+            if let Some((source, row)) = rows.last() {
+                position =
+                    Some(reader.position::<B>(source, row.keyset_values_at(effective_clock)?));
+            }
+            for (_, row) in rows {
                 scanned += 1;
                 if !visibility.requires_residual_checks()
                     || Self::can_read_candidate(db, ctx, &row).await?
                 {
                     nodes.push(row);
                 }
-            }
-            if !batch_values.is_empty() {
-                let slices: Vec<&[KeysetValue]> = batch_values.iter().map(Vec::as_slice).collect();
-                super::super::query::verify_mssql_non_unicode_roundtrip_on_pool(
-                    db,
-                    auth,
-                    &resolved_terms,
-                    &slices,
-                )
-                .await
-                .map_err(query_error)?;
             }
             if short {
                 break 'scan ScanStatus::Exhausted;

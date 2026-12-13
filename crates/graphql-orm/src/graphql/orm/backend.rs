@@ -3,6 +3,7 @@ use super::core::{
 };
 use super::dialect::{DatabaseBackend, SqlDialect};
 use super::rls::{LiveRlsEnforcement, LiveRlsTable, LiveRlsTarget, RlsTableProbe};
+use crate::graphql::pagination::KeysetValue;
 use futures::future::BoxFuture;
 
 /// Backend contract for fetching rows, decoding common values, and rendering SQL placeholders.
@@ -34,15 +35,19 @@ pub trait OrmBackend: Copy + Clone + Send + Sync + 'static {
         Ok(())
     }
 
-    /// Verify that the stored column in `row` compares equal to `bound` under
-    /// this backend's keyset ordering and predicate rules.
+    /// The value that `column` holds in `row`, when binding `decoded` would not
+    /// compare as equal to it. `None` when `decoded` already does.
+    ///
+    /// A keyset position must equal the stored value: a decoder may accept more
+    /// than one stored form of a value, such as an upper-case UUID, and a page that
+    /// continues from the canonical form then loses or repeats rows.
     #[doc(hidden)]
-    fn validate_keyset_row_value(
+    fn stored_keyset_value(
         _row: &Self::Row,
         _column: &str,
-        _bound: Option<&SqlValue>,
-    ) -> crate::Result<()> {
-        Ok(())
+        _decoded: &KeysetValue,
+    ) -> Option<KeysetValue> {
+        None
     }
 
     /// Execute a bound statement and return all rows.
@@ -653,12 +658,12 @@ impl OrmBackend for SqliteBackend {
         sqlite_try_get_required(row, column)
     }
 
-    fn validate_keyset_row_value(
+    fn stored_keyset_value(
         row: &Self::Row,
         column: &str,
-        bound: Option<&SqlValue>,
-    ) -> crate::Result<()> {
-        sqlite_validate_keyset_row_value(row, column, bound)
+        decoded: &KeysetValue,
+    ) -> Option<KeysetValue> {
+        sqlite_stored_keyset_value(row, column, decoded)
     }
 
     fn try_get_optional_i64(row: &Self::Row, column: &str) -> crate::Result<Option<i64>> {
@@ -1068,12 +1073,12 @@ impl OrmBackend for PostgresBackend {
         row.try_get(column)
     }
 
-    fn validate_keyset_row_value(
+    fn stored_keyset_value(
         row: &Self::Row,
         column: &str,
-        bound: Option<&SqlValue>,
-    ) -> crate::Result<()> {
-        postgres_validate_keyset_row_value(row, column, bound)
+        decoded: &KeysetValue,
+    ) -> Option<KeysetValue> {
+        postgres_stored_keyset_value(row, column, decoded)
     }
 }
 
@@ -1347,13 +1352,12 @@ impl OrmBackend for MssqlBackend {
         <Vec<u8> as crate::db::mssql::MssqlScalar>::try_get_optional(row, column)
     }
 
-    fn validate_keyset_row_value(
+    fn stored_keyset_value(
         row: &Self::Row,
         column: &str,
-        bound: Option<&SqlValue>,
-    ) -> crate::Result<()> {
-        let col = unquote_keyset_column(DatabaseBackend::Mssql, column);
-        row.validate_keyset_value(&col, bound)
+        decoded: &KeysetValue,
+    ) -> Option<KeysetValue> {
+        row.stored_keyset_value(column, decoded)
     }
 }
 
@@ -1440,58 +1444,6 @@ impl TransactionBackend for MssqlBackend {
 #[cfg(feature = "_mssql")]
 impl SubscriptionBackend for MssqlBackend {}
 
-pub(in crate::graphql::orm) fn unquote_keyset_column(
-    dialect: DatabaseBackend,
-    column: &str,
-) -> std::borrow::Cow<'_, str> {
-    let trimmed = column.trim();
-    match dialect {
-        DatabaseBackend::Mssql => {
-            let segment = trimmed.rsplit('.').next().unwrap_or(trimmed).trim();
-            if let Some(inner) = segment.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-                if inner.contains("]]") {
-                    std::borrow::Cow::Owned(inner.replace("]]", "]"))
-                } else {
-                    std::borrow::Cow::Borrowed(inner)
-                }
-            } else {
-                std::borrow::Cow::Borrowed(segment)
-            }
-        }
-        _ => {
-            let segment = if trimmed.ends_with('"') {
-                // Walk backwards past a possibly-qualified quoted identifier.
-                let bytes = trimmed.as_bytes();
-                let mut i = bytes.len() - 1;
-                let mut start = 0;
-                while i > 0 {
-                    i -= 1;
-                    if bytes[i] == b'"' {
-                        if i > 0 && bytes[i - 1] == b'"' {
-                            i -= 1;
-                        } else {
-                            start = i;
-                            break;
-                        }
-                    }
-                }
-                &trimmed[start..]
-            } else {
-                trimmed.rsplit('.').next().unwrap_or(trimmed).trim()
-            };
-            if let Some(inner) = segment.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-                if inner.contains("\"\"") {
-                    std::borrow::Cow::Owned(inner.replace("\"\"", "\""))
-                } else {
-                    std::borrow::Cow::Borrowed(inner)
-                }
-            } else {
-                std::borrow::Cow::Borrowed(segment)
-            }
-        }
-    }
-}
-
 /// Decode a required SQLite column, failing with [`sqlx::error::UnexpectedNullError`]
 /// naming the column when the stored value is `NULL`.
 ///
@@ -1512,331 +1464,84 @@ where
         })
 }
 
+/// SQLite compares by storage class, and every storage class has its own
+/// [`KeysetValue`], so the stored value is always available exactly.
 #[cfg(feature = "sqlite")]
-fn exact_f64_eq_i64(float: f64, int: i64) -> bool {
-    float.is_finite()
-        && float.fract() == 0.0
-        && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&float)
-        && (float as i64) == int
-        && (int as f64) == float
-}
-
-#[cfg(feature = "sqlite")]
-fn sqlite_validate_keyset_row_value(
+fn sqlite_stored_keyset_value(
     row: &sqlx::sqlite::SqliteRow,
     column: &str,
-    bound: Option<&SqlValue>,
-) -> crate::Result<()> {
+    decoded: &KeysetValue,
+) -> Option<KeysetValue> {
     use sqlx::{Row, TypeInfo, ValueRef};
 
-    let col = unquote_keyset_column(DatabaseBackend::Sqlite, column);
-    let col = col.as_ref();
-    let raw = match row.try_get_raw(col) {
-        Ok(raw) => raw,
-        Err(sqlx::Error::ColumnNotFound(_)) => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    let mismatch = |reason: &'static str| sqlx::Error::ColumnDecode {
-        index: col.to_string(),
-        source: reason.into(),
-    };
-    let Some(bound) = bound else {
-        return if raw.is_null() {
-            Ok(())
-        } else {
-            Err(mismatch(
-                "stored SQLite value is not NULL but keyset cursor value is NULL",
-            ))
-        };
-    };
+    let raw = row.try_get_raw(column).ok()?;
     if raw.is_null() {
-        return Err(mismatch(
-            "stored SQLite NULL does not match non-NULL keyset cursor value",
-        ));
+        return (*decoded != KeysetValue::Null).then_some(KeysetValue::Null);
     }
     let storage = raw.type_info();
-    let storage_name = storage.name();
-    match bound.without_mssql_type() {
-        SqlValue::Uuid(expected) => {
-            if storage_name != "TEXT" {
-                return Err(mismatch(
-                    "SQLite UUID keyset column is not stored as TEXT; cursor would not compare equal",
-                ));
-            }
-            let actual: &str = row.try_get_unchecked(col)?;
-            let mut canonical = [0u8; 36];
-            let canonical = expected.hyphenated().encode_lower(&mut canonical);
-            if actual == canonical {
-                Ok(())
-            } else {
-                Err(mismatch(
-                    "SQLite UUID keyset column is not in canonical lowercase hyphenated text form",
-                ))
-            }
+    // What binding `decoded` sends: a UUID is text and a boolean is 0 or 1.
+    let same = match (storage.name(), decoded) {
+        ("TEXT", KeysetValue::String(text) | KeysetValue::Uuid(text)) => {
+            row.try_get_unchecked::<&str, _>(column).ok()? == text
         }
-        SqlValue::String(expected) | SqlValue::PgKeysetString(expected) => {
-            if storage_name != "TEXT" {
-                return Err(mismatch(
-                    "SQLite text keyset column is not stored as TEXT; cursor would not compare equal",
-                ));
-            }
-            let actual: &str = row.try_get_unchecked(col)?;
-            if actual == expected.as_str() {
-                Ok(())
-            } else {
-                Err(mismatch(
-                    "SQLite text keyset value does not compare equal to its canonical cursor value",
-                ))
-            }
+        ("INTEGER", KeysetValue::Int(value)) => {
+            row.try_get_unchecked::<i64, _>(column).ok()? == *value
         }
-        SqlValue::Temporal(expected) => {
-            if storage_name != "TEXT" {
-                return Err(mismatch(
-                    "SQLite temporal keyset column is not stored as TEXT; cursor would not compare equal",
-                ));
-            }
-            let actual: &str = row.try_get_unchecked(col)?;
-            if actual == expected.as_text() {
-                Ok(())
-            } else {
-                Err(mismatch(
-                    "SQLite temporal keyset value does not compare equal to its canonical cursor value",
-                ))
-            }
+        ("INTEGER", KeysetValue::Bool(value)) => {
+            row.try_get_unchecked::<i64, _>(column).ok()? == i64::from(*value)
         }
-        SqlValue::Bool(expected) => {
-            if storage_name != "INTEGER" {
-                return Err(mismatch(
-                    "SQLite boolean keyset column is not stored as INTEGER 0 or 1",
-                ));
-            }
-            let actual: i64 = row.try_get_unchecked(col)?;
-            if actual == i64::from(*expected) {
-                Ok(())
-            } else {
-                Err(mismatch(
-                    "SQLite boolean keyset value is neither 0 nor 1; cursor would not compare equal",
-                ))
-            }
+        ("REAL", KeysetValue::Float(value)) => {
+            row.try_get_unchecked::<f64, _>(column).ok()? == *value
         }
-        SqlValue::Int(expected) => match storage_name {
-            "INTEGER" => {
-                let actual: i64 = row.try_get_unchecked(col)?;
-                if actual == *expected {
-                    Ok(())
-                } else {
-                    Err(mismatch(
-                        "SQLite integer keyset value does not compare equal to its cursor value",
-                    ))
-                }
-            }
-            "REAL" => {
-                let actual: f64 = row.try_get_unchecked(col)?;
-                if exact_f64_eq_i64(actual, *expected) {
-                    Ok(())
-                } else {
-                    Err(mismatch(
-                        "SQLite numeric keyset value does not compare equal to its integer cursor value",
-                    ))
-                }
-            }
-            _ => Err(mismatch(
-                "SQLite integer keyset column is not stored with numeric storage class",
-            )),
-        },
-        SqlValue::Decimal(expected) => {
-            let scaled = expected.scaled_i64();
-            match storage_name {
-                "INTEGER" => {
-                    let actual: i64 = row.try_get_unchecked(col)?;
-                    if actual == scaled {
-                        Ok(())
-                    } else {
-                        Err(mismatch(
-                            "SQLite decimal keyset value does not compare equal to its cursor value",
-                        ))
-                    }
-                }
-                "REAL" => {
-                    let actual: f64 = row.try_get_unchecked(col)?;
-                    if exact_f64_eq_i64(actual, scaled) {
-                        Ok(())
-                    } else {
-                        Err(mismatch(
-                            "SQLite decimal keyset value does not compare equal to its cursor value",
-                        ))
-                    }
-                }
-                _ => Err(mismatch(
-                    "SQLite decimal keyset column is not stored as a scaled INTEGER",
-                )),
-            }
+        ("BLOB", KeysetValue::Bytes(value)) => {
+            row.try_get_unchecked::<&[u8], _>(column).ok()? == value.as_slice()
         }
-        SqlValue::Float(expected) => {
-            if !expected.is_finite() {
-                return Err(mismatch(
-                    "non-finite floating-point value cannot be used in a keyset cursor",
-                ));
-            }
-            match storage_name {
-                "REAL" => {
-                    let actual: f64 = row.try_get_unchecked(col)?;
-                    if actual == *expected {
-                        Ok(())
-                    } else {
-                        Err(mismatch(
-                            "SQLite floating-point keyset value lost precision when decoded and would not compare equal",
-                        ))
-                    }
-                }
-                "INTEGER" => {
-                    let actual: i64 = row.try_get_unchecked(col)?;
-                    if exact_f64_eq_i64(*expected, actual) {
-                        Ok(())
-                    } else {
-                        Err(mismatch(
-                            "SQLite integer stored in a floating-point keyset column lost precision when decoded",
-                        ))
-                    }
-                }
-                _ => Err(mismatch(
-                    "SQLite floating-point keyset column is not stored with numeric storage class",
-                )),
-            }
-        }
-        SqlValue::Bytes(expected) => {
-            if storage_name != "BLOB" {
-                return Err(mismatch(
-                    "SQLite binary keyset column is not stored as BLOB; cursor would not compare equal",
-                ));
-            }
-            let actual: &[u8] = row.try_get_unchecked(col)?;
-            if actual == expected.as_slice() {
-                Ok(())
-            } else {
-                Err(mismatch(
-                    "SQLite binary keyset value does not compare equal to its cursor value",
-                ))
-            }
-        }
-        _ => Ok(()),
+        _ => false,
+    };
+    if same {
+        return None;
     }
+    match storage.name() {
+        "TEXT" => row.try_get_unchecked(column).map(KeysetValue::String),
+        "INTEGER" => row.try_get_unchecked(column).map(KeysetValue::Int),
+        "REAL" => row.try_get_unchecked(column).map(KeysetValue::Float),
+        _ => row.try_get_unchecked(column).map(KeysetValue::Bytes),
+    }
+    .ok()
 }
 
+/// Text is the only PostgreSQL value whose decoded form can differ from the
+/// stored one. Its cursor parameter takes the column's own type, which PostgreSQL
+/// reads from binary: for a type without a text representation that would be
+/// another value, so a row of such a column gets a position no read accepts.
 #[cfg(feature = "postgres")]
-fn postgres_validate_keyset_row_value(
+fn postgres_stored_keyset_value(
     row: &sqlx::postgres::PgRow,
     column: &str,
-    bound: Option<&SqlValue>,
-) -> crate::Result<()> {
-    use sqlx::{Row, TypeInfo, ValueRef};
+    decoded: &KeysetValue,
+) -> Option<KeysetValue> {
+    use sqlx::{Row, Type, ValueRef, postgres::PgTypeKind};
 
-    let col = unquote_keyset_column(DatabaseBackend::Postgres, column);
-    let col = col.as_ref();
-    let raw = match row.try_get_raw(col) {
-        Ok(raw) => raw,
-        Err(sqlx::Error::ColumnNotFound(_)) => return Ok(()),
-        Err(error) => return Err(error),
+    fn is_text(type_info: &sqlx::postgres::PgTypeInfo) -> bool {
+        match type_info.kind() {
+            PgTypeKind::Enum(_) => true,
+            PgTypeKind::Domain(base) => is_text(base),
+            _ => <str as Type<sqlx::Postgres>>::compatible(type_info),
+        }
+    }
+
+    let KeysetValue::String(decoded) = decoded else {
+        return None;
     };
-    let mismatch = |reason: &'static str| sqlx::Error::ColumnDecode {
-        index: col.to_string(),
-        source: reason.into(),
-    };
-    let Some(bound) = bound else {
-        return if raw.is_null() {
-            Ok(())
-        } else {
-            Err(mismatch(
-                "stored PostgreSQL value is not NULL but keyset cursor value is NULL",
-            ))
-        };
-    };
+    let raw = row.try_get_raw(column).ok()?;
     if raw.is_null() {
-        return Err(mismatch(
-            "stored PostgreSQL NULL does not match non-NULL keyset cursor value",
-        ));
+        return Some(KeysetValue::Null);
     }
-    let type_info = raw.type_info();
-    let type_name = type_info.name();
-    match bound.without_mssql_type() {
-        SqlValue::PgKeysetString(expected) => {
-            if matches!(
-                type_name,
-                "DATE"
-                    | "TIME"
-                    | "TIMETZ"
-                    | "TIMESTAMP"
-                    | "TIMESTAMPTZ"
-                    | "INT2"
-                    | "INT4"
-                    | "INT8"
-                    | "FLOAT4"
-                    | "FLOAT8"
-                    | "NUMERIC"
-                    | "UUID"
-                    | "BOOL"
-                    | "BYTEA"
-            ) {
-                return Ok(());
-            }
-            match raw.as_str() {
-                Ok(actual) if actual == expected.as_str() => Ok(()),
-                Ok(_) => Err(mismatch(
-                    "decoded keyset string does not equal the stored PostgreSQL value",
-                )),
-                Err(_) => Ok(()),
-            }
-        }
-        SqlValue::String(expected) => {
-            if matches!(type_name, "BPCHAR" | "CHAR" | "CITEXT") {
-                return Err(mismatch(
-                    "PostgreSQL keyset text column compares under different rules than a TEXT cursor parameter",
-                ));
-            }
-            if matches!(type_name, "TEXT" | "VARCHAR" | "NAME") {
-                match raw.as_str() {
-                    Ok(actual) if actual == expected.as_str() => Ok(()),
-                    Ok(_) => Err(mismatch(
-                        "decoded keyset string does not equal the stored PostgreSQL value",
-                    )),
-                    Err(_) => Ok(()),
-                }
-            } else {
-                Ok(())
-            }
-        }
-        SqlValue::Float(expected) => {
-            if !expected.is_finite() {
-                return Err(mismatch(
-                    "non-finite floating-point value cannot be used in a keyset cursor",
-                ));
-            }
-            match type_name {
-                "FLOAT8" => {
-                    let actual: f64 = row.try_get(col)?;
-                    if actual == *expected {
-                        Ok(())
-                    } else {
-                        Err(mismatch(
-                            "PostgreSQL FLOAT8 keyset value lost precision when decoded and would not compare equal",
-                        ))
-                    }
-                }
-                "FLOAT4" => {
-                    let actual: f32 = row.try_get(col)?;
-                    if f64::from(actual) == *expected {
-                        Ok(())
-                    } else {
-                        Err(mismatch(
-                            "PostgreSQL FLOAT4 keyset value does not compare equal to its cursor value",
-                        ))
-                    }
-                }
-                _ => Ok(()),
-            }
-        }
-        _ => Ok(()),
+    if !is_text(&raw.type_info()) {
+        return Some(super::query::UNUSABLE_KEYSET_VALUE);
     }
+    let stored = raw.as_str().ok()?;
+    (stored != decoded).then(|| KeysetValue::String(stored.to_string()))
 }
 
 #[cfg(feature = "sqlite")]

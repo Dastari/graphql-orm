@@ -33,6 +33,14 @@ fn unused_column_alias<T: DatabaseEntity>(base: &str) -> String {
     alias
 }
 
+/// The rows of one keyset window with the cursor values of each, and the total count
+/// when it was requested.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+type KeysetWindow<T> = (
+    Vec<(T, Vec<crate::graphql::pagination::KeysetValue>)>,
+    Option<i64>,
+);
+
 /// The bulk-write candidate keys one read returns; see
 /// `EntityQuery::fetch_write_candidate_keys_in_transaction`.
 #[derive(Debug)]
@@ -225,7 +233,7 @@ where
         direction: crate::graphql::pagination::KeysetWindowDirection,
         fetch: i64,
         include_total_count: bool,
-    ) -> Result<(Vec<T>, Option<i64>), crate::graphql::errors::OrmPublicError>
+    ) -> Result<KeysetWindow<T>, crate::graphql::errors::OrmPublicError>
     where
         B: WriteBackend,
         T: super::super::AuthorizedKeysetEntity,
@@ -253,37 +261,20 @@ where
             None
         };
         let backward = direction == KeysetWindowDirection::Backward;
-        let resolved_terms = order
+        let mut resolved_terms = order
             .iter()
             .map(|part| {
-                if let Some((expr, binds, nullable)) =
-                    T::render_derived_keyset_column(B::DIALECT, part.column, clock).map_err(
-                        |_| OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured),
-                    )?
-                {
-                    Ok(super::keyset::ResolvedKeysetTerm {
-                        expr,
-                        binds,
-                        nulls_kind: super::keyset::KeysetTermNulls::derived(nullable),
-                        direction: part.direction,
-                        nulls: part.nulls,
-                        is_derived: true,
-                        mssql_keyset_cast: None,
-                    })
-                } else {
-                    Ok(super::keyset::ResolvedKeysetTerm::physical_for::<T>(*part))
-                }
+                super::keyset::ResolvedKeysetTerm::resolve::<T>(B::DIALECT, *part, clock)
+                    .map_err(|_| OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured))
             })
             .collect::<Result<Vec<_>, OrmPublicError>>()?;
         let unbounded = cursor.is_some().then(|| query.clone());
         if let Some(values) = cursor {
-            if let Some(check) = super::keyset::build_mssql_non_unicode_roundtrip_check(
-                B::DIALECT,
-                &resolved_terms,
-                &[values],
-            )? {
-                let check_rows = context.fetch_read_rows(&check.sql, &check.binds).await?;
-                super::keyset::verify_mssql_roundtrip_rows::<B>(&check_rows, &check.columns)?;
+            if let Some((sql, binds, wanted)) =
+                super::keyset::mssql_collation_lookup::<T>(&resolved_terms, values)
+            {
+                let rows = context.fetch_read_rows(&sql, &binds).await?;
+                super::keyset::apply_mssql_collations::<B>(&mut resolved_terms, &wanted, &rows)?;
             }
             let binds_cursor = super::keyset::bind_entity_keyset_cursor::<T, B>(order, values)?;
             let (predicate, binds) = super::keyset::render_keyset_bound_terms(
@@ -316,37 +307,21 @@ where
         let raw_rows = context
             .fetch_read_rows(&rendered.sql, &rendered.values)
             .await?;
-        let page_len = usize::try_from(fetch.saturating_sub(1).max(0)).unwrap_or(0);
-        let mut rows = Vec::with_capacity(raw_rows.len());
-        let mut checked_values = Vec::with_capacity(page_len.min(raw_rows.len()));
-        for (index, raw) in raw_rows.into_iter().enumerate() {
-            let entity = T::from_row(&raw)?;
-            if index < page_len {
-                let values = entity
+        let reader = super::keyset::KeysetRowReader::new::<T, B>(order, &resolved_terms);
+        let rows = raw_rows
+            .into_iter()
+            .map(|raw| {
+                let entity = T::from_row(&raw)?;
+                let decoded = entity
                     .keyset_values_at(clock)
                     .map_err(|_| OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured))?;
-                super::keyset::validate_entity_keyset_row::<T, B>(
-                    &raw,
-                    order,
-                    &resolved_terms,
-                    &values,
-                )?;
-                checked_values.push(values);
-            }
-            rows.push(entity);
-        }
-        if !checked_values.is_empty() {
-            let slices: Vec<&[crate::graphql::pagination::KeysetValue]> =
-                checked_values.iter().map(Vec::as_slice).collect();
-            if let Some(check) = super::keyset::build_mssql_non_unicode_roundtrip_check(
-                B::DIALECT,
-                &resolved_terms,
-                &slices,
-            )? {
-                let check_rows = context.fetch_read_rows(&check.sql, &check.binds).await?;
-                super::keyset::verify_mssql_roundtrip_rows::<B>(&check_rows, &check.columns)?;
-            }
-        }
+                let position = reader.position::<B>(&raw, decoded.clone());
+                Ok((
+                    entity,
+                    super::keyset::readable_cursor_values(&decoded, position),
+                ))
+            })
+            .collect::<Result<Vec<_>, OrmPublicError>>()?;
         // See `refuse_unreached_null`: the same check on this transaction.
         if (rows.len() as i64) < fetch
             && let Some(unbounded) = unbounded

@@ -10,15 +10,12 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.329.0 makes generated and runtime SQLite decoders reject `NULL` in
-non-`Option` columns with a `ColumnDecode` error naming the column instead of
-returning zero or empty defaults (#1522), and guarantees keyset traversals visit
-every row once or fail clearly when a cursor value does not compare equal to the
-stored value — fixing PostgreSQL `CHAR(n)` / `citext` / `name` via inferred text
-parameter types and failing clearly on non-canonical SQLite values and SQL
-Server non-Unicode `VARCHAR`/`CHAR` keyset columns without affecting index plans
-for healthy reads (#1525).
-[Migration](../../MIGRATION.md#03290-reject-sqlite-nulls-in-required-columns-and-mismatched-keyset-cursor-values-1522-1525).
+Version 0.329.0 makes keyset cursors carry the order value as it is stored, so a
+traversal visits every row once for upper-case UUIDs and `...Z` dates on SQLite,
+`CHAR(n)` and `citext` on PostgreSQL, and declared `VARCHAR` columns on SQL Server
+(#1525). SQLite reads of `NULL` in a non-`Option` field fail with an error naming the
+column instead of returning a default value (#1522).
+[Migration](../../MIGRATION.md#03290-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546).
 
 Version 0.328.0 leaves the null rank and null checks out of keyset reads for
 `NOT NULL` order columns, so a matching index can supply the order, and resumed

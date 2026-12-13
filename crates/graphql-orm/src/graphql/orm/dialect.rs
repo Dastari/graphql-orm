@@ -1667,6 +1667,21 @@ impl DatabaseBackend {
         false
     }
 
+    /// The name a result set gives a selected column path: its last part, without
+    /// delimiters.
+    pub(crate) fn result_column_name(self, path: &str) -> String {
+        let name = identifier_path_parts(self, path).last().unwrap_or(path);
+        if !self.is_one_delimited_identifier(name) {
+            return name.to_string();
+        }
+        let inner = &name[1..name.len() - 1];
+        match name.as_bytes()[0] {
+            b'[' => inner.replace("]]", "]"),
+            b'"' => inner.replace("\"\"", "\""),
+            _ => inner.to_string(),
+        }
+    }
+
     /// `name` delimited as exactly one identifier that names `name` itself,
     /// even when `name` already looks delimited. For raw names read back from
     /// a database catalog, which are names rather than SQL text: a table

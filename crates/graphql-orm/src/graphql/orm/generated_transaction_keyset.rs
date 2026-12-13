@@ -116,36 +116,30 @@ where
         } else {
             KeysetWindowDirection::Forward
         };
-        let (mut entities, total_count) =
-            EntityQuery::<T, B>::__fetch_keyset_window_in_transaction(
-                hook_ctx,
-                &filter,
-                clock,
-                values.as_deref(),
-                direction,
-                window.limit.saturating_add(1),
-                window.include_total_count,
-            )
-            .await?;
-        let has_more = entities.len() > window.limit as usize;
+        let (mut rows, total_count) = EntityQuery::<T, B>::__fetch_keyset_window_in_transaction(
+            hook_ctx,
+            &filter,
+            clock,
+            values.as_deref(),
+            direction,
+            window.limit.saturating_add(1),
+            window.include_total_count,
+        )
+        .await?;
+        let has_more = rows.len() > window.limit as usize;
         if has_more {
-            entities.truncate(window.limit as usize);
+            rows.truncate(window.limit as usize);
         }
         if window.backward {
-            entities.reverse();
+            rows.reverse();
         }
-        let edges = entities
+        let edges = rows
             .into_iter()
-            .map(|entity| {
-                let values = entity
-                    .keyset_values_at(clock)
-                    .map_err(|_| OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured))?;
-                Ok(Edge {
-                    cursor: encode_keyset_cursor(&fingerprint, values),
-                    node: entity,
-                })
+            .map(|(node, values)| Edge {
+                cursor: encode_keyset_cursor(&fingerprint, values),
+                node,
             })
-            .collect::<Result<Vec<_>, OrmPublicError>>()?;
+            .collect::<Vec<_>>();
         let had_cursor = window.cursor.is_some();
         Ok(Connection {
             page_info: PageInfo {

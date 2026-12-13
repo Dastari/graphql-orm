@@ -486,3 +486,75 @@ async fn backend_try_get_required_helpers_reject_null() {
 
     owned.finish();
 }
+
+/// A host scalar that gives `NULL` a meaning of its own cannot be told from one that
+/// only passes `NULL` on. `Option<T>` is how such a field accepts `NULL` (#1522).
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_host_scalar_that_accepts_null_needs_an_option() {
+    use graphql_orm::sqlx::{self, Sqlite, ValueRef};
+
+    #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Level(i64);
+    graphql_orm::async_graphql::scalar!(Level);
+    impl sqlx::Type<Sqlite> for Level {
+        fn type_info() -> sqlx::sqlite::SqliteTypeInfo {
+            <i64 as sqlx::Type<Sqlite>>::type_info()
+        }
+    }
+    impl<'r> sqlx::Decode<'r, Sqlite> for Level {
+        fn decode(
+            value: sqlx::sqlite::SqliteValueRef<'r>,
+        ) -> Result<Self, sqlx::error::BoxDynError> {
+            if value.is_null() {
+                return Ok(Self(-1));
+            }
+            <i64 as sqlx::Decode<Sqlite>>::decode(value).map(Self)
+        }
+    }
+
+    #[derive(GraphQLEntity, serde::Serialize, serde::Deserialize, Clone, Debug)]
+    #[graphql_entity(backend = "sqlite", table = "levels", plural = "Levels", auth = "none")]
+    struct RequiredLevel {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        id: String,
+        level: Level,
+    }
+    #[derive(GraphQLEntity, serde::Serialize, serde::Deserialize, Clone, Debug)]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "levels",
+        plural = "OptionalLevels",
+        auth = "none"
+    )]
+    struct OptionalLevel {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        id: String,
+        level: Option<Level>,
+    }
+
+    let owned = Owned::start().await;
+    let db = &owned.db;
+    execute(
+        db,
+        "CREATE TABLE levels (id TEXT NOT NULL PRIMARY KEY, level INTEGER)",
+    )
+    .await;
+    execute(db, "INSERT INTO levels VALUES ('a', 3), ('b', NULL)").await;
+    let error = EntityQuery::<RequiredLevel>::new()
+        .fetch_all(db)
+        .await
+        .unwrap_err();
+    assert_decode_error_names_column(&error, "level", "required host scalar");
+    let rows = EntityQuery::<OptionalLevel>::new()
+        .fetch_all(db)
+        .await
+        .unwrap();
+    let levels: Vec<_> = rows.into_iter().map(|row| row.level).collect();
+    assert_eq!(levels, [Some(Level(3)), None]);
+    owned.finish();
+}
