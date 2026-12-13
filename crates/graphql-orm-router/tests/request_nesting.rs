@@ -367,6 +367,21 @@ fn rejects_documents_with_too_many_conflicts() {
     assert!(response.to_string().len() <= 128 * 1_024);
 }
 
+#[test]
+fn reports_a_bounded_number_of_validation_errors() {
+    let router = Router::start(HELLO.to_owned(), None);
+    for (unknown, reported) in [(2, 2), (150, 100)] {
+        let fields = (0..unknown)
+            .map(|index| format!("missing{index} "))
+            .collect::<String>();
+        let body = json!({"query": format!("{{ {fields} }}")}).to_string();
+        let (status, response) = router.answer("unknown fields", "POST", "/graphql", &body);
+        assert_eq!(status, 200, "{response}");
+        let errors = response["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), reported, "{unknown} unknown fields");
+    }
+}
+
 /// The types that the ordinary operations select from.
 fn ordinary_types() -> String {
     let fields = (0..40)

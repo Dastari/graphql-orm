@@ -3021,6 +3021,33 @@ mod tests {
     }
 
     #[ntex::test]
+    async fn a_panic_while_handling_another_message_closes_the_connection() {
+        let gateway = test_gateway();
+        let (io, _peer) = hive_router::ntex::io::testing::IoTest::create();
+        let io = hive_router::ntex::io::Io::new(io, SharedCfg::default());
+        let sink = PublicWsSink::new(io.get_ref(), ntex_ws::Codec::new());
+        let permit = gateway.try_reserve_pending_connection().unwrap();
+        let service = create_connection_service(sink, gateway.clone(), permit, true).await;
+        let service = Pipeline::new((), service);
+        // `UnusedAuthentication` panics when it is asked to verify a bearer.
+        let init = json!({
+            "type": "connection_init",
+            "payload": {"Authorization": "Bearer bearer-token"}
+        });
+        let init = ws::Frame::Text(init.to_string().into());
+        let reply = service.call(DispatchItem::Item(init)).await.unwrap();
+        let Some(ws::Message::Close(Some(reason))) = reply else {
+            panic!("expected a close message, got {reply:?}");
+        };
+        assert_eq!(u16::from(reason.code), 1011);
+        assert_eq!(reason.description.as_deref(), Some("Internal server error"));
+        // Later messages are ignored, and the connection's slot is free again.
+        let ping = DispatchItem::Item(ws::Frame::Ping("again".into()));
+        assert!(service.call(ping).await.unwrap().is_none());
+        assert_eq!(gateway.pending_connections.load(Ordering::Acquire), 0);
+    }
+
+    #[ntex::test]
     async fn the_shared_authority_monitor_survives_a_panic() {
         let gateway = panicking_once_gateway();
         let mut notified = gateway.authority_watch_tx.subscribe();
