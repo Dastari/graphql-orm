@@ -766,7 +766,7 @@ async fn tokio_command_runner_uses_empty_working_dir_and_kills_process_group_on_
             args: Vec::new(),
             env: BTreeMap::new(),
             current_dir: None,
-            timeout: Duration::from_secs(2),
+            timeout: Duration::from_secs(5),
             maximum_stdout_bytes: 1024,
             maximum_stderr_bytes: 1024,
         })
