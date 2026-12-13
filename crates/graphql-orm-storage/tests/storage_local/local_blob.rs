@@ -1111,111 +1111,130 @@ fn files_under(root: &std::path::Path) -> Vec<String> {
     files
 }
 
-/// A body that yields one chunk, signals once the writer finishes writing it
-/// and polls for the next chunk, then never ends.
+/// A body that signals when its first chunk is taken, then never ends.
 fn stalled_body() -> (StorageByteStream, tokio::sync::oneshot::Receiver<()>) {
     use futures_util::{StreamExt, stream};
     let (taken_tx, taken_rx) = tokio::sync::oneshot::channel();
-    let body =
-        stream::once(async { Ok(Bytes::from_static(b"first chunk of an abandoned upload")) })
-            .chain(stream::once(async move {
-                let _ = taken_tx.send(());
-                std::future::pending().await
-            }));
+    let body = stream::once(async move {
+        let _ = taken_tx.send(());
+        Ok(Bytes::from_static(b"first chunk of an abandoned upload"))
+    })
+    .chain(stream::pending());
     (StorageByteStream::new(Box::pin(body)), taken_rx)
 }
 
-/// Polls `write` until its body has handed over the first chunk and the writer
-/// has polled for the next chunk, then drops it, as a cancelled request or an
-/// aborted task does.
+/// Runs an abandoned-write test on a runtime with a single blocking thread so
+/// an empty `spawn_blocking(|| ())` after dropping the write can only run once
+/// any in-flight blocking file write has completed.
+fn block_on_single_blocking_thread<F: std::future::Future<Output = ()>>(future: F) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .expect("single-blocking-thread runtime")
+        .block_on(future);
+}
+
+/// Polls `write` until its body has handed over the first chunk and submitted
+/// the write, drops it while that write may still be in flight (as a cancelled
+/// request or aborted task does), and flushes the single blocking thread before
+/// returning.
 async fn abandon_mid_write<F: std::future::Future>(
     write: F,
     taken: tokio::sync::oneshot::Receiver<()>,
 ) {
     tokio::select! {
-        _ = write => panic!("a stalled write must not complete"),
+        biased;
         taken = taken => taken.expect("body polled"),
+        _ = write => panic!("a stalled write must not complete"),
     }
+    tokio::task::spawn_blocking(|| ())
+        .await
+        .expect("flush single blocking thread");
 }
 
-#[tokio::test]
-async fn local_blob_writes_abandoned_mid_stream_leave_no_temp_files() {
-    let temp = TempDir::new().expect("temp dir");
-    let backend = LocalStorageBackend::new(temp.path());
+#[test]
+fn local_blob_writes_abandoned_mid_stream_leave_no_temp_files() {
+    block_on_single_blocking_thread(async {
+        let temp = TempDir::new().expect("temp dir");
+        let backend = LocalStorageBackend::new(temp.path());
 
-    let (body, taken) = stalled_body();
-    abandon_mid_write(
-        backend.put_blob("nested/put.bin", body, BlobPutOptions::default()),
-        taken,
-    )
-    .await;
-    assert_eq!(files_under(temp.path()), Vec::<String>::new(), "put_blob");
+        let (body, taken) = stalled_body();
+        abandon_mid_write(
+            backend.put_blob("nested/put.bin", body, BlobPutOptions::default()),
+            taken,
+        )
+        .await;
+        assert_eq!(files_under(temp.path()), Vec::<String>::new(), "put_blob");
 
-    let (body, taken) = stalled_body();
-    abandon_mid_write(
-        backend.put_blob_if_not_exists("nested/create.bin", body, BlobPutOptions::default()),
-        taken,
-    )
-    .await;
-    assert_eq!(
-        files_under(temp.path()),
-        Vec::<String>::new(),
-        "put_blob_if_not_exists"
-    );
-    // Neither abandoned write took its key.
-    assert!(
-        backend
-            .put_blob_if_not_exists(
-                "nested/create.bin",
-                StorageByteStream::from_bytes(Bytes::from_static(b"whole")),
-                BlobPutOptions::default(),
-            )
+        let (body, taken) = stalled_body();
+        abandon_mid_write(
+            backend.put_blob_if_not_exists("nested/create.bin", body, BlobPutOptions::default()),
+            taken,
+        )
+        .await;
+        assert_eq!(
+            files_under(temp.path()),
+            Vec::<String>::new(),
+            "put_blob_if_not_exists"
+        );
+        // Neither abandoned write took its key.
+        assert!(
+            backend
+                .put_blob_if_not_exists(
+                    "nested/create.bin",
+                    StorageByteStream::from_bytes(Bytes::from_static(b"whole")),
+                    BlobPutOptions::default(),
+                )
+                .await
+                .expect("create")
+                .is_some()
+        );
+        assert_eq!(files_under(temp.path()), ["nested/create.bin"]);
+    });
+}
+
+#[test]
+fn local_object_writes_abandoned_mid_stream_leave_no_temp_files() {
+    block_on_single_blocking_thread(async {
+        use graphql_orm_storage::StreamingObjectStore;
+
+        let temp = TempDir::new().expect("temp dir");
+        let backend = LocalStorageBackend::new(temp.path());
+
+        let (body, taken) = stalled_body();
+        abandon_mid_write(
+            backend.put_object_stream("bucket", "streamed.bin", None, Default::default(), body),
+            taken,
+        )
+        .await;
+        assert_eq!(
+            files_under(temp.path()),
+            Vec::<String>::new(),
+            "put_object_stream"
+        );
+
+        // A multipart writer dropped without completing or aborting.
+        let mut writer = backend
+            .create_multipart_object("bucket", "dropped.bin", None, Default::default())
             .await
-            .expect("create")
-            .is_some()
-    );
-    assert_eq!(files_under(temp.path()), ["nested/create.bin"]);
-}
-
-#[tokio::test]
-async fn local_object_writes_abandoned_mid_stream_leave_no_temp_files() {
-    use graphql_orm_storage::StreamingObjectStore;
-
-    let temp = TempDir::new().expect("temp dir");
-    let backend = LocalStorageBackend::new(temp.path());
-
-    let (body, taken) = stalled_body();
-    abandon_mid_write(
-        backend.put_object_stream("bucket", "streamed.bin", None, Default::default(), body),
-        taken,
-    )
-    .await;
-    assert_eq!(
-        files_under(temp.path()),
-        Vec::<String>::new(),
-        "put_object_stream"
-    );
-
-    // A multipart writer dropped without completing or aborting.
-    let mut writer = backend
-        .create_multipart_object("bucket", "dropped.bin", None, Default::default())
-        .await
-        .expect("writer");
-    writer
-        .write_chunk(Bytes::from_static(b"part of a dropped writer"))
-        .await
-        .expect("chunk");
-    assert_eq!(
-        files_under(temp.path()).len(),
-        1,
-        "the writer stages a file"
-    );
-    drop(writer);
-    assert_eq!(
-        files_under(temp.path()),
-        Vec::<String>::new(),
-        "dropped multipart writer"
-    );
+            .expect("writer");
+        writer
+            .write_chunk(Bytes::from_static(b"part of a dropped writer"))
+            .await
+            .expect("chunk");
+        assert_eq!(
+            files_under(temp.path()).len(),
+            1,
+            "the writer stages a file"
+        );
+        drop(writer);
+        assert_eq!(
+            files_under(temp.path()),
+            Vec::<String>::new(),
+            "dropped multipart writer"
+        );
+    });
 }
 
 /// With canonical keys, new writes of keys that are not lowercase ASCII and

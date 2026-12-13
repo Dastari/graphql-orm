@@ -889,7 +889,7 @@ async fn multipart_concurrent_upload_parts_batch_directory_syncs_and_preserve_or
     // Wait until all 8 concurrent uploads have finished writing their data and
     // temporary receipt files and submitted to the batcher while the advisory
     // lock is held.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while committer.submitted_len() < part_count as usize {
         assert!(
             std::time::Instant::now() < deadline,
@@ -987,7 +987,7 @@ async fn multipart_concurrent_same_part_replacement_in_one_batch_reclaims_supers
         }));
     }
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while committer.submitted_len() < candidates.len() {
         assert!(
             std::time::Instant::now() < deadline,

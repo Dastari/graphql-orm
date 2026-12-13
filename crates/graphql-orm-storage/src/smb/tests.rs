@@ -2057,16 +2057,20 @@ async fn pipelined_writes_bound_concurrency_and_preserve_out_of_order_bytes() {
     };
 
     let cancelled_in_flight = AtomicBool::new(false);
-    let outcome = write_stream_to_writer(
-        &writer,
-        StorageByteStream::from_bytes(Bytes::from(input.clone())),
-        BLOCK,
-        write::WRITE_PIPELINE_DEPTH,
-        &SmbDiagnosticCounters::default(),
-        None,
-        &cancelled_in_flight,
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(10),
+        write_stream_to_writer(
+            &writer,
+            StorageByteStream::from_bytes(Bytes::from(input.clone())),
+            BLOCK,
+            write::WRITE_PIPELINE_DEPTH,
+            &SmbDiagnosticCounters::default(),
+            None,
+            &cancelled_in_flight,
+        ),
     )
     .await
+    .expect("pipelined upload must saturate the barrier without stalling")
     .expect("pipelined upload");
     assert!(!cancelled_in_flight.load(Ordering::Acquire));
 
@@ -2131,16 +2135,20 @@ async fn pipelined_writes_drain_on_non_retryable_and_stream_errors_only() {
     };
     let payload = Bytes::from(vec![9_u8; 4 * 1024 * write::WRITE_PIPELINE_DEPTH]);
     let cancelled_in_flight = AtomicBool::new(false);
-    let failure = write_stream_to_writer(
-        &non_retryable,
-        StorageByteStream::from_bytes(payload.clone()),
-        4 * 1024,
-        write::WRITE_PIPELINE_DEPTH,
-        &SmbDiagnosticCounters::default(),
-        None,
-        &cancelled_in_flight,
+    let failure = tokio::time::timeout(
+        Duration::from_secs(10),
+        write_stream_to_writer(
+            &non_retryable,
+            StorageByteStream::from_bytes(payload.clone()),
+            4 * 1024,
+            write::WRITE_PIPELINE_DEPTH,
+            &SmbDiagnosticCounters::default(),
+            None,
+            &cancelled_in_flight,
+        ),
     )
     .await
+    .expect("non-retryable failure must not stall at barrier")
     .expect_err("non-retryable failure");
     assert!(!failure.error.is_retryable());
     assert!(
