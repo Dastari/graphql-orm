@@ -41,9 +41,10 @@ cancellation closes the wait (#1530). These workers need to read all AI tables.
 
 **Approvals and parked sessions that cannot be read no longer block others.**
 `claim_next_approved` and `claim_cleanup` also look behind them, over several
-calls if there are many. The position is kept in memory by
-`OrmAiRunService` and `OrmAiProviderSessionService` and shared by their clones.
-If your worker builds a new service for every call, keep one per process instead.
+calls if there are many. The position is kept in memory by `OrmAiRunService`,
+shared with its clones, and by `OrmAiProviderSessionService`, which is shared
+through an `Arc`. If your worker builds a new service for every call, keep one of
+each per process instead.
 
 **Optional: sessions that are already stuck.** When earlier versions closed a
 subscription wait at claim time, they could leave part of it open. Such a session

@@ -185,6 +185,77 @@ async fn database_parity_unreadable_approvals_never_hide_claimable_ones() {
     );
 }
 
+/// The position of the sweep follows approvals that leave the queue, and the
+/// sweep starts over at its end. Every call claims exactly what it should.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_the_approval_sweep_keeps_its_exact_place() {
+    const HIDDEN: usize = 12;
+    let rows = HiddenRows::default();
+    let fixture = filtered_fixture(&rows).await;
+    let base = 1_700_000_000;
+    let mut queue = Vec::new();
+    for index in 0..HIDDEN + 2 {
+        let requested = approved_wait(&fixture).await.1;
+        set_created_at(&fixture, &requested, base + index as i64).await;
+        if index < HIDDEN {
+            rows.hide("AiRunRecord", requested.lease().run_id().0);
+        }
+        queue.push(requested);
+    }
+    let id = |index: usize| queue[index].approval_id().0;
+    let show = |index: usize| rows.show("AiRunRecord", queue[index].lease().run_id().0);
+    let claim = async |worker: &OrmAiRunService| {
+        worker
+            .claim_next_approved("exact-worker")
+            .await
+            .map(|claim| claim.map(|claim| claim.approval_id().0))
+    };
+
+    // One call examines eight approvals. Claiming one at the front moves the
+    // others by one place, not by a window, so the third call reaches 12.
+    let worker = restarted_worker(&fixture, &rows);
+    assert!(claim(&worker).await.is_err());
+    let older = approved_wait(&fixture).await.1;
+    set_created_at(&fixture, &older, base - 1).await;
+    assert_eq!(claim(&worker).await.unwrap(), Some(older.approval_id().0));
+    assert_eq!(claim(&worker).await.unwrap(), Some(id(HIDDEN)));
+
+    // Two approvals that expire at the front move the others by two, so the
+    // sweep goes on at 8 and not behind it.
+    let worker = restarted_worker(&fixture, &rows);
+    assert!(claim(&worker).await.is_err());
+    for requested in &queue[..2] {
+        AiOrmBackend::execute_with_binds(
+            fixture.database.pool(),
+            &format!(
+                "UPDATE graphql_orm_ai_approvals SET expires_at = {} WHERE id = {}",
+                AiOrmBackend::placeholder(1),
+                AiOrmBackend::placeholder(2)
+            ),
+            &[
+                SqlValue::Int(fixture.now.unix_timestamp() - 1),
+                SqlValue::Uuid(requested.approval_id().0),
+            ],
+        )
+        .await
+        .expect("expiry should update");
+    }
+    show(8);
+    assert_eq!(claim(&worker).await.unwrap(), Some(id(8)));
+    assert_eq!(approval(&fixture, &queue[0]).await.state, "expired");
+    assert_eq!(claim(&worker).await.unwrap(), Some(id(HIDDEN + 1)));
+
+    // Nine approvals are left. The second call reaches the end, so the third
+    // starts over and finds one behind the first window that became readable.
+    let worker = restarted_worker(&fixture, &rows);
+    for _ in 0..2 {
+        assert!(claim(&worker).await.is_err());
+    }
+    show(7);
+    assert_eq!(claim(&worker).await.unwrap(), Some(id(7)));
+}
+
 /// Reconciliation closes a wait whose tool call is certainly gone. SQL Server
 /// cannot tell, so there the wait is skipped, also after its expiry.
 #[tokio::test]

@@ -28,6 +28,10 @@ impl HiddenRows {
         self.0.lock().unwrap().insert((entity, id));
     }
 
+    pub(crate) fn show(&self, entity: &'static str, id: Uuid) {
+        self.0.lock().unwrap().remove(&(entity, id));
+    }
+
     pub(crate) fn show_all(&self) {
         self.0.lock().unwrap().clear();
     }
