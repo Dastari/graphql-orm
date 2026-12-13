@@ -240,6 +240,7 @@ async fn database_parity_a_wait_with_a_deleted_row_closes_what_is_left() {
     for (table, entity) in [
         ("graphql_orm_ai_sessions", 0),
         ("graphql_orm_ai_runs", 1),
+        ("graphql_orm_ai_tool_calls", 2),
         ("graphql_orm_ai_run_steps", 3),
     ] {
         let fixture = wait_fixture().await;
@@ -283,6 +284,147 @@ async fn database_parity_a_wait_with_a_deleted_row_closes_what_is_left() {
             after.assert_closed(table);
         }
     }
+}
+
+/// Closing a waiter never touches a call or step of another run, nor one that
+/// is doing something else or has already finished.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_closing_a_waiter_leaves_foreign_and_busy_rows_alone() {
+    const CALLS: &str = "graphql_orm_ai_tool_calls";
+    const STEPS: &str = "graphql_orm_ai_run_steps";
+    const RUNS: &str = "graphql_orm_ai_runs";
+    let fixture = wait_fixture().await;
+    let other = fixture.register().await;
+    let other_run = other.run_id().0;
+    // It must not be claimed itself.
+    fixture
+        .service
+        .claim_next("other-wait-worker")
+        .await
+        .expect("claim should succeed")
+        .expect("the other wait should be claimed");
+    let foreign = || ("run_id", SqlValue::Uuid(other_run));
+    let busy = || ("state", SqlValue::String("executing".to_owned()));
+    // What is written, what is deleted, and whether the call and the step
+    // stay as they are.
+    for (context, writes, deleted, kept) in [
+        ("foreign call", vec![(CALLS, foreign())], None, [true, true]),
+        (
+            "foreign call of a missing run",
+            vec![(CALLS, foreign())],
+            Some(RUNS),
+            [true, true],
+        ),
+        (
+            "busy call",
+            vec![(CALLS, busy()), (STEPS, busy())],
+            None,
+            [true, true],
+        ),
+        (
+            "finished call",
+            vec![(CALLS, ("completed_at", SqlValue::Int(TEST_NOW - 5)))],
+            None,
+            [true, true],
+        ),
+        (
+            "call of a run that does not wait",
+            vec![(RUNS, ("state", SqlValue::String("running".to_owned())))],
+            None,
+            [true, true],
+        ),
+        (
+            "foreign step",
+            vec![(STEPS, foreign())],
+            None,
+            [false, true],
+        ),
+        ("busy step", vec![(STEPS, busy())], None, [false, true]),
+        (
+            "foreign step without its call",
+            vec![(STEPS, foreign())],
+            Some(CALLS),
+            [false, true],
+        ),
+        (
+            "busy step without its call",
+            vec![(STEPS, busy())],
+            Some(CALLS),
+            [false, true],
+        ),
+    ] {
+        // SQL Server never proves that a deleted row is gone.
+        if cfg!(feature = "_mssql") && deleted.is_some() {
+            continue;
+        }
+        let waiter_id = fixture.register().await.waiter_id().0;
+        let open = Graph::load(&fixture, waiter_id).await;
+        execute(
+            &fixture,
+            &format!(
+                "UPDATE graphql_orm_ai_subscription_waiters \
+                 SET events_examined = -1 WHERE id = {}",
+                AiOrmBackend::placeholder(1)
+            ),
+            &[SqlValue::Uuid(waiter_id)],
+        )
+        .await;
+        let row_id = |table: &str| {
+            if table == RUNS {
+                open.waiter.run_id
+            } else {
+                open.waiter.tool_call_id
+            }
+        };
+        for (table, (column, value)) in writes {
+            execute(
+                &fixture,
+                &format!(
+                    "UPDATE {table} SET {column} = {} WHERE id = {}",
+                    AiOrmBackend::placeholder(1),
+                    AiOrmBackend::placeholder(2)
+                ),
+                &[value, SqlValue::Uuid(row_id(table))],
+            )
+            .await;
+        }
+        if let Some(table) = deleted {
+            delete_row(&fixture, table, row_id(table)).await;
+        }
+        let before = Graph::load(&fixture, waiter_id).await;
+        assert!(
+            fixture
+                .service
+                .claim_next("guarded-worker")
+                .await
+                .expect("claim should succeed")
+                .is_none(),
+            "{context}"
+        );
+        let after = Graph::load(&fixture, waiter_id).await;
+        assert_eq!(after.waiter.state, "recovery_required", "{context}");
+        match &before.run {
+            Some(run) if run.state == "running" => {
+                assert_eq!(after.run, before.run, "{context}");
+            }
+            _ => after
+                .run
+                .iter()
+                .for_each(|run| assert_eq!(run.state, "recovery_required", "{context}")),
+        }
+        if kept[0] {
+            assert_eq!(after.call, before.call, "{context}");
+        } else if let Some(call) = &after.call {
+            assert_eq!(call.state, "recovery_required", "{context}");
+        }
+        if kept[1] {
+            assert!(before.step.is_some(), "{context}");
+            assert_eq!(after.step, before.step, "{context}");
+        }
+    }
+    let other = Graph::load(&fixture, other.waiter_id().0).await;
+    assert_eq!(other.states()[1..], ALL_WAITING[1..]);
 }
 
 /// A claimed wait whose checkpoint is certainly gone closes. Where that cannot

@@ -155,9 +155,10 @@ has the complete rules (owner cancellation closes missing linked rows as of
 
 **Approvals and parked sessions that cannot be read no longer block others.**
 `claim_next_approved` and `claim_cleanup` also look behind them, over several
-calls if there are many. The position is kept in memory by
-`OrmAiRunService` and `OrmAiProviderSessionService` and shared by their clones.
-If your worker builds a new service for every call, keep one per process instead.
+calls if there are many. The position is kept in memory by `OrmAiRunService`,
+shared with its clones, and by `OrmAiProviderSessionService`, which is shared
+through an `Arc`. If your worker builds a new service for every call, keep one of
+each per process instead.
 
 **Optional: sessions that are already stuck.** When earlier versions closed a
 subscription wait at claim time, they could leave part of it open. Such a session
@@ -238,9 +239,9 @@ WHERE state = 'waiting_subscription' AND completed_at IS NULL
 
 **Action needed.** Apply AI schema module `0.93.0` (from `0.92.0`) before you
 start the new version. 0.406.0 and 0.407.0 ship in the same release, so follow
-this section once; it covers both. The upgrade adds three columns and, depending
-on the backend, four or five indexes to these tables. No data migration, Rust
-change or GraphQL change is needed.
+this section once; it covers both. The upgrade adds three columns and five
+indexes to these tables. No data migration, Rust change or GraphQL change is
+needed.
 
 - `graphql_orm_ai_subscription_waiters`
 - `graphql_orm_ai_provider_background_submissions`

@@ -584,7 +584,7 @@ async fn an_approved_parked_wait_outlives_a_hidden_linked_row() {
 /// not found.
 #[tokio::test]
 async fn an_approved_parked_wait_with_a_mismatched_step_expires() {
-    for mismatch in ["state", "generation", "finished"] {
+    for mismatch in ["run", "state", "generation", "finished"] {
         let fixture = parked_wait_fixture().await;
         let parked = fixture
             .service
@@ -600,6 +600,7 @@ async fn an_approved_parked_wait_with_a_mismatched_step_expires() {
         approve(&fixture).await;
         let mut update = crate::persistence::UpdateAiRunStepRecordInput::default();
         match mismatch {
+            "run" => update.run_id = Some(Uuid::new_v4()),
             "state" => update.state = Some("completed".to_owned()),
             "generation" => update.lease_generation = Some(fixture.lease.lease_generation() + 1),
             _ => update.finished_at = Some(Some(fixture.clock.now().unix_timestamp())),

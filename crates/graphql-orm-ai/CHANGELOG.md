@@ -99,8 +99,9 @@ describes the changed outcomes.
   `claim_next_approved` examines the oldest approvals in every call and then up
   to three more windows behind them, going on where the last call stopped.
   Provider-session cleanup goes on behind parked sessions it cannot read in the
-  same way. The position is kept in memory and shared by clones of the service,
-  so keep one service per worker process.
+  same way. The position is kept in memory by the `OrmAiRunService` and its clones,
+  and by the shared `OrmAiProviderSessionService`, so keep one of each per worker
+  process.
 - **Fixed (#1524): an approved wait whose tool step is missing or does not match
   no longer fails the whole approved-run claim.** The step is now checked with
   the other rows of that wait, so only its own approval expires.

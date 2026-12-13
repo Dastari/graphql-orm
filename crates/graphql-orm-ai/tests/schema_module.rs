@@ -1,5 +1,7 @@
 //! AI schema module ownership and migration contracts.
 
+#[cfg(feature = "_mssql")]
+use graphql_orm::graphql::orm::IndexDirection;
 use graphql_orm::graphql::orm::{ColumnBackupPolicy, SchemaModuleCatalog};
 use graphql_orm_ai::{AI_SCHEMA_MODULE_VERSION, AI_TABLE_NAMESPACE, AiSchemaModule};
 
@@ -442,25 +444,31 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
                 && column.default.as_deref() == Some("0")
         }));
     }
-    // The state is the first column only where it can be an index key.
-    let state: &[&str] = if cfg!(feature = "mssql") {
-        &[]
-    } else {
-        &["state"]
-    };
+    // SQL Server has other columns here: see
+    // `sql_server_run_state_has_an_ordered_candidate_index`.
     for (queue, columns) in [
         (
             "claim",
             &[
+                "state",
+                "reconciliation_examine_after",
                 "reconciliation_next_attempt_at",
                 "created_at",
                 "id",
                 "reconciliation_deadline",
             ][..],
         ),
-        ("expiry", &["reconciliation_deadline", "created_at", "id"]),
+        (
+            "expiry",
+            &[
+                "state",
+                "reconciliation_examine_after",
+                "reconciliation_deadline",
+                "created_at",
+                "id",
+            ],
+        ),
     ] {
-        let columns = [state, &["reconciliation_examine_after"], columns].concat();
         assert!(
             background_submission.indexes.iter().any(|index| {
                 index.name == format!("idx_graphql_orm_ai_provider_background_submissions_{queue}")
@@ -612,6 +620,8 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     );
 }
 
+// PostgreSQL's 63-byte limit does not apply to SQL Server identifiers.
+#[cfg(not(feature = "_mssql"))]
 #[test]
 fn ai_schema_identifiers_fit_postgres_identifier_limit() {
     let module = AiSchemaModule;
@@ -900,6 +910,74 @@ fn sql_server_run_state_has_an_ordered_candidate_index() {
             && index.columns == ["created_at", "id"]
             && !index.is_unique
     }));
+
+    // The state cannot be an index key here, so the queue indexes start with
+    // `reconciled_at` and hold every column that the queue scans compare.
+    let submissions = schema
+        .tables
+        .iter()
+        .find(|table| table.table_name == "[graphql_orm_ai_provider_background_submissions]")
+        .expect("MSSQL background submissions table");
+    for (name, columns, filter) in [
+        (
+            "idx_graphql_orm_ai_provider_background_submissions_claim",
+            &[
+                "reconciled_at",
+                "reconciliation_examine_after",
+                "reconciliation_next_attempt_at",
+                "created_at",
+                "id",
+                "reconciliation_deadline",
+            ][..],
+            None,
+        ),
+        (
+            "idx_graphql_orm_ai_provider_background_submissions_expiry",
+            &[
+                "reconciled_at",
+                "reconciliation_examine_after",
+                "reconciliation_deadline",
+                "created_at",
+                "id",
+                "reconciliation_next_attempt_at",
+            ],
+            Some("reconciliation_next_attempt_at"),
+        ),
+        (
+            "idx_graphql_orm_ai_provider_background_submiss_0586a31d24b4c53c",
+            &["reconciliation_examine_after"],
+            None,
+        ),
+        (
+            "idx_graphql_orm_ai_provider_background_submiss_f7daba86b0168cb8",
+            &["reconciled_at"],
+            None,
+        ),
+    ] {
+        let index = submissions
+            .indexes
+            .iter()
+            .find(|index| index.name == name)
+            .unwrap_or_else(|| panic!("{name} should exist"));
+        assert_eq!(index.columns, columns, "{name}");
+        assert!(!index.is_unique && index.included_columns.is_empty());
+        assert!(
+            index
+                .column_directions
+                .iter()
+                .all(|direction| *direction == IndexDirection::Asc),
+            "{name}"
+        );
+        // A column without values means `IS NOT NULL`.
+        assert_eq!(
+            index
+                .predicate
+                .as_ref()
+                .map(|predicate| (predicate.column, predicate.values.len())),
+            filter.map(|column| (column, 0)),
+            "{name}"
+        );
+    }
 }
 
 #[cfg(feature = "sqlite")]

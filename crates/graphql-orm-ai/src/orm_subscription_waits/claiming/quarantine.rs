@@ -2,6 +2,7 @@
 
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::orm::ConditionalUpdateOutcome;
+use uuid::Uuid;
 
 use crate::orm_runs::{exact_state, missing_linked_row};
 use crate::orm_subscription_waits::support::{
@@ -15,6 +16,8 @@ use crate::persistence::{
 use crate::{AiOrmBackend, AiRunState};
 
 const REASON: &str = "subscription_wait_graph_invalid";
+/// The state of the call and the step of an open wait.
+const WAITING: &str = "waiting_subscription";
 
 /// Closes a waiter that can never be claimed, the run that waits on it, and
 /// the tool call it belongs to. `run` and `call` are the linked rows that were
@@ -74,9 +77,6 @@ pub(super) async fn quarantine_waiter_candidate(
         ) {
             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
         }
-        if let Some(call) = call.filter(|call| call.run_id == run.id) {
-            close_waiting_call(tx, call, missing_row_is_defect, now).await?;
-        }
         // Reconcile per-principal triage state when the owning session row is
         // present so a deferred `PendingTurnEnd` settle or settled marker never
         // stays stuck behind a quarantined subscription-wait run.
@@ -97,10 +97,25 @@ pub(super) async fn quarantine_waiter_candidate(
             .await?;
         }
     }
-    if run.is_none()
-        && let Some(call) = call.filter(|call| call.run_id == waiter.run_id)
-    {
-        close_waiting_call(tx, call, missing_row_is_defect, now).await?;
+    // A run that does not wait here keeps its call as it is.
+    if run.is_none_or(|run| run.state == AiRunState::WaitingSubscription.as_str()) {
+        match call {
+            Some(call) if call.run_id == waiter.run_id => {
+                close_waiting_call(tx, call, missing_row_is_defect, now).await?;
+            }
+            Some(_) => {}
+            // The step has the ID of its call.
+            None => {
+                close_waiting_step(
+                    tx,
+                    waiter.tool_call_id,
+                    waiter.run_id,
+                    missing_row_is_defect,
+                    now,
+                )
+                .await?;
+            }
+        }
     }
     tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
         actor_principal_kind: "ai_worker".to_owned(),
@@ -128,7 +143,6 @@ async fn close_waiting_call(
     missing_row_is_defect: bool,
     now: i64,
 ) -> Result<(), OrmPublicError> {
-    const WAITING: &str = "waiting_subscription";
     if call.state != WAITING || call.completed_at.is_some() {
         return Ok(());
     }
@@ -150,8 +164,19 @@ async fn close_waiting_call(
     ) {
         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
     }
+    close_waiting_step(tx, call.id, call.run_id, missing_row_is_defect, now).await
+}
+
+/// Closes the step of a wait, if it belongs to `run_id` and still waits.
+async fn close_waiting_step(
+    tx: &mut graphql_orm::graphql::orm::MutationContext<'_, AiOrmBackend>,
+    call_id: Uuid,
+    run_id: Uuid,
+    missing_row_is_defect: bool,
+    now: i64,
+) -> Result<(), OrmPublicError> {
     let Some(step) = tx
-        .find_by_id::<AiRunStepRecord>(&call.id)
+        .find_by_id::<AiRunStepRecord>(&call_id)
         .await
         .map_err(OrmPublicError::from)?
     else {
@@ -160,7 +185,7 @@ async fn close_waiting_call(
         }
         return Err(missing_linked_row(false));
     };
-    if step.run_id != call.run_id || step.state != WAITING {
+    if step.run_id != run_id || step.state != WAITING {
         return Ok(());
     }
     if !matches!(
