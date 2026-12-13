@@ -1110,9 +1110,11 @@ permissions give duplicate-free traversal without skipped candidates.
 A keyset page without a cursor runs no probe: nothing comes before it, so
 `hasPreviousPage` is `false`, and `hasNextPage` for a `last` page. With a cursor, a
 second statement asks whether a row lies behind the page. It uses the same filter, row
-policies and auth context, and reads no column. Only a row callback needs a row to
-judge: the statement then reads the first one in order, and a row that the callback
-hides, or that does not decode, fails the page.
+policies and auth context, reads no column, and looks outward from the page, where the
+cursor's own row normally is. Without the matching index it can read much of the table
+when no row is left there. Only a row callback needs a row to judge: the statement then
+reads the first one in the page's order, and a row that the callback hides, or that
+does not decode, fails the page.
 Counts and probes are separate statements and can differ under concurrent
 writes according to backend isolation; they always include the same SQL
 visibility restriction. A permission change during one request has the same

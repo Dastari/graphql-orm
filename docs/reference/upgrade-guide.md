@@ -82,8 +82,9 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   on the previous null-rank order. With a fitting index, first and deep pages read
   only their own rows. A page without a cursor always reports `false` for rows
   before it and saves a statement. A page with a cursor only asks whether a row is
-  behind it, so one that does not decode no longer fails it. Cursors, row order, SDL and authorization predicates are
-  unchanged. [Migration](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520)
+  behind it, so one that does not decode no longer fails it. Cursors, row order, SDL
+  and authorization predicates are unchanged.
+  [Migration](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520)
 
 - **No action** (ORM/macros 0.327.0, refs #545). Documents the public filter
   types, the core ORM runtime modules (`helpers`, `metadata`,

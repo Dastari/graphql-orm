@@ -1277,8 +1277,9 @@ async fn a_page_without_a_cursor_does_not_look_before_itself() {
     owned.finish();
 }
 
-/// A page with a cursor only asks whether a row lies behind it, so any row will
-/// do. Only a row callback needs one fixed row to judge.
+/// A page with a cursor only asks whether a row lies behind it. It looks outward
+/// from the page, where one normally is, and reads no column. Only a row callback
+/// needs one fixed row to judge: the first in the page's own order.
 #[tokio::test]
 #[cfg_attr(
     not(feature = "sqlite"),
@@ -1393,20 +1394,34 @@ async fn a_page_with_a_cursor_asks_only_whether_a_row_is_behind_it() {
                 let statements = capture.take();
                 // The probe comes last: it finds a row, so no search follows it.
                 let probe = statements.last().unwrap();
+                let ordered = |order: [KeysetOrderColumn; 2]| {
+                    let order = order.map(|part| part.not_null().order_sql()).join(", ");
+                    let limit = if cfg!(feature = "_mssql") {
+                        "OFFSET"
+                    } else {
+                        "LIMIT"
+                    };
+                    // The whole clause: a key column after it would cost a sort.
+                    probe.contains(&format!(" ORDER BY {order} {limit} "))
+                };
                 if callback {
-                    let fixed = order.map(|part| part.not_null().order_sql()).join(", ");
-                    assert!(probe.contains(&format!("ORDER BY {fixed}")), "{probe}");
+                    assert!(ordered(order), "{probe}");
                     assert!(columns(probe), "{probe}");
                 } else {
+                    // A forward page looks back, a backward page ahead.
+                    let outward = if backward {
+                        order
+                    } else {
+                        [asc("occurred"), asc("id")]
+                    };
+                    assert!(ordered(outward), "{probe}");
                     assert!(probe.starts_with("SELECT 1 AS found FROM "), "{probe}");
-                    // SQL Server requires the clause for `FETCH`; this one has no order.
-                    let probe = probe.replace(" ORDER BY (SELECT 1) OFFSET", " OFFSET");
-                    assert!(!probe.contains("ORDER BY"), "{probe}");
-                    assert!(!columns(&probe), "{probe}");
+                    assert!(!columns(probe), "{probe}");
                 }
-                // A search for a misplaced NULL reads no column and has no order either.
+                // A search for a misplaced NULL reads no column and has no order.
                 for sql in &statements[1..statements.len() - 1] {
                     assert!(sql.starts_with("SELECT 1 AS found FROM "), "{sql}");
+                    // SQL Server requires the clause for `FETCH`; this one has no order.
                     let sql = sql.replace(" ORDER BY (SELECT 1) OFFSET", " OFFSET");
                     assert!(!sql.contains("ORDER BY"), "{sql}");
                 }
