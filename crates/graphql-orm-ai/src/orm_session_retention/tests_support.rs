@@ -841,13 +841,15 @@ pub(super) async fn seed_run_checkpoints_with_ids(
                     .map_err(OrmPublicError::from)?
                     .ok_or_else(OrmPublicError::not_found)?;
                 let attempt_id = Uuid::new_v4();
+                // Only a claimed run has checkpoints.
+                let lease_generation = run.lease_generation.max(1);
                 let mut checkpoint_ids = Vec::with_capacity(ids.len());
                 for (index, checkpoint_id) in ids.into_iter().enumerate() {
                     tx.insert::<AiRunCheckpointRecord>(CreateAiRunCheckpointRecordInput {
                         id: checkpoint_id,
                         run_id,
                         attempt_id,
-                        lease_generation: run.lease_generation,
+                        lease_generation,
                         checkpoint_kind: format!("retention_test_{index}"),
                         provider_response_id: None,
                         budget_reservation_id: None,
@@ -868,6 +870,7 @@ pub(super) async fn seed_run_checkpoints_with_ids(
                             run.row_version,
                             AiRunRecordWhereInput::default(),
                             UpdateAiRunRecordInput {
+                                lease_generation: Some(lease_generation),
                                 latest_checkpoint_id: Some(Some(latest_checkpoint_id)),
                                 ..Default::default()
                             },

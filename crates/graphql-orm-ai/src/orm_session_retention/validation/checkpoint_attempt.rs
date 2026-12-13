@@ -10,37 +10,20 @@ use std::collections::HashMap;
 
 use uuid::Uuid;
 
-use crate::persistence::{AiRunAttemptRecord, AiRunCheckpointRetentionProjection, AiRunRecord};
-
-/// The last lease generation of a run, and the attempt the run still names.
-#[derive(Clone, Copy, Debug)]
-pub(in crate::orm_session_retention) struct RunFence {
-    lease_generation: i64,
-    attempt_id: Option<Uuid>,
-}
-
-impl From<&AiRunRecord> for RunFence {
-    fn from(run: &AiRunRecord) -> Self {
-        Self {
-            lease_generation: run.lease_generation,
-            attempt_id: run.attempt_id,
-        }
-    }
-}
+use crate::persistence::{AiRunAttemptRecord, AiRunCheckpointRetentionProjection};
 
 /// Whether an attempt of the checkpoint's run wrote the checkpoint.
 ///
-/// `attempts` holds the attempt rows that could be read. A row that could not
-/// be read may be hidden by a row policy, so only a checkpoint of the run's
-/// last generation is accepted without one: when the run itself names the
-/// attempt, or when `filtering_excluded` says that no row can be hidden.
+/// `attempts` holds the attempt rows that could be read. A checkpoint of the
+/// run's last generation fits without one, because its run and generation
+/// already name the attempt. Any other one needs the row: an earlier generation
+/// proves nothing by itself, and a row policy may hide the attempt.
 pub(in crate::orm_session_retention) fn checkpoint_fits_attempt(
     checkpoint: &AiRunCheckpointRetentionProjection,
-    run: RunFence,
+    run_lease_generation: i64,
     attempts: &HashMap<Uuid, AiRunAttemptRecord>,
-    filtering_excluded: bool,
 ) -> bool {
-    if checkpoint.lease_generation > run.lease_generation {
+    if checkpoint.lease_generation <= 0 || checkpoint.lease_generation > run_lease_generation {
         return false;
     }
     match attempts.get(&checkpoint.attempt_id) {
@@ -48,9 +31,6 @@ pub(in crate::orm_session_retention) fn checkpoint_fits_attempt(
             attempt.run_id == checkpoint.run_id
                 && attempt.lease_generation == checkpoint.lease_generation
         }
-        None => {
-            checkpoint.lease_generation == run.lease_generation
-                && (run.attempt_id == Some(checkpoint.attempt_id) || filtering_excluded)
-        }
+        None => checkpoint.lease_generation == run_lease_generation,
     }
 }

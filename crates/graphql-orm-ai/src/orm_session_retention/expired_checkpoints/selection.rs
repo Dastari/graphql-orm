@@ -10,7 +10,7 @@ use super::super::support::{
     PROTECTED_RUN_CHECKPOINT_KINDS, RawCheckpointPurgeOutcome, bounded_retention_rows,
     checkpoint_attempts,
 };
-use super::super::validation::{RunFence, checkpoint_fits_attempt, run_state_is_retention_closed};
+use super::super::validation::{checkpoint_fits_attempt, run_state_is_retention_closed};
 use super::context::ExpiredCheckpointLimits;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::persistence::{
@@ -126,7 +126,7 @@ async fn load_terminal_runs(
             } else {
                 let attempts = checkpoint_attempts!(maintenance, [current]);
                 attempts.contains_key(&current.attempt_id)
-                    && checkpoint_fits_attempt(current, RunFence::from(&run), &attempts, false)
+                    && checkpoint_fits_attempt(current, run.lease_generation, &attempts)
             };
             if current.id != checkpoint_id
                 || current.run_id != run.id

@@ -25,8 +25,12 @@ pub(super) async fn validate_tool_call_graph(
     graph: &CheckpointToolGraph<'_>,
 ) -> Result<bool, OrmPublicError> {
     if (checkpoint.checkpoint_kind == "tool_batch_persisted" && relevant_calls.is_empty())
-        || (checkpoint.checkpoint_kind == "supervised_tool_batch_persisted"
-            && relevant_calls.len() != 1)
+        || (matches!(
+            checkpoint.checkpoint_kind.as_str(),
+            "supervised_tool_batch_persisted"
+                | "subscription_wait_parked"
+                | "subscription_wait_adopted"
+        ) && relevant_calls.len() != 1)
     {
         return Ok(false);
     }

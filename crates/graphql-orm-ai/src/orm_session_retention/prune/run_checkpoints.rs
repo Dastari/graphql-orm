@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::super::support::{RETENTION_BATCH_SIZE, bounded_retention_rows, checkpoint_attempts};
 use super::super::validation::{
-    RunFence, checkpoint_fits_attempt, proposal_state_is_terminal, run_owner_matches_session,
+    checkpoint_fits_attempt, proposal_state_is_terminal, run_owner_matches_session,
     run_state_is_retention_closed,
 };
 use super::context::PruneLimits;
@@ -208,12 +208,7 @@ pub(super) async fn clear_deleting_run_checkpoint_references(
                     if checkpoint.id != checkpoint_id
                         || checkpoint.run_id != run.id
                         || checkpoint.attempt_id.is_nil()
-                        || !checkpoint_fits_attempt(
-                            checkpoint,
-                            RunFence::from(&run),
-                            &attempts,
-                            filtering_excluded,
-                        )
+                        || !checkpoint_fits_attempt(checkpoint, run.lease_generation, &attempts)
                         || checkpoint.checkpoint_kind.trim().is_empty()
                         || checkpoint.checkpoint_kind.len() > 128
                         || checkpoint.checkpoint_hash.trim().is_empty()

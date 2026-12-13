@@ -242,6 +242,10 @@ impl PurgeFixture {
 
     async fn fail(&self, lease: &AiRunLease) {
         self.set_clock(2);
+        self.finish_failed(lease).await;
+    }
+
+    async fn finish_failed(&self, lease: &AiRunLease) {
         self.run_service
             .finish(
                 lease,
@@ -288,6 +292,60 @@ impl PurgeFixture {
             .unwrap()
             .unwrap()
             .state
+    }
+
+    /// An open call of the turn that `checkpoint_id` stores.
+    async fn open_call(&self, checkpoint_id: Uuid) -> Uuid {
+        let turn = AiRunCheckpointRecord::find_by_id(&self.database, &checkpoint_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let id = Uuid::new_v4();
+        AiToolCallRecord::insert(
+            &self.database,
+            CreateAiToolCallRecordInput {
+                id,
+                run_id: turn.run_id,
+                provider_call_key: format!("earlier-attempts:{id}"),
+                provider_call_id: format!("provider-{id}"),
+                provider_kind: Some("local_harness".to_owned()),
+                provider_model: Some("purge-test".to_owned()),
+                provider_response_id: turn.provider_response_id,
+                budget_reservation_id: turn.budget_reservation_id,
+                provider_turn_index: 0,
+                tool_call_index: 0,
+                tool_id: "test.read".to_owned(),
+                tool_fingerprint: "tool-fingerprint".to_owned(),
+                provider_tool_id: None,
+                provider_tool_fingerprint: None,
+                execution_provenance: None,
+                protected_arguments: Some(serde_json::json!({"protected": "arguments"})),
+                argument_hash: "argument-hash".to_owned(),
+                protected_result: None,
+                protected_result_source: None,
+                payload_purged_at: None,
+                risk: "read_only".to_owned(),
+                authorization_code: None,
+                authorization_policy_version: None,
+                authorization_state_digest: None,
+                disclosure_schema_fingerprint: None,
+                result_classification: None,
+                result_egress_decision_id: None,
+                result_egress_manifest_hash: None,
+                application_audit_ref: None,
+                approval_id: None,
+                idempotency_key: None,
+                correlation_id: None,
+                causation_id: None,
+                delegation_reference: None,
+                lease_generation: turn.lease_generation,
+                state: "executing".to_owned(),
+                completed_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        id
     }
 
     async fn copy_checkpoint(&self, source: Uuid, change: impl FnOnce(&mut AiRunCheckpointRecord)) {
@@ -447,6 +505,7 @@ async fn database_parity_deleted_session_keeps_checkpoints_that_fit_no_attempt()
         "no_attempt",
         "attempt_of_another_generation",
         "attempt_of_another_run",
+        "without_a_generation",
         "above_the_run",
         "above_the_run_current",
     ] {
@@ -468,6 +527,28 @@ async fn database_parity_deleted_session_keeps_checkpoints_that_fit_no_attempt()
             "attempt_of_another_run" => {
                 fixture
                     .copy_checkpoint(checkpoint_id, |row| row.attempt_id = other_run.attempt_id())
+                    .await;
+            }
+            "without_a_generation" => {
+                // As if its run had never been claimed.
+                let unclaimed = fixture.start_run(session_id).await;
+                fixture.fail(&unclaimed).await;
+                AiRunRecord::update_by_id(
+                    &fixture.database,
+                    &unclaimed.run_id().0,
+                    UpdateAiRunRecordInput {
+                        lease_generation: Some(0),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+                fixture
+                    .copy_checkpoint(checkpoint_id, |row| {
+                        row.run_id = unclaimed.run_id().0;
+                        row.attempt_id = Uuid::new_v4();
+                        row.lease_generation = 0;
+                    })
                     .await;
             }
             _ => {
@@ -556,8 +637,9 @@ async fn database_parity_deleted_session_waits_for_a_hidden_attempt() {
     }
 }
 
-/// A checkpoint of the run's last generation needs no readable attempt when
-/// the run names it, or when the row is proven to be gone.
+/// A checkpoint of the run's last generation needs no readable attempt. Its run
+/// and generation name the attempt, also when the run does not any more and a
+/// row policy hides the row, or when the row is gone.
 #[tokio::test]
 #[cfg_attr(
     not(feature = "sqlite"),
@@ -565,13 +647,26 @@ async fn database_parity_deleted_session_waits_for_a_hidden_attempt() {
 )]
 async fn database_parity_deleted_session_purges_the_last_generation_without_its_attempt() {
     let fixture = PurgeFixture::new().await;
-    for (named, hidden) in [(true, true), (false, false)] {
+    for (named, hidden) in [(true, true), (false, true), (false, false)] {
         let session_id = fixture.open_session().await;
         let lease = fixture.start_run(session_id).await;
         let (lease, checkpoint_id) = fixture.write_turn(&lease).await;
         fixture.fail(&lease).await;
         if !named {
-            // Neither the run nor an attempt row vouches for this one.
+            // As lease recovery and a denied approval leave the run.
+            AiRunRecord::update_by_id(
+                &fixture.database,
+                &lease.run_id().0,
+                UpdateAiRunRecordInput {
+                    attempt_id: Some(None),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        if !hidden {
+            // No attempt row vouches for this one.
             fixture
                 .copy_checkpoint(checkpoint_id, |row| row.attempt_id = Uuid::new_v4())
                 .await;
@@ -585,7 +680,7 @@ async fn database_parity_deleted_session_purges_the_last_generation_without_its_
             fixture.database.clone()
         };
         let report = prune(&fixture, &database, Duration::minutes(5), 3).await;
-        assert_eq!(report.sessions_failed, 0, "{named}: {report:?}");
+        assert_eq!(report.sessions_failed, 0, "{named}, {hidden}: {report:?}");
         assert_eq!(fixture.session_state(session_id).await, "deleted");
     }
 }
@@ -688,5 +783,124 @@ async fn database_parity_active_session_blocks_on_a_current_checkpoint_without_a
     assert_eq!(report.raw_checkpoint_purges_blocked, 0, "{report:?}");
     assert_eq!(report.expired_run_checkpoints_deleted, 1, "{report:?}");
     assert!(!fixture.checkpoint_exists(expired).await);
+    assert!(fixture.checkpoint_exists(checkpoint_id).await);
+}
+
+/// A turn that was given up for a retry is only purged when it is certain that
+/// it requested no call: neither an open call nor one that a row policy may
+/// hide.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "uses test-owned disposable PostgreSQL container"
+)]
+async fn database_parity_active_session_keeps_a_given_up_turn_whose_calls_are_unproven() {
+    for case in ["open", "open_for_another_response", "hidden", "filtered"] {
+        let fixture = PurgeFixture::new().await;
+        let session_id = fixture.open_session().await;
+        let (_, checkpoint_id) = fixture.retried_run(session_id).await;
+        let policy = HiddenAttempts::default();
+        let mut database = fixture.database.clone();
+        if case != "filtered" {
+            let call_id = fixture.open_call(checkpoint_id).await;
+            if case == "open_for_another_response" {
+                AiToolCallRecord::update_by_id(
+                    &fixture.database,
+                    &call_id,
+                    UpdateAiToolCallRecordInput {
+                        provider_response_id: Some(Some("another-response".to_owned())),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            policy.0.hide("AiToolCallRecord", call_id);
+        }
+        if matches!(case, "hidden" | "filtered") {
+            database = policy.guard(&fixture.database);
+        }
+        let report = prune(&fixture, &database, Duration::days(2), 1).await;
+        assert_eq!(report.sessions_failed, 0, "{case}: {report:?}");
+        assert_eq!(
+            report.raw_checkpoint_purges_blocked, 1,
+            "{case}: {report:?}"
+        );
+        assert!(fixture.checkpoint_exists(checkpoint_id).await, "{case}");
+    }
+}
+
+/// The checkpoints of a subscription wait belong to exactly one call. They stay
+/// while it is open, and also when it cannot be read.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "uses test-owned disposable PostgreSQL container"
+)]
+async fn database_parity_active_session_keeps_wait_checkpoints_of_an_unpurged_call() {
+    for kind in ["subscription_wait_parked", "subscription_wait_adopted"] {
+        for hidden in [false, true] {
+            let case = format!("{kind}, hidden: {hidden}");
+            let fixture = PurgeFixture::new().await;
+            let session_id = fixture.open_session().await;
+            let lease = fixture.start_run(session_id).await;
+            // The turn is the current checkpoint, so only the wait is selected.
+            let (lease, turn) = fixture.write_turn(&lease).await;
+            fixture
+                .copy_checkpoint(turn, |row| {
+                    row.checkpoint_kind = kind.to_owned();
+                    if kind == "subscription_wait_adopted" {
+                        row.provider_response_id = None;
+                    }
+                })
+                .await;
+            fixture.fail(&lease).await;
+            let call_id = fixture.open_call(turn).await;
+            let policy = HiddenAttempts::default();
+            let mut database = fixture.database.clone();
+            if hidden {
+                policy.0.hide("AiToolCallRecord", call_id);
+                database = policy.guard(&fixture.database);
+            }
+            let report = prune(&fixture, &database, Duration::days(2), 1).await;
+            assert_eq!(report.sessions_failed, 0, "{case}: {report:?}");
+            assert_eq!(
+                report.raw_checkpoint_purges_blocked, 1,
+                "{case}: {report:?}"
+            );
+            assert_eq!(
+                report.expired_run_checkpoints_deleted, 0,
+                "{case}: {report:?}"
+            );
+        }
+    }
+}
+
+/// A checkpoint that the database stamped before the worker's clock says that
+/// its attempt began blocks the phase, and the session does not count as failed.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "uses test-owned disposable PostgreSQL container"
+)]
+async fn database_parity_active_session_blocks_on_a_checkpoint_before_its_attempt() {
+    let fixture = PurgeFixture::new().await;
+    let session_id = fixture.open_session().await;
+    let first = fixture.start_run(session_id).await;
+    fixture.retry(&first, "provider_unavailable").await;
+    fixture.set_clock(60);
+    let ahead = fixture.claim().await;
+    let (ahead, checkpoint_id) = fixture.write_turn(&ahead).await;
+    fixture
+        .run_service
+        .schedule_retry(&ahead, Duration::ZERO, "provider_unavailable")
+        .await
+        .unwrap();
+    let last = fixture.claim().await;
+    fixture.finish_failed(&last).await;
+
+    let report = prune(&fixture, &fixture.database, Duration::days(2), 1).await;
+    assert_eq!(report.sessions_failed, 0, "{report:?}");
+    assert_eq!(report.raw_checkpoint_purges_blocked, 1, "{report:?}");
     assert!(fixture.checkpoint_exists(checkpoint_id).await);
 }
