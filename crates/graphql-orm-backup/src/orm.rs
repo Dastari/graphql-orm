@@ -360,47 +360,100 @@ impl OrmBackupAdapter {
     ) -> Result<(), BackupError> {
         use graphql_orm::sqlx::Connection as _;
 
-        let mut connection = self
-            .database
-            .pool()
-            .acquire()
-            .await
-            .map_err(database_error("clear restore target"))?;
+        // Close the connection on drop until foreign keys have been re-enabled
+        // and any write transaction has committed or rolled back cleanly, so
+        // cancelling this future never returns a connection with foreign keys
+        // disabled or an active transaction to the pool.
+        struct ForeignKeyLease<DB: graphql_orm::sqlx::Database> {
+            connection: Option<graphql_orm::sqlx::pool::PoolConnection<DB>>,
+            finished: bool,
+        }
+
+        impl<DB: graphql_orm::sqlx::Database> Drop for ForeignKeyLease<DB> {
+            fn drop(&mut self) {
+                if !self.finished
+                    && let Some(connection) = self.connection.as_mut()
+                {
+                    connection.close_on_drop();
+                }
+            }
+        }
+
+        let mut lease = ForeignKeyLease {
+            connection: Some(
+                self.database
+                    .pool()
+                    .acquire()
+                    .await
+                    .map_err(database_error("clear restore target"))?,
+            ),
+            finished: false,
+        };
+        let connection = lease
+            .connection
+            .as_mut()
+            .expect("clear restore target lease owns its connection");
         graphql_orm::sqlx::query("PRAGMA foreign_keys = OFF")
-            .execute(&mut *connection)
+            .execute(&mut **connection)
             .await
             .map_err(database_error("suspend foreign keys"))?;
 
-        let cleared = async {
-            let mut tx = connection
-                .begin()
-                .await
-                .map_err(database_error("clear restore target"))?;
-            for descriptor in descriptors {
-                let sql = format!(
-                    "DELETE FROM {}",
-                    quote_table_identifier(&descriptor.table_name)
-                );
-                graphql_orm::sqlx::query(&sql)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(database_error(&format!(
-                        "clear restore target table {}",
-                        descriptor.table_name
-                    )))?;
-            }
-            tx.commit()
-                .await
-                .map_err(database_error("clear restore target commit"))
-        }
-        .await;
-
-        let reenabled = graphql_orm::sqlx::query("PRAGMA foreign_keys = ON")
-            .execute(&mut *connection)
+        let (cleared, tx_clean) = match connection
+            .begin_with("BEGIN IMMEDIATE")
             .await
-            .map_err(database_error("re-enable foreign keys"));
-        if reenabled.is_err() {
-            // Never return a connection with foreign keys disabled to the pool.
+            .map_err(database_error("clear restore target"))
+        {
+            Ok(mut tx) => {
+                let deleted = async {
+                    for descriptor in descriptors {
+                        let sql = format!(
+                            "DELETE FROM {}",
+                            quote_table_identifier(&descriptor.table_name)
+                        );
+                        graphql_orm::sqlx::query(&sql)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(database_error(&format!(
+                                "clear restore target table {}",
+                                descriptor.table_name
+                            )))?;
+                    }
+                    Ok(())
+                }
+                .await;
+                match deleted {
+                    Ok(()) => match tx
+                        .commit()
+                        .await
+                        .map_err(database_error("clear restore target commit"))
+                    {
+                        Ok(()) => (Ok(()), true),
+                        Err(error) => (Err(error), false),
+                    },
+                    Err(error) => {
+                        let rolled_back = tx.rollback().await.is_ok();
+                        (Err(error), rolled_back)
+                    }
+                }
+            }
+            Err(error) => (Err(error), true),
+        };
+
+        let reenabled = if tx_clean {
+            graphql_orm::sqlx::query("PRAGMA foreign_keys = ON")
+                .execute(&mut **connection)
+                .await
+                .map(|_| ())
+                .map_err(database_error("re-enable foreign keys"))
+        } else {
+            Ok(())
+        };
+
+        if tx_clean && reenabled.is_ok() {
+            lease.finished = true;
+        } else if let Some(connection) = lease.connection.take() {
+            // Never return a connection with foreign keys disabled or an
+            // uncertain transaction state to the pool.
             let _ = connection.detach().close().await;
         }
 
@@ -467,29 +520,34 @@ impl GraphqlOrmBackupAdapter for OrmBackupAdapter {
             .begin()
             .await
             .map_err(database_error("begin target preflight"))?;
-        if AdapterBackend::DIALECT == DatabaseBackend::Postgres {
-            graphql_orm::sqlx::query("SET LOCAL row_security = off")
-                .execute(&mut *tx)
-                .await
-                .map_err(database_error("disable filtered target reads"))?;
-        }
-        for descriptor in self.descriptors()? {
-            let sql = format!(
-                "SELECT 1 FROM {} LIMIT 1",
-                quote_table_identifier(&descriptor.table_name)
-            );
-            let row = graphql_orm::sqlx::query(&sql)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(database_error(&format!(
-                    "check emptiness of table {}",
-                    descriptor.table_name
-                )))?;
-            if row.is_some() {
-                return Ok(false);
+        let result = async {
+            if AdapterBackend::DIALECT == DatabaseBackend::Postgres {
+                graphql_orm::sqlx::query("SET LOCAL row_security = off")
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(database_error("disable filtered target reads"))?;
             }
+            for descriptor in self.descriptors()? {
+                let sql = format!(
+                    "SELECT 1 FROM {} LIMIT 1",
+                    quote_table_identifier(&descriptor.table_name)
+                );
+                let row = graphql_orm::sqlx::query(&sql)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(database_error(&format!(
+                        "check emptiness of table {}",
+                        descriptor.table_name
+                    )))?;
+                if row.is_some() {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
         }
-        Ok(true)
+        .await;
+        let _ = tx.rollback().await;
+        result
     }
 
     async fn export_full(&self, sink: &mut dyn BackupTableExportSink) -> Result<(), BackupError> {

@@ -364,37 +364,59 @@ macro_rules! sqlx_backup_runtime {
                 // table, per-table validation, row inserts, row-count and row-hash
                 // checks, cross-table reference verification, and runtime search resets
                 // commit together. Only one table's rows are held in memory at a time;
-                // any error drops the transaction and rolls every earlier table back
-                // atomically so a failed restore leaves the target untouched.
+                // any error rolls every earlier table back before returning so a failed
+                // restore leaves the target untouched and unlocked.
+                #[cfg($sqlite)]
+                let mut lease = RestoreLease::acquire(database.pool()).await?;
+                #[cfg($sqlite)]
+                let mut restore = lease.begin().await?;
+                #[cfg($postgres)]
                 let mut restore = begin_restore_transaction(database.pool()).await?;
-                let canonical_keys = canonical_key_epoch(&mut restore).await?.is_some();
-                for entity in &entities {
-                    let count = table_row_count_on(&mut restore, &entity.table_name).await?;
-                    if count != 0 {
-                        return Err(sqlx::Error::Protocol(format!(
-                            "cannot restore table {} in EmptyDatabase mode because it already contains {} rows",
-                            entity.table_name, count
-                        )));
+
+                let result = async {
+                    let canonical_keys = canonical_key_epoch(&mut restore).await?.is_some();
+                    for entity in &entities {
+                        let count = table_row_count_on(&mut restore, &entity.table_name).await?;
+                        if count != 0 {
+                            return Err(sqlx::Error::Protocol(format!(
+                                "cannot restore table {} in EmptyDatabase mode because it already contains {} rows",
+                                entity.table_name, count
+                            )));
+                        }
                     }
+                    for entity in &entities {
+                        let rows = source
+                            .take_table_rows(&entity.table_name)
+                            .await?
+                            .unwrap_or_default();
+                        validate_import_rows(entity, &rows)?;
+                        references.visit_table(entity, &rows)?;
+                        reports.push(
+                            import_table_rows_on(&mut restore, entity, &rows, canonical_keys)
+                                .await?,
+                        );
+                    }
+                    references.finish()?;
+                    // The restored rows replace whatever a runtime search index was built
+                    // from. Clear each restored table's readiness-tracked index and leave it
+                    // `building`, so search is refused until a backfill rebuilds it.
+                    for entity in &entities {
+                        reset_restored_runtime_search(&mut restore, &entity.table_name).await?;
+                    }
+                    Ok(reports)
                 }
-                for entity in &entities {
-                    let rows = source
-                        .take_table_rows(&entity.table_name)
-                        .await?
-                        .unwrap_or_default();
-                    validate_import_rows(entity, &rows)?;
-                    references.visit_table(entity, &rows)?;
-                    reports.push(import_table_rows_on(&mut restore, entity, &rows, canonical_keys).await?);
+                .await;
+
+                let (result, clean) = finish_restore_transaction(restore, result).await;
+                #[cfg($sqlite)]
+                if clean {
+                    lease.mark_clean();
+                } else {
+                    lease.close_uncertain().await;
                 }
-                references.finish()?;
-                // The restored rows replace whatever a runtime search index was built
-                // from. Clear each restored table's readiness-tracked index and leave it
-                // `building`, so search is refused until a backfill rebuilds it.
-                for entity in &entities {
-                    reset_restored_runtime_search(&mut restore, &entity.table_name).await?;
-                }
-                restore.commit().await?;
-                Ok(reports)
+                #[cfg($postgres)]
+                let _ = clean;
+                result
             }
 
             /// Clear the readiness-tracked (runtime) search index of `table_name`, if it
@@ -979,32 +1001,144 @@ macro_rules! sqlx_backup_runtime {
                 }
 
                 validate_import_rows(entity, rows)?;
+                #[cfg($sqlite)]
+                let mut lease = RestoreLease::acquire(pool).await?;
+                #[cfg($sqlite)]
+                let mut restore = lease.begin().await?;
+                #[cfg($postgres)]
                 let mut restore = begin_restore_transaction(pool).await?;
-                let canonical_keys = canonical_key_epoch(&mut restore).await?.is_some();
-                let report = import_table_rows_on(&mut restore, entity, rows, canonical_keys).await?;
-                restore.commit().await?;
-                Ok(report)
+
+                let result = async {
+                    let canonical_keys = canonical_key_epoch(&mut restore).await?.is_some();
+                    import_table_rows_on(&mut restore, entity, rows, canonical_keys).await
+                }
+                .await;
+
+                let (result, clean) = finish_restore_transaction(restore, result).await;
+                #[cfg($sqlite)]
+                if clean {
+                    lease.mark_clean();
+                } else {
+                    lease.close_uncertain().await;
+                }
+                #[cfg($postgres)]
+                let _ = clean;
+                result
             }
 
-            /// Begin the transaction a restore writes in.
+            /// Leased SQLite connection for a write restore transaction.
+            ///
+            /// Starts with `BEGIN IMMEDIATE` so SQLite acquires the write lock before any
+            /// emptiness read and waits for `busy_timeout` instead of failing immediately on
+            /// a read-to-write lock upgrade. Marks the connection `close_on_drop()` until
+            /// commit or rollback has finished cleanly, so cancelling the future at any
+            /// point (including while `BEGIN IMMEDIATE` is in flight) closes the connection
+            /// and rolls back instead of returning an active transaction to the pool.
+            #[cfg($sqlite)]
+            struct RestoreLease {
+                connection: Option<sqlx::pool::PoolConnection<sqlx::Sqlite>>,
+                finished: bool,
+            }
+
+            #[cfg($sqlite)]
+            impl Drop for RestoreLease {
+                fn drop(&mut self) {
+                    if !self.finished
+                        && let Some(connection) = self.connection.as_mut()
+                    {
+                        connection.close_on_drop();
+                    }
+                }
+            }
+
+            #[cfg($sqlite)]
+            impl RestoreLease {
+                async fn acquire(pool: &DbPool) -> crate::Result<Self> {
+                    Ok(Self {
+                        connection: Some(pool.acquire().await?),
+                        finished: false,
+                    })
+                }
+
+                async fn begin(&mut self) -> crate::Result<Tx<'_>> {
+                    use sqlx::Connection as _;
+
+                    let connection = self
+                        .connection
+                        .as_mut()
+                        .expect("restore lease owns its connection");
+                    match connection.begin_with("BEGIN IMMEDIATE").await {
+                        Ok(tx) => Ok(tx),
+                        Err(error) => {
+                            let is_busy = error
+                                .as_database_error()
+                                .and_then(|db| db.code())
+                                .is_some_and(|code| {
+                                    matches!(code.as_ref(), "5" | "261" | "517")
+                                });
+                            if is_busy {
+                                self.finished = true;
+                            }
+                            Err(error)
+                        }
+                    }
+                }
+
+                fn mark_clean(mut self) {
+                    self.finished = true;
+                }
+
+                async fn close_uncertain(mut self) {
+                    use sqlx::Connection as _;
+
+                    if let Some(connection) = self.connection.take() {
+                        let _ = connection.detach().close().await;
+                    }
+                }
+            }
+
+            /// Begin the transaction a PostgreSQL restore writes in.
+            #[cfg($postgres)]
             async fn begin_restore_transaction(pool: &DbPool) -> crate::Result<Tx<'static>> {
-                #[cfg_attr($sqlite, allow(unused_mut))]
                 let mut tx = pool.begin().await?;
                 // Restore never journals, even when a role or database default turns the
                 // recording setting on for every session.
-                #[cfg($postgres)]
-                sqlx::query(&format!(
+                if let Err(error) = sqlx::query(&format!(
                     "SET LOCAL {} = 'off'",
                     orm::rls::CHANGE_JOURNAL_SETTING
                 ))
                 .execute(&mut *tx)
-                .await?;
+                .await
+                {
+                    let _ = tx.rollback().await;
+                    return Err(error);
+                }
                 Ok(tx)
+            }
+
+            /// Commit `restore` on `Ok`, or finish its rollback before returning the original
+            /// `Err` (even if the rollback itself fails). Returns `false` in the second element
+            /// when commit or rollback failed and the underlying connection may still hold an
+            /// open transaction.
+            async fn finish_restore_transaction<T>(
+                restore: Tx<'_>,
+                result: crate::Result<T>,
+            ) -> (crate::Result<T>, bool) {
+                match result {
+                    Ok(value) => match restore.commit().await {
+                        Ok(()) => (Ok(value), true),
+                        Err(error) => (Err(error), false),
+                    },
+                    Err(error) => {
+                        let clean = restore.rollback().await.is_ok();
+                        (Err(error), clean)
+                    }
+                }
             }
 
             /// Import one table's rows inside `restore` and check the stored rows against
             /// the backup's row count and row hashes. Nothing is committed: an error
-            /// leaves the caller to roll the transaction back by dropping it.
+            /// leaves the caller to roll the transaction back before returning.
             async fn import_table_rows_on(
                 restore: &mut Tx<'_>,
                 entity: &EntityBackupDescriptor,

@@ -10,6 +10,12 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.332.0 starts SQLite backup restore and import write transactions with
+`BEGIN IMMEDIATE`, finishes rollback before returning errors (preserving the
+original error even if rollback fails), and closes cancelled restore
+connections on drop (#1534).
+[Migration](../../MIGRATION.md#03320-take-sqlite-restore-write-locks-immediately-and-finish-rollback-before-returning-1534).
+
 Version 0.329.0 makes keyset cursors carry the order value as it is stored, so a
 traversal visits every row once for upper-case UUIDs and `...Z` dates on SQLite,
 `CHAR(n)` and `citext` on PostgreSQL, and declared `VARCHAR` columns on SQL Server

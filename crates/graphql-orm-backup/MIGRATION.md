@@ -10,6 +10,18 @@ supersedes: []
 
 # Migration Guide
 
+## 0.44.1 to 0.44.2: take SQLite write locks immediately and guard cancellation in clear_restore_target (#1534)
+
+**No action** required for callers, repositories, or existing snapshots.
+
+- On SQLite, `OrmBackupAdapter::clear_restore_target` now opens its delete
+  transaction with `BEGIN IMMEDIATE`, finishes rollback before re-enabling
+  foreign keys or returning an error (preserving the original error if rollback
+  fails), and discards the connection on drop if cancelled while foreign keys
+  are suspended or the transaction is active.
+- `OrmBackupAdapter::restore_target_is_empty` now finishes closing its
+  read-only transaction before returning.
+
 ## 0.44.0 to 0.44.1: order a timing-dependent restore test (#1536)
 
 **No action** required for callers, repositories, or existing snapshots. Only a

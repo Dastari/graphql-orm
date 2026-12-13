@@ -10,6 +10,17 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.44.2
+
+- **No action (#1534):** On SQLite, `OrmBackupAdapter::clear_restore_target`
+  now starts its delete transaction with `BEGIN IMMEDIATE`, finishes rollback
+  before returning errors (preserving the original error even if rollback
+  fails), and closes the pooled connection on drop if cancelled while
+  `PRAGMA foreign_keys = OFF` or while the transaction is active.
+  `OrmBackupAdapter::restore_target_is_empty` finishes closing its read
+  transaction before returning.
+  - [Migration](MIGRATION.md#0441-to-0442-take-sqlite-write-locks-immediately-and-guard-cancellation-in-clear_restore_target-1534).
+
 ## Unreleased - 0.44.1
 
 - **No action (#1536):** The test that `restore_objects` stops scheduling writes

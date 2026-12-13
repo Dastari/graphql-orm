@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## 0.332.0: take SQLite restore write locks immediately and finish rollback before returning (#1534)
+
+**No action** required for callers, schemas, or existing snapshots.
+
+- On SQLite, `GraphqlOrmBackupRuntime::restore_backup_rows` and
+  `GraphqlOrmBackupRuntime::import_table_rows` in `RestoreMode::EmptyDatabase`
+  now open their transaction with `BEGIN IMMEDIATE` instead of a deferred
+  `BEGIN`. They take the write lock before checking table emptiness, so a
+  concurrent writer causes restore to wait up to the pool's `busy_timeout`
+  rather than failing immediately with `database is locked` when upgrading from
+  a read transaction to a write transaction.
+- A refused or failed restore finishes its `ROLLBACK` before returning the
+  error, and returns the original restore error even if the rollback itself
+  fails (for example, when a trigger rolls the transaction back). Cancelling
+  the restore future closes its pooled connection on drop rather than returning
+  an open transaction to the pool.
+- `RestoreMode::DryRun` stays free of writes and takes no database lock.
+  PostgreSQL and SQL Server behaviour and the order of restore safety checks
+  are unchanged.
+
 ## 0.329.0: page every stored form and reject SQLite NULLs in required columns (#1522, #1525, #1546)
 
 **Action needed** on SQLite if a live table holds `NULL` in a column that an entity

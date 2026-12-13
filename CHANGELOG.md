@@ -14,6 +14,21 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.332.0
+
+- **No action (#1534):** On SQLite, `restore_backup_rows` and `import_table_rows`
+  now start their write transaction with `BEGIN IMMEDIATE` so they acquire the
+  write lock before reading table counts and wait for the pool's `busy_timeout`
+  instead of failing immediately with `database is locked` (SQLite error code 5)
+  on a read-to-write lock upgrade. Refused or failed restores finish their
+  rollback before returning the error, preserve the original error even if
+  rollback fails, and close the connection on cancellation or uncertain
+  transaction state so no active transaction returns to the pool. Dry runs
+  remain write-free and take no lock; PostgreSQL and SQL Server behaviour and
+  restore safety check order are unchanged.
+
+  [Migration](MIGRATION.md#03320-take-sqlite-restore-write-locks-immediately-and-finish-rollback-before-returning-1534)
+
 ## Unreleased - 0.329.0
 
 - **Action needed on SQLite for tables that hold `NULL` in a column read as a

@@ -72,6 +72,20 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
 
+- **No action** (ORM/macros 0.332.0, #1534) on SQLite: `restore_backup_rows` and
+  `import_table_rows` now take their write lock at transaction start with
+  `BEGIN IMMEDIATE` so they wait for the pool's `busy_timeout` instead of
+  failing immediately with `database is locked`, finish rollback before
+  returning errors (preserving the original error even if rollback fails), and
+  close cancelled restore connections on drop. Dry runs remain write-free and
+  lock-free; PostgreSQL and SQL Server behaviour is unchanged.
+  [Migration](../../MIGRATION.md#03320-take-sqlite-restore-write-locks-immediately-and-finish-rollback-before-returning-1534)
+- **No action** (backup 0.44.2, #1534) on SQLite: `OrmBackupAdapter::clear_restore_target`
+  now opens its delete transaction with `BEGIN IMMEDIATE`, finishes rollback
+  before returning errors, and closes cancelled connections on drop so
+  `PRAGMA foreign_keys = OFF` never leaks into the pool; `restore_target_is_empty`
+  finishes closing its read transaction before returning.
+  [Migration](../../crates/graphql-orm-backup/MIGRATION.md#0441-to-0442-take-sqlite-write-locks-immediately-and-guard-cancellation-in-clear_restore_target-1534)
 - **Action needed** (ORM/macros 0.329.0, #1522) on SQLite: a read of `NULL` in a
   non-`Option` field fails with an error naming the column instead of returning a
   default value. Find the columns with `validate_against_entities`, then backfill the
