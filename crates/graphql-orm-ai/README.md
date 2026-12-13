@@ -21,7 +21,9 @@ purge of expired raw checkpoints (#1559). See the
 AI 0.413.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) lets
 session retention purge the run checkpoints of an earlier attempt: a run that was
 retried after a checkpoint, restored while it waited, or resumed by another
-worker after an approval no longer keeps its deleted session (#1556). See the
+worker after an approval no longer keeps its deleted session (#1556). If a row
+policy or PostgreSQL row-level security applies to the retention worker, let it
+read `AiRunAttemptRecord`. See the
 [migration guide](MIGRATION.md#04120-to-04130-run-checkpoints-of-earlier-attempts-1556).
 
 AI 0.412.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) fixes

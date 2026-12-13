@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::super::support::{BoundedRetentionRows, bounded_retention_rows};
 use super::super::validation::{
-    RunFence, approval_state_is_terminal, run_owner_matches_session, run_state_is_retention_closed,
+    approval_state_is_terminal, run_owner_matches_session, run_state_is_retention_closed,
     tool_approval_states_match, tool_call_state_is_terminal, validate_approval, validate_tool_call,
     validate_tool_step,
 };
@@ -25,7 +25,7 @@ pub(super) async fn verify_run_tool_graph(
     session: &AiSessionRecord,
     limits: &DeletingCheckpointLimits,
     filtering_excluded: bool,
-) -> Result<Option<HashMap<Uuid, RunFence>>, OrmPublicError> {
+) -> Result<Option<HashMap<Uuid, i64>>, OrmPublicError> {
     let session_id = session.id;
     let maximum_runs = usize::try_from(limits.run_limit)
         .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
@@ -59,7 +59,7 @@ pub(super) async fn verify_run_tool_graph(
         if !run_state_is_retention_closed(state) || run.latest_checkpoint_id.is_some() {
             return Ok(None);
         }
-        run_fences.insert(run.id, RunFence::from(&run));
+        run_fences.insert(run.id, run.lease_generation);
     }
     let run_ids = run_fences.keys().copied().collect::<Vec<_>>();
     let maximum_calls = usize::try_from(limits.tool_call_limit)

@@ -146,9 +146,16 @@ pub(super) async fn verify_candidate_lifecycle(
                 let Some(terminal) = attempt_outcome(tx, outcome).await? else {
                     return Ok(false);
                 };
+                // The resumed attempt used the outcome before it ended. If it
+                // ended in another wait, that wait has its own checkpoints.
                 if !matches!(
                     terminal.final_state.as_str(),
-                    "completed" | "failed" | "cancelled" | "retry_scheduled"
+                    "completed"
+                        | "failed"
+                        | "cancelled"
+                        | "retry_scheduled"
+                        | "waiting_approval"
+                        | "waiting_subscription"
                 ) {
                     return Ok(false);
                 }

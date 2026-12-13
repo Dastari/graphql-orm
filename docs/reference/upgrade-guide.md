@@ -85,7 +85,9 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   another worker after an approval. Sessions that are stuck today need no repair.
   In active sessions, closed runs of this kind now also lose the raw checkpoints
   that are past the raw-payload cutoff, so expect a one-time rise of
-  `expired_run_checkpoints_deleted`.
+  `expired_run_checkpoints_deleted`. If a row policy or PostgreSQL row-level
+  security applies to the retention worker, let it read `AiRunAttemptRecord`;
+  otherwise such sessions stay as they are today.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04120-to-04130-run-checkpoints-of-earlier-attempts-1556)
 - **No action** (AI 0.412.0, #1529, #1530, #1531, #1532). Non-completed run
   closures now close still-open tool calls and steps as `recovery_required`

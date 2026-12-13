@@ -143,8 +143,12 @@ A provider-turn checkpoint must additionally have either a later current
 final-output checkpoint and durable assistant message or its complete
 correlated terminal tombstoned tool set. A turn without tool calls whose attempt
 ended for a retry needs neither, because that attempt produced no output.
+This holds only when no row policy or active row-level security can hide rows:
+otherwise its call may only be hidden, and the phase stays blocked.
 Tool-batch checkpoints require at least one exact terminal tombstoned call;
-supervised batches require exactly one. Every optional one-shot approval must be exact, terminal, and tombstoned.
+supervised batches and both checkpoints of a subscription wait require exactly
+one. Every call that names the turn's budget reservation must fit the turn. Every
+optional one-shot approval must be exact, terminal, and tombstoned.
 
 Every claim of a run and every restore raises the run's lease generation, while a
 checkpoint keeps the generation of the attempt that wrote it. Retention checks a
@@ -165,7 +169,8 @@ Age-based native checkpoint cleanup treats
 `native_approved_outcome_persisted` as one dependency graph. It preserves the
 original committed budget, parked source attempt, exact terminal approval and
 ordered callback metadata, and requires candidate, call and approval payloads
-to be tombstoned first. A current or newer outcome retains its source. Eligible
+to be tombstoned first. The resumed attempt may have ended in another wait, which
+has its own checkpoints. A current or newer outcome retains its source. Eligible
 source/outcome pairs are deleted atomically; a source without an outcome needs
 an exact terminal abandoned or denied wait proof. Recovery-required runs and
 active parked-session dependencies remain protected. The configured
@@ -386,9 +391,8 @@ generation, and that generation is not above the run's. Anything else fails the
 session without deleting a checkpoint: it counts in `sessions_failed` and is
 tried again in the next pass, and other sessions continue. An attempt row that
 cannot be read may be hidden, so it is not treated as missing. Only a checkpoint
-of the run's last generation is accepted without that row: when the run still
-names the attempt, or when no row policy or active row-level security can hide
-rows.
+of the run's last generation is accepted without that row, because its run and
+generation already name the attempt.
 
 Constructing the service grants `RetentionMaintenance` only for the exact run-
 checkpoint entity and policy key on its private database-handle clone.
