@@ -90,7 +90,8 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   `PRAGMA foreign_keys = OFF` or whose transaction depth cannot be cleared (use
   `Database::connect_sqlite` for single-connection in-memory databases that must
   survive those cases); `restore_target_is_empty` awaits `ROLLBACK` on its
-  read-only transaction before returning on SQLite and PostgreSQL.
+  read-only transaction before returning on SQLite and PostgreSQL and closes
+  the connection if rollback fails or leaves SQLx's transaction depth stuck.
   [Migration](../../crates/graphql-orm-backup/MIGRATION.md#0441-to-0442-take-sqlite-write-locks-immediately-and-guard-cancellation-in-clear_restore_target-1534)
 - **Action needed** (ORM/macros 0.331.0, #1522) on SQLite: a read of `NULL` in a
   non-`Option` field fails with an error naming the column instead of returning a

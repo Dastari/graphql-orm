@@ -26,14 +26,16 @@ supersedes: []
   fails (for example, when a trigger rolls the transaction back).
 - **Caller-built single-connection `sqlite::memory:` pools (`Database::new(pool)`):**
   ordinary refused restores, failed commits that roll back cleanly, and
-  restores cancelled after `BEGIN IMMEDIATE` keep the pooled connection open
-  and preserve the in-memory database. In the rarer cases where the connection
-  cannot safely return to the pool—cancellation while `BEGIN IMMEDIATE` itself
-  is in flight, or a `RAISE(ROLLBACK, ...)` trigger that leaves SQLx's
-  transaction depth stuck—closing that sole connection clears the in-memory
-  database. Use `Database::connect_sqlite("sqlite::memory:")`, which retains a
-  keeper connection, when an in-memory database must survive connection
-  retirement.
+  restores cancelled after `BEGIN IMMEDIATE` on an active Tokio runtime keep
+  the pooled connection open and preserve the in-memory database. In the rarer
+  cases where the connection cannot safely return to the pool—cancellation
+  while `BEGIN IMMEDIATE` itself is in flight, cancellation outside a Tokio
+  runtime or while the runtime is shutting down, or a `RAISE(ROLLBACK, ...)`
+  trigger / full database that leaves SQLx's transaction depth stuck (including
+  when cancelled at that moment)—closing that sole connection clears the
+  in-memory database. Use `Database::connect_sqlite("sqlite::memory:")`, which
+  retains a keeper connection, when an in-memory database must survive
+  connection retirement.
 - `RestoreMode::DryRun` stays free of writes and takes no database lock.
 - On PostgreSQL, a refused or failed restore now awaits `ROLLBACK` before
   returning the error, so on a stalled connection the original error arrives

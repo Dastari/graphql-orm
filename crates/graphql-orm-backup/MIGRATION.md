@@ -30,7 +30,8 @@ supersedes: []
 - `OrmBackupAdapter::restore_target_is_empty` now awaits `ROLLBACK` on its
   read-only transaction before returning (on both SQLite and PostgreSQL, so on
   a stalled PostgreSQL connection the return waits for the rollback to finish
-  or time out).
+  or time out) and closes the connection if rollback fails or cancellation
+  leaves SQLx's transaction depth stuck (such as after a SQLite read I/O error).
 
 ## 0.44.0 to 0.44.1: order a timing-dependent restore test (#1536)
 

@@ -746,6 +746,93 @@ async fn restore_and_import_preserve_original_error_when_rollback_fails() {
     assert_eq!(count_rows(&target.db, "lock_items").await, 1);
 }
 
+/// When `BEGIN IMMEDIATE` fails immediately with `SQLITE_BUSY`, the pooled connection never
+/// entered a transaction and must be returned open rather than closed (preserving connection
+/// identity / session state on a single-connection pool).
+#[tokio::test]
+async fn busy_begin_immediate_keeps_pooled_connection_open() {
+    let path = std::env::temp_dir().join(format!(
+        "graphql-orm-restore-busy-begin-{}.sqlite3",
+        graphql_orm::uuid::Uuid::new_v4().simple()
+    ));
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    let base_options = SqliteConnectOptions::from_str(&url)
+        .unwrap()
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .min_connections(1)
+        .max_connections(1)
+        .connect_with(base_options.clone().busy_timeout(Duration::ZERO))
+        .await
+        .unwrap();
+    let holder_pool = SqlitePoolOptions::new()
+        .min_connections(1)
+        .max_connections(1)
+        .connect_with(base_options.busy_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap();
+
+    for ddl in [
+        "CREATE TABLE lock_early (id INTEGER PRIMARY KEY, label TEXT NOT NULL)",
+        "CREATE TABLE lock_items (id INTEGER PRIMARY KEY, early_id INTEGER NOT NULL REFERENCES lock_early(id), label TEXT NOT NULL)",
+        "CREATE TABLE lock_scratch (id INTEGER PRIMARY KEY, note TEXT NOT NULL)",
+    ] {
+        sqlx::query(ddl).execute(&pool).await.unwrap();
+    }
+    // TEMP tables are scoped to the specific SQLite connection; if the connection is closed
+    // and replaced, `temp.busy_begin_marker` disappears.
+    sqlx::query("CREATE TEMP TABLE busy_begin_marker (id INTEGER PRIMARY KEY)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO temp.busy_begin_marker (id) VALUES (1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let db = Database::<SqliteBackend>::new(pool.clone());
+    let entities = entities();
+    let snap = snapshot(&entities);
+
+    let mut holder = holder_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query("INSERT INTO lock_scratch (id, note) VALUES (1, 'holding')")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let mut rows = sample_rows();
+    let err = db
+        .restore_backup_rows(&snap, &snap, &mut rows, &RestoreContext::empty_database())
+        .await
+        .expect_err("zero-timeout restore must fail with SQLITE_BUSY while writer holds lock");
+    assert!(is_sqlite_busy(&err), "expected SQLITE_BUSY, got: {err}");
+
+    holder.rollback().await.unwrap();
+
+    let marker_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM temp.busy_begin_marker")
+        .fetch_one(&pool)
+        .await
+        .unwrap_or_else(|error| {
+            panic!("pooled connection was closed after SQLITE_BUSY on BEGIN IMMEDIATE: {error}");
+        });
+    assert_eq!(marker_rows, 1);
+
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(!conn.is_in_transaction());
+    let tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    tx.rollback().await.unwrap();
+    drop(conn);
+
+    holder_pool.close().await;
+    pool.close().await;
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    let _ = std::fs::remove_file(format!("{}-journal", path.display()));
+}
+
 /// On both a caller-built raw single-connection `sqlite::memory:` pool (`Database::new(pool)`)
 /// and a file-backed database, cancelling a restore after `BEGIN IMMEDIATE` or failing at
 /// `COMMIT` (deferred foreign key violation) must roll back cleanly, release any write lock,
@@ -999,6 +1086,7 @@ async fn cancelled_restore_poll_sweep_leaves_single_connection_pool_clean() {
         ),
     ] {
         let mut cancelled_points = 0usize;
+        let mut finished = false;
         for polls in 1..200 {
             let db = target.db.clone();
             let s = case_snap.clone();
@@ -1072,10 +1160,15 @@ async fn cancelled_restore_poll_sweep_leaves_single_connection_pool_clean() {
                         .execute(target.db.pool())
                         .await
                         .unwrap();
+                    finished = true;
                     break;
                 }
             }
         }
+        assert!(
+            finished,
+            "{case_name}: poll sweep did not reach completion within 200 polls"
+        );
         assert!(
             cancelled_points >= 2,
             "{case_name}: sweep only observed {cancelled_points} cancellation points"
@@ -1084,6 +1177,7 @@ async fn cancelled_restore_poll_sweep_leaves_single_connection_pool_clean() {
 
     // Sweep 4: single-table import_table_rows.
     let mut import_cancelled = 0usize;
+    let mut import_finished = false;
     for polls in 1..200 {
         let db = target.db.clone();
         let entity = entities[0].clone();
@@ -1132,14 +1226,150 @@ async fn cancelled_restore_poll_sweep_leaves_single_connection_pool_clean() {
                     .execute(target.db.pool())
                     .await
                     .unwrap();
+                import_finished = true;
                 break;
             }
         }
     }
     assert!(
+        import_finished,
+        "import poll sweep did not reach completion within 200 polls"
+    );
+    assert!(
         import_cancelled >= 2,
         "import sweep only observed {import_cancelled} cancellation points"
     );
+
+    // Sweeps 5 & 6: `RAISE(ROLLBACK, ...)` trigger during restore_backup_rows and
+    // import_table_rows in both WAL and DELETE journal modes. When SQLite ends the
+    // transaction itself and the future is dropped at that point, the connection must
+    // never return to the pool with SQLx transaction depth stuck at 1.
+    for mode in [SqliteJournalMode::Wal, SqliteJournalMode::Delete] {
+        let rb_target = open_file_db("cancel-raise-rollback", 1, mode).await;
+        sqlx::query(
+            "CREATE TRIGGER abort_early_with_rollback BEFORE INSERT ON lock_early \
+             BEGIN SELECT RAISE(ROLLBACK, 'trigger rolled back transaction'); END",
+        )
+        .execute(rb_target.db.pool())
+        .await
+        .unwrap();
+
+        let mut rb_restore_cancelled = 0usize;
+        let mut rb_restore_finished = false;
+        for polls in 1..200 {
+            let db = rb_target.db.clone();
+            let s = snap.clone();
+            let mut r = valid_rows.clone();
+            let outcome = CancelAfterPolls {
+                future: Box::pin(async move {
+                    db.restore_backup_rows(&s, &s, &mut r, &RestoreContext::empty_database())
+                        .await
+                }),
+                remaining: polls,
+            }
+            .await;
+
+            let mut conn = rb_target.db.pool().acquire().await.unwrap();
+            assert!(
+                !conn.is_in_transaction(),
+                "raise-rollback restore ({mode:?}) poll {polls}: connection returned with stuck tx depth"
+            );
+            let tx = conn
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "raise-rollback restore ({mode:?}) poll {polls}: BEGIN IMMEDIATE failed: {error}"
+                    );
+                });
+            tx.rollback().await.unwrap();
+            drop(conn);
+
+            match outcome {
+                PollOutcome::Cancelled => {
+                    rb_restore_cancelled += 1;
+                    assert_eq!(count_rows(&rb_target.db, "lock_early").await, 0);
+                }
+                PollOutcome::Finished(result) => {
+                    let error = result.expect_err("RAISE(ROLLBACK) trigger must fail restore");
+                    assert!(
+                        error
+                            .to_string()
+                            .contains("trigger rolled back transaction"),
+                        "raise-rollback restore ({mode:?}): unexpected error {error}"
+                    );
+                    rb_restore_finished = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            rb_restore_finished,
+            "raise-rollback restore ({mode:?}) sweep did not finish within 200 polls"
+        );
+        assert!(
+            rb_restore_cancelled >= 2,
+            "raise-rollback restore ({mode:?}) only observed {rb_restore_cancelled} cancels"
+        );
+
+        let mut rb_import_cancelled = 0usize;
+        let mut rb_import_finished = false;
+        for polls in 1..200 {
+            let db = rb_target.db.clone();
+            let entity = entities[0].clone();
+            let rows = valid_rows["lock_early"].clone();
+            let outcome = CancelAfterPolls {
+                future: Box::pin(async move {
+                    db.import_table_rows(&entity, &rows, &RestoreContext::empty_database())
+                        .await
+                }),
+                remaining: polls,
+            }
+            .await;
+
+            let mut conn = rb_target.db.pool().acquire().await.unwrap();
+            assert!(
+                !conn.is_in_transaction(),
+                "raise-rollback import ({mode:?}) poll {polls}: connection returned with stuck tx depth"
+            );
+            let tx = conn
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "raise-rollback import ({mode:?}) poll {polls}: BEGIN IMMEDIATE failed: {error}"
+                    );
+                });
+            tx.rollback().await.unwrap();
+            drop(conn);
+
+            match outcome {
+                PollOutcome::Cancelled => {
+                    rb_import_cancelled += 1;
+                    assert_eq!(count_rows(&rb_target.db, "lock_early").await, 0);
+                }
+                PollOutcome::Finished(result) => {
+                    let error = result.expect_err("RAISE(ROLLBACK) trigger must fail import");
+                    assert!(
+                        error
+                            .to_string()
+                            .contains("trigger rolled back transaction"),
+                        "raise-rollback import ({mode:?}): unexpected error {error}"
+                    );
+                    rb_import_finished = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            rb_import_finished,
+            "raise-rollback import ({mode:?}) sweep did not finish within 200 polls"
+        );
+        assert!(
+            rb_import_cancelled >= 2,
+            "raise-rollback import ({mode:?}) only observed {rb_import_cancelled} cancels"
+        );
+    }
 
     // Also verify cancelling while waiting inside BEGIN IMMEDIATE on another connection's lock.
     let target_b = open_file_db("cancel-during-begin", 1, SqliteJournalMode::Wal).await;

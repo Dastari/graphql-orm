@@ -1026,29 +1026,97 @@ macro_rules! sqlx_backup_runtime {
                 result
             }
 
+            #[cfg($sqlite)]
+            #[derive(Clone, Copy, PartialEq, Eq)]
+            enum RestoreLeaseState {
+                /// Before `BEGIN IMMEDIATE` succeeds (or after a non-busy begin failure, or
+                /// while `close_uncertain` is probing). Dropping closes the connection.
+                NotBegun,
+                /// `BEGIN IMMEDIATE` succeeded and SQLx's `Transaction` guard now owns
+                /// rollback-on-drop, but the restore has not yet finished cleanly. Dropping
+                /// spawns a probe task (or closes immediately if no Tokio runtime is active)
+                /// so a stuck SQLx transaction depth—for example after `RAISE(ROLLBACK)` or
+                /// `SQLITE_FULL`—never returns to the pool, while ordinary cancellation keeps
+                /// the connection open (preserving caller-built `sqlite::memory:` pools).
+                Begun,
+                /// Transaction finished cleanly (or `BEGIN IMMEDIATE` failed with `SQLITE_BUSY`
+                /// before starting a transaction). Connection returns to the pool normally.
+                Finished,
+            }
+
             /// Leased SQLite connection for a write restore transaction.
             ///
             /// Starts with `BEGIN IMMEDIATE` so SQLite acquires the write lock before any
             /// emptiness read and waits for `busy_timeout` instead of failing immediately on
-            /// a read-to-write lock upgrade. Marks the connection `close_on_drop()` while
-            /// `BEGIN IMMEDIATE` is in flight—before SQLx constructs its `Transaction`
-            /// guard—so cancelling in that window closes the connection instead of returning
-            /// an open transaction to the pool. Once `begin` returns `Ok(tx)`, SQLx's own
-            /// `Transaction` drop rolls back without closing the connection, preserving
-            /// caller-built single-connection `sqlite::memory:` pools.
+            /// a read-to-write lock upgrade. Tracks three states (`NotBegun`, `Begun`,
+            /// `Finished`) so:
+            /// - Cancelling while `BEGIN IMMEDIATE` is in flight (`NotBegun`) closes the
+            ///   connection instead of returning an open transaction to the pool.
+            /// - Cancelling after `BEGIN IMMEDIATE` (`Begun`) hands the connection to a
+            ///   short Tokio cleanup task that retains the pool permit while `ping()`
+            ///   flushes SQLx's queued `ROLLBACK`, returns the connection normally when it
+            ///   is healthy and out of a transaction (preserving caller-built single-
+            ///   connection `sqlite::memory:` pools), and closes it if SQLx's transaction
+            ///   depth is stuck (such as after `RAISE(ROLLBACK)` or a full database) or if
+            ///   the runtime shuts down before cleanup finishes. Without a Tokio runtime,
+            ///   it closes the connection on drop.
             #[cfg($sqlite)]
             struct RestoreLease {
                 connection: Option<sqlx::pool::PoolConnection<sqlx::Sqlite>>,
-                finished: bool,
+                state: RestoreLeaseState,
             }
 
             #[cfg($sqlite)]
             impl Drop for RestoreLease {
                 fn drop(&mut self) {
-                    if !self.finished
-                        && let Some(connection) = self.connection.as_mut()
-                    {
-                        connection.close_on_drop();
+                    match self.state {
+                        RestoreLeaseState::Finished => {}
+                        RestoreLeaseState::NotBegun => {
+                            if let Some(connection) = self.connection.as_mut() {
+                                connection.close_on_drop();
+                            }
+                        }
+                        RestoreLeaseState::Begun => {
+                            let Some(mut connection) = self.connection.take() else {
+                                return;
+                            };
+                            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                                handle.spawn(async move {
+                                    use sqlx::Connection as _;
+
+                                    // If the runtime shuts down before this cleanup task
+                                    // finishes probing, fail closed instead of returning an
+                                    // unverified connection to the pool.
+                                    struct ProbeGuard(
+                                        Option<sqlx::pool::PoolConnection<sqlx::Sqlite>>,
+                                    );
+                                    impl Drop for ProbeGuard {
+                                        fn drop(&mut self) {
+                                            if let Some(conn) = self.0.as_mut() {
+                                                conn.close_on_drop();
+                                            }
+                                        }
+                                    }
+
+                                    let mut guard = ProbeGuard(Some(connection));
+                                    let clean = match guard.0.as_mut() {
+                                        Some(conn) => {
+                                            conn.ping().await.is_ok() && !conn.is_in_transaction()
+                                        }
+                                        None => true,
+                                    };
+                                    if let Some(conn) = guard.0.take() {
+                                        if clean {
+                                            drop(conn);
+                                        } else {
+                                            let _ = conn.close().await;
+                                        }
+                                    }
+                                });
+                            } else {
+                                connection.close_on_drop();
+                            }
+                        }
                     }
                 }
             }
@@ -1058,7 +1126,7 @@ macro_rules! sqlx_backup_runtime {
                 async fn acquire(pool: &DbPool) -> crate::Result<Self> {
                     Ok(Self {
                         connection: Some(pool.acquire().await?),
-                        finished: false,
+                        state: RestoreLeaseState::NotBegun,
                     })
                 }
 
@@ -1071,8 +1139,9 @@ macro_rules! sqlx_backup_runtime {
                         .expect("restore lease owns its connection");
                     match connection.begin_with("BEGIN IMMEDIATE").await {
                         Ok(tx) => {
-                            // SQLx's Transaction guard now owns rollback-on-drop.
-                            self.finished = true;
+                            // SQLx's Transaction guard now owns rollback-on-drop; `Drop`
+                            // probes the connection on cancellation to catch stuck depth.
+                            self.state = RestoreLeaseState::Begun;
                             Ok(tx)
                         }
                         Err(error) => {
@@ -1083,7 +1152,7 @@ macro_rules! sqlx_backup_runtime {
                                     matches!(code.as_ref(), "5" | "261" | "517")
                                 });
                             if is_busy {
-                                self.finished = true;
+                                self.state = RestoreLeaseState::Finished;
                             }
                             Err(error)
                         }
@@ -1091,7 +1160,7 @@ macro_rules! sqlx_backup_runtime {
                 }
 
                 fn mark_clean(mut self) {
-                    self.finished = true;
+                    self.state = RestoreLeaseState::Finished;
                 }
 
                 async fn close_uncertain(mut self) {
@@ -1101,8 +1170,8 @@ macro_rules! sqlx_backup_runtime {
                     // discards the connection. `ping()` flushes any rollback queued by
                     // the dropped transaction (for example after a failed commit); keep
                     // the connection when it is healthy and out of a transaction, and
-                    // close it otherwise (such as a stuck depth after `RAISE(ROLLBACK)`).
-                    self.finished = false;
+                    // close it (holding the pool permit until close finishes) otherwise.
+                    self.state = RestoreLeaseState::NotBegun;
                     let clean = match self.connection.as_mut() {
                         Some(connection) => {
                             connection.ping().await.is_ok() && !connection.is_in_transaction()
@@ -1110,9 +1179,9 @@ macro_rules! sqlx_backup_runtime {
                         None => true,
                     };
                     if clean {
-                        self.finished = true;
+                        self.state = RestoreLeaseState::Finished;
                     } else if let Some(connection) = self.connection.take() {
-                        let _ = connection.detach().close().await;
+                        let _ = connection.close().await;
                     }
                 }
             }
