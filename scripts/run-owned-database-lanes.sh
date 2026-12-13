@@ -180,10 +180,13 @@ run_postgres_client_tls() {
   local output
   scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres-hybrid-tls \
     --lib db::postgres_hybrid_tls::
-  # The last selection also compiles rustls's ring provider for SQL Server.
-  for features in postgres postgres-hybrid-tls postgres-hybrid-tls,mssql-rustls; do
+  # Two selections compile both rustls providers: `rustls/aws-lc-rs` stands for
+  # an HTTPS client beside `postgres`, and `mssql-rustls` brings ring.
+  for features in postgres postgres,rustls/aws-lc-rs postgres-hybrid-tls postgres-hybrid-tls,mssql-rustls; do
     cargo test -p graphql-orm --locked --no-default-features --features "${features}" \
       --test postgres_client_tls -- --test-threads=1
+    scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features "${features}" \
+      --test postgres_client_tls a_provider_installed_by_the_application_is_kept -- --ignored
   done
   scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres-hybrid-tls,sqlx/runtime-tokio-rustls \
     --test postgres_client_tls a_classical_build_is_refused_before_connecting -- --ignored

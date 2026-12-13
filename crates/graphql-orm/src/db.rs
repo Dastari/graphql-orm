@@ -17,6 +17,8 @@ pub mod mssql;
 mod postgres_hybrid_tls;
 #[cfg(feature = "postgres-hybrid-tls")]
 pub use postgres_hybrid_tls::verify_postgres_hybrid_tls;
+#[cfg(feature = "postgres")]
+mod postgres_verify_ca;
 
 #[derive(Default)]
 struct EventSenders {
@@ -2879,6 +2881,12 @@ impl Database<crate::graphql::orm::PostgresBackend> {
 
     /// Open a PostgreSQL database with ORM-owned connection options.
     ///
+    /// With `sslmode=verify-ca`, SQLx verifies certificates with rustls's
+    /// process-wide crypto provider. If the process has none, this installs the
+    /// provider of the selected PostgreSQL TLS feature: `ring` for `postgres`,
+    /// `aws-lc-rs` for `postgres-hybrid-tls`. To choose one yourself, call
+    /// rustls's `CryptoProvider::install_default()` at startup.
+    ///
     /// # Errors
     ///
     /// Returns an error if the URL is invalid or the pool cannot connect. With
@@ -2894,7 +2902,8 @@ impl Database<crate::graphql::orm::PostgresBackend> {
         }
         let connect_options: sqlx::postgres::PgConnectOptions = database_url.as_ref().parse()?;
         #[cfg(feature = "postgres-hybrid-tls")]
-        postgres_hybrid_tls::prepare(&connect_options)?;
+        postgres_hybrid_tls::verify_postgres_hybrid_tls()?;
+        postgres_verify_ca::install_provider(&connect_options);
         let pool = pool_options.connect_with(connect_options).await?;
         Ok(Self::new(pool))
     }

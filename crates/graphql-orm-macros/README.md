@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.330.1 stays aligned with [ORM 0.330.1](../../MIGRATION.md#03301-postgresql-sslmodeverify-ca-with-two-rustls-providers-1545)
+for the PostgreSQL `sslmode=verify-ca` fix (#1545; no macro change).
+
 Version 0.330.0 stays aligned with [ORM 0.330.0](../../MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467)
 for the opt-in PostgreSQL hybrid TLS feature (refs #1467; no macro change).
 

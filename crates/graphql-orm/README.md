@@ -10,6 +10,12 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.330.1 fixes a panic of PostgreSQL connections with `sslmode=verify-ca` in
+builds that contain both rustls providers (#1545). If you build such a pool
+yourself, install a provider at startup.
+[Migration](../../MIGRATION.md#03301-postgresql-sslmodeverify-ca-with-two-rustls-providers-1545) ·
+[Two rustls providers](../../docs/reference/graphql-orm/backends.md#sslmodeverify-ca-with-two-rustls-providers).
+
 Version 0.330.0 adds the opt-in `postgres-hybrid-tls` feature: PostgreSQL
 connections that prefer hybrid post-quantum key exchange (`X25519MLKEM768`), with
 classical fallback and a refusal to connect if another crate makes SQLx use
@@ -1648,7 +1654,7 @@ repository reference, or build matching local rustdoc with
 | Feature | Enables | Important limit |
 | --- | --- | --- |
 | `sqlite` (default) | SQLx SQLite, Tokio runtime, migrations, GeoJSON spatial support | spatial predicates run in Rust; no SQLite spatial index is created |
-| `postgres` | SQLx PostgreSQL + Rustls, migrations, native PostGIS/FTS paths | requires a PostgreSQL deployment and compatible extensions for spatial use |
+| `postgres` | SQLx PostgreSQL + Rustls, migrations, native PostGIS/FTS paths | requires a PostgreSQL deployment and compatible extensions for spatial use; for your own pools with `sslmode=verify-ca`, [install a rustls provider](../../docs/reference/graphql-orm/backends.md#sslmodeverify-ca-with-two-rustls-providers) |
 | `postgres-hybrid-tls` | the `postgres` backend with hybrid post-quantum TLS key exchange through `aws-lc-rs` | select it instead of `postgres`, never with it; needs server support; [reference](../../docs/reference/graphql-orm/backends.md#opting-in-on-postgresql) |
 | `mssql` | Tiberius SQL Server with native TLS | compatibility constructors remain physically read-only; no managed migrations, backup/restore, search maintenance, or runtime-schema row decoding |
 | `mssql-rustls` | Tiberius SQL Server with `rustls` + `ring` (no `aws-lc-sys`, `openssl-sys`, or `native-tls`) | same SQL Server capabilities and limits as `mssql`; honors `CryptoProvider::install_default()`; default trust caches OS CA roots and returns a TLS error if none are installed (or use `trust_cert_ca(..)`) |

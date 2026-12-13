@@ -544,8 +544,10 @@ scripts/run-owned-database-lanes.sh ai-postgres
 ```
 
 `scripts/run-owned-database-lanes.sh postgres-client-tls` runs `postgres_client_tls`
-on owned PostgreSQL 17 and 18 containers with `postgres`, `postgres-hybrid-tls`, and
-`postgres-hybrid-tls` beside `mssql-rustls`. It reads the key-exchange group from
+on owned PostgreSQL 17 and 18 containers with `postgres` and `postgres-hybrid-tls`,
+each alone and in a build that contains both rustls providers. It checks that only
+`sslmode=verify-ca` installs a process-wide provider and that one installed by the
+application stays. It reads the key-exchange group from
 the server's handshake bytes, checks classical fallback and the refusal of untrusted
 certificates and wrong host names, and proves that a build in which SQLx selects
 `ring` is refused. The `orm-backend-contracts` lane runs it in CI and in releases.
