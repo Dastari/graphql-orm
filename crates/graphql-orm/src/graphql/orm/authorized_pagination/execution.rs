@@ -9,7 +9,7 @@ use super::scan_cursor::{
 use super::visibility::{ReadVisibility, keyset_read_visibility_refusal};
 use super::{input_error, invalid, query_error};
 use crate::db::Database;
-use crate::graphql::errors::OrmPublicError;
+use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
 use crate::graphql::pagination::*;
 
 impl<T, B> EntityQuery<T, B>
@@ -178,9 +178,13 @@ where
                         nulls_kind: super::super::query::KeysetTermNulls::derived(nullable),
                         direction: part.direction,
                         nulls: part.nulls,
+                        is_derived: true,
+                        mssql_keyset_cast: None,
                     })
                 } else {
-                    Ok(super::super::query::ResolvedKeysetTerm::physical(*part))
+                    Ok(super::super::query::ResolvedKeysetTerm::physical_for::<T>(
+                        *part,
+                    ))
                 }
             })
             .collect()
@@ -574,6 +578,21 @@ where
             })
             .transpose()?;
         let mut query = if let Some(values) = &after {
+            super::super::query::verify_mssql_non_unicode_roundtrip_on_pool(
+                db,
+                auth,
+                &resolved_terms,
+                &[values.as_slice()],
+            )
+            .await
+            .map_err(|error| match error {
+                sqlx::Error::ColumnDecode { .. } => OrmPublicError::with_message(
+                    OrmErrorCode::CursorInvalid,
+                    "keyset cursor value cannot round-trip through declared SQL Server column",
+                )
+                .into_graphql_error(),
+                other => query_error(other),
+            })?;
             base.clone()
                 .keyset_bound_with_order(order, values, backward, false)?
         } else {
@@ -610,11 +629,29 @@ where
         let has_more = pairs.len() > limit as usize;
         pairs.truncate(limit as usize);
         let mut nodes = Vec::with_capacity(pairs.len());
+        let mut row_values = Vec::with_capacity(pairs.len());
         for (raw, node) in pairs {
             let values = values_for(&node)?;
-            super::super::query::validate_entity_keyset_row::<T, B>(&raw, order, &values)
-                .map_err(query_error)?;
+            super::super::query::validate_entity_keyset_row::<T, B>(
+                &raw,
+                order,
+                &resolved_terms,
+                &values,
+            )
+            .map_err(query_error)?;
+            row_values.push(values);
             nodes.push(node);
+        }
+        if !row_values.is_empty() {
+            let slices: Vec<&[KeysetValue]> = row_values.iter().map(Vec::as_slice).collect();
+            super::super::query::verify_mssql_non_unicode_roundtrip_on_pool(
+                db,
+                auth,
+                &resolved_terms,
+                &slices,
+            )
+            .await
+            .map_err(query_error)?;
         }
         // Rows on the side the cursor came from. A read without a cursor starts at
         // the end of the order, so nothing it may see comes before it. It also
@@ -905,6 +942,23 @@ where
             base.apply_verified_policy_clock(clock)?;
         }
         let resolved_terms = Self::resolve_keyset_terms(T::KEYSET_ORDER, effective_clock)?;
+        if let Some(values) = &position {
+            super::super::query::verify_mssql_non_unicode_roundtrip_on_pool(
+                db,
+                auth,
+                &resolved_terms,
+                &[values.as_slice()],
+            )
+            .await
+            .map_err(|error| match error {
+                sqlx::Error::ColumnDecode { .. } => OrmPublicError::with_message(
+                    OrmErrorCode::CursorInvalid,
+                    "keyset cursor value cannot round-trip through declared SQL Server column",
+                )
+                .into_graphql_error(),
+                other => query_error(other),
+            })?;
+        }
         Self::apply_keyset_order_terms(&mut base, &resolved_terms, false);
         let total_count = if include_total_count {
             Some(base.count_with_auth(db, auth).await.map_err(query_error)?)
@@ -930,14 +984,17 @@ where
                 base.refuse_unreached_null_in_scan(db, ctx, auth, visibility, &resolved_terms)
                     .await?;
             }
+            let mut batch_values = Vec::with_capacity(rows.len());
             for (raw, row) in rows {
                 let values = row.keyset_values_at(effective_clock)?;
                 super::super::query::validate_entity_keyset_row::<T, B>(
                     &raw,
                     T::KEYSET_ORDER,
+                    &resolved_terms,
                     &values,
                 )
                 .map_err(query_error)?;
+                batch_values.push(values.clone());
                 position = Some(values);
                 scanned += 1;
                 if !visibility.requires_residual_checks()
@@ -945,6 +1002,17 @@ where
                 {
                     nodes.push(row);
                 }
+            }
+            if !batch_values.is_empty() {
+                let slices: Vec<&[KeysetValue]> = batch_values.iter().map(Vec::as_slice).collect();
+                super::super::query::verify_mssql_non_unicode_roundtrip_on_pool(
+                    db,
+                    auth,
+                    &resolved_terms,
+                    &slices,
+                )
+                .await
+                .map_err(query_error)?;
             }
             if short {
                 break 'scan ScanStatus::Exhausted;

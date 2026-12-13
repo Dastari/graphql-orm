@@ -79,12 +79,16 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   (`Option<T>` columns are unchanged); run `validate_against_entities` and
   `SELECT ... WHERE <column> IS NULL` to find affected rows. Keyset reads now
   bind PostgreSQL text cursors with column-inferred types so `CHAR(n)`,
-  `citext` and `name` traverse every row once without losing index scans on
-  `TEXT`/`VARCHAR`, and verify returned keyset rows in memory on SQLite,
-  PostgreSQL and SQL Server so non-canonical UUID/date-time text, non-`0`/`1`
-  booleans, precision-losing or non-finite floats, SQLite affinity mismatches
-  and SQL Server non-Unicode `VARCHAR`/`CHAR` keyset columns fail with a clear
-  error instead of ending early or looping.
+  `citext`, `name`, enums and domains traverse every row once without losing
+  index scans on `TEXT`/`VARCHAR`; convert SQL Server keyset cursor bounds on
+  declared `mssql_type = "VARCHAR(n)"`/`"CHAR(n)"` columns to the declared type
+  (seeking under `SQL_` collations and rejecting values that cannot round-trip,
+  while leaving undeclared `VARCHAR`/`CHAR` reads as in 0.328.0 — declare
+  `mssql_type` on `SQL_`-collation `VARCHAR`/`CHAR` keyset columns); and verify
+  directly selected physical keyset columns in memory so non-canonical
+  UUID/date-time text, non-`0`/`1` booleans, precision-losing or non-finite
+  floats, and SQLite affinity mismatches fail clearly instead of ending early
+  or looping.
   [Migration](../../MIGRATION.md#03290-reject-sqlite-nulls-in-required-columns-and-mismatched-keyset-cursor-values-1522-1525)
 
 - **Action needed** — ORM/macros 0.328.0 (#1517, #1520), PostgreSQL:

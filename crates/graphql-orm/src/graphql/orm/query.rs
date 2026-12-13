@@ -102,7 +102,7 @@ pub use keyset::{
 pub(super) use keyset::{
     KeysetTermNulls, ResolvedKeysetTerm, bind_entity_keyset_cursor, native_nulls_last,
     null_in_not_null_column, render_keyset_bound_terms, unreached_null_predicate,
-    validate_entity_keyset_row,
+    validate_entity_keyset_row, verify_mssql_non_unicode_roundtrip_on_pool,
 };
 
 pub use filter_sql::{

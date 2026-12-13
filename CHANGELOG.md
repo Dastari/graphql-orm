@@ -34,19 +34,27 @@ for historical context.
     equal to the stored row under the query's ordering and predicate rules:
     - On PostgreSQL, keyset string cursor parameters on text columns bind with
       server-inferred parameter type (`Oid(0)`), so `CHAR(n)` (`bpchar`),
-      `citext` and `name` columns compare under their own rules and keep using
-      their index, while `TEXT` and `VARCHAR` keep exact text semantics and
-      index seeks.
-    - Across SQLite, PostgreSQL and SQL Server, each returned keyset row is
-      verified against its bound cursor value in memory (zero extra SQL,
+      `citext`, `name`, enums, domains over text types and date-filtered `String`
+      columns compare under their own rules and keep using their index, while
+      `TEXT` and `VARCHAR` keep exact text semantics and index seeks.
+    - On SQL Server, keyset bounds on columns declared with
+      `#[graphql_orm(mssql_type = "VARCHAR(n|MAX)")]` or `"CHAR(n)"` convert the
+      cursor parameter with `CAST(@P AS <declared_type>)` (keyset bounds only;
+      filters stay `NVARCHAR`), so `ORDER BY` and cursor predicates agree under
+      `SQL_` collations and indexes seek, while values that cannot round-trip
+      through the column's code page or declared width fail clearly. Undeclared
+      `VARCHAR`/`CHAR` columns are not refused (Windows collations continue to
+      page cleanly; undeclared `SQL_`-collation `VARCHAR`/`CHAR` columns remain
+      as in `0.328.0` until `mssql_type` is declared).
+    - Across SQLite, PostgreSQL and SQL Server, directly selected physical keyset
+      columns are verified against their bound cursor value in memory (skipping
+      derived/computed and aliased/projected columns, with zero extra SQL and
       unchanged index plans for healthy data): non-canonical SQLite UUID text
       (such as uppercase or unhyphenated UUIDs), non-canonical SQLite RFC 3339
       date/time text, SQLite/SQL Server integer booleans outside `0`/`1`,
-      precision-losing `f32`/`f64` or non-finite floats, SQLite storage-class
-      mismatches, and SQL Server non-Unicode `VARCHAR`/`CHAR` columns (which
-      compare under different collation rules than `NVARCHAR` cursor binds) fail
-      with a clear decode error naming the column instead of ending early or
-      looping.
+      precision-losing `f32`/`f64` or non-finite floats, and SQLite storage-class
+      mismatches fail with a clear decode error naming the column instead of
+      ending early or looping.
     - Transaction keyset reads share the same column-aware cursor binder as
       repository keyset reads.
   [Migration](MIGRATION.md#03290-reject-sqlite-nulls-in-required-columns-and-mismatched-keyset-cursor-values-1522-1525)

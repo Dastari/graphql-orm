@@ -1440,8 +1440,10 @@ impl TransactionBackend for MssqlBackend {
 #[cfg(feature = "_mssql")]
 impl SubscriptionBackend for MssqlBackend {}
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
-fn unquote_keyset_column(dialect: DatabaseBackend, column: &str) -> std::borrow::Cow<'_, str> {
+pub(in crate::graphql::orm) fn unquote_keyset_column(
+    dialect: DatabaseBackend,
+    column: &str,
+) -> std::borrow::Cow<'_, str> {
     let trimmed = column.trim();
     match dialect {
         DatabaseBackend::Mssql => {
@@ -1758,28 +1760,49 @@ fn postgres_validate_keyset_row_value(
     let type_name = type_info.name();
     match bound.without_mssql_type() {
         SqlValue::PgKeysetString(expected) => {
-            let actual: &str = row.try_get(col)?;
-            if actual == expected.as_str() {
-                Ok(())
-            } else {
-                Err(mismatch(
+            if matches!(
+                type_name,
+                "DATE"
+                    | "TIME"
+                    | "TIMETZ"
+                    | "TIMESTAMP"
+                    | "TIMESTAMPTZ"
+                    | "INT2"
+                    | "INT4"
+                    | "INT8"
+                    | "FLOAT4"
+                    | "FLOAT8"
+                    | "NUMERIC"
+                    | "UUID"
+                    | "BOOL"
+                    | "BYTEA"
+            ) {
+                return Ok(());
+            }
+            match raw.as_str() {
+                Ok(actual) if actual == expected.as_str() => Ok(()),
+                Ok(_) => Err(mismatch(
                     "decoded keyset string does not equal the stored PostgreSQL value",
-                ))
+                )),
+                Err(_) => Ok(()),
             }
         }
         SqlValue::String(expected) => {
-            if !matches!(type_name, "TEXT" | "VARCHAR") {
+            if matches!(type_name, "BPCHAR" | "CHAR" | "CITEXT") {
                 return Err(mismatch(
                     "PostgreSQL keyset text column compares under different rules than a TEXT cursor parameter",
                 ));
             }
-            let actual: &str = row.try_get(col)?;
-            if actual == expected.as_str() {
-                Ok(())
+            if matches!(type_name, "TEXT" | "VARCHAR" | "NAME") {
+                match raw.as_str() {
+                    Ok(actual) if actual == expected.as_str() => Ok(()),
+                    Ok(_) => Err(mismatch(
+                        "decoded keyset string does not equal the stored PostgreSQL value",
+                    )),
+                    Err(_) => Ok(()),
+                }
             } else {
-                Err(mismatch(
-                    "decoded keyset string does not equal the stored PostgreSQL value",
-                ))
+                Ok(())
             }
         }
         SqlValue::Float(expected) => {

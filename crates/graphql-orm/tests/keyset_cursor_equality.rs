@@ -22,6 +22,16 @@ use graphql_orm::prelude::*;
 use graphql_orm::rust_decimal::Decimal;
 use graphql_orm::uuid::Uuid;
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Default)]
+struct Capture(Arc<Mutex<Vec<String>>>);
+
+impl ReadQueryObserver for Capture {
+    fn on_read(&self, sql: &str, _rows: usize) {
+        self.0.lock().unwrap().push(sql.to_string());
+    }
+}
 
 #[derive(GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug)]
 #[cfg_attr(
@@ -203,6 +213,73 @@ struct KeysetDecimalTxItem {
     amount: Decimal,
 }
 
+#[cfg(feature = "_mssql")]
+#[derive(GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[graphql_entity(
+    backend = "mssql",
+    table = "keyset_declared_varchar_items",
+    plural = "KeysetDeclaredVarcharItems",
+    keyset = "label asc, id asc",
+    auth = "none",
+    schema_policy = "external_writable"
+)]
+struct DeclaredVarcharItem {
+    #[primary_key]
+    #[graphql_orm(auto_generated = false, mssql_type = "VARCHAR(40)")]
+    #[sortable]
+    id: String,
+    #[filterable(type = "number")]
+    scope: i64,
+    #[graphql_orm(mssql_type = "VARCHAR(40)")]
+    #[filterable(type = "string")]
+    #[sortable]
+    label: String,
+}
+
+#[cfg(feature = "_mssql")]
+#[derive(GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[graphql_entity(
+    backend = "mssql",
+    table = "keyset_declared_char_items",
+    plural = "KeysetDeclaredCharItems",
+    keyset = "label asc, id asc",
+    auth = "none",
+    schema_policy = "external_writable"
+)]
+struct DeclaredCharItem {
+    #[primary_key]
+    #[graphql_orm(auto_generated = false, mssql_type = "CHAR(8)")]
+    #[sortable]
+    id: String,
+    #[filterable(type = "number")]
+    scope: i64,
+    #[graphql_orm(mssql_type = "CHAR(8)")]
+    #[filterable(type = "string")]
+    #[sortable]
+    label: String,
+}
+
+#[cfg(feature = "postgres")]
+#[derive(GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[graphql_entity(
+    backend = "postgres",
+    table = "keyset_date_text_items",
+    plural = "KeysetDateTextItems",
+    keyset = "recorded_at asc, id asc",
+    auth = "none"
+)]
+struct KeysetDateTextItem {
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[sortable]
+    id: String,
+    #[filterable(type = "number")]
+    scope: i64,
+    #[filterable(type = "date")]
+    #[sortable]
+    recorded_at: String,
+}
+
 #[cfg(feature = "sqlite")]
 schema_roots! {
     backend: "sqlite",
@@ -213,14 +290,14 @@ schema_roots! {
 schema_roots! {
     backend: "postgres",
     query_custom_ops: [],
-    entities: [KeysetUuidItem, KeysetTextItem, KeysetTypedItem, KeysetDecimalTxItem]
+    entities: [KeysetUuidItem, KeysetTextItem, KeysetTypedItem, KeysetDecimalTxItem, KeysetDateTextItem]
 }
 #[cfg(feature = "_mssql")]
 schema_roots! {
     backend: "mssql",
     schema_policy: "external_writable",
     query_custom_ops: [],
-    entities: [KeysetUuidItem, KeysetTextItem, KeysetTypedItem, KeysetDecimalTxItem]
+    entities: [KeysetUuidItem, KeysetTextItem, KeysetTypedItem, KeysetDecimalTxItem, DeclaredVarcharItem, DeclaredCharItem]
 }
 
 struct Owned {
@@ -398,23 +475,11 @@ where
     unreachable!()
 }
 
-fn assert_exact_once_or_error(outcome: TraversalOutcome, expected: &[&str], context: &str) {
+fn assert_failed(outcome: TraversalOutcome, context: &str) {
     match outcome {
         TraversalOutcome::Failed(_) => {}
         TraversalOutcome::Visited(seen) => {
-            let unique: BTreeSet<&str> = seen.iter().map(|s| s.trim_end()).collect();
-            let expected_set: BTreeSet<&str> = expected.iter().copied().collect();
-            assert_eq!(
-                seen.len(),
-                expected.len(),
-                "{context}: traversal visited {} rows instead of {} (seen={seen:?})",
-                seen.len(),
-                expected.len()
-            );
-            assert_eq!(
-                unique, expected_set,
-                "{context}: traversal set mismatch (seen={seen:?})"
-            );
+            panic!("{context}: expected traversal to fail clearly, but visited {seen:?}");
         }
     }
 }
@@ -786,11 +851,6 @@ async fn sqlite_uppercase_uuid_traversals_never_end_early_or_loop() {
     )
     .await;
 
-    let expected = [
-        "00000000-0000-0000-0000-00000000000a",
-        "00000000-0000-0000-0000-00000000000b",
-        "00000000-0000-0000-0000-00000000000c",
-    ];
     let filter = KeysetUuidItemWhereInput {
         scope: Some(IntFilter {
             eq: Some(1),
@@ -814,11 +874,7 @@ async fn sqlite_uppercase_uuid_traversals_never_end_early_or_loop() {
             |row| row.id.to_string(),
         )
         .await;
-        assert_exact_once_or_error(
-            out,
-            &expected,
-            &format!("sqlite uuid generated backward={backward}"),
-        );
+        assert_failed(out, &format!("sqlite uuid generated backward={backward}"));
 
         // 2. Transaction keyset page
         let out = traverse_connection(
@@ -837,17 +893,13 @@ async fn sqlite_uppercase_uuid_traversals_never_end_early_or_loop() {
             |row| row.id.to_string(),
         )
         .await;
-        assert_exact_once_or_error(
-            out,
-            &expected,
-            &format!("sqlite uuid transaction backward={backward}"),
-        );
+        assert_failed(out, &format!("sqlite uuid transaction backward={backward}"));
     }
 
     // 3. Authorized scan
     let scan_out =
         traverse_scan::<KeysetUuidItem, _>(&db, &filter, 1, |row| row.id.to_string()).await;
-    assert_exact_once_or_error(scan_out, &expected, "sqlite uuid scan");
+    assert_failed(scan_out, "sqlite uuid scan");
 
     // 4 & 5. Runtime-schema and relation pages
     let rt = runtime_helpers::RuntimeFixture::build(
@@ -867,9 +919,8 @@ async fn sqlite_uppercase_uuid_traversals_never_end_early_or_loop() {
                     rec.uuid(f).unwrap().to_string()
                 })
                 .await;
-            assert_exact_once_or_error(
+            assert_failed(
                 out,
-                &expected,
                 &format!("sqlite uuid runtime backward={backward} related={related}"),
             );
         }
@@ -925,16 +976,14 @@ async fn sqlite_non_canonical_datetime_bool_float_and_affinity_never_end_early_o
                     rec.string(f).unwrap().to_string()
                 })
                 .await;
-            assert_exact_once_or_error(
+            assert_failed(
                 out,
-                &["a", "b", "c"],
                 &format!("sqlite datetime runtime backward={backward} related={related}"),
             );
         }
     }
 
-    // B. Boolean stored as 2/-1, f32 precision loss (0.1_f64), f64 from >2^53 integer,
-    // and dynamic storage-class mismatch (TEXT in INTEGER column).
+    // B. Boolean stored as 2/-1 and f32 precision loss (0.1_f64), each with healthy other columns.
     execute(
         &db,
         "CREATE TABLE keyset_typed_items (
@@ -946,9 +995,9 @@ async fn sqlite_non_canonical_datetime_bool_float_and_affinity_never_end_early_o
              ratio64 REAL NOT NULL
          );
          INSERT INTO keyset_typed_items (id, scope, flag, rank, ratio32, ratio64) VALUES
-             ('a', 1, -1, 1, 0.1, 9007199254740992),
-             ('b', 1,  2, 2, 0.2, 9007199254740993),
-             ('c', 1,  1, '3', 0.3, 9007199254740994);",
+             ('a', 1, -1, 1, 0.1, 1.0),
+             ('b', 1,  2, 2, 0.2, 2.0),
+             ('c', 1,  1, 3, 0.3, 3.0);",
     )
     .await;
     let filter = KeysetTypedItemWhereInput {
@@ -965,16 +1014,8 @@ async fn sqlite_non_canonical_datetime_bool_float_and_affinity_never_end_early_o
             vec![KeysetOrderColumn::asc(typed_column("flag"))],
         ),
         (
-            "int_text_affinity",
-            vec![KeysetOrderColumn::asc(typed_column("rank"))],
-        ),
-        (
             "f32_truncation",
             vec![KeysetOrderColumn::asc(typed_column("ratio32"))],
-        ),
-        (
-            "f64_large_int",
-            vec![KeysetOrderColumn::asc(typed_column("ratio64"))],
         ),
     ] {
         for backward in [false, true] {
@@ -997,17 +1038,252 @@ async fn sqlite_non_canonical_datetime_bool_float_and_affinity_never_end_early_o
                 |row| row.id.clone(),
             )
             .await;
-            assert_exact_once_or_error(
-                out,
-                &expected,
-                &format!("sqlite {name} backward={backward}"),
-            );
+            assert_failed(out, &format!("sqlite {name} backward={backward}"));
         }
     }
 
     // Scan on bool with 2/-1
     let scan_out = traverse_scan::<KeysetTypedItem, _>(&db, &filter, 1, |row| row.id.clone()).await;
-    assert_exact_once_or_error(scan_out, &expected, "sqlite bool scan");
+    assert_failed(scan_out, "sqlite bool scan");
+
+    // Dynamic storage-class mismatch: TEXT stored in an integer keyset column must fail.
+    execute(&db, "DROP TABLE keyset_typed_items").await;
+    execute(
+        &db,
+        "CREATE TABLE keyset_typed_items (
+             id TEXT NOT NULL PRIMARY KEY,
+             scope INTEGER NOT NULL,
+             flag INTEGER NOT NULL,
+             rank TEXT NOT NULL,
+             ratio32 REAL NOT NULL,
+             ratio64 REAL NOT NULL
+         );
+         INSERT INTO keyset_typed_items (id, scope, flag, rank, ratio32, ratio64) VALUES
+             ('a', 1, 0, '1', 0.25, 1.0),
+             ('b', 1, 1, '2', 0.5,  2.0),
+             ('c', 1, 1, '3', 1.5,  3.0);",
+    )
+    .await;
+    let rank_order = vec![KeysetOrderColumn::asc(typed_column("rank"))];
+    for backward in [false, true] {
+        let out = traverse_connection(
+            1,
+            backward,
+            async |input| {
+                EntityQuery::<KeysetTypedItem>::new()
+                    .filter(&filter)
+                    .fetch_authorized_keyset_connection_with_order(
+                        &db,
+                        None,
+                        None,
+                        input,
+                        Some(rank_order.clone()),
+                    )
+                    .await
+                    .map_err(|e| e.message)
+            },
+            |row| row.id.clone(),
+        )
+        .await;
+        assert_failed(
+            out,
+            &format!("sqlite int_text_affinity backward={backward}"),
+        );
+    }
+
+    // Healthy integers stored in a REAL column (exact in f64) and exact f32 values
+    // must traverse every row once without false refusal.
+    execute(&db, "DROP TABLE keyset_typed_items").await;
+    execute(
+        &db,
+        "CREATE TABLE keyset_typed_items (
+             id TEXT NOT NULL PRIMARY KEY,
+             scope INTEGER NOT NULL,
+             flag INTEGER NOT NULL,
+             rank INTEGER NOT NULL,
+             ratio32 REAL NOT NULL,
+             ratio64 REAL NOT NULL
+         );
+         INSERT INTO keyset_typed_items (id, scope, flag, rank, ratio32, ratio64) VALUES
+             ('a', 1, 0, 1, 0.25, 1),
+             ('b', 1, 1, 2, 0.5,  42),
+             ('c', 1, 1, 3, 1.5,  9007199254740992);",
+    )
+    .await;
+    for (name, order) in [
+        (
+            "sqlite_exact_f32",
+            vec![
+                KeysetOrderColumn::asc(typed_column("ratio32")),
+                KeysetOrderColumn::asc(typed_column("id")),
+            ],
+        ),
+        (
+            "sqlite_int_in_real",
+            vec![
+                KeysetOrderColumn::asc(typed_column("ratio64")),
+                KeysetOrderColumn::asc(typed_column("id")),
+            ],
+        ),
+    ] {
+        for backward in [false, true] {
+            let out = traverse_connection(
+                1,
+                backward,
+                async |input| {
+                    EntityQuery::<KeysetTypedItem>::new()
+                        .filter(&filter)
+                        .fetch_authorized_keyset_connection_with_order(
+                            &db,
+                            None,
+                            None,
+                            input,
+                            Some(order.clone()),
+                        )
+                        .await
+                        .map_err(|e| e.message)
+                },
+                |row| row.id.clone(),
+            )
+            .await;
+            assert_exact_once(out, &expected, &format!("{name} backward={backward}"));
+        }
+    }
+
+    // Actual SQLITE_INTEGER storage class decoded as f64: exact integers (1, 42, 2^53)
+    // must traverse every row once, while 2^53 + 1 (precision loss) must fail clearly.
+    #[derive(Clone, Debug)]
+    struct SqliteIntInFloatItem {
+        id: String,
+        score: f64,
+    }
+    impl DatabaseEntity for SqliteIntInFloatItem {
+        const TABLE_NAME: &'static str = "keyset_sqlite_int_float";
+        const PLURAL_NAME: &'static str = "KeysetSqliteIntFloats";
+        const PRIMARY_KEY: &'static str = "id";
+        const DEFAULT_SORT: &'static str = "score ASC, id ASC";
+        fn column_names() -> &'static [&'static str] {
+            &["id", "score"]
+        }
+    }
+    impl DatabaseSearchSchema for SqliteIntInFloatItem {}
+    impl DatabaseSchema for SqliteIntInFloatItem {
+        fn columns() -> &'static [ColumnDef] {
+            &[]
+        }
+        fn indexes() -> &'static [IndexDef] {
+            &[]
+        }
+        fn composite_unique_indexes() -> &'static [&'static [&'static str]] {
+            &[]
+        }
+    }
+    impl EntityRelations for SqliteIntInFloatItem {
+        fn relation_metadata() -> &'static [RelationMetadata] {
+            &[]
+        }
+    }
+    impl Entity for SqliteIntInFloatItem {
+        fn entity_name() -> &'static str {
+            "SqliteIntInFloatItem"
+        }
+        fn metadata() -> &'static EntityMetadata {
+            KeysetTextItem::metadata()
+        }
+        fn repository_field_policies() -> &'static [RepositoryFieldPolicyDef] {
+            &[]
+        }
+    }
+    impl FromSqlRow<DefaultBackend> for SqliteIntInFloatItem {
+        fn from_row(row: &<DefaultBackend as OrmBackend>::Row) -> graphql_orm::Result<Self> {
+            use graphql_orm::sqlx::Row;
+            Ok(Self {
+                id: row.try_get("id")?,
+                score: row.try_get_unchecked("score")?,
+            })
+        }
+    }
+    impl AuthorizedKeysetEntity for SqliteIntInFloatItem {
+        const KEYSET_ORDER: &'static [KeysetOrderColumn] = &[
+            KeysetOrderColumn::asc("score").not_null(),
+            KeysetOrderColumn::asc("id").not_null(),
+        ];
+        const KEYSET_FINGERPRINT: &'static str = "sqlite-int-in-float";
+        const KEYSET_CURSOR_FIELDS: &'static [KeysetCursorField] = &[
+            KeysetCursorField {
+                column: "score",
+                api_name: "score",
+                read_policy: None,
+                graphql_readable: true,
+            },
+            KeysetCursorField {
+                column: "id",
+                api_name: "id",
+                read_policy: None,
+                graphql_readable: true,
+            },
+        ];
+        fn keyset_values(&self) -> Vec<KeysetValue> {
+            vec![
+                KeysetValue::Float(self.score),
+                KeysetValue::String(self.id.clone()),
+            ]
+        }
+    }
+    execute(
+        &db,
+        "CREATE TABLE keyset_sqlite_int_float (
+             id TEXT NOT NULL PRIMARY KEY,
+             score NUMERIC NOT NULL
+         );
+         INSERT INTO keyset_sqlite_int_float (id, score) VALUES
+             ('a', 1),
+             ('b', 42),
+             ('c', 9007199254740992);",
+    )
+    .await;
+    for backward in [false, true] {
+        let out = traverse_connection(
+            1,
+            backward,
+            async |input| {
+                EntityQuery::<SqliteIntInFloatItem>::new()
+                    .fetch_authorized_keyset_connection(&db, None, None, input)
+                    .await
+                    .map_err(|e| e.message)
+            },
+            |row| row.id.clone(),
+        )
+        .await;
+        assert_exact_once(
+            out,
+            &["a", "b", "c"],
+            &format!("sqlite integer storage class exact in f64 backward={backward}"),
+        );
+    }
+    execute(
+        &db,
+        "INSERT INTO keyset_sqlite_int_float (id, score) VALUES ('d', 9007199254740993)",
+    )
+    .await;
+    for backward in [false, true] {
+        let out = traverse_connection(
+            1,
+            backward,
+            async |input| {
+                EntityQuery::<SqliteIntInFloatItem>::new()
+                    .fetch_authorized_keyset_connection(&db, None, None, input)
+                    .await
+                    .map_err(|e| e.message)
+            },
+            |row| row.id.clone(),
+        )
+        .await;
+        assert_failed(
+            out,
+            &format!("sqlite integer storage class >2^53 in f64 backward={backward}"),
+        );
+    }
 
     // Healthy COLLATE NOCASE on SQLite must still visit every row once.
     execute(
@@ -1117,7 +1393,7 @@ async fn postgres_char_n_traversals_never_end_early_or_loop() {
                 |row| row.id.clone(),
             )
             .await;
-            assert_exact_once_or_error(
+            assert_exact_once(
                 out,
                 &expected,
                 &format!("pg char(8) generated order={order:?} backward={backward}"),
@@ -1141,7 +1417,7 @@ async fn postgres_char_n_traversals_never_end_early_or_loop() {
             |row| row.id.clone(),
         )
         .await;
-        assert_exact_once_or_error(
+        assert_exact_once(
             out,
             &expected,
             &format!("pg char(8) transaction backward={backward}"),
@@ -1150,7 +1426,7 @@ async fn postgres_char_n_traversals_never_end_early_or_loop() {
 
     // 3. Scan
     let scan_out = traverse_scan::<KeysetTextItem, _>(&db, &filter, 1, |row| row.id.clone()).await;
-    assert_exact_once_or_error(scan_out, &expected, "pg char(8) scan");
+    assert_exact_once(scan_out, &expected, "pg char(8) scan");
 
     // 4 & 5. Runtime-schema and relation pages
     let rt = runtime_helpers::RuntimeFixture::build(
@@ -1171,7 +1447,7 @@ async fn postgres_char_n_traversals_never_end_early_or_loop() {
                         rec.string(f).unwrap().to_string()
                     })
                     .await;
-                assert_exact_once_or_error(
+                assert_exact_once(
                     out,
                     &expected,
                     &format!(
@@ -1204,7 +1480,7 @@ async fn postgres_char_n_traversals_never_end_early_or_loop() {
             |row| row.id.clone(),
         )
         .await;
-        assert_exact_once_or_error(
+        assert_exact_once(
             out,
             &["x", "y", "z"],
             &format!("pg char(8) control char backward={backward}"),
@@ -1257,7 +1533,7 @@ async fn postgres_citext_and_floats_and_healthy_text_with_trailing_spaces() {
             |row| row.id.clone(),
         )
         .await;
-        assert_exact_once_or_error(
+        assert_exact_once(
             out,
             &["1", "2", "3"],
             &format!("pg citext backward={backward}"),
@@ -1344,14 +1620,221 @@ async fn postgres_citext_and_floats_and_healthy_text_with_trailing_spaces() {
             |row| row.id.clone(),
         )
         .await;
-        assert_exact_once_or_error(
+        assert_exact_once(
             out,
             &["1", "2", "3"],
             &format!("pg name column backward={backward}"),
         );
     }
 
-    // C. Non-finite FLOAT8 (NaN / Infinity) must fail clearly, never loop or silently drop.
+    // B3. PostgreSQL ENUM, DOMAIN (over TEXT and CHAR(8)), date-filter String, and REAL (FLOAT4)
+    // must all traverse every row once without false refusal.
+    #[derive(Clone, Debug)]
+    struct PgEnumDomainItem {
+        id: String,
+        _scope: i64,
+        stage: String,
+    }
+    impl DatabaseEntity for PgEnumDomainItem {
+        const TABLE_NAME: &'static str = "keyset_pg_custom_items";
+        const PLURAL_NAME: &'static str = "KeysetPgCustomItems";
+        const PRIMARY_KEY: &'static str = "id";
+        const DEFAULT_SORT: &'static str = "stage ASC, id ASC";
+        fn column_names() -> &'static [&'static str] {
+            &["id", "scope", "stage"]
+        }
+    }
+    impl DatabaseSearchSchema for PgEnumDomainItem {}
+    impl DatabaseSchema for PgEnumDomainItem {
+        fn columns() -> &'static [ColumnDef] {
+            &[]
+        }
+        fn indexes() -> &'static [IndexDef] {
+            &[]
+        }
+        fn composite_unique_indexes() -> &'static [&'static [&'static str]] {
+            &[]
+        }
+    }
+    impl EntityRelations for PgEnumDomainItem {
+        fn relation_metadata() -> &'static [RelationMetadata] {
+            &[]
+        }
+    }
+    impl Entity for PgEnumDomainItem {
+        fn entity_name() -> &'static str {
+            "PgEnumDomainItem"
+        }
+        fn metadata() -> &'static EntityMetadata {
+            KeysetTextItem::metadata()
+        }
+        fn repository_field_policies() -> &'static [RepositoryFieldPolicyDef] {
+            &[]
+        }
+    }
+    impl FromSqlRow<DefaultBackend> for PgEnumDomainItem {
+        fn from_row(row: &<DefaultBackend as OrmBackend>::Row) -> graphql_orm::Result<Self> {
+            use graphql_orm::sqlx::Row;
+            let raw_stage = row.try_get_raw("stage")?;
+            let stage = raw_stage
+                .as_str()
+                .map_err(|error| graphql_orm::sqlx::Error::ColumnDecode {
+                    index: "stage".to_string(),
+                    source: error,
+                })?
+                .to_owned();
+            Ok(Self {
+                id: row.try_get("id")?,
+                _scope: row.try_get("scope")?,
+                stage,
+            })
+        }
+    }
+    impl AuthorizedKeysetEntity for PgEnumDomainItem {
+        const KEYSET_ORDER: &'static [KeysetOrderColumn] = &[
+            KeysetOrderColumn::asc("stage").not_null(),
+            KeysetOrderColumn::asc("id").not_null(),
+        ];
+        const KEYSET_FINGERPRINT: &'static str = "pg-custom-enum-domain";
+        const KEYSET_CURSOR_FIELDS: &'static [KeysetCursorField] = &[
+            KeysetCursorField {
+                column: "stage",
+                api_name: "stage",
+                read_policy: None,
+                graphql_readable: true,
+            },
+            KeysetCursorField {
+                column: "id",
+                api_name: "id",
+                read_policy: None,
+                graphql_readable: true,
+            },
+        ];
+        fn keyset_values(&self) -> Vec<KeysetValue> {
+            vec![
+                KeysetValue::String(self.stage.clone()),
+                KeysetValue::String(self.id.clone()),
+            ]
+        }
+    }
+    execute(
+        db,
+        "CREATE TYPE keyset_stage_enum AS ENUM ('low', 'mid', 'high');
+         CREATE DOMAIN keyset_text_dom AS TEXT;
+         CREATE DOMAIN keyset_char_dom AS CHAR(8);",
+    )
+    .await;
+    for (case_name, col_type, vals) in [
+        (
+            "pg enum",
+            "keyset_stage_enum",
+            "('1', 1, 'low'), ('2', 1, 'mid'), ('3', 1, 'high')",
+        ),
+        (
+            "pg text domain",
+            "keyset_text_dom",
+            "('1', 1, 'alpha'), ('2', 1, 'beta'), ('3', 1, 'gamma')",
+        ),
+        (
+            "pg char(8) domain",
+            "keyset_char_dom",
+            "('1', 1, 'l'), ('2', 1, 'l'), ('3', 1, 'm')",
+        ),
+    ] {
+        let custom_pool = graphql_orm::sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&owned.owner.url)
+            .await
+            .unwrap();
+        let custom_db = Database::new(custom_pool);
+        execute(&custom_db, "DROP TABLE IF EXISTS keyset_pg_custom_items").await;
+        execute(
+            &custom_db,
+            &format!(
+                "CREATE TABLE keyset_pg_custom_items (
+                     id TEXT NOT NULL PRIMARY KEY,
+                     scope BIGINT NOT NULL,
+                     stage {col_type} NOT NULL
+                 );
+                 INSERT INTO keyset_pg_custom_items (id, scope, stage) VALUES {vals};"
+            ),
+        )
+        .await;
+        for backward in [false, true] {
+            let out = traverse_connection(
+                1,
+                backward,
+                async |input| {
+                    EntityQuery::<PgEnumDomainItem>::new()
+                        .fetch_authorized_keyset_connection(&custom_db, None, None, input)
+                        .await
+                        .map_err(|e| e.message)
+                },
+                |row| row.id.clone(),
+            )
+            .await;
+            assert_exact_once(
+                out,
+                &["1", "2", "3"],
+                &format!("{case_name} backward={backward}"),
+            );
+        }
+    }
+
+    // B4. PostgreSQL date-filter String column on TEXT and CHAR(20).
+    let date_filter = KeysetDateTextItemWhereInput {
+        scope: Some(IntFilter {
+            eq: Some(1),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for col_type in ["TEXT", "CHAR(24)"] {
+        let dt_pool = graphql_orm::sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&owned.owner.url)
+            .await
+            .unwrap();
+        let dt_db = Database::new(dt_pool);
+        execute(&dt_db, "DROP TABLE IF EXISTS keyset_date_text_items").await;
+        execute(
+            &dt_db,
+            &format!(
+                "CREATE TABLE keyset_date_text_items (
+                     id TEXT NOT NULL PRIMARY KEY,
+                     scope BIGINT NOT NULL,
+                     recorded_at {col_type} NOT NULL
+                 );
+                 INSERT INTO keyset_date_text_items (id, scope, recorded_at) VALUES
+                     ('1', 1, '2026-01-01T00:00:00Z'),
+                     ('2', 1, '2026-01-02T00:00:00Z'),
+                     ('3', 1, '2026-01-03T00:00:00Z');"
+            ),
+        )
+        .await;
+        for backward in [false, true] {
+            let out = traverse_connection(
+                1,
+                backward,
+                async |input| {
+                    EntityQuery::<KeysetDateTextItem>::new()
+                        .filter(&date_filter)
+                        .fetch_authorized_keyset_connection(&dt_db, None, None, input)
+                        .await
+                        .map_err(|e| e.message)
+                },
+                |row| row.id.clone(),
+            )
+            .await;
+            assert_exact_once(
+                out,
+                &["1", "2", "3"],
+                &format!("pg date-text {col_type} backward={backward}"),
+            );
+        }
+    }
+
+    // B5. Healthy REAL (FLOAT4) column on PostgreSQL must traverse every row once.
     execute(
         db,
         "CREATE TABLE keyset_typed_items (
@@ -1363,9 +1846,9 @@ async fn postgres_citext_and_floats_and_healthy_text_with_trailing_spaces() {
              ratio64 DOUBLE PRECISION NOT NULL
          );
          INSERT INTO keyset_typed_items (id, scope, flag, rank, ratio32, ratio64) VALUES
-             ('a', 1, TRUE, 1, 1.0, 1.0),
-             ('b', 1, TRUE, 2, 2.0, 'Infinity'::float8),
-             ('c', 1, TRUE, 3, 3.0, 'NaN'::float8);",
+             ('a', 1, TRUE, 1, 0.1::real, 1.0),
+             ('b', 1, TRUE, 2, 0.2::real, 2.0),
+             ('c', 1, TRUE, 3, 0.3::real, 3.0);",
     )
     .await;
     let typed_filter = KeysetTypedItemWhereInput {
@@ -1375,6 +1858,47 @@ async fn postgres_citext_and_floats_and_healthy_text_with_trailing_spaces() {
         }),
         ..Default::default()
     };
+    let real_order = vec![
+        KeysetOrderColumn::asc(typed_column("ratio32")),
+        KeysetOrderColumn::asc(typed_column("id")),
+    ];
+    for backward in [false, true] {
+        let out = traverse_connection(
+            1,
+            backward,
+            async |input| {
+                EntityQuery::<KeysetTypedItem>::new()
+                    .filter(&typed_filter)
+                    .fetch_authorized_keyset_connection_with_order(
+                        db,
+                        None,
+                        None,
+                        input,
+                        Some(real_order.clone()),
+                    )
+                    .await
+                    .map_err(|e| e.message)
+            },
+            |row| row.id.clone(),
+        )
+        .await;
+        assert_exact_once(
+            out,
+            &["a", "b", "c"],
+            &format!("pg float4 backward={backward}"),
+        );
+    }
+
+    // C. Non-finite FLOAT8 (NaN / Infinity) must fail clearly, never loop or silently drop.
+    execute(
+        db,
+        "DELETE FROM keyset_typed_items;
+         INSERT INTO keyset_typed_items (id, scope, flag, rank, ratio32, ratio64) VALUES
+             ('a', 1, TRUE, 1, 1.0, 1.0),
+             ('b', 1, TRUE, 2, 2.0, 'Infinity'::float8),
+             ('c', 1, TRUE, 3, 3.0, 'NaN'::float8);",
+    )
+    .await;
     let ratio_order = vec![KeysetOrderColumn::asc(typed_column("ratio64"))];
     for backward in [false, true] {
         let out = traverse_connection(
@@ -1396,11 +1920,7 @@ async fn postgres_citext_and_floats_and_healthy_text_with_trailing_spaces() {
             |row| row.id.clone(),
         )
         .await;
-        assert_exact_once_or_error(
-            out,
-            &["a", "b", "c"],
-            &format!("pg non-finite float8 backward={backward}"),
-        );
+        assert_failed(out, &format!("pg non-finite float8 backward={backward}"));
     }
 
     owned.finish();
@@ -1411,20 +1931,320 @@ async fn postgres_citext_and_floats_and_healthy_text_with_trailing_spaces() {
 #[ignore = "requires a disposable database container"]
 async fn mssql_varchar_sql_collation_and_bool_int_never_end_early_or_loop() {
     let owned = Owned::start().await;
+    let capture = Capture::default();
     let db = owned
         .db
         .clone()
+        .with_read_query_observer(capture.clone())
         .with_authorized_scan_config(AuthorizedScanConfig::new([7; 32], 1, 100));
 
-    // A. Non-Unicode VARCHAR(40) with default SQL_Latin1_General_CP1_CI_AS:
-    // ORDER BY sorts 'a-b' < 'aa' (SQL collation), whereas WHERE label > N'a-b'
-    // promotes label to NVARCHAR (Windows collation) where 'aa' < 'a-b'!
+    // A. Declared VARCHAR(40) with SQL_Latin1_General_CP1_CI_AS:
+    // keyset cursor bounds convert parameters with CAST(@P1 AS VARCHAR(40)), so
+    // ORDER BY and the cursor predicate agree under SQL_ collations, visit 'a-b',
+    // 'aa', 'ab' exactly once forward and backward (pages, tx, scans), and seek.
     execute(
         &db,
-        "CREATE TABLE keyset_text_items (
+        "CREATE TABLE keyset_declared_varchar_items (
              id VARCHAR(40) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL PRIMARY KEY,
              scope BIGINT NOT NULL,
              label VARCHAR(40) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL
+         );
+         CREATE INDEX keyset_declared_varchar_order ON keyset_declared_varchar_items (scope, label, id);
+         INSERT INTO keyset_declared_varchar_items (id, scope, label) VALUES
+             ('1', 1, 'a-b'),
+             ('2', 1, 'aa'),
+             ('3', 1, 'ab');",
+    )
+    .await;
+    let declared_filter = DeclaredVarcharItemWhereInput {
+        scope: Some(IntFilter {
+            eq: Some(1),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for backward in [false, true] {
+        let out = traverse_connection(
+            1,
+            backward,
+            async |input| {
+                EntityQuery::<DeclaredVarcharItem>::new()
+                    .filter(&declared_filter)
+                    .fetch_authorized_keyset_connection(&db, None, None, input)
+                    .await
+                    .map_err(|e| e.message)
+            },
+            |row| row.id.clone(),
+        )
+        .await;
+        assert_exact_once(
+            out,
+            &["1", "2", "3"],
+            &format!("mssql declared varchar sql collation generated backward={backward}"),
+        );
+
+        let tx_out = traverse_connection(
+            1,
+            backward,
+            async |input| {
+                let f = declared_filter.clone();
+                db.transaction(TransactionMode::StateMachine, |tx| {
+                    Box::pin(async move {
+                        tx.keyset_connection_page::<DeclaredVarcharItem>(f, input)
+                            .await
+                    })
+                })
+                .await
+                .map_err(|e| format!("{e:?}"))
+            },
+            |row| row.id.clone(),
+        )
+        .await;
+        assert_exact_once(
+            tx_out,
+            &["1", "2", "3"],
+            &format!("mssql declared varchar sql collation tx backward={backward}"),
+        );
+    }
+    let scan_out =
+        traverse_scan::<DeclaredVarcharItem, _>(&db, &declared_filter, 1, |row| row.id.clone())
+            .await;
+    assert_exact_once(
+        scan_out,
+        &["1", "2", "3"],
+        "mssql declared varchar sql collation scan",
+    );
+
+    // A1b. Declared VARCHAR(40) must use an Index Seek on [keyset_declared_varchar_order].
+    let bulk_values = (0..200)
+        .map(|i| format!("('r{i:04}', 2, 'lbl-{i:04}')"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    execute(
+        &db,
+        &format!(
+            "INSERT INTO keyset_declared_varchar_items (id, scope, label) VALUES {bulk_values}"
+        ),
+    )
+    .await;
+    let seek_filter = DeclaredVarcharItemWhereInput {
+        scope: Some(IntFilter {
+            eq: Some(2),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let p1 = EntityQuery::<DeclaredVarcharItem>::new()
+        .filter(&seek_filter)
+        .fetch_authorized_keyset_connection(
+            &db,
+            None,
+            None,
+            KeysetConnectionInput {
+                first: Some(10),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    capture.0.lock().unwrap().clear();
+    let p2 = EntityQuery::<DeclaredVarcharItem>::new()
+        .filter(&seek_filter)
+        .fetch_authorized_keyset_connection(
+            &db,
+            None,
+            None,
+            KeysetConnectionInput {
+                first: Some(10),
+                after: p1.page_info.end_cursor.clone(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(p2.edges.len(), 10);
+    assert!(p2.page_info.has_previous_page);
+    let declared_sql = capture.0.lock().unwrap().remove(0);
+    assert!(
+        declared_sql.contains("CAST(@P"),
+        "declared VARCHAR keyset bound must cast parameter: {declared_sql}"
+    );
+    let plan_rows = DefaultBackend::fetch_rows(
+        db.pool(),
+        "SELECT CAST(p.query_plan AS NVARCHAR(MAX)) AS plan_xml \
+         FROM sys.dm_exec_query_stats s CROSS APPLY sys.dm_exec_sql_text(s.sql_handle) t \
+         CROSS APPLY sys.dm_exec_query_plan(s.plan_handle) p \
+         WHERE CHARINDEX(@P1, t.text) > 0 ORDER BY s.last_execution_time DESC",
+        &[SqlValue::String(declared_sql)],
+    )
+    .await
+    .unwrap();
+    let xml = plan_rows[0].try_get::<String, _>("plan_xml").unwrap();
+    assert!(
+        xml.contains("PhysicalOp=\"Index Seek\"")
+            && xml.contains("Index=\"[keyset_declared_varchar_order]\""),
+        "declared VARCHAR(40) keyset read must seek on its index: {xml}"
+    );
+    assert!(
+        !xml.contains("PhysicalOp=\"Sort\"") && !xml.contains("LogicalOp=\"TopN Sort\""),
+        "declared VARCHAR(40) keyset read must not sort: {xml}"
+    );
+
+    // A2. Declared VARCHAR(40) code-page round-trip checks:
+    // - representable non-ASCII ('café' in CP1252) succeeds and visits every row once;
+    // - unrepresentable forged cursor ('a😀b') and overlong cursor (>40 ASCII) fail clearly;
+    // - unrepresentable stored value (UTF-8 column on CP1252 DB) fails clearly.
+    execute(
+        &db,
+        "INSERT INTO keyset_declared_varchar_items (id, scope, label) VALUES
+             ('c1', 3, 'a-b'),
+             ('c2', 3, 'aa'),
+             ('c3', 3, 'café');",
+    )
+    .await;
+    let cp1252_filter = DeclaredVarcharItemWhereInput {
+        scope: Some(IntFilter {
+            eq: Some(3),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for backward in [false, true] {
+        let out = traverse_connection(
+            1,
+            backward,
+            async |input| {
+                EntityQuery::<DeclaredVarcharItem>::new()
+                    .filter(&cp1252_filter)
+                    .fetch_authorized_keyset_connection(&db, None, None, input)
+                    .await
+                    .map_err(|e| e.message)
+            },
+            |row| row.id.clone(),
+        )
+        .await;
+        assert_exact_once(
+            out,
+            &["c1", "c2", "c3"],
+            &format!("mssql declared varchar cp1252 non-ascii backward={backward}"),
+        );
+    }
+    let valid_cursor = p1.page_info.end_cursor.as_deref().unwrap();
+    let hex = valid_cursor.strip_prefix("gomk1.").unwrap();
+    let raw_bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    let payload: serde_json::Value = serde_json::from_slice(&raw_bytes).unwrap();
+    let fp = payload["order"].as_str().unwrap();
+    for bad_label in ["a😀b".to_string(), "x".repeat(45)] {
+        let bad_cursor = encode_keyset_cursor(
+            fp,
+            vec![
+                KeysetValue::String(bad_label.clone()),
+                KeysetValue::String("r0000".into()),
+            ],
+        );
+        let err = EntityQuery::<DeclaredVarcharItem>::new()
+            .filter(&seek_filter)
+            .fetch_authorized_keyset_connection(
+                &db,
+                None,
+                None,
+                KeysetConnectionInput {
+                    first: Some(10),
+                    after: Some(bad_cursor),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.message.contains("round-trip") || err.message.contains("cursor"),
+            "expected clear refusal for unrepresentable VARCHAR cursor {bad_label:?}: {err:?}"
+        );
+    }
+
+    // Stored value in a UTF-8 column that cannot round-trip through DB default CP1252 CAST:
+    execute(&db, "DROP TABLE keyset_declared_varchar_items").await;
+    execute(
+        &db,
+        "CREATE TABLE keyset_declared_varchar_items (
+             id VARCHAR(40) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL PRIMARY KEY,
+             scope BIGINT NOT NULL,
+             label VARCHAR(40) COLLATE Latin1_General_100_CI_AS_SC_UTF8 NOT NULL
+         );
+         INSERT INTO keyset_declared_varchar_items (id, scope, label) VALUES
+             ('u1', 1, N'a😀b');",
+    )
+    .await;
+    let utf8_err = EntityQuery::<DeclaredVarcharItem>::new()
+        .filter(&declared_filter)
+        .fetch_authorized_keyset_connection(
+            &db,
+            None,
+            None,
+            KeysetConnectionInput {
+                first: Some(1),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(
+        utf8_err.is_err(),
+        "unrepresentable stored UTF-8 value must fail clearly when CAST to CP1252 VARCHAR"
+    );
+
+    // A3. Declared CHAR(8) with SQL_Latin1_General_CP1_CI_AS:
+    execute(
+        &db,
+        "CREATE TABLE keyset_declared_char_items (
+             id CHAR(8) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL PRIMARY KEY,
+             scope BIGINT NOT NULL,
+             label CHAR(8) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL
+         );
+         INSERT INTO keyset_declared_char_items (id, scope, label) VALUES
+             ('1', 1, 'a-b'),
+             ('2', 1, 'aa'),
+             ('3', 1, 'ab');",
+    )
+    .await;
+    let char_filter = DeclaredCharItemWhereInput {
+        scope: Some(IntFilter {
+            eq: Some(1),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for backward in [false, true] {
+        let out = traverse_connection(
+            1,
+            backward,
+            async |input| {
+                EntityQuery::<DeclaredCharItem>::new()
+                    .filter(&char_filter)
+                    .fetch_authorized_keyset_connection(&db, None, None, input)
+                    .await
+                    .map_err(|e| e.message)
+            },
+            |row| row.id.clone(),
+        )
+        .await;
+        assert_exact_once(
+            out,
+            &["1", "2", "3"],
+            &format!("mssql declared char(8) sql collation backward={backward}"),
+        );
+    }
+
+    // A4. Undeclared VARCHAR(40) with a Windows collation (Latin1_General_100_CI_AS)
+    // must NOT be refused and must visit 'a-b', 'aa', 'ab' exactly once forward and backward.
+    execute(
+        &db,
+        "CREATE TABLE keyset_text_items (
+             id VARCHAR(40) COLLATE Latin1_General_100_CI_AS NOT NULL PRIMARY KEY,
+             scope BIGINT NOT NULL,
+             label VARCHAR(40) COLLATE Latin1_General_100_CI_AS NOT NULL
          );
          INSERT INTO keyset_text_items (id, scope, label) VALUES
              ('1', 1, 'a-b'),
@@ -1453,12 +2273,11 @@ async fn mssql_varchar_sql_collation_and_bool_int_never_end_early_or_loop() {
             |row| row.id.clone(),
         )
         .await;
-        assert_exact_once_or_error(
+        assert_exact_once(
             out,
             &["1", "2", "3"],
-            &format!("mssql varchar sql collation generated backward={backward}"),
+            &format!("mssql undeclared varchar windows collation generated backward={backward}"),
         );
-
         let tx_out = traverse_connection(
             1,
             backward,
@@ -1475,17 +2294,17 @@ async fn mssql_varchar_sql_collation_and_bool_int_never_end_early_or_loop() {
             |row| row.id.clone(),
         )
         .await;
-        assert_exact_once_or_error(
+        assert_exact_once(
             tx_out,
             &["1", "2", "3"],
-            &format!("mssql varchar sql collation tx backward={backward}"),
+            &format!("mssql undeclared varchar windows collation tx backward={backward}"),
         );
     }
     let scan_out = traverse_scan::<KeysetTextItem, _>(&db, &filter, 1, |row| row.id.clone()).await;
-    assert_exact_once_or_error(
+    assert_exact_once(
         scan_out,
         &["1", "2", "3"],
-        "mssql varchar sql collation scan",
+        "mssql undeclared varchar windows collation scan",
     );
 
     // B. Healthy NVARCHAR(40) and NCHAR(8) (both CI_AS and BIN2) must visit every row once.
@@ -1534,7 +2353,8 @@ async fn mssql_varchar_sql_collation_and_bool_int_never_end_early_or_loop() {
         }
     }
 
-    // C. INT holding 2/-1 decoded into bool -> bound as BIT 1 -> must not loop.
+    // C. Healthy REAL (FLOAT(24)) column on SQL Server must visit every row once;
+    // INT holding 2/-1 decoded into bool must fail clearly.
     execute(
         &db,
         "CREATE TABLE keyset_typed_items (
@@ -1546,9 +2366,9 @@ async fn mssql_varchar_sql_collation_and_bool_int_never_end_early_or_loop() {
              ratio64 FLOAT NOT NULL
          );
          INSERT INTO keyset_typed_items (id, scope, flag, rank, ratio32, ratio64) VALUES
-             (N'a', 1, -1, 1, 1.0, 1.0),
-             (N'b', 1,  2, 2, 2.0, 2.0),
-             (N'c', 1,  1, 3, 3.0, 3.0);",
+             (N'a', 1, -1, 1, 0.1, 1.0),
+             (N'b', 1,  2, 2, 0.2, 2.0),
+             (N'c', 1,  1, 3, 0.3, 3.0);",
     )
     .await;
     let typed_filter = KeysetTypedItemWhereInput {
@@ -1558,6 +2378,36 @@ async fn mssql_varchar_sql_collation_and_bool_int_never_end_early_or_loop() {
         }),
         ..Default::default()
     };
+    let real_order = vec![
+        KeysetOrderColumn::asc(typed_column("ratio32")),
+        KeysetOrderColumn::asc(typed_column("id")),
+    ];
+    for backward in [false, true] {
+        let out = traverse_connection(
+            1,
+            backward,
+            async |input| {
+                EntityQuery::<KeysetTypedItem>::new()
+                    .filter(&typed_filter)
+                    .fetch_authorized_keyset_connection_with_order(
+                        &db,
+                        None,
+                        None,
+                        input,
+                        Some(real_order.clone()),
+                    )
+                    .await
+                    .map_err(|e| e.message)
+            },
+            |row| row.id.clone(),
+        )
+        .await;
+        assert_exact_once(
+            out,
+            &["a", "b", "c"],
+            &format!("mssql real backward={backward}"),
+        );
+    }
     for backward in [false, true] {
         let out = traverse_connection(
             1,
@@ -1572,11 +2422,7 @@ async fn mssql_varchar_sql_collation_and_bool_int_never_end_early_or_loop() {
             |row| row.id.clone(),
         )
         .await;
-        assert_exact_once_or_error(
-            out,
-            &["a", "b", "c"],
-            &format!("mssql int-as-bool backward={backward}"),
-        );
+        assert_failed(out, &format!("mssql int-as-bool backward={backward}"));
     }
 
     owned.finish();
@@ -1662,7 +2508,14 @@ async fn decimal_keyset_traverses_every_row_once() {
     {
         execute(
             db,
-            "INSERT INTO keyset_decimal_tx_items (id, scope, amount) VALUES ('e', 1, '1250')",
+            "DROP TABLE keyset_decimal_tx_items;
+             CREATE TABLE keyset_decimal_tx_items (
+                 id TEXT NOT NULL PRIMARY KEY,
+                 scope INTEGER NOT NULL,
+                 amount TEXT NOT NULL
+             );
+             INSERT INTO keyset_decimal_tx_items (id, scope, amount) VALUES
+                 ('a', 1, '-150'), ('b', 1, '0'), ('c', 1, '1250'), ('d', 1, '1250');",
         )
         .await;
         for backward in [false, true] {
@@ -1685,9 +2538,8 @@ async fn decimal_keyset_traverses_every_row_once() {
                 |row| row.id.clone(),
             )
             .await;
-            assert_exact_once_or_error(
+            assert_failed(
                 out,
-                &["a", "b", "c", "d", "e"],
                 &format!("sqlite decimal text affinity backward={backward}"),
             );
         }
@@ -1926,16 +2778,6 @@ async fn forged_cursor_never_reaches_hidden_rows() {
     ignore = "requires a disposable database container"
 )]
 async fn healthy_keyset_reads_keep_using_their_index() {
-    use std::sync::{Arc, Mutex};
-
-    #[derive(Clone, Default)]
-    struct Capture(Arc<Mutex<Vec<String>>>);
-    impl ReadQueryObserver for Capture {
-        fn on_read(&self, sql: &str, _rows: usize) {
-            self.0.lock().unwrap().push(sql.to_string());
-        }
-    }
-
     let owned = Owned::start().await;
     let capture = Capture::default();
     let db = owned.db.clone().with_read_query_observer(capture.clone());
@@ -2299,6 +3141,260 @@ async fn healthy_keyset_reads_keep_using_their_index() {
             !probe_xml.contains("PhysicalOp=\"Sort\"")
                 && !probe_xml.contains("LogicalOp=\"TopN Sort\""),
             "SQL Server outward opposite-side probe must not sort: {probe_xml}"
+        );
+    }
+
+    owned.finish();
+}
+
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "requires a disposable database container"
+)]
+async fn aliased_and_colliding_computed_order_columns_traverse_cleanly() {
+    #[derive(Clone, Debug)]
+    struct AliasedProjectedItem {
+        id: String,
+        // Selected via an aliased projection whose value differs from `sort_key`.
+        sort_key: String,
+    }
+    impl DatabaseEntity for AliasedProjectedItem {
+        const TABLE_NAME: &'static str = "keyset_aliased_items";
+        const PLURAL_NAME: &'static str = "KeysetAliasedItems";
+        const PRIMARY_KEY: &'static str = "id";
+        const DEFAULT_SORT: &'static str = "keyset_aliased_items.sort_key ASC, id ASC";
+        fn column_names() -> &'static [&'static str] {
+            &[
+                "id",
+                "UPPER(sort_key) AS sort_key",
+                "sort_key AS actual_key",
+            ]
+        }
+    }
+    impl DatabaseSearchSchema for AliasedProjectedItem {}
+    impl DatabaseSchema for AliasedProjectedItem {
+        fn columns() -> &'static [ColumnDef] {
+            &[]
+        }
+        fn indexes() -> &'static [IndexDef] {
+            &[]
+        }
+        fn composite_unique_indexes() -> &'static [&'static [&'static str]] {
+            &[]
+        }
+    }
+    impl EntityRelations for AliasedProjectedItem {
+        fn relation_metadata() -> &'static [RelationMetadata] {
+            &[]
+        }
+    }
+    impl Entity for AliasedProjectedItem {
+        fn entity_name() -> &'static str {
+            "AliasedProjectedItem"
+        }
+        fn metadata() -> &'static EntityMetadata {
+            KeysetTextItem::metadata()
+        }
+        fn repository_field_policies() -> &'static [RepositoryFieldPolicyDef] {
+            &[]
+        }
+    }
+    impl FromSqlRow<DefaultBackend> for AliasedProjectedItem {
+        fn from_row(row: &<DefaultBackend as OrmBackend>::Row) -> graphql_orm::Result<Self> {
+            #[cfg(not(feature = "_mssql"))]
+            use graphql_orm::sqlx::Row;
+            Ok(Self {
+                id: row.try_get("id")?,
+                sort_key: row.try_get("actual_key")?,
+            })
+        }
+    }
+    impl AuthorizedKeysetEntity for AliasedProjectedItem {
+        const KEYSET_ORDER: &'static [KeysetOrderColumn] = &[
+            KeysetOrderColumn::asc("keyset_aliased_items.sort_key").not_null(),
+            KeysetOrderColumn::asc("id").not_null(),
+        ];
+        const KEYSET_FINGERPRINT: &'static str = "aliased-projected-item";
+        const KEYSET_CURSOR_FIELDS: &'static [KeysetCursorField] = &[
+            KeysetCursorField {
+                column: "keyset_aliased_items.sort_key",
+                api_name: "sortKey",
+                read_policy: None,
+                graphql_readable: true,
+            },
+            KeysetCursorField {
+                column: "id",
+                api_name: "id",
+                read_policy: None,
+                graphql_readable: true,
+            },
+        ];
+        fn keyset_values(&self) -> Vec<KeysetValue> {
+            vec![
+                KeysetValue::String(self.sort_key.clone()),
+                KeysetValue::String(self.id.clone()),
+            ]
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    struct CollidingComputedItem {
+        id: String,
+        rank: i64,
+    }
+    impl DatabaseEntity for CollidingComputedItem {
+        const TABLE_NAME: &'static str = "keyset_computed_items";
+        const PLURAL_NAME: &'static str = "KeysetComputedItems";
+        const PRIMARY_KEY: &'static str = "id";
+        const DEFAULT_SORT: &'static str = "rank ASC, id ASC";
+        fn column_names() -> &'static [&'static str] {
+            &["id", "rank"]
+        }
+    }
+    impl DatabaseSearchSchema for CollidingComputedItem {}
+    impl DatabaseSchema for CollidingComputedItem {
+        fn columns() -> &'static [ColumnDef] {
+            &[]
+        }
+        fn indexes() -> &'static [IndexDef] {
+            &[]
+        }
+        fn composite_unique_indexes() -> &'static [&'static [&'static str]] {
+            &[]
+        }
+    }
+    impl EntityRelations for CollidingComputedItem {
+        fn relation_metadata() -> &'static [RelationMetadata] {
+            &[]
+        }
+    }
+    impl Entity for CollidingComputedItem {
+        fn entity_name() -> &'static str {
+            "CollidingComputedItem"
+        }
+        fn metadata() -> &'static EntityMetadata {
+            KeysetTextItem::metadata()
+        }
+        fn repository_field_policies() -> &'static [RepositoryFieldPolicyDef] {
+            &[]
+        }
+    }
+    impl FromSqlRow<DefaultBackend> for CollidingComputedItem {
+        fn from_row(row: &<DefaultBackend as OrmBackend>::Row) -> graphql_orm::Result<Self> {
+            #[cfg(not(feature = "_mssql"))]
+            use graphql_orm::sqlx::Row;
+            Ok(Self {
+                id: row.try_get("id")?,
+                rank: row.try_get("rank")?,
+            })
+        }
+    }
+    impl AuthorizedKeysetEntity for CollidingComputedItem {
+        const KEYSET_ORDER: &'static [KeysetOrderColumn] = &[
+            KeysetOrderColumn::asc("rank").not_null(),
+            KeysetOrderColumn::asc("id").not_null(),
+        ];
+        const KEYSET_FINGERPRINT: &'static str = "colliding-computed-item";
+        const KEYSET_CURSOR_FIELDS: &'static [KeysetCursorField] = &[
+            KeysetCursorField {
+                column: "rank",
+                api_name: "rank",
+                read_policy: None,
+                graphql_readable: true,
+            },
+            KeysetCursorField {
+                column: "id",
+                api_name: "id",
+                read_policy: None,
+                graphql_readable: true,
+            },
+        ];
+        fn keyset_values(&self) -> Vec<KeysetValue> {
+            vec![
+                KeysetValue::Int(self.rank * 10),
+                KeysetValue::String(self.id.clone()),
+            ]
+        }
+        fn render_derived_keyset_column(
+            _backend: DatabaseBackend,
+            column: &str,
+            _clock: Option<graphql_orm::graphql::orm::PolicyClock>,
+        ) -> graphql_orm::async_graphql::Result<Option<(String, Vec<SqlValue>, bool)>> {
+            if column == "rank" {
+                Ok(Some(("(rank * 10)".to_string(), Vec::new(), false)))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    let owned = Owned::start().await;
+    let db = &owned.db;
+    let text = if cfg!(feature = "_mssql") {
+        "NVARCHAR(40)"
+    } else {
+        "VARCHAR(40)"
+    };
+    execute(
+        db,
+        &format!(
+            "CREATE TABLE keyset_aliased_items (
+                 id {text} NOT NULL PRIMARY KEY,
+                 sort_key {text} NOT NULL,
+                 display_label {text} NOT NULL
+             );
+             INSERT INTO keyset_aliased_items (id, sort_key, display_label) VALUES
+                 ('1', 'a', 'DIFFERENT-1'),
+                 ('2', 'b', 'DIFFERENT-2'),
+                 ('3', 'c', 'DIFFERENT-3');
+             CREATE TABLE keyset_computed_items (
+                 id {text} NOT NULL PRIMARY KEY,
+                 rank BIGINT NOT NULL
+             );
+             INSERT INTO keyset_computed_items (id, rank) VALUES
+                 ('1', 1),
+                 ('2', 2),
+                 ('3', 3);"
+        ),
+    )
+    .await;
+
+    for backward in [false, true] {
+        let aliased = traverse_connection(
+            1,
+            backward,
+            async |input| {
+                EntityQuery::<AliasedProjectedItem>::new()
+                    .fetch_authorized_keyset_connection(db, None, None, input)
+                    .await
+                    .map_err(|e| e.message)
+            },
+            |row| row.id.clone(),
+        )
+        .await;
+        assert_exact_once(
+            aliased,
+            &["1", "2", "3"],
+            &format!("aliased projected column backward={backward}"),
+        );
+
+        let computed = traverse_connection(
+            1,
+            backward,
+            async |input| {
+                EntityQuery::<CollidingComputedItem>::new()
+                    .fetch_authorized_keyset_connection(db, None, None, input)
+                    .await
+                    .map_err(|e| e.message)
+            },
+            |row| row.id.clone(),
+        )
+        .await;
+        assert_exact_once(
+            computed,
+            &["1", "2", "3"],
+            &format!("colliding computed order column backward={backward}"),
         );
     }
 

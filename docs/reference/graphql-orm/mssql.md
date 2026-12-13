@@ -895,6 +895,17 @@ String filters, including filters on declared VARCHAR columns, bind as
 NVARCHAR. The ASCII VARCHAR conversion introduced in 0.215.0 could match
 different rows under legacy `SQL_` collations and was removed.
 
+Keyset cursor bounds on fields declared with `#[graphql_orm(mssql_type = "VARCHAR(n)")]`
+(or `"VARCHAR(MAX)"` / `"CHAR(n)"`) convert the bound cursor parameter with
+`CAST(@P AS <declared_type>)` so `ORDER BY` and the cursor predicate compare
+under the column's own collation (including legacy `SQL_` collations) and can
+seek the index. Values that exceed the declared width or cannot round-trip
+through the column's code page fail clearly. Undeclared `VARCHAR`/`CHAR`
+columns keep `NVARCHAR` cursor binds: Windows collations order `varchar` and
+`nvarchar` identically, while undeclared `SQL_`-collation `VARCHAR`/`CHAR`
+keyset columns need an explicit `mssql_type` declaration to avoid collation
+mismatches.
+
 In the disposable SQL Server fixture, equality filters on Windows CP1252
 and UTF-8 VARCHAR indexes used an index seek with the NVARCHAR parameter.
 The fixture recorded these plans and logical reads.

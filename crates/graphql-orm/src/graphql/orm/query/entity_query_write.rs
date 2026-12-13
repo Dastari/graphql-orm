@@ -267,14 +267,24 @@ where
                         nulls_kind: super::keyset::KeysetTermNulls::derived(nullable),
                         direction: part.direction,
                         nulls: part.nulls,
+                        is_derived: true,
+                        mssql_keyset_cast: None,
                     })
                 } else {
-                    Ok(super::keyset::ResolvedKeysetTerm::physical(*part))
+                    Ok(super::keyset::ResolvedKeysetTerm::physical_for::<T>(*part))
                 }
             })
             .collect::<Result<Vec<_>, OrmPublicError>>()?;
         let unbounded = cursor.is_some().then(|| query.clone());
         if let Some(values) = cursor {
+            if let Some(check) = super::keyset::build_mssql_non_unicode_roundtrip_check(
+                B::DIALECT,
+                &resolved_terms,
+                &[values],
+            )? {
+                let check_rows = context.fetch_read_rows(&check.sql, &check.binds).await?;
+                super::keyset::verify_mssql_roundtrip_rows::<B>(&check_rows, &check.columns)?;
+            }
             let binds_cursor = super::keyset::bind_entity_keyset_cursor::<T, B>(order, values)?;
             let (predicate, binds) = super::keyset::render_keyset_bound_terms(
                 B::DIALECT,
@@ -308,15 +318,34 @@ where
             .await?;
         let page_len = usize::try_from(fetch.saturating_sub(1).max(0)).unwrap_or(0);
         let mut rows = Vec::with_capacity(raw_rows.len());
+        let mut checked_values = Vec::with_capacity(page_len.min(raw_rows.len()));
         for (index, raw) in raw_rows.into_iter().enumerate() {
             let entity = T::from_row(&raw)?;
             if index < page_len {
                 let values = entity
                     .keyset_values_at(clock)
                     .map_err(|_| OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured))?;
-                super::keyset::validate_entity_keyset_row::<T, B>(&raw, order, &values)?;
+                super::keyset::validate_entity_keyset_row::<T, B>(
+                    &raw,
+                    order,
+                    &resolved_terms,
+                    &values,
+                )?;
+                checked_values.push(values);
             }
             rows.push(entity);
+        }
+        if !checked_values.is_empty() {
+            let slices: Vec<&[crate::graphql::pagination::KeysetValue]> =
+                checked_values.iter().map(Vec::as_slice).collect();
+            if let Some(check) = super::keyset::build_mssql_non_unicode_roundtrip_check(
+                B::DIALECT,
+                &resolved_terms,
+                &slices,
+            )? {
+                let check_rows = context.fetch_read_rows(&check.sql, &check.binds).await?;
+                super::keyset::verify_mssql_roundtrip_rows::<B>(&check_rows, &check.columns)?;
+            }
         }
         // See `refuse_unreached_null`: the same check on this transaction.
         if (rows.len() as i64) < fetch

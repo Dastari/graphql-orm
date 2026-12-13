@@ -1249,20 +1249,11 @@ async fn a_page_without_a_cursor_does_not_look_before_itself() {
 
     // PostgreSQL pads this text and compares the padded value that a row decodes
     // to as greater than the stored one, so a probe would find the page's own row.
-    // SQL Server uses NCHAR(8) for Unicode fixed-width text; non-Unicode CHAR(8)
-    // compares under a different collation than NVARCHAR cursor binds (#1525).
     execute(&db, "DROP TABLE keyset_events").await;
-    let fixed_char = if cfg!(feature = "_mssql") {
-        "NCHAR(8)"
-    } else {
-        "CHAR(8)"
-    };
     execute(
         &db,
-        &format!(
-            "CREATE TABLE keyset_events (id {fixed_char} NOT NULL PRIMARY KEY, scope BIGINT NOT NULL, \
-             occurred_at BIGINT NOT NULL, label {fixed_char} NOT NULL, priority BIGINT NULL)"
-        ),
+        "CREATE TABLE keyset_events (id CHAR(8) NOT NULL PRIMARY KEY, scope BIGINT NOT NULL, \
+         occurred_at BIGINT NOT NULL, label CHAR(8) NOT NULL, priority BIGINT NULL)",
     )
     .await;
     execute(

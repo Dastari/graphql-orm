@@ -13,12 +13,14 @@ supersedes: []
 ## 0.329.0: reject SQLite NULLs in required columns and mismatched keyset cursor values (#1522, #1525)
 
 **Action needed** if a live SQLite table holds `NULL` in a column declared
-non-`Option`, or if a keyset order column holds values whose stored form does
+non-`Option`, if a keyset order column holds values whose stored form does
 not compare equal to its decoded cursor form (for example uppercase UUID text
-or non-canonical date/time text on SQLite, or a non-Unicode `VARCHAR`/`CHAR`
-keyset column on SQL Server). GraphQL SDL, schema targets, cursor format,
-order fingerprints, authorization predicates and index plans for healthy data
-are unchanged. No database or AI schema-module migration is needed.
+or non-canonical date/time text on SQLite), or if a SQL Server keyset order
+column is an undeclared `VARCHAR`/`CHAR` column using a legacy `SQL_`
+collation (declare `#[graphql_orm(mssql_type = "...")]` on it). GraphQL SDL,
+schema targets, cursor format, order fingerprints, authorization predicates
+and index plans for healthy data are unchanged. No database or AI schema-module
+migration is needed.
 
 ### 1. SQLite `NULL` in a non-`Option` column now fails instead of returning a default (#1522)
 
@@ -49,12 +51,13 @@ that previously returned a default now fails with `sqlx::Error::ColumnDecode`
 A keyset traversal must visit every matching row exactly once or fail with a
 clear error; it must never end early or loop.
 
-- **PostgreSQL `CHAR(n)` (`bpchar`), `citext` and `name`:** Keyset text cursor
-  parameters on plain text columns now let PostgreSQL infer the parameter type
-  from the column (`Oid(0)`), so `CHAR(n)`, `citext` and `name` compare under
-  the same rules as `ORDER BY` and traverse every row once while keeping index
-  scans. `TEXT` and `VARCHAR` keep exact text semantics (including trailing
-  spaces) and identical index plans.
+- **PostgreSQL `CHAR(n)` (`bpchar`), `citext`, `name`, enums and domains:** Keyset
+  text cursor parameters now let PostgreSQL infer the parameter type from the
+  column (`Oid(0)`), so `CHAR(n)`, `citext`, `name`, enums, domains over text
+  types, and date-filtered `String` columns compare under the same rules as
+  `ORDER BY` and traverse every row once while keeping index scans. `TEXT` and
+  `VARCHAR` keep exact text semantics (including trailing spaces) and identical
+  index plans.
 - **SQLite non-canonical stored forms and dynamic affinity:** Rewriting SQL
   predicates (for example `LOWER(id)` or `datetime(col)`) would disable index
   seeks for every healthy read. Instead, keyset reads verify each returned
@@ -62,25 +65,38 @@ clear error; it must never end early or loop.
   value and fail with a decode error naming the column when they do not match:
   - uppercase, mixed-case, unhyphenated or non-TEXT UUIDs (`WHERE id != lower(id)` or `length(id) != 36`);
   - non-canonical RFC 3339 date/time text in runtime-schema keyset columns (expected `YYYY-MM-DDTHH:MM:SS.ffffffZ`);
-  - boolean integers outside `0`/`1`, precision-losing `f32`/`f64` or non-finite floats, and storage-class mismatches (`typeof(<col>)` differing from the declared type).
-- **SQL Server non-Unicode `VARCHAR`/`CHAR` keyset columns:** `tiberius` binds
-  string parameters as `NVARCHAR`, which promotes a non-Unicode `VARCHAR`/`CHAR`
-  column to `NVARCHAR` and switches from SQL collation ordering (such as the
-  default `SQL_Latin1_General_CP1_CI_AS`) to Windows Unicode ordering while
-  disabling index seeks. Casting every string parameter to `VARCHAR` would
-  corrupt Unicode `NVARCHAR`/`NCHAR` reads. Keyset reads therefore keep
-  `NVARCHAR`/`NCHAR` fast on their indexes and fail with a decode error naming
-  the column on non-Unicode `VARCHAR`/`CHAR` keyset columns, as well as on
-  `INT`/`SMALLINT` booleans outside `0`/`1` and precision-losing `f32` reads of
-  `FLOAT` columns. Find non-Unicode columns with:
+  - boolean integers outside `0`/`1`, precision-losing `f32`/`f64` or non-finite floats, and storage-class mismatches (`typeof(<col>)` differing from the declared type; exact integers stored in a `REAL` column still traverse cleanly).
+- **SQL Server `VARCHAR`/`CHAR` keyset columns and scalar mismatches:**
+  - **Declared `#[graphql_orm(mssql_type = "VARCHAR(n)")]` / `"CHAR(n)"` columns:**
+    Keyset cursor bounds (and only keyset bounds; string filters remain `NVARCHAR`
+    per [SQL Server typed parameters](docs/reference/graphql-orm/mssql.md#typed-column-parameters))
+    convert the bound parameter with `CAST(@P AS <declared_type>)`. `ORDER BY`
+    and cursor predicates therefore agree under legacy `SQL_` collations as well
+    as Windows collations, and indexes can seek. Pure ASCII values within the
+    declared width pay no extra query; values that exceed the declared width or
+    cannot round-trip through the column's code page fail clearly.
+  - **Undeclared `VARCHAR`/`CHAR` columns (known limit of #1525):** `tiberius`
+    does not expose column collations on result rows, so undeclared `VARCHAR`/`CHAR`
+    columns are not refused and keep their `0.328.0` behavior. Columns with a
+    Windows collation order `varchar` and `nvarchar` identically and continue to
+    page cleanly. Columns with a legacy `SQL_` collation (such as
+    `SQL_Latin1_General_CP1_CI_AS`) can still misorder or skip rows when a cursor
+    bound promotes the column to `NVARCHAR`; #1525 does not cover undeclared
+    `SQL_`-collation `VARCHAR`/`CHAR` columns automatically. Find them with:
 
-  ```sql
-  SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE
-  FROM INFORMATION_SCHEMA.COLUMNS
-  WHERE DATA_TYPE IN ('varchar', 'char', 'text');
-  ```
+    ```sql
+    SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLLATION_NAME
+    FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE DATA_TYPE IN ('varchar', 'char')
+      AND COLLATION_NAME LIKE 'SQL\_%' ESCAPE '\';
+    ```
 
-  Migrate affected keyset columns to `NVARCHAR`/`NCHAR`.
+    Declare `#[graphql_orm(mssql_type = "VARCHAR(n)")]` (or `"CHAR(n)"`) on any
+    affected keyset field so keyset bounds convert to the declared type and seek.
+  - **Other SQL Server scalar mismatches:** Keyset reads continue to fail clearly
+    on `INT`/`SMALLINT` booleans outside `0`/`1`, precision-losing `f32` reads of
+    `FLOAT` columns, and non-finite floats. Healthy `NVARCHAR`/`NCHAR` and `REAL`
+    (`FLOAT(24)`) columns are unchanged and keep their index plans.
 
 ## 0.328.0: let an index supply the order of keyset reads (#1517, #1520)
 

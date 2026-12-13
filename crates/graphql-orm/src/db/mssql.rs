@@ -1587,8 +1587,6 @@ impl MssqlRow {
         column: &str,
         bound: Option<&SqlValue>,
     ) -> crate::Result<()> {
-        use tiberius::ColumnType;
-
         let Some(index) = self
             .inner
             .columns()
@@ -1603,7 +1601,6 @@ impl MssqlRow {
         else {
             return Ok(());
         };
-        let col_type = self.inner.columns()[index].column_type();
         let raw = index
             .try_get_raw::<RawColumn<'_>>(&self.inner)
             .map_err(map_tiberius_error)?;
@@ -1658,38 +1655,29 @@ impl MssqlRow {
             ));
         }
         match bound.without_mssql_type() {
-            SqlValue::String(expected) | SqlValue::PgKeysetString(expected) => {
-                if matches!(
-                    col_type,
-                    ColumnType::BigVarChar | ColumnType::BigChar | ColumnType::Text
-                ) {
-                    return Err(mismatch(
-                        "SQL Server non-Unicode VARCHAR/CHAR keyset column compares under a different collation than NVARCHAR cursor parameters",
-                    ));
-                }
-                match cell {
-                    ColumnData::String(Some(actual)) if actual.as_ref() == expected.as_str() => {
-                        Ok(())
-                    }
-                    ColumnData::String(Some(_)) => Err(mismatch(
-                        "decoded keyset string does not equal the stored SQL Server value",
-                    )),
-                    ColumnData::DateTime(_)
-                    | ColumnData::SmallDateTime(_)
-                    | ColumnData::DateTime2(_)
-                    | ColumnData::DateTimeOffset(_)
-                    | ColumnData::Date(_)
-                    | ColumnData::Time(_)
-                    | ColumnData::Guid(_) => Ok(()),
-                    _ => Err(mismatch(
-                        "stored SQL Server column type does not match text keyset cursor value",
-                    )),
-                }
-            }
+            SqlValue::String(expected) | SqlValue::PgKeysetString(expected) => match cell {
+                ColumnData::String(Some(actual)) if actual.as_ref() == expected.as_str() => Ok(()),
+                ColumnData::String(Some(_)) => Err(mismatch(
+                    "decoded keyset string does not equal the stored SQL Server value",
+                )),
+                ColumnData::DateTime(_)
+                | ColumnData::SmallDateTime(_)
+                | ColumnData::DateTime2(_)
+                | ColumnData::DateTimeOffset(_)
+                | ColumnData::Date(_)
+                | ColumnData::Time(_)
+                | ColumnData::Guid(_)
+                | ColumnData::Numeric(_) => Ok(()),
+                _ => Err(mismatch(
+                    "stored SQL Server column type does not match text keyset cursor value",
+                )),
+            },
             SqlValue::Bool(expected) => match cell {
                 ColumnData::Bit(Some(actual)) if actual == expected => Ok(()),
-                ColumnData::I32(Some(actual)) if *actual == i32::from(*expected) => Ok(()),
+                ColumnData::U8(Some(actual)) if *actual == u8::from(*expected) => Ok(()),
                 ColumnData::I16(Some(actual)) if *actual == i16::from(*expected) => Ok(()),
+                ColumnData::I32(Some(actual)) if *actual == i32::from(*expected) => Ok(()),
+                ColumnData::I64(Some(actual)) if *actual == i64::from(*expected) => Ok(()),
                 _ => Err(mismatch(
                     "stored SQL Server boolean value does not compare equal to its keyset cursor value",
                 )),
