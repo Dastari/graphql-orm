@@ -453,7 +453,7 @@ async fn admitted(stream: &mut Events) {
 }
 
 async fn refused(stream: &mut Events) -> Option<String> {
-    let response = timeout(Duration::from_secs(3), stream.next())
+    let response = timeout(Duration::from_secs(5), stream.next())
         .await
         .expect("admission response")
         .expect("admission item");

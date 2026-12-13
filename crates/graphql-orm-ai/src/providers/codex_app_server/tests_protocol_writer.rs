@@ -212,7 +212,7 @@ async fn codex_resolution_expires_while_waiting_for_the_writer_lock() {
     let queued_tx = queued.clone();
     // Give the turn plenty of time to enter `write_turn` and queue on the
     // writer lock before expiry, then hold the lock past the deadline.
-    let deadline = std::time::Instant::now() + Duration::from_millis(250);
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
     dispatch.resolved.as_mut().unwrap().deadline = deadline;
     let (result, ()) = tokio::join!(
         process.with_turn_dispatch(dispatch, |dispatch| async {

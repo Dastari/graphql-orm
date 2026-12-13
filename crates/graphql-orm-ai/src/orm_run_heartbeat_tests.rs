@@ -207,10 +207,19 @@ async fn exhausted_heartbeat_retries_leave_the_original_fence_unchanged() {
         .unwrap()
         .unwrap();
     let (writer, release) = hold_writer_until_released(&fixture).await;
+    let started = std::time::Instant::now();
     let result = fixture.runs.heartbeat(&fixture.lease).await;
+    let elapsed = started.elapsed();
     release.notify_one();
     writer.await.unwrap();
     assert!(matches!(result, Err(AiError::PersistenceFailed)));
+    // Each SQLite BEGIN IMMEDIATE attempt waits the 5 s busy timeout. With
+    // zero retries configured, the call must fail after one attempt rather than
+    // spending another 5 s busy timeout on an extra retry.
+    assert!(
+        elapsed < std::time::Duration::from_secs(9),
+        "retries=0 must not perform a second 5 s SQLite busy-timeout attempt, elapsed={elapsed:?}"
+    );
     let after = AiRunRecord::find_by_id(&fixture.database, &fixture.lease.run_id().0)
         .await
         .unwrap()

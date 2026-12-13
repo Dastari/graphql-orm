@@ -1107,10 +1107,13 @@ async fn uncommitted_concurrent_references_cannot_escape_authorization() {
                 }
                 #[cfg(feature = "sqlite")]
                 {
-                    // Yield so the competing BEGIN IMMEDIATE starts before commit.
-                    for _ in 0..8 {
-                        tokio::task::yield_now().await;
-                    }
+                    // SQLite has no pg_stat_activity lock-wait view and runs
+                    // writes on a blocking thread pool, so yielding cannot
+                    // ensure overlap. Keep a one-sided hold so the competing
+                    // BEGIN IMMEDIATE starts before the commit; a slower runner
+                    // only extends the hold within SQLite's 5 s busy timeout
+                    // and cannot cause a false failure.
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
                 }
                 tx.commit().await.unwrap();
                 pool.close().await;

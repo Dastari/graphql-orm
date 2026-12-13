@@ -292,7 +292,7 @@ async fn a_resolved_write_that_queued_for_the_writer_past_its_deadline_sends_the
     // deadline, encodes its resolved frame, and queues for the lock.
     let prompt = async {
         transport.entered.notified().await;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         let _ = deadline_tx.send(deadline);
         process
             .prompt_dispatch(

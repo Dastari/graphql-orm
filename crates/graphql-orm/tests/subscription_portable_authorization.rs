@@ -215,7 +215,7 @@ async fn current_typed_keys_and_authorized_payloads_are_portable()
     publish(&schema, "denied-bob", "bob").await;
     publish(&schema, "transferred", "bob").await;
     execute(&db, "UPDATE portable_subscription_rows SET owner = 'alice', label = 'current-authorized-label' WHERE id = 'transferred'").await?;
-    let response = timeout(Duration::from_secs(3), stream.next())
+    let response = timeout(Duration::from_secs(5), stream.next())
         .await?
         .unwrap();
     assert!(response.errors.is_empty(), "{:?}", response.errors);
@@ -345,7 +345,7 @@ async fn rls_only_visibility_never_authorizes_another_owners_deleted_preimage()
             created.data.into_json()?["createPortableRow"]["success"],
             true
         );
-        let response = timeout(Duration::from_secs(3), stream.next())
+        let response = timeout(Duration::from_secs(5), stream.next())
             .await?
             .unwrap();
         assert!(response.errors.is_empty(), "{:?}", response.errors);

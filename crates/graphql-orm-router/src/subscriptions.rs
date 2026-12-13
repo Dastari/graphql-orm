@@ -3405,15 +3405,15 @@ mod tests {
             PublicWsSink::new(io.get_ref(), ntex_ws::Codec::new())
         };
 
-        // Failed connect against an unbound loopback port must clean up the token map.
-        // Use a dedicated loopback address on Linux so parallel tests binding
-        // 127.0.0.1:0 cannot reuse the freed port before `connect_internal`.
-        let closed_port = {
-            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::new(127, 0, 1, 3), 0))
-                .or_else(|_| std::net::TcpListener::bind("127.0.0.1:0"))
-                .unwrap();
-            listener.local_addr().unwrap()
+        // Failed connect against a bound-but-not-listening loopback socket must
+        // clean up the token map. Holding the socket reserves the port so no
+        // parallel test can reuse it while refusing every connection attempt.
+        let _closed_socket = {
+            let socket = hive_router::tokio::net::TcpSocket::new_v4().unwrap();
+            socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            socket
         };
+        let closed_port = _closed_socket.local_addr().unwrap();
         let failing_gateway = SubscriptionGateway::new(
             SubscriptionConfig::default().with_connection_init_timeout(Duration::from_millis(200)),
             Arc::new(UnusedAuthentication),
@@ -4008,7 +4008,7 @@ mod tests {
         struct PushAuthProvider {
             generation: std::sync::atomic::AtomicU64,
             changes: hive_router::tokio::sync::watch::Sender<u64>,
-            watching: Arc<hive_router::tokio::sync::Notify>,
+            watch_enters: hive_router::tokio::sync::watch::Sender<usize>,
         }
 
         impl AuthenticationProvider for PushAuthProvider {
@@ -4029,9 +4029,9 @@ mod tests {
 
             fn wait_for_authority_change(&self) -> Option<futures::future::BoxFuture<'_, ()>> {
                 let mut rx = self.changes.subscribe();
-                let watching = self.watching.clone();
+                let watch_enters = self.watch_enters.clone();
                 Some(Box::pin(async move {
-                    watching.notify_one();
+                    watch_enters.send_modify(|count| *count += 1);
                     let _ = rx.changed().await;
                 }))
             }
@@ -4045,11 +4045,11 @@ mod tests {
 
         runtime.block_on(async {
             let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
-            let watching = Arc::new(hive_router::tokio::sync::Notify::new());
+            let (watch_enters, mut watch_rx) = hive_router::tokio::sync::watch::channel(0_usize);
             let provider = Arc::new(PushAuthProvider {
                 generation: std::sync::atomic::AtomicU64::new(1),
                 changes,
-                watching: watching.clone(),
+                watch_enters,
             });
             let gateway = SubscriptionGateway::new(
                 SubscriptionConfig::default(),
@@ -4070,9 +4070,13 @@ mod tests {
             assert!(gateway.authority_watch_started());
 
             // Wait until the monitor has entered its select! wait on push changes.
-            hive_router::tokio::time::timeout(Duration::from_secs(5), watching.notified())
-                .await
-                .expect("monitor should enter push wait");
+            hive_router::tokio::time::timeout(
+                Duration::from_secs(5),
+                watch_rx.wait_for(|&count| count >= 1),
+            )
+            .await
+            .expect("monitor should enter push wait")
+            .expect("watch_enters channel must stay open");
             let started = hive_router::tokio::time::Instant::now();
             provider.generation.store(2, Ordering::Release);
             provider.changes.send_modify(|n| *n += 1);
@@ -4099,11 +4103,18 @@ mod tests {
                 .expect("monitor must not panic");
             assert!(!gateway.authority_watch_started());
 
+            // Record the watch-enter count after the first monitor exits so the
+            // second phase waits for the restarted monitor's own push registration.
+            let before_restart = *watch_rx.borrow_and_update();
             let mut rx4 = gateway.subscribe_authority_watch();
             assert!(gateway.authority_watch_started());
-            hive_router::tokio::time::timeout(Duration::from_secs(5), watching.notified())
-                .await
-                .expect("monitor should enter push wait");
+            hive_router::tokio::time::timeout(
+                Duration::from_secs(5),
+                watch_rx.wait_for(|&count| count > before_restart),
+            )
+            .await
+            .expect("restarted monitor should enter push wait")
+            .expect("watch_enters channel must stay open");
             let started = hive_router::tokio::time::Instant::now();
             provider.generation.store(3, Ordering::Release);
             provider.changes.send_modify(|n| *n += 1);

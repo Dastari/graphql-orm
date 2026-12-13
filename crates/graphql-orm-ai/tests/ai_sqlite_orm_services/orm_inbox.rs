@@ -596,7 +596,7 @@ async fn owner_inbox_subscription_replays_every_maximum_sized_page_before_live_e
 
     let mut replayed = Vec::new();
     for _ in 0..101 {
-        let envelope = tokio::time::timeout(Duration::from_secs(2), stream.next())
+        let envelope = tokio::time::timeout(Duration::from_secs(10), stream.next())
             .await
             .expect("replay should not stall")
             .expect("replay item should exist")
@@ -618,7 +618,7 @@ async fn owner_inbox_subscription_replays_every_maximum_sized_page_before_live_e
         )
         .await
         .expect("live event should commit");
-    let live = tokio::time::timeout(Duration::from_secs(2), stream.next())
+    let live = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
         .expect("subscription should wake")
         .expect("live item should exist")

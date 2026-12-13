@@ -16,10 +16,21 @@ const MAX_STREAMING_PEAK_GROWTH_BYTES: u64 = 48 * 1024 * 1024;
 pub(super) async fn run_child() {
     let public_listener = bind_public_child_listener();
     let public_address = public_listener.local_addr().unwrap();
-    let admin_listener = TcpListener::bind(std::net::SocketAddr::from(([127, 0, 1, 5], 0)))
-        .or_else(|_| TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0))))
-        .expect("owned admin listener");
-    let admin_address = admin_listener.local_addr().unwrap();
+    // Keep a bound-but-not-listening SO_REUSEADDR socket alive so ephemeral
+    // 127.0.0.1:0 binds in parallel tests cannot take the admin port while the
+    // router binds and listens on it.
+    let _admin_reservation = {
+        let socket =
+            hive_router::tokio::net::TcpSocket::new_v4().expect("admin reservation socket");
+        socket
+            .set_reuseaddr(true)
+            .expect("admin reservation SO_REUSEADDR");
+        socket
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("owned admin reservation");
+        socket
+    };
+    let admin_address = _admin_reservation.local_addr().unwrap();
     let bytes = env::var(BYTES_ENDPOINT_ENV).expect("byte upstream endpoint");
     let down = env::var(DOWN_ENDPOINT_ENV).expect("unreachable endpoint");
     let products = StaticSubgraph::new(
@@ -66,7 +77,7 @@ pub(super) async fn run_child() {
         )
         .with_byte_route(
             ByteRoute::new("/slow", format!("{bytes}/files"))
-                .with_idle_timeout(Duration::from_millis(300))
+                .with_idle_timeout(Duration::from_secs(2))
                 .with_max_duration(Duration::from_secs(4)),
         )
         .with_byte_route(
@@ -87,7 +98,6 @@ pub(super) async fn run_child() {
         .prepare()
         .await
         .expect("byte route router should prepare");
-    drop(admin_listener);
     report_bound_listener("public", public_address);
     report_bound_listener("admin", admin_address);
     prepared

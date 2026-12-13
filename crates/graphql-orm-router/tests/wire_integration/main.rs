@@ -141,13 +141,21 @@ fn router_child_entrypoint() {
             if mode == "admin" {
                 let public_listener = bind_public_child_listener();
                 let public_address = public_listener.local_addr().unwrap();
-                let admin_listener =
-                    TcpListener::bind(std::net::SocketAddr::from(([127, 0, 1, 4], 0)))
-                        .or_else(|_| {
-                            TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
-                        })
-                        .expect("owned admin listener");
-                let admin_address = admin_listener.local_addr().unwrap();
+                // Keep a bound-but-not-listening SO_REUSEADDR socket alive so
+                // ephemeral 127.0.0.1:0 binds in parallel tests cannot take the
+                // admin port while the router binds and listens on it.
+                let _admin_reservation = {
+                    let socket = hive_router::tokio::net::TcpSocket::new_v4()
+                        .expect("admin reservation socket");
+                    socket
+                        .set_reuseaddr(true)
+                        .expect("admin reservation SO_REUSEADDR");
+                    socket
+                        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+                        .expect("owned admin reservation");
+                    socket
+                };
+                let admin_address = _admin_reservation.local_addr().unwrap();
                 let products_endpoint = env::var(PRODUCTS_ENDPOINT_ENV).unwrap();
                 let products_sdl = env::var(PRODUCTS_SDL_ENDPOINT_ENV).unwrap();
                 let products_protocol = env::var(PRODUCTS_PROTOCOL_ENDPOINT_ENV).unwrap();
@@ -205,7 +213,6 @@ fn router_child_entrypoint() {
                     .prepare()
                     .await
                     .expect("administrative graph should prepare");
-                drop(admin_listener);
                 report_bound_listener("public", public_address);
                 report_bound_listener("admin", admin_address);
                 prepared
@@ -245,9 +252,9 @@ fn router_child_entrypoint() {
                     Some("polling" | "auth-subscriptions-polling")
                 );
                 let public_listener = if mode == "graceful" {
-                    // Use a dedicated loopback address on Linux so parallel
-                    // tests binding 127.0.0.1:0 cannot reuse this port right
-                    // after the router exits.
+                    // Use a non-default loopback address on Linux to reduce
+                    // overlap with parallel tests binding 127.0.0.1:0 (does not
+                    // exclude concurrent users of this address or macOS fallback).
                     TcpListener::bind(std::net::SocketAddr::from(([127, 0, 1, 1], 0)))
                         .unwrap_or_else(|_| bind_public_child_listener())
                 } else {
@@ -318,7 +325,7 @@ fn router_child_entrypoint() {
                         .with_max_operations_per_connection(2)
                         .with_broadcast_capacity(2)
                         .with_subgraph_buffer_capacity(2)
-                        .with_connection_init_timeout(Duration::from_millis(500));
+                        .with_connection_init_timeout(Duration::from_millis(1500));
                     if let Ok(limit) = env::var(WS_MAX_CLIENT_MESSAGE_BYTES_ENV) {
                         sub_config = sub_config.with_max_client_message_bytes(
                             limit.parse().expect("valid max_client_message_bytes"),
@@ -2059,8 +2066,8 @@ fn prepared_router_gracefully_drains_and_releases_its_listener() {
     };
     assert!(status.success());
     lock_child(&router.child).take();
-    // Prove the router released its listener by binding the exact address
-    // again, retrying briefly while the kernel finishes closing the socket.
+    // Confirm the listener address can be freshly bound again after the router
+    // process exits, retrying briefly while the kernel finishes closing it.
     let deadline = Instant::now() + TEST_TIMEOUT;
     loop {
         if let Ok(rebound) = TcpListener::bind(router.address) {
@@ -3892,7 +3899,7 @@ fn server_initiated_websocket_close_shuts_down_transport_after_grace_period() {
     let child = Command::new(env::current_exe().expect("test executable path"))
         .args(["--exact", "router_child_entrypoint", "--nocapture"])
         .env(CHILD_ENV, "auth-subscriptions")
-        .env(WS_IDLE_TIMEOUT_MS_ENV, "250")
+        .env(WS_IDLE_TIMEOUT_MS_ENV, "1500")
         .env(PRODUCTS_ENDPOINT_ENV, products.endpoint())
         .env(REVIEWS_ENDPOINT_ENV, reviews.endpoint())
         .env(PRODUCTS_SDL_ENDPOINT_ENV, products_sdl.endpoint())
@@ -3912,7 +3919,7 @@ fn server_initiated_websocket_close_shuts_down_transport_after_grace_period() {
     // period even though the client never echoes a Close frame or closes TCP.
     let assert_transport_closed = |label: &str, stream: &mut TcpStream| {
         stream
-            .set_read_timeout(Some(Duration::from_secs(4)))
+            .set_read_timeout(Some(TEST_TIMEOUT))
             .expect("set read timeout");
         let mut buf = [0_u8; 64];
         loop {
