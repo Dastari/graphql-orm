@@ -476,8 +476,9 @@ Server container: keyset pages against a fully null-ranked reference, cursors
 issued by an earlier version, rows deleted between pages, `NULL` in a column
 declared `NOT NULL`, the single statement of a page without a cursor, the existence
 query of a page with one, row-level security on PostgreSQL, the exact SQL difference,
-and the plan and rows read that a matching index gives for first and deep pages. The
-three backend lanes include the same test binary.
+the plan and rows read that a matching index gives for first and deep pages, and on
+PostgreSQL the plan of the `NULL` search in text order. The three backend lanes include
+the same test binary.
 
 `scripts/run-owned-database-lanes.sh unique-index-preflight` runs the conditional
 unique-index regressions on SQLite and test-owned PostgreSQL: a newly added

@@ -2211,8 +2211,11 @@ pub(crate) fn unreached_null_predicate(
     row: Option<&str>,
 ) -> Option<String> {
     let first = order.first()?;
+    // Without the collation of the order, which `IS NULL` does not depend on:
+    // PostgreSQL 17 drops the test for a `NOT NULL` column only when it names the
+    // column alone.
     (!first.field.nullable() && nulls_natively_last(backend, first))
-        .then(|| format!("{} IS NULL", ordered_column(backend, &first.field, row)))
+        .then(|| format!("{} IS NULL", runtime_column(backend, &first.field, row)))
 }
 
 fn nulls_natively_last(backend: DatabaseBackend, term: &RuntimeEffectiveOrderTerm) -> bool {
