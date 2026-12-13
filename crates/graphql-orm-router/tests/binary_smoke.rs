@@ -31,15 +31,40 @@ use jsonwebtoken::{
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 
+#[path = "fixtures/ordinary_operations.rs"]
+mod ordinary_operations;
+
 const TIMEOUT: Duration = Duration::from_secs(10);
 const SDL: &str = r#"
-    type Query { hello: String! slot(site: String!, name: String!, key: SlotKeyInput): Slot }
+    type Query {
+        hello: String! slot(site: String!, name: String!, key: SlotKeyInput): Slot
+        item: Item items: ItemConnection
+    }
     type Slot @key(fields: "site name") { site: String! name: String! }
     input SlotKeyInput { site: String! name: String! }
     enum SlotOrder { SITE NAME }
     interface SlotIdentity { site: String! name: String! }
     type SlotChange { cursor: String started: Boolean! }
-    type Subscription { tick: String! ended: String! slotChanged(after: String): SlotChange! }
+    interface Item { id: ID title: String related: Item owner: User meta: Meta }
+    interface Named { name: String related: Item }
+    type Book implements Item & Named {
+        id: ID title: String name: String related: Item owner: User meta: Meta
+        field0: String field1: String field2: String field3: String field4: String
+        field5: String field6: String field7: String field8: String field9: String
+    }
+    type Film implements Item & Named {
+        id: ID title: String name: String related: Item owner: User meta: Meta
+    }
+    type Song implements Item & Named {
+        id: ID title: String name: String related: Item owner: User meta: Meta
+    }
+    type User { id: ID name: String email: String avatar(size: Int): Image }
+    type Image { url: String width: Int height: Int }
+    type Meta { createdAt: String updatedAt: String }
+    type ItemConnection { edges: [ItemEdge] pageInfo: PageInfo }
+    type ItemEdge { cursor: String node: Item }
+    type PageInfo { hasNextPage: Boolean endCursor: String }
+    type Subscription { itemChanged: Item tick: String! ended: String! slotChanged(after: String): SlotChange! }
 "#;
 const RSA_PRIVATE_KEY: &str = include_str!("fixtures/test-rsa-private.pem");
 const TOKEN_ISSUER: &str = "https://binary-smoke.test";
@@ -202,7 +227,7 @@ fn executable_routes_http_and_websocket_then_handles_sigterm() {
         ["SITE", "NAME"]
     );
     let fields = &body["data"]["root"]["fields"];
-    assert_eq!(names(fields), ["hello", "slot"]);
+    assert_eq!(names(fields), ["hello", "slot", "item", "items"]);
     assert_eq!(names(&fields[1]["args"]), ["site", "name", "key"]);
 
     let mut websocket = TestWebSocket::connect(router_address);
@@ -493,6 +518,24 @@ fn descriptor_document(address: SocketAddr) -> Vec<u8> {
             },
             OperationDescriptor {
                 root_type: RootOperationType::Query,
+                field_name: "item".to_owned(),
+                arguments: Vec::<ArgumentDescriptor>::new(),
+                authorization: AuthorizationRequirement::Public,
+            },
+            OperationDescriptor {
+                root_type: RootOperationType::Query,
+                field_name: "items".to_owned(),
+                arguments: Vec::<ArgumentDescriptor>::new(),
+                authorization: AuthorizationRequirement::Public,
+            },
+            OperationDescriptor {
+                root_type: RootOperationType::Subscription,
+                field_name: "itemChanged".to_owned(),
+                arguments: Vec::<ArgumentDescriptor>::new(),
+                authorization: AuthorizationRequirement::Authenticated,
+            },
+            OperationDescriptor {
+                root_type: RootOperationType::Query,
                 field_name: "slot".to_owned(),
                 arguments: [
                     ("site", "String!", true),
@@ -568,6 +611,7 @@ fn decode_chunked(mut input: &[u8]) -> std::io::Result<Vec<u8>> {
 
 struct FixtureSubgraph {
     address: SocketAddr,
+    graphql_requests: Arc<AtomicUsize>,
     stopping: Arc<AtomicBool>,
     /// Dropping it answers the held first GraphQL request.
     release_held: Option<mpsc::Sender<()>>,
@@ -599,6 +643,7 @@ impl FixtureSubgraph {
         });
         Self {
             address,
+            graphql_requests,
             stopping,
             release_held: Some(release_held),
             thread: Some(thread),
@@ -607,6 +652,14 @@ impl FixtureSubgraph {
 
     fn origin(&self) -> String {
         format!("http://{}", self.address)
+    }
+
+    fn wait_for_graphql_request(&self) {
+        let started = Instant::now();
+        while self.graphql_requests.load(Ordering::Acquire) == 0 {
+            assert!(started.elapsed() < TIMEOUT, "no GraphQL request arrived");
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -688,8 +741,16 @@ fn read_http_head(stream: &mut TcpStream) -> std::io::Result<String> {
         }
         bytes.extend_from_slice(&buffer[..read]);
         if let Some(boundary) = bytes.windows(4).position(|value| value == b"\r\n\r\n") {
-            return String::from_utf8(bytes[..boundary].to_vec())
-                .map_err(|_| std::io::Error::other("HTTP head is not UTF-8"));
+            let head = String::from_utf8(bytes[..boundary].to_vec())
+                .map_err(|_| std::io::Error::other("HTTP head is not UTF-8"))?;
+            // Read the body too. Closing a socket with unread data resets it, and
+            // the client can then lose the answer.
+            let length = header_value(&head, "content-length")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(0);
+            let unread = (boundary + 4 + length).saturating_sub(bytes.len());
+            std::io::copy(&mut stream.take(unread as u64), &mut std::io::sink())?;
+            return Ok(head);
         }
         if bytes.len() > 64 * 1024 {
             return Err(std::io::Error::other("HTTP head is too large"));
@@ -966,6 +1027,174 @@ fn read_websocket_frame(
         }
     }
     Ok((header[0] & 0x0f, payload))
+}
+
+#[test]
+fn executable_refuses_websocket_operations_beyond_the_document_limits() {
+    let subgraph = FixtureSubgraph::start();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let origin = subgraph.origin();
+    let config = TemporaryConfig::new(
+        json!({
+            "listener": "127.0.0.1:0",
+            "graphqlPath": "/graphql",
+            "authentication": {
+                "jwksUrl": format!("{origin}/jwks"),
+                "issuer": TOKEN_ISSUER,
+                "audiences": [TOKEN_AUDIENCE],
+                "allowInsecureLoopbackJwks": true
+            },
+            "subgraphs": [{
+                "name": "hello",
+                "graphqlUrl": format!("{origin}/graphql"),
+                "sdlUrl": format!("{origin}/sdl"),
+                "protocolUrl": format!("{origin}/.well-known/graphql-router")
+            }],
+            "refusalOutcome": true,
+            "subscriptions": {}
+        })
+        .to_string(),
+    );
+    let child = Command::new(env!("CARGO_BIN_EXE_graphql-orm-router"))
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(listener)))
+        .arg("--listen-stdin")
+        .arg("--config")
+        .arg(config.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("router executable should start");
+    let mut child = KillOnDrop(child);
+    wait_until_ready(address, &mut child.0);
+
+    let mut websocket = TestWebSocket::connect(address);
+    websocket.send_json(&json!({
+        "type": "connection_init",
+        "payload": {"authorization": format!("Bearer {}", bearer_token())}
+    }));
+    assert_eq!(websocket.next_json()["type"], "connection_ack");
+    // Every object type gets its own copy of a fragment on an interface.
+    let related = |levels: usize, fields: &str| {
+        (0..levels).fold(format!("{{ {fields} }}"), |inner, _| {
+            format!("{{ ... on Named {{ related {inner} }} }}")
+        })
+    };
+    let size = "GraphQL operation exceeds the size limit for expanded fragments";
+    let fields = "GraphQL operation exceeds the configured field limit";
+    let limit = "OPERATION_LIMIT_EXCEEDED";
+    for (query, message, code) in [
+        (
+            "subscription { ...A } fragment A on Subscription { ...B } \
+             fragment B on Subscription { ...A }"
+                .to_owned(),
+            "GraphQL fragments must not spread themselves",
+            "GRAPHQL_VALIDATION_FAILED",
+        ),
+        (
+            format!(
+                "subscription {{ {} }} fragment F on Subscription {{ {} }}",
+                "...F ".repeat(3_000),
+                "tick ".repeat(40)
+            ),
+            size,
+            limit,
+        ),
+        (
+            format!("subscription {{ {} }}", "tick ".repeat(1_000)),
+            "GraphQL operation exceeds the limit for overlapping selections",
+            limit,
+        ),
+        (
+            format!("subscription {{ {} }}", "a: tick a: ended ".repeat(150)),
+            "GraphQL document exceeds the limit for conflicting selections",
+            limit,
+        ),
+        (format!("{{ item {} }}", related(7, "id")), fields, limit),
+        (
+            format!("subscription {{ itemChanged {} }}", related(7, "id")),
+            fields,
+            limit,
+        ),
+        (
+            format!(
+                "{{ item {} }}",
+                related(4, &"... on Book { id } ".repeat(600))
+            ),
+            size,
+            limit,
+        ),
+        (
+            format!(
+                "{{ {} }}",
+                (0..500)
+                    .map(|index| format!("a{index}: hello "))
+                    .collect::<String>()
+            ),
+            fields,
+            limit,
+        ),
+    ] {
+        websocket.send_json(&json!({
+            "id": "refused", "type": "subscribe", "payload": {"query": query}
+        }));
+        let refused = websocket.next_json();
+        assert_eq!(
+            refused,
+            json!({"id": "refused", "type": "error", "payload": [{
+                "message": message, "extensions": {"code": code, "outcome": "refused"}
+            }]})
+        );
+        // The connection and the router keep working.
+        websocket.send_json(&json!({
+            "id": "next", "type": "subscribe",
+            "payload": {
+                "query": "subscription { ...T ...T } fragment T on Subscription { tick }"
+            }
+        }));
+        let event = websocket.next_json();
+        assert_eq!(event["id"], "next", "{event}");
+        assert_eq!(event["payload"]["data"]["tick"], "world", "{event}");
+        while websocket.next_json()["type"] != "complete" {}
+    }
+
+    // Ordinary operations that are large or reuse fragments are forwarded.
+    let wait_for_data = |websocket: &mut TestWebSocket| {
+        let result = websocket.next_json();
+        assert_eq!(result["type"], "next", "{result}");
+        assert!(result["payload"]["errors"].is_null(), "{result}");
+        while websocket.next_json()["type"] != "complete" {}
+    };
+    // The fixture holds its first answer, so take that one here.
+    let mut held = TcpStream::connect(subgraph.address).unwrap();
+    held.write_all(b"POST /graphql HTTP/1.1\r\n\r\n").unwrap();
+    subgraph.wait_for_graphql_request();
+    for (query, name) in [
+        (ordinary_operations::screen(6, 10, "items"), None),
+        (
+            format!(
+                "query Small {{ hello }} query Large {{ item {} }}",
+                related(7, "id")
+            ),
+            Some("Small"),
+        ),
+    ] {
+        websocket.send_json(&json!({
+            "id": "ordinary", "type": "subscribe",
+            "payload": {"query": query, "operationName": name}
+        }));
+        wait_for_data(&mut websocket);
+    }
+}
+
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        // The child may have exited already.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 struct TemporaryConfig {
