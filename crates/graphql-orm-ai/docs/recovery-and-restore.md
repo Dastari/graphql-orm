@@ -80,6 +80,113 @@ tables, and do not put a row policy that hides AI rows on its handle.
 
 On SQL Server, a wait whose linked row really was removed stays open, and its
 worker keeps reporting it, until the run is cancelled or the approval expires.
+Owner run cancellation (`OrmAiRunCancellationService::request_cancellation`)
+closes the run and every linked row it can read even when an approval, step,
+tool call, budget reservation, latest checkpoint, or attempt row is missing or
+hidden, recording each skipped row in an `ai.run.cancel.linked_row_missing`
+audit event. If a hidden row later becomes visible again, the cancelled run
+still refuses any approval decision, approved-handoff claim, or approval
+consumption.
+
+## Sessions whose owner differs from a run
+
+Automatic reconciliation and session retention refuse whenever a session's
+`owner_principal_kind` or `owner_subject` disagrees with a readable
+`principal_reference` on one of its runs, or with one of its approvals or inbox
+events. That disagreement is never resolved automatically: retention counts the
+session in `sessions_failed`, logs a `WARN` event with `session_id` (and without
+content, principal data, or tokens), and continues with the rest of the page.
+
+To find affected sessions on **SQLite**:
+
+```sql
+SELECT DISTINCT s.id AS session_id
+FROM graphql_orm_ai_sessions s
+LEFT JOIN graphql_orm_ai_runs r ON r.session_id = s.id
+LEFT JOIN graphql_orm_ai_inbox_events i ON i.session_id = s.id
+LEFT JOIN graphql_orm_ai_approvals a ON a.session_id = s.id
+WHERE s.state IN ('active', 'archived', 'deleting')
+  AND (
+    (r.id IS NOT NULL
+      AND json_valid(r.principal_reference)
+      AND json_type(r.principal_reference) = 'object'
+      AND json_extract(r.principal_reference, '$.subject') IS NOT NULL
+      AND (
+        json_extract(r.principal_reference, '$.subject') <> s.owner_subject
+        OR (
+          CASE json_extract(r.principal_reference, '$.kind.kind')
+            WHEN 'user_session' THEN 'user'
+            WHEN 'api_token' THEN 'api_token:' || json_extract(r.principal_reference, '$.kind.principal_kind')
+            ELSE NULL
+          END
+        ) <> s.owner_principal_kind
+      ))
+    OR (i.id IS NOT NULL
+      AND (i.principal_subject <> s.owner_subject
+        OR i.principal_kind <> s.owner_principal_kind))
+    OR (a.id IS NOT NULL
+      AND a.principal_subject <> s.owner_subject)
+  );
+```
+
+To find affected sessions on **PostgreSQL**:
+
+```sql
+SELECT DISTINCT s.id AS session_id
+FROM graphql_orm_ai_sessions s
+LEFT JOIN graphql_orm_ai_runs r ON r.session_id = s.id
+LEFT JOIN graphql_orm_ai_inbox_events i ON i.session_id = s.id
+LEFT JOIN graphql_orm_ai_approvals a ON a.session_id = s.id
+WHERE s.state IN ('active', 'archived', 'deleting')
+  AND (
+    (r.id IS NOT NULL
+      AND jsonb_typeof(r.principal_reference) = 'object'
+      AND r.principal_reference->>'subject' IS NOT NULL
+      AND (
+        r.principal_reference->>'subject' <> s.owner_subject
+        OR (
+          CASE r.principal_reference->'kind'->>'kind'
+            WHEN 'user_session' THEN 'user'
+            WHEN 'api_token' THEN 'api_token:' || (r.principal_reference->'kind'->>'principal_kind')
+            ELSE NULL
+          END
+        ) <> s.owner_principal_kind
+      ))
+    OR (i.id IS NOT NULL
+      AND (i.principal_subject <> s.owner_subject
+        OR i.principal_kind <> s.owner_principal_kind))
+    OR (a.id IS NOT NULL
+      AND a.principal_subject <> s.owner_subject)
+  );
+```
+
+To settle an affected session after taking a full backup:
+
+1. Inspect the session row and its linked runs, approvals, and inbox events to
+   confirm why ownership drifted and verify that all runs, approvals, and inbox
+   events for that `session_id` belong to one rightful owner
+   (`<verified_owner_principal_kind>`, `<verified_owner_subject>`). If rows
+   belong to two different principals, do not overwrite ownership in place;
+   review both principals' records before deciding how to settle the session.
+2. When the session row drifted from the single verified owner recorded on its
+   runs, approvals, and inbox events, restore the session owner with this
+   idempotent statement (supported on SQLite and PostgreSQL):
+
+```sql
+UPDATE graphql_orm_ai_sessions
+SET owner_principal_kind = '<verified_owner_principal_kind>',
+    owner_subject = '<verified_owner_subject>',
+    row_version = row_version + 1
+WHERE id = '<session_id>'
+  AND state IN ('active', 'archived', 'deleting')
+  AND (owner_principal_kind <> '<verified_owner_principal_kind>'
+    OR owner_subject <> '<verified_owner_subject>');
+```
+
+3. Run ordinary wait reconciliation (`OrmAiApprovalWaitReconciliationService::reconcile_waits`)
+   followed by session retention (`OrmAiSessionRetentionService::prune_session_content`).
+   Once ownership agrees, any open wait on a deleting session closes and
+   retention purges the session to `deleted`.
 
 ## Privileged uncertain-effect recovery contract
 

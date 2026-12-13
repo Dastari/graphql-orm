@@ -143,6 +143,22 @@ impl OrmAiSubscriptionWaitService {
         {
             return Err(AiError::Conflict);
         }
+        if session.state == "deleting" && session.deleted_at.is_some() {
+            if session.owner_principal_kind != waiter.owner_principal_kind
+                || session.owner_subject != waiter.owner_subject
+            {
+                return Err(AiError::PersistenceFailed);
+            }
+            if let Ok(reference) =
+                serde_json::from_value::<PrincipalReference>(waiter.principal_reference.clone())
+                && (crate::orm_support::reference_principal_kind(&reference)
+                    != session.owner_principal_kind
+                    || reference.subject != session.owner_subject)
+            {
+                return Err(AiError::PersistenceFailed);
+            }
+            return Err(AiError::NotFound);
+        }
         let principal_reference: PrincipalReference =
             serde_json::from_value(waiter.principal_reference.clone())
                 .map_err(|_| AiError::PersistenceFailed)?;

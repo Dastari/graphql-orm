@@ -25,6 +25,7 @@ pub(in crate::orm_session_retention::prune) async fn purge_tool_and_approval_pay
     limits: &PruneLimits,
     now: i64,
     mode: Option<ToolPayloadRetentionMode>,
+    filtering_excluded: bool,
 ) -> Result<ToolPayloadPurgeOutcome, OrmPublicError> {
     let mut outcome = ToolPayloadPurgeOutcome::default();
 
@@ -38,6 +39,7 @@ pub(in crate::orm_session_retention::prune) async fn purge_tool_and_approval_pay
                 tx,
                 target.session.id,
                 tool_payload_retention_mode,
+                filtering_excluded,
                 &collected.calls,
                 &collected.approvals,
                 &collected.eligible_call_ids,

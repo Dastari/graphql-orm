@@ -10,6 +10,18 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.409.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) fixes
+four remaining cases where a deleted AI session could not be purged or a run
+could not be closed. Any non-completed run closure now closes still-open tool
+calls and steps as `recovery_required` so worker crashes and invalid approval
+waits no longer block retention (#1529); owner cancellation closes the run and
+every readable linked row even when a linked row is missing or hidden, auditing
+each skipped row (#1530); waits of a deleting session close even when
+`principal_reference` cannot be decoded while active and archived sessions stay
+open (#1531); and owner-mismatched sessions keep refusing automatically while
+logging `session_id` and documenting operator detection and settlement (#1532).
+See the [migration guide](MIGRATION.md#04080-to-04090-deleted-session-purge-and-run-closure-1529-1530-1531-1532).
+
 AI 0.408.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) lets a
 deleted session be purged while its run waits. An approval wait of a deleting
 session closes even when the owner can no longer be resolved (#1523), and a

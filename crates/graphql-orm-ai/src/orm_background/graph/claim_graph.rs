@@ -35,7 +35,7 @@ pub(in crate::orm_background) fn validate_claim_graph(
     claim: &AiOpenAiBackgroundReconciliationClaim,
     graph: &BackgroundClaimGraph,
 ) -> Result<(), OrmPublicError> {
-    if graph.principal_reference != claim.principal_reference
+    if graph.principal_reference.as_ref() != Some(&claim.principal_reference)
         || graph.scope_kind != claim.scope_kind
         || graph.scope_id != claim.scope_id
         || graph.tenant_id != claim.tenant_id
@@ -48,7 +48,7 @@ pub(in crate::orm_background) fn validate_claim_graph(
 }
 
 pub(in crate::orm_background) struct BackgroundClaimGraph {
-    principal_reference: PrincipalReference,
+    principal_reference: Option<PrincipalReference>,
     pub(in crate::orm_background) attempt_worker_id: String,
     scope_kind: String,
     scope_id: String,
@@ -65,21 +65,25 @@ pub(in crate::orm_background) async fn load_background_claim_graph(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     submission: &AiProviderBackgroundSubmissionRecord,
 ) -> Result<BackgroundClaimGraph, OrmPublicError> {
-    load_graph(tx, submission, |session| {
-        session.state == "active" && session.deleted_at.is_none()
-    })
+    load_graph(
+        tx,
+        submission,
+        |session| session.state == "active" && session.deleted_at.is_none(),
+        false,
+    )
     .await
 }
 
 /// [`load_background_claim_graph`] for closing `submission` after its
 /// deadline, with the same checks except that the session may also be archived
-/// or being deleted. Its run must still close: retention keeps the content of
-/// a deleted session while one of its runs is open.
+/// or being deleted (and a deleting session may carry an unreadable stored
+/// principal reference). Its run must still close: retention keeps the content
+/// of a deleted session while one of its runs is open.
 pub(in crate::orm_background) async fn load_expired_background_graph(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     submission: &AiProviderBackgroundSubmissionRecord,
 ) -> Result<BackgroundClaimGraph, OrmPublicError> {
-    load_graph(tx, submission, session_accepts_terminal_event).await
+    load_graph(tx, submission, session_accepts_terminal_event, true).await
 }
 
 /// Takes the only row of a lookup by unique ID.
@@ -96,20 +100,25 @@ async fn load_graph(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     submission: &AiProviderBackgroundSubmissionRecord,
     session_is_usable: fn(&AiSessionRecord) -> bool,
+    allow_unreadable_deleting_reference: bool,
 ) -> Result<BackgroundClaimGraph, OrmPublicError> {
     let run = tx
         .find_by_id::<AiRunRecord>(&submission.run_id)
         .await
         .map_err(OrmPublicError::from)?
         .ok_or_else(submission_link_missing)?;
-    let principal_reference: PrincipalReference =
-        serde_json::from_value(run.principal_reference.clone())
-            .map_err(|_| submission_invalid())?;
     let session = tx
         .find_by_id::<AiSessionRecord>(&submission.session_id)
         .await
         .map_err(OrmPublicError::from)?
         .ok_or_else(submission_link_missing)?;
+    let deleting = session.state == "deleting" && session.deleted_at.is_some();
+    let principal_reference: Option<PrincipalReference> =
+        match serde_json::from_value(run.principal_reference.clone()) {
+            Ok(reference) => Some(reference),
+            Err(_) if allow_unreadable_deleting_reference && deleting => None,
+            Err(_) => return Err(submission_invalid()),
+        };
     let attempts = tx
         .query::<AiRunAttemptRecord>()
         .filter(AiRunAttemptRecordWhereInput {
@@ -179,12 +188,28 @@ async fn load_graph(
         .fetch_all()
         .await
         .map_err(OrmPublicError::from)?;
-    let expected_principal_kind = match &principal_reference.kind {
-        PrincipalReferenceKind::UserSession => "user".to_owned(),
-        PrincipalReferenceKind::ApiToken { principal_kind } => {
-            format!("api_token:{principal_kind}")
+    let owner_matches_reference = match principal_reference.as_ref() {
+        Some(reference) => {
+            let expected_principal_kind = match &reference.kind {
+                PrincipalReferenceKind::UserSession => "user".to_owned(),
+                PrincipalReferenceKind::ApiToken { principal_kind } => {
+                    format!("api_token:{principal_kind}")
+                }
+            };
+            session.owner_principal_kind == expected_principal_kind
+                && session.owner_subject == reference.subject
+                && reference
+                    .tenant_id
+                    .as_ref()
+                    .is_none_or(|tenant_id| session.tenant_id.as_ref() == Some(tenant_id))
         }
+        None => allow_unreadable_deleting_reference && deleting,
     };
+    let expected_subject = principal_reference
+        .as_ref()
+        .map_or(session.owner_subject.as_str(), |reference| {
+            reference.subject.as_str()
+        });
     if run.id != submission.run_id
         || run.session_id != submission.session_id
         || run.state != AiRunState::WaitingProvider.as_str()
@@ -199,15 +224,10 @@ async fn load_graph(
         || run.row_version < 0
         || session.id != submission.session_id
         || !session_is_usable(&session)
-        || session.owner_principal_kind != expected_principal_kind
-        || session.owner_subject != principal_reference.subject
+        || !owner_matches_reference
         || session.scope_kind != budget.scope_kind
         || session.scope_id != budget.scope_id
         || session.tenant_id != budget.tenant_id
-        || principal_reference
-            .tenant_id
-            .as_ref()
-            .is_some_and(|tenant_id| session.tenant_id.as_ref() != Some(tenant_id))
         || attempt.id != submission.attempt_id
         || attempt.run_id != submission.run_id
         || attempt.lease_generation != submission.lease_generation
@@ -246,7 +266,7 @@ async fn load_graph(
         || budget.actual_runs.is_some()
         || egress.id != submission.egress_decision_id
         || egress.run_id != Some(submission.run_id)
-        || egress.principal_subject != principal_reference.subject
+        || egress.principal_subject != expected_subject
         || egress.scope_kind != session.scope_kind
         || egress.scope_id != session.scope_id
         || egress.manifest_hash != submission.egress_manifest_hash
@@ -259,7 +279,7 @@ async fn load_graph(
         || retrieval_egress.is_some_and(|retrieval| {
             Some(retrieval.id) != submission.retrieval_egress_decision_id
                 || retrieval.run_id != Some(submission.run_id)
-                || retrieval.principal_subject != principal_reference.subject
+                || retrieval.principal_subject != expected_subject
                 || retrieval.scope_kind != session.scope_kind
                 || retrieval.scope_id != session.scope_id
                 || retrieval.destination != egress.destination
@@ -301,7 +321,9 @@ pub(in crate::orm_background) fn claim_from_records(
         run_id: AiRunId(submission.run_id),
         attempt_id: submission.attempt_id,
         original_lease_generation: submission.lease_generation,
-        principal_reference: graph.principal_reference,
+        principal_reference: graph
+            .principal_reference
+            .ok_or(AiError::PersistenceFailed)?,
         worker_id: submission
             .reconciliation_owner
             .clone()

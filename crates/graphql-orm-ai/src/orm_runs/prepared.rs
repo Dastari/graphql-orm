@@ -284,11 +284,15 @@ pub(crate) struct PreparedApprovalWaitReconciliation {
     pub outcome_code: String,
     pub policy_version: Option<String>,
     pub event_id: Uuid,
-    /// `None` only when the stored principal reference is delegated: no
-    /// content-protection policy is resolved for it, so the reconciled event
-    /// is omitted and the canonical metadata-only terminal event remains.
+    /// `None` when the stored principal reference is delegated or cannot be
+    /// resolved for a deleting session: no content-protection policy is
+    /// resolved for it, so the reconciled event is omitted and the canonical
+    /// metadata-only terminal event remains.
     pub protected_event: Option<serde_json::Value>,
     pub worker_id: String,
+    /// `true` only when the reconciler already proved no row policy or RLS can
+    /// filter its reads (`recovery_filtering_excluded == true`).
+    pub missing_row_is_defect: bool,
 }
 
 #[derive(Clone)]

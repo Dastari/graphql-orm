@@ -1250,7 +1250,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.408.0"
+version = "0.409.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -3170,7 +3170,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

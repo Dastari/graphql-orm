@@ -6,8 +6,8 @@ use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, MutationContext};
 use uuid::Uuid;
 
 use super::dependents::{
-    append_cancelled_attempt_outcome, cancel_active_tool_calls, cancel_background_submission,
-    cancel_subscription_wait,
+    MissingLinkedRow, append_cancelled_attempt_outcome, cancel_active_tool_calls,
+    cancel_background_submission, cancel_subscription_wait,
 };
 use crate::AiOrmBackend;
 use crate::orm_inbox::{PreparedAiInboxEvent, append_inbox_event};
@@ -122,8 +122,9 @@ pub(super) async fn commit_cancellation(
     {
         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
     }
+    let mut missing_rows = Vec::new();
     if let Some(checkpoint_id) = run.latest_checkpoint_id {
-        let checkpoint = crate::orm_support::heap_future(|| {
+        if let Some(checkpoint) = crate::orm_support::heap_future(|| {
             tx.query::<AiRunCheckpointRecord>()
                 .filter(AiRunCheckpointRecordWhereInput {
                     id: Some(UuidFilter {
@@ -137,15 +138,33 @@ pub(super) async fn commit_cancellation(
         })
         .await
         .map_err(OrmPublicError::from)?
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-        if checkpoint.run_id != run.id || checkpoint.checkpoint_kind == "assistant_output_persisted"
         {
-            return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+            if checkpoint.run_id != run.id
+                || checkpoint.checkpoint_kind == "assistant_output_persisted"
+            {
+                return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+            }
+        } else {
+            if crate::orm_runs::run_produced_assistant_output(tx, session.id, run.id).await? {
+                return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+            }
+            missing_rows.push(MissingLinkedRow {
+                resource_kind: "ai_run_checkpoint",
+                resource_reference: checkpoint_id,
+                reason_code: "owner_cancelled_checkpoint_missing",
+            });
         }
     }
 
     crate::orm_support::heap_future(|| {
-        cancel_active_tool_calls(tx, &run, maximum_active_tool_calls, now_unix)
+        cancel_active_tool_calls(
+            tx,
+            &run,
+            state,
+            maximum_active_tool_calls,
+            now_unix,
+            &mut missing_rows,
+        )
     })
     .await?;
     cancel_background_submission(tx, &run, now_unix).await?;
@@ -205,7 +224,7 @@ pub(super) async fn commit_cancellation(
         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
     }
 
-    append_cancelled_attempt_outcome(tx, &run, now_unix).await?;
+    append_cancelled_attempt_outcome(tx, &run, now_unix, &mut missing_rows).await?;
     crate::orm_support::heap_future(|| {
         tx.insert::<AiRunCancellationRequestRecord>(CreateAiRunCancellationRequestRecordInput {
             id: client_request_id,
@@ -295,8 +314,8 @@ pub(super) async fn commit_cancellation(
     .await?;
     crate::orm_support::heap_future(|| {
         tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
-            actor_principal_kind: principal_kind,
-            actor_subject: principal_subject,
+            actor_principal_kind: principal_kind.clone(),
+            actor_subject: principal_subject.clone(),
             action: "ai.run.cancel".to_owned(),
             resource_kind: "ai_run".to_owned(),
             resource_reference: run_id.to_string(),
@@ -309,6 +328,31 @@ pub(super) async fn commit_cancellation(
     })
     .await
     .map_err(OrmPublicError::from)?;
+    for missing in missing_rows {
+        tracing::warn!(
+            run_id = %run_id,
+            resource_kind = missing.resource_kind,
+            resource_reference = %missing.resource_reference,
+            reason_code = missing.reason_code,
+            "AI run cancellation skipped a missing linked row"
+        );
+        crate::orm_support::heap_future(|| {
+            tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
+                actor_principal_kind: principal_kind.clone(),
+                actor_subject: principal_subject.clone(),
+                action: "ai.run.cancel.linked_row_missing".to_owned(),
+                resource_kind: missing.resource_kind.to_owned(),
+                resource_reference: missing.resource_reference.to_string(),
+                outcome: "skipped".to_owned(),
+                reason_code: missing.reason_code.to_owned(),
+                correlation_id: client_request_id.to_string(),
+                causation_id: Some(run_id.to_string()),
+                policy_version: None,
+            })
+        })
+        .await
+        .map_err(OrmPublicError::from)?;
+    }
     Ok(AiRunCancellationView {
         session_id,
         run_id,

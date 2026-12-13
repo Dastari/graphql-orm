@@ -1,11 +1,15 @@
 //! Run, tool-call, tool-step, and approval validation and terminal-state
 //! predicates for ORM session retention.
 
+use agql_auth::PrincipalReference;
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use uuid::Uuid;
 
 use crate::AiRunState;
-use crate::persistence::{AiApprovalRecord, AiRunStepRecord, AiToolCallRecord};
+use crate::orm_support::reference_principal_kind;
+use crate::persistence::{
+    AiApprovalRecord, AiRunRecord, AiRunStepRecord, AiSessionRecord, AiToolCallRecord,
+};
 
 pub(in crate::orm_session_retention) fn validate_tool_call(
     call: &AiToolCallRecord,
@@ -129,6 +133,22 @@ pub(in crate::orm_session_retention) fn run_state_is_retention_closed(state: AiR
     state.is_terminal() || state == AiRunState::RecoveryRequired
 }
 
+pub(in crate::orm_session_retention) fn run_owner_matches_session(
+    run: &AiRunRecord,
+    session: &AiSessionRecord,
+) -> bool {
+    match serde_json::from_value::<PrincipalReference>(run.principal_reference.clone()) {
+        Ok(reference) => {
+            reference_principal_kind(&reference) == session.owner_principal_kind
+                && reference.subject == session.owner_subject
+        }
+        // An unreadable legacy/damaged principal reference on a deleting
+        // session does not prove two different owners (#1531); a readable one
+        // that disagrees with the session owner always refuses (#1532).
+        Err(_) => true,
+    }
+}
+
 pub(in crate::orm_session_retention) fn tool_call_result_required(state: &str) -> bool {
     matches!(
         state,
@@ -138,6 +158,21 @@ pub(in crate::orm_session_retention) fn tool_call_result_required(state: &str) -
             | "egress_denied"
             | "egress_audit_failed"
     )
+}
+
+pub(in crate::orm_session_retention) fn tool_call_result_shape_valid(
+    state: &str,
+    has_result: bool,
+) -> bool {
+    if tool_call_result_required(state) {
+        has_result
+    } else if matches!(state, "cancelled" | "recovery_required") {
+        // Interrupted calls may already have retained protected output before
+        // closing as cancelled or recovery_required.
+        true
+    } else {
+        !has_result
+    }
 }
 
 pub(in crate::orm_session_retention) fn approval_state_is_terminal(state: &str) -> bool {
@@ -155,11 +190,25 @@ pub(in crate::orm_session_retention) fn tool_approval_states_match(
         ),
         Some("consumed") => matches!(
             call.state.as_str(),
-            "completed" | "execution_failed" | "egress_denied" | "egress_audit_failed"
+            "completed"
+                | "execution_failed"
+                | "egress_denied"
+                | "egress_audit_failed"
+                | "cancelled"
+                | "recovery_required"
         ),
-        Some("denied") => call.state == "approval_denied",
-        Some("revoked") => call.state == "approval_revoked",
-        Some("expired") => call.state == "approval_expired",
+        Some("denied") => matches!(
+            call.state.as_str(),
+            "approval_denied" | "cancelled" | "recovery_required"
+        ),
+        Some("revoked") => matches!(
+            call.state.as_str(),
+            "approval_revoked" | "cancelled" | "recovery_required"
+        ),
+        Some("expired") => matches!(
+            call.state.as_str(),
+            "approval_expired" | "cancelled" | "recovery_required"
+        ),
         Some(_) => false,
     }
 }

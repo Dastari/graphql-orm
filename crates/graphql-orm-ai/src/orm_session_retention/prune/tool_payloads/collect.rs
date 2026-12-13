@@ -10,10 +10,12 @@ use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_session_retention::support::{
     BoundedRetentionRows, ToolPayloadRetentionMode, bounded_retention_rows,
 };
-use crate::orm_session_retention::validation::{tool_call_state_is_terminal, validate_tool_call};
+use crate::orm_session_retention::validation::{
+    run_owner_matches_session, tool_call_state_is_terminal, validate_tool_call,
+};
 use crate::persistence::{
     AiApprovalRecord, AiApprovalRecordWhereInput, AiRunRecord, AiRunRecordWhereInput,
-    AiToolCallRecord, AiToolCallRecordWhereInput,
+    AiSessionRecord, AiToolCallRecord, AiToolCallRecordWhereInput,
 };
 use crate::{AiOrmBackend, AiRunState};
 
@@ -43,7 +45,7 @@ pub(super) async fn collect_tool_payload_candidates(
                 .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?,
         ),
     };
-    let Some(runs) = collect_session_runs(tx, target.session.id, limits, mode).await? else {
+    let Some(runs) = collect_session_runs(tx, &target.session, limits, mode).await? else {
         return Ok(None);
     };
     let Some((calls, eligible_call_ids)) =
@@ -66,10 +68,11 @@ pub(super) async fn collect_tool_payload_candidates(
 
 async fn collect_session_runs(
     tx: &mut MutationContext<'_, AiOrmBackend>,
-    session_id: Uuid,
+    session: &AiSessionRecord,
     limits: &PruneLimits,
     mode: ToolPayloadRetentionMode,
 ) -> Result<Option<CollectedSessionRuns>, OrmPublicError> {
+    let session_id = session.id;
     let maximum_runs = usize::try_from(limits.run_limit)
         .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
     let runs = bounded_retention_rows!(
@@ -91,7 +94,11 @@ async fn collect_session_runs(
     for run in &runs.rows {
         let state = AiRunState::from_persisted(&run.state)
             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-        if run.id.is_nil() || run.session_id != session_id || run.lease_generation < 0 {
+        if run.id.is_nil()
+            || run.session_id != session_id
+            || run.lease_generation < 0
+            || !run_owner_matches_session(run, session)
+        {
             return Err(OrmPublicError::new(OrmErrorCode::InternalError));
         }
         if state.is_terminal() || state == AiRunState::RecoveryRequired {

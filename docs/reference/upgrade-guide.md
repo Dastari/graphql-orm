@@ -72,6 +72,17 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.406.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.0.
 
+- **No action** (AI 0.409.0, #1529, #1530, #1531, #1532). Non-completed run
+  closures now close still-open tool calls and steps as `recovery_required` so
+  deleted sessions purge after worker crashes or invalid approval waits. Owner
+  run cancellation closes the run and every readable linked row even when a
+  linked row is missing or hidden, auditing each missing row. Waits of deleting
+  sessions close even when `principal_reference` cannot be decoded (active and
+  archived sessions stay open). Owner-mismatched sessions keep refusing
+  automatically while logging `session_id`; the recovery guide documents how to
+  find and settle them, and the migration guide has an idempotent repair for
+  sessions already stuck from earlier versions.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04080-to-04090-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
 - **No action** (AI 0.408.0, #1523, #1524). A deleted session can be purged while
   its run waits on an approval or a subscription, also when its owner no longer
   resolves. A linked row that a row policy or database row security may hide from
