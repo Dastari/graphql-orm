@@ -1,3 +1,34 @@
+//! Sealed `goms2` scan cursors, the scan configuration and the scan page types.
+//!
+//! # Documentation of the GraphQL types
+//!
+//! [`AuthorizedScanInput`], [`ScanStatus`] and [`ScanPageInfo`] derive
+//! `async_graphql::InputObject`, `Enum` or `SimpleObject`, which copies doc comments into the
+//! exported schema. Their undocumented fields and variants carry a narrow
+//! `#[allow(missing_docs)]` and no doc comments, so the SDL stays unchanged. They are described
+//! here instead.
+//!
+//! - [`AuthorizedScanInput`] fields:
+//!   - `after`: the opaque `continuation` of the previous page, or absent for the first page. It
+//!     is authenticated, expiring and bound to the caller, entity, order and filter before any
+//!     row is read; anything else is refused with a uniform cursor error.
+//!   - `limit`: the number of authorized rows wanted. It must be positive (otherwise
+//!     `INVALID_INPUT`). A limit above the maximum page limit (or the query's own maximum) is
+//!     reduced for a GraphQL client, or refused when the host opted into refusal, and is an
+//!     error for a trusted Rust caller. Omitted, the default page size applies.
+//!   - `include_total_count` (default `false`): ask for the exact number of matching rows. It is
+//!     only available when SQL alone fully authorizes the rows; otherwise the request fails with
+//!     `INVALID_INPUT` before any row is fetched.
+//! - [`ScanStatus`] variants:
+//!   - `Exhausted`: the scan reached the end of the matching rows, so no further candidate
+//!     exists.
+//!   - `PageFull`: the page holds the requested number of rows; more may follow.
+//!   - `BudgetExhausted`: the scan examined its maximum number of candidate rows before the page
+//!     filled. The page may hold few rows or none, and says nothing about whether more
+//!     authorized rows exist; resume with the continuation.
+//! - [`ScanPageInfo`]: `status` is the [`ScanStatus`]; `continuation` and `total_count` keep
+//!   their own descriptions. `continuation` is absent only when the status is `Exhausted`.
+
 use super::super::*;
 use super::keyset::{
     AuthorizedKeysetEntity, bind_keyset_fingerprint, bind_keyset_fingerprint_with_clock,
@@ -100,7 +131,16 @@ type ScanCursorBindingHook = dyn Fn(
 /// key material.
 #[derive(Clone)]
 pub struct AuthorizedScanConfig {
+    /// Rows requested from the database per batch. Each batch is also capped by the
+    /// scan budget left and by the rows the page still needs. Must be non-zero:
+    /// [`Self::with_keys`] also requires it not to exceed `max_scanned_rows`, but
+    /// [`Self::new`] does not check, and a scan with a zero value fails with
+    /// `AUTHORIZATION_MISCONFIGURED`.
     pub batch_size: u32,
+    /// Upper bound on the candidate rows one scan page examines, visible or not. When
+    /// it is reached before the page fills, the page ends with
+    /// [`ScanStatus::BudgetExhausted`] and a continuation. Must be non-zero (see
+    /// `batch_size` for how it is checked).
     pub max_scanned_rows: u32,
     keys: AuthorizedPageKeys,
     cursor_ttl: Duration,
@@ -598,6 +638,10 @@ impl ScanCursors<'_> {
 /// Forward scan request. Continuations represent underlying scan positions,
 /// never visible offsets. Exact totals are available only for complete policies.
 #[derive(Clone, Debug, Default, async_graphql::InputObject)]
+#[allow(
+    missing_docs,
+    reason = "async-graphql turns doc comments on this input type's fields into SDL descriptions, which would change reviewed schema output; the module documentation describes them instead"
+)]
 pub struct AuthorizedScanInput {
     pub after: Option<String>,
     pub limit: Option<i64>,
@@ -608,6 +652,10 @@ pub struct AuthorizedScanInput {
 /// Why a scan stopped. Only Exhausted establishes that no further candidate
 /// exists. The other states make no claim that another authorized row exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, async_graphql::Enum)]
+#[allow(
+    missing_docs,
+    reason = "async-graphql turns doc comments on this enum's variants into SDL descriptions, which would change reviewed schema output; the module documentation describes them instead"
+)]
 pub enum ScanStatus {
     Exhausted,
     PageFull,
@@ -616,6 +664,10 @@ pub enum ScanStatus {
 
 #[derive(Clone, Debug, async_graphql::SimpleObject)]
 #[graphql(shareable)]
+#[allow(
+    missing_docs,
+    reason = "async-graphql turns doc comments on this object type and its fields into SDL descriptions, which would change reviewed schema output; the module documentation describes it instead"
+)]
 pub struct ScanPageInfo {
     pub status: ScanStatus,
     /// Resume scanning even if this page returned zero visible rows.
@@ -623,9 +675,14 @@ pub struct ScanPageInfo {
     /// Absent unless explicitly requested with fully database-visible policy.
     pub total_count: Option<i64>,
 }
+/// One page of an authorized scan.
 #[derive(Clone, Debug)]
 pub struct AuthorizedScanPage<T> {
+    /// Authorized rows the scan collected, in keyset order. A page can hold fewer
+    /// rows than requested, or none, without the scan being finished; see
+    /// [`ScanStatus`].
     pub nodes: Vec<T>,
+    /// Why the scan stopped, the continuation to resume it, and the optional total.
     pub page_info: ScanPageInfo,
 }
 

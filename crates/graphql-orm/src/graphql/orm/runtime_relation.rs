@@ -11,7 +11,7 @@ use std::fmt;
 
 use super::runtime_query::{
     RuntimeReadGuard, cursor_after_sql, effective_terms, placeholder, render_order_terms,
-    value_bind,
+    unreached_null_predicate, value_bind,
 };
 use super::{
     CollectionId, DatabaseBackend, DbAuthContext, FieldId, OrmBackend, RelationCardinality,
@@ -31,17 +31,44 @@ const COUNT_ALIAS: &str = "__graphql_orm_relation_count";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeRelationErrorCode {
+    /// The relation handle is stale or no longer matches the schema, a requested
+    /// next-layer relation does not start at the target collection or repeats, or the
+    /// relation was not requested for the connection or batch asked about.
     InvalidRelation,
+    /// The selection does not fit the relation (a to-one selection for a to-many relation
+    /// or the reverse, or a page count that differs from the parent count), or the
+    /// underlying runtime query request is invalid.
     InvalidRequest,
+    /// An anchor does not belong to the relation (schema, relation, source or target),
+    /// repeats another parent, or a child is missing the anchor a later layer needs.
     InvalidParent,
+    /// The projection, order or predicate was built for another schema or for a
+    /// collection other than the relation's target.
     SchemaMismatch,
+    /// A [`RuntimeRelationLimits`] bound is exceeded: parents, key arity, page size
+    /// (a size of zero or less also counts), cursor length, compatible statement groups
+    /// or bind parameters.
     ResourceLimit,
+    /// A key column has a value kind that cannot drive a relation read. Boolean, integer,
+    /// string, UUID, bytes and date-time keys are supported; float, decimal and JSON keys
+    /// are not.
     UnsupportedKey,
+    /// The backend cannot read relations. Runtime relation reads run on SQLite and
+    /// PostgreSQL with exact row decoding, and not on SQL Server.
     UnsupportedBackend,
+    /// The cursor is malformed, over [`RuntimeRelationLimits::max_cursor_bytes`], carries
+    /// an unsupported version or a failed checksum, or holds values that do not fit the
+    /// order terms.
     CursorInvalid,
+    /// The cursor is well formed but was issued for another schema, relation, parent,
+    /// target collection or order.
     CursorMismatch,
+    /// A to-one relation matched more than one target row for a single parent.
     CardinalityViolation,
+    /// A fetched row could not be decoded into a runtime record.
     Decode,
+    /// The database failed to run a relation statement, or did not return the rows or
+    /// counts the statement should produce.
     BackendExecution,
     /// A stored order key cannot fit within the cursor byte bound.
     CursorKeyTooLarge,
@@ -173,11 +200,22 @@ impl From<RuntimeQueryError> for RuntimeRelationError {
 /// Independent hard bounds for one runtime relation layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RuntimeRelationLimits {
+    /// Most parent anchors one batch accepts. Default `100`.
     pub max_parents: usize,
+    /// Most source-key columns of the relation, and of each requested next-layer
+    /// relation. Default `8`.
     pub max_key_arity: usize,
+    /// Largest page size a to-many selection may request per parent. A page size must be
+    /// positive. Default `100`.
     pub max_page_size: u32,
+    /// Most bound values across a whole layer. One statement is also bounded by the
+    /// backend's own limit, and a layer above it is split into several statements.
+    /// Default `32_000`.
     pub max_bind_parameters: usize,
+    /// Longest relation cursor, in bytes of its encoded envelope. Default `16384`.
     pub max_cursor_bytes: usize,
+    /// Most distinct statement shapes (compatible parent groups) one layer may need.
+    /// Default `100`.
     pub max_compatible_groups: usize,
 }
 
@@ -306,7 +344,10 @@ impl fmt::Debug for RuntimeParentAnchor {
 /// One caller-visible parent edge plus opaque relation anchors.
 #[derive(Clone, Debug)]
 pub struct RuntimeAnchoredEdge {
+    /// The parent record.
     pub node: RuntimeRecord,
+    /// Opaque cursor identifying this edge's position for the read's order. It carries an
+    /// unkeyed checksum, not a signature.
     pub cursor: String,
     /// Relevance to the read's search; none without one.
     pub score: Option<super::RuntimeScore>,
@@ -328,8 +369,12 @@ impl RuntimeAnchoredEdge {
 /// Bounded parent connection whose hidden relation keys remain opaque.
 #[derive(Clone, Debug)]
 pub struct RuntimeAnchoredConnection {
+    /// The page's parent edges, in the read's order.
     pub edges: Vec<RuntimeAnchoredEdge>,
+    /// Paging information for the page.
     pub page_info: RuntimePageInfo,
+    /// Total rows matching the read's filters and search, if the request asked for the
+    /// count.
     pub total_count: Option<i64>,
 }
 
@@ -402,14 +447,18 @@ impl fmt::Debug for RuntimeRelationBatchRequest {
 /// One parent-associated relation value.
 #[derive(Clone, Debug)]
 pub enum RuntimeRelationValue {
+    /// At most one related record for the parent; `None` when none matches.
     ToOne(Option<RuntimeRecord>),
+    /// One keyset connection of related records for the parent.
     ToMany(super::RuntimeConnection),
 }
 
 /// Deterministic result for one input parent.
 #[derive(Clone, Debug)]
 pub struct RuntimeRelationResult {
+    /// Position of the parent in the input anchors.
     pub parent_index: usize,
+    /// The related record or connection for that parent.
     pub value: RuntimeRelationValue,
     nested_anchors: Vec<Vec<RuntimeParentAnchor>>,
 }
@@ -426,6 +475,7 @@ impl RuntimeRelationResult {
 /// Complete relation layer in input-parent order.
 #[derive(Clone, Debug)]
 pub struct RuntimeRelationBatch {
+    /// One result per input parent, in input order.
     pub results: Vec<RuntimeRelationResult>,
     anchor_relations: Vec<super::RuntimeRelationHandle>,
 }
@@ -1311,6 +1361,7 @@ fn render_relation_rows(
                 &cursor_values,
                 &mut values,
                 None,
+                true,
             ));
         }
         if values.len() > request.limits.max_bind_parameters {
@@ -1334,6 +1385,35 @@ fn render_relation_rows(
         branches.join(" UNION ALL ")
     );
     Ok((sql, values))
+}
+
+/// Find a related row that a bounded page of one of `groups` passed over when it
+/// ran to the end of its order: see [`unreached_null_predicate`].
+fn render_unreached_nulls(
+    request: &RuntimeRelationBatchRequest,
+    backend: DatabaseBackend,
+    groups: &[(Vec<RuntimeValue>, String)],
+) -> Result<(String, Vec<SqlValue>), RuntimeRelationError> {
+    let table = backend.quote_identifier(request.relation.target().physical_table());
+    let mut values = Vec::new();
+    let mut branches = Vec::new();
+    for (key, unreached) in groups {
+        let mut predicates = vec![bind_relation_key(
+            backend,
+            &request.relation,
+            key,
+            &mut values,
+        )?];
+        if let Some(predicate) = &request.predicate {
+            predicates.push(predicate.render(backend, &mut values));
+        }
+        predicates.push(unreached.clone());
+        branches.push(format!(
+            "SELECT 1 AS unreached FROM {table} WHERE {}",
+            predicates.join(" AND ")
+        ));
+    }
+    Ok((format!("{} LIMIT 1", branches.join(" UNION ALL ")), values))
 }
 
 /// The distinct parent keys to count, each with its count id, and the count id
@@ -1632,6 +1712,60 @@ where
                 .entry(group)
                 .or_default()
                 .push(request.decode_projection.decode_row::<B>(&row)?);
+        }
+        let exhausted = groups
+            .iter()
+            .filter_map(|group| {
+                let (size, backward) = match group.page.as_ref()? {
+                    RuntimePageRequest::First { size, after } => {
+                        after.as_ref().map(|_| (*size, false))
+                    }
+                    RuntimePageRequest::Last { size, before } => {
+                        before.as_ref().map(|_| (*size, true))
+                    }
+                }?;
+                let read = decoded.get(&group.id).map_or(0, Vec::len);
+                if i64::try_from(read).is_ok_and(|read| read > size) {
+                    return None;
+                }
+                let order = effective_terms(&request.order, backward);
+                let predicate = unreached_null_predicate(B::DIALECT, &order, None)?;
+                Some((group.key.clone(), predicate))
+            })
+            .collect::<Vec<_>>();
+        if !exhausted.is_empty() {
+            for (sql, values) in split_statements(
+                &exhausted,
+                ceiling,
+                |groups| render_unreached_nulls(request, B::DIALECT, groups),
+                || statement_bound_exceeded(request),
+            )? {
+                let unreached = if let Some(guard) = guard {
+                    let reads: [(&str, &[SqlValue]); 1] = [(&sql, &values)];
+                    let Some(sets) = super::runtime_query::guarded_row_sets::<B>(
+                        self.pool(),
+                        guard,
+                        &reads,
+                        auth,
+                    )
+                    .await
+                    .map_err(backend_error)?
+                    else {
+                        return Ok(None);
+                    };
+                    sets.into_iter().flatten().next().is_some()
+                } else {
+                    !super::fetch_rows_with_auth::<B>(self.pool(), &sql, &values, auth)
+                        .await
+                        .map_err(backend_error)?
+                        .is_empty()
+                };
+                if unreached {
+                    return Err(RuntimeRelationError::new(RuntimeRelationErrorCode::Decode)
+                        .for_relation(&request.relation)
+                        .source(super::query::null_in_not_null_column()));
+                }
+            }
         }
         let mut counts = BTreeMap::new();
         if let Some(count_rows) = count_rows {

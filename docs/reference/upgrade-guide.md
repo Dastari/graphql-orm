@@ -72,6 +72,32 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.405.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.0.
 
+- **Action needed** — ORM/macros 0.328.0 (#1517, #1520), PostgreSQL:
+  give filtered keyset reads on large tables an index on the filter columns
+  followed by the keyset order. Without one, the first or the last page of such a
+  read can walk the order and filter. With 300,000 rows on PostgreSQL 17 that measured
+  4.4 ms before and 19 ms after for a first page. All backends: also act
+  if a live column accepts `NULL` although its metadata declares `NOT NULL` (schema
+  validation reports a `NullabilityMismatch`), or if you built an expression index
+  on the previous null-rank order. With a fitting index, first and deep pages read
+  only their own rows. A page without a cursor always reports `false` for rows
+  before it and saves a statement. A page with a cursor only asks whether a row is
+  behind it, so one that does not decode no longer fails it. Cursors, row order, SDL
+  and authorization predicates are unchanged.
+  [Migration](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520)
+
+- **No action** (ORM/macros 0.327.0, refs #545). Documents the public filter
+  types, the core ORM runtime modules (`helpers`, `metadata`,
+  `migration_types`, `mutation_*`, `policies`, `schema_model`,
+  `schema_snapshot`, `transient_input`) and the runtime schema, query and
+  mutation, backup, dialect and query-trait modules, then the remaining
+  pagination, loader, query-builder, execution, migration, relation, search
+  and `runtime-graphql` modules, and enforces one crate-wide
+  `#![deny(missing_docs)]`. GraphQL filter, backup-metadata, ordering,
+  change-action, pagination and scan types are exempted individually so no doc
+  comment reaches the SDL; the exported SDL is byte-identical on `sqlite`,
+  `postgres` and `mssql`. No API, SDL, schema or behavior change.
+  [Migration](../../MIGRATION.md#03270-document-the-core-orm-api-and-enforce-missing_docs-545)
 - **No action** (ORM/macros 0.326.0, refs #677). Entity derives emit the
   generated query and mutation root objects directly instead of expanding
   async-graphql's `#[Object]`, which lowers the peak memory of compiling an

@@ -3,12 +3,192 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.328.0: let an index supply the order of keyset reads (#1517, #1520)
+
+**Action needed** on PostgreSQL for filtered keyset reads without a fitting index
+(case 1), and on any backend for cases 2 and 3. GraphQL SDL,
+schema targets, cursor format, order fingerprints and cursor binding are
+unchanged, and a cursor issued by an earlier version continues at the same row.
+No database or AI schema-module migration is needed.
+
+Generated keyset pages, authorized scans, transaction keyset pages,
+runtime-schema reads and runtime relation pages rendered a null rank
+(`CASE WHEN column IS NULL THEN 1 ELSE 0 END`) and null checks for every order
+column. No plain index could supply that order, so each page sorted every
+matching row. For columns whose metadata is `nullable: false`:
+
+- `ORDER BY` names the column alone, so a matching index supplies the order.
+- The cursor predicate starts with a bound on the first order column, as in
+  `a <= x AND (a < x OR (a = x AND b < y))`. A page starts at its position in the
+  index instead of reading the rows before it.
+
+Row order, caller filters and authorization predicates do not change. Nullable
+columns, stored sort keys, derived scalars and handwritten `KeysetOrderColumn`
+values keep their previous SQL; an order that starts with one gets no such bound.
+
+1. **A filtered keyset read without a fitting index, on PostgreSQL.** Earlier
+   versions always filtered first and sorted the result. The database can now also
+   walk an index that starts with the order columns, the primary key's included, and
+   apply the filter to each row. It does so when it expects to find the matches soon.
+   If they sit at the far end of the order, it reads most of the table. This affects
+   a first page, and a page near the end of the traversal that has to pass the rest
+   of the table to fill up.
+
+   Measured through the ORM with 300,000 rows, 1,500 matches that hold the oldest
+   keys, page size 100, an index on the filter column and one on the order:
+
+   | Read | 0.327.0 | 0.328.0 | 0.328.0 with a fitting index |
+   |---|---|---|---|
+   | PostgreSQL 17, first page, newest first | 4.4 ms | 19.0 ms | 1.9 ms |
+   | PostgreSQL 17, later page, newest first | 4.2 ms | 3.3 ms | 2.7 ms |
+   | PostgreSQL 17, last page, oldest first | 2.8 ms | 19.7 ms | 2.1 ms |
+   | SQL Server 2022, first page, newest first | 31.5 ms | 16.5 ms | 3.4 ms |
+   | SQL Server 2022, later page, newest first | 42.7 ms | 6.9 ms | 4.9 ms |
+   | SQLite, first page, newest first | 4.6 ms | 4.1 ms | 3.6 ms |
+
+   The cost on PostgreSQL grows with the table: with 1,000,000 rows, the first page
+   went from 4 to 57 ms and the last page from 3 to 59 ms. Other data can be worse.
+   When the matches are spread evenly, the new order is the faster one.
+
+   SQL Server can choose the same kind of plan, but on this data no page took longer
+   there than on 0.327.0 as long as a row lies behind it. A fitting index makes these
+   reads faster there too.
+
+   On both, a page with a cursor and no fitting index is slower when no row that the
+   read may see is left behind it, because rows were deleted or changed since: 24 ms
+   instead of 5 ms on PostgreSQL 17, and 386 ms instead of 43 ms on SQL Server 2022 for
+   the first 15 or so runs.
+
+   What to do: for each filtered keyset read on a large table, add an index on the
+   columns filtered by equality followed by the keyset order, such as
+   `(scope, created_at DESC, id DESC)`. To find affected reads on PostgreSQL, run
+   `EXPLAIN (ANALYZE)` on the statement. An `Index Scan` whose `Filter` names your
+   filter column, with a large `Rows Removed by Filter`, is this case; with a
+   fitting index the column moves into `Index Cond`.
+2. **A column that is declared `NOT NULL` but accepts `NULL` in the live
+   database.** This can happen with an externally managed or hand-altered schema. A
+   traversal that selects a row holding `NULL` in such an order column now fails or
+   returns the row; it does not end without it. A row that the caller's filter or a
+   row policy's SQL predicate excludes cannot cause the failure. A row that only a
+   row callback would hide can: on PostgreSQL and SQL Server it does not decode, so
+   the callback cannot judge it, as before. On SQLite only an authorized scan lets the
+   callback decide; other keyset pages fail. On earlier versions PostgreSQL
+   and SQL Server reads and runtime-schema reads failed with a decode error when
+   they reached the row. Generated SQLite reads decode a `NULL` as the type's zero
+   value (#1522); a cursor taken from such a row can still repeat rows, or pass over
+   negative values. `SchemaManager::validate_against_entities` and
+   `validate_target` report the difference as a `NullabilityMismatch` error. Run one
+   of them, then either add the constraint or declare the field as `Option<T>`. For
+   a runtime schema, set `nullable: true` on the field or add the constraint.
+3. **An expression index built for the previous order.** If you created an index
+   over the null-rank expressions, the rendered order no longer matches it. Replace
+   it with a plain index as in case 1.
+
+The check for case 2 costs one more statement on PostgreSQL and SQLite, and only
+for the page that ends a resumed traversal in the direction that sorts `NULL`
+last: ascending on PostgreSQL, descending on SQLite. A generated keyset page with a
+cursor also runs it for the other direction when no row that the read may see is left
+behind it. Other pages do not run it. It asks only whether such a row exists. An
+authorized scan with a row callback reads the rows for the callback to judge, and
+fails when there are 100 or more.
+
+PostgreSQL 17 and SQLite read nothing for the check when the live column is
+`NOT NULL`. PostgreSQL 16 and earlier use an index on the column, whatever its
+collation; about 0.5 ms with a fitting index. Without an index they search the filtered
+rows, which added about 3 ms for 15,000 matches. An observer sees the statement of a
+generated read. SQL Server needs none.
+
+A resumed page binds its first order value once more than before. Runtime reads
+that sit exactly at `max_bind_parameters` need that limit raised by one for each
+cursor.
+
+**A page without a cursor no longer looks before itself.** Generated keyset pages
+ran one more statement for `hasPreviousPage`, or for `hasNextPage` on a `last`
+page. They now run it only when the request has an `after` or `before` cursor.
+Without one, the flag is `false`, because such a page starts at the end of the
+order. Transaction, runtime-schema and relation pages already worked this way, and
+authorized scans have no such flag.
+
+Rows that the caller's filter or a row policy hides never made this flag `true`,
+and a callback that hides a row of the page still fails a repository read. The flag
+could be `true` without a cursor in these cases, and is `false` now:
+
+- A row was written before the first edge after the page's statement had run. If a
+  row callback hid that row, the read failed with `forbidden`; it now succeeds.
+- The first row's stored value does not compare equal to the value it decodes to,
+  so the statement found the page's own row or a later one. Examples are `CHAR(n)`
+  text on PostgreSQL, and a UUID stored as uppercase text or a `NULL` in a
+  `NOT NULL` column on SQLite.
+
+An observer sees one statement less for each first page.
+
+**A page with a cursor only asks whether a row lies behind it.** The same statement
+read the first such row in the page's order, which is the one farthest away for a
+forward page. It is now `SELECT 1 AS found … LIMIT 1`, ordered outward from the page,
+so it normally stops at the cursor's own row. It reads no column, and has the same
+caller filter, row policy, cursor bound and auth context. The flag has the same value, with one difference: a row behind the
+page that cannot be decoded no longer fails the page. A page that returns that row
+still fails.
+
+When a row callback applies, the statement still reads the first row in the page's
+order, and the callback has to allow it, as before.
+
+`KeysetOrderColumn::not_null()` is new. Use it in a handwritten
+`AuthorizedKeysetEntity::KEYSET_ORDER` for a column whose constraint the database
+enforces. With `order_sql` and `render_keyset_after`/`render_keyset_before`, your
+own statement has no check for case 2 on PostgreSQL and SQLite.
+`KeysetOrderColumn` implements `PartialEq`, and the marker is part of the value:
+code that compares a generated `KEYSET_ORDER` with its own `KeysetOrderColumn`
+values must add `.not_null()` to the matching columns.
+
+See [Indexes for keyset orders](docs/reference/graphql-orm/pagination-migration.md#indexes-for-keyset-orders).
+
+## 0.327.0: document the core ORM API and enforce `missing_docs` (#545)
+
+**No action** in `graphql-orm` / `graphql-orm-macros` `0.327.0`. This release
+adds documentation and lint attributes only: no signature, visibility, logic,
+GraphQL SDL, schema or runtime behavior changes, and no database or AI
+schema-module migration is needed.
+
+The filter types, the `graphql::orm::core` modules `helpers`, `metadata`,
+`migration_types`, `mutation_context`, `mutation_ops`, `mutation_query`,
+`mutation_types`, `policies`, `schema_model`, `schema_snapshot` and
+`transient_input`, and the `graphql::orm` modules `runtime_schema`,
+`runtime_query`, `runtime_mutation`, `backup`, `dialect` and `query::traits` now
+document every public item, and each module (together with `auth_context`,
+`decimal`, `policy_handle`, `retention` and `sql_value`) denies `missing_docs`.
+GraphQL input and enum types that async-graphql would otherwise describe in the
+SDL are exempted item by item and documented at module level, so hosts'
+reviewed SDL and schema fingerprints are unchanged. The `@transientInput`
+directive function moved into a private module (re-exported at the same public
+path) so its macro-generated items can carry the exemption; the generated code
+and the directive's SDL are unchanged. Hosts that vendor or re-export these
+types need not change anything.
+
+The same release documents the remaining public API: the pagination, loader,
+query builder and renderer modules (`query/*`, `authorized_pagination/*`,
+`graphql::pagination`, `graphql::loaders`), `execution`, `migrations`,
+`schema_manager`, `runtime_relation`, `runtime_key_read`, `runtime_backup`,
+`search`, and the `runtime-graphql` module tree. A single crate-wide
+`#![deny(missing_docs)]` in `lib.rs` now replaces the per-module attributes and
+the `#![allow(missing_docs)]` in `graphql::federation`; it holds on `sqlite`,
+`postgres`, `mssql`, `mssql-rustls` and with every optional feature enabled. The
+GraphQL types `PageInfo`, `KeysetPageInput`, `AuthorizedScanInput`, `ScanStatus`
+and `ScanPageInfo` are exempted item by item and described in module
+documentation, as the filter types are. The `@changedWhere`,
+`@federation__authenticated` and `@federation__requiresScopes` directive
+functions moved into private modules (re-exported at the same public paths) so
+their macro-generated items can carry the exemption; their generated code and
+SDL are unchanged. Hosts need not change anything. Hosts that build with
+`#![deny(missing_docs)]` of their own are not affected: the lint only covers
+this crate.
 
 ## 0.326.0: hand-emitted query and mutation roots (#677)
 

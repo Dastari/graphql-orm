@@ -4,7 +4,9 @@ use std::any::TypeId;
 /// Associates a typed generated filter with its entity. Implementors must render
 /// parameterized expressions for that entity and accurately report residual work.
 pub trait ReadVisibilityFilter: DatabaseFilter {
+    /// [`TypeId`] of the entity this filter applies to.
     fn entity_type_id() -> TypeId;
+    /// Backend whose SQL dialect the filter renders for.
     fn backend() -> DatabaseBackend;
 
     /// A hand-written filter's expression for a read predicate.

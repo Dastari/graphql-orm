@@ -187,6 +187,7 @@ macro_rules! stable_id {
                 }
             }
 
+            /// The ID text, exactly as validated by [`Self::new`].
             pub fn as_str(&self) -> &str {
                 &self.0
             }
@@ -239,13 +240,21 @@ stable_id!(
 )]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeValueKind {
+    /// A boolean.
     Boolean,
+    /// A signed 64-bit integer (`i64`).
     Integer,
+    /// A 64-bit floating-point number (`f64`).
     Float,
+    /// UTF-8 text.
     String,
+    /// A UUID.
     Uuid,
+    /// A JSON document. Not orderable: runtime ordering rejects it.
     Json,
+    /// Binary data.
     Bytes,
+    /// A point in time, handled as canonical UTC; the backend chooses the storage representation.
     DateTime,
     /// Exact fixed-precision decimal with the portable static definition:
     /// a scaled `i64` on SQLite, `NUMERIC(p,s)` on PostgreSQL. Values are never
@@ -264,6 +273,8 @@ impl RuntimeValueKind {
         }
     }
 
+    /// The kind's lowercase name (`"boolean"`, `"integer"`, ..., `"decimal"`). Unlike
+    /// [`Self::canonical_name`], it omits a decimal's precision and scale.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Boolean => "boolean",
@@ -311,6 +322,7 @@ pub enum RuntimeAutoTimestamp {
 }
 
 impl RuntimeAutoTimestamp {
+    /// The serialized spelling: `"on_create"` or `"on_create_and_update"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::OnCreate => "on_create",
@@ -343,6 +355,7 @@ pub enum RuntimeAutoActor {
 }
 
 impl RuntimeAutoActor {
+    /// The serialized spelling: `"on_create"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::OnCreate => "on_create",
@@ -356,11 +369,14 @@ impl RuntimeAutoActor {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeOrderDirection {
+    /// Ascending order.
     Asc,
+    /// Descending order.
     Desc,
 }
 
 impl RuntimeOrderDirection {
+    /// The serialized spelling: `"asc"` or `"desc"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Asc => "asc",
@@ -373,7 +389,9 @@ impl RuntimeOrderDirection {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeOrderTerm {
+    /// The ordering field. Validation requires it to name a field of the same collection.
     pub field: FieldId,
+    /// The sort direction for this term.
     pub direction: RuntimeOrderDirection,
 }
 
@@ -381,18 +399,27 @@ pub struct RuntimeOrderTerm {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeField {
+    /// Stable ID of the field; unique across the whole schema, not only its collection.
     pub id: FieldId,
     /// Public GraphQL name; validated against GraphQL grammar and `__` reservations.
     pub api_name: String,
     /// Physical column identifier; validated as a portable lowercase identifier.
     pub physical_column: String,
+    /// The logical value kind of the column.
     pub value_kind: RuntimeValueKind,
+    /// Whether SQL `NULL` is a valid value.
     pub nullable: bool,
+    /// Whether the column carries a single-column unique constraint.
     pub unique: bool,
+    /// Whether validated runtime queries may filter on this field. Owned migration planning
+    /// also adds a generated index on the column.
     pub filterable: bool,
+    /// Whether validated runtime queries may order by this field. `Json` fields are never
+    /// orderable regardless of this flag.
     pub sortable: bool,
     /// Server-generated; rejected as writable input by later slices.
     pub generated: bool,
+    /// Optional database default; see [`Self::effective_default`].
     pub default: Option<RuntimeDefault>,
     /// Optional semantic descriptor. It never changes the physical shape and is
     /// omitted from serialization when absent, keeping earlier documents and
@@ -446,11 +473,14 @@ impl RuntimeField {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum RelationCardinality {
+    /// At most one related record, as with a foreign key to the target.
     One,
+    /// A set of related records.
     Many,
 }
 
 impl RelationCardinality {
+    /// The serialized spelling: `"one"` or `"many"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::One => "one",
@@ -474,12 +504,15 @@ pub struct RelationKeyPair {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeRelation {
+    /// Stable ID of the relation; unique across the whole schema.
     pub id: RelationId,
     /// Public GraphQL field name of the relation on the declaring type.
     pub api_name: String,
+    /// The collection on the other side of the relation.
     pub target: CollectionId,
     /// Ordered key pairs; at least one is required.
     pub key_pairs: Vec<RelationKeyPair>,
+    /// Whether the relation resolves to one record or many.
     pub cardinality: RelationCardinality,
     /// Whether the declaring side emits a database foreign-key constraint.
     pub enforce_foreign_key: bool,
@@ -536,11 +569,13 @@ pub struct RuntimeJoinColumn {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeIndex {
+    /// Stable ID of the index; unique across the whole schema.
     pub id: IndexId,
     /// Physical index name; validated as a portable identifier.
     pub name: String,
     /// Ordered indexed fields; at least one is required.
     pub fields: Vec<FieldId>,
+    /// Whether the index enforces uniqueness over its fields.
     pub unique: bool,
 }
 
@@ -554,6 +589,7 @@ pub struct RuntimeCollection {
     /// Opt-in keyed, non-durable observation. Requires `node_identity`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_subscriptions: Option<RuntimeLiveSubscriptions>,
+    /// Stable ID of the collection.
     pub id: CollectionId,
     /// Public GraphQL object type name.
     pub api_type_name: String,
@@ -577,8 +613,11 @@ pub struct RuntimeCollection {
     /// Missing serialized values default to `false` for format-v1 compatibility.
     #[serde(default)]
     pub retention_purge: bool,
+    /// The collection's fields.
     pub fields: Vec<RuntimeField>,
+    /// The collection's relations to other collections.
     pub relations: Vec<RuntimeRelation>,
+    /// The collection's secondary indexes.
     pub indexes: Vec<RuntimeIndex>,
     /// Groups of fields that must be unique together; each group needs two or more fields.
     pub composite_unique: Vec<Vec<FieldId>>,
@@ -638,13 +677,18 @@ pub const RUNTIME_MAX_SEARCH_FIELDS: usize = 32;
 /// Relative weight of one searchable field; A ranks highest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum RuntimeSearchWeight {
+    /// Highest-ranking weight.
     A,
+    /// Second-highest weight.
     B,
+    /// Third-highest weight.
     C,
+    /// Lowest-ranking weight.
     D,
 }
 
 impl RuntimeSearchWeight {
+    /// The weight letter: `"A"`, `"B"`, `"C"` or `"D"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::A => "A",
@@ -668,6 +712,7 @@ pub enum RuntimeSearchTokenizer {
 }
 
 impl RuntimeSearchTokenizer {
+    /// The serialized spelling: `"unicode61"`, `"porter"` or `"ascii"`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Unicode61 => "unicode61",
@@ -683,6 +728,7 @@ impl RuntimeSearchTokenizer {
 pub struct RuntimeSearchField {
     /// A `String` or `Json` field of the same collection.
     pub field: FieldId,
+    /// Relative rank weight of matches in this field.
     pub weight: RuntimeSearchWeight,
     /// Required for a JSON field and refused for a string field: the portable
     /// search JSON path (`$.a.b`, `$.a[*].b`) whose string leaves are indexed.
@@ -766,6 +812,7 @@ pub struct RuntimeSchema {
     /// by [`RuntimeSchema::validate`].
     #[serde(default = "current_format_version")]
     pub format_version: u32,
+    /// The schema's collections.
     pub collections: Vec<RuntimeCollection>,
 }
 
@@ -785,29 +832,70 @@ impl Default for RuntimeSchema {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeSchemaDiagnosticCode {
+    /// A stable ID is empty, longer than 128 bytes, or contains a non-graphic or non-ASCII
+    /// character, `|` or `"`. Also reported for a malformed schema fingerprint.
     InvalidStableId,
+    /// A collection ID repeats, or a field, relation or index ID repeats anywhere in the schema.
+    /// Field, relation and index IDs are unique schema-wide, not only per collection.
     DuplicateStableId,
+    /// An API name is not a GraphQL name: it must start with an ASCII letter or underscore and
+    /// contain only ASCII letters, digits and underscores.
     InvalidApiName,
+    /// An API name starts with the reserved `__` prefix.
     ReservedApiName,
+    /// An API name collides case-insensitively: collection type or plural names across
+    /// collections, or field and relation names within one collection.
     DuplicateApiName,
+    /// A table, column, or index name is not a portable physical identifier, or a table name uses
+    /// a reserved prefix or name. Portable means lowercase ASCII letters, digits and underscores,
+    /// not starting with a digit, at most [`MAX_PHYSICAL_IDENTIFIER_LEN`] bytes.
     InvalidPhysicalName,
+    /// A physical table name is used by more than one collection, a column name by more than
+    /// one field of a collection, or an index name more than once in the schema.
     DuplicatePhysicalName,
+    /// A collection has no primary-key fields.
     EmptyPrimaryKey,
+    /// A primary key, index, composite-unique group, label field or similar list names a field
+    /// that does not belong to the collection.
     UnknownFieldReference,
+    /// A primary-key field is nullable.
     NullablePrimaryKeyField,
+    /// A relation that is not a many-to-many join has no key pairs.
     EmptyRelationKeys,
+    /// A relation targets a collection that is not in the schema.
     UnknownRelationTarget,
+    /// A relation key pair joins fields of different value kinds.
     RelationKeyTypeMismatch,
+    /// A relation that enforces a foreign key does not state its delete behavior.
     MissingDeleteBehavior,
+    /// A relation states delete behavior but does not enforce a foreign key; delete behavior
+    /// belongs on the foreign-key-enforcing side.
     UnexpectedDeleteBehavior,
+    /// A foreign-key relation with set-null delete behavior has a non-nullable source field.
     SetNullOnNonNullableKey,
+    /// An index lists no fields.
     EmptyIndexFields,
+    /// A composite-unique group lists fewer than two fields; use a unique field instead.
     CompositeUniqueGroupTooSmall,
+    /// A field is listed more than once in a primary key, index, composite-unique group, or on
+    /// one side of a relation's key pairs.
     DuplicateKeyMember,
+    /// A foreign-key relation references target fields that are not provably unique on the
+    /// target: its primary key, a unique field, a unique index or a composite-unique group.
     RelationTargetKeyNotUnique,
+    /// A literal default does not parse as its field's value kind, or `CurrentTimestamp` is
+    /// declared on a kind that cannot hold it. The diagnostic's detail names the problem and
+    /// never echoes the literal.
     InvalidDefault,
+    /// A declaration uses something the runtime IR cannot represent: an unsupported schema
+    /// format version, a decimal primary or relation key or generated decimal, SQL Server
+    /// `MONEY`, or a derived-entity feature that conversion does not carry over.
     UnsupportedCapability,
+    /// Static conversion only: a column default is not a portable literal or supported
+    /// timestamp expression for its value kind, including legacy epoch-second datetime defaults.
     UnsupportedDefault,
+    /// Static conversion only: an entity's default sort has no structured column and direction
+    /// metadata.
     InvalidDefaultOrder,
     /// Retention was enabled for a collection that is not append-only.
     RetentionRequiresAppendOnly,
@@ -851,6 +939,7 @@ pub enum RuntimeSchemaDiagnosticCode {
 }
 
 impl RuntimeSchemaDiagnosticCode {
+    /// The `snake_case` spelling used in serialization and in diagnostics.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::InvalidStableId => "invalid_stable_id",
@@ -933,6 +1022,7 @@ pub enum RuntimeAutoActorProblem {
 }
 
 impl RuntimeAutoActorProblem {
+    /// The `snake_case` spelling of the problem.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::UnsupportedKind => "unsupported_kind",
@@ -963,6 +1053,7 @@ pub enum RuntimeAutoTimestampProblem {
 }
 
 impl RuntimeAutoTimestampProblem {
+    /// The `snake_case` spelling of the problem.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::NotDateTime => "not_date_time",
@@ -976,7 +1067,9 @@ impl RuntimeAutoTimestampProblem {
 /// One structured validation or conversion diagnostic.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RuntimeSchemaDiagnostic {
+    /// The machine-usable category.
     pub code: RuntimeSchemaDiagnosticCode,
+    /// A human-readable message. It never echoes a rejected default literal.
     pub message: String,
     /// Collection context when the diagnostic is scoped to one collection.
     pub collection: Option<CollectionId>,
@@ -1039,10 +1132,12 @@ impl std::error::Error for RuntimeSchemaDiagnostic {}
 pub struct RuntimeSchemaDiagnostics(Vec<RuntimeSchemaDiagnostic>);
 
 impl RuntimeSchemaDiagnostics {
+    /// The diagnostics, in the order they were found.
     pub fn diagnostics(&self) -> &[RuntimeSchemaDiagnostic] {
         &self.0
     }
 
+    /// Consumes the wrapper and returns the diagnostics.
     pub fn into_diagnostics(self) -> Vec<RuntimeSchemaDiagnostic> {
         self.0
     }
@@ -1102,6 +1197,7 @@ impl SchemaFingerprint {
         Self(format!("{:016x}", fnv1a64(bytes)))
     }
 
+    /// The 16 lowercase hexadecimal characters.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -2280,10 +2376,13 @@ pub struct ValidatedRuntimeSchema {
 }
 
 impl ValidatedRuntimeSchema {
+    /// The validated schema, unchanged.
     pub fn schema(&self) -> &RuntimeSchema {
         &self.schema
     }
 
+    /// Consumes the wrapper and returns the schema. Validation is not retained: revalidate
+    /// before treating the result as trusted again.
     pub fn into_schema(self) -> RuntimeSchema {
         self.schema
     }

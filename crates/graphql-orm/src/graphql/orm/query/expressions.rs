@@ -16,7 +16,10 @@ pub enum FilterExpression {
     /// Prefer [`Self::TrustedFragment`]. The clause must be host- or
     /// macro-generated SQL with placeholders only; values are bound parameters.
     Raw {
+        /// Trusted SQL clause. Bind values appear only as placeholders; never put user
+        /// input in the text.
         clause: String,
+        /// Values bound to the clause's placeholders, in order.
         values: Vec<SqlValue>,
     },
     /// Explicit trusted SQL fragment constructed by host or ORM internals.
@@ -24,7 +27,10 @@ pub enum FilterExpression {
     /// Construction is deliberate: callers must not interpolate user input into
     /// `clause`. Bind all values through `values`.
     TrustedFragment {
+        /// Trusted SQL clause. Bind values appear only as placeholders; never put user
+        /// input in the text.
         clause: String,
+        /// Values bound to the clause's placeholders, in order.
         values: Vec<SqlValue>,
     },
     /// Logical conjunction of child filters.
@@ -58,13 +64,18 @@ impl FilterExpression {
     }
 }
 
+/// One `ORDER BY` term and the values its placeholders bind.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SortExpression {
+    /// SQL ordering text, spliced into `ORDER BY` as given with its placeholders
+    /// rebased to the statement. A clause may hold several comma-separated terms.
     pub clause: String,
+    /// Values bound to the clause's placeholders, in order.
     pub values: Vec<SqlValue>,
 }
 
 impl SortExpression {
+    /// A sort clause that binds no values.
     pub fn unbound(clause: impl Into<String>) -> Self {
         Self {
             clause: clause.into(),
@@ -429,10 +440,12 @@ pub struct OrderExpressionParameters {
 }
 
 impl OrderExpressionParameters {
+    /// An empty parameter map.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Bind `value` under `name`, replacing any value already bound under it.
     pub fn bind(mut self, name: impl Into<String>, value: SqlValue) -> Self {
         self.values.insert(name.into(), value);
         self
@@ -448,24 +461,40 @@ impl OrderExpressionParameters {
     }
 }
 
+/// A rendered statement and its bind values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderedQuery {
+    /// SQL text with the backend's placeholders.
     pub sql: String,
+    /// Values for the placeholders, in placeholder order.
     pub values: Vec<SqlValue>,
 }
 
+/// A `SELECT` over one table, rendered by
+/// [`render_select_query`](super::render::render_select_query).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectQuery {
+    /// Table name, rendered as a quoted identifier path.
     pub table: &'static str,
+    /// Select-list entries, spliced into the SQL as given and not quoted. Ignored when
+    /// `count_only` is set.
     pub columns: Vec<String>,
+    /// Optional `WHERE` filter.
     pub filter: Option<FilterExpression>,
+    /// Ordering terms, in order. Ignored when `count_only` is set.
     pub sorts: Vec<SortExpression>,
+    /// Offset and limit; `None` adds no limit. Ignored when `count_only` is set.
     pub pagination: Option<PaginationRequest>,
+    /// Select the dialect's row count instead of `columns`.
     pub count_only: bool,
 }
 
+/// A `DELETE` over one table, rendered by
+/// [`render_delete_query`](super::render::render_delete_query).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeleteQuery {
+    /// Table name, rendered as a quoted identifier path.
     pub table: &'static str,
+    /// Optional `WHERE` filter. With none, every row is deleted.
     pub filter: Option<FilterExpression>,
 }

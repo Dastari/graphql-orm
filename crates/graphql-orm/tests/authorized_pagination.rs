@@ -808,7 +808,7 @@ async fn benchmark() {
                 .await
                 .unwrap();
             sqlx::query("WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<279286) INSERT INTO visibility_items SELECT printf('%08x-0000-0000-0000-%012x', x, x), x, 1, 'a', printf('%01024d', x) FROM n").execute(db.pool()).await.unwrap();
-            sqlx::query("CREATE INDEX visibility_order ON visibility_items(CASE WHEN priority IS NULL THEN 1 ELSE 0 END, priority, CASE WHEN rank IS NULL THEN 1 ELSE 0 END, rank, CASE WHEN id IS NULL THEN 1 ELSE 0 END, id)")
+            sqlx::query("CREATE INDEX visibility_order ON visibility_items(CASE WHEN priority IS NULL THEN 1 ELSE 0 END, priority, rank, id)")
                 .execute(db.pool())
                 .await
                 .unwrap();
