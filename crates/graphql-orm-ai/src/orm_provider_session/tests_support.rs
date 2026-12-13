@@ -1,4 +1,4 @@
-//! Shared SQLite test fixtures and helpers for `orm_provider_session` unit tests.
+//! Shared test fixtures and helpers for `orm_provider_session` unit tests.
 
 use std::sync::Arc;
 
@@ -9,10 +9,7 @@ use agql_auth::{
 use async_trait::async_trait;
 use graphql_orm::db::Database;
 use graphql_orm::graphql::errors::OrmPublicError;
-use graphql_orm::graphql::orm::{
-    ApplyOptions, ConditionalUpdateOutcome, OrmSchemaModule, TransactionMode,
-};
-use graphql_orm::prelude::SqliteBackend;
+use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionMode};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -23,6 +20,7 @@ use super::record::{
 use super::service::OrmAiProviderSessionService;
 use super::validation::claim_from_record;
 use crate::AiOrmBackend;
+use crate::migrated_test_database::{TestServer, migrated_test_database};
 use crate::persistence::{
     AiApprovalRecord, AiBudgetReservationRecord, AiMessageRecord, AiRunCheckpointRecord,
     AiRunRecord, AiRunStepRecord, AiSessionRecord, AiToolCallRecord,
@@ -96,8 +94,9 @@ impl CurrentPrincipalResolver for TestPrincipalResolver {
 }
 
 pub(super) struct ParkFixture {
+    pub(super) _server: TestServer,
     pub(super) service: Arc<OrmAiProviderSessionService>,
-    pub(super) database: Database<SqliteBackend>,
+    pub(super) database: Database<AiOrmBackend>,
     pub(super) clock: Arc<FixedClock>,
     pub(super) lease: AiRunLease,
     pub(super) request: AiProviderSessionWaitParkRequest,
@@ -107,23 +106,7 @@ pub(super) struct ParkFixture {
 }
 
 pub(super) async fn parked_wait_fixture() -> ParkFixture {
-    let database = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
-        .await
-        .expect("parked-wait SQLite should open");
-    let plan = database
-        .schema()
-        .plan_migration_to_entities(
-            "provider-session-parked-wait-test",
-            "provider session parked wait test",
-            crate::AiSchemaModule.entities(),
-        )
-        .await
-        .expect("AI schema should plan");
-    database
-        .schema()
-        .apply_migration(&plan, ApplyOptions::default())
-        .await
-        .expect("AI schema should apply");
+    let (database, server) = migrated_test_database().await;
     let test_epoch = crate::orm_runtime_recovery::open_test_epoch(&database)
         .await
         .epoch_id();
@@ -421,6 +404,7 @@ pub(super) async fn parked_wait_fixture() -> ParkFixture {
         )
         .expect("opaque request should construct");
     ParkFixture {
+        _server: server,
         service,
         database,
         clock,
@@ -710,7 +694,7 @@ pub(super) async fn consume_approval_and_reclaim_lease(
 }
 
 pub(super) async fn update_binding(
-    database: &Database<SqliteBackend>,
+    database: &Database<AiOrmBackend>,
     id: Uuid,
     update: UpdateAiProviderSessionBindingRecordInput,
 ) {
@@ -751,6 +735,23 @@ impl graphql_orm::graphql::orm::EntityPolicy<AiOrmBackend> for RepositoryOnlyHos
 pub(super) fn service_with_host_policy(fixture: &ParkFixture) -> Arc<OrmAiProviderSessionService> {
     let mut database = fixture.database.clone();
     database.set_entity_policy(RepositoryOnlyHostPolicy);
+    service_on(fixture, database)
+}
+
+/// The fixture's service, rebuilt on another handle to its database.
+pub(super) fn service_on(
+    fixture: &ParkFixture,
+    database: Database<AiOrmBackend>,
+) -> Arc<OrmAiProviderSessionService> {
+    service_with_limits(fixture, database, AiProviderSessionLimits::default())
+}
+
+/// [`service_on`] with other limits.
+pub(super) fn service_with_limits(
+    fixture: &ParkFixture,
+    database: Database<AiOrmBackend>,
+    limits: AiProviderSessionLimits,
+) -> Arc<OrmAiProviderSessionService> {
     let principal = AuthPrincipal::from(
         AuthUser::new("parked-wait-owner".to_owned(), Uuid::new_v4())
             .with_session(SessionContext::default())
@@ -771,7 +772,7 @@ pub(super) fn service_with_host_policy(fixture: &ParkFixture) -> Arc<OrmAiProvid
                 clock: fixture.clock.clone(),
             }),
             fixture.clock.clone(),
-            AiProviderSessionLimits::default(),
+            limits,
             Duration::minutes(5),
         )
         .expect("provider-session service should construct"),

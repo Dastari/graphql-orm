@@ -228,6 +228,9 @@ pub(in crate::graphql::orm) fn classify_migration_steps_for_backend(
         .collect()
 }
 
+/// Classify each step on its own, without a backend or source schema, in order.
+/// See [`classify_migration_step`] for the rules; planners that know the backend
+/// and live schema classify with that context instead.
 pub fn classify_migration_steps(steps: &[MigrationStep]) -> Vec<PlannedMigrationStep> {
     steps.iter().map(classify_migration_step).collect()
 }
@@ -463,6 +466,11 @@ pub(in crate::graphql::orm) fn render_owned_plan_steps(
     }
 }
 
+/// File name for a rendered migration: `<version>_<description>.sql`.
+/// The description is lowercased and every character that is not an ASCII letter
+/// or digit becomes `_` (one `_` per character, so spaces and non-ASCII letters each
+/// become one), then leading and trailing `_` are trimmed. `version` is used
+/// verbatim and is not sanitized, so pass only a trusted version.
 pub fn migration_filename(version: &str, description: &str) -> String {
     let normalized = description
         .chars()
@@ -479,6 +487,11 @@ pub fn migration_filename(version: &str, description: &str) -> String {
     format!("{}_{}.sql", version, normalized)
 }
 
+/// Render a plan as SQL file text: `-- version:`, `-- description:` and
+/// `-- backend:` comment lines, then every statement on its own line, with a `;`
+/// appended to any that does not already end in one. `version` and `description`
+/// are written into the comment lines as given, so a newline in either ends the
+/// comment; pass trusted values.
 pub fn render_migration_file(plan: &MigrationPlan, version: &str, description: &str) -> String {
     let mut out = String::new();
     out.push_str(&format!("-- version: {}\n", version));

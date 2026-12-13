@@ -5,12 +5,15 @@ use std::sync::{Arc, Mutex};
 use graphql_orm::graphql::orm::TransactionError;
 
 use crate::AiError;
-use crate::orm_runs::{canonical_second, retry_transaction};
+use crate::orm_runs::{
+    canonical_second, is_linked_row_not_visible, recovery_filtering_excluded, retry_transaction,
+};
 use crate::orm_subscription_waits::service::OrmAiSubscriptionWaitService;
 use crate::orm_subscription_waits::types::AiSubscriptionWaitClaim;
 use crate::orm_support::map_transaction;
 
 use super::attempt::WaiterClaimAttemptState;
+use super::failure_episodes::ClaimFailureKind;
 use super::failure_rotation::{CandidateFailureRecordOutcome, FailedWaiterCandidate};
 
 impl OrmAiSubscriptionWaitService {
@@ -29,22 +32,26 @@ impl OrmAiSubscriptionWaitService {
     /// rotation timestamp (`now`, never a live claim lease) and is cleared on
     /// claim, release, quarantine, adoption, or cancellation. A durable audit
     /// row (`ai.subscription_wait.claim_quarantine_failed` or
-    /// `ai.subscription_wait.claim_candidate_failed`) is written when a waiter
-    /// first transitions into the rotated failing state. Mid-episode
-    /// failure-kind transitions are additionally audited on a best-effort,
-    /// per-service-instance basis using an in-memory map capped at
-    /// `MAXIMUM_TRACKED_FAILURE_STATES` (1,024 waiters), writing at most one
-    /// durable audit row per distinct failure kind per episode on a given
-    /// service instance (preventing unbounded audit growth if a waiter
-    /// oscillates between failure kinds); kind transitions observed across
-    /// separate worker processes, restarts, or after state eviction are not
-    /// re-audited. Repeat failures of an already-audited kind rotate
-    /// `row_version` without inserting additional audit rows and rate-limit
-    /// `tracing::warn!` to at most once per
-    /// `REPEAT_FAILURE_WARN_COOLDOWN_SECONDS` (60 s) per waiter. Per-pass
+    /// `ai.subscription_wait.claim_candidate_failed`) is written the first time
+    /// each of the two failure kinds occurs in a failure episode. The kinds
+    /// already audited are stored on the waiter row, so a waiter writes at most
+    /// two failure audit rows per episode, however often it alternates between
+    /// them and whichever workers see the failures. An episode starts with the
+    /// first failure after a claim, release or registration, and ends with the
+    /// next successful claim or terminal transition. Repeat failures of an
+    /// already-audited kind rotate `row_version` without inserting additional
+    /// audit rows and rate-limit `tracing::warn!` to at most once per
+    /// `REPEAT_FAILURE_WARN_COOLDOWN_SECONDS` (60 s) per waiter and service
+    /// instance (tracked for up to 1,024 waiters). Per-pass
     /// failure-rotation work is bounded directly by
     /// `self.limits.maximum_candidate_scan()`. Successful claim-time quarantine
     /// records `ai.subscription_wait.claim_quarantined`.
+    ///
+    /// A linked run, session or tool call that is not found quarantines the
+    /// waiter only when nothing can be filtering this worker's reads: no row
+    /// policy on the database handle and, on PostgreSQL, no row-level security
+    /// active for its role. Otherwise, and always on SQL Server, it is a claim
+    /// failure like any other: the waiter stays open and rotates.
     ///
     /// # Errors
     ///
@@ -66,6 +73,9 @@ impl OrmAiSubscriptionWaitService {
         .await
         .map_err(map_transaction)?;
         let mut last_error = None;
+        // Whether a row that was not found certainly does not exist. Decided
+        // for the first missing row of the pass and kept for the rest.
+        let mut filtering_excluded = None;
         for candidate in candidates {
             let attempt_state = Arc::new(Mutex::new(WaiterClaimAttemptState {
                 observed_version: candidate.row_version,
@@ -73,7 +83,8 @@ impl OrmAiSubscriptionWaitService {
                 attempted_quarantine: false,
             }));
             let mut failed = None;
-            for retry in 0..=self.limits.maximum_transaction_retries {
+            let mut retry = 0;
+            loop {
                 {
                     let mut state = attempt_state
                         .lock()
@@ -87,6 +98,7 @@ impl OrmAiSubscriptionWaitService {
                         now,
                         claim_expires_at,
                         attempt_state.clone(),
+                        filtering_excluded == Some(true),
                     )
                 })
                 .await
@@ -102,7 +114,21 @@ impl OrmAiSubscriptionWaitService {
                     Err(TransactionError::Retryable(_))
                         if retry < self.limits.maximum_transaction_retries =>
                     {
+                        retry += 1;
                         tokio::task::yield_now().await;
+                    }
+                    Err(error)
+                        if filtering_excluded.is_none()
+                            && is_linked_row_not_visible(error.public_error()) =>
+                    {
+                        // Decided outside the transaction, which rolled back.
+                        // With evidence the attempt repeats, at most once.
+                        let excluded = recovery_filtering_excluded(self.database()).await;
+                        filtering_excluded = Some(excluded);
+                        if !excluded {
+                            failed = Some(map_transaction(error));
+                            break;
+                        }
                     }
                     Err(error) => {
                         let mapped = map_transaction(error);
@@ -125,20 +151,11 @@ impl OrmAiSubscriptionWaitService {
                         state.attempted_quarantine,
                     )
                 };
-                let (audit_action, reason_code, tracing_code) = if attempted_quarantine {
-                    (
-                        "ai.subscription_wait.claim_quarantine_failed",
-                        "subscription_wait_quarantine_failed",
-                        "subscription_wait_quarantine_failed",
-                    )
+                let kind = if attempted_quarantine {
+                    ClaimFailureKind::Quarantine
                 } else {
-                    (
-                        "ai.subscription_wait.claim_candidate_failed",
-                        "subscription_wait_claim_failed",
-                        "subscription_wait_claim_candidate_skipped",
-                    )
+                    ClaimFailureKind::Claim
                 };
-                let audit_on_kind_change = self.failure_kind_changed(candidate.id, audit_action);
                 let record = FailedWaiterCandidate {
                     waiter_id: candidate.id,
                     run_id: candidate.run_id,
@@ -146,9 +163,7 @@ impl OrmAiSubscriptionWaitService {
                     observed_state,
                     worker_id: worker_id.clone(),
                     now,
-                    audit_action,
-                    reason_code,
-                    audit_on_kind_change,
+                    kind,
                 };
                 match crate::orm_support::heap_future(|| {
                     self.record_candidate_failure_and_rotate(record)
@@ -156,15 +171,11 @@ impl OrmAiSubscriptionWaitService {
                 .await
                 {
                     Ok(CandidateFailureRecordOutcome::RecordedFailureTransition) => {
-                        self.record_failure_warning(
-                            candidate.id,
-                            now.unix_timestamp(),
-                            audit_action,
-                        );
+                        self.record_failure_warning(candidate.id, now.unix_timestamp());
                         tracing::warn!(
                             waiter_id = %candidate.id,
                             run_id = %candidate.run_id,
-                            code = tracing_code,
+                            code = kind.tracing_code(),
                             "AI subscription-wait claim candidate failed and was rotated"
                         );
                         last_error = Some(error);
@@ -176,20 +187,19 @@ impl OrmAiSubscriptionWaitService {
                             candidate.id,
                             now.unix_timestamp(),
                             previous_rotation_stamp,
-                            audit_action,
                         );
                         if log_warning {
                             tracing::warn!(
                                 waiter_id = %candidate.id,
                                 run_id = %candidate.run_id,
-                                code = tracing_code,
+                                code = kind.tracing_code(),
                                 "AI subscription-wait claim candidate failed repeatedly and was rotated"
                             );
                         } else {
                             tracing::debug!(
                                 waiter_id = %candidate.id,
                                 run_id = %candidate.run_id,
-                                code = tracing_code,
+                                code = kind.tracing_code(),
                                 "AI subscription-wait claim candidate failed repeatedly within warning cooldown"
                             );
                         }

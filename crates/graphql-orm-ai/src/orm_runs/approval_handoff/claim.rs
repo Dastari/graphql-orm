@@ -3,7 +3,9 @@
 use agql_auth::PrincipalReference;
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::filters::{StringFilter, UuidFilter};
-use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionError, TransactionMode};
+use graphql_orm::graphql::orm::{
+    ConditionalUpdateOutcome, PaginationConfig, TransactionError, TransactionMode,
+};
 use time::OffsetDateTime;
 
 use crate::orm_provider_session::AiProviderSessionBindingRecord;
@@ -12,7 +14,8 @@ use crate::orm_runs::dependents::expire_unclaimable_approval;
 use crate::orm_runs::fencing::persisted_state;
 use crate::orm_runs::{
     AiApprovedRunClaim, OrmAiRunService, canonical_second, coordinator_checkpoint_hash,
-    exact_state, lease_from_record, native_checkpoints, validate_worker_id,
+    exact_state, is_linked_row_not_visible, lease_from_record, missing_linked_row,
+    native_checkpoints, recovery_filtering_excluded, validate_worker_id,
 };
 use crate::orm_support::map_transaction;
 use crate::persisted_state::ToolCallState;
@@ -44,33 +47,134 @@ impl OrmAiRunService {
     /// consume the approval, and execute the ordinary resolver; this claim
     /// authorizes none of those actions.
     ///
+    /// An approval whose stored wait is malformed is expired and audited. A
+    /// linked row that is not found counts as malformed only when nothing can
+    /// be filtering this worker's reads: no row policy on the database handle
+    /// and, on PostgreSQL, no row-level security active for its role.
+    /// Otherwise, and always on SQL Server, the approval stays approved until
+    /// it expires, and the scan goes on to the next one.
+    ///
+    /// Every call first examines the oldest approvals, up to
+    /// `maximum_candidate_scan`. If it can claim none of them, it examines at
+    /// most three more windows behind them, starting where the previous call on
+    /// this service or a clone of it stopped. So approvals that cannot be
+    /// claimed delay the ones behind them by some calls, but never block them.
+    /// Keep one service per worker process instead of one per call.
+    ///
     /// # Errors
     ///
-    /// Returns an error for an invalid worker ID, malformed approval/tool/run
-    /// linkage, an invalid durable lease, lease-time overflow, or persistence
-    /// failure.
+    /// Returns an error for an invalid worker ID, an invalid durable lease,
+    /// lease-time overflow, or persistence failure, and when no approval was
+    /// claimed and a linked row of at least one could not be read.
     pub async fn claim_next_approved(
         &self,
         worker_id: &str,
     ) -> Result<Option<AiApprovedRunClaim>, AiError> {
         validate_worker_id(worker_id)?;
         let now = canonical_second(self.clock.now());
-        for retry in 0..=self.limits.maximum_transaction_retries {
+        // Whether a row that was not found certainly does not exist. Decided
+        // for the first missing row, outside the transaction.
+        let mut filtering_excluded = None;
+        let window = self.limits.maximum_candidate_scan;
+
+        // The oldest approvals come first in every call.
+        let head = self
+            .claim_approved_page(worker_id, now, 0, &mut filtering_excluded)
+            .await?;
+        let mut unreadable = head.unreadable;
+        let mut sweep = self.approved_sweep();
+        // Approvals that left the front moved every later one forward.
+        sweep.offset = sweep.offset.saturating_sub(head.read - head.kept);
+        if let Some(claim) = head.claim {
+            self.set_approved_sweep(sweep);
+            return Ok(Some(claim));
+        }
+        // Approvals that cannot be claimed now keep their place, so the call
+        // also looks behind them. It goes on where the last one stopped, and
+        // starts over at the end.
+        let mut more = head.read == window;
+        sweep.offset = sweep.offset.max(head.kept);
+        for _ in 0..APPROVED_SWEEP_PAGES {
+            if !more {
+                break;
+            }
+            let page = self
+                .claim_approved_page(worker_id, now, sweep.offset, &mut filtering_excluded)
+                .await?;
+            unreadable |= page.unreadable;
+            sweep.offset = sweep.offset.saturating_add(page.kept);
+            if let Some(claim) = page.claim {
+                // Start over now and then, so that an older approval granted
+                // behind the sweep does not wait for a busy queue to empty.
+                sweep.claims += 1;
+                if sweep.claims >= window {
+                    sweep = ApprovedSweep::default();
+                }
+                self.set_approved_sweep(sweep);
+                return Ok(Some(claim));
+            }
+            more = page.read == window;
+        }
+        if !more {
+            sweep = ApprovedSweep::default();
+        }
+        self.set_approved_sweep(sweep);
+        if unreadable {
+            tracing::warn!(
+                code = "approval_handoff_linked_row_unreadable",
+                "AI approved run was not claimed because a linked row could not be read"
+            );
+            return Err(AiError::PersistenceFailed);
+        }
+        Ok(None)
+    }
+
+    fn approved_sweep(&self) -> ApprovedSweep {
+        *self
+            .approved_sweep
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn set_approved_sweep(&self, sweep: ApprovedSweep) {
+        *self
+            .approved_sweep
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = sweep;
+    }
+
+    /// Examines one window of approved rows in its own transaction.
+    async fn claim_approved_page(
+        &self,
+        worker_id: &str,
+        now: OffsetDateTime,
+        offset: usize,
+        filtering_excluded: &mut Option<bool>,
+    ) -> Result<ApprovedPage, AiError> {
+        let mut retry = 0;
+        loop {
+            let excluded = *filtering_excluded;
             match crate::orm_support::heap_future(|| {
-                self.claim_approved_once(worker_id.to_owned(), now)
+                self.claim_approved_once(worker_id.to_owned(), now, offset, excluded)
             })
             .await
             {
-                Ok(result) => return Ok(result),
+                Ok(page) => return Ok(page),
                 Err(TransactionError::Retryable(_))
                     if retry < self.limits.maximum_transaction_retries =>
                 {
+                    retry += 1;
                     tokio::task::yield_now().await;
+                }
+                Err(error)
+                    if filtering_excluded.is_none()
+                        && is_linked_row_not_visible(error.public_error()) =>
+                {
+                    *filtering_excluded = Some(recovery_filtering_excluded(self.database()).await);
                 }
                 Err(error) => return Err(map_transaction(error)),
             }
         }
-        Err(AiError::PersistenceFailed)
     }
 
     #[allow(
@@ -81,14 +185,20 @@ impl OrmAiRunService {
         &self,
         worker_id: String,
         now: OffsetDateTime,
-    ) -> Result<Option<AiApprovedRunClaim>, TransactionError> {
+        offset: usize,
+        filtering_excluded: Option<bool>,
+    ) -> Result<ApprovedPage, TransactionError> {
         let database = self.database.clone();
         let limits = self.limits;
         database
             .transaction(TransactionMode::StateMachine, move |tx| {
                 Box::pin(async move {
                     let epoch = crate::orm_runtime_recovery::require_live_epoch(tx).await?;
-                    let mut approvals = tx
+                    let skip = i64::try_from(offset)
+                        .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+                    // Oldest first, then by ID as the backend orders it. A row
+                    // policy is applied before the offset and the limit.
+                    let approvals = tx
                         .query::<AiApprovalRecord>()
                         .filter(AiApprovalRecordWhereInput {
                             state: Some(StringFilter {
@@ -98,13 +208,26 @@ impl OrmAiRunService {
                             ..Default::default()
                         })
                         .default_order()
+                        .offset(skip)
                         .internal_limit(limits.maximum_candidate_scan as i64)
+                        .with_max_scanned_rows(
+                            PaginationConfig::DEFAULT_MAX_SCANNED_ROWS.saturating_add(skip),
+                        )
                         .fetch_all()
                         .await
                         .map_err(OrmPublicError::from)?;
-                    approvals.sort_by_key(|approval| (approval.created_at, approval.id));
 
-                    for approval in approvals {
+                    let missing = || missing_linked_row(filtering_excluded == Some(true));
+                    let native_error = |error| match error {
+                        native_checkpoints::NativeCheckError::Incomplete
+                        | native_checkpoints::NativeCheckError::Missing => missing(),
+                        error => OrmPublicError::from(error),
+                    };
+                    let mut page = ApprovedPage {
+                        read: approvals.len(),
+                        ..Default::default()
+                    };
+                    for (index, approval) in approvals.into_iter().enumerate() {
                         if approval.expires_at <= now.unix_timestamp() {
                             let expired = crate::orm_support::heap_future(|| {
                                 tx.compare_and_swap::<AiApprovalRecord>(
@@ -159,12 +282,12 @@ impl OrmAiRunService {
                             .find_by_id::<AiToolCallRecord>(&approval.tool_call_id)
                             .await
                             .map_err(OrmPublicError::from)?
-                            .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+                            .ok_or_else(missing)?;
                         let run = tx
                             .find_by_id::<AiRunRecord>(&call.run_id)
                             .await
                             .map_err(OrmPublicError::from)?
-                            .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+                            .ok_or_else(missing)?;
                         if approval.session_id == run.session_id
                             && call.approval_id == Some(approval.id)
                             && AiRunState::from_persisted(&run.state).is_some_and(|state| {
@@ -220,9 +343,7 @@ impl OrmAiRunService {
                                         .fetch_one()
                                         .await
                                         .map_err(OrmPublicError::from)?
-                                        .ok_or_else(|| {
-                                            OrmPublicError::new(OrmErrorCode::InternalError)
-                                        })?,
+                                        .ok_or_else(missing)?,
                                 )
                             } else {
                                 None
@@ -256,7 +377,7 @@ impl OrmAiRunService {
                                 .find_by_id::<AiBudgetReservationRecord>(&reservation_id)
                                 .await
                                 .map_err(OrmPublicError::from)?
-                                .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+                                .ok_or_else(missing)?;
                             let expected_hash = coordinator_checkpoint_hash(
                                 AiRunId(run.id),
                                 checkpoint.attempt_id,
@@ -283,7 +404,7 @@ impl OrmAiRunService {
                                 .fetch_one()
                                 .await
                                 .map_err(OrmPublicError::from)?
-                                .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+                                .ok_or_else(missing)?;
                             if checkpoint.run_id != run.id
                                 || checkpoint.lease_generation != run.lease_generation
                                 || checkpoint.checkpoint_kind != "approval_wait_parked"
@@ -319,6 +440,9 @@ impl OrmAiRunService {
                                 .fetch_all()
                                 .await
                                 .map_err(OrmPublicError::from)?;
+                            if bindings.is_empty() {
+                                return Err(missing());
+                            }
                             if bindings.len() != 1 {
                                 return Err(OrmPublicError::new(OrmErrorCode::InternalError));
                             }
@@ -357,9 +481,9 @@ impl OrmAiRunService {
                             { return Err(OrmPublicError::new(OrmErrorCode::Conflict)); }
                             let reservation = tx.find_by_id::<AiBudgetReservationRecord>(
                                 &call.budget_reservation_id.ok_or_else(|| OrmPublicError::new(OrmErrorCode::Conflict))?)
-                                .await.map_err(OrmPublicError::from)?.ok_or_else(OrmPublicError::not_found)?;
+                                .await.map_err(OrmPublicError::from)?.ok_or_else(missing)?;
                             let source = native_checkpoints::source(tx, &candidate, &reservation,
-                                call.provider_response_id.as_deref()).await?;
+                                call.provider_response_id.as_deref()).await.map_err(native_error)?;
                             if source.lease_generation != run.lease_generation || source.run_id != run.id
                                 || reservation.session_id != run.session_id
                             { return Err(OrmPublicError::new(OrmErrorCode::Conflict)); }
@@ -367,22 +491,42 @@ impl OrmAiRunService {
                                 run_id: run.id, attempt_id: source.attempt_id, generation: source.lease_generation,
                                 response_id: source.provider_response_id.as_deref().ok_or_else(|| OrmPublicError::new(OrmErrorCode::Conflict))?,
                                 budget: &reservation,
-                            }, &candidate, native_checkpoints::PendingPhase::Waiting, None).await?;
+                            }, &candidate, native_checkpoints::PendingPhase::Waiting, None).await.map_err(native_error)?;
                         }
+                        let step = if parked_wait {
+                            let step = tx
+                                .find_by_id::<AiRunStepRecord>(&call.id)
+                                .await
+                                .map_err(OrmPublicError::from)?
+                                .ok_or_else(missing)?;
+                            if step.run_id != run.id
+                                || step.lease_generation != run.lease_generation
+                                || step.state != "running"
+                                || step.finished_at.is_some()
+                            {
+                                return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+                            }
+                            Some(Box::new(step))
+                        } else {
+                            None
+                        };
                             Ok(ApprovedHandoff::Proceed {
                                 call: Box::new(call),
                                 run: Box::new(run),
-                                parked_wait,
+                                parked_step: step,
                             })
                         })
                         .await;
-                        let (call, run, parked_wait) = match validated {
+                        let (call, run, parked_step) = match validated {
                             Ok(ApprovedHandoff::Proceed {
                                 call,
                                 run,
-                                parked_wait,
-                            }) => (*call, *run, parked_wait),
-                            Ok(ApprovedHandoff::Skip) => continue,
+                                parked_step,
+                            }) => (*call, *run, parked_step),
+                            Ok(ApprovedHandoff::Skip) => {
+                                page.kept += 1;
+                                continue;
+                            }
                             Ok(ApprovedHandoff::Expire(reason)) => {
                                 crate::orm_support::heap_future(|| {
                                     expire_unclaimable_approval(tx, &approval, &worker_id, reason)
@@ -410,12 +554,21 @@ impl OrmAiRunService {
                                 .await?;
                                 continue;
                             }
+                            Err(error)
+                                if filtering_excluded.is_some()
+                                    && is_linked_row_not_visible(&error) =>
+                            {
+                                // Nothing was written for this approval.
+                                page.unreadable = true;
+                                page.kept += 1;
+                                continue;
+                            }
                             Err(error) => return Err(error),
                         };
                         let expiry = now
                             .checked_add(limits.lease_ttl)
                             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-                        let resumed_attempt = if parked_wait {
+                        let resumed_attempt = if let Some(step) = parked_step {
                             let generation = run
                                 .lease_generation
                                 .checked_add(1)
@@ -448,19 +601,6 @@ impl OrmAiRunService {
                             .map_err(OrmPublicError::from)?;
                             if !matches!(call_update, ConditionalUpdateOutcome::Updated(_)) {
                                 return Err(OrmPublicError::new(OrmErrorCode::Conflict));
-                            }
-                            let step = crate::orm_support::heap_future(|| {
-                                tx.find_by_id::<AiRunStepRecord>(&call.id)
-                            })
-                            .await
-                            .map_err(OrmPublicError::from)?
-                            .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-                            if step.run_id != run.id
-                                || step.lease_generation != run.lease_generation
-                                || step.state != "running"
-                                || step.finished_at.is_some()
-                            {
-                                return Err(OrmPublicError::new(OrmErrorCode::InternalError));
                             }
                             let step_update = crate::orm_support::heap_future(|| {
                                 tx.compare_and_swap::<AiRunStepRecord>(
@@ -543,17 +683,49 @@ impl OrmAiRunService {
                         })
                         .await
                         .map_err(OrmPublicError::from)?;
-                        return Ok(Some(AiApprovedRunClaim {
+                        // The rows behind the claimed one were not examined.
+                        page.read = index + 1;
+                        page.claim = Some(AiApprovedRunClaim {
                             approval_id: AiApprovalId(approval.id),
                             tool_call_id: AiToolCallId(call.id),
                             lease: lease_from_record(&updated)?,
-                        }));
+                        });
+                        return Ok(page);
                     }
-                    Ok(None)
+                    Ok(page)
                 })
             })
             .await
     }
+}
+
+/// Windows one call examines behind the first one.
+const APPROVED_SWEEP_PAGES: usize = 3;
+
+/// How far the claims of one service have looked past approvals that cannot be
+/// claimed now. Process-local: after a restart the sweep starts at the front.
+///
+/// An approval that leaves the queue before `offset` can shift one past the
+/// sweep. The next sweep finds it, and only older approvals can do that.
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::orm_runs) struct ApprovedSweep {
+    /// Approved rows in front of the next window.
+    offset: usize,
+    /// Claims made by this sweep.
+    claims: usize,
+}
+
+/// What the scan of one window of approved rows did.
+#[derive(Default)]
+struct ApprovedPage {
+    claim: Option<AiApprovedRunClaim>,
+    /// Rows examined.
+    read: usize,
+    /// Examined rows that are still approved.
+    kept: usize,
+    /// Whether a linked row of an approval was not found while a policy may
+    /// be hiding it.
+    unreadable: bool,
 }
 
 /// Read-only validation result for one approved approval handoff.
@@ -562,7 +734,8 @@ enum ApprovedHandoff {
     Proceed {
         call: Box<AiToolCallRecord>,
         run: Box<AiRunRecord>,
-        parked_wait: bool,
+        /// The running step of a parked wait, which the claim refences.
+        parked_step: Option<Box<AiRunStepRecord>>,
     },
     /// The graph is repairable by other maintenance; leave it eligible.
     Skip,

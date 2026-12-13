@@ -15,7 +15,7 @@ use crate::orm_runs::{
     canonical_second, coordinator_checkpoint_hash, exact_state, lease_from_record,
     native_checkpoints, validate_worker_id,
 };
-use crate::orm_support::map_transaction;
+use crate::orm_support::{map_transaction, session_is_deleting};
 use crate::persisted_state::ToolCallState;
 use crate::persistence::{
     AiApprovalRecord, AiApprovalRecordWhereInput, AiAuditEventRecord, AiBudgetReservationRecord,
@@ -121,6 +121,8 @@ impl OrmAiRunService {
                         || session.scope_kind != reconciliation.expected_scope_kind
                         || session.scope_id != reconciliation.expected_scope_id
                         || session.tenant_id != reconciliation.expected_tenant_id
+                        || (reconciliation.requires_deleting_session
+                            && !session_is_deleting(&session))
                     {
                         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                     }

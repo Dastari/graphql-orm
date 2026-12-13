@@ -1,113 +1,123 @@
-use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
-use graphql_orm::graphql::filters::{IntFilter, StringFilter};
-use graphql_orm::graphql::orm::{OrderDirection, TransactionError, TransactionMode};
+use graphql_orm::graphql::errors::OrmPublicError;
+use graphql_orm::graphql::orm::{TransactionError, TransactionMode};
 use time::OffsetDateTime;
 
 use super::super::graph::{
-    close_background_recovery, load_background_claim_graph, validate_expired_submission,
+    close_background_recovery, load_expired_background_graph, validate_expired_submission,
 };
-use super::super::types::BackgroundSubmissionState;
+use super::defect::PassFailures;
+use super::queue::{QueueCandidate, QueuePass};
 use super::service::OrmAiOpenAiBackgroundReconciliationService;
 use crate::AiError;
-use crate::orm_read_bounds::InternalReadBound as _;
-use crate::orm_runs::canonical_second;
-use crate::orm_support::map_transaction;
-use crate::persistence::{
-    AiProviderBackgroundSubmissionRecord, AiProviderBackgroundSubmissionRecordOrderByInput,
-    AiProviderBackgroundSubmissionRecordWhereInput,
-};
+use crate::orm_runs::{canonical_second, retry_transaction};
+
+/// Audit actor of a pass that no worker owns.
+const EXPIRY_ACTOR: &str = "provider-background";
 
 impl OrmAiOpenAiBackgroundReconciliationService {
-    /// Atomically closes a bounded batch whose provider-response deadline has
-    /// expired.
+    /// Closes a bounded batch of submissions whose provider-response deadline
+    /// has expired, oldest deadline first, and returns how many it closed.
     ///
-    /// The submission and parked run move to `RecoveryRequired`, the original
+    /// Each submission is closed atomically, in its own transaction. The
+    /// submission and parked run move to `RecoveryRequired`, the original
     /// attempt receives one immutable outcome, and an already matched receipt
     /// is marked recovery-required in the same generated-ORM transaction. The
     /// uncertain budget remains reserved because expiry is not authoritative
     /// usage or provider-absence proof.
     ///
+    /// The session may have been archived or deleted meanwhile. Its run closes
+    /// too, so that retention can purge a deleted session.
+    ///
+    /// A submission with a stored defect is never closed, however long its
+    /// deadline has passed: closing it would record a run outcome from bindings
+    /// that could not be verified. It is postponed by `maximum_retry_delay`,
+    /// audited once for the defect, and the pass goes on with the next one. A
+    /// close that was refused for another reason is not postponed: the
+    /// submission only moves behind the others. A few such refusals in a row
+    /// end the pass, and the next one goes on behind them.
+    ///
     /// # Errors
     ///
-    /// Fails closed for malformed support graphs, conflicting receipt state,
-    /// duplicate outcomes, or persistence failure.
+    /// Returns an error for a closed runtime epoch, persistence failure, a
+    /// refused close, or when the pass found submissions with a stored defect
+    /// and none it could close. Submissions closed before an error stay closed,
+    /// and the next pass continues with the rest.
     pub async fn close_expired(&self) -> Result<usize, AiError> {
-        let now = canonical_second(self.clock.now());
-        let filter_time =
-            i32::try_from(now.unix_timestamp()).map_err(|_| AiError::PersistenceFailed)?;
-        for retry in 0..=self.limits.maximum_transaction_retries {
-            match self.close_expired_once(now, filter_time).await {
-                Ok(closed) => return Ok(closed),
-                Err(TransactionError::Retryable(_))
-                    if retry < self.limits.maximum_transaction_retries =>
-                {
-                    tokio::task::yield_now().await;
+        let scanned_at = canonical_second(self.clock.now());
+        let queue = self
+            .load_queue(QueuePass::Expiry, scanned_at.unix_timestamp())
+            .await?;
+        let mut closed = 0;
+        let mut failures = PassFailures::default();
+        for candidate in queue {
+            let now = canonical_second(self.clock.now());
+            let outcome = retry_transaction(self.limits.maximum_transaction_retries, || {
+                self.close_candidate_once(candidate, now)
+            })
+            .await;
+            match outcome {
+                Ok(changed) => {
+                    closed += usize::from(changed);
+                    failures.candidate_passed();
                 }
-                Err(error) => return Err(map_transaction(error)),
+                Err(error) => {
+                    self.set_aside(
+                        QueuePass::Expiry,
+                        candidate,
+                        EXPIRY_ACTOR,
+                        now,
+                        error,
+                        &mut failures,
+                    )
+                    .await?;
+                }
+            }
+            if failures.end_pass() {
+                break;
             }
         }
-        Err(AiError::PersistenceFailed)
+        failures.warn_of_refusals();
+        // A refusal has no audit row, so the pass always reports it.
+        let report = closed == 0 || failures.refused();
+        match failures.into_error() {
+            Some(error) if report => Err(error),
+            _ => Ok(closed),
+        }
     }
 
+    /// Closes `candidate`, or returns `false` if it changed since the scan.
     #[allow(
         clippy::result_large_err,
-        reason = "expiry cleanup preserves the transaction failure so the caller can retry the whole scan and close"
+        reason = "expiry cleanup preserves the transaction failure so the caller can tell a defect, contention and an operational failure apart"
     )]
-    async fn close_expired_once(
+    pub(super) async fn close_candidate_once(
         &self,
+        candidate: QueueCandidate,
         now: OffsetDateTime,
-        filter_time: i32,
-    ) -> Result<usize, TransactionError> {
+    ) -> Result<bool, TransactionError> {
         let database = self.worker_database.clone();
         let limits = self.limits;
         database
             .transaction(TransactionMode::StateMachine, move |tx| {
                 Box::pin(async move {
-                    let candidates = tx
-                        .query::<AiProviderBackgroundSubmissionRecord>()
-                        .filter(AiProviderBackgroundSubmissionRecordWhereInput {
-                            state: Some(StringFilter {
-                                in_list: Some(vec![
-                                    BackgroundSubmissionState::WaitingProvider
-                                        .as_str()
-                                        .to_owned(),
-                                    BackgroundSubmissionState::Reconciling.as_str().to_owned(),
-                                ]),
-                                ..Default::default()
-                            }),
-                            reconciliation_deadline: Some(IntFilter {
-                                lte: Some(filter_time),
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        })
-                        .order_by(AiProviderBackgroundSubmissionRecordOrderByInput {
-                            reconciliation_deadline: Some(OrderDirection::Asc),
-                            created_at: Some(OrderDirection::Asc),
-                            id: Some(OrderDirection::Asc),
-                            ..Default::default()
-                        })
-                        .internal_limit(
-                            i64::try_from(limits.maximum_candidate_scan)
-                                .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?,
-                        )
-                        .fetch_all()
-                        .await
-                        .map_err(OrmPublicError::from)?;
-                    let closed = candidates.len();
-                    for current in candidates {
-                        validate_expired_submission(&current, now, limits.maximum_retries)?;
-                        let graph = load_background_claim_graph(tx, &current).await?;
-                        close_background_recovery(
-                            tx,
-                            &current,
-                            &graph,
-                            "provider_response_deadline_expired",
-                            now,
-                        )
-                        .await?;
-                    }
-                    Ok(closed)
+                    crate::orm_runtime_recovery::require_live_epoch(tx).await?;
+                    let Some(current) = candidate
+                        .reload(tx, QueuePass::Expiry, now.unix_timestamp())
+                        .await?
+                    else {
+                        return Ok::<_, OrmPublicError>(false);
+                    };
+                    validate_expired_submission(&current, now, limits.maximum_retries)?;
+                    let graph = load_expired_background_graph(tx, &current).await?;
+                    close_background_recovery(
+                        tx,
+                        &current,
+                        &graph,
+                        "provider_response_deadline_expired",
+                        now,
+                    )
+                    .await?;
+                    Ok(true)
                 })
             })
             .await

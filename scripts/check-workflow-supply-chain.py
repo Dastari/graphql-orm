@@ -240,7 +240,7 @@ LANE_COMMANDS = {
         "for backend in postgres mssql; do\n"
         'cargo test -p graphql-orm --locked --no-default-features --features "$backend,router-protocol"'
         " --test composite_subscription_scopes",
-        "cargo test -p graphql-orm --locked --no-default-features --features postgres --test zero_public_write_inputs_backends",
+        "cargo test -p graphql-orm --locked --no-default-features --features postgres --test zero_public_write_inputs_backends --test root_object_contracts",
         "cargo test -p graphql-orm --locked --no-default-features --features postgres --test mutation_hook_public_errors"
         " --test write_scope_contracts --test ordered_sort --test internal_relation_keys --test principal_bound_upserts"
         " --test server_only_relation_keys -- --include-ignored --test-threads=1",
@@ -251,7 +251,8 @@ LANE_COMMANDS = {
         "for backend in mssql mssql-rustls; do\n"
         'cargo test -p graphql-orm --locked --no-default-features --features "$backend" --test mssql_federation_contracts'
         " --test runtime_record_contracts --test runtime_schema_ir --test composite_primary_keys"
-        " --test zero_public_write_inputs_backends --test mssql_owned_connections --test mssql_owned_queries"
+        " --test zero_public_write_inputs_backends --test root_object_contracts --test mssql_owned_connections"
+        " --test mssql_owned_queries"
         " --test mssql_owned_writes",
         "cargo test -p graphql-orm --locked --no-default-features --features sqlite,mssql,router-protocol"
         " --test composed_root_sets_contracts --test ui_composed",

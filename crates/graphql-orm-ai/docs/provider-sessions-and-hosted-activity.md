@@ -3,7 +3,7 @@ title: "Provider Sessions, Hosted Search, and Visible Activity"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-06
+last_reviewed: 2026-12-12
 review_by: 2027-02-11
 supersedes: []
 ---
@@ -702,9 +702,14 @@ binding's last run. A binding that fails validation is moved to
 `ai.provider_session.cleanup_quarantined`; alert on it like any other
 exhausted cleanup. A run that closes while its provider session is
 parked moves that binding to `cleanup_required` in the same transaction. Parks
-closed before that rule are found by a per-row fallback page whose resume
-offset is process-local; after a restart such a park is cleaned up at the
-latest when its wait, claim or binding expiry passes. The
+closed before that rule are found by a per-row fallback page. It examines
+`maximum_candidate_scan` parked sessions in each call and goes on where the last
+call stopped, so parks that cannot be read never hide the ones behind them. The
+position is kept in memory: after a restart the page starts at the front again,
+and such a park is cleaned up at the latest when its wait, claim or binding
+expiry passes. A park whose run or wait
+was not found, but [may be hidden by a policy](recovery-and-restore.md#linked-rows-a-worker-cannot-read),
+is kept until its confirmed wait or its binding expires. The
 registered deletion service must still delete the exact old provider session
 or authoritatively prove absence. Expiry, local process death and restore are
 not absence proof. Portable restore continues to quarantine/redact provider

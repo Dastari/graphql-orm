@@ -3,7 +3,7 @@ title: "Recovery, Retention, Backup, and Restore"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-21
+last_reviewed: 2026-12-12
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -48,6 +48,79 @@ uncertain budget, or reopen a restored runtime.
 a queue state. Current code provides no generic operator mutation that changes
 it, because provider truth and application mutation truth require different
 authoritative evidence.
+
+## Linked rows a worker cannot read
+
+Recovery and wait workers compare rows that belong together: a run, its session,
+its tool call and step, its checkpoints, and its budget reservation. A row that
+is not found can mean two things. It may be gone, which makes the stored state
+defective. Or a row policy on the database handle, or row-level security in the
+database, may hide it from this worker, which says nothing about the state.
+
+A worker treats a missing row as a defect only when nothing can be filtering its
+reads: no row policy is registered on the handle, and the database reports that
+row security is inactive on every AI table for this role. SQL Server gives no
+such report, so there a missing row is never a defect. Rows that were read and
+contradict each other are a defect everywhere.
+
+| Worker | Row is certainly gone | Row may be hidden |
+|---|---|---|
+| Expired-lease recovery | Run closes as `recovery_required` | Run is skipped |
+| Subscription-wait claim | Waiter, run, call and step close as `recovery_required` | Waiter stays open, moves behind the others and is audited once as `ai.subscription_wait.claim_candidate_failed` |
+| Processing a claimed subscription wait | Wait closes | `PersistenceFailed`; the claim lapses and the wait stays open |
+| Approved-run claim | Approval expires as `approval_handoff_invalid` | Approval stays approved until it expires; the claim goes on with the ones behind it |
+| Approval-wait reconciliation | Run closes as `recovery_required` | Wait is skipped |
+| Provider-session cleanup | Parked session is deleted at the provider | Parked session is kept until its wait or binding expires; cleanup goes on with the ones behind it |
+| Background reconciliation | Submission is postponed | Submission is refused; see [OpenAI background runs](openai-background.md) |
+
+`claim_next` and `claim_next_approved` return `PersistenceFailed` only when they
+claimed nothing and a candidate failed this way. Work continues with the next
+pass after the row is readable again. Give the AI worker role access to all AI
+tables, and do not put a row policy that hides AI rows on its handle.
+
+Candidates that cannot be read stay open, so each worker also looks behind them.
+A subscription waiter moves to the back of its queue. The approved-run claim
+examines the oldest approvals in every call, and then up to three more windows
+of `maximum_candidate_scan` behind them. Provider cleanup examines one further
+page of parked sessions in every call. Both go on where the previous call
+stopped. `OrmAiRunService` keeps that position in memory, shared with its
+clones; `OrmAiProviderSessionService` is not `Clone` and is shared through an
+`Arc`. Keep one of each per worker process. A restarted worker starts at the
+front again.
+
+### When the row is really gone
+
+Where a worker cannot prove that a row is gone (always on SQL Server, elsewhere
+with a row policy or active row security), the wait stays open and the worker
+keeps reporting it. Reconciliation skips it before it looks at the expiry, so an
+expired approval does not close the run either. What is left depends on the row:
+
+| Missing row | Way out |
+|---|---|
+| Tool call or budget reservation | The owner cancels the run |
+| Approval or step | None: an expired approval does not close the run, and cancellation fails with `PersistenceFailed` ([#1530](https://github.com/Dastari/graphql-orm/issues/1530)) |
+| Latest checkpoint of the run | None, for the same reason |
+| Run or session | None: there is nothing that could be cancelled |
+
+On SQLite and PostgreSQL, one pass by a worker that reads every row, without a
+row policy or active row security, closes such a wait as `recovery_required`. On
+SQL Server it stays open; #1530 will let the owner cancel it when the approval,
+the step or the checkpoint is missing.
+
+### Known gaps
+
+These keep work open, or a deleted session from being purged, for other reasons:
+
+- [#1529](https://github.com/Dastari/graphql-orm/issues/1529): a run that closed
+  as `recovery_required` after a worker crash or with a broken approval link can
+  leave its tool call open.
+- [#1531](https://github.com/Dastari/graphql-orm/issues/1531): the principal
+  reference stored on a run cannot be decoded.
+- [#1532](https://github.com/Dastari/graphql-orm/issues/1532): the owner stored on
+  a session differs from the owner stored on its run.
+- [#1527](https://github.com/Dastari/graphql-orm/issues/1527): an identity outage
+  or a failed adoption closes a subscription wait or a run, and a claimed
+  subscription wait with a permanently hidden row never reaches its timeout.
 
 ## Privileged uncertain-effect recovery contract
 
@@ -355,15 +428,15 @@ The ledger is enforced in three places:
   `OrmAiRuntimeRecoveryService::readiness_proof` mints it from a live current
   epoch for the compiled module fingerprint. A host-built
   `AiRuntimeReadinessReport` cannot open the gate.
-- Run claims, approved-wait claims, expired-lease recovery, and the
-  subscription-wait, OpenAI background and session-title claim paths read the
-  current epoch inside their own state-machine transactions and refuse with
-  `RuntimeNotReady` when it is not live. A granted run lease records the
-  epoch in `recovery_epoch_id`. Every lease-fenced write, approval
+- Run claims, approved-wait claims, expired-lease recovery, OpenAI background
+  expiry, and the subscription-wait, OpenAI background and session-title claim
+  paths read the current epoch inside their own state-machine transactions and
+  refuse with `RuntimeNotReady` when it is not live. A granted run lease
+  records the epoch in `recovery_epoch_id`. Every lease-fenced write, approval
   consumption included, requires that epoch to be the store's current live
-  epoch inside its transaction. The budget reservation, the last durable
-  fence before provider transport, requires the run's epoch to be live, and
-  the egress decision audit refuses while the store's epoch is not live.
+  epoch inside its transaction. The budget reservation, the last durable fence
+  before provider transport, requires the run's epoch to be live, and the
+  egress decision audit refuses while the store's epoch is not live.
 - Gate-guarded tool, provider and OpenAI background services require the
   lease's epoch, or for a background reconciliation claim the store's live
   epoch, to equal `AiRuntimeStartGate::epoch_id`. A gate opened with a proof
@@ -439,10 +512,28 @@ After any restore, stop every worker and writer, then:
      generation incremented, and its terminal run event appended. Nothing is
      requeued, so work that ran after the backup is not repeated
      automatically;
+   - moves every open provider background submission (`prepared`,
+     `waiting_provider` or `reconciling`) to `recovery_required`, with the same
+     error code as the runs and an
+     `ai.provider_background_submission.recovery_required` audit event. A
+     submission is bound to the attempt and lease generation that the previous
+     step changed, so it could never be claimed or expired again. The provider
+     response is not retrieved, and the budget reservation stays uncertain. At
+     most `maximum_runs` submissions may be open. That includes every
+     submission that a worker left `prepared` because it stopped before it sent
+     the request. `with_limits` raises the limit (10,000 by default, at most
+     1,000,000);
    - verifies that no reusable approval, unrevoked consent or held lease
      remains; and
    - records a `restore_closed` epoch with the facts and plan digests and
      redacted closure counts. It is never live.
+
+   Releases before AI 0.407.0 left those submissions open. After such a
+   restore, each one is audited at most twice as
+   `postpone_provider_background_reconciliation`, once by a claim and once by
+   expiry, and stays open. Cancel its run, which the owner of an active or
+   archived session can do, or stop the workers and repeat this procedure: it
+   closes these submissions too, but also every run that is open by then.
 
    A repeat call that finds nothing to change returns the existing closure
    epoch instead of recording another. Exceeding a bound aborts the

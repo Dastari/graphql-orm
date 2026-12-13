@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 //! Runtime crate for `graphql-orm`.
 //!
@@ -470,6 +471,14 @@ pub mod __private {
             __generated_create_composite_hook_id, __run_generated_create,
             __run_generated_create_with_transient, GeneratedCreate, GeneratedCreateInsert,
             GeneratedCreateState,
+        };
+    }
+
+    #[doc(hidden)]
+    pub mod root_object {
+        pub use crate::graphql::root_object::{
+            GeneratedRootObject, RootArgument, RootEntityKey, RootEntityKeyArgument, RootField,
+            RootResolution, argument, create_type_info, representation, resolve, resolve_field,
         };
     }
 

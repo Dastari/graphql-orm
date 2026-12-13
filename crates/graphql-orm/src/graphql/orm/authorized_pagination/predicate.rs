@@ -1140,9 +1140,18 @@ impl ReadPredicate {
         Ok(predicate.with_compact_closure(compact_sql, compact_values))
     }
 
+    /// Combine with `other` so a row must satisfy both predicates (SQL `AND`).
+    /// Returns `AUTHORIZATION_MISCONFIGURED` when the predicates were built for
+    /// different entities or backends, or when the combined predicate exceeds the
+    /// rendering budgets (rendered size, expression depth, relation and closure
+    /// nesting). Nothing is evaluated against a database here.
     pub fn and(self, other: Self) -> async_graphql::Result<Self> {
         self.combine(other, true)
     }
+    /// Combine with `other` so a row may satisfy either predicate (SQL `OR`). Fails
+    /// exactly as [`Self::and`] does: `AUTHORIZATION_MISCONFIGURED` for mismatched
+    /// entities or backends, or when the combined predicate exceeds the rendering
+    /// budgets.
     pub fn or(self, other: Self) -> async_graphql::Result<Self> {
         self.combine(other, false)
     }

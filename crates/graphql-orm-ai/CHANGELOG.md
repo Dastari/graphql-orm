@@ -3,12 +3,181 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.408.0
+
+No schema, GraphQL or Rust API change. The
+[migration guide](MIGRATION.md#04070-to-04080-waits-of-deleted-sessions-and-unreadable-linked-rows-1523-1524)
+describes the changed outcomes.
+
+- **Fixed (#1523): a deleted session can be purged when the owner of its waiting
+  run no longer resolves.** Approval-wait reconciliation resolved the principal
+  before it looked at the session, so a disabled or removed account left the run
+  in `waiting_approval` for good, and retention could not purge the session. A
+  wait of a deleting session now closes without the principal or the
+  content-protection policy, if the session is still being deleted when the
+  closure is committed. The approval expires unused; no approval is granted
+  or consumed, and no tool or provider is called. The run keeps its terminal
+  event, audit and budget settlement; only the protected
+  `approval_wait_reconciled` event is left out. For every other session, a
+  failed resolution still leaves the wait open.
+- **Fixed (#1523): a deleted session can be purged when its run waited on a
+  subscription.** Closing such a waiter at claim time closed the run but left its
+  tool call and step in `waiting_subscription`, which retention does not purge.
+  Both now close as `recovery_required`, whatever the reason for the closure.
+  A waiter with invalid counters, or whose run or session is gone, closes
+  together with whatever is left of its run, call and step. The
+  migration guide has queries and a repair for waits that earlier versions left
+  partly open.
+- **Fixed (#1524): a linked row that a worker cannot see no longer closes a
+  healthy wait.** A row policy on the database handle or PostgreSQL row-level
+  security can hide a run, session, tool call, step, checkpoint or reservation.
+  Workers took that for a missing row. It is now a defect only when filtering is
+  ruled out, as in lease recovery; on SQL Server it never is. Otherwise nothing
+  changes, the other candidates are still handled, and work continues once the
+  row is readable. This affects:
+  - `OrmAiSubscriptionWaitService::claim_next`, which closed the waiter and its
+    run, and processing of a claimed wait, which closed it as failed;
+  - `OrmAiRunService::claim_next_approved`, which expired a granted approval;
+  - `OrmAiApprovalWaitReconciliationService::reconcile_waits`, which closed the
+    run as `approval_wait_linkage_invalid`;
+  - provider-session cleanup, which deleted the parked provider session.
+- **Fixed (#1524): work that cannot be read does not hold up the work behind it.**
+  `claim_next_approved` examines the oldest approvals in every call and then up
+  to three more windows behind them, going on where the last call stopped.
+  Provider-session cleanup goes on behind parked sessions it cannot read in the
+  same way. The position is kept in memory by the `OrmAiRunService` and its clones,
+  and by the shared `OrmAiProviderSessionService`, so keep one of each per worker
+  process.
+- **Fixed (#1524): an approved wait whose tool step is missing or does not match
+  no longer fails the whole approved-run claim.** The step is now checked with
+  the other rows of that wait, so only its own approval expires.
+
+## Unreleased - 0.407.0
+
+- **Action needed: schema migration `0.92.0` -> `0.93.0` (#1518).** The same
+  unreleased module version as 0.406.0 below: migrate once.
+  `graphql_orm_ai_provider_background_submissions` gains two defaulted columns,
+  `reconciliation_examine_after` and `reconciliation_failure_kinds`, the
+  generated index on the first, and two queue indexes,
+  `idx_graphql_orm_ai_provider_background_submissions_claim` and
+  `idx_graphql_orm_ai_provider_background_submissions_expiry`. SQL Server also
+  gets the generated index on `reconciled_at`. All steps are additive. The
+  [migration guide](MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518)
+  covers both versions.
+- **Fixed (#1518): one defective background submission no longer blocks the
+  others.** A submission that failed validation, or whose bound rows did not
+  match, made every `claim_next` and `close_expired` pass that reached it fail.
+  Both now postpone it by `maximum_retry_delay` and go on. It is never claimed
+  or closed while the defect exists, and is checked in full again after the
+  delay, so a corrected configuration is enough to continue. Postponed
+  submissions have their own scan window and cannot crowd out others.
+  - The first failed claim and the first failed close write one
+    `postpone_provider_background_reconciliation` audit row and one warning
+    each. The audited kinds are stored on the submission, so this bound holds
+    across passes, workers and restarts until the submission is claimed.
+  - A refusal is not a defect: a failed statement, a refused write, or a bound
+    row that a row policy or backend row security may hide. The submission is
+    not postponed or audited and moves behind the others, and the pass goes on.
+    Once the cause is corrected, the next pass handles it. SQL Server does not
+    report its row security, so a missing bound row is always a refusal there.
+  - Three refusals in a row end the pass, unless a bound row was only missing, so
+    a lasting failure does not rewrite every due submission. The next passes go on
+    behind them. Each pass that refused something logs one
+    `background_submission_refused` warning with the first error code.
+  - A closed runtime epoch, lasting contention and a lost database still end the
+    pass and change nothing.
+  - A defective submission stays open after its deadline, with its budget
+    uncertain, until the cause is fixed or the run is cancelled. The owner
+    cannot cancel it after deleting the session.
+- **Fixed (#1518): a run whose session was archived or deleted while the provider
+  worked closes after its deadline.** `close_expired` refused it, so the run
+  stayed `waiting_provider` for good, and retention could not purge the title and
+  messages of the deleted session. Such a submission is still never claimed. It is
+  audited once with the reason `background_submission_session_ended`, so the
+  reasons that end in `_invalid` always mean a defect.
+- **Fixed (#1518): a restore closes open background submissions with their
+  runs.** `reconcile_restore` moves them to `recovery_required` and audits each
+  as `ai.provider_background_submission.recovery_required`. It left them open
+  before, with no way to claim or expire them. New:
+  `AiRuntimeClosureCounts::background_submissions_closed`.
+- **Changed (#1518): `close_expired` closes each submission in its own
+  transaction and requires a live runtime epoch.** Submissions closed before a
+  failure stay closed. Without a live epoch it returns `RuntimeNotReady`, as
+  `claim_next` does.
+- **Performance (#1518): background reconciliation reads its queue in index
+  order** instead of sorting every eligible submission, or on SQL Server the
+  whole table. SQL Server cannot have the state in an index, so its scans find
+  open submissions by `reconciled_at` and the next-attempt time, and never read
+  finished ones. Cancelling a run now clears the submission's next-attempt time.
+- **Fixed (#1514): queries with several sort keys use the intended precedence.**
+  One generated `OrderByInput` value with several fields sorts in the entity's
+  field declaration order, so five internal queries sorted by the wrong key
+  first. The sort fix changes no public API, GraphQL, schema, eligibility, lease
+  or fencing.
+  - A background reconciliation claim now takes the submission that has been due
+    longest (next-attempt time, creation time, ID). It took the lowest eligible
+    ID, so a submission with a high ID could wait until its deadline under
+    sustained load.
+  - `close_expired` now closes the oldest deadlines first.
+  - A claim that finds several unmatched receipts for one response now matches
+    the earliest received one.
+  - Expired run-checkpoint retention now scans oldest first. It stopped at the
+    first recent row in ID order, which could leave expired checkpoints in place
+    behind it.
+  - Deleting-session checkpoint purge now removes the oldest checkpoints first.
+
+## Unreleased - 0.406.0
+
+- **Action needed: schema migration `0.92.0` -> `0.93.0` (#1127, #1128).**
+  `graphql_orm_ai_subscription_waiters` gains one defaulted column,
+  `claim_failure_kinds`, and one index,
+  `idx_graphql_orm_ai_subscription_waiters_overdue`
+  (`state, claim_expires_at, expires_at, id`), on all three backends.
+  `graphql_orm_ai_usage_entries` gains one index on SQLite and PostgreSQL,
+  `idx_graphql_orm_ai_usage_entries_scope_created`
+  (`scope_kind, scope_id, created_at DESC, id DESC`). All steps are additive. The
+  [migration guide](MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518)
+  has the steps and the locking to expect.
+- **Fixed (#1128): failed subscription-wait claims are audited at most once per
+  failure kind and episode.** 0.405.0 kept the audited kinds in the memory of
+  one service instance. A waiter that alternated between its two failure kinds
+  could therefore write another audit row after every worker restart, and a
+  change of kind first seen by a different worker was never audited. The kinds
+  are now stored on the waiter row and updated together with it, so each episode
+  writes at most one `ai.subscription_wait.claim_candidate_failed` and one
+  `ai.subscription_wait.claim_quarantine_failed` row, whatever workers see the
+  failures. A successful claim resets them. The warning limit (one per waiter,
+  minute and service instance) is unchanged.
+- **Performance (#1128): claim candidates are read in index order.** Claim
+  passes no longer sort every failing, overdue or, on PostgreSQL, healthy waiter
+  to pick one scan window, and a timed-out waiter is found without reading past
+  overdue waiters whose claims keep failing. PostgreSQL may still sort claims
+  whose lease has lapsed, which are few. Which waiters are eligible, and
+  how a pass orders the candidates it loaded, are unchanged.
+- **Performance (#1127): usage reads with a time range read only their scope.**
+  On SQLite and PostgreSQL, rollups and usage details with
+  `created_from`/`created_to` find that range of the requested scope in the new
+  index instead of reading the range across all scopes, or the whole scope. Scope
+  and tenant filters are unchanged. SQL Server has no such index, because its
+  scope columns are `NVARCHAR(MAX)` and cannot be index keys. Details without a
+  time range still read and sort every matching row of the scope (#1517).
+- **Fixed (#1128): expiry filters work after 2038.** Subscription waits, title
+  work, background reconciliation and stranded-budget settlement compare expiry
+  times as 64-bit integers. After 2038-01-19, title work and background
+  reconciliation would have returned `PersistenceFailed`, and the other two
+  would have scanned rows that were not due. No GraphQL type changes.
+- **Documentation (#1128):** `claim_expires_at` is documented as a lease expiry
+  on claimed waiters and as the time of the last failed claim on waiting ones.
+- **Tests (#1127):** concurrent duplicate usage ingestion now also runs on
+  separate connections to one SQLite file, like the existing PostgreSQL and SQL
+  Server race. Ingestion behaviour is unchanged.
 
 ## Unreleased - 0.405.0
 

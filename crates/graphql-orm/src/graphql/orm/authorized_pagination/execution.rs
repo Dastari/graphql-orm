@@ -175,7 +175,7 @@ where
                     Ok(super::super::query::ResolvedKeysetTerm {
                         expr,
                         binds,
-                        nullable,
+                        nulls_kind: super::super::query::KeysetTermNulls::derived(nullable),
                         direction: part.direction,
                         nulls: part.nulls,
                     })
@@ -186,6 +186,19 @@ where
             .collect()
     }
 
+    fn keyset_sorts(
+        terms: &[super::super::query::ResolvedKeysetTerm],
+        backward: bool,
+    ) -> impl Iterator<Item = SortExpression> {
+        terms.iter().map(move |term| {
+            if backward {
+                term.reversed().to_sort_expression()
+            } else {
+                term.to_sort_expression()
+            }
+        })
+    }
+
     fn apply_keyset_order_terms(
         query: &mut Self,
         terms: &[super::super::query::ResolvedKeysetTerm],
@@ -193,12 +206,7 @@ where
     ) {
         query.order_clauses.clear();
         query.order_values.clear();
-        for term in terms {
-            let sort = if backward {
-                term.reversed().to_sort_expression()
-            } else {
-                term.to_sort_expression()
-            };
+        for sort in Self::keyset_sorts(terms, backward) {
             query.order_clauses.push(sort.clause);
             query.order_values.push(sort.values);
         }
@@ -261,38 +269,107 @@ where
                 Ok(Some(value))
             })
             .collect::<async_graphql::Result<Vec<_>>>()?;
-        let (mut clause, mut binds) = super::super::query::render_keyset_bound_terms(
+        let (clause, binds) = super::super::query::render_keyset_bound_terms(
             B::DIALECT,
             &terms,
             &cursor,
             self.values.len() + 1,
             before,
+            inclusive,
         )
         .map_err(|e| e.into_graphql_error())?;
-        if inclusive {
-            let mut equal = Vec::new();
-            for (term, value) in terms.iter().zip(cursor) {
-                let expr = if term.binds.is_empty() {
-                    term.expr.clone()
-                } else {
-                    let rendered =
-                        B::DIALECT.normalize_sql(&term.expr, self.values.len() + binds.len() + 1);
-                    binds.extend(term.binds.iter().cloned());
-                    rendered
-                };
-                if let Some(value) = value {
-                    let placeholder = B::DIALECT.placeholder(self.values.len() + binds.len() + 1);
-                    binds.push(value);
-                    equal.push(format!("{expr} = {placeholder}"));
-                } else {
-                    equal.push(format!("{expr} IS NULL"));
-                }
-            }
-            clause = format!("({clause}) OR ({})", equal.join(" AND "));
-        }
         self = self.where_values(&clause, binds);
         Ok(self)
     }
+
+    /// The rows that a bounded read running to the end of the order passed over:
+    /// their first order column is declared `NOT NULL` and holds `NULL`. `None`
+    /// where the cursor bound itself reaches them.
+    ///
+    /// `self` carries the same visibility and caller filter as the read, without
+    /// its cursor bound, so a row outside them is never found.
+    fn unreached_nulls(
+        &self,
+        terms: &[super::super::query::ResolvedKeysetTerm],
+        before: bool,
+    ) -> Option<Self> {
+        super::super::query::unreached_null_predicate(B::DIALECT, terms, before)
+            .map(|predicate| self.clone().where_values(&predicate, Vec::new()))
+    }
+
+    /// Fail when a bounded read ended without a row it should have reached.
+    async fn refuse_unreached_null(
+        &self,
+        db: &Database<B>,
+        auth: Option<&DbAuthContext>,
+        terms: &[super::super::query::ResolvedKeysetTerm],
+        before: bool,
+    ) -> async_graphql::Result<()> {
+        if let Some(unreached) = self.unreached_nulls(terms, before)
+            // There is normally no such row, so no order leads to one: it could only
+            // make the planner walk the order's index.
+            && unreached
+                .exists_with_auth(db, auth, Vec::new())
+                .await
+                .map_err(query_error)?
+        {
+            return Err(query_error(super::super::query::null_in_not_null_column()));
+        }
+        Ok(())
+    }
+
+    /// [`Self::refuse_unreached_null`] for a scan, which steps over rows a row
+    /// callback hides: such a row does not fail it either, when it decodes.
+    async fn refuse_unreached_null_in_scan(
+        &self,
+        db: &Database<B>,
+        ctx: Option<&async_graphql::Context<'_>>,
+        auth: Option<&DbAuthContext>,
+        visibility: &ReadVisibility,
+        terms: &[super::super::query::ResolvedKeysetTerm],
+    ) -> async_graphql::Result<()> {
+        const CANDIDATES: usize = 100;
+        if !visibility.requires_residual_checks() {
+            return self.refuse_unreached_null(db, auth, terms, false).await;
+        }
+        // The callback judges decoded rows. Where the backend's decoder rejects the
+        // `NULL`, this read fails with its error.
+        let rows = match self.unreached_nulls(terms, false) {
+            Some(unreached) => unreached.bounded_rows(db, auth, CANDIDATES as i64).await?,
+            None => Vec::new(),
+        };
+        // More candidates than this stay unjudged, so the scan is not complete.
+        let mut unreached = rows.len() == CANDIDATES;
+        for row in &rows {
+            unreached |= Self::can_read_candidate(db, ctx, row).await?;
+        }
+        if unreached {
+            Err(query_error(super::super::query::null_in_not_null_column()))
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn can_read_candidate(
+        db: &Database<B>,
+        ctx: Option<&async_graphql::Context<'_>>,
+        row: &T,
+    ) -> async_graphql::Result<bool> {
+        db.can_read_row(
+            ctx,
+            T::entity_name(),
+            T::metadata().read_policy,
+            if ctx.is_some() {
+                EntityAccessSurface::GraphqlQuery
+            } else {
+                EntityAccessSurface::Repository
+            },
+            row,
+        )
+        .await
+        .map_err(crate::graphql::errors::graphql_error_from_callback)
+    }
+
     async fn bounded_rows(
         &self,
         db: &Database<B>,
@@ -357,8 +434,10 @@ where
         .await
     }
 
-    /// Bidirectional version of `fetch_authorized_keyset`, with authorized probes
-    /// in both directions and counts disabled unless explicitly requested.
+    /// Bidirectional version of `fetch_authorized_keyset`. A page with a cursor
+    /// probes, under the same authorization, for rows on the side the cursor came
+    /// from; without one that flag is `false`. Counts are disabled unless
+    /// explicitly requested.
     pub async fn fetch_authorized_keyset_connection(
         self,
         db: &Database<B>,
@@ -528,14 +607,40 @@ where
         Self::check_repository_candidates(db, &visibility, &nodes).await?;
         let has_more = nodes.len() > limit as usize;
         nodes.truncate(limit as usize);
-        let opposite = if let Some(values) = nodes.first().map(values_for).transpose()?.or(after) {
-            let probe = base
-                .clone()
-                .keyset_bound_with_order(order, &values, !backward, nodes.is_empty())?
-                .bounded_rows(db, auth, 1)
-                .await?;
-            Self::check_repository_candidates(db, &visibility, &probe).await?;
-            !probe.is_empty()
+        // Rows on the side the cursor came from. A read without a cursor starts at
+        // the end of the order, so nothing it may see comes before it. It also
+        // reaches every row by itself, a misplaced `NULL` included.
+        let opposite = if let Some(cursor) = after {
+            if !has_more {
+                base.refuse_unreached_null(db, auth, &resolved_terms, backward)
+                    .await?;
+            }
+            let values = nodes.first().map(values_for).transpose()?.unwrap_or(cursor);
+            let probe = base.clone().keyset_bound_with_order(
+                order,
+                &values,
+                !backward,
+                nodes.is_empty(),
+            )?;
+            let found = if visibility.requires_residual_checks() {
+                // The row callback has to allow one fixed row: the first in order.
+                let rows = probe.bounded_rows(db, auth, 1).await?;
+                Self::check_repository_candidates(db, &visibility, &rows).await?;
+                !rows.is_empty()
+            } else {
+                // Outward from the page: the row next to it, usually the cursor's, is
+                // the first one. Without an order the planner may scan the table.
+                let outward = Self::keyset_sorts(&resolved_terms, !backward).collect();
+                probe
+                    .exists_with_auth(db, auth, outward)
+                    .await
+                    .map_err(query_error)?
+            };
+            if !found {
+                base.refuse_unreached_null(db, auth, &resolved_terms, !backward)
+                    .await?;
+            }
+            found
         } else {
             false
         };
@@ -810,24 +915,15 @@ where
             };
             let rows = query.bounded_rows(db, auth, i64::from(batch_size)).await?;
             let short = rows.len() < batch_size as usize;
+            if short && position.is_some() {
+                base.refuse_unreached_null_in_scan(db, ctx, auth, visibility, &resolved_terms)
+                    .await?;
+            }
             for row in rows {
                 position = Some(row.keyset_values_at(effective_clock)?);
                 scanned += 1;
                 if !visibility.requires_residual_checks()
-                    || db
-                        .can_read_row(
-                            ctx,
-                            T::entity_name(),
-                            T::metadata().read_policy,
-                            if ctx.is_some() {
-                                EntityAccessSurface::GraphqlQuery
-                            } else {
-                                EntityAccessSurface::Repository
-                            },
-                            &row,
-                        )
-                        .await
-                        .map_err(crate::graphql::errors::graphql_error_from_callback)?
+                    || Self::can_read_candidate(db, ctx, &row).await?
                 {
                     nodes.push(row);
                 }

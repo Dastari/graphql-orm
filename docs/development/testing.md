@@ -3,7 +3,7 @@ title: "Testing and verification"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-03-11
 supersedes: []
 ---
@@ -548,6 +548,15 @@ container and an owned SQL Server container.
 `scripts/run-owned-database-lanes.sh authorized-page` runs the context-bound
 authorized page regressions (`authorized_page_context_binding`) on SQLite,
 PostgreSQL and SQL Server. The `postgres` lane includes the same test binary.
+`scripts/run-owned-database-lanes.sh keyset-index-order` runs
+`keyset_index_order` on SQLite, an owned PostgreSQL container and an owned SQL
+Server container: keyset pages against a fully null-ranked reference, cursors
+issued by an earlier version, rows deleted between pages, `NULL` in a column
+declared `NOT NULL`, the single statement of a page without a cursor, the existence
+query of a page with one, row-level security on PostgreSQL, the exact SQL difference,
+the plan and rows read that a matching index gives for first and deep pages, and on
+PostgreSQL the plan of the `NULL` search in text order. The three backend lanes include
+the same test binary.
 
 `scripts/run-owned-database-lanes.sh unique-index-preflight` runs the conditional
 unique-index regressions on SQLite and test-owned PostgreSQL: a newly added
