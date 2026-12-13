@@ -72,6 +72,17 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
 
+- **No action** (ORM/macros 0.333.0, #1554) on SQLite: managed search reset and
+  backfill, SQLite migration history/apply, `rebuild_search_index`,
+  `compare_and_swap`, composite-key mutations (`update_by_key`, `update_if`,
+  `delete_by_key`), and generated/repository create writes now start with
+  `BEGIN IMMEDIATE` so they wait for `busy_timeout` instead of failing
+  immediately with `database is locked`; public `TransactionMode::Default` stays
+  deferred for readers. Refused or failed SQLite change-journal upgrades and
+  write paths finish rollback before returning errors and share one
+  `SqliteWriteLease` helper that preserves caller-built `sqlite::memory:` pools
+  across cancellation. PostgreSQL and SQL Server behaviour is unchanged.
+  [Migration](../../MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-search-migration-and-write-transactions-1554)
 - **No action** (ORM/macros 0.332.0, #1534) on SQLite: `restore_backup_rows` and
   `import_table_rows` now take their write lock at transaction start with
   `BEGIN IMMEDIATE` so they wait for the pool's `busy_timeout` instead of

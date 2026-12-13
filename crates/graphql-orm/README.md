@@ -10,6 +10,15 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.333.0 starts SQLite managed search reset/backfill, migration
+history/apply, search index rebuild, compare-and-swap, composite-key mutations,
+and create write transactions with `BEGIN IMMEDIATE` while keeping public
+`TransactionMode::Default` deferred for readers, awaits rollback before
+returning errors in refused/failed SQLite change-journal upgrades and write
+paths, and shares one `SqliteWriteLease` helper that preserves caller-built
+single-connection `sqlite::memory:` pools across cancellation (#1554).
+[Migration](../../MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-search-migration-and-write-transactions-1554).
+
 Version 0.332.0 starts SQLite backup restore and import write transactions with
 `BEGIN IMMEDIATE`, awaits rollback before returning errors (on SQLite and
 PostgreSQL, preserving the original error even if rollback fails), and closes

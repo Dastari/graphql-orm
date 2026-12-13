@@ -14,6 +14,28 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.333.0
+
+- **No action (#1554):** On SQLite, managed search reset (`reset_runtime_search`)
+  and backfill (`backfill_runtime_search`), SQLite migration history preparation
+  and legacy migration apply, search index rebuild (`rebuild_search_index`),
+  `compare_and_swap`, composite-key standalone mutations (`update_by_key`,
+  `update_if`, `delete_by_key`), and generated/repository create writes now take
+  the SQLite write lock at transaction start with `BEGIN IMMEDIATE` so they wait
+  for the pool's `busy_timeout` instead of failing immediately with
+  `database is locked` on a read-to-write lock upgrade. Application-facing
+  `TransactionMode::Default` stays deferred on SQLite so read-only transactions
+  do not serialize readers. Refused or failed SQLite change-journal upgrades
+  (`ensure_change_journal_table`), `Database::transaction` /
+  `Database::retention_transaction` (in `StateMachine` mode), sort-key rebuilds,
+  and the fixed write paths now finish rolling back before returning the
+  original error and share one `SqliteWriteLease` implementation that rolls back
+  in-flight `BEGIN IMMEDIATE` cancellations cleanly without closing caller-built
+  single-connection `sqlite::memory:` pools. PostgreSQL and SQL Server behaviour
+  is unchanged.
+
+  [Migration](MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-search-migration-and-write-transactions-1554)
+
 ## Unreleased - 0.332.0
 
 - **No action (#1534):** On SQLite, `restore_backup_rows` and `import_table_rows`

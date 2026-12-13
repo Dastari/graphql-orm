@@ -2380,53 +2380,64 @@ where
 
         ORM_TRANSACTION_ACTIVE
             .scope(true, async move {
-                let mut tx = B::begin_write_transaction(
-                    self.pool(),
-                    crate::graphql::orm::TransactionMode::StateMachine,
-                )
-                .await
-                .map_err(classify_transaction_error::<B>)?;
-                B::apply_auth_context_to_write_transaction(&mut tx, auth)
+                let mode = crate::graphql::orm::TransactionMode::StateMachine;
+                let mut lease = B::acquire_write_lease(self.pool(), mode, false)
                     .await
                     .map_err(classify_transaction_error::<B>)?;
-                B::clear_retention_context(&mut tx)
-                    .await
-                    .map_err(classify_transaction_error::<B>)?;
-                crate::graphql::orm::begin_change_journal_transaction(self, &mut tx)
-                    .await
-                    .map_err(classify_transaction_error::<B>)?;
-                let mutation = crate::graphql::orm::MutationContext::new_with_mode(
-                    self,
-                    tx,
-                    crate::graphql::orm::TransactionMode::StateMachine,
-                );
-                let mut context = crate::graphql::orm::RetentionContext::new(mutation);
-                let value = match callback(&mut context).await {
-                    Ok(value) => value,
-                    Err(error) => {
-                        let classified = if error.is_retryable() {
-                            crate::graphql::orm::TransactionError::Retryable(error)
-                        } else {
-                            crate::graphql::orm::TransactionError::Rejected(error)
-                        };
-                        // The callback's error is the result. A rollback
-                        // that fails must not replace it: the transaction is
-                        // dropped uncommitted either way.
-                        log_failed_rollback(context.rollback().await);
-                        return Err(classified);
+                let (result, clean) = {
+                    let mut tx = B::begin_on_write_lease(self.pool(), &mut lease, mode, false)
+                        .await
+                        .map_err(classify_transaction_error::<B>)?;
+                    let setup = async {
+                        B::apply_auth_context_to_write_transaction(&mut tx, auth).await?;
+                        B::clear_retention_context(&mut tx).await?;
+                        crate::graphql::orm::begin_change_journal_transaction(self, &mut tx).await
+                    }
+                    .await;
+                    if let Err(error) = setup {
+                        let rollback = B::rollback_write_transaction(tx).await;
+                        let clean = rollback.is_ok();
+                        log_failed_rollback(rollback);
+                        (Err(classify_transaction_error::<B>(error)), clean)
+                    } else {
+                        let mutation =
+                            crate::graphql::orm::MutationContext::new_with_mode(self, tx, mode);
+                        let mut context = crate::graphql::orm::RetentionContext::new(mutation);
+                        match callback(&mut context).await {
+                            Err(error) => {
+                                let classified = if error.is_retryable() {
+                                    crate::graphql::orm::TransactionError::Retryable(error)
+                                } else {
+                                    crate::graphql::orm::TransactionError::Rejected(error)
+                                };
+                                // The callback's error is the result. A rollback
+                                // that fails must not replace it: the transaction is
+                                // dropped uncommitted either way.
+                                let rollback = context.rollback().await;
+                                let clean = rollback.is_ok();
+                                log_failed_rollback(rollback);
+                                (Err(classified), clean)
+                            }
+                            Ok(_) if context.write_refused() => {
+                                let rollback = context.rollback().await;
+                                let clean = rollback.is_ok();
+                                log_failed_rollback(rollback);
+                                (
+                                    Err(crate::graphql::orm::TransactionError::Rejected(
+                                        OrmPublicError::forbidden(),
+                                    )),
+                                    clean,
+                                )
+                            }
+                            Ok(value) => match context.commit_and_emit().await {
+                                Ok(()) => (Ok(value), true),
+                                Err(error) => (Err(classify_transaction_error::<B>(error)), false),
+                            },
+                        }
                     }
                 };
-                if context.write_refused() {
-                    log_failed_rollback(context.rollback().await);
-                    return Err(crate::graphql::orm::TransactionError::Rejected(
-                        OrmPublicError::forbidden(),
-                    ));
-                }
-                context
-                    .commit_and_emit()
-                    .await
-                    .map_err(classify_transaction_error::<B>)?;
-                Ok(value)
+                lease.finish(clean).await;
+                result
             })
             .await
     }
@@ -2622,53 +2633,76 @@ where
 
         ORM_TRANSACTION_ACTIVE
             .scope(true, async move {
-                let mut tx = B::begin_write_transaction(self.pool(), mode)
+                let mut lease = B::acquire_write_lease(self.pool(), mode, false)
                     .await
                     .map_err(classify_transaction_error::<B>)?;
-                B::apply_auth_context_to_write_transaction(&mut tx, auth)
-                    .await
-                    .map_err(classify_transaction_error::<B>)?;
-                crate::graphql::orm::begin_change_journal_transaction(self, &mut tx)
-                    .await
-                    .map_err(classify_transaction_error::<B>)?;
-                let mut context =
-                    crate::graphql::orm::MutationContext::new_with_mode(self, tx, mode);
-                let value = match callback(&mut context).await {
-                    Ok(value) => value,
-                    Err(error) => {
-                        let classified = if error.is_retryable() {
-                            crate::graphql::orm::TransactionError::Retryable(error)
-                        } else {
-                            crate::graphql::orm::TransactionError::Rejected(error)
-                        };
-                        // The callback's error is the result. A rollback
-                        // that fails must not replace it: the transaction is
-                        // dropped uncommitted either way.
-                        log_failed_rollback(context.rollback().await);
-                        return Err(classified);
+                let (result, clean) = {
+                    let mut tx = B::begin_on_write_lease(self.pool(), &mut lease, mode, false)
+                        .await
+                        .map_err(classify_transaction_error::<B>)?;
+                    let setup = async {
+                        B::apply_auth_context_to_write_transaction(&mut tx, auth).await?;
+                        crate::graphql::orm::begin_change_journal_transaction(self, &mut tx).await
+                    }
+                    .await;
+                    if let Err(error) = setup {
+                        let rollback = B::rollback_write_transaction(tx).await;
+                        let clean = rollback.is_ok();
+                        log_failed_rollback(rollback);
+                        (Err(classify_transaction_error::<B>(error)), clean)
+                    } else {
+                        let mut context =
+                            crate::graphql::orm::MutationContext::new_with_mode(self, tx, mode);
+                        match callback(&mut context).await {
+                            Err(error) => {
+                                let classified = if error.is_retryable() {
+                                    crate::graphql::orm::TransactionError::Retryable(error)
+                                } else {
+                                    crate::graphql::orm::TransactionError::Rejected(error)
+                                };
+                                // The callback's error is the result. A rollback
+                                // that fails must not replace it: the transaction is
+                                // dropped uncommitted either way.
+                                let rollback = context.rollback().await;
+                                let clean = rollback.is_ok();
+                                log_failed_rollback(rollback);
+                                (Err(classified), clean)
+                            }
+                            // A refused written row rolls back as the refusal it is.
+                            Ok(_) if context.write_refused() => {
+                                let rollback = context.rollback().await;
+                                let clean = rollback.is_ok();
+                                log_failed_rollback(rollback);
+                                (
+                                    Err(crate::graphql::orm::TransactionError::Rejected(
+                                        OrmPublicError::forbidden(),
+                                    )),
+                                    clean,
+                                )
+                            }
+                            Ok(_) if context.runtime_cannot_commit() => {
+                                let rollback = context.rollback().await;
+                                let clean = rollback.is_ok();
+                                log_failed_rollback(rollback);
+                                (
+                                    Err(crate::graphql::orm::TransactionError::Rejected(
+                                        OrmPublicError::with_message(
+                                            OrmErrorCode::Conflict,
+                                            "unfinished or failed runtime work requires rollback",
+                                        ),
+                                    )),
+                                    clean,
+                                )
+                            }
+                            Ok(value) => match context.commit_and_emit().await {
+                                Ok(()) => (Ok(value), true),
+                                Err(error) => (Err(classify_transaction_error::<B>(error)), false),
+                            },
+                        }
                     }
                 };
-                // A refused written row rolls back as the refusal it is.
-                if context.write_refused() {
-                    log_failed_rollback(context.rollback().await);
-                    return Err(crate::graphql::orm::TransactionError::Rejected(
-                        OrmPublicError::forbidden(),
-                    ));
-                }
-                if context.runtime_cannot_commit() {
-                    log_failed_rollback(context.rollback().await);
-                    return Err(crate::graphql::orm::TransactionError::Rejected(
-                        OrmPublicError::with_message(
-                            OrmErrorCode::Conflict,
-                            "unfinished or failed runtime work requires rollback",
-                        ),
-                    ));
-                }
-                context
-                    .commit_and_emit()
-                    .await
-                    .map_err(classify_transaction_error::<B>)?;
-                Ok(value)
+                lease.finish(clean).await;
+                result
             })
             .await
     }

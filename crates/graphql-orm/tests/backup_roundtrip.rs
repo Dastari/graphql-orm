@@ -1147,6 +1147,238 @@ async fn journal_upgrade_rolls_back_when_it_is_cancelled() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// Refused and failed SQLite change-journal upgrades finish rolling back before returning `Err`,
+/// so an immediate zero-timeout `BEGIN IMMEDIATE` on another connection never sees `SQLITE_BUSY`.
+#[cfg(all(feature = "change-journal", feature = "sqlite"))]
+#[tokio::test]
+async fn sqlite_refused_and_failed_journal_upgrade_releases_write_lock_before_returning()
+-> Result<(), Box<dyn std::error::Error>> {
+    use graphql_orm::graphql::orm::ChangeJournalUpgradeConflict;
+    use sqlx::{
+        Connection as _,
+        sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
+    };
+    use std::str::FromStr;
+    use std::time::Duration;
+
+    let directory = std::env::temp_dir().join(format!(
+        "graphql-orm-journal-refuse-lock-{}",
+        graphql_orm::uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir(&directory)?;
+    let url = format!("sqlite://{}", directory.join("journal.db").display());
+    let base_options = SqliteConnectOptions::from_str(&url)?
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Delete)
+        .foreign_keys(true)
+        .pragma("cache_size", "10")
+        .busy_timeout(Duration::from_secs(15));
+    let pool = SqlitePoolOptions::new()
+        .min_connections(1)
+        .max_connections(4)
+        .connect_with(base_options.clone())
+        .await?;
+    let zero_timeout_pool = SqlitePoolOptions::new()
+        .min_connections(1)
+        .max_connections(1)
+        .connect_with(base_options.busy_timeout(Duration::ZERO))
+        .await?;
+    let database = graphql_orm::db::Database::new(pool.clone()).with_change_journal();
+
+    // Create a legacy journal table (no `seq` column) with 3,000 rows so a rollback after
+    // writing to `__graphql_orm_change_log_sequenced` has substantial journal pages to undo.
+    sqlx::query(
+        r#"CREATE TABLE "__graphql_orm_change_log" (
+            id TEXT PRIMARY KEY,
+            entity_name TEXT NOT NULL,
+            table_name TEXT NOT NULL,
+            primary_key TEXT NOT NULL,
+            action TEXT NOT NULL,
+            changed_at INTEGER NOT NULL,
+            transaction_id TEXT NULL,
+            row_hash TEXT NULL,
+            actor_id TEXT NULL,
+            correlation_id TEXT NULL
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
+    let padding = "x".repeat(400);
+    let mut seed = pool.begin().await?;
+    for i in 1..=3_000_i64 {
+        sqlx::query(
+            r#"INSERT INTO "__graphql_orm_change_log"
+                (id, entity_name, table_name, primary_key, action, changed_at)
+               VALUES (?1, 'BackupRtNote', 'backup_rt_notes', ?2, 'create', ?3)"#,
+        )
+        .bind(format!("id-{i:06}"))
+        .bind(format!("row-{i:06}-{padding}"))
+        .bind(i)
+        .execute(&mut *seed)
+        .await?;
+    }
+    seed.commit().await?;
+
+    let mut probe = zero_timeout_pool.acquire().await?;
+    sqlx::query("SELECT 1").execute(&mut *probe).await?;
+
+    // Case 1: Refusal (`ChangeJournalUpgradeConflict`) before DDL writes.
+    sqlx::query(r#"CREATE TABLE "__graphql_orm_change_log_sequenced" (id INTEGER PRIMARY KEY)"#)
+        .execute(&pool)
+        .await?;
+    for iteration in 0..100 {
+        let refused = database
+            .ensure_change_journal_table()
+            .await
+            .expect_err("existing collision table must refuse upgrade");
+        assert!(
+            ChangeJournalUpgradeConflict::from_error(&refused).is_some(),
+            "unexpected refusal on iteration {iteration}: {refused:?}"
+        );
+        let probe_tx = probe
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "write lock still held after ChangeJournalUpgradeConflict (iteration {iteration}): {error}"
+                )
+            });
+        probe_tx.rollback().await?;
+    }
+    sqlx::query(r#"DROP TABLE "__graphql_orm_change_log_sequenced""#)
+        .execute(&pool)
+        .await?;
+
+    // Case 2: Failure AFTER copying all 3,000 rows into `__graphql_orm_change_log_sequenced`
+    // (a child foreign key blocks `DROP TABLE "__graphql_orm_change_log"`).
+    sqlx::query(
+        r#"CREATE UNIQUE INDEX idx_legacy_journal_pk ON "__graphql_orm_change_log"(primary_key)"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TABLE journal_blocker (
+            id INTEGER PRIMARY KEY,
+            ref_pk TEXT NOT NULL REFERENCES "__graphql_orm_change_log"(primary_key)
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO journal_blocker (id, ref_pk) VALUES (1, ?1)")
+        .bind(format!("row-000001-{padding}"))
+        .execute(&pool)
+        .await?;
+
+    for iteration in 0..10 {
+        let failed = database
+            .ensure_change_journal_table()
+            .await
+            .expect_err("foreign key reference must abort DROP TABLE during journal upgrade");
+        assert!(
+            failed.to_string().contains("FOREIGN KEY"),
+            "unexpected failure on iteration {iteration}: {failed:?}"
+        );
+        let probe_tx = probe
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "write lock still held after post-write journal upgrade failure (iteration {iteration}): {error}"
+                )
+            });
+        probe_tx.rollback().await?;
+    }
+
+    // Removing the blocker allows the upgrade to succeed cleanly.
+    sqlx::query("DROP TABLE journal_blocker")
+        .execute(&pool)
+        .await?;
+    sqlx::query("DROP INDEX idx_legacy_journal_pk")
+        .execute(&pool)
+        .await?;
+    database.ensure_change_journal_table().await?;
+
+    drop(probe);
+    zero_timeout_pool.close().await;
+    pool.close().await;
+    std::fs::remove_dir_all(&directory)?;
+    Ok(())
+}
+
+/// Cancelling a SQLite change-journal upgrade after `BEGIN IMMEDIATE` on a caller-built
+/// single-connection `sqlite::memory:` pool (`Database::new(pool)`) must not close the sole
+/// connection or erase existing data, and must never return a connection with an open transaction.
+#[cfg(all(feature = "change-journal", feature = "sqlite"))]
+#[tokio::test]
+async fn sqlite_journal_upgrade_cancellation_preserves_caller_in_memory_database()
+-> Result<(), Box<dyn std::error::Error>> {
+    use sqlx::{Connection as _, sqlite::SqlitePoolOptions};
+
+    let pool = SqlitePoolOptions::new()
+        .min_connections(1)
+        .max_connections(1)
+        .test_before_acquire(false)
+        .connect("sqlite::memory:")
+        .await?;
+    let database = graphql_orm::db::Database::new(pool.clone()).with_change_journal();
+    sqlx::query("CREATE TABLE host_keep_me (id INTEGER PRIMARY KEY, label TEXT NOT NULL)")
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO host_keep_me (id, label) VALUES (1, 'survives')")
+        .execute(&pool)
+        .await?;
+    legacy_sqlite_journal(&pool).await?;
+
+    let mut cancelled = 0usize;
+    let mut finished = false;
+    for polls in 1..200 {
+        match drop_after(polls, database.ensure_change_journal_table()).await {
+            Some(result) => {
+                result?;
+                finished = true;
+                break;
+            }
+            None => {
+                cancelled += 1;
+                let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM host_keep_me")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "caller-built sqlite::memory: lost data after cancel at poll {polls}: {error}"
+                        )
+                    });
+                assert_eq!(kept, 1);
+                let mut conn = pool.acquire().await?;
+                assert!(
+                    !conn.is_in_transaction(),
+                    "connection returned in open transaction after cancel at poll {polls}"
+                );
+                let tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+                tx.rollback().await?;
+                drop(conn);
+
+                let sequenced: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM pragma_table_info('__graphql_orm_change_log') WHERE name = 'seq'",
+                )
+                .fetch_one(&pool)
+                .await?;
+                if sequenced == 1 {
+                    finished = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(finished, "in-memory journal upgrade never completed");
+    assert!(
+        cancelled >= 5,
+        "only {cancelled} cancellation points were exercised"
+    );
+    assert_upgraded_sqlite_journal(&database).await?;
+    Ok(())
+}
+
 /// A snapshot restores in one transaction: when a later table fails in the
 /// database, the tables imported before it are rolled back too, so the target
 /// is still empty and the restore can simply be retried.

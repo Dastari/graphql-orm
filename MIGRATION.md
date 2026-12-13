@@ -10,6 +10,38 @@ supersedes: []
 
 # Migration Guide
 
+## 0.333.0: take SQLite write locks immediately in search, migration, and write transactions (#1554)
+
+**No action** required for callers, schemas, or existing snapshots.
+
+- On SQLite, `RuntimeMigrationExecutor::reset_runtime_search` and
+  `backfill_runtime_search`, SQLite migration history preparation
+  (`prepare_migration_runtime`), legacy SQLite migration apply,
+  `rebuild_search_index`, `compare_and_swap`, composite-key standalone mutations
+  (`update_by_key`, `update_if`, `delete_by_key`), and generated/repository
+  create writes (where `before_create` / `Before` hooks may read before
+  `INSERT`) now start their SQLite transaction with `BEGIN IMMEDIATE`. They
+  acquire the write lock before reading so a concurrent writer causes them to
+  wait up to the pool's `busy_timeout` instead of failing immediately with
+  `database is locked` on a read-to-write lock upgrade.
+- Public `Database::transaction(TransactionMode::Default, ...)` remains deferred
+  on SQLite so read-only application transactions do not serialize readers.
+- Refused or failed SQLite change-journal upgrades
+  (`ensure_change_journal_table`) and the updated write paths finish their
+  `ROLLBACK` before returning the error, preserving the original error even if
+  rollback fails.
+- Backup restore/import, SQLite change-journal upgrade, `Database::transaction` /
+  `Database::retention_transaction` (`StateMachine` mode), SQLite migration
+  history/apply, `rebuild_sort_keys`, and `rebuild_search_index` share a single
+  `SqliteWriteLease` helper. Dropping a cancelled future while `BEGIN IMMEDIATE`
+  is in flight queues `SqliteTransactionManager::start_rollback` so the worker
+  clears any started transaction before returning the connection to the pool,
+  preserving caller-built single-connection `sqlite::memory:` pools
+  (`Database::new(pool)`) as long as the pool disables `test_before_acquire` and
+  neither `PRAGMA foreign_keys = OFF` nor a stuck transaction depth (such as
+  `RAISE(ROLLBACK, ...)`) requires retiring the connection.
+- PostgreSQL and SQL Server isolation levels and behaviour are unchanged.
+
 ## 0.332.0: take SQLite restore write locks immediately and finish rollback before returning (#1534)
 
 **No action** required for callers, schemas, or existing snapshots.
