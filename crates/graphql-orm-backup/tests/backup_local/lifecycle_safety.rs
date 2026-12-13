@@ -2647,6 +2647,10 @@ struct ReviewConcurrencyProbeSink {
     in_flight: AtomicUsize,
     max_in_flight: AtomicUsize,
     declared_max_concurrency: Option<usize>,
+    /// When set, the first two calls synchronize at this barrier so overlap
+    /// does not race against blocking filesystem opens on other threads.
+    overlap_barrier: Option<Arc<tokio::sync::Barrier>>,
+    barrier_entries: AtomicUsize,
 }
 
 impl Default for ReviewConcurrencyProbeSink {
@@ -2655,6 +2659,8 @@ impl Default for ReviewConcurrencyProbeSink {
             in_flight: AtomicUsize::new(0),
             max_in_flight: AtomicUsize::new(0),
             declared_max_concurrency: None,
+            overlap_barrier: None,
+            barrier_entries: AtomicUsize::new(0),
         }
     }
 }
@@ -2680,8 +2686,15 @@ impl RestoreObjectSink for ReviewConcurrencyProbeSink {
     ) -> Result<(), BackupError> {
         let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_in_flight.fetch_max(now, Ordering::SeqCst);
-        for _ in 0..16 {
-            tokio::task::yield_now().await;
+        if let Some(barrier) = &self.overlap_barrier {
+            if self.barrier_entries.fetch_add(1, Ordering::SeqCst) < 2 {
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(10), barrier.wait()).await;
+            }
+        } else {
+            for _ in 0..16 {
+                tokio::task::yield_now().await;
+            }
         }
         let drained =
             graphql_orm_backup::collect_backup_stream(body, BackupByteLimit::Unbounded).await;
@@ -2738,7 +2751,10 @@ async fn review_1089_r6_restore_objects_sink_calls_do_not_overlap() {
     );
 
     // 3. Default concurrency (8) runs multiple objects concurrently.
-    let concurrent_sink = ReviewConcurrencyProbeSink::default();
+    let concurrent_sink = ReviewConcurrencyProbeSink {
+        overlap_barrier: Some(Arc::new(tokio::sync::Barrier::new(2))),
+        ..ReviewConcurrencyProbeSink::default()
+    };
     restore_objects(&repository, &manifest, &concurrent_sink)
         .await
         .expect("restore objects with default concurrency");

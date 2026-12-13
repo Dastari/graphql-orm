@@ -385,6 +385,8 @@ async fn cancelling_the_transaction_future_drops_the_extension() {
     let (db, seen) = setup().await;
     let dropped = Arc::new(AtomicBool::new(false));
     let extension = reviewed(&dropped);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let tx_entered = entered.clone();
     let transaction = db.transaction(TransactionMode::Default, |tx| {
         Box::pin(async move {
             tx.insert_extension(extension)?;
@@ -392,16 +394,22 @@ async fn cancelling_the_transaction_future_drops_the_extension() {
                 .await
                 .map_err(OrmPublicError::from)?;
             // The request is cancelled while the transaction is open.
+            tx_entered.notify_one();
             graphql_orm::futures::future::pending::<()>().await;
             Ok(())
         })
     });
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(50), transaction)
-            .await
-            .is_err(),
-        "the transaction future was dropped mid-transaction"
-    );
+    // Drop the transaction only once it reaches its hanging point. The deadline
+    // only stops a hung test run.
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        tokio::select! {
+            biased;
+            result = transaction => panic!("the hanging transaction never completes: {result:?}"),
+            () = entered.notified() => {}
+        }
+    })
+    .await
+    .expect("the transaction future reaches its hanging point");
     assert!(
         dropped.load(Ordering::SeqCst),
         "cancellation ended the extension"

@@ -208,6 +208,33 @@ impl OwnedPostgres {
         Ok(pool)
     }
 
+    /// Write a file that only the server can read into its data directory.
+    #[allow(dead_code)] // Only the client TLS contracts configure certificates.
+    pub(crate) fn write_data_file(
+        &self,
+        name: &str,
+        contents: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write;
+
+        let mut child = Command::new("docker")
+            .args(["exec", "--interactive", "--user", "postgres"])
+            .arg(&self.container_id)
+            .args(["sh", "-c", "umask 077 && cat > \"$PGDATA/$1\"", "sh", name])
+            .stdin(std::process::Stdio::piped())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .ok_or("docker exec has no standard input")?
+            .write_all(contents.as_bytes())?;
+        if child.wait()?.success() {
+            Ok(())
+        } else {
+            Err(format!("failed to write {name} into the owned PostgreSQL").into())
+        }
+    }
+
     /// The server's log so far, for tests that enable statement logging.
     #[allow(dead_code)]
     pub(crate) fn logs(&self) -> Result<String, Box<dyn std::error::Error>> {

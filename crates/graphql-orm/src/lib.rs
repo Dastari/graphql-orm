@@ -349,6 +349,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "_mssql")))]
 compile_error!("Enable at least one backend feature for graphql-orm.");
 
+#[cfg(all(feature = "_postgres", not(feature = "postgres")))]
+compile_error!(
+    "Enable `postgres` or `postgres-hybrid-tls` to select the PostgreSQL TLS implementation."
+);
+
 #[cfg(all(
     feature = "_mssql",
     not(any(feature = "mssql", feature = "mssql-rustls"))

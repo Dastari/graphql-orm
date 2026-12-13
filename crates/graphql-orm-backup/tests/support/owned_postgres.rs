@@ -1,7 +1,10 @@
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 const POSTGRES_IMAGE: &str =
     "postgres:17-alpine@sha256:d3244e8ce3f165ee3c93d9c4a4b1d0fe48b3a89e2287b717fdcbbde92d405065";
+const READINESS_TIMEOUT: Duration = Duration::from_secs(60);
+const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct OwnedPostgres {
     container_id: String,
@@ -11,11 +14,7 @@ pub(crate) struct OwnedPostgres {
 }
 
 impl OwnedPostgres {
-    pub(crate) fn start(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::start_image(label, POSTGRES_IMAGE)
-    }
-
-    fn start_image(label: &str, image: &str) -> Result<Self, Box<dyn std::error::Error>> {
+    fn launch(label: &str, image: &str) -> Result<Self, Box<dyn std::error::Error>> {
         for variable in [
             "DATABASE_URL",
             "TEST_DATABASE_URL",
@@ -72,37 +71,17 @@ impl OwnedPostgres {
             url: String::new(),
             cleaned: false,
         };
-        for _ in 0..120 {
-            let ready = Command::new("docker")
-                .args([
-                    "exec",
-                    &owned.container_id,
-                    "pg_isready",
-                    "-h",
-                    "127.0.0.1",
-                    "-U",
-                    "graphql_orm_owner",
-                    "-d",
-                    &database,
-                ])
-                .output()?;
-            if ready.status.success() {
-                let port_output = Command::new("docker")
-                    .args(["port", &owned.container_id, "5432/tcp"])
-                    .output()?;
-                let ports = String::from_utf8(port_output.stdout)?;
-                let port = ports
-                    .lines()
-                    .find_map(|line| line.strip_prefix("127.0.0.1:"))
-                    .ok_or("owned PostgreSQL was not loopback-published")?;
-                owned.url =
-                    format!("postgres://graphql_orm_owner:{password}@127.0.0.1:{port}/{database}");
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                return Ok(owned);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(250));
-        }
-        Err("owned PostgreSQL did not become ready".into())
+        let port_output = Command::new("docker")
+            .args(["port", &owned.container_id, "5432/tcp"])
+            .output()?;
+        let ports = String::from_utf8(port_output.stdout)?;
+        let port_str = ports
+            .lines()
+            .find_map(|line| line.strip_prefix("127.0.0.1:"))
+            .ok_or("owned PostgreSQL was not loopback-published")?;
+        let port: u16 = port_str.trim().parse()?;
+        owned.url = format!("postgres://graphql_orm_owner:{password}@127.0.0.1:{port}/{database}");
+        Ok(owned)
     }
 
     /// Keep the exact owned container alive as long as any pool clone exists.
@@ -132,20 +111,58 @@ impl OwnedPostgres {
         max_connections: u32,
         image: &str,
     ) -> Result<graphql_orm::sqlx::PgPool, Box<dyn std::error::Error>> {
-        let owned = std::sync::Arc::new(Self::start_image(label, image)?);
+        use graphql_orm::sqlx::{Connection, PgConnection};
+
+        let owned = std::sync::Arc::new(Self::launch(label, image)?);
         let url = owned.url.clone();
-        let pool = graphql_orm::sqlx::postgres::PgPoolOptions::new()
-            .max_connections(max_connections)
-            .after_connect(move |_, _| {
-                let guard = owned.clone();
-                Box::pin(async move {
-                    drop(guard);
-                    Ok(())
-                })
-            })
-            .connect(&url)
-            .await?;
-        Ok(pool)
+        let deadline = Instant::now() + READINESS_TIMEOUT;
+        let mut last_error: Option<String> = None;
+        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            let attempt_timeout = remaining.min(CONNECT_ATTEMPT_TIMEOUT);
+            match tokio::time::timeout(attempt_timeout, PgConnection::connect(&url)).await {
+                Ok(Ok(connection)) => {
+                    let close_timeout = deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(CONNECT_ATTEMPT_TIMEOUT);
+                    let _ = tokio::time::timeout(close_timeout, connection.close()).await;
+                    let guard_source = std::sync::Arc::clone(&owned);
+                    let pool = graphql_orm::sqlx::postgres::PgPoolOptions::new()
+                        .max_connections(max_connections)
+                        .after_connect(move |_, _| {
+                            let guard = guard_source.clone();
+                            Box::pin(async move {
+                                drop(guard);
+                                Ok(())
+                            })
+                        })
+                        .connect(&url)
+                        .await?;
+                    return Ok(pool);
+                }
+                Ok(Err(error)) => {
+                    last_error = Some(error.to_string());
+                }
+                Err(_) => {
+                    last_error = Some(format!(
+                        "connection attempt timed out after {attempt_timeout:?}"
+                    ));
+                }
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            tokio::time::sleep(remaining.min(Duration::from_millis(250))).await;
+        }
+        Err(match last_error {
+            Some(error) => format!(
+                "owned PostgreSQL did not accept connections within {READINESS_TIMEOUT:?}: {error}"
+            )
+            .into(),
+            None => {
+                format!("owned PostgreSQL did not accept connections within {READINESS_TIMEOUT:?}")
+                    .into()
+            }
+        })
     }
 
     pub(crate) fn cleanup(&mut self) -> Result<(), Box<dyn std::error::Error>> {

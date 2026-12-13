@@ -829,6 +829,7 @@ dependencies = [
  "graphql-orm-operation-catalog",
  "quick-xml",
  "rust_decimal",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -845,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-backup"
-version = "0.44.2"
+version = "0.45.2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -886,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-storage"
-version = "0.35.0"
+version = "0.35.1"
 dependencies = [
  "async-trait",
  "bytes",

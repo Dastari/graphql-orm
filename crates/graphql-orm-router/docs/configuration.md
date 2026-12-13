@@ -626,7 +626,9 @@ connections, 384 process-wide connections waiting for `connection_init`, 128
 connection attempts per second with one second of burst capacity, 32
 operations per connection, downstream broadcast capacity 32, upstream buffer
 capacity 1024, 64 KiB client messages (enforced in the WebSocket frame codec),
-a 3000 ms `connection_init` deadline, a 60000 ms idle timeout (`idleTimeoutMs`),
+a 3000 ms `connection_init` deadline, a 60000 ms idle timeout (`idleTimeoutMs`,
+which with a 60-second lower limit also sets the failure-free period that
+restores one private-transport replacement),
 and a 30000 ms server keepalive `Ping` interval (`pingIntervalMs`, defaulting
 to half of `idleTimeoutMs`). After any server-initiated WebSocket `Close` frame
 the router allows a short close-handshake grace period (1 s) before shutting

@@ -74,7 +74,7 @@ async fn a_resolved_write_starts_only_before_its_deadline_and_expiry_wins_over_m
 
     // Started, then the deadline passes while the writer stays pending:
     // abandoned, and not polled again after expiry.
-    let soon = Instant::now() + Duration::from_millis(60);
+    let soon = Instant::now() + Duration::from_millis(400);
     assert!(matches!(
         write_resolved_before(soon, counted(false)).await,
         ResolvedWrite::Abandoned

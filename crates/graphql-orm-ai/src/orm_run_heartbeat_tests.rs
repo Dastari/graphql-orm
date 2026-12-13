@@ -124,6 +124,29 @@ async fn fixture(retries: usize) -> Fixture {
     }
 }
 
+async fn hold_writer_until_released(
+    fixture: &Fixture,
+) -> (tokio::task::JoinHandle<()>, Arc<tokio::sync::Notify>) {
+    let database = fixture.database.clone();
+    let (ready, waiting) = tokio::sync::oneshot::channel();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let release_rx = release.clone();
+    let writer = tokio::spawn(async move {
+        database
+            .transaction(TransactionMode::StateMachine, move |_tx| {
+                Box::pin(async move {
+                    ready.send(()).unwrap();
+                    release_rx.notified().await;
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+    });
+    waiting.await.unwrap();
+    (writer, release)
+}
+
 async fn hold_writer(fixture: &Fixture, expire: bool) -> tokio::task::JoinHandle<()> {
     let database = fixture.database.clone();
     let clock = fixture.clock.clone();
@@ -183,10 +206,20 @@ async fn exhausted_heartbeat_retries_leave_the_original_fence_unchanged() {
         .await
         .unwrap()
         .unwrap();
-    let writer = hold_writer(&fixture, false).await;
+    let (writer, release) = hold_writer_until_released(&fixture).await;
+    let started = std::time::Instant::now();
     let result = fixture.runs.heartbeat(&fixture.lease).await;
+    let elapsed = started.elapsed();
+    release.notify_one();
     writer.await.unwrap();
     assert!(matches!(result, Err(AiError::PersistenceFailed)));
+    // Each SQLite BEGIN IMMEDIATE attempt waits the 5 s busy timeout. With
+    // zero retries configured, the call must fail after one attempt rather than
+    // spending another 5 s busy timeout on an extra retry.
+    assert!(
+        elapsed < std::time::Duration::from_secs(9),
+        "retries=0 must not perform a second 5 s SQLite busy-timeout attempt, elapsed={elapsed:?}"
+    );
     let after = AiRunRecord::find_by_id(&fixture.database, &fixture.lease.run_id().0)
         .await
         .unwrap()

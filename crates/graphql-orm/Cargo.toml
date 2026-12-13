@@ -30,9 +30,23 @@ sqlite = [
   "sqlx/sqlite",
   "sqlx/uuid",
 ]
-postgres = [
+postgres = ["_postgres", "sqlx/runtime-tokio-rustls", "dep:rustls", "rustls/ring"]
+# PostgreSQL with the rustls aws-lc-rs provider, which offers the hybrid
+# post-quantum group X25519MLKEM768 first. Select it instead of `postgres`:
+# `postgres` adds SQLx's ring provider, which SQLx prefers when both are on.
+# build.rs turns on every `feature = "postgres"` cfg for this selection.
+postgres-hybrid-tls = [
+  "_postgres",
+  "sqlx/runtime-tokio",
+  "sqlx/tls-rustls-aws-lc-rs",
+  "dep:rustls",
+  "rustls/aws-lc-rs",
+  "rustls/prefer-post-quantum",
+  "dep:sqlx-core",
+]
+# Internal feature for the PostgreSQL backend shared by both TLS selections.
+_postgres = [
   "graphql-orm-macros/postgres",
-  "sqlx/runtime-tokio-rustls",
   "sqlx/postgres",
   "sqlx/json",
   "sqlx/rust_decimal",
@@ -88,8 +102,14 @@ graphql-orm-operation-catalog = { workspace = true }
 rust_decimal = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# `db/postgres_verify_ca.rs` installs a provider from it. Each PostgreSQL TLS
+# feature adds only the provider that it already selects in SQLx.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"], optional = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true }
+# SQLx's own TLS handshake function. `db/postgres_hybrid_tls.rs` calls it to see
+# which key-exchange group this build's connections offer.
+sqlx-core = { version = "0.8", default-features = false, optional = true }
 tiberius = { workspace = true, optional = true }
 time = { version = "0.3.53", features = ["macros", "parsing"] }
 tokio = { version = "1", features = ["sync", "time"] }
@@ -109,6 +129,7 @@ graphql-orm-router-protocol = { workspace = true }
 time = { version = "0.3.53", features = ["serde"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "test-util"] }
 trybuild = "1"
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
 proptest = { workspace = true }
 
 [[example]]

@@ -859,7 +859,20 @@ async fn node_and_live_subscription_roots_enforce_their_coordinates() {
     assert_eq!(admitted["data"]["node"]["label"], "opened");
     let mut stream = api.execute_stream(f.request(LIVE)).boxed();
     // An admitted registration subscribes and waits for events.
-    let pending = tokio::time::timeout(Duration::from_millis(500), stream.next()).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let wait_opened = async {
+            while f.live.opened.load(Ordering::SeqCst) < 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            item = stream.next() => panic!("unexpected frame: {item:?}"),
+            () = wait_opened => {}
+        }
+    })
+    .await
+    .expect("admitted subscription should open live source");
+    let pending = tokio::time::timeout(Duration::from_millis(100), stream.next()).await;
     assert!(pending.is_err(), "unexpected frame: {pending:?}");
     assert_eq!(f.live.opened.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -1096,7 +1109,20 @@ async fn indirect_runtime_reads_enforce_the_target_query_assurance() {
 
     evaluator.satisfied.store(true, Ordering::SeqCst);
     let mut stream = api.execute_stream(f.request(LIVE)).boxed();
-    let pending = tokio::time::timeout(Duration::from_millis(500), stream.next()).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let wait_opened = async {
+            while f.live.opened.load(Ordering::SeqCst) < 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            item = stream.next() => panic!("unexpected frame: {item:?}"),
+            () = wait_opened => {}
+        }
+    })
+    .await
+    .expect("admitted subscription should open live source");
+    let pending = tokio::time::timeout(Duration::from_millis(100), stream.next()).await;
     assert!(pending.is_err(), "unexpected frame: {pending:?}");
     assert_eq!(f.live.opened.load(Ordering::SeqCst), 1);
     drop(stream);

@@ -3,7 +3,7 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -128,6 +128,76 @@ WHERE DATA_TYPE IN ('varchar', 'char')
 
 Declare `#[graphql_orm(mssql_type = "VARCHAR(n)")]` (or `"CHAR(n)"`) on those that a
 keyset orders by.
+
+## 0.330.2: replace fixed waits and tight timeouts in ORM tests (#1542)
+
+**No action** in `graphql-orm` / `graphql-orm-macros` `0.330.2`. Only test code
+changes: no API, SDL, schema, dependency or runtime behavior changes, and no
+database or AI schema-module migration is needed.
+
+## 0.330.1: PostgreSQL `sslmode=verify-ca` with two rustls providers (#1545)
+
+**No action** if the ORM opens your PostgreSQL connections, or if you do not use
+`sslmode=verify-ca`. No API, SDL, schema or database migration is involved.
+
+For `sslmode=verify-ca`, SQLx verifies certificates with rustls's process-wide
+provider. A build with both `ring` and `aws-lc-rs`, for example the `postgres`
+feature beside an HTTPS client, panicked there unless the application had installed
+a provider. `Database::connect_postgres` and `connect_postgres_with_options` now
+install the provider of the selected PostgreSQL feature, `ring` for `postgres`, if
+the process has none. Certificate checks are unchanged.
+
+If your application installs a provider itself, it must do so before the first
+connect: during or after a `verify-ca` connect, `install_default()` can return an
+error, so `install_default().expect(..)` can panic. Install one at startup if:
+
+- your application builds its own `PgPool` with `sslmode=verify-ca`. That pool
+  connects before the ORM sees it, so the panic remains possible; or
+- HTTPS clients in the same process must keep hybrid post-quantum key exchange.
+  Clients that follow the process-wide provider, such as the AI provider and
+  router clients, use `ring` when they are created after such a connection.
+
+```rust,ignore
+rustls::crypto::aws_lc_rs::default_provider()
+    .install_default()
+    .expect("no other rustls provider is installed yet");
+```
+
+See [two rustls providers](docs/reference/graphql-orm/backends.md#sslmodeverify-ca-with-two-rustls-providers).
+
+## 0.330.0: opt-in hybrid post-quantum TLS for PostgreSQL (#1467)
+
+**No action.** The default features and every existing feature selection keep their
+dependencies, TLS provider and behavior. No API, SDL, schema or database migration
+is involved. `graphql-orm-ai` 0.411.0, `graphql-orm-ai-harnesses` 0.9.0 and
+`graphql-orm-backup` 0.45.0 forward the new selection.
+
+The new `postgres-hybrid-tls` feature is the `postgres` backend with SQLx's
+`aws-lc-rs` provider. It offers the hybrid post-quantum group `X25519MLKEM768`
+first and falls back to classical key exchange. To opt in:
+
+1. Replace `postgres` with `postgres-hybrid-tls` on `graphql-orm`, `graphql-orm-ai`
+   and `graphql-orm-ai-harnesses`, and `orm-postgres` with
+   `orm-postgres-hybrid-tls` on `graphql-orm-backup`, in every crate of the build.
+   Both selections together fail the build.
+2. In your own `sqlx` dependency, replace `runtime-tokio-rustls` with
+   `runtime-tokio`, and remove other `tls-*` features. SQLx prefers `ring` to
+   `aws-lc-rs`, so otherwise the ORM refuses to connect with
+   `Error::Configuration`. Native TLS features replace `aws-lc-rs` and its root
+   certificates, and are refused only if the platform's library does not offer
+   the hybrid group first.
+3. If your application builds its own `PgPool`, call
+   `graphql_orm::db::verify_postgres_hybrid_tls()` at startup. The ORM only logs
+   an error when such a pool is wrapped in `Database`, and reports nothing for a
+   `PgPool` that is passed to it directly.
+4. On the server, use PostgreSQL 18 with OpenSSL 3.5 or later and put the hybrid
+   group first: `ssl_groups = 'X25519MLKEM768:X25519:prime256v1'`. Other servers
+   keep working with classical key exchange.
+
+Your own `#[cfg(feature = "postgres")]` refers to your crate's features and does
+not change. SQL Server connections are not covered; #1467 stays open for them.
+See [Database client TLS](docs/reference/graphql-orm/backends.md#database-client-tls-and-post-quantum-key-exchange)
+for verification steps and limits.
 
 ## 0.328.0: let an index supply the order of keyset reads (#1517, #1520)
 

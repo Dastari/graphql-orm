@@ -36,9 +36,14 @@
 //!     status, auto-update, logout, and transcript scanning.
 //!   - `Npm` installs remain manual-only display commands.
 
-#[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "_mssql")))]
+#[cfg(not(any(
+    feature = "sqlite",
+    feature = "postgres",
+    feature = "postgres-hybrid-tls",
+    feature = "_mssql"
+)))]
 compile_error!(
-    "enable one graphql-orm-ai-harnesses persistence backend (sqlite, postgres, mssql, or mssql-rustls)"
+    "enable one graphql-orm-ai-harnesses persistence backend (sqlite, postgres, postgres-hybrid-tls, mssql, or mssql-rustls)"
 );
 
 #[cfg(all(
@@ -55,12 +60,18 @@ compile_error!(
 );
 
 #[cfg(any(
-    all(feature = "sqlite", feature = "postgres"),
+    all(
+        feature = "sqlite",
+        any(feature = "postgres", feature = "postgres-hybrid-tls")
+    ),
     all(feature = "sqlite", feature = "_mssql"),
-    all(feature = "postgres", feature = "_mssql")
+    all(
+        any(feature = "postgres", feature = "postgres-hybrid-tls"),
+        feature = "_mssql"
+    )
 ))]
 compile_error!(
-    "graphql-orm-ai-harnesses requires exactly one persistence backend feature (sqlite, postgres, mssql, or mssql-rustls)"
+    "graphql-orm-ai-harnesses requires exactly one persistence backend feature (sqlite, postgres, postgres-hybrid-tls, mssql, or mssql-rustls)"
 );
 
 mod config;

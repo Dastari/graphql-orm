@@ -200,7 +200,7 @@ async fn literal_endpoint_resolver_is_bounded_by_connect_timeout_and_runs_before
     )
     .expect("provider builds")
     .with_dns_resolver(Arc::new(DelayedLiteralResolver {
-        delay: Duration::from_secs(2),
+        delay: Duration::from_secs(15),
         target: std::net::SocketAddr::from(([127, 0, 0, 1], slow_port)),
     }))
     .expect("resolver attaches");
@@ -217,7 +217,7 @@ async fn literal_endpoint_resolver_is_bounded_by_connect_timeout_and_runs_before
         "slow literal resolver must fail with Unavailable"
     );
     assert!(
-        elapsed < Duration::from_secs(1),
+        elapsed < Duration::from_secs(5),
         "literal resolver must be bounded by connect timeout; elapsed={elapsed:?}"
     );
 
