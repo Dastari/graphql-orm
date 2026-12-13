@@ -386,6 +386,13 @@ fn ordinary_types() -> String {
     )
 }
 
+/// Defines `Item` without all of the fields in `ordinary_types`, so those are
+/// copied for each object type.
+const RATINGS: &str = "interface Item { id: ID rating: Int } \
+    type Book implements Item @key(fields: \"id\") { id: ID rating: Int } \
+    type Film implements Item @key(fields: \"id\") { id: ID rating: Int } \
+    type Song implements Item @key(fields: \"id\") { id: ID rating: Int }";
+
 /// Many operations in one document, as a client bundle sends them, with the
 /// fragments they share.
 fn bundle(operations: usize) -> String {
@@ -417,6 +424,17 @@ fn accepts_screens_that_reuse_components() {
         let query = ordinary_operations::screen(lists, components, "items(first: 20)");
         router.assert_accepted(&format!("{lists}x{components}"), &query, None);
     }
+    let federated = Router::start_with(
+        &[&sdl, RATINGS],
+        r#"{"data":{}}"#.to_owned(),
+        None,
+        json!({}),
+    );
+    federated.assert_accepted(
+        "two subgraphs",
+        &ordinary_operations::screen(4, 40, "items(first: 20)"),
+        None,
+    );
     let bundle = bundle(150);
     for name in ["Op0", "Op149"] {
         router.assert_accepted("bundle", &bundle, Some(name));
@@ -546,14 +564,8 @@ fn accepts_selections_that_constant_conditions_drop() {
         "type Query {{ hello: String item: Item }} {}",
         ordinary_types()
     );
-    // Defines `Item` without all of its fields, so those are copied for each
-    // object type.
-    let ratings = "interface Item { id: ID rating: Int } \
-                   type Book implements Item @key(fields: \"id\") { id: ID rating: Int } \
-                   type Film implements Item @key(fields: \"id\") { id: ID rating: Int } \
-                   type Song implements Item @key(fields: \"id\") { id: ID rating: Int }";
     let router = Router::start_with(
-        &[&items, ratings],
+        &[&items, RATINGS],
         r#"{"data":{}}"#.to_owned(),
         None,
         json!({}),

@@ -6,7 +6,12 @@
 //! compared. They are loose on purpose: `max_fields`, `max_depth` and the token
 //! limit are how a host makes the router strict.
 
-use std::{cmp::Ordering, collections::BTreeMap, ops::RangeInclusive};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, HashMap},
+    ops::RangeInclusive,
+    sync::{Arc, Mutex, PoisonError, Weak},
+};
 
 use hive_router::{
     graphql_tools::{
@@ -58,6 +63,10 @@ const INTROSPECTION_LISTS: usize = 2;
 /// Bytes of names and strings that count as one selection.
 const BYTES_PER_UNIT: u64 = 64;
 
+/// Results that [`CheckedDocuments`] keeps at least, and half of what it keeps
+/// at most. Hive keeps 1,000 parsed documents.
+const CHECKED_DOCUMENTS: usize = 1_024;
+
 /// Why a document is refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DocumentRefusal {
@@ -100,6 +109,8 @@ impl DocumentRefusal {
 pub(crate) struct DocumentSchema {
     expansion: TypeExpansion,
     validation: ValidationSchema,
+    /// Belongs to the supergraph, so a new one checks every document again.
+    checked: Mutex<CheckedDocuments>,
 }
 
 impl DocumentSchema {
@@ -107,12 +118,52 @@ impl DocumentSchema {
         Self {
             expansion: TypeExpansion::new(&planner.supergraph),
             validation: ValidationSchema::new(&planner.consumer_schema.document),
+            checked: Mutex::default(),
         }
     }
 }
 
+/// A parsed document, the operation that runs and the limits it was checked
+/// against. The document is the one Hive goes on with and not the text of the
+/// request, because Hive finds its parsed documents by a hash that does not
+/// prove which text they came from. The address stays taken for as long as the
+/// entry holds its [`Weak`] reference, so it never stands for another document.
+type CheckedKey = (usize, Option<usize>, DocumentLimits);
+
+/// Results of earlier checks. New results push out those that were not used for
+/// longest, in two halves. A result keeps nothing of the document itself.
+#[derive(Default)]
+struct CheckedDocuments {
+    recent: HashMap<CheckedKey, CheckedDocument>,
+    older: HashMap<CheckedKey, CheckedDocument>,
+}
+
+struct CheckedDocument {
+    _address: Weak<Document<'static, String>>,
+    result: Result<(), DocumentRefusal>,
+}
+
+impl CheckedDocuments {
+    fn get(&mut self, key: &CheckedKey) -> Option<Result<(), DocumentRefusal>> {
+        if let Some(checked) = self.recent.get(key) {
+            return Some(checked.result);
+        }
+        let checked = self.older.remove(key)?;
+        let result = checked.result;
+        self.insert(*key, checked);
+        Some(result)
+    }
+
+    fn insert(&mut self, key: CheckedKey, checked: CheckedDocument) {
+        if self.recent.len() >= CHECKED_DOCUMENTS {
+            self.older = std::mem::take(&mut self.recent);
+        }
+        self.recent.insert(key, checked);
+    }
+}
+
 /// The document limits that follow from the configured request limits.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct DocumentLimits {
     nesting: usize,
     expansion: u64,
@@ -163,6 +214,43 @@ impl DocumentLimits {
         };
         let units = (self.comparisons + written) * COMPARISON;
         ValidationWork::new(&schema.validation, document, units).check(document)
+    }
+
+    /// As [`Self::check`], and remembers the result for as long as `document`
+    /// is the same one.
+    pub(crate) fn check_once(
+        &self,
+        document: &Arc<Document<'static, String>>,
+        operation_name: Option<&str>,
+        schema: &DocumentSchema,
+    ) -> Result<(), DocumentRefusal> {
+        // The name only decides which operation runs.
+        let selected = document
+            .definitions
+            .iter()
+            .position(|definition| match definition {
+                Definition::Operation(operation) => is_selected(operation, operation_name),
+                Definition::Fragment(_) => false,
+            });
+        let key = (Arc::as_ptr(document).addr(), selected, *self);
+        let checked = || {
+            schema
+                .checked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        if let Some(result) = checked().get(&key) {
+            return result;
+        }
+        let result = self.check(document, operation_name, Some(schema));
+        checked().insert(
+            key,
+            CheckedDocument {
+                _address: Arc::downgrade(document),
+                result,
+            },
+        );
+        result
     }
 
     /// Everything in [`Self::check`] except the work of validation.
@@ -786,6 +874,109 @@ mod tests {
 
     fn check(query: &str) -> Result<(), DocumentRefusal> {
         check_with(query, &RequestLimits::default())
+    }
+
+    fn schema(sdl: &str) -> Arc<DocumentSchema> {
+        let subgraph = crate::federation::CandidateSubgraph::new(
+            "library",
+            "http://127.0.0.1:4200/graphql",
+            sdl,
+        );
+        crate::federation::build_active_graph(&[subgraph], 1)
+            .unwrap()
+            .document_schema
+            .clone()
+    }
+
+    #[test]
+    fn remembers_each_document_and_operation_on_its_own() {
+        let schema = schema("type Query { a: Int b: Int }");
+        let limits = DocumentLimits::default();
+        let parse = |query: &str| Arc::new(parse_query::<String>(query).unwrap().into_static());
+        let fields = |count: usize| {
+            (0..count)
+                .map(|index| format!("a{index}: a "))
+                .collect::<String>()
+        };
+        let two = parse(&format!(
+            "query Small {{ a }} query Large {{ {} }}",
+            fields(600)
+        ));
+        // These differ only at their end.
+        let short = parse(&format!(
+            "{{ {} ...F }} fragment F on Query {{ b }}",
+            fields(498)
+        ));
+        let long = parse(&format!(
+            "{{ {} ...F }} fragment F on Query {{ b c: b d: b }}",
+            fields(498)
+        ));
+        let refused = Err(DocumentRefusal::Fields);
+        for _ in 0..3 {
+            for (document, name, expected) in [
+                (&two, Some("Small"), Ok(())),
+                (&two, Some("Large"), refused),
+                (&two, None, Ok(())),
+                (&two, Some("Missing"), Ok(())),
+                (&short, None, Ok(())),
+                (&long, None, refused),
+            ] {
+                assert_eq!(limits.check_once(document, name, &schema), expected);
+            }
+        }
+        assert_eq!(schema.checked.lock().unwrap().recent.len(), 5);
+        // Other limits never share a result.
+        let raised = DocumentLimits::new(&RequestLimits::default().with_max_fields(1_000));
+        assert_eq!(raised.check_once(&long, None, &schema), Ok(()));
+        assert_eq!(limits.check_once(&long, None, &schema), refused);
+    }
+
+    #[test]
+    fn checks_a_document_again_against_another_schema() {
+        let with_types = |count: usize| {
+            let objects = (0..count)
+                .map(|index| format!("type T{index} implements Item & Named {{ id: ID }} "))
+                .collect::<String>();
+            schema(&format!(
+                "type Query {{ item: Item }} interface Item {{ id: ID }} \
+                 interface Named {{ id: ID }} {objects}"
+            ))
+        };
+        let (few, many) = (with_types(2), with_types(600));
+        let document = parse_query::<String>("{ item { ... on Named { id } } }").unwrap();
+        let document = Arc::new(document.into_static());
+        let limits = DocumentLimits::default();
+        for _ in 0..2 {
+            assert_eq!(limits.check_once(&document, None, &few), Ok(()));
+            assert_eq!(
+                limits.check_once(&document, None, &many),
+                Err(DocumentRefusal::Fields)
+            );
+        }
+    }
+
+    #[test]
+    fn remembers_a_bounded_number_of_results() {
+        let schema = schema("type Query { a: Int }");
+        let limits = DocumentLimits::default();
+        let parse = |index: usize| {
+            Arc::new(
+                parse_query::<String>(&format!("{{ a{index}: a }}"))
+                    .unwrap()
+                    .into_static(),
+            )
+        };
+        let used = parse(0);
+        for index in 0..3 * CHECKED_DOCUMENTS {
+            assert_eq!(limits.check_once(&used, None, &schema), Ok(()));
+            assert_eq!(limits.check_once(&parse(index), None, &schema), Ok(()));
+        }
+        let mut checked = schema.checked.lock().unwrap();
+        assert!(checked.recent.len() + checked.older.len() <= 2 * CHECKED_DOCUMENTS);
+        // A document in use stays, and nothing keeps its content.
+        let key = (Arc::as_ptr(&used).addr(), Some(0), limits);
+        assert_eq!(checked.get(&key), Some(Ok(())));
+        assert_eq!(Arc::strong_count(&used), 1);
     }
 
     /// `links` fragments, each spread by the previous one.

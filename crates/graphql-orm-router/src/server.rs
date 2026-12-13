@@ -1317,11 +1317,12 @@ impl RouterPlugin for StaticGraphPlugin {
         payload.on_end(move |payload| {
             // Bound the document before validation and planning. The WebSocket
             // gateway has done so already, but the graph can have changed.
-            if let Err(refused) = limits.check(
-                &payload.document,
-                operation_name.as_deref(),
-                schema.as_deref(),
-            ) {
+            let (document, name) = (&payload.document, operation_name.as_deref());
+            let within_limits = match schema.as_deref() {
+                Some(schema) => limits.check_once(document, name, schema),
+                None => limits.check(document, name, None),
+            };
+            if let Err(refused) = within_limits {
                 metrics.graphql_error();
                 return payload.end_with_graphql_error(
                     crate::outcome::refusal(
@@ -1918,12 +1919,6 @@ fn build_graph_options(
     })
 }
 
-/// Documents that Hive keeps parsed, and operations that it keeps normalized,
-/// where its default is 1,000 each. Hive counts entries and not their size. What
-/// is no longer kept is only parsed and normalized again: validation results
-/// and query plans, which take longer to make, have caches of their own.
-const KEPT_DOCUMENTS: u64 = 256;
-
 fn build_hive_config(
     config: &RouterConfig,
     runtime_id: u64,
@@ -1994,10 +1989,6 @@ fn build_hive_config(
                 .to_string(),
             "port": config.listener.port(),
             "graphql_endpoint": config.graphql_path,
-        },
-        "cache": {
-            "router": {"parsing": {"max_entries": KEPT_DOCUMENTS}},
-            "supergraph": {"normalization": {"max_entries": KEPT_DOCUMENTS}}
         },
         "laboratory": {"enabled": false},
         "introspection": config.introspection,
