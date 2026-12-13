@@ -1,16 +1,20 @@
 //! Durable evidence of output, provider dispatch, and tool effects.
 
+use std::collections::HashSet;
+
 use graphql_orm::graphql::errors::OrmPublicError;
 use graphql_orm::graphql::filters::{StringFilter, UuidFilter};
-use graphql_orm::graphql::orm::MutationContext;
+use graphql_orm::graphql::orm::{MutationContext, OrderDirection};
 use uuid::Uuid;
 
 use crate::AiOrmBackend;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::persisted_state::ToolCallState;
 use crate::persistence::{
-    AiApprovalRecord, AiBudgetReservationRecord, AiBudgetReservationRecordWhereInput,
-    AiMessageRecord, AiMessageRecordWhereInput, AiToolCallRecord, AiToolCallRecordWhereInput,
+    AiApprovalRecord, AiAuditEventRecord, AiAuditEventRecordOrderByInput,
+    AiAuditEventRecordWhereInput, AiBudgetReservationRecord, AiBudgetReservationRecordWhereInput,
+    AiMessageRecord, AiMessageRecordWhereInput, AiRunStepRecord, AiRunStepRecordWhereInput,
+    AiToolCallRecord, AiToolCallRecordWhereInput,
 };
 
 /// Returns whether one run already produced a durable assistant message.
@@ -111,6 +115,61 @@ pub(crate) async fn run_consequential_tool_dispatch_possible(
         .await
         .map_err(OrmPublicError::from)?;
     if calls.len() > MAXIMUM_CALLS {
+        return Ok(true);
+    }
+    let visible_call_ids = calls.iter().map(|call| call.id).collect::<HashSet<_>>();
+    // An application-tool step whose tool call row cannot be read leaves the
+    // tool's risk and dispatch state unknown, so a consequential effect stays
+    // possible.
+    let steps = tx
+        .query::<AiRunStepRecord>()
+        .filter(AiRunStepRecordWhereInput {
+            run_id: Some(UuidFilter {
+                eq: Some(run_id),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .internal_limit(MAXIMUM_CALLS as i64 + 1)
+        .fetch_all()
+        .await
+        .map_err(OrmPublicError::from)?;
+    if steps.len() > MAXIMUM_CALLS {
+        return Ok(true);
+    }
+    if steps
+        .iter()
+        .any(|step| step.step_kind == "application_tool" && !visible_call_ids.contains(&step.id))
+    {
+        return Ok(true);
+    }
+    // If owner cancellation recorded that a tool call for this run was missing
+    // or hidden (even when its step was also hidden), treat dispatch as
+    // possible.
+    let run_id_str = run_id.to_string();
+    let missing_call_audits = tx
+        .query::<AiAuditEventRecord>()
+        .filter(AiAuditEventRecordWhereInput {
+            action: Some(StringFilter {
+                eq: Some("ai.run.cancel.linked_row_missing".to_owned()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .order_by(AiAuditEventRecordOrderByInput {
+            created_at: Some(OrderDirection::Desc),
+            ..Default::default()
+        })
+        .internal_limit(MAXIMUM_CALLS as i64 + 1)
+        .fetch_all()
+        .await
+        .map_err(OrmPublicError::from)?;
+    if missing_call_audits.len() > MAXIMUM_CALLS
+        || missing_call_audits.iter().any(|audit| {
+            audit.reason_code == "owner_cancelled_tool_call_missing"
+                && audit.causation_id.as_deref() == Some(run_id_str.as_str())
+        })
+    {
         return Ok(true);
     }
     for call in calls.iter().filter(|call| call.risk != "read_only") {

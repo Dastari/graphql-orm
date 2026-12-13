@@ -5,7 +5,8 @@ use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, MutationContext, Order
 use super::types::{AiRuntimeClosureCounts, bound_reached, bounded_limit};
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_runs::{
-    append_attempt_outcome, append_terminal_run_event, exact_state, lease_from_record,
+    MissingToolStepPolicy, append_attempt_outcome, append_terminal_run_event_with_step_policy,
+    exact_state, lease_from_record,
 };
 use crate::persistence::{
     AiApprovalRecord, AiApprovalRecordWhereInput, AiAuditEventRecord, AiEgressConsentRecord,
@@ -268,12 +269,18 @@ pub(super) async fn close_restored_runs(
             )
             .await?;
         }
-        append_terminal_run_event(
+        append_terminal_run_event_with_step_policy(
             tx,
             &updated,
             AiRunState::RecoveryRequired,
             Some(RESTORE_RECOVERY_REQUIRED),
             now_time,
+            MissingToolStepPolicy::SkipAndAudit {
+                actor_principal_kind: RECOVERY_ACTOR_KIND,
+                actor_subject: RECOVERY_ACTOR_SUBJECT,
+                action: "ai.runtime_recovery.restore_tool_step_missing",
+                reason_code: "restore_tool_step_missing",
+            },
         )
         .await?;
         counts.runs_recovery_required = counts.runs_recovery_required.saturating_add(1);

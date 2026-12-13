@@ -44,7 +44,7 @@ pub(super) struct PreparedCancellation {
 pub(super) async fn commit_cancellation(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     prepared: PreparedCancellation,
-) -> Result<AiRunCancellationView, OrmPublicError> {
+) -> Result<(AiRunCancellationView, Vec<MissingLinkedRow>), OrmPublicError> {
     let PreparedCancellation {
         session_id,
         run_id,
@@ -89,13 +89,16 @@ pub(super) async fn commit_cancellation(
         {
             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
         }
-        return Ok(AiRunCancellationView {
-            session_id,
-            run_id,
-            client_request_id,
-            state: existing.outcome_state,
-            requested_at: existing.requested_at,
-        });
+        return Ok((
+            AiRunCancellationView {
+                session_id,
+                run_id,
+                client_request_id,
+                state: existing.outcome_state,
+                requested_at: existing.requested_at,
+            },
+            Vec::new(),
+        ));
     }
 
     let session = crate::orm_support::heap_future(|| tx.find_by_id::<AiSessionRecord>(&session_id))
@@ -328,14 +331,7 @@ pub(super) async fn commit_cancellation(
     })
     .await
     .map_err(OrmPublicError::from)?;
-    for missing in missing_rows {
-        tracing::warn!(
-            run_id = %run_id,
-            resource_kind = missing.resource_kind,
-            resource_reference = %missing.resource_reference,
-            reason_code = missing.reason_code,
-            "AI run cancellation skipped a missing linked row"
-        );
+    for missing in &missing_rows {
         crate::orm_support::heap_future(|| {
             tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
                 actor_principal_kind: principal_kind.clone(),
@@ -353,11 +349,14 @@ pub(super) async fn commit_cancellation(
         .await
         .map_err(OrmPublicError::from)?;
     }
-    Ok(AiRunCancellationView {
-        session_id,
-        run_id,
-        client_request_id,
-        state: AiRunState::Cancelled.as_str().to_owned(),
-        requested_at: now_unix,
-    })
+    Ok((
+        AiRunCancellationView {
+            session_id,
+            run_id,
+            client_request_id,
+            state: AiRunState::Cancelled.as_str().to_owned(),
+            requested_at: now_unix,
+        },
+        missing_rows,
+    ))
 }

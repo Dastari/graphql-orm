@@ -5,6 +5,7 @@ use super::super::context::{PruneLimits, SessionPruneTarget};
 use super::apply::apply_tool_and_approval_purges;
 use super::collect::collect_tool_payload_candidates;
 use super::graph::validate_eligible_tool_graph;
+use super::reconcile_leftovers::reconcile_leftover_open_rows;
 use crate::AiOrmBackend;
 use crate::orm_session_retention::support::ToolPayloadRetentionMode;
 use crate::orm_session_retention::tool_cleanup::purge_terminal_subscription_waits;
@@ -31,11 +32,23 @@ pub(in crate::orm_session_retention::prune) async fn purge_tool_and_approval_pay
 
     if let Some(tool_payload_retention_mode) = mode {
         let mut phase_blocked = false;
-        if let Some(collected) =
+        if let Some(mut collected) =
             collect_tool_payload_candidates(tx, target, limits, now, tool_payload_retention_mode)
                 .await?
         {
-            if let Some(eligible_approval_ids) = validate_eligible_tool_graph(
+            if !reconcile_leftover_open_rows(
+                tx,
+                target.session.id,
+                tool_payload_retention_mode,
+                limits,
+                now,
+                filtering_excluded,
+                &mut collected,
+            )
+            .await?
+            {
+                phase_blocked = true;
+            } else if let Some(eligible_approval_ids) = validate_eligible_tool_graph(
                 tx,
                 target.session.id,
                 tool_payload_retention_mode,

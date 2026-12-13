@@ -689,3 +689,154 @@ async fn cancel(fixture: &WaitFixture, run: &AiRunRecord) {
     .await
     .expect("the owner should cancel the run");
 }
+
+/// Finding 6 (#1531): a subscription wait whose stored `principal_reference`
+/// cannot be decoded (on the run, the waiter, or both) closes cleanly when its
+/// session is `deleting` (and purges on SQLite/PostgreSQL), while an active
+/// session's wait stays open.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_subscription_wait_unreadable_principal_closes_only_when_deleting() {
+    for damage in ["run", "waiter", "both"] {
+        let fixture = wait_fixture().await;
+
+        // Active session with unreadable principal_reference must stay open.
+        let active_wait = fixture.register().await;
+        let active_id = active_wait.waiter_id().0;
+        let active_graph = Graph::load(&fixture, active_id).await;
+        if damage == "run" || damage == "both" {
+            AiRunRecord::update_by_id(
+                &fixture.database,
+                &active_graph.waiter.run_id,
+                UpdateAiRunRecordInput {
+                    principal_reference: Some(serde_json::json!({"corrupted": true})),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        if damage == "waiter" || damage == "both" {
+            AiSubscriptionWaiterRecord::update_by_id(
+                &fixture.database,
+                &active_id,
+                UpdateAiSubscriptionWaiterRecordInput {
+                    principal_reference: Some(serde_json::json!({"corrupted": true})),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let active_claimed = fixture
+            .service
+            .claim_next("unreadable-ref-active-worker")
+            .await
+            .expect("claim must handle active damaged wait without crashing");
+        if let Some(claimed) = active_claimed {
+            let err = fixture
+                .service
+                .process_next("unreadable-ref-active-worker")
+                .await;
+            let _ = (claimed, err);
+        }
+        let active_after = Graph::load(&fixture, active_id).await;
+        assert_ne!(
+            active_after.run.as_ref().unwrap().state,
+            "cancelled",
+            "{damage}: active session wait must not close"
+        );
+        assert_ne!(
+            active_after.run.as_ref().unwrap().state,
+            "recovery_required",
+            "{damage}: active session wait must not close as recovery_required"
+        );
+
+        // Deleting session with unreadable principal_reference closes cleanly.
+        let del_wait = fixture.register().await;
+        let del_id = del_wait.waiter_id().0;
+        let del_graph = Graph::load(&fixture, del_id).await;
+        let del_session_id = del_graph.waiter.session_id;
+        AiSessionRecord::update_by_id(
+            &fixture.database,
+            &del_session_id,
+            UpdateAiSessionRecordInput {
+                state: Some("deleting".to_owned()),
+                deleted_at: Some(Some(TEST_NOW - 120)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        if damage == "run" || damage == "both" {
+            AiRunRecord::update_by_id(
+                &fixture.database,
+                &del_graph.waiter.run_id,
+                UpdateAiRunRecordInput {
+                    principal_reference: Some(serde_json::json!({"corrupted": true})),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        if damage == "waiter" || damage == "both" {
+            AiSubscriptionWaiterRecord::update_by_id(
+                &fixture.database,
+                &del_id,
+                UpdateAiSubscriptionWaiterRecordInput {
+                    principal_reference: Some(serde_json::json!({"corrupted": true})),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        // Drive claim + process until the deleting wait closes.
+        for _ in 0..4 {
+            let _ = fixture
+                .service
+                .process_next("unreadable-ref-deleting-worker")
+                .await;
+            let current = Graph::load(&fixture, del_id).await;
+            if matches!(
+                current.waiter.state.as_str(),
+                "cancelled" | "recovery_required"
+            ) {
+                break;
+            }
+        }
+        let del_after = Graph::load(&fixture, del_id).await;
+        assert!(
+            matches!(
+                del_after.waiter.state.as_str(),
+                "cancelled" | "recovery_required"
+            ),
+            "{damage}: deleting waiter must close, got {}",
+            del_after.waiter.state
+        );
+        assert!(
+            matches!(
+                del_after.run.as_ref().unwrap().state.as_str(),
+                "cancelled" | "recovery_required"
+            ),
+            "{damage}: deleting run must close, got {}",
+            del_after.run.as_ref().unwrap().state
+        );
+        assert_eq!(
+            del_after.call.as_ref().unwrap().state,
+            "recovery_required",
+            "{damage}: deleting call must close as recovery_required"
+        );
+        assert_eq!(
+            del_after.step.as_ref().unwrap().state,
+            "recovery_required",
+            "{damage}: deleting step must close as recovery_required"
+        );
+        #[cfg(not(feature = "_mssql"))]
+        assert!(
+            delete_and_purge(&fixture, del_session_id, async |_| {}).await,
+            "{damage}: deleting session with unreadable principal_reference must purge"
+        );
+    }
+}

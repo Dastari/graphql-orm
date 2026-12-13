@@ -35,14 +35,15 @@ mod tests_recovery_policy;
 mod tests_support;
 
 pub(crate) use dependents::{
-    abandon_native_approval_candidates, close_open_tool_calls_of_run, close_run_dependents,
-    close_run_dependents_with_calls, expire_open_approvals_of_run,
+    MissingToolStepPolicy, abandon_native_approval_candidates, close_open_tool_calls_of_run,
+    close_run_dependents, close_run_dependents_with_calls, expire_open_approvals_of_run,
     run_consequential_tool_dispatch_possible, run_produced_assistant_output,
     run_provider_dispatch_possible,
 };
 pub(crate) use events::{
     PROVIDER_SESSION_REBOUND_EVENT, PROVIDER_SESSION_RESET_EVENT, append_attempt_outcome,
-    append_terminal_run_event, append_terminal_run_event_with_filtering, open_metadata_only_event,
+    append_terminal_run_event, append_terminal_run_event_with_filtering,
+    append_terminal_run_event_with_step_policy, open_metadata_only_event,
     open_terminal_event_metadata, provider_session_event_metadata,
 };
 #[cfg(feature = "provider-openai-core")]
