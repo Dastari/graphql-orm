@@ -78,6 +78,12 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   recommended for every router deployment.
   [Migration](../../crates/graphql-orm-router/MIGRATION.md#0371-to-0372-bound-cache-memory-and-contain-panics)
 
+- **No action** (AI 0.410.0, #1535). Test-only package bump: `tests/schema_module.rs`
+  now passes on SQL Server by normalizing quoted identifiers and checking SQL
+  Server's `NVARCHAR(MAX)` and queue-index contracts explicitly, and both the
+  PostgreSQL and SQL Server AI parity lanes now run `--test schema_module` in CI
+  and release validation.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04080-to-04100-sql-server-and-postgresql-schema-module-test-coverage-1535)
 - **No action** (AI 0.408.0, #1523, #1524). A deleted session can be purged while
   its run waits on an approval or a subscription, also when its owner no longer
   resolves. A linked row that a row policy or database row security may hide from
