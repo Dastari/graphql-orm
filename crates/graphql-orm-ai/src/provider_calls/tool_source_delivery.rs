@@ -1,5 +1,11 @@
 //! Private source revalidation minted only after owning result/body admission.
-use super::*;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use tokio::sync::Mutex;
+
+use crate::{AiEgressCapability, AiEgressManifest, AiError, AiRunLease, ProviderError};
 
 pub(crate) struct ToolSourceDelivery {
     service: Arc<crate::OrmAiApplicationToolCallService>,

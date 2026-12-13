@@ -10,6 +10,173 @@ supersedes: []
 
 # Migration Guide
 
+## 0.404.0 to 0.405.0: internal module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- Four modules are now thin Rust 2018+ module roots with explicit
+  visibility-preserving re-exports and private submodules (no glob re-exports,
+  no `mod.rs`, no effective visibility widened):
+  - `src/providers/codex_app_server.rs` (19,235 -> 102 lines): 23 private production submodules (`constants`, `dynamic_tool_counter`, `launch_profile`, `process`, `protocol_accept`, `protocol_actor`, `protocol_envelopes`, `protocol_items`, `protocol_notifications`, `protocol_threads`, `protocol_turns`, `protocol_types`, `protocol_writer`, `provider`, `registration`, `run_limits`, `run_pool`, `run_pool_threads`, `run_pool_turns`, `schema_projection`, `turn_input`, `validation`, `web_search`) and 18 `#[cfg(test)]` modules (`tests`, `tests_cleanup`, `tests_item_timing`, `tests_live`, `tests_native_controls`, `tests_protocol_dynamic_tools`, `tests_protocol_lifecycle`, `tests_protocol_notifications`, `tests_protocol_threads`, `tests_protocol_writer`, `tests_provider`, `tests_read_state`, `tests_registration`, `tests_run_pool`, `tests_run_pool_lifecycle`, `tests_schema_projection`, `tests_version_readiness`, `tests_web_search`) under `src/providers/codex_app_server/`.
+  - `src/provider_calls.rs` (20,326 -> 40 lines): 11 new private production submodules (most with nested submodules) under `src/provider_calls/` (`dispatch/{live,retention,turn}`, `dynamic_tools/{delivery,execution,respond,responder}`, `egress`, `executor`, `limits`, `plan/{accessors,construction,predicates,types}`, `plan_tools/{capability_surface,classified_plans,read_plans,rule_usage,supervised_plans}`, `result/{checkpoint,continuation,provider_session,types}`, `retained_turn/{active,finish,lifecycle,prepare}`, `usage`, `withheld_replay`); the existing `static_offering`, `tool_media` and `tool_source_delivery` submodules keep their bodies and only replace `use super::*` with explicit imports. The inline tests move to `tests.rs`, 20 new files under `tests/`, `plan/frozen_tool_surface_budget_tests` and the `plan` and `result` `test_support` files; the existing test files are unchanged.
+  - `src/orm_subscription_waits.rs` (8,881 -> 31 lines): private production submodules `adapters`, `admission`, `adoption/{adopt,claim,consume,egress_denied}`, `auth`, `capability`, `claiming/{attempt,candidates,claim_next,failure_episodes,failure_rotation,quarantine}`, `conditions`, `outcomes/{close,persist,queue,release}`, `processing/{open_claim,process}`, `protected`, `registration/{persist,register}`, `service`, `support` and `types` under `src/orm_subscription_waits/`; the inline tests move to `tests` (shared fixtures, no tests) and `tests/{claim_rotation,conditions,lifecycle,quarantine}`, and `tests/brokered` and `tests/brokered_support` are unchanged.
+  - `src/capability_delivery.rs` (13,113 -> 102 lines): 30 private production submodules (`active_targets`, `admission`, `arguments`, `authority`, `broker`, `broker_loading`, `broker_search`, `candidates`, `constants`, `continuation`, `definitions`, `description`, `description_examples`, `dispatch_browse`, `dispatch_continuation`, `dispatch_describe`, `dispatch_discover`, `dispatch_execute`, `execution`, `fingerprints`, `limits`, `loaded_binding`, `operation`, `refusals`, `response_bounds`, `session`, `session_binding`, `surface`, `turn`, `type_request`) and 12 `#[cfg(test)]` modules (`tests`, `tests_browse`, `tests_continuation`, `tests_delivery_surface`, `tests_describe`, `tests_discovery`, `tests_discovery_cache`, `tests_entity_roots`, `tests_mutations`, `tests_static_tools`, `tests_subscriptions`, `tests_visible_state`) under `src/capability_delivery/`; the existing `tests/pinned_resolver_catalog.rs` is unchanged.
+  Edits beyond pure moves (no function was split, merged or rewritten, and no
+  helper was extracted, in any of the four modules; compile, Clippy and tests
+  are covered by CI, not by the reviews):
+  - `pub(super)` (scoped to the module's own tree) on items, methods, fields
+    and test helpers that sibling submodules now share, in all four modules
+    (`pub(in crate::provider_calls)` and
+    `pub(in crate::orm_subscription_waits)` where the item is shared from a
+    deeper submodule). The `pub` and `pub(crate)` counts of
+    `providers/codex_app_server`, `orm_subscription_waits` and
+    `capability_delivery` are unchanged, and nothing is visible more widely
+    than before.
+  - Import paths: each new file imports what it needs. The glob imports of
+    `provider_calls` and `orm_subscription_waits` (including
+    `use crate::persistence::*`) become explicit imports (the new
+    `orm_subscription_waits` test files keep `use super::*`, as
+    `tests/brokered.rs` already does); the existing `provider_calls`
+    `static_offering`, `tool_media` and `tool_source_delivery` replace
+    `use super::*` with explicit imports (bodies unchanged); the
+    `capability_delivery` root's test glob is replaced by explicit imports in
+    each test module; and the `codex_app_server` root keeps four
+    `cfg(all(test, feature = "tool-media-image"))` imports so
+    `codex_tool_media.rs` stays unchanged and imports the `cfg(test)` hook
+    `BEFORE_CODEX_TURN_WRITE` behind `#[cfg(test)]` in `protocol_turns`.
+  - Doc-link targets: seven rustdoc links in `codex_app_server`, three in
+    `provider_calls` (two on `admitted_on_frozen_tool_surface_share`, one on
+    `withhold_subscription_results`), one in `orm_subscription_waits`
+    (`AiSubscriptionWaitRegistrationContext::with_capability_delivery`) and 28
+    items in `capability_delivery` (including a few private ones) now give an
+    explicit target path, because the names are no longer in scope.
+  - Re-exports: `provider_calls::withheld_subscription_output` keeps its
+    `pub(crate)` marker but the root re-exports it only for
+    `cfg(all(test, feature = "sqlite"))` (only tests use it outside
+    `withheld_replay`, and an unused re-export fails warnings-denied Clippy);
+    `capability_delivery::brokered_mutation_binding` stays `pub(crate)` but the
+    root no longer re-exports it (nothing outside the module uses it).
+  - Inherent `impl` blocks that span files are now several blocks:
+    `AiCodexAppServerProtocolActor` (6 blocks) and `AiCodexAppServerRunPool`
+    (3 blocks), `OrmAiSubscriptionWaitService` (one block per file) and
+    `AiCapabilityDiscoveryBroker` (two blocks became eight).
+  - Formatting and test layout: rustfmt removed the braces around one
+    single-expression closure in the `provider_calls` test
+    `background_submission_binds_one_call_and_parks_run_without_a_lease` and a
+    trailing generic comma in the `orm_subscription_waits` test fixture
+    `TestReplaySource`; the `provider_calls` `tests.rs` drops two `#[path]`
+    attributes that only named the default path; and the two opt-in live
+    Codex checks now run from `tests_live`, so the `--exact` test paths in the
+    provider-session guide
+    (`docs/provider-sessions-and-hosted-activity.md`) are updated.
+  Log targets: `tracing` events and spans without an explicit `target:` report
+  the module path of the file that holds them, so after this change they name
+  the new submodule instead of the module root. Two of the four modules
+  contain such events:
+  - `codex_app_server`: the ignored-notification warning
+    (`ignored Codex notification`, `method = "thread/readState/changed"`)
+    now reports
+    `graphql_orm_ai::providers::codex_app_server::protocol_notifications`
+    instead of `graphql_orm_ai::providers::codex_app_server`.
+  - `orm_subscription_waits`: the four `claim_next` events (three `warn!`, one
+    `debug!`) now report
+    `graphql_orm_ai::orm_subscription_waits::claiming::claim_next` instead of
+    `graphql_orm_ai::orm_subscription_waits`.
+  `provider_calls` and `capability_delivery` emit no `tracing` events or
+  spans, so their targets are unchanged. Filters that match by crate or module
+  prefix (for example `graphql_orm_ai::orm_subscription_waits=warn`) still
+  match; only a filter on an exact module path needs updating. This stays
+  **No action** for hosts that filter by crate or module prefix.
+  No effective visibility widened, and no public Rust API, SemVer, GraphQL SDL,
+  serde, feature-gate, process launch, sandbox, protocol, disclosure, budget,
+  tool-dispatch, capability visibility, authorization, leasing, fencing,
+  persistence, or behavioral changes. These are internal refactors; hosts
+  using the public `graphql-orm-ai` API need no change.
+
+## 0.403.0 to 0.404.0: internal module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- Five modules are now thin Rust 2018+ module roots with explicit
+  visibility-preserving re-exports and private submodules (no glob re-exports,
+  no `mod.rs`, no effective visibility widened):
+  - `src/orm_coordinator.rs` (6,420 -> 32 lines): 10 private production submodules (`admission`, `boundaries`, `checkpoints`, `coordinator`, `dynamic_tools`, `execution`, `heartbeat`, `lifecycle`, `plan`, `types`) and an SQLite-gated `tests` submodule with 4 support (`fixtures`, `planners`, `providers`, `services`) and 5 test (`adoption`, `chat`, `dynamic_tools`, `retained_sessions`, `tool_loop`) submodules under `src/orm_coordinator/`; the existing `src/orm_coordinator_heartbeat_tests.rs` is untouched.
+  - `src/providers/openai.rs` (5,894 -> 38 lines): 8 private production submodules (`background`, `config`, `deletion`, `dispatch`, `normalizer`, `provider`, `request`, `transport`) and 8 `#[cfg(all(test, feature = "provider-openai-core"))]` test submodules (`tests_background`, `tests_deletion`, `tests_dns`, `tests_entity_references`, `tests_normalizer`, `tests_request`, `tests_streaming`, `tests_support`) under `src/providers/openai/`.
+  - `src/orm_tools.rs` (5,929 -> 187 lines): 16 private production submodules (`application_service`, `approval_request`, `approved_execution`, `approved_prepare`, `broker_disclosure`, `broker_failure` with its `broker_correction_tests`, `broker_metadata`, `call_context`, `call_outcomes`, `call_validation`, `capability_broker`, `consequential_service`, `native_approval`, `read_only`, `unapproved_execution`, `unapproved_request`) under `src/orm_tools/` beside the unchanged `brokered`, `media`, `native_preflight` and `task_context`; the root keeps the two service structs and the private phase-data structs.
+  - `src/orm_runs.rs` (12,382 -> 65 lines): 11 private production submodules, eight of which have nested submodules (30 in total), under `src/orm_runs/` (`approval_handoff/{claim,reconcile}`, `approvals/{consume,request}`, `checkpoints/{adoption,context,coordinator,provider_output}`, `dependents/{approvals,candidates,close,dispatch,quarantine}`, `events/{metadata,proposal,stream_events,terminal,ui_intent}`, `fencing`, `lifecycle/{claim,completion,lease,service}`, `prepared`, `recovery/{budget_settlement,classification,filtering,lease_recovery,progress}`, `tool_calls/{finish,native_approvals,start}`, `types`) and `#[cfg(test)]` test submodules (`checkpoint_parity`, `tests_support`, `tests_completion`, `tests_lifecycle`, `tests_native_approvals`, `tests_native_checkpoints`, `tests_recovery`, `tests_recovery_policy`); the existing `native_checkpoints` and `tool_media` submodules keep their bodies and only replace `use super::*` with explicit imports.
+  - `src/orm_approvals.rs` (6,139 -> 29 lines): 11 private production submodules (`binding`, `consume`, `context`, `decisions`, `limits`, `outcomes`, `request`, `service`, `wait_policy`, `wait_reconciliation`, `wait_snapshot`) and a `#[cfg(all(test, feature = "sqlite"))]` `unit_tests` submodule with 8 test files (`access`, `lifecycle`, `listing`, `principals`, `restore`, `support`, `wait_closure`, `wait_reconciliation`) under `src/orm_approvals/`.
+  Edits beyond pure moves (no function was split, merged or rewritten, and no
+  helper was extracted, in any of the five modules):
+  - Import paths: each new file imports what it needs (the `orm_tools`
+    submodules and the `orm_coordinator` test modules use `use super::*;`, like
+    the existing `orm_tools` submodules), `orm_coordinator` imports the
+    private `AiReadOnlyAgentRunOutcome` variants explicitly, and the existing
+    `orm_runs::native_checkpoints` and `orm_runs::tool_media` replace
+    `use super::*` with explicit imports (their bodies are unchanged).
+  - `pub(super)` (scoped to the module's own tree) on items, methods, fields
+    and test helpers that sibling submodules now share, in all five modules
+    (`pub(in crate::orm_runs)` where a deeper submodule shares an item);
+    old `pub(super)` items in `providers/openai` are now
+    `pub(in crate::providers)`, which is the same scope. `map_protection` in
+    `orm_approvals` is `pub(crate)` in `binding.rs` and re-exported
+    `pub(super)` from the root, so its effective visibility is unchanged.
+  - Doc-link targets: one rustdoc link in `OpenAiFileDeletionService::new`
+    gained an explicit `super::OpenAiProvider` target, three private `orm_runs`
+    doc links (`classify_expired_lease`, `close_run_dependents` and
+    `expire_open_approvals_of_run`) now name the target's path, and two
+    `#[cfg(doc)] use` lines in `orm_approvals` keep existing intra-doc links
+    resolving.
+  - `orm_runs`: `PROVIDER_SESSION_EVENT_METADATA_FORMAT` keeps its
+    `pub(crate)` marker but is no longer re-exported from the module root
+    inside the crate (nothing outside `events/metadata.rs` uses it, and an
+    unused re-export fails warnings-denied Clippy).
+  - Paths that changed with the move: the `orm_coordinator` heartbeat
+    `include!` path gained `../`, `providers/openai` uses `super::super::http::`
+    and `super::super::endpoint::` (rustfmt then braced four
+    `echoed_model_matches` closure bodies), and the test-only
+    `serialize_fixture_request` fixture now sits in an `impl` block in
+    `tests_support` and calls `context(..)` instead of `tests::context(..)`.
+  - Test layout: `orm_coordinator` test items lost one indentation level, and
+    `broker_correction_tests` now lives at
+    `orm_tools::broker_failure::broker_correction_tests`; the `orm_tools` test
+    filter still selects all four tests.
+  - `OpenAiProvider`'s inherent `impl` is two production blocks (`provider`,
+    `request`) and `AiReadOnlyAgentCoordinator`'s is four, because each
+    spans several files.
+  The stale `operation_signature` comment in
+  `examples/capability_context_benchmark.rs` now names
+  `orm_tools/broker_metadata.rs`.
+  No effective visibility widened, and no public Rust API, SemVer, GraphQL SDL,
+  serde, feature-gate, authorization, credential, egress, TLS/SSRF, streaming,
+  approval-decision, lease or heartbeat ordering, persistence, or behavioral
+  changes.
+  Log targets: `tracing` events and spans without an explicit `target:` report
+  the module path of the file that holds them, so after this change they name
+  the new submodule instead of the module root. Three modules contain such
+  events: `orm_runs` (the two `claim_next` `tracing::warn!` events) now report
+  `graphql_orm_ai::orm_runs::lifecycle::claim` instead of
+  `graphql_orm_ai::orm_runs`; `orm_coordinator` (the `initial_plan_phase_invalid`
+  warning) reports `graphql_orm_ai::orm_coordinator::execution` instead of
+  `graphql_orm_ai::orm_coordinator`; and `orm_supervised_coordinator` (the
+  `supervised_initial_plan_phase_invalid` warning, from Merge Train 46's
+  decomposition in 0.403.0) reports
+  `graphql_orm_ai::orm_supervised_coordinator::lifecycle` instead of
+  `graphql_orm_ai::orm_supervised_coordinator`. Filters that match by crate or
+  module prefix (for example `graphql_orm_ai::orm_runs=warn`) still match;
+  only a filter on an exact module path needs updating. None of
+  `providers/openai`, `orm_tools`, `orm_approvals`, or the other nine modules
+  decomposed in 0.403.0 emits `tracing` events or spans, so their targets are
+  unchanged. This stays **No action** for hosts that filter by crate or module
+  prefix.
+  These are internal refactors; hosts using the public `graphql-orm-ai` API
+  need no change.
+
 ## 0.402.0 to 0.403.0: internal module decomposition (#506)
 
 **No action.** Public Rust APIs, GraphQL SDL, serde representations, feature

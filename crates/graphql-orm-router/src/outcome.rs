@@ -81,6 +81,30 @@ pub(crate) fn mark_refused_frame(message: &mut Value) {
     }
 }
 
+/// Restores the code of a refusal from the router's own parse hook, and
+/// returns whether `message` is one.
+///
+/// Hive 0.2.19 drops the hook's response on a WebSocket and sends the error
+/// below instead. On the private endpoint the hook only refuses a document
+/// that exceeds the document limits, after the gateway accepted the same
+/// document against an earlier graph. Review this whenever the pinned Hive
+/// version changes.
+pub(crate) fn restore_document_refusal(message: &mut Value) -> bool {
+    let early_response = message.pointer("/payload/0").is_some_and(|error| {
+        error.pointer("/message").and_then(Value::as_str)
+            == Some("Unexpected early response during parse")
+            && error.pointer("/extensions/code").and_then(Value::as_str)
+                == Some("INTERNAL_SERVER_ERROR")
+    });
+    if early_response {
+        message["payload"] = serde_json::json!([{
+            "message": "GraphQL operation exceeds the document limits",
+            "extensions": {"code": "OPERATION_LIMIT_EXCEEDED"}
+        }]);
+    }
+    early_response
+}
+
 /// Marks a Hive `error` frame refused when every error in it carries a code
 /// Hive raises only before planning or execution.
 pub(crate) fn mark_hive_websocket_refusal(message: &mut Value) {
@@ -171,6 +195,35 @@ mod tests {
         let before = uncoded.clone();
         mark_hive_websocket_refusal(&mut uncoded);
         assert_eq!(uncoded, before);
+    }
+
+    #[test]
+    fn document_refusals_get_their_code_back() {
+        let frame = |message: &str, code: &str| {
+            json!({"id": "1", "type": "error", "payload": [
+                {"message": message, "extensions": {"code": code}}
+            ]})
+        };
+        let mut refusal = frame(
+            "Unexpected early response during parse",
+            "INTERNAL_SERVER_ERROR",
+        );
+        assert!(restore_document_refusal(&mut refusal));
+        assert_eq!(
+            refusal,
+            frame(
+                "GraphQL operation exceeds the document limits",
+                "OPERATION_LIMIT_EXCEEDED"
+            )
+        );
+        for (message, code) in [
+            ("Internal server error", "INTERNAL_SERVER_ERROR"),
+            ("Unexpected early response during parse", "OTHER"),
+        ] {
+            let mut other = frame(message, code);
+            assert!(!restore_document_refusal(&mut other));
+            assert_eq!(other, frame(message, code));
+        }
     }
 
     #[test]

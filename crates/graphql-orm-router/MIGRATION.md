@@ -3,12 +3,77 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.37.0 to 0.37.1: bound request documents
+
+Upgrading is recommended for every router deployment. The release has no API,
+configuration or wire-format change. Refresh the consumer lockfile with
+`graphql-orm-router` `0.37.1`.
+
+**No action** for a deployment with the default `requestLimits`. **Action
+needed** in these cases:
+
+- **You pin a `sonic-rs` older than 0.5.12.** Remove that pin. The manifest
+  requires 0.5.12 or a later 0.5 release, a JSON parser version with a nesting
+  limit.
+- **Clients send JSON nested more than 200 levels deep,** in a body or in the
+  `variables` and `extensions` query parameters. Such a request now receives 400
+  `BAD_REQUEST`, and no setting raises this limit. Flatten the input.
+- **You raised `requestLimits.maxDepth` above 512.** The setting is still
+  accepted, but an operation that nests more than 512 selection sets once its
+  fragments are expanded is refused.
+- **You raised `requestLimits.maxFields` above 1,000.** The setting is still
+  accepted and still limits the normalized operation, but two of the limits
+  below stop growing: the one for overlapping selections at `maxFields` 1,000,
+  and the one for expanded size at 1,250. Run your largest operations that
+  reuse fragments against 0.37.1 before you upgrade.
+
+What a client can newly meet:
+
+- A GraphQL document is checked before validation. One that is beyond a limit
+  receives a 400 response with the code `OPERATION_LIMIT_EXCEEDED`, or an
+  `error` message with that code over the WebSocket gateway:
+  - It nests more than 256 selection sets once its fragments are expanded. A
+    `maxDepth` above 256 raises this limit, up to 512.
+  - The selected operation grows by more than 80,000 selections and argument
+    values once its fragments, and its fields on interfaces and unions, are
+    expanded for each object type. This is on top of the size the document was
+    written with, so a large document is never refused for its own size. A
+    `maxFields` above 500 raises the limit by 160 for each field, up to 200,000.
+  - Its overlapping selections need more than 250,000 comparisons, on top of one
+    for each selection written. Selections overlap when they give the same
+    response name in one place. A `maxFields` above 500 raises the limit by 500
+    for each field, up to 500,000.
+  - It has so many conflicting selections that the report of them would be very
+    large. A document without conflicts is never refused for this.
+  - Many operations in it share fragments that use variables many times.
+  - A name is longer than 1,024 bytes.
+  - An introspection query nests its lists of fields, interfaces, possible types
+    or input fields more than two deep. The standard introspection query is
+    within the limit.
+- A fragment that spreads itself, directly or through other fragments, is
+  refused before validation with the code `GRAPHQL_VALIDATION_FAILED` and a 400
+  response. It was invalid before, and the response used to come from
+  validation.
+- A document that fails validation is answered with at most 100 validation
+  errors, each with a message of at most 1 KiB and 64 KiB together. They come in
+  the same order every time.
+- An operation at or beyond `maxFields` can be refused for that before its
+  validation errors are reported.
+- The WebSocket gateway now always closes its private connection when a client
+  disconnects during setup.
+
+Operations that reuse fragments normally are not affected, including screens
+that spread the same components many times, documents with many operations that
+share fragments, and selections on wide unions and interfaces.
+[Request limits](docs/configuration.md#request-and-websocket-limits) lists the
+limits.
 
 ## 0.36.0 to 0.37.0: align ML-DSA JWKS bearer claim and expiry validation with classical path (#1470)
 

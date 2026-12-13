@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -70,7 +70,69 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.325.1**; **`graphql-orm-macros` 0.325.1**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.403.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.0**.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.405.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.0.
+
+- **No action** (AI 0.405.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
+  refs #506). Decomposes four more oversized internal modules
+  (`providers/codex_app_server`, `provider_calls`, `orm_subscription_waits`,
+  and `capability_delivery`) into thin Rust 2018+ module roots and cohesive
+  private submodules with no effective visibility widened and no public Rust
+  API, GraphQL SDL, persistence, or intended behavioral changes. No function
+  was split or rewritten and no helper was extracted; the edits beyond moves
+  are module-internal `pub(super)` markers, import paths, doc-link targets,
+  two re-export adjustments, and the live Codex test paths in the
+  provider-session guide. Log targets: `tracing` events without an explicit
+  target now report the new submodule path. The ignored-notification warning
+  in `codex_app_server` is now
+  `graphql_orm_ai::providers::codex_app_server::protocol_notifications`
+  (was `graphql_orm_ai::providers::codex_app_server`), and the four
+  `claim_next` events in `orm_subscription_waits` are now
+  `graphql_orm_ai::orm_subscription_waits::claiming::claim_next` (was
+  `graphql_orm_ai::orm_subscription_waits`); `provider_calls` and
+  `capability_delivery` emit no `tracing` events. Filters that match by crate
+  or module prefix still work; only a filter on an exact module path needs
+  updating, so this stays **No action** for hosts that filter by crate or
+  module prefix.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04040-to-04050-internal-module-decomposition-506)
+
+- **No action** for default deployments, **Action needed** for some others
+  (router 0.37.1); upgrading is recommended for every router deployment. Check
+  the migration notes if you pin a `sonic-rs` older than 0.5.12, send request
+  JSON nested more than 200 levels deep, or raise `requestLimits.maxDepth` above
+  512 or `requestLimits.maxFields` above 1,000. Bounds nesting in request JSON,
+  requires a JSON parser version with a nesting limit, and limits the nesting,
+  expanded size, overlap and conflicts of GraphQL documents before validation;
+  requests beyond a limit receive a 400 response. The WebSocket gateway now
+  always closes its private connection when a client disconnects during setup.
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0370-to-0371-bound-request-documents)
+
+- **No action** (AI 0.404.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
+  refs #506). Decomposes five more oversized internal modules
+  (`orm_coordinator`, `providers/openai`, `orm_tools`, `orm_approvals`, and
+  `orm_runs`) into thin Rust 2018+ module roots and cohesive private submodules
+  with no effective visibility widened and no public Rust API, GraphQL SDL,
+  persistence, or intended behavioral changes. No function was split or
+  rewritten and no helper was extracted; the edits beyond moves are
+  module-internal `pub(super)` markers, import paths, doc-link targets, one
+  test-fixture path and the heartbeat test's `include!` path. Log targets:
+  `tracing` events without an explicit target now report the new submodule
+  path, for example `graphql_orm_ai::orm_runs::lifecycle::claim` instead of
+  `graphql_orm_ai::orm_runs`. The affected modules are `orm_runs` (two
+  `claim_next` warnings), `orm_coordinator` (one warning, now
+  `graphql_orm_ai::orm_coordinator::execution`) and, from 0.403.0,
+  `orm_supervised_coordinator` (one warning, now
+  `graphql_orm_ai::orm_supervised_coordinator::lifecycle`); the other
+  decomposed modules emit no `tracing` events. Filters that match by crate or
+  module prefix still work; only a filter on an exact module path needs
+  updating, so this stays **No action** for hosts that filter by crate or
+  module prefix.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04030-to-04040-internal-module-decomposition-506)
+
+### workspace-2026.12.12.1
+
+Commit `3cacf5eaa35d` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.12.1)
+
+Packages (changed in bold): **`graphql-orm` 0.325.1**; **`graphql-orm-macros` 0.325.1**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.403.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.0**.
 
 - **No action** (AI 0.403.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
   refs #506). Decomposes ten more oversized internal modules
