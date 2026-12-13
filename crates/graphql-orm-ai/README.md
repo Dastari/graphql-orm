@@ -3,12 +3,18 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.410.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) fixes
+SQL Server identifier and index assertions in `tests/schema_module.rs` and runs
+`--test schema_module` in both the PostgreSQL and SQL Server parity lanes in CI
+and release validation (#1535). See the
+[migration guide](MIGRATION.md#04080-to-04100-sql-server-and-postgresql-schema-module-test-coverage-1535).
 
 AI 0.408.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) lets a
 deleted session be purged while its run waits. An approval wait of a deleting

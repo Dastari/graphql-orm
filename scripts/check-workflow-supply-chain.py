@@ -226,6 +226,16 @@ SCHEMA_EXPORT_MACROS_TESTS = [
     "cargo test -p graphql-orm-macros --locked\n",
     "cargo test -p graphql-orm-macros --locked --features schema-export-only\n",
 ]
+AI_PARITY_REQUIRED_COMMANDS = [
+    'cargo test -p graphql-orm-ai --locked --no-default-features'
+    ' --features "${backend},provider-openai" --test schema_module -- --test-threads=1',
+    'cargo test -p graphql-orm-ai --locked --no-default-features'
+    ' --features "${backend},provider-openai" --test durable_parity -- --test-threads=1',
+    'cargo test -p graphql-orm-ai --locked --no-default-features'
+    ' --features "${backend},provider-openai" --lib backup_identity::tests:: -- --test-threads=1',
+    'cargo test -p graphql-orm-ai --locked --no-default-features'
+    ' --features "${backend},provider-openai" --lib database_parity_ -- --ignored --test-threads=1',
+]
 
 # Test fixtures that start containers from a default image reference.
 IMAGE_DEFAULTS = {
@@ -1002,6 +1012,25 @@ def check_schema_export_script(root, fail):
             fail(script_path, f"missing locked macros test: {command.strip()}")
 
 
+def check_ai_parity_script(root, fail):
+    script_path = "scripts/run-owned-database-lanes.sh"
+    script = (root / script_path).read_text()
+    match = re.search(r"(?ms)^run_ai_parity\(\) \{\n(.*?)^\}\n", script)
+    if not match:
+        fail(script_path, "missing run_ai_parity function")
+        return
+    body_lines = [re.sub(r"\s+", " ", line) for line in shell_lines(match[1]) or []]
+    for command in AI_PARITY_REQUIRED_COMMANDS:
+        if command not in body_lines:
+            fail(script_path, f"run_ai_parity is missing required AI parity test: {command}")
+    postgres_match = re.search(r"(?ms)^run_ai_postgres\(\) \{\n(.*?)^\}\n", script)
+    postgres_lines = [re.sub(r"\s+", " ", line) for line in shell_lines(postgres_match[1]) or []] if postgres_match else []
+    if "run_ai_parity postgres" not in postgres_lines:
+        fail(script_path, "run_ai_postgres must invoke run_ai_parity postgres")
+    if not re.search(r"(?m)^\s*ai-mssql\)\s*run_ai_parity mssql\s*;;\s*$", script):
+        fail(script_path, "ai-mssql lane must invoke run_ai_parity mssql")
+
+
 def compose_files(root):
     for pattern in ["compose.y*ml", "compose.*.y*ml", "docker-compose*.y*ml"]:
         yield from sorted(root.glob(pattern))
@@ -1185,6 +1214,7 @@ def check_workflows(root, fail):
     check_local_actions(documents, fail)
     check_self_checks(documents, fail)
     check_schema_export_script(root, fail)
+    check_ai_parity_script(root, fail)
     return len(files)
 
 

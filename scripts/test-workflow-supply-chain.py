@@ -27,6 +27,7 @@ COPIED = [
     ".github",
     "compose.yaml",
     "scripts/check-schema-export.sh",
+    "scripts/run-owned-database-lanes.sh",
     "crates/graphql-orm-storage/tests/samba/run.sh",
 ]
 COPIED += [str(p.relative_to(ROOT)) for p in supply_chain.test_source_files(ROOT)]
@@ -419,6 +420,21 @@ default = [
         self.edit("scripts/check-schema-export.sh", "cargo test -p graphql-orm-macros --locked\n",
                   "cargo test -p graphql-orm-macros\n")
         self.assertReported("missing locked macros test")
+
+    def test_ai_parity_lane_must_run_schema_module_tests(self):
+        self.edit(
+            "scripts/run-owned-database-lanes.sh",
+            '  cargo test -p graphql-orm-ai --locked --no-default-features \\\n'
+            '    --features "${backend},provider-openai" --test schema_module -- --test-threads=1\n',
+            "",
+        )
+        self.assertReported("run_ai_parity is missing required AI parity test")
+
+    def test_ai_parity_lanes_must_route_postgres_and_mssql_through_run_ai_parity(self):
+        self.edit("scripts/run-owned-database-lanes.sh", "  run_ai_parity postgres\n", "")
+        self.assertReported("run_ai_postgres must invoke run_ai_parity postgres")
+        self.edit("scripts/run-owned-database-lanes.sh", "  ai-mssql) run_ai_parity mssql ;;\n", "  ai-mssql) true ;;\n")
+        self.assertReported("ai-mssql lane must invoke run_ai_parity mssql")
 
     def test_samba_image_must_be_digest_pinned(self):
         # The #495 regression: the SMB fixture pulled a floating tag.
@@ -846,7 +862,7 @@ class MutationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory(prefix="workflow-mutations-")
         cls.root = Path(cls.directory.name)
-        for name in [".github", "scripts/check-schema-export.sh"]:
+        for name in [".github", "scripts/check-schema-export.sh", "scripts/run-owned-database-lanes.sh"]:
             source, target = ROOT / name, cls.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(source, target) if source.is_dir() else shutil.copy2(source, target)
