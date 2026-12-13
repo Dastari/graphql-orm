@@ -42,4 +42,4 @@ jobs:
         uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - run: cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --no-default-features --features sqlite --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test grouped_aggregates --test subscription_path_order --test composite_subscription_scopes --test operation_catalog_sdl_conformance --test sqlite_input_disclosure --test client_facing_metadata
-      - run: cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --no-default-features --features sqlite --test compile_ui record_version_ui
+      - run: ${{ inputs.ci && 'cargo nextest run' || 'scripts/run-filtered-cargo-test.sh' }} -p graphql-orm --locked --no-default-features --features sqlite --test compile_ui record_version_ui

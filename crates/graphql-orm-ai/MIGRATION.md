@@ -3,12 +3,24 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.408.0 to 0.410.0: SQL Server and PostgreSQL schema module test coverage (#1535)
+
+**No action.** There is no library, schema, data, GraphQL or Rust API change,
+and `AI_SCHEMA_MODULE_VERSION` stays at `0.93.0`. Migration SQL for all
+backends is unchanged.
+
+This version fixes packaged test assumptions in `tests/schema_module.rs` so the
+schema-module contract suite passes on SQL Server (normalizing bracket-quoted
+table and primary-key identifiers and asserting SQL Server's `NVARCHAR(MAX)`
+and queue-index rules directly) and runs `--test schema_module` in both the
+`ai-postgres` and `ai-mssql` owned-database lanes in CI and release validation.
 
 ## 0.407.0 to 0.408.0: waits of deleted sessions and unreadable linked rows (#1523, #1524)
 

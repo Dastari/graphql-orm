@@ -44,10 +44,10 @@ jobs:
           for backend in postgres mssql; do
             cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --no-default-features --features "$backend" --test runtime_record_contracts --test runtime_default_sort
           done
-          cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --no-default-features --features mssql --test compile_ui default_sort_ui::
-          cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --no-default-features --features mssql --test compile_ui mssql_search_ui::
-          cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --no-default-features --features mssql --test compile_ui mssql_temporal_column_ui::
-          cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --no-default-features --features mssql,chrono,time --test compile_ui mssql_temporal_column_ui::a_chrono_type_name_cannot_exempt_a_different_resolved_type
+          ${{ inputs.ci && 'cargo nextest run' || 'scripts/run-filtered-cargo-test.sh' }} -p graphql-orm --locked --no-default-features --features mssql --test compile_ui default_sort_ui::
+          ${{ inputs.ci && 'cargo nextest run' || 'scripts/run-filtered-cargo-test.sh' }} -p graphql-orm --locked --no-default-features --features mssql --test compile_ui mssql_search_ui::
+          ${{ inputs.ci && 'cargo nextest run' || 'scripts/run-filtered-cargo-test.sh' }} -p graphql-orm --locked --no-default-features --features mssql --test compile_ui mssql_temporal_column_ui::
+          ${{ inputs.ci && 'cargo nextest run' || 'scripts/run-filtered-cargo-test.sh' }} -p graphql-orm --locked --no-default-features --features mssql,chrono,time --test compile_ui mssql_temporal_column_ui::a_chrono_type_name_cannot_exempt_a_different_resolved_type
       - name: Check composite subscription scope declarations on native backends
         run: |
           for backend in postgres mssql; do
@@ -62,7 +62,7 @@ jobs:
       - name: Refuse unsupported SQL Server profiles before pool I/O
         run: cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --no-default-features --features mssql --lib --test complete_group_pages_unsupported
       - name: Check chrono conversions on SQL Server
-        run: cargo test -p graphql-orm --locked --no-default-features --features mssql,chrono --lib chrono
+        run: scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql,chrono --lib chrono
       - name: Check standalone MSSQL builds for both TLS selections
         run: |
           for backend in mssql mssql-rustls; do
