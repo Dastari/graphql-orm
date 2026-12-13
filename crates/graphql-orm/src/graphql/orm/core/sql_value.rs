@@ -10,6 +10,11 @@ use crate::temporal::{CalendarDate, CivilDateTime};
 pub enum SqlValue {
     /// Text value.
     String(String),
+    /// Keyset text bound whose PostgreSQL wire type is inferred from the column,
+    /// so `CHAR(n)` (`bpchar`), `citext` and `name` compare with their own rules
+    /// while `TEXT` and `VARCHAR` keep exact text semantics and index seeks.
+    #[doc(hidden)]
+    PgKeysetString(String),
     /// Typed null for text-like values.
     StringNull,
     /// Date or timestamp with a legacy text representation.
@@ -518,7 +523,9 @@ pub fn binary_key_id(value: &[u8]) -> String {
 pub fn composite_key_id(values: &[SqlValue]) -> String {
     fn component(value: &SqlValue) -> String {
         match value {
-            SqlValue::String(value) => format!("s{}:{value}", value.len()),
+            SqlValue::String(value) | SqlValue::PgKeysetString(value) => {
+                format!("s{}:{value}", value.len())
+            }
             SqlValue::Temporal(value) => {
                 let value = value.as_text();
                 format!("s{}:{value}", value.len())

@@ -13,7 +13,7 @@ supersedes: []
 ## Unreleased - 0.412.0
 
 No schema, GraphQL or Rust API change. The
-[migration guide](MIGRATION.md#04100-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
+[migration guide](MIGRATION.md#04111-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
 includes an idempotent repair for sessions already stuck from earlier versions.
 
 - **Fixed (#1529): closed runs no longer leave tool calls open, unblocking
@@ -66,6 +66,25 @@ includes an idempotent repair for sessions already stuck from earlier versions.
   and PostgreSQL detection queries (including tenant mismatches) and an
   idempotent settlement procedure for drifted session rows to the
   [recovery guide](docs/recovery-and-restore.md#sessions-whose-owner-differs-from-a-run).
+
+## Unreleased - 0.411.1
+
+No schema, GraphQL or Rust API change (`AI_SCHEMA_MODULE_VERSION` remains
+`"0.93.0"`). See the
+[migration guide](MIGRATION.md#04110-to-04111-replace-fixed-waits-and-tight-timeouts-in-ai-tests-1542).
+
+- **No action (refs #1542):** Replaces fixed sleeps, tight wall-clock bounds,
+  and short deadlines in `graphql-orm-ai` tests with explicit signals, durable
+  state polling, and generous bounds so tests stay deterministic on busy
+  runners. Test changes only; no runtime or schema change.
+
+## Unreleased - 0.411.0
+
+- **No action (refs #1467):** Adds the opt-in `postgres-hybrid-tls` feature, which
+  forwards `graphql-orm/postgres-hybrid-tls`. Select it instead of `postgres` for
+  hybrid post-quantum TLS key exchange with PostgreSQL. No schema, GraphQL or Rust
+  API change; existing features keep their dependencies.
+  [Migration](MIGRATION.md#04100-to-04110-opt-in-hybrid-post-quantum-tls-for-postgresql-1467)
 
 ## Unreleased - 0.410.0
 

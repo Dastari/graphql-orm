@@ -98,6 +98,10 @@ pub fn encode_cursor(offset: i64) -> String {
 }
 
 /// Portable scalar stored in a keyset cursor.
+///
+/// A cursor carries a value as the database stores it. Where the stored form is not
+/// the canonical one, such as an upper-case UUID in SQLite, the variant is that of
+/// the stored form.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "t", content = "v")]
 pub enum KeysetValue {
@@ -108,13 +112,53 @@ pub enum KeysetValue {
     /// Signed 64-bit integer.
     Int(i64),
     /// Double-precision float.
-    Float(f64),
+    Float(#[serde(with = "exact_float")] f64),
     /// Boolean.
     Bool(bool),
     /// UUID in its canonical text form.
     Uuid(String),
     /// Raw bytes.
     Bytes(Vec<u8>),
+}
+
+/// A float in a cursor is a JSON number when JSON returns exactly the same value, and
+/// otherwise text: JSON has no infinity or NaN, and `serde_json` may round the last
+/// digit.
+pub(crate) mod exact_float {
+    use serde_json::{Number, Value};
+
+    /// The text that stands for `value` where a JSON number would not.
+    pub(crate) fn text(value: f64) -> Option<String> {
+        let exact = serde_json::to_string(&value)
+            .ok()
+            .and_then(|json| serde_json::from_str::<f64>(&json).ok())
+            .is_some_and(|read| read.to_bits() == value.to_bits());
+        (!exact).then(|| value.to_string())
+    }
+
+    /// A number of either form.
+    pub(crate) fn read(value: &Value) -> Option<f64> {
+        match value {
+            Value::Number(number) => Number::as_f64(number),
+            Value::String(text) => text.parse().ok(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn serialize<S: serde::Serializer>(
+        value: &f64,
+        output: S,
+    ) -> Result<S::Ok, S::Error> {
+        match text(*value) {
+            Some(text) => output.serialize_str(&text),
+            None => output.serialize_f64(*value),
+        }
+    }
+
+    pub(crate) fn deserialize<'de, D: serde::Deserializer<'de>>(input: D) -> Result<f64, D::Error> {
+        let value = <Value as serde::Deserialize>::deserialize(input)?;
+        read(&value).ok_or_else(|| serde::de::Error::custom("expected a number"))
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

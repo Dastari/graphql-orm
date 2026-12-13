@@ -3179,7 +3179,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm"
-version = "0.328.0"
+version = "0.331.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -3202,11 +3202,14 @@ dependencies = [
  "jsonwebtoken 12.0.0",
  "proptest",
  "quick-xml 0.41.0",
+ "rcgen",
  "rust_decimal",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
+ "sqlx-core",
  "subtle",
  "tiberius",
  "time",
@@ -3260,7 +3263,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai-harnesses"
-version = "0.8.0"
+version = "0.9.1"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -3296,7 +3299,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-backup"
-version = "0.44.1"
+version = "0.45.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3319,7 +3322,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-macros"
-version = "0.328.0"
+version = "0.331.0"
 dependencies = [
  "convert_case 0.7.1",
  "proc-macro2",
@@ -3340,7 +3343,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-router"
-version = "0.37.2"
+version = "0.37.3"
 dependencies = [
  "agql-auth",
  "arc-swap",
@@ -3386,7 +3389,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-storage"
-version = "0.35.0"
+version = "0.35.1"
 dependencies = [
  "async-trait",
  "aws-credential-types",
@@ -7581,6 +7584,7 @@ version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75e669e5202259b5314d1ea5397316ad400819437857b90861765f24c4cf80a2"
 dependencies = [
+ "pem 3.0.6",
  "ring",
  "rustls-pki-types",
  "time",

@@ -251,7 +251,7 @@ async fn receiver_attaches_before_replay_and_delivers_durable_wakeups() {
         .await
         .expect("subscription opens");
     send(&sessions, &principal, session.id, "first").await;
-    let item = tokio::time::timeout(Duration::from_secs(1), stream.next())
+    let item = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
         .expect("subscription wakes")
         .expect("stream item")
@@ -286,7 +286,7 @@ async fn replay_is_paged_to_a_watermark_and_revocation_closes_stream() {
     active.store(false, Ordering::SeqCst);
     // An authoritative denial closes immediately: the typed envelope names the
     // reason, and the error still follows so existing clients keep working.
-    let close = tokio::time::timeout(Duration::from_secs(1), stream.next())
+    let close = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
         .expect("reauthorization runs")
         .expect("terminal close item")
@@ -318,7 +318,7 @@ async fn maximum_sized_replay_pages_are_drained_before_live_delivery() {
 
     let mut replayed = Vec::new();
     for _ in 0..101 {
-        let envelope = tokio::time::timeout(Duration::from_secs(2), stream.next())
+        let envelope = tokio::time::timeout(Duration::from_secs(10), stream.next())
             .await
             .expect("replay should not stall")
             .expect("replay item should exist")
@@ -340,7 +340,7 @@ async fn maximum_sized_replay_pages_are_drained_before_live_delivery() {
         )
         .await
         .expect("live event should commit");
-    let live = tokio::time::timeout(Duration::from_secs(2), stream.next())
+    let live = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
         .expect("subscription should wake")
         .expect("live item should exist")

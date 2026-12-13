@@ -10,6 +10,16 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.37.3
+
+- **No action (refs #1542):** Replaces fixed waits, tight wall-clock bounds,
+  short timeouts, and freed-port reuse assumptions in `graphql-orm-router`
+  tests with explicit signals, paused virtual clocks, dedicated loopback
+  addresses with re-bind listener-release checks, and generous bounds so tests
+  stay deterministic on busy runners. Test changes only; no API, configuration,
+  or wire-format change.
+  [Migration](MIGRATION.md#0372-to-0373-replace-fixed-waits-tight-timeouts-and-port-reuse-checks-in-router-tests-1542)
+
 ## Unreleased - 0.37.2
 
 - **No action (#1538).** No API, configuration or message-format change.

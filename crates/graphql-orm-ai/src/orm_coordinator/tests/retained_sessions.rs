@@ -44,7 +44,7 @@ async fn retained_watermark_advances_only_after_terminal_completion_and_failure_
         .with_provider_session_service(session_service.clone());
 
         let outcome = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(10),
             coordinator.execute_claimed(&lease),
         )
         .await
@@ -173,7 +173,7 @@ async fn interrupted_retained_run(
         interrupted_retained_coordinator(settlement, settlement_fails);
 
     let outcome = tokio::time::timeout(
-        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(10),
         coordinator.execute_claimed(lease),
     )
     .await

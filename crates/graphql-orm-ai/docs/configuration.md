@@ -3,7 +3,7 @@ title: "AI configuration and limits catalogue"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-06-09
 supersedes: []
 ---
@@ -22,6 +22,7 @@ authority.
 | --- | --- | --- |
 | `sqlite` | Yes | Initial managed schema and runtime lane. |
 | `postgres` | No | PostgreSQL schema and runtime lane. |
+| `postgres-hybrid-tls` | No | The PostgreSQL lane with [hybrid post-quantum TLS](../../../docs/reference/graphql-orm/backends.md#opting-in-on-postgresql) (mutually exclusive with `postgres`). |
 | `mssql` | No | Durable AI services on an [externally provisioned SQL Server schema](backend-capability-matrix.md#sql-server-deployment) using `native-tls`. |
 | `mssql-rustls` | No | Durable AI services on an [externally provisioned SQL Server schema](backend-capability-matrix.md#sql-server-deployment) using `rustls` with `ring` (mutually exclusive with `mssql`). |
 | `provider-openai`, `provider-anthropic`, `provider-xai`, `provider-ollama`, `provider-openai-compatible`, `provider-chat-completions` | No | Explicit provider adapters with the rustls/aws-lc-rs TLS stack (`prefer-post-quantum`, offering hybrid `X25519MLKEM768` first with classical fallback); each still needs host egress, secret, and budget policy. |

@@ -10,10 +10,10 @@ supersedes: []
 
 # Migration Guide
 
-## 0.410.0 to 0.412.0: deleted-session purge and run closure (#1529, #1530, #1531, #1532)
+## 0.411.1 to 0.412.0: deleted-session purge and run closure (#1529, #1530, #1531, #1532)
 
 **No action.** There is no schema, data, GraphQL or Rust API change, and the
-schema module stays at `0.93.0`. Workers on 0.410.0 and 0.412.0 can run together.
+schema module stays at `0.93.0`. Workers on 0.411.1 and 0.412.0 can run together.
 
 **Tool calls interrupted when a run closes (#1529).** Whenever a run moves to a
 non-completed closed state (`cancelled`, `failed`, or `recovery_required`), any
@@ -190,6 +190,19 @@ WHERE state IN ('pending', 'approved', 'resume_claimed')
     WHERE r.state IN ('cancelled', 'failed', 'recovery_required')
   );
 ```
+
+## 0.411.0 to 0.411.1: replace fixed waits and tight timeouts in AI tests (#1542)
+
+**No action.** Only test code changes: no schema, data, GraphQL or Rust API
+change, and `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`. Workers on 0.411.0
+and 0.411.1 can run together.
+
+## 0.410.0 to 0.411.0: opt-in hybrid post-quantum TLS for PostgreSQL (#1467)
+
+**No action.** The schema module stays at `0.93.0`, and existing features keep
+their dependencies and behavior. To opt in, replace `postgres` with
+`postgres-hybrid-tls` on every `graphql-orm*` package in the build, and follow the
+[workspace migration guide](../../MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467).
 
 ## 0.408.0 to 0.410.0: SQL Server and PostgreSQL schema module test coverage (#1535)
 

@@ -14,7 +14,7 @@ async fn claim_heartbeat_wait_keeps_inline_turn_polled_and_holds_the_fence() {
         std::future::pending::<()>().await;
     };
     tokio::pin!(turn);
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
         tokio::select! {
             () = &mut turn => panic!("provider must still be active at renewal"),
             guard = lease_after_delay(&lease, std::time::Duration::from_millis(1)) => {
@@ -39,7 +39,7 @@ async fn live_flush_keeps_inline_lease_owner_polled_and_drops_waiter_on_completi
         drop(guard);
         yield Ok(ProviderEvent::ResponseCompleted { response_id: None });
     });
-    let poll = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+    let poll = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             match next_live_provider_event(&mut stream, &lease, std::time::Duration::from_millis(1))
                 .await

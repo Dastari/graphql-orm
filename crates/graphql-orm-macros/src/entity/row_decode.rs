@@ -54,11 +54,24 @@ pub(super) fn generate_row_field_assignment(
         return Ok(quote! { #field_name: row.try_get(#db_col)?, });
     }
 
+    let required_get = |col: &str| {
+        if backend == BackendKind::Sqlite {
+            quote! { ::graphql_orm::graphql::orm::sqlite_try_get_required(row, #col)? }
+        } else {
+            quote! { row.try_get(#col)? }
+        }
+    };
+    let required_string = if backend == BackendKind::Sqlite {
+        quote! { ::graphql_orm::graphql::orm::sqlite_try_get_required::<::std::string::String>(row, #db_col)? }
+    } else {
+        quote! { row.try_get::<::std::string::String, _>(#db_col)? }
+    };
+
     let bool_expr = if backend == BackendKind::Postgres || backend == BackendKind::Mssql {
         quote! { row.try_get::<bool, _>(#db_col)? }
     } else {
         quote! {{
-            let i: i32 = row.try_get(#db_col)?;
+            let i: i32 = ::graphql_orm::graphql::orm::sqlite_try_get_required(row, #db_col)?;
             int_to_bool(i)
         }}
     };
@@ -66,7 +79,7 @@ pub(super) fn generate_row_field_assignment(
         quote! { row.try_get(#db_col)? }
     } else {
         quote! {{
-            let s: ::std::string::String = row.try_get(#db_col)?;
+            let s: ::std::string::String = #required_string;
             str_to_uuid(&s).map_err(|e| ::graphql_orm::sqlx::Error::Decode(e.into()))?
         }}
     };
@@ -74,7 +87,7 @@ pub(super) fn generate_row_field_assignment(
         quote! { row.try_get(#db_col)? }
     } else {
         quote! {{
-            let s: ::std::string::String = row.try_get(#db_col)?;
+            let s: ::std::string::String = #required_string;
             str_to_datetime(&s).map_err(|e| ::graphql_orm::sqlx::Error::Decode(e.into()))?
         }}
     };
@@ -101,7 +114,7 @@ pub(super) fn generate_row_field_assignment(
         let definition = decimal_definition_tokens(meta);
         let value = match backend {
             BackendKind::Sqlite => quote! {{
-                let value: i64 = row.try_get(#db_col)?;
+                let value: i64 = ::graphql_orm::graphql::orm::sqlite_try_get_required(row, #db_col)?;
                 #definition.from_scaled_i64(value)
             }},
             BackendKind::Postgres => quote! { row.try_get(#db_col)? },
@@ -130,7 +143,7 @@ pub(super) fn generate_row_field_assignment(
         }
         return Ok(quote! {
             #field_name: {
-                let s: ::std::string::String = row.try_get(#db_col)?;
+                let s: ::std::string::String = #required_string;
                 ::graphql_orm::serde_json::from_str::<::graphql_orm::serde_json::Value>(&s)
                     .map_err(|e| ::graphql_orm::sqlx::Error::Decode(e.into()))?
             },
@@ -146,7 +159,7 @@ pub(super) fn generate_row_field_assignment(
             }}
         } else {
             quote! {{
-                let s: ::std::string::String = row.try_get(#db_col)?;
+                let s: ::std::string::String = #required_string;
                 json_from_str(&s)?
             }}
         };
@@ -163,20 +176,22 @@ pub(super) fn generate_row_field_assignment(
 
         match type_name.as_str() {
             "String" => {
-                let raw_expr = quote! { row.try_get::<::std::string::String, _>(#db_col)? };
+                let raw_expr = required_string;
                 let expr = maybe_wrap_read_transform(raw_expr, &meta.transform_read);
                 return Ok(quote! {
                     #field_name: #expr,
                 });
             }
             "i32" | "i64" => {
+                let expr = required_get(db_col);
                 return Ok(quote! {
-                    #field_name: row.try_get(#db_col)?,
+                    #field_name: #expr,
                 });
             }
             "f32" | "f64" => {
+                let expr = required_get(db_col);
                 return Ok(quote! {
-                    #field_name: row.try_get(#db_col)?,
+                    #field_name: #expr,
                 });
             }
             "Decimal" => {
@@ -206,14 +221,15 @@ pub(super) fn generate_row_field_assignment(
             }
             "Vec" => {
                 if is_byte_vec_type(field_type) {
+                    let expr = required_get(db_col);
                     return Ok(quote! {
-                        #field_name: row.try_get(#db_col)?,
+                        #field_name: #expr,
                     });
                 }
                 // JSON array field
                 return Ok(quote! {
                     #field_name: {
-                        let s: ::std::string::String = row.try_get(#db_col)?;
+                        let s: ::std::string::String = #required_string;
                         json_to_vec(&s)
                     },
                 });
@@ -228,8 +244,9 @@ pub(super) fn generate_row_field_assignment(
     }
 
     // Default: try direct get
+    let expr = required_get(db_col);
     Ok(quote! {
-        #field_name: row.try_get(#db_col)?,
+        #field_name: #expr,
     })
 }
 

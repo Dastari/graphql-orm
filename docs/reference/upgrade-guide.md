@@ -70,32 +70,97 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.331.0**; **`graphql-orm-macros` 0.331.0**; `graphql-orm-operation-catalog` 0.24.0; **`graphql-orm-storage` 0.35.1**; **`graphql-orm-backup` 0.45.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.411.1**; **`graphql-orm-ai-harnesses` 0.9.1**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.3**.
 
 - **No action** (AI 0.412.0, #1529, #1530, #1531, #1532). Non-completed run
-  closures now close still-open tool calls and steps as `recovery_required` so
-  deleted sessions purge after worker crashes or invalid approval waits. Owner
-  run cancellation closes the run and every readable linked row even when a
-  linked row is missing or hidden, auditing each missing row. Waits of deleting
-  sessions close even when `principal_reference` cannot be decoded (active and
-  archived sessions stay open). Owner-mismatched sessions keep refusing
-  automatically while logging `session_id`; the recovery guide documents how to
-  find and settle them, and the migration guide has an idempotent repair for
-  sessions already stuck from earlier versions.
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04100-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
+  closures now close still-open tool calls and steps as `recovery_required`
+  (with restore closure and active worker completion auditing any missing step
+  instead of failing) so deleted sessions purge after worker crashes or invalid
+  approval waits. Owner run cancellation closes the run and every readable
+  linked row even when a linked row is missing or hidden, audits each missing
+  row, keeps retry evidence conservative, and lets retention close leftover rows
+  once visible. Waits of deleting sessions close even when `principal_reference`
+  cannot be decoded (active and archived sessions stay open). Owner-mismatched
+  sessions keep refusing automatically while logging `session_id`; the recovery
+  guide documents how to find and settle drifted session rows, and the migration
+  guide has an idempotent repair for sessions already stuck from earlier
+  versions.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04111-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
+- **Action needed** (ORM/macros 0.331.0, #1522) on SQLite: a read of `NULL` in a
+  non-`Option` field fails with an error naming the column instead of returning a
+  default value. Find the columns with `validate_against_entities`, then backfill the
+  rows or declare the field `Option<T>`, also for host scalars that accept `NULL`.
+  [Migration](../../MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+- **Action needed** (ORM/macros 0.331.0, #1525) on SQL Server: declare `mssql_type` on
+  `VARCHAR` and `CHAR` columns with an `SQL_` or binary collation that a keyset orders
+  by. Without it a traversal can still skip rows, as before.
+  [Migration](../../MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+- **No action** (ORM/macros 0.331.0, #1525, #1546): keyset cursors carry the stored order
+  value, so traversals are complete for every stored form. Continuing is refused only
+  from a value that a read transform changed or that a handwritten PostgreSQL entity
+  returns as text for another type. Runtime-schema cursors return every float exactly
+  (#1546). Cursors over canonical values are unchanged.
+  [Migration](../../MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+- **No action** (storage 0.35.1, backup 0.45.1, AI harnesses 0.9.1, refs #1542).
+  Test-only package bumps replacing fixed-time waits and tight fixed timeouts in
+  unit and integration tests with paused Tokio clocks, explicit signals, and
+  generous deadlines. No public API, storage layout, repository format, or
+  runtime behavior changes.
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0350-to-0351-replace-fixed-waits-and-tight-timeouts-in-tests-1542) ·
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0450-to-0451-replace-fixed-waits-in-restore-and-postgres-test-helpers-1542) ·
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#090-to-091-replace-tight-timeouts-and-short-polling-windows-in-tests-1542)
+- **No action** (ORM/macros 0.330.2, AI 0.411.1, router 0.37.3, refs #1542).
+  Replaces fixed waits, short timeouts, tight wall-clock assertions, and
+  freed-port reuse assumptions in ORM, AI, and router tests with explicit
+  signals, paused virtual clocks, bounded polling, and generous bounds. Test
+  changes only; no API, SDL, schema, configuration or runtime behavior change.
+  [ORM migration](../../MIGRATION.md#03302-replace-fixed-waits-and-tight-timeouts-in-orm-tests-1542) ·
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#04110-to-04111-replace-fixed-waits-and-tight-timeouts-in-ai-tests-1542) ·
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0372-to-0373-replace-fixed-waits-tight-timeouts-and-port-reuse-checks-in-router-tests-1542)
+- **No action** (ORM/macros 0.330.1, #1545). PostgreSQL connections with
+  `sslmode=verify-ca` no longer panic when the build contains both the rustls
+  `ring` and `aws-lc-rs` providers. The ORM's connect functions install `ring` for
+  that mode if the process has no provider; one that you installed stays. If you
+  build the `PgPool` yourself with that mode, or HTTPS clients in the same process
+  must keep hybrid key exchange, install a provider at startup.
+  [Migration](../../MIGRATION.md#03301-postgresql-sslmodeverify-ca-with-two-rustls-providers-1545)
+- **No action** (ORM/macros 0.330.0, AI 0.411.0, AI harnesses 0.9.0, backup
+  0.45.0, refs #1467). PostgreSQL connections can opt in to hybrid post-quantum
+  TLS key exchange (`X25519MLKEM768`) with `postgres-hybrid-tls` instead of
+  `postgres`, and with `orm-postgres-hybrid-tls` in the backup package. Existing
+  feature selections keep their dependencies and behavior. Before you opt in,
+  change every crate that enables `postgres` or a SQLx `ring` feature: the two
+  selections together fail the build, and the ORM refuses to connect if SQLx
+  would still use `ring`. The server needs PostgreSQL 18 with `X25519MLKEM768`
+  first in `ssl_groups`; others connect with classical key exchange. SQL Server is
+  unchanged.
+  [Migration](../../MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467)
+
+### workspace-2026.12.13.3
+
+Commit `2156be18e660` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.13.3)
+
+Packages (changed in bold): `graphql-orm` 0.328.0; `graphql-orm-macros` 0.328.0; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.1; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.410.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.2**.
+
 - **No action** (router 0.37.2, #1538). Bounds the memory for cached operations
   by size, and contains an unexpected panic to the request or WebSocket operation
   that caused it. The router now closes the HTTP connection when it answers before
   it has read the request body; HTTP clients open a new one. No API, configuration
   or message-format change. Upgrading is recommended for every router deployment.
   [Migration](../../crates/graphql-orm-router/MIGRATION.md#0371-to-0372-bound-cache-memory-and-contain-panics)
-
 - **No action** (AI 0.410.0, #1535). Test-only package bump: `tests/schema_module.rs`
   now passes on SQL Server by normalizing quoted identifiers and checking SQL
   Server's `NVARCHAR(MAX)` and queue-index contracts explicitly, and both the
   PostgreSQL and SQL Server AI parity lanes now run `--test schema_module` in CI
   and release validation.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04080-to-04100-sql-server-and-postgresql-schema-module-test-coverage-1535)
+
+### workspace-2026.12.13.2
+
+Commit `7234af32cd03` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.13.2)
+
+Packages (changed in bold): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
+
 - **No action** (AI 0.408.0, #1523, #1524). A deleted session can be purged while
   its run waits on an approval or a subscription, also when its owner no longer
   resolves. A linked row that a row policy or database row security may hide from

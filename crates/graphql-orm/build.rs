@@ -1,13 +1,15 @@
 #![forbid(unsafe_code)]
 
 //! Qualify opt-in replay at build time, never by probing the caller's runtime,
-//! and select the GraphQL naming cases (`build_naming.rs`).
+//! select the GraphQL naming cases (`build_naming.rs`) and map the PostgreSQL
+//! TLS selections onto one backend cfg.
 use std::{env, process::Command};
 
 include!("build_naming.rs");
 
 fn main() {
     emit_naming_cfgs();
+    select_postgres_tls();
     println!("cargo:rustc-check-cfg=cfg(graphql_orm_replay_qualified_profile)");
     println!("cargo:rustc-check-cfg=cfg(graphql_orm_replay_rust1981_profile)");
     println!("cargo:rerun-if-changed=build.rs");
@@ -61,4 +63,23 @@ fn main() {
     {
         println!("cargo:rustc-cfg=graphql_orm_replay_rust1981_profile");
     }
+}
+
+/// `postgres-hybrid-tls` is the `postgres` backend with another TLS provider, so
+/// it compiles everything gated on `feature = "postgres"`. Cargo features only
+/// add up, and SQLx uses `ring` whenever `postgres` selects it, so both
+/// selections together would silently lose the hybrid key exchange.
+fn select_postgres_tls() {
+    if env::var_os("CARGO_FEATURE_POSTGRES_HYBRID_TLS").is_none() {
+        return;
+    }
+    if env::var_os("CARGO_FEATURE_POSTGRES").is_some() {
+        println!(
+            "cargo::error=Enable only one PostgreSQL TLS feature: either `postgres` (rustls with \
+             ring) or `postgres-hybrid-tls` (rustls with aws-lc-rs). Cargo combines the features \
+             of every crate that depends on graphql-orm; find the one that enables `postgres` \
+             with `cargo tree -e features -i graphql-orm`."
+        );
+    }
+    println!("cargo:rustc-cfg=feature=\"postgres\"");
 }
