@@ -30,9 +30,6 @@ supersedes: []
   - A document that fails validation is answered with at most 100 validation
     errors, each with a message of at most 1 KiB and 64 KiB together, in the
     same order every time.
-  - Keeps at most 256 parsed documents and 256 normalized operations in memory,
-    where Hive Router keeps 1,000 of each. Validation results and query plans
-    are kept as before.
   - The WebSocket gateway now reads operations with the same GraphQL parser as
     the HTTP path.
   - The WebSocket gateway now always closes its private connection when a client

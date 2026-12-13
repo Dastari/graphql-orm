@@ -66,10 +66,6 @@ What a client can newly meet:
   the same order every time.
 - An operation at or beyond `maxFields` can be refused for that before its
   validation errors are reported.
-- The router keeps at most 256 parsed documents and 256 normalized operations in
-  memory, where it kept 1,000 of each. A client that uses more distinct
-  operations than that sees no difference except that some are parsed and
-  normalized again. Validation results and query plans are kept as before.
 - The WebSocket gateway now always closes its private connection when a client
   disconnects during setup.
 

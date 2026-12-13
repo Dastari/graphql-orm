@@ -538,7 +538,9 @@ a maximum:
 | Introspection lists (`fields`, `interfaces`, `possibleTypes`, `inputFields`) inside each other | 2 | Fixed | The selected operation |
 
 Lowering `maxFields` or `maxDepth` does not lower these limits, and neither does
-raising `maxFields` to 500 or `maxDepth` to 256 raise them.
+raising `maxFields` to 500 or `maxDepth` to 256 raise them. The limits on growth
+and comparisons estimate the work an operation takes; they do not measure it
+exactly.
 
 - **Growth.** A document is never refused for the size it was written with. A
   fragment or field on an interface or union counts once for each object type
@@ -547,9 +549,9 @@ raising `maxFields` to 500 or `maxDepth` to 256 raise them.
   `@include(if: false)` drops does not count.
 - **Comparisons.** Validation compares selections that give the same response
   name in one place, and remembers which fragments it has compared. The limit
-  counts the same work, so spreading one fragment many times costs little. A
-  comparison of fields with many arguments, or of very large types, counts as
-  more than one.
+  does so as well, so spreading one fragment many times costs little. A
+  comparison of fields with many arguments, or of large selection sets, counts
+  as more than one.
 - **Conflicts.** Only a document that fails validation can reach this limit.
   Different fields may share a response name on object types that cannot both
   apply, and those do not count.
@@ -571,12 +573,21 @@ order every time.
 
 ### Memory for cached operations
 
-The router keeps recent work for distinct operations: 256 parsed documents, 256
-normalized operations, 1,000 validation results and 1,000 query plans. The
-caches count entries, not bytes. An ordinary operation takes some kilobytes in
-each. An operation close to the body, token and expansion limits takes up to a
-few megabytes, so plan memory for the largest operations your clients send, or
-lower `maxRequestBodyBytes`, `maxParserTokens` and `maxFields` to what they need.
+The router keeps recent work for distinct operations: 1,000 parsed documents,
+1,000 normalized operations, 1,000 validation results and 1,000 query plans. The
+caches count entries, not bytes, so plan memory for the operations your clients
+send. With 1,000 distinct operations of one kind, a release build took:
+
+- about 0.1 GB for operations of 50 fields;
+- 0.3 to 0.4 GB for screens that reuse 30 to 40 components in several lists;
+- up to about 4 GB for operations as large as the default request limits allow.
+
+A literal value in the text makes each request a distinct operation, so clients
+should send values as variables. Lower `maxRequestBodyBytes`, `maxParserTokens`
+and `maxFields` to what your operations need, or accept only
+[persisted documents](#persisted-documents), to bound this memory more tightly.
+
+### WebSocket and subscription limits
 
 The default `subscriptions` limits are 1024 process-wide authenticated
 connections, 384 process-wide connections waiting for `connection_init`, 128
