@@ -23,6 +23,15 @@ use hive_router::ntex::{
 };
 use serde_json::{Value, json};
 
+mod recovery;
+
+use recovery::{
+    PrivateSink, Recovery, VANISHED_OPERATION_CHECK, abandon_private_connection,
+    answer_vanished_operations, forward_subscribe_contained, private_connection_ended,
+    recovery_message, replace_private_connection, spawn_connection_task,
+};
+
+use crate::containment::contain;
 use crate::document_limits::{DocumentLimits, DocumentSchema, is_selected};
 use crate::lifecycle::GraphLifecycle;
 use crate::{
@@ -53,7 +62,7 @@ const CLOSE_HANDSHAKE_GRACE: Duration = Duration::from_secs(1);
 /// authorization-projection bytes.
 pub(crate) struct PendingContinuityBinding {
     pub(crate) operation_id: Option<crate::subscription_continuity::ContinuityOperationId>,
-    pub(crate) bound: hive_router::tokio::sync::oneshot::Sender<()>,
+    pub(crate) bound: hive_router::tokio::sync::oneshot::Sender<Option<recovery::OperationLife>>,
 }
 
 /// Per-connection out-of-band slot shared between one private bridge socket
@@ -67,7 +76,7 @@ impl InternalConnectionContinuity {
     pub(crate) fn install(
         &self,
         operation_id: Option<crate::subscription_continuity::ContinuityOperationId>,
-    ) -> hive_router::tokio::sync::oneshot::Receiver<()> {
+    ) -> hive_router::tokio::sync::oneshot::Receiver<Option<recovery::OperationLife>> {
         let (tx, rx) = hive_router::tokio::sync::oneshot::channel();
         let mut pending = self
             .pending
@@ -589,6 +598,7 @@ struct ConnectionState {
     public_sink: Option<PublicWsSink>,
     /// Timestamp of the most recent valid client frame (including protocol pong).
     last_activity: Instant,
+    recovery: Recovery,
 }
 
 /// Sink for the public WebSocket transport configured with the router's
@@ -702,11 +712,13 @@ struct Operation {
     subscription: bool,
     lost: bool,
     continuity: Option<crate::subscription_continuity::OperationContinuityHandle>,
+    /// Whether Hive still works on the operation, once it has accepted it.
+    life: Option<recovery::OperationLife>,
 }
 
 struct ConnectionTermination {
     first: bool,
-    internal_sink: Option<ws::WsSink>,
+    internal_sink: Option<PrivateSink>,
 }
 
 impl ConnectionState {
@@ -834,13 +846,17 @@ impl ConnectionState {
         }
         self.phase = ConnectionPhase::Closed;
         self.pending_subscribes.clear();
+        self.recovery = Recovery::default();
         self.gateway.remove_operations(self.operations.len());
         self.operations.clear();
-        self.internal_to_public.clear();
+        let open = self.internal_to_public.drain().map(|(id, _)| id).collect();
         self.permit.take();
         ConnectionTermination {
             first: true,
-            internal_sink: self.internal_sink.take(),
+            internal_sink: self
+                .internal_sink
+                .take()
+                .map(|sink| PrivateSink { sink, open }),
         }
     }
 
@@ -1065,6 +1081,7 @@ async fn create_connection_service(
         authority: None,
         public_sink: None,
         last_activity: Instant::now(),
+        recovery: Recovery::default(),
     }));
 
     spawn_continuity_watch(
@@ -1094,7 +1111,13 @@ async fn create_connection_service(
     let service = fn_service(move |frame| {
         let state = service_state.clone();
         let sink = service_sink.clone();
-        async move { handle_frame(frame, sink, state).await }
+        async move {
+            let handled = handle_frame(frame, sink, state.clone());
+            match contain("WebSocket message", handled).await {
+                Some(reply) => reply,
+                None => Ok(state.borrow_mut().close_after_panic()),
+            }
+        }
     });
     let shutdown_state = state.clone();
     let shutdown = fn_shutdown(async move || {
@@ -1121,7 +1144,8 @@ fn spawn_connection_init_timeout(
     sink: PublicWsSink,
     timeout: std::time::Duration,
 ) {
-    rt::spawn(async move {
+    let (watched, watched_sink) = (state.clone(), sink.clone());
+    let task = async move {
         hive_router::tokio::time::sleep(timeout).await;
         let Some(state) = state.upgrade() else {
             return;
@@ -1149,7 +1173,13 @@ fn spawn_connection_init_timeout(
             )
             .await;
         }
-    });
+    };
+    spawn_connection_task(
+        "WebSocket initialisation timeout",
+        watched,
+        watched_sink,
+        task,
+    );
 }
 
 fn spawn_expiry(
@@ -1159,7 +1189,8 @@ fn spawn_expiry(
     now: SystemTime,
 ) {
     let delay = expires_at.duration_since(now).unwrap_or_default();
-    rt::spawn(async move {
+    let (watched, watched_sink) = (state.clone(), sink.clone());
+    let task = async move {
         hive_router::tokio::select! {
             _ = hive_router::tokio::time::sleep(delay) => {}
             _ = sink.on_disconnect() => return,
@@ -1185,7 +1216,8 @@ fn spawn_expiry(
             )
             .await;
         }
-    });
+    };
+    spawn_connection_task("WebSocket credential expiry", watched, watched_sink, task);
 }
 
 async fn handle_frame(
@@ -1258,7 +1290,7 @@ async fn handle_text(
         "pong" => None,
         "subscribe" => {
             let refusal_outcome = state.borrow().gateway.refusal_outcome;
-            forward_subscribe(message, state)
+            forward_subscribe_contained(message, state)
                 .await
                 .map(|reply| mark_subscribe_refusal(reply, refusal_outcome))
         }
@@ -1340,6 +1372,7 @@ async fn initialize_connection(
         state.phase = ConnectionPhase::Connecting;
         state.authority = authority;
         state.public_sink = Some(external_sink.clone());
+        state.recovery.bearer = Some(token.to_owned());
         state.last_activity = Instant::now();
     }
     if let Some(authority_watch) = authority_watch {
@@ -1618,12 +1651,12 @@ async fn connect_internal(
         .send(ws::Message::Text(init.to_string().into()))
         .await
         .map_err(|_| ())?;
-    rt::spawn(forward_internal_messages(
-        receiver,
-        internal_sink,
-        external_sink,
-        state,
-    ));
+    spawn_connection_task(
+        "WebSocket message forwarding",
+        Rc::downgrade(&state),
+        external_sink.clone(),
+        forward_internal_messages(receiver, internal_sink, external_sink, state),
+    );
     Ok(())
 }
 
@@ -1642,7 +1675,18 @@ async fn forward_internal_messages(
     let mut end = ForwardEnd::InternalFailure;
     // Only subscription messages enter this queue; connection controls are
     // answered inline by the bridge service. The control arms stay exhaustive.
-    while let Some(frame) = receiver.recv().await {
+    loop {
+        let frame = hive_router::tokio::select! {
+            biased;
+            frame = receiver.recv() => frame,
+            () = hive_router::tokio::time::sleep(VANISHED_OPERATION_CHECK) => {
+                answer_vanished_operations(&internal_sink, &external_sink, &state).await;
+                continue;
+            }
+        };
+        let Some(frame) = frame else {
+            break;
+        };
         match frame {
             BridgeFrame::Message(message) => {
                 if external_sink.io().is_wr_backpressure() {
@@ -1673,6 +1717,11 @@ async fn forward_internal_messages(
             BridgeFrame::Control(ws::Frame::Binary(_) | ws::Frame::Continuation(_)) => break,
         }
     }
+    if matches!(end, ForwardEnd::InternalFailure)
+        && replace_private_connection(&external_sink, &state).await
+    {
+        return;
+    }
     let termination = state.borrow_mut().terminate();
     if !termination.first {
         return;
@@ -1683,6 +1732,7 @@ async fn forward_internal_messages(
             send_best_effort(&external_sink, ws::Message::Close(reason), &metrics).await;
         }
         ForwardEnd::InternalFailure => {
+            abandon_private_connection(termination.internal_sink, &metrics).await;
             send_best_effort(
                 &external_sink,
                 close_message(1011, "Subscription transport unavailable"),
@@ -1707,7 +1757,11 @@ async fn forward_internal_messages(
 // its public ID only while active: error is terminal, even if that ID is reused.
 fn public_server_message(mut message: Value, state: &SharedConnectionState) -> Option<String> {
     let mut state = state.borrow_mut();
-    match message.get("type").and_then(Value::as_str) {
+    let kind = message.get("type").and_then(Value::as_str);
+    if recovery_message(kind, &mut state) {
+        return None;
+    }
+    match kind {
         Some("connection_ack") => {
             if state.phase == ConnectionPhase::Connecting {
                 state.phase = ConnectionPhase::Ready;
@@ -1898,6 +1952,7 @@ async fn forward_subscribe(
                 subscription,
                 lost: false,
                 continuity,
+                life: None,
             },
         );
         (internal_id, continuity_id)
@@ -1970,7 +2025,13 @@ async fn forward_subscribe(
                     }
                 };
                 let timed_out = hive_router::tokio::select! {
-                    _ = bound_rx => false,
+                    life = bound_rx => {
+                        let mut state = state.borrow_mut();
+                        if let Some(operation) = state.operation_by_internal_id_mut(&internal_id) {
+                            operation.life = life.ok().flatten();
+                        }
+                        false
+                    }
                     _ = early_rx => false,
                     _ = wait_closed => false,
                     _ = hive_router::tokio::time::sleep(handoff_timeout) => true,
@@ -2005,6 +2066,9 @@ async fn forward_subscribe(
                     }
                 }
             }
+            return None;
+        }
+        if private_connection_ended(&state).await {
             return None;
         }
     }
@@ -2178,6 +2242,10 @@ async fn forward_complete(mut message: Value, state: SharedConnectionState) -> O
             .await
             .is_ok()
     {
+        return None;
+    }
+    // An operation ends with the private connection that ran it.
+    if private_connection_ended(&state).await {
         return None;
     }
     state
@@ -2411,10 +2479,32 @@ impl Drop for AuthorityWatchGuard {
 /// providers without push hooks notify all connections through one shared
 /// `watch` channel instead of spawning a 500 ms timer per socket. Exits cleanly
 /// when no WebSocket receivers remain, and restarts lazily on the next socket.
+///
+/// A panic in the provider makes every connection check its own authority, and
+/// the monitor goes on.
 async fn run_shared_authority_monitor(
     gateway: std::sync::Weak<SubscriptionGateway>,
     mut last: (Option<u64>, Option<u64>),
     mut guard: AuthorityWatchGuard,
+) {
+    loop {
+        let monitor = monitor_shared_authority(&gateway, &mut last, &mut guard);
+        if contain("shared authority monitor", monitor).await.is_some() {
+            return;
+        }
+        if let Some(gateway) = gateway.upgrade() {
+            gateway
+                .authority_watch_tx
+                .send_modify(|seq| *seq = seq.wrapping_add(1));
+        }
+        hive_router::tokio::time::sleep(AUTHORITY_GENERATION_POLL).await;
+    }
+}
+
+async fn monitor_shared_authority(
+    gateway: &std::sync::Weak<SubscriptionGateway>,
+    last: &mut (Option<u64>, Option<u64>),
+    guard: &mut AuthorityWatchGuard,
 ) {
     loop {
         let Some(gateway) = gateway.upgrade() else {
@@ -2427,8 +2517,8 @@ async fn run_shared_authority_monitor(
             gateway.authentication.authority_generation(),
             gateway.authentication.verification_generation(),
         );
-        if current != last {
-            last = current;
+        if current != *last {
+            *last = current;
             gateway
                 .authority_watch_tx
                 .send_modify(|seq| *seq = seq.wrapping_add(1));
@@ -2488,7 +2578,8 @@ fn spawn_authority_watch(
     sink: PublicWsSink,
     mut authority_watch: hive_router::tokio::sync::watch::Receiver<u64>,
 ) {
-    rt::spawn(async move {
+    let (watched, watched_sink) = (state.clone(), sink.clone());
+    let task = async move {
         loop {
             let deadline_delay = {
                 let Some(state) = state.upgrade() else {
@@ -2550,7 +2641,8 @@ fn spawn_authority_watch(
                 AuthorityCheck::Unchanged | AuthorityCheck::ScopesChanged => {}
             }
         }
-    });
+    };
+    spawn_connection_task("WebSocket authority watch", watched, watched_sink, task);
 }
 
 /// Sends periodic WebSocket `Ping` frames on quiet connections and closes
@@ -2567,7 +2659,8 @@ fn spawn_idle_watchdog(
         Close(ConnectionTermination, Arc<RouterMetrics>),
     }
 
-    rt::spawn(async move {
+    let (watched, watched_sink) = (state.clone(), sink.clone());
+    let task = async move {
         let mut ping_sent_at: Option<Instant> = None;
         loop {
             let sleep_for = {
@@ -2651,7 +2744,8 @@ fn spawn_idle_watchdog(
                 }
             }
         }
-    });
+    };
+    spawn_connection_task("WebSocket idle watchdog", watched, watched_sink, task);
 }
 
 fn continuity_error(id: &str) -> Value {
@@ -2671,7 +2765,8 @@ fn spawn_continuity_watch(
     };
     let mut local = initial.borrow().local_loss.subscribe();
     drop(initial);
-    rt::spawn(async move {
+    let (watched, watched_sink) = (state.clone(), sink.clone());
+    let task = async move {
         loop {
             hive_router::tokio::select! {
                 result = local.changed() => if result.is_err() { break; },
@@ -2720,7 +2815,8 @@ fn spawn_continuity_watch(
                 }
             }
         }
-    });
+    };
+    spawn_connection_task("WebSocket continuity watch", watched, watched_sink, task);
 }
 
 #[cfg(test)]
@@ -2770,6 +2866,7 @@ mod tests {
                     .unwrap(),
                     lost: false,
                     continuity: None,
+                    life: None,
                 },
             );
         }
@@ -2791,6 +2888,7 @@ mod tests {
             public_sink: None,
             local_loss: hive_router::tokio::sync::watch::channel(0).0,
             last_activity: Instant::now(),
+            recovery: Recovery::default(),
         }))
     }
 
@@ -2806,6 +2904,112 @@ mod tests {
             DocumentLimits::default(),
             None,
         )
+    }
+
+    /// Panics at its first generation check and then reports an unchanged one.
+    #[derive(Debug, Default)]
+    struct PanickingOnceAuthentication {
+        checks: std::sync::atomic::AtomicUsize,
+    }
+
+    impl AuthenticationProvider for PanickingOnceAuthentication {
+        fn authenticate_bearer(
+            &self,
+            _: &str,
+        ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
+            unreachable!("the generation does not change")
+        }
+
+        fn authority_generation(&self) -> Option<u64> {
+            let check = self.checks.fetch_add(1, Ordering::AcqRel);
+            assert_ne!(check, 0, "synthetic failure");
+            Some(1)
+        }
+    }
+
+    fn panicking_once_gateway() -> Arc<SubscriptionGateway> {
+        let mut gateway = test_gateway();
+        Arc::get_mut(&mut gateway).unwrap().authentication =
+            Arc::new(PanickingOnceAuthentication::default());
+        gateway
+    }
+
+    #[ntex::test]
+    async fn a_panic_while_forwarding_a_subscribe_ends_that_operation_only() {
+        let state = operation_test_state(panicking_once_gateway());
+        state.borrow_mut().authority = Some(ConnectionAuthority {
+            bearer: "bearer-token".to_owned(),
+            valid_until: None,
+            authority_generation: Some(1),
+            verification_generation: None,
+            scopes: Vec::new(),
+        });
+        let before = state.borrow().operations.len();
+        let subscribe = |query: &str| {
+            let message = json!({"id": "new", "type": "subscribe", "payload": {"query": query}});
+            forward_subscribe_contained(message, state.clone())
+        };
+        let Some(ws::Message::Text(reply)) = subscribe("query { value }").await else {
+            panic!("the client gets an answer");
+        };
+        assert_eq!(
+            serde_json::from_slice::<Value>(reply.as_bytes()).unwrap(),
+            json!({"id": "new", "type": "error", "payload": [{
+                "message": "Internal server error",
+                "extensions": {"code": "INTERNAL_SERVER_ERROR"}
+            }]})
+        );
+        {
+            let state = state.borrow();
+            assert_eq!(state.phase, ConnectionPhase::Ready);
+            assert_eq!(state.operations.len(), before);
+            assert!(state.pending_subscribes.is_empty());
+            assert!(state.subscribe_gate.try_lock().is_ok());
+        }
+        // The same ID reaches document validation now.
+        let Some(ws::Message::Text(reply)) = subscribe("query {").await else {
+            panic!("the client gets an answer");
+        };
+        let reply = serde_json::from_slice::<Value>(reply.as_bytes()).unwrap();
+        assert_ne!(
+            reply["payload"][0]["extensions"]["code"],
+            "INTERNAL_SERVER_ERROR"
+        );
+    }
+
+    #[ntex::test]
+    async fn the_shared_authority_monitor_survives_a_panic() {
+        let gateway = panicking_once_gateway();
+        let mut notified = gateway.authority_watch_tx.subscribe();
+        let monitor = run_shared_authority_monitor(
+            Arc::downgrade(&gateway),
+            (None, None),
+            AuthorityWatchGuard::new(Arc::downgrade(&gateway), 0),
+        );
+        rt::spawn(monitor);
+        // First for the failure, so that no connection relies on a stale
+        // authority, and then for the generation the provider reports.
+        for _ in 0..2 {
+            let notified = notified.changed();
+            let notified = hive_router::tokio::time::timeout(Duration::from_secs(5), notified);
+            notified.await.unwrap().unwrap();
+        }
+    }
+
+    #[ntex::test]
+    async fn a_private_connection_that_ran_nothing_is_not_replaced() {
+        // Nothing listens there: an attempt shows in the recovery state only.
+        let state = operation_test_state(test_gateway());
+        state.borrow_mut().recovery.bearer = Some("bearer-token".to_owned());
+        let (client_io, _server_io) = hive_router::ntex::io::testing::IoTest::create();
+        let io = hive_router::ntex::io::Io::new(client_io, SharedCfg::default());
+        let sink = PublicWsSink::new(io.get_ref(), ntex_ws::Codec::new());
+        for (sent, replaced) in [(0, false), (1, true), (1, false), (2, true)] {
+            state.borrow_mut().next_operation = sent;
+            assert!(!replace_private_connection(&sink, &state).await);
+            let attempted = state.borrow_mut().recovery.acknowledged.take().is_some();
+            assert_eq!(attempted, replaced, "{sent}");
+        }
     }
 
     fn next_message(id: &str, state: &SharedConnectionState) -> Value {
@@ -3071,6 +3275,7 @@ mod tests {
                     subscription: true,
                     lost: false,
                     continuity: None,
+                    life: None,
                 },
             )]),
             internal_to_public: HashMap::from([("1".into(), "client".into())]),
@@ -3080,6 +3285,7 @@ mod tests {
             authority: None,
             public_sink: None,
             last_activity: Instant::now(),
+            recovery: Recovery::default(),
         }));
         gateway.add_operation();
         if continuity_lost {
@@ -3111,6 +3317,7 @@ mod tests {
                 subscription: true,
                 lost: false,
                 continuity: None,
+                life: None,
             },
         );
         for kind in ["next", "error", "complete"] {
@@ -3632,7 +3839,7 @@ mod tests {
             now,
         );
         hive_router::tokio::time::sleep(Duration::from_millis(10)).await;
-        assert_eq!(Rc::weak_count(&state), 1);
+        assert_ne!(Rc::weak_count(&state), 0);
 
         drop((client, io));
         hive_router::tokio::time::timeout(Duration::from_secs(5), async {
@@ -3775,6 +3982,7 @@ mod tests {
             authority: None,
             public_sink: Some(external_sink.clone()),
             last_activity: Instant::now(),
+            recovery: Recovery::default(),
         }));
 
         connect_internal(&gateway, "bearer-token", external_sink, state.clone())
@@ -3879,6 +4087,7 @@ mod tests {
             authority: None,
             public_sink: None,
             last_activity: Instant::now(),
+            recovery: Recovery::default(),
         }));
 
         // Hold the gate so queued subscribes wait before entering the critical section.
@@ -3934,6 +4143,7 @@ mod tests {
             authority: None,
             public_sink: None,
             last_activity: Instant::now(),
+            recovery: Recovery::default(),
         }));
         let gate = state.borrow().subscribe_gate.clone();
         let held = gate.lock().await;
@@ -4555,6 +4765,7 @@ mod tests {
                     subscription: true,
                     lost: false,
                     continuity: None,
+                    life: None,
                 },
             );
             assert_eq!(borrowed.public_id_for_internal("99"), Some("client-a"));
@@ -4693,6 +4904,7 @@ mod tests {
             public_sink: None,
             local_loss: hive_router::tokio::sync::watch::channel(0).0,
             last_activity: Instant::now(),
+            recovery: Recovery::default(),
         }));
         let (client_io, _server_io) = hive_router::ntex::io::testing::IoTest::create();
         let io = hive_router::ntex::io::Io::new(client_io, SharedCfg::default());

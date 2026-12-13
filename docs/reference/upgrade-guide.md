@@ -87,6 +87,12 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   returns as text for another type. Runtime-schema cursors return every float exactly
   (#1546). Cursors over canonical values are unchanged.
   [Migration](../../MIGRATION.md#03290-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+- **No action** (router 0.37.2, #1538). Bounds the memory for cached operations
+  by size, and contains an unexpected panic to the request or WebSocket operation
+  that caused it. The router now closes the HTTP connection when it answers before
+  it has read the request body; HTTP clients open a new one. No API, configuration
+  or message-format change. Upgrading is recommended for every router deployment.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0371-to-0372-bound-cache-memory-and-contain-panics)
 
 - **No action** (AI 0.410.0, #1535). Test-only package bump: `tests/schema_module.rs`
   now passes on SQL Server by normalizing quoted identifiers and checking SQL
