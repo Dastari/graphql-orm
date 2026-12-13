@@ -3,7 +3,7 @@ title: graphql-orm-router configuration reference
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -571,21 +571,53 @@ A document that fails validation is answered with at most 100 validation errors,
 each with a message of at most 1 KiB and 64 KiB together. They come in the same
 order every time.
 
+### Choosing `maxFields` and `maxDepth`
+
+The limits in the table above follow these two settings and have no settings of
+their own. The defaults leave little room above the largest ordinary operations
+the router is tested with, so they are not lower.
+
+1. Start with the defaults.
+2. Raise a setting only when an operation you need is refused, and only as far as
+   that operation needs. Each step allows more work for every client.
+3. Lower `maxFields`, `maxDepth`, `maxParserTokens` and `maxRequestBodyBytes` to
+   what your largest operations use. This lowers the size of an operation that is
+   answered. It does not lower the limits in the table.
+4. If you know all operations in advance, accept only
+   [persisted documents](#persisted-documents).
+
 ### Memory for cached operations
 
 The router keeps recent work for distinct operations: 1,000 parsed documents,
-1,000 normalized operations, 1,000 validation results and 1,000 query plans. The
-caches count entries, not bytes, so plan memory for the operations your clients
-send. With 1,000 distinct operations of one kind, a release build took:
+1,000 normalized operations, 1,000 validation results and 1,000 query plans.
+Together they hold at most an estimated 512 MiB. This budget covers every graph
+the router still serves, and is not configurable.
+
+Beyond the budget the router removes the largest entries first, down to three
+quarters of it, and logs a warning with the number of entries removed. An
+operation that was removed is still answered. It is parsed, validated and
+planned again at its next use.
+
+With 1,000 distinct operations of one kind, a release build took:
 
 - about 0.1 GB for operations of 50 fields;
-- 0.3 to 0.4 GB for screens that reuse 30 to 40 components in several lists;
-- up to about 4 GB for operations as large as the default request limits allow.
+- 0.3 to 0.4 GB for screens that reuse 30 to 40 components in several lists.
+
+Neither reaches the budget. Plan the memory of a deployment with these points in
+mind:
+
+- The sizes are estimates. They include the enum values and type names that a
+  cached operation keeps from the schema. The process can still hold more than
+  the estimate, usually less than twice as much, because the allocator cannot
+  return all the memory between values that stay.
+- The router measures new entries every 100 milliseconds, so the caches can
+  exceed the budget for that long.
+- Requests in progress need memory of their own, which the budget does not
+  cover. An allocator may keep some of it for each worker thread.
 
 A literal value in the text makes each request a distinct operation, so clients
-should send values as variables. Lower `maxRequestBodyBytes`, `maxParserTokens`
-and `maxFields` to what your operations need, or accept only
-[persisted documents](#persisted-documents), to bound this memory more tightly.
+should send values as variables. If the warning repeats, look for operations
+with large literal values.
 
 ### WebSocket and subscription limits
 

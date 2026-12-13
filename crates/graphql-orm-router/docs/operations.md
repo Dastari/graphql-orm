@@ -3,7 +3,7 @@ title: graphql-orm-router operations runbook
 kind: runbook
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-13
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -45,6 +45,7 @@ than merely raising defaults.
 | --- | ---: | --- |
 | Public body / headers | 1 MiB / 64 KiB | GraphQL request errors and 4xx limit responses |
 | Parser tokens / depth / fields | 10000 / 20 / 500 | GraphQL validation or limit errors |
+| Cached operations | 1,000 entries for each cache, an estimated 512 MiB together | warning `operation caches exceeded their memory budget` |
 | Public / subgraph deadline | 60 s / 30 s | request and subgraph error totals/latency |
 | Connections per downstream host | 100 | subgraph latency and saturation |
 | SDL response body | 2 MiB (`maxSdlBytes`) | unhealthy/rejected source status |
@@ -165,6 +166,9 @@ is not supported; requests without the supported subprotocol close with 4406.
 - `UNAUTHENTICATED` on a role-bearing connection: the role-scope catalogue is
   past its maximum staleness. Subscriptions end; retry operations after backoff
   on the same connection once the catalogue recovers.
+- `INTERNAL_SERVER_ERROR`: the operation failed unexpectedly. The connection
+  remains usable unless it closes with `1011`. Do not repeat a mutation before
+  you have checked its effect.
 - `SERVICE_UNAVAILABLE` or `1011`: back off, query authoritative state, and
   reconnect. Missed events are not replayed.
 
@@ -303,6 +307,61 @@ design, scoped as follows:
 The registry is removed only if Hive gains a supported way to inject prepared
 state into a plugin, such as a stateful factory or an instance registration.
 Until then the router does not refactor it.
+
+## Unexpected panics
+
+A panic is a defect, in the router, in its engine or in code the host supplies.
+The router contains it as follows:
+
+- **HTTP request:** the client receives 500 with the code
+  `INTERNAL_SERVER_ERROR`. The connection closes if the router had not read the
+  whole request body, as for [any other early
+  answer](#connections-after-an-early-answer). A response that is already being
+  sent ends early instead.
+- **WebSocket operation:** the client receives an `error` or `next` message with
+  the same code. The answer can take about 10 seconds while other operations run
+  on the connection. A failure while the engine handles one event of a
+  subscription can end that subscription with a normal `complete` instead.
+- **The gateway's private connection to the engine:** if it is lost, its
+  subscriptions end with `SUBSCRIPTION_CONTINUITY_LOST` and the router opens
+  another one. After repeated failures the WebSocket connection closes with
+  `1011`, and the client should connect again.
+- **Authentication or supervision of a WebSocket connection:** the connection
+  closes with `1011`, because its authority can no longer be checked.
+- **Background work:** the refresh of schemas or keys is tried again at its next
+  interval.
+
+Each contained panic logs the error event `recovered from an unexpected panic`
+with the `stage` that failed. An operation that ended inside the engine can log
+`a WebSocket operation ended without a result` or `the private subscription
+transport ended unexpectedly` instead. No event contains the panic message, which
+can quote a document or a credential. The executable prints the source location
+to standard error. Alert on these events, and report the stage and location.
+
+Some limits remain:
+
+- A host that embeds the crate owns the process-wide panic hook. Rust's default
+  hook prints the panic message.
+- A binary built with `panic = "abort"` ends at the first panic.
+- A stack overflow or an exhausted memory limit is not a panic and ends the
+  process.
+
+### Unoptimized builds
+
+Use release builds for every deployment. An unoptimized build needs a larger
+stack. For local work, set `RUST_MIN_STACK=16777216`.
+
+## Connections after an early answer
+
+The router closes an HTTP connection when it answers before it has read the
+request body, for example when it refuses the method, the credentials or the
+size of a request. The answer then has the header `Connection: close`, and the
+client sends its next request on a new connection. The same applies to a refused
+WebSocket upgrade and to the administrative listener.
+
+A small rest of the body is read first, so that the client can still receive the
+answer. A connection whose request had no body, or whose body was read, stays
+open.
 
 ## Shutdown
 
