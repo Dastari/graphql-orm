@@ -10,6 +10,15 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.9.1
+
+- **No action (#1542):** Test-only release raising tight timeouts and short
+  polling windows in `graphql-orm-ai-harnesses` unit and Unix process-group
+  tests (atomic PID file creation with explicit presence assertions and 10 s
+  deadlines for FIFO rejection and process-group reap checks). No public API or
+  runtime behavior changes.
+  [Migration](MIGRATION.md#090-to-091-replace-tight-timeouts-and-short-polling-windows-in-tests-1542)
+
 ## Unreleased - 0.9.0
 
 - **No action (refs #1467):** Adds the opt-in `postgres-hybrid-tls` feature, which

@@ -10,6 +10,11 @@ supersedes: []
 
 # graphql-orm-backup
 
+Version 0.45.1 replaces fixed waits in the concurrent restore test and the
+owned PostgreSQL test helper with an explicit barrier and connection readiness
+polling (#1542; test-only change, no API or behavior change).
+[Migration](MIGRATION.md#0450-to-0451-replace-fixed-waits-in-restore-and-postgres-test-helpers-1542).
+
 Version 0.45.0 adds the opt-in `orm-postgres-hybrid-tls` feature: the PostgreSQL
 adapter with hybrid post-quantum TLS (refs #1467).
 [Migration](MIGRATION.md#0441-to-0450-opt-in-hybrid-post-quantum-tls-for-postgresql-1467).

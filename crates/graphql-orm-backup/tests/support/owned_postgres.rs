@@ -1,7 +1,10 @@
+use std::net::TcpStream;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 const POSTGRES_IMAGE: &str =
     "postgres:17-alpine@sha256:d3244e8ce3f165ee3c93d9c4a4b1d0fe48b3a89e2287b717fdcbbde92d405065";
+const READINESS_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) struct OwnedPostgres {
     container_id: String,
@@ -15,7 +18,10 @@ impl OwnedPostgres {
         Self::start_image(label, POSTGRES_IMAGE)
     }
 
-    fn start_image(label: &str, image: &str) -> Result<Self, Box<dyn std::error::Error>> {
+    fn launch(
+        label: &str,
+        image: &str,
+    ) -> Result<(Self, String, String, u16), Box<dyn std::error::Error>> {
         for variable in [
             "DATABASE_URL",
             "TEST_DATABASE_URL",
@@ -72,35 +78,44 @@ impl OwnedPostgres {
             url: String::new(),
             cleaned: false,
         };
-        for _ in 0..120 {
+        let port_output = Command::new("docker")
+            .args(["port", &owned.container_id, "5432/tcp"])
+            .output()?;
+        let ports = String::from_utf8(port_output.stdout)?;
+        let port_str = ports
+            .lines()
+            .find_map(|line| line.strip_prefix("127.0.0.1:"))
+            .ok_or("owned PostgreSQL was not loopback-published")?;
+        let port: u16 = port_str.trim().parse()?;
+        owned.url = format!("postgres://graphql_orm_owner:{password}@127.0.0.1:{port}/{database}");
+        Ok((owned, password, database, port))
+    }
+
+    fn start_image(label: &str, image: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let (owned, password, database, port) = Self::launch(label, image)?;
+        let deadline = Instant::now() + READINESS_TIMEOUT;
+        while Instant::now() < deadline {
             let ready = Command::new("docker")
                 .args([
                     "exec",
+                    "--env",
+                    &format!("PGPASSWORD={password}"),
                     &owned.container_id,
-                    "pg_isready",
+                    "psql",
                     "-h",
                     "127.0.0.1",
                     "-U",
                     "graphql_orm_owner",
                     "-d",
                     &database,
+                    "-c",
+                    "SELECT 1",
                 ])
                 .output()?;
-            if ready.status.success() {
-                let port_output = Command::new("docker")
-                    .args(["port", &owned.container_id, "5432/tcp"])
-                    .output()?;
-                let ports = String::from_utf8(port_output.stdout)?;
-                let port = ports
-                    .lines()
-                    .find_map(|line| line.strip_prefix("127.0.0.1:"))
-                    .ok_or("owned PostgreSQL was not loopback-published")?;
-                owned.url =
-                    format!("postgres://graphql_orm_owner:{password}@127.0.0.1:{port}/{database}");
-                std::thread::sleep(std::time::Duration::from_millis(500));
+            if ready.status.success() && TcpStream::connect(("127.0.0.1", port)).is_ok() {
                 return Ok(owned);
             }
-            std::thread::sleep(std::time::Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(250));
         }
         Err("owned PostgreSQL did not become ready".into())
     }
@@ -132,20 +147,47 @@ impl OwnedPostgres {
         max_connections: u32,
         image: &str,
     ) -> Result<graphql_orm::sqlx::PgPool, Box<dyn std::error::Error>> {
-        let owned = std::sync::Arc::new(Self::start_image(label, image)?);
+        use graphql_orm::sqlx::{Connection, PgConnection};
+
+        let (owned, _password, _database, _port) = Self::launch(label, image)?;
+        let owned = std::sync::Arc::new(owned);
         let url = owned.url.clone();
-        let pool = graphql_orm::sqlx::postgres::PgPoolOptions::new()
-            .max_connections(max_connections)
-            .after_connect(move |_, _| {
-                let guard = owned.clone();
-                Box::pin(async move {
-                    drop(guard);
-                    Ok(())
-                })
-            })
-            .connect(&url)
-            .await?;
-        Ok(pool)
+        let deadline = Instant::now() + READINESS_TIMEOUT;
+        let mut last_error = None;
+        while Instant::now() < deadline {
+            match PgConnection::connect(&url).await {
+                Ok(connection) => {
+                    connection.close().await?;
+                    let guard_source = std::sync::Arc::clone(&owned);
+                    let pool = graphql_orm::sqlx::postgres::PgPoolOptions::new()
+                        .max_connections(max_connections)
+                        .after_connect(move |_, _| {
+                            let guard = guard_source.clone();
+                            Box::pin(async move {
+                                drop(guard);
+                                Ok(())
+                            })
+                        })
+                        .connect(&url)
+                        .await?;
+                    return Ok(pool);
+                }
+                Err(error) => {
+                    last_error = Some(error);
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            }
+        }
+        Err(match last_error {
+            Some(error) => format!(
+                "owned PostgreSQL did not accept connections within {READINESS_TIMEOUT:?}: {error}"
+            )
+            .into(),
+            None => {
+                format!("owned PostgreSQL did not accept connections within {READINESS_TIMEOUT:?}")
+                    .into()
+            }
+        })
     }
 
     pub(crate) fn cleanup(&mut self) -> Result<(), Box<dyn std::error::Error>> {

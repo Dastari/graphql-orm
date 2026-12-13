@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.9.0 to 0.9.1: replace tight timeouts and short polling windows in tests (#1542)
+
+**No action.** Test-only release raising tight timeouts and short polling
+windows in `graphql-orm-ai-harnesses` unit and integration tests. No public API
+or runtime behavior changes.
+
 ## 0.9.0: opt-in hybrid post-quantum TLS for PostgreSQL (#1467)
 
 **No action.** Existing features are unchanged. To opt in, replace `postgres` with

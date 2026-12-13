@@ -781,7 +781,7 @@ async fn samba_self_nesting_listing_terminates() {
 struct SwitchingProxy {
     port: u16,
     target: Arc<std::sync::atomic::AtomicU16>,
-    connections: Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>>,
+    connections: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     requests: Arc<std::sync::Mutex<Vec<(u16, u16)>>>,
 }
 
@@ -840,19 +840,24 @@ impl SwitchingProxy {
                     let _ = tokio::io::copy(&mut server_read, &mut client_write).await;
                 });
                 let mut connections = connections.lock().unwrap();
-                connections.push(upstream.abort_handle());
-                connections.push(downstream.abort_handle());
+                connections.push(upstream);
+                connections.push(downstream);
             }
         });
         proxy
     }
 
-    /// Sends new connections to `target` and drops every current connection.
-    fn switch_to(&self, target: u16) {
+    /// Sends new connections to `target`, aborts every current proxy task, and
+    /// awaits their teardown so active sockets are closed before returning.
+    async fn switch_to(&self, target: u16) {
         self.target
             .store(target, std::sync::atomic::Ordering::SeqCst);
-        for connection in self.connections.lock().unwrap().drain(..) {
+        let handles: Vec<_> = self.connections.lock().unwrap().drain(..).collect();
+        for connection in &handles {
             connection.abort();
+        }
+        for connection in handles {
+            let _ = connection.await;
         }
     }
 
@@ -920,8 +925,7 @@ async fn samba_reconnect_refuses_a_server_with_another_identity() {
 
     // The same name now answers from another server that accepts the same
     // credentials. The reconnect must stop before authenticating.
-    proxy.switch_to(other_port);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    proxy.switch_to(other_port).await;
     let error = store
         .list_blobs("")
         .await
@@ -939,7 +943,7 @@ async fn samba_reconnect_refuses_a_server_with_another_identity() {
     assert_eq!(store.diagnostics().await.reconnects, 0);
 
     // The pinned server is accepted again.
-    proxy.switch_to(primary_port);
+    proxy.switch_to(primary_port).await;
     assert_eq!(
         store
             .list_blobs("")

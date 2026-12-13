@@ -10,6 +10,11 @@ supersedes: []
 
 # Migration Guide
 
+## 0.45.0 to 0.45.1: replace fixed waits in restore and Postgres test helpers (#1542)
+
+**No action** required for callers, repositories, or existing snapshots. Only
+test code changes.
+
 ## 0.44.1 to 0.45.0: opt-in hybrid post-quantum TLS for PostgreSQL (#1467)
 
 **No action** required for callers, repositories, or existing snapshots. To opt in,

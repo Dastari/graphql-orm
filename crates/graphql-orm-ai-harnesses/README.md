@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-ai-harnesses`
 
+Version 0.9.1 replaces tight timeouts and short polling windows in
+`graphql-orm-ai-harnesses` unit and Unix process-group tests (#1542; test-only
+change, no API or runtime behavior change).
+[Migration guide](MIGRATION.md#090-to-091-replace-tight-timeouts-and-short-polling-windows-in-tests-1542).
+
 Version 0.9.0 adds the opt-in `postgres-hybrid-tls` pass-through feature for
 hybrid post-quantum TLS with PostgreSQL (refs #1467).
 [Migration guide](MIGRATION.md#090-opt-in-hybrid-post-quantum-tls-for-postgresql-1467).
