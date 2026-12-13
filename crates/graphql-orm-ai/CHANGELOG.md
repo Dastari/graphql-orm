@@ -25,14 +25,16 @@ and purged by the next retention passes without a repair. See the
   expires, an action that a native provider only prepared is abandoned, a parked
   provider session goes to cleanup, and a subscription wait whose outcome was not
   consumed closes. A prepared action left by a retry also refused every later
-  write and the success of the run.
-- **Fixed (#1559): retention settles what closed runs left open.** This covers
-  the sessions that are stuck today, and rows that a row policy hid when their
-  run closed. It applies to open calls, steps, approvals, prepared actions and
-  subscription waits, in deleted and active sessions, and writes one
-  `ai.run.leftovers_closed` audit event for each run. A run that is not closed or
-  has a lease, and a wait that a worker holds, keep everything. A call whose step
-  cannot be read stays open until it can.
+  write and the success of the run. A step that cannot be read does not prevent
+  the retry: it is audited (`ai.run.retry.tool_step_missing`) and left to
+  retention.
+- **Fixed (#1559): retention settles what closed runs left open, also after a
+  success.** The settlement of 0.412.0 covered deleted sessions and runs that did
+  not complete. It now covers every closed run that no worker holds, which frees
+  the sessions that are stuck today. It also abandons prepared actions, deletes
+  waits whose outcome nothing can use any more, and closes the open calls of
+  closed runs in active sessions, so that their payload expires. A run that is
+  not closed, and a wait that a worker holds, keep everything.
 - **Fixed (#1559): a failed subscription wait no longer keeps its deleted
   session.** Retention did not know the `failed` state of such a tool call.
 - **Fixed (#1559): PostgreSQL's rounding no longer blocks the purge of expired

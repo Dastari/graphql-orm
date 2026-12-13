@@ -74,6 +74,7 @@ contradict each other are a defect everywhere.
 | Background reconciliation | Submission is postponed | Submission is refused; see [OpenAI background runs](openai-background.md) |
 | Restore closure (`reconcile_restore`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.runtime_recovery.restore_tool_step_missing`) | Same: restore closes the run and call and audits the skipped step so one damaged run cannot block reopening the runtime |
 | Active worker completion (`finish`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.run.finish.tool_step_missing`) | Same: the active lease holder closes the run and call and audits the skipped step |
+| Retry of an active worker (`schedule_retry`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.run.retry.tool_step_missing`) | Same: the active lease holder gives up its lease, closes the call and audits the skipped step |
 
 `claim_next` and `claim_next_approved` return `PersistenceFailed` only when they
 claimed nothing and a candidate failed this way. Work continues with the next
@@ -99,7 +100,7 @@ expired approval does not close the run either. What is left depends on the row:
 
 | Missing row | Way out |
 |---|---|
-| Approval, step, tool call, latest checkpoint, or attempt | The owner cancels the run (`OrmAiRunCancellationService::request_cancellation`). Cancellation closes the run and every linked row it can read, and records each missing row as an `ai.run.cancel.linked_row_missing` audit event (budget reservations are not read by cancellation and are settled by existing budget settlement). If a hidden row later becomes visible, the cancelled run still refuses approval decisions, approved-handoff claims, and approval consumption, and session retention closes leftover open rows of closed non-completed runs once visible. |
+| Approval, step, tool call, latest checkpoint, or attempt | The owner cancels the run (`OrmAiRunCancellationService::request_cancellation`). Cancellation closes the run and every linked row it can read, and records each missing row as an `ai.run.cancel.linked_row_missing` audit event (budget reservations are not read by cancellation and are settled by existing budget settlement). If a hidden row later becomes visible, the cancelled run still refuses approval decisions, approved-handoff claims, and approval consumption, and session retention closes leftover open rows of closed runs once visible. |
 | Run or session | None: there is nothing that could be cancelled |
 
 On SQLite and PostgreSQL, one pass by a worker that reads every row, without a

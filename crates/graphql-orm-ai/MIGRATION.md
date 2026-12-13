@@ -30,25 +30,27 @@ transaction, what only the given-up attempt could still use:
 `recovery_required` means that the outcome is unknown. A retry starts a new
 provider turn, which may request the same tool again. Hosts that call
 `schedule_retry` themselves should finish the run as `RecoveryRequired` instead
-when an open call may have changed something. If the step of an open call cannot
-be read and may only be hidden, `schedule_retry` now fails like the other
-closures, and the run keeps its lease until it expires.
+when an open call may have changed something. A step that cannot be
+read does not prevent the retry. It is recorded as an
+`ai.run.retry.tool_step_missing` audit event, and session retention closes it
+once it can be read.
 
-**Sessions that are stuck today.** Before it purges a session, retention now
-settles the same records of runs that are closed and have no lease. Deleted
-sessions that stayed in `deleting` with `tool_payload_purges_blocked` finish in
-the next passes. No manual repair is needed. Active sessions are settled too;
-the payloads of a settled call then expire `raw_payload_retention_seconds` after
-the settlement. Each settled run gets one `ai.run.leftovers_closed` audit event.
+**Sessions that are stuck today.** The settlement that 0.412.0 added to session
+retention covered runs that did not complete. It now covers every closed run
+without a lease. Deleted sessions that stayed in `deleting` with
+`tool_payload_purges_blocked`, because a retry left a call open and a later
+attempt succeeded, finish in the next passes. So do sessions with a subscription
+wait whose outcome was not used, or with a call that its wait closed as `failed`.
+No manual repair is needed.
 
-**Hosts with an entity or row policy on the retention worker.** To settle, the
-worker reads and updates `AiToolCallRecord`, `AiRunStepRecord`,
-`AiApprovalRecord`, `AiNativeApprovalCandidateRecord`,
-`AiSubscriptionWaiterRecord`, `AiSubscriptionWaitAdoptionRecord` and
-`AiProviderSessionBindingRecord`, reads `AiRunRecord` and writes
-`AiAuditEventRecord`. Where that is refused, the worker logs a warning with the
-session and run ID, purges what it could purge before, and leaves the session as
-it is today.
+In active sessions the open calls of closed runs are closed too. Their payload
+then expires `raw_payload_retention_seconds` after that. Each row that retention
+closes gets an `ai.session_retention.leftover_row_closed` audit event.
+
+**Hosts with an entity or row policy on the retention worker.** Besides the rows
+that 0.412.0 settles, the worker now updates `AiNativeApprovalCandidateRecord`
+before the purge, and it updates `AiToolCallRecord`, `AiRunStepRecord` and
+`AiApprovalRecord` and writes `AiAuditEventRecord` for active sessions as well.
 
 **Expired raw checkpoints in active sessions.** On PostgreSQL the phase accepts a
 checkpoint time one second after the end of its attempt, which is what rounding

@@ -112,7 +112,19 @@ and its pre-purge payload shape validate before approval resources/previews are
 cleared ahead of tool arguments/results. Each changed row receives
 `payload_purged_at` and the transaction appends redacted audit.
 
-Newer calls, nonterminal runs, and pending/approved/resume-claimed approvals are
+Before it selects payloads, retention closes what a closed run without a lease
+left open: a retry of an earlier version, a run that completed around an open
+call, or a row that a row policy hid when its run closed. An open call and its
+step become `recovery_required`, because their outcome is unknown, and an unused
+approval expires. An action that a native provider only prepared is abandoned: it
+needs an approval before it can run. In an active session the payload then
+expires with the ordinary cutoff, counted from this closure. In a deleted session
+retention also removes subscription waits whose outcome nothing can use any more.
+A run that is not closed, and a wait under a live claim, keep everything, and a
+deleted session waits while a linked row may only be hidden.
+
+Newer calls, nonterminal runs, and the pending/approved/resume-claimed approvals
+of runs that are not closed are
 not eligible and remain intact; they do not prevent an independently expired
 terminal subset from being scrubbed. Lookahead overflow or malformed eligible
 linkage blocks the age-based phase without a partial update. Provider adapters

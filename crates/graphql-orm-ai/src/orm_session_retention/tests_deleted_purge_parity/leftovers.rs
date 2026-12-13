@@ -209,6 +209,49 @@ async fn database_parity_a_retry_ends_the_unused_approval_of_its_attempt() {
     }
 }
 
+/// A step that the worker cannot read does not keep it from giving up its
+/// lease. Retention closes the step once it can be read, also after a success.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "uses test-owned disposable PostgreSQL container"
+)]
+async fn database_parity_a_retry_leaves_a_hidden_step_to_retention() {
+    let fixture = PurgeFixture::new().await;
+    let (lease, call_id, _) = fixture.stage_executing_tool("high_impact").await;
+    let hidden = HiddenAttempts::default();
+    hidden.0.hide("AiRunStepRecord", call_id.0);
+    OrmAiRunService::new(
+        hidden.guard(&fixture.database),
+        fixture.clock.clone(),
+        AiRunServiceLimits::new(Duration::hours(1), Duration::hours(1), 2, 2, 8).unwrap(),
+    )
+    .schedule_retry(&lease, Duration::ZERO, "provider_unavailable")
+    .await
+    .unwrap();
+    assert_eq!(fixture.tool_call(call_id).await.state, "recovery_required");
+    assert_eq!(fixture.step(call_id).await.state, "running");
+    let audits = AiAuditEventRecord::query(fixture.database.pool())
+        .fetch_all()
+        .await
+        .unwrap();
+    assert!(
+        audits
+            .iter()
+            .any(|audit| audit.action == "ai.run.retry.tool_step_missing"
+                && audit.resource_reference == call_id.0.to_string())
+    );
+
+    let next = fixture.claim().await;
+    fixture.complete(&next).await;
+    let session_id = lease.session_id().0;
+    fixture.delete_session(session_id).await;
+    assert!(fixture.purge_to_deleted(session_id).await);
+    fixture
+        .assert_unknown_outcome(call_id, "provider_unavailable", "hidden step")
+        .await;
+}
+
 /// The sessions that are stuck today: an earlier version closed the run and
 /// left its records open. A live run beside them keeps everything.
 #[tokio::test]
