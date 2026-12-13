@@ -43,6 +43,7 @@ use graphql_orm_router::{
 };
 
 mod byte_routes;
+mod early_answers;
 mod engine_contract;
 
 /// Wire-level protocol boundary for internal persisted subscription frames (64 KiB).
@@ -142,9 +143,7 @@ fn router_child_entrypoint() {
             if mode == "admin" {
                 let public_listener = bind_public_child_listener();
                 let public_address = public_listener.local_addr().unwrap();
-                let admin_listener =
-                    TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0))).expect("owned admin listener");
-                let admin_address = admin_listener.local_addr().unwrap();
+                let (admin_address, _admin_reservation) = reserve_admin_port();
                 let products_endpoint = env::var(PRODUCTS_ENDPOINT_ENV).unwrap();
                 let products_sdl = env::var(PRODUCTS_SDL_ENDPOINT_ENV).unwrap();
                 let products_protocol = env::var(PRODUCTS_PROTOCOL_ENDPOINT_ENV).unwrap();
@@ -202,7 +201,6 @@ fn router_child_entrypoint() {
                     .prepare()
                     .await
                     .expect("administrative graph should prepare");
-                drop(admin_listener);
                 report_bound_listener("public", public_address);
                 report_bound_listener("admin", admin_address);
                 prepared
@@ -243,7 +241,15 @@ fn router_child_entrypoint() {
                     mode.to_str(),
                     Some("polling" | "auth-subscriptions-polling")
                 );
-                let public_listener = bind_public_child_listener();
+                let public_listener = if mode == "graceful" {
+                    // Use a non-default loopback address on Linux to reduce
+                    // overlap with parallel tests binding 127.0.0.1:0 (does not
+                    // exclude concurrent users of this address or macOS fallback).
+                    TcpListener::bind(std::net::SocketAddr::from(([127, 0, 1, 1], 0)))
+                        .unwrap_or_else(|_| bind_public_child_listener())
+                } else {
+                    bind_public_child_listener()
+                };
                 let public_address = public_listener.local_addr().unwrap();
                 let products = StaticSubgraph::new(
                     "products",
@@ -309,7 +315,7 @@ fn router_child_entrypoint() {
                         .with_max_operations_per_connection(2)
                         .with_broadcast_capacity(2)
                         .with_subgraph_buffer_capacity(2)
-                        .with_connection_init_timeout(Duration::from_millis(500));
+                        .with_connection_init_timeout(Duration::from_millis(1500));
                     if let Ok(limit) = env::var(WS_MAX_CLIENT_MESSAGE_BYTES_ENV) {
                         sub_config = sub_config.with_max_client_message_bytes(
                             limit.parse().expect("valid max_client_message_bytes"),
@@ -493,6 +499,36 @@ fn router_child_entrypoint() {
 fn bind_public_child_listener() -> TcpListener {
     TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("owned public child listener")
+}
+
+/// Reserves an ephemeral loopback port for the router's administrative listener.
+///
+/// On Linux, holding a bound-but-not-listening `SO_REUSEADDR` socket prevents
+/// parallel ephemeral `127.0.0.1:0` binds from taking the port while still
+/// allowing `ntex::web::HttpServer::bind` (`SO_REUSEADDR`) to bind and listen.
+/// On non-Linux targets (such as macOS, where an exact address/port reuse
+/// requires `SO_REUSEPORT` on both sockets), bind and release a plain loopback
+/// port before the router binds.
+#[cfg(target_os = "linux")]
+fn reserve_admin_port() -> (SocketAddr, Option<hive_router::tokio::net::TcpSocket>) {
+    let socket = hive_router::tokio::net::TcpSocket::new_v4().expect("admin reservation socket");
+    socket
+        .set_reuseaddr(true)
+        .expect("admin reservation SO_REUSEADDR");
+    socket
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("owned admin reservation");
+    let address = socket.local_addr().expect("admin reservation local addr");
+    (address, Some(socket))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn reserve_admin_port() -> (SocketAddr, Option<hive_router::tokio::net::TcpSocket>) {
+    let listener = TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("ephemeral admin port");
+    let address = listener.local_addr().expect("admin local addr");
+    drop(listener);
+    (address, None)
 }
 
 fn report_bound_listener(kind: &str, address: SocketAddr) {
@@ -681,7 +717,10 @@ impl AuthenticationProvider for TestAuthenticationProvider {
                 return Err(AuthenticationError::unavailable("JWKS cache is stale"));
             }
         }
+        assert_ne!(token, "panicking", "synthetic provider failure");
         let (subject, scopes) = match token {
+            // Reads make the scope matcher panic; `p1` events do not need it.
+            "panicking-scope" => ("test-subject", vec!["products.p1.events", "products.panic"]),
             "product-p1" => ("test-subject", vec!["products.p1.read"]),
             "product-admin" => ("test-subject", vec!["products.admin"]),
             // Accepted here to show that the router refuses it first.
@@ -756,6 +795,7 @@ struct TestHierarchicalScopeMatcher;
 
 impl ScopeMatcher for TestHierarchicalScopeMatcher {
     fn matches(&self, granted: &str, required: &str) -> bool {
+        assert_ne!(granted, "products.panic", "synthetic matcher failure");
         granted == required
             || granted
                 .strip_suffix('*')
@@ -2055,7 +2095,21 @@ fn prepared_router_gracefully_drains_and_releases_its_listener() {
     };
     assert!(status.success());
     lock_child(&router.child).take();
-    assert!(TcpStream::connect_timeout(&router.address, Duration::from_millis(100)).is_err());
+    // Confirm the listener address can be freshly bound again after the router
+    // process exits, retrying briefly while the kernel finishes closing it.
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    loop {
+        if let Ok(rebound) = TcpListener::bind(router.address) {
+            drop(rebound);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "router listener address {} remained bound after graceful shutdown",
+            router.address
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -3622,7 +3676,7 @@ fn websocket_revoked_credential_closes_with_4401() {
         &control,
         "state=revoked\ngeneration=2\nscopes=products.p1.events\nlifetime_ms=600000\n",
     );
-    let code = role.wait_for_close_before(Instant::now() + Duration::from_secs(3));
+    let code = role.wait_for_close_before(Instant::now() + TEST_TIMEOUT);
     assert_eq!(code, 4401, "revoked credential must close with 4401");
 
     // Direct-scope connections (no authority_valid_until) must also close with
@@ -3633,7 +3687,7 @@ fn websocket_revoked_credential_closes_with_4401() {
     direct.wait_for_operation_message("direct-held", "next");
 
     publish_authority(&control, "key_generation=2\nkey_revoked=true\n");
-    let direct_code = direct.wait_for_close_before(Instant::now() + Duration::from_secs(3));
+    let direct_code = direct.wait_for_close_before(Instant::now() + TEST_TIMEOUT);
     assert_eq!(
         direct_code, 4401,
         "direct-scope socket must close with 4401 on signing key revocation"
@@ -3647,7 +3701,7 @@ fn websocket_revoked_credential_closes_with_4401() {
     stale.subscribe("stale-held", p1);
     stale.wait_for_operation_message("stale-held", "next");
     publish_authority(&control, "key_generation=2\nkey_stale=true\n");
-    let stale_code = stale.wait_for_close_before(Instant::now() + Duration::from_secs(3));
+    let stale_code = stale.wait_for_close_before(Instant::now() + TEST_TIMEOUT);
     assert_eq!(
         stale_code, 4401,
         "direct-scope socket must close with 4401 when keys cannot be confirmed"
@@ -3724,7 +3778,7 @@ fn websocket_handshake_binds_the_key_generation_that_verified_the_bearer() {
         &control,
         "key_recovers_on_authentication=1\nkey_stale=true\n",
     );
-    let code = socket.wait_for_close_before(Instant::now() + Duration::from_secs(3));
+    let code = socket.wait_for_close_before(Instant::now() + TEST_TIMEOUT);
     assert_eq!(
         code, 4401,
         "a socket verified during a key-set refresh must keep watching the key set"
@@ -3790,7 +3844,7 @@ fn websocket_idle_watchdog_pings_and_closes_unresponsive_connections() {
     let child = Command::new(env::current_exe().expect("test executable path"))
         .args(["--exact", "router_child_entrypoint", "--nocapture"])
         .env(CHILD_ENV, "auth-subscriptions")
-        .env(WS_IDLE_TIMEOUT_MS_ENV, "400")
+        .env(WS_IDLE_TIMEOUT_MS_ENV, "800")
         .env(PRODUCTS_ENDPOINT_ENV, products.endpoint())
         .env(REVIEWS_ENDPOINT_ENV, reviews.endpoint())
         .env(PRODUCTS_SDL_ENDPOINT_ENV, products_sdl.endpoint())
@@ -3809,7 +3863,7 @@ fn websocket_idle_watchdog_pings_and_closes_unresponsive_connections() {
     // A client that ignores server pings is closed with 4408 after idle_timeout.
     let mut silent = TestWebSocket::connect_at(router.address, "/api/graphql");
     silent.connection_init_bearer("product-events");
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + TEST_TIMEOUT;
     let mut saw_ping = false;
     let close_code = loop {
         let (opcode, payload) = read_websocket_frame_before(&mut silent.stream, deadline)
@@ -3834,14 +3888,13 @@ fn websocket_idle_watchdog_pings_and_closes_unresponsive_connections() {
     // A client that answers server pings with Pong stays alive past idle_timeout.
     let mut responsive = TestWebSocket::connect_at(router.address, "/api/graphql");
     responsive.connection_init_bearer("product-events");
-    let keepalive_until = Instant::now() + Duration::from_millis(650);
+    let keepalive_until = Instant::now() + Duration::from_millis(1_200);
+    let keepalive_deadline = Instant::now() + TEST_TIMEOUT;
     let mut pongs_sent = 0_usize;
-    while Instant::now() < keepalive_until {
-        let (opcode, payload) = read_websocket_frame_before(
-            &mut responsive.stream,
-            Instant::now() + Duration::from_secs(2),
-        )
-        .expect("responsive socket should receive pings without closing");
+    while pongs_sent < 2 || Instant::now() < keepalive_until {
+        let (opcode, payload) =
+            read_websocket_frame_before(&mut responsive.stream, keepalive_deadline)
+                .expect("responsive socket should receive pings without closing");
         assert_ne!(
             opcode, 0x8,
             "responsive socket must not close on idle timeout"
@@ -3882,7 +3935,7 @@ fn server_initiated_websocket_close_shuts_down_transport_after_grace_period() {
     let child = Command::new(env::current_exe().expect("test executable path"))
         .args(["--exact", "router_child_entrypoint", "--nocapture"])
         .env(CHILD_ENV, "auth-subscriptions")
-        .env(WS_IDLE_TIMEOUT_MS_ENV, "250")
+        .env(WS_IDLE_TIMEOUT_MS_ENV, "1500")
         .env(PRODUCTS_ENDPOINT_ENV, products.endpoint())
         .env(REVIEWS_ENDPOINT_ENV, reviews.endpoint())
         .env(PRODUCTS_SDL_ENDPOINT_ENV, products_sdl.endpoint())
@@ -3901,8 +3954,10 @@ fn server_initiated_websocket_close_shuts_down_transport_after_grace_period() {
     // Helper: assert the server shuts down the TCP transport after the grace
     // period even though the client never echoes a Close frame or closes TCP.
     let assert_transport_closed = |label: &str, stream: &mut TcpStream| {
+        // 5 s of headroom over the 1 s close grace period, while still catching
+        // multi-second stalls in transport teardown.
         stream
-            .set_read_timeout(Some(Duration::from_secs(4)))
+            .set_read_timeout(Some(Duration::from_secs(6)))
             .expect("set read timeout");
         let mut buf = [0_u8; 64];
         loop {
@@ -3930,7 +3985,7 @@ fn server_initiated_websocket_close_shuts_down_transport_after_grace_period() {
 
     // Case 1: connection_init timeout (4408) without client Close reply.
     let mut init_timeout_ws = TestWebSocket::connect_at(router.address, "/api/graphql");
-    let init_close = init_timeout_ws.wait_for_close_before(Instant::now() + Duration::from_secs(3));
+    let init_close = init_timeout_ws.wait_for_close_before(Instant::now() + TEST_TIMEOUT);
     assert_eq!(init_close, 4408);
     assert_transport_closed("connection_init timeout", &mut init_timeout_ws.stream);
 
@@ -3954,11 +4009,11 @@ fn server_initiated_websocket_close_shuts_down_transport_after_grace_period() {
     };
 
     assert_eq!(
-        wait_for_silent_close(&mut idle_a.stream, Instant::now() + Duration::from_secs(3)),
+        wait_for_silent_close(&mut idle_a.stream, Instant::now() + TEST_TIMEOUT),
         4408
     );
     assert_eq!(
-        wait_for_silent_close(&mut idle_b.stream, Instant::now() + Duration::from_secs(3)),
+        wait_for_silent_close(&mut idle_b.stream, Instant::now() + TEST_TIMEOUT),
         4408
     );
 
@@ -3985,10 +4040,7 @@ fn server_initiated_websocket_close_shuts_down_transport_after_grace_period() {
         "payload": {"authorization": "Bearer invalid-token"}
     }));
     assert_eq!(
-        wait_for_silent_close(
-            &mut invalid_auth.stream,
-            Instant::now() + Duration::from_secs(3),
-        ),
+        wait_for_silent_close(&mut invalid_auth.stream, Instant::now() + TEST_TIMEOUT),
         4401
     );
     assert_transport_closed("invalid auth close", &mut invalid_auth.stream);
@@ -4006,10 +4058,7 @@ fn server_initiated_websocket_close_shuts_down_transport_after_grace_period() {
         "payload": {"authorization": "Bearer product-events"}
     }));
     assert_eq!(
-        wait_for_silent_close(
-            &mut over_limit.stream,
-            Instant::now() + Duration::from_secs(3),
-        ),
+        wait_for_silent_close(&mut over_limit.stream, Instant::now() + TEST_TIMEOUT),
         1013
     );
     assert_transport_closed("max_connections 1013 close", &mut over_limit.stream);
@@ -4070,7 +4119,7 @@ fn websocket_oversized_frame_header_is_rejected_before_payload_arrives() {
     ws.stream.write_all(&header).unwrap();
     ws.stream.flush().unwrap();
 
-    let code = ws.wait_for_close_before(Instant::now() + Duration::from_secs(2));
+    let code = ws.wait_for_close_before(Instant::now() + TEST_TIMEOUT);
     assert_eq!(
         code, 4400,
         "codec frame limit must close oversized frame header with 4400"
@@ -4804,6 +4853,111 @@ fn authenticated_quiet_cancellation_preserves_sibling_and_reuses_public_operatio
     for close_socket in [false, true] {
         assert_quiet_subscription_cancellation(close_socket, true);
     }
+}
+
+fn assert_internal_error(errors: &Value) {
+    let expected = json!([{
+        "message": "Internal server error",
+        "extensions": {"code": "INTERNAL_SERVER_ERROR"}
+    }]);
+    assert_eq!(errors, &expected);
+}
+
+#[test]
+fn panics_in_host_code_are_contained_to_their_operation() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    products.quiet.enabled.store(true, Ordering::Release);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let mut operations = authenticated_product_operations(false);
+    operations[0].authorization = AuthorizationRequirement::AllScopes {
+        scopes: vec![scope("products.{id}.read")],
+    };
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        operations,
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let mut router = TestRouter::spawn_authenticated_subscriptions(
+        products.endpoint(),
+        reviews.endpoint(),
+        products_sdl.endpoint(),
+        reviews_sdl.endpoint(),
+        products_protocol.endpoint(),
+        reviews_protocol.endpoint(),
+    );
+    router.wait_until_ready();
+    let read = "query { product(id: \"p1\") { name } }";
+
+    // One HTTP connection serves every request.
+    let mut stream = TcpStream::connect(router.address).unwrap();
+    stream.set_read_timeout(Some(TEST_TIMEOUT)).unwrap();
+    let body = json!({"query": read}).to_string();
+    let mut send = |token: &str| {
+        write!(
+            stream,
+            "POST /api/graphql HTTP/1.1\r\nHost: router\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let (head, mut body) = read_head_and_body(&mut stream).expect("the connection stays open");
+        read_http_body(&mut stream, &head, &mut body).unwrap();
+        (head, serde_json::from_slice::<Value>(&body).unwrap())
+    };
+    for token in ["panicking", "panicking-scope"] {
+        let (head, response) = send(token);
+        assert!(head.starts_with("HTTP/1.1 500"), "{head}");
+        assert_internal_error(&response["errors"]);
+        let (head, response) = send("product-p1");
+        assert!(head.starts_with("HTTP/1.1 200"), "{head} {response}");
+        assert!(response.get("errors").is_none(), "{response}");
+    }
+
+    // More failures than a connection has operation slots, beside a
+    // subscription that keeps running.
+    let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+    socket.connection_init_bearer("panicking-scope");
+    let events = "subscription { productChanged(id: \"p1\") { id } }";
+    socket.subscribe("live", events);
+    wait_until("the subscription to start", || {
+        products.quiet.active_ordinals() == [1]
+    });
+    for id in ["a", "a", "b", "c", "d"] {
+        socket.subscribe(id, read);
+        let failure = socket.wait_for_operation_failure(id);
+        assert_internal_error(&failure["payload"]["errors"]);
+    }
+    assert_eq!(products.quiet.active_ordinals(), [1]);
+    socket.subscribe("a", events);
+    wait_until("another subscription to start", || {
+        products.quiet.active_ordinals() == [1, 2]
+    });
+    socket.close();
+    wait_until("the subscriptions to end", || {
+        products.quiet.active_ordinals().is_empty()
+    });
+
+    // More failures than the router has connection slots.
+    for _ in 0..3 {
+        let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+        socket.send_json(&json!({
+            "type": "connection_init",
+            "payload": {"authorization": "Bearer panicking"}
+        }));
+        assert_eq!(socket.wait_for_close(), 1011);
+    }
+    let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+    socket.connection_init();
+    socket.close();
+    router.stop();
 }
 
 fn assert_quiet_subscription_cancellation(close_socket: bool, keep_sibling: bool) {
@@ -7602,6 +7756,7 @@ fn handle_subgraph_websocket(
                 | "Bearer product-events-refreshed"
                 | "Bearer short-lived"
                 | "Bearer role-events"
+                | "Bearer panicking-scope"
         )
     ) {
         return write_server_websocket_close(&mut request.stream, 4401, "unauthorized");

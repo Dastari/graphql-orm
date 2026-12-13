@@ -241,12 +241,12 @@ pub(crate) struct AiSessionTitleWorkRecord {
     /// Monotonic fencing generation.
     pub lease_generation: i64,
     /// Lease expiry timestamp.
-    #[filterable(type = "number")]
+    #[filterable(type = "int64")]
     pub lease_expires_at: Option<i64>,
     /// Number of scheduled retries.
     pub retry_count: i64,
     /// Earliest next eligible attempt.
-    #[filterable(type = "number")]
+    #[filterable(type = "int64")]
     pub next_attempt_at: Option<i64>,
     /// Redacted stable error code.
     pub error_code: Option<String>,

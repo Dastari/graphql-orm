@@ -6,17 +6,18 @@ use agql_auth::{
     ResolvedPrincipal, SessionAssurance, SessionContext,
 };
 use async_trait::async_trait;
-use graphql_orm::graphql::orm::{ApplyOptions, OrmSchemaModule as _};
-use graphql_orm::prelude::{Database, SqliteBackend};
+use graphql_orm::prelude::Database;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use crate::hidden_rows_test_policy::HiddenRows;
+use crate::migrated_test_database::{TestServer, migrated_test_database};
 use crate::orm_runs::{
     PreparedCoordinatorCheckpoint, PreparedToolCallStart, coordinator_checkpoint_hash,
 };
 use crate::persistence::{
-    AiBudgetReservationRecord, AiRunRecord, AiSessionRecord, CreateAiBudgetReservationRecordInput,
-    CreateAiRunRecordInput, CreateAiSessionRecordInput,
+    AiApprovalRecord, AiBudgetReservationRecord, AiRunRecord, AiSessionRecord,
+    CreateAiBudgetReservationRecordInput, CreateAiRunRecordInput, CreateAiSessionRecordInput,
 };
 use crate::{
     AiApprovalAccessPolicy, AiApprovalAction, AiApprovalBinding, AiApprovalDecision,
@@ -24,8 +25,8 @@ use crate::{
     AiApprovalWaitPolicyDecision, AiApprovalWaitReconciliationLimits,
     AiApprovalWaitReconciliationPolicy, AiCanonicalActionPreview, AiContentProtectionPolicy,
     AiContentProtectionPolicyResolver, AiDisclosureRule, AiDisclosureSchema, AiDisclosureShape,
-    AiError, AiRequestedApproval, AiRunId, AiRunLease, AiRunServiceLimits, AiScope, AiSessionId,
-    AiToolCallId, AiToolCatalog, AiToolDescriptor, AiToolOperationKind, AiToolRisk,
+    AiError, AiOrmBackend, AiRequestedApproval, AiRunId, AiRunLease, AiRunServiceLimits, AiScope,
+    AiSessionId, AiToolCallId, AiToolCatalog, AiToolDescriptor, AiToolOperationKind, AiToolRisk,
     DecideAiApprovalInput, GraphqlExecutionTargetId, GraphqlOperationContract,
     OrmAiApprovalService, OrmAiApprovalWaitReconciliationService, OrmAiRunService, ToolMaturity,
 };
@@ -103,7 +104,8 @@ impl AiApprovalWaitReconciliationPolicy for WaitPolicy {
 }
 
 pub(super) struct Fixture {
-    pub(super) database: Database<SqliteBackend>,
+    pub(super) _server: Option<TestServer>,
+    pub(super) database: Database<AiOrmBackend>,
     pub(super) run_service: OrmAiRunService,
     pub(super) approval_service: OrmAiApprovalService,
     pub(super) reconciliation_service: OrmAiApprovalWaitReconciliationService,
@@ -119,32 +121,23 @@ pub(super) async fn fixture() -> Fixture {
     fixture_with_wait_policy(true).await
 }
 
-pub(super) async fn migrated_database() -> Database<SqliteBackend> {
-    let database = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
-        .await
-        .expect("in-memory SQLite should open");
-    let module = crate::AiSchemaModule;
-    let plan = database
-        .schema()
-        .plan_migration_to_entities(
-            "ai-approval-test-v1",
-            "AI approval lifecycle test",
-            module.entities(),
-        )
-        .await
-        .expect("AI approval schema should plan");
-    database
-        .schema()
-        .apply_migration(&plan, ApplyOptions::default())
-        .await
-        .expect("AI approval schema should apply to in-memory SQLite");
-    database
+pub(super) async fn fixture_with_wait_policy(may_continue: bool) -> Fixture {
+    let (database, server) = migrated_test_database().await;
+    crate::orm_runtime_recovery::open_test_epoch(&database).await;
+    let mut fixture = fixture_on(database, may_continue, None).await;
+    fixture._server = Some(server);
+    fixture
 }
 
-pub(super) async fn fixture_with_wait_policy(may_continue: bool) -> Fixture {
-    let database = migrated_database().await;
+/// A fixture whose services read through `rows`, with an unfiltered
+/// `database` for the assertions.
+pub(super) async fn filtered_fixture(rows: &HiddenRows) -> Fixture {
+    let (database, server) = migrated_test_database().await;
     crate::orm_runtime_recovery::open_test_epoch(&database).await;
-    fixture_on(database, may_continue, None).await
+    let mut fixture = fixture_on(rows.guard(&database), true, None).await;
+    fixture.database = database;
+    fixture._server = Some(server);
+    fixture
 }
 
 const STATIC_TOOL_SDL: &str = r#"
@@ -154,7 +147,7 @@ type Record { id: ID! }
 "#;
 
 pub(super) async fn fixture_on(
-    database: Database<SqliteBackend>,
+    database: Database<AiOrmBackend>,
     may_continue: bool,
     principal: Option<AuthPrincipal>,
 ) -> Fixture {
@@ -277,6 +270,7 @@ pub(super) async fn fixture_on(
             .expect("test approval-wait limits should validate"),
     );
     Fixture {
+        _server: None,
         database,
         run_service,
         approval_service,
@@ -564,6 +558,23 @@ pub(super) async fn approved_wait(
         .await
         .expect("approval should be granted");
     (running, requested, binding, preview)
+}
+
+pub(super) async fn run(fixture: &Fixture, requested: &AiRequestedApproval) -> AiRunRecord {
+    AiRunRecord::find_by_id(&fixture.database, &requested.lease().run_id().0)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+pub(super) async fn approval(
+    fixture: &Fixture,
+    requested: &AiRequestedApproval,
+) -> AiApprovalRecord {
+    AiApprovalRecord::find_by_id(&fixture.database, &requested.approval_id().0)
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 /// Returns the fixture principal with a different tenant claim.

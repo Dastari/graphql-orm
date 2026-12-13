@@ -17,6 +17,7 @@ pub struct AiRuntimeClosureCounts {
     pub(super) approvals_expired: u64,
     pub(super) egress_consents_revoked: u64,
     pub(super) runs_recovery_required: u64,
+    pub(super) background_submissions_closed: u64,
 }
 
 impl AiRuntimeClosureCounts {
@@ -35,10 +36,16 @@ impl AiRuntimeClosureCounts {
         self.runs_recovery_required
     }
 
+    /// Open provider background submissions moved to `recovery_required`.
+    pub const fn background_submissions_closed(self) -> u64 {
+        self.background_submissions_closed
+    }
+
     pub(super) const fn is_empty(self) -> bool {
         self.approvals_expired == 0
             && self.egress_consents_revoked == 0
             && self.runs_recovery_required == 0
+            && self.background_submissions_closed == 0
     }
 }
 

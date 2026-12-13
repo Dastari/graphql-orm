@@ -3,7 +3,7 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -71,6 +71,114 @@ with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
    `curve25519-dalek` 4.1.3 and `quick-xml` 0.39.4 leave the router's graph.
 
 Hosts that also depend on `hive-router` directly must move to `=0.3.27`.
+## 0.37.2 to 0.37.3: replace fixed waits, tight timeouts and port-reuse checks in router tests (#1542)
+
+**No action.** Only test code changes: no API, configuration, dependency, or
+wire-format change. Refresh consumer lockfiles with `graphql-orm-router`
+`0.37.3` if desired.
+
+## 0.37.1 to 0.37.2: bound cache memory and contain panics
+
+**No action.** The release has no API, configuration or message-format change, and
+accepts the same operations as 0.37.1. Refresh the consumer lockfile with
+`graphql-orm-router` `0.37.2`. Upgrading is recommended for every router
+deployment.
+
+What an operator can newly meet:
+
+- **A warning that operation caches exceeded their memory budget.** The router
+  removed the largest cached operations. Requests are still answered, but a
+  removed operation is parsed and planned again at its next use. See
+  [memory for cached operations](docs/configuration.md#memory-for-cached-operations).
+- **An error event "recovered from an unexpected panic".** One request or
+  operation failed with a panic. Report it with the event's `stage`. See
+  [unexpected panics](docs/operations.md#unexpected-panics).
+
+What a client can newly meet:
+
+- **The connection closes after an early answer.** The router now closes the HTTP
+  connection, with the header `Connection: close`, when it answers before it has
+  read the request body. HTTP clients handle this themselves and open a new
+  connection. Connections whose request body was read stay open. See
+  [connections after an early answer](docs/operations.md#connections-after-an-early-answer).
+
+What a client can newly meet only after such a panic:
+
+- An HTTP request is answered with 500 and the code `INTERNAL_SERVER_ERROR`. The
+  connection used to close without an answer.
+- A WebSocket operation ends with the same code. Other subscriptions on the
+  connection can end with `SUBSCRIPTION_CONTINUITY_LOST`, and other operations in
+  progress with `INTERNAL_SERVER_ERROR`. After repeated failures the connection
+  closes with `1011`.
+
+A host that embeds the crate keeps its own panic hook, which still receives the
+original panic message. Panics cannot be contained in a binary built with
+`panic = "abort"`.
+
+## 0.37.0 to 0.37.1: bound request documents
+
+Upgrading is recommended for every router deployment. The release has no API,
+configuration or wire-format change. Refresh the consumer lockfile with
+`graphql-orm-router` `0.37.1`.
+
+**No action** for a deployment with the default `requestLimits`. **Action
+needed** in these cases:
+
+- **You pin a `sonic-rs` older than 0.5.12.** Remove that pin. The manifest
+  requires 0.5.12 or a later 0.5 release, a JSON parser version with a nesting
+  limit.
+- **Clients send JSON nested more than 200 levels deep,** in a body or in the
+  `variables` and `extensions` query parameters. Such a request now receives 400
+  `BAD_REQUEST`, and no setting raises this limit. Flatten the input.
+- **You raised `requestLimits.maxDepth` above 512.** The setting is still
+  accepted, but an operation that nests more than 512 selection sets once its
+  fragments are expanded is refused.
+- **You raised `requestLimits.maxFields` above 1,000.** The setting is still
+  accepted and still limits the normalized operation, but two of the limits
+  below stop growing: the one for overlapping selections at `maxFields` 1,000,
+  and the one for expanded size at 1,250. Run your largest operations that
+  reuse fragments against 0.37.1 before you upgrade.
+
+What a client can newly meet:
+
+- A GraphQL document is checked before validation. One that is beyond a limit
+  receives a 400 response with the code `OPERATION_LIMIT_EXCEEDED`, or an
+  `error` message with that code over the WebSocket gateway:
+  - It nests more than 256 selection sets once its fragments are expanded. A
+    `maxDepth` above 256 raises this limit, up to 512.
+  - The selected operation grows by more than 80,000 selections and argument
+    values once its fragments, and its fields on interfaces and unions, are
+    expanded for each object type. This is on top of the size the document was
+    written with, so a large document is never refused for its own size. A
+    `maxFields` above 500 raises the limit by 160 for each field, up to 200,000.
+  - Its overlapping selections need more than 250,000 comparisons, on top of one
+    for each selection written. Selections overlap when they give the same
+    response name in one place. A `maxFields` above 500 raises the limit by 500
+    for each field, up to 500,000.
+  - It has so many conflicting selections that the report of them would be very
+    large. A document without conflicts is never refused for this.
+  - Many operations in it share fragments that use variables many times.
+  - A name is longer than 1,024 bytes.
+  - An introspection query nests its lists of fields, interfaces, possible types
+    or input fields more than two deep. The standard introspection query is
+    within the limit.
+- A fragment that spreads itself, directly or through other fragments, is
+  refused before validation with the code `GRAPHQL_VALIDATION_FAILED` and a 400
+  response. It was invalid before, and the response used to come from
+  validation.
+- A document that fails validation is answered with at most 100 validation
+  errors, each with a message of at most 1 KiB and 64 KiB together. They come in
+  the same order every time.
+- An operation at or beyond `maxFields` can be refused for that before its
+  validation errors are reported.
+- The WebSocket gateway now always closes its private connection when a client
+  disconnects during setup.
+
+Operations that reuse fragments normally are not affected, including screens
+that spread the same components many times, documents with many operations that
+share fragments, and selections on wide unions and interfaces.
+[Request limits](docs/configuration.md#request-and-websocket-limits) lists the
+limits.
 
 ## 0.36.0 to 0.37.0: align ML-DSA JWKS bearer claim and expiry validation with classical path (#1470)
 

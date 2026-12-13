@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -70,7 +70,196 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.404.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.331.0**; **`graphql-orm-macros` 0.331.0**; `graphql-orm-operation-catalog` 0.24.0; **`graphql-orm-storage` 0.35.1**; **`graphql-orm-backup` 0.45.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.411.1**; **`graphql-orm-ai-harnesses` 0.9.1**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.3**.
+
+- **Action needed** (ORM/macros 0.331.0, #1522) on SQLite: a read of `NULL` in a
+  non-`Option` field fails with an error naming the column instead of returning a
+  default value. Find the columns with `validate_against_entities`, then backfill the
+  rows or declare the field `Option<T>`, also for host scalars that accept `NULL`.
+  [Migration](../../MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+- **Action needed** (ORM/macros 0.331.0, #1525) on SQL Server: declare `mssql_type` on
+  `VARCHAR` and `CHAR` columns with an `SQL_` or binary collation that a keyset orders
+  by. Without it a traversal can still skip rows, as before.
+  [Migration](../../MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+- **No action** (ORM/macros 0.331.0, #1525, #1546): keyset cursors carry the stored order
+  value, so traversals are complete for every stored form. Continuing is refused only
+  from a value that a read transform changed or that a handwritten PostgreSQL entity
+  returns as text for another type. Runtime-schema cursors return every float exactly
+  (#1546). Cursors over canonical values are unchanged.
+  [Migration](../../MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+- **No action** (storage 0.35.1, backup 0.45.1, AI harnesses 0.9.1, refs #1542).
+  Test-only package bumps replacing fixed-time waits and tight fixed timeouts in
+  unit and integration tests with paused Tokio clocks, explicit signals, and
+  generous deadlines. No public API, storage layout, repository format, or
+  runtime behavior changes.
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0350-to-0351-replace-fixed-waits-and-tight-timeouts-in-tests-1542) ·
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0450-to-0451-replace-fixed-waits-in-restore-and-postgres-test-helpers-1542) ·
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#090-to-091-replace-tight-timeouts-and-short-polling-windows-in-tests-1542)
+- **No action** (ORM/macros 0.330.2, AI 0.411.1, router 0.37.3, refs #1542).
+  Replaces fixed waits, short timeouts, tight wall-clock assertions, and
+  freed-port reuse assumptions in ORM, AI, and router tests with explicit
+  signals, paused virtual clocks, bounded polling, and generous bounds. Test
+  changes only; no API, SDL, schema, configuration or runtime behavior change.
+  [ORM migration](../../MIGRATION.md#03302-replace-fixed-waits-and-tight-timeouts-in-orm-tests-1542) ·
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#04110-to-04111-replace-fixed-waits-and-tight-timeouts-in-ai-tests-1542) ·
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0372-to-0373-replace-fixed-waits-tight-timeouts-and-port-reuse-checks-in-router-tests-1542)
+- **No action** (ORM/macros 0.330.1, #1545). PostgreSQL connections with
+  `sslmode=verify-ca` no longer panic when the build contains both the rustls
+  `ring` and `aws-lc-rs` providers. The ORM's connect functions install `ring` for
+  that mode if the process has no provider; one that you installed stays. If you
+  build the `PgPool` yourself with that mode, or HTTPS clients in the same process
+  must keep hybrid key exchange, install a provider at startup.
+  [Migration](../../MIGRATION.md#03301-postgresql-sslmodeverify-ca-with-two-rustls-providers-1545)
+- **No action** (ORM/macros 0.330.0, AI 0.411.0, AI harnesses 0.9.0, backup
+  0.45.0, refs #1467). PostgreSQL connections can opt in to hybrid post-quantum
+  TLS key exchange (`X25519MLKEM768`) with `postgres-hybrid-tls` instead of
+  `postgres`, and with `orm-postgres-hybrid-tls` in the backup package. Existing
+  feature selections keep their dependencies and behavior. Before you opt in,
+  change every crate that enables `postgres` or a SQLx `ring` feature: the two
+  selections together fail the build, and the ORM refuses to connect if SQLx
+  would still use `ring`. The server needs PostgreSQL 18 with `X25519MLKEM768`
+  first in `ssl_groups`; others connect with classical key exchange. SQL Server is
+  unchanged.
+  [Migration](../../MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467)
+
+### workspace-2026.12.13.3
+
+Commit `2156be18e660` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.13.3)
+
+Packages (changed in bold): `graphql-orm` 0.328.0; `graphql-orm-macros` 0.328.0; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.1; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.410.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.2**.
+
+- **No action** (router 0.37.2, #1538). Bounds the memory for cached operations
+  by size, and contains an unexpected panic to the request or WebSocket operation
+  that caused it. The router now closes the HTTP connection when it answers before
+  it has read the request body; HTTP clients open a new one. No API, configuration
+  or message-format change. Upgrading is recommended for every router deployment.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0371-to-0372-bound-cache-memory-and-contain-panics)
+- **No action** (AI 0.410.0, #1535). Test-only package bump: `tests/schema_module.rs`
+  now passes on SQL Server by normalizing quoted identifiers and checking SQL
+  Server's `NVARCHAR(MAX)` and queue-index contracts explicitly, and both the
+  PostgreSQL and SQL Server AI parity lanes now run `--test schema_module` in CI
+  and release validation.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04080-to-04100-sql-server-and-postgresql-schema-module-test-coverage-1535)
+
+### workspace-2026.12.13.2
+
+Commit `7234af32cd03` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.13.2)
+
+Packages (changed in bold): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
+
+- **No action** (AI 0.408.0, #1523, #1524). A deleted session can be purged while
+  its run waits on an approval or a subscription, also when its owner no longer
+  resolves. A linked row that a row policy or database row security may hide from
+  a worker no longer closes a wait, expires a granted approval or deletes a
+  parked provider session: the worker reports `PersistenceFailed` or a skipped
+  count and goes on with the work behind it. Keep one `OrmAiRunService` and one
+  `OrmAiProviderSessionService` per worker process, because they remember how far
+  they got. The guide has queries and a repair for sessions that earlier versions
+  left stuck.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04070-to-04080-waits-of-deleted-sessions-and-unreadable-linked-rows-1523-1524)
+- **Action needed** (AI 0.407.0, the same schema migration as 0.406.0 below,
+  #1514, #1518). One defective OpenAI background submission no longer blocks the
+  others: claims and expiry postpone it, audit it once as
+  `postpone_provider_background_reconciliation` and go on. Alert on that action,
+  except with the reason `background_submission_session_ended`.
+  `close_expired` now needs a live runtime epoch and closes each submission in
+  its own transaction. It also closes the run of a session that was archived or
+  deleted meanwhile, so retention can purge the deleted session, and a restore
+  closes open submissions with their runs. Claims take the longest-due
+  submission, expiry the oldest deadline, and run-checkpoint retention the oldest
+  checkpoint first. The migration also adds two defaulted columns and three
+  indexes, on SQL Server four, to
+  `graphql_orm_ai_provider_background_submissions`.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518)
+- **Action needed** (AI 0.406.0, schema module `"0.92.0"` to `"0.93.0"`, #1127,
+  #1128). Apply the AI schema migration before you start the new workers. It adds
+  one defaulted column and one index to `graphql_orm_ai_subscription_waiters`
+  and, on SQLite and PostgreSQL, one index to `graphql_orm_ai_usage_entries`. On
+  PostgreSQL the indexes lock their tables while they build, unless you build
+  them concurrently first, and very long scopes from before AI 0.84.0 can make the
+  usage index fail: the guide has a query to find them. Failed subscription-wait claims
+  are now audited at most once per failure kind and episode across workers and
+  restarts, claim passes read candidates in index order, and expiry filters keep
+  working after 2038.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04050-to-04070-subscription-waits-usage-index-and-background-reconciliation-1127-1128-1514-1518)
+
+- **Action needed** — ORM/macros 0.328.0 (#1517, #1520), PostgreSQL:
+  give filtered keyset reads on large tables an index on the filter columns
+  followed by the keyset order. Without one, the first or the last page of such a
+  read can walk the order and filter. With 300,000 rows on PostgreSQL 17 that measured
+  4.4 ms before and 19 ms after for a first page. All backends: also act
+  if a live column accepts `NULL` although its metadata declares `NOT NULL` (schema
+  validation reports a `NullabilityMismatch`), or if you built an expression index
+  on the previous null-rank order. With a fitting index, first and deep pages read
+  only their own rows. A page without a cursor always reports `false` for rows
+  before it and saves a statement. A page with a cursor only asks whether a row is
+  behind it, so one that does not decode no longer fails it. Cursors, row order, SDL
+  and authorization predicates are unchanged.
+  [Migration](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520)
+
+- **No action** (ORM/macros 0.327.0, refs #545). Documents the public filter
+  types, the core ORM runtime modules (`helpers`, `metadata`,
+  `migration_types`, `mutation_*`, `policies`, `schema_model`,
+  `schema_snapshot`, `transient_input`) and the runtime schema, query and
+  mutation, backup, dialect and query-trait modules, then the remaining
+  pagination, loader, query-builder, execution, migration, relation, search
+  and `runtime-graphql` modules, and enforces one crate-wide
+  `#![deny(missing_docs)]`. GraphQL filter, backup-metadata, ordering,
+  change-action, pagination and scan types are exempted individually so no doc
+  comment reaches the SDL; the exported SDL is byte-identical on `sqlite`,
+  `postgres` and `mssql`. No API, SDL, schema or behavior change.
+  [Migration](../../MIGRATION.md#03270-document-the-core-orm-api-and-enforce-missing_docs-545)
+- **No action** (ORM/macros 0.326.0, refs #677). Entity derives emit the
+  generated query and mutation root objects directly instead of expanding
+  async-graphql's `#[Object]`, which lowers the peak memory of compiling an
+  entity crate by 7–9%. SDL, catalogues, public Rust items, error text and
+  check order are unchanged.
+  [Migration](../../MIGRATION.md#03260-hand-emitted-query-and-mutation-roots-677)
+- **No action** (ORM/macros 0.325.2, backup 0.44.1, refs #1536). Two
+  timing-dependent tests now reach the state they check through explicit
+  signals. Test changes only; no API, SDL, schema or behavior change.
+  [Migration](../../MIGRATION.md#03252-order-a-timing-dependent-hook-test-1536) ·
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0440-to-0441-order-a-timing-dependent-restore-test-1536)
+
+### workspace-2026.12.13.1
+
+Commit `501bffe8b676` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.13.1)
+
+Packages (changed in bold): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.405.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.1**.
+
+- **No action** (AI 0.405.0, `AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`,
+  refs #506). Decomposes four more oversized internal modules
+  (`providers/codex_app_server`, `provider_calls`, `orm_subscription_waits`,
+  and `capability_delivery`) into thin Rust 2018+ module roots and cohesive
+  private submodules with no effective visibility widened and no public Rust
+  API, GraphQL SDL, persistence, or intended behavioral changes. No function
+  was split or rewritten and no helper was extracted; the edits beyond moves
+  are module-internal `pub(super)` markers, import paths, doc-link targets,
+  two re-export adjustments, and the live Codex test paths in the
+  provider-session guide. Log targets: `tracing` events without an explicit
+  target now report the new submodule path. The ignored-notification warning
+  in `codex_app_server` is now
+  `graphql_orm_ai::providers::codex_app_server::protocol_notifications`
+  (was `graphql_orm_ai::providers::codex_app_server`), and the four
+  `claim_next` events in `orm_subscription_waits` are now
+  `graphql_orm_ai::orm_subscription_waits::claiming::claim_next` (was
+  `graphql_orm_ai::orm_subscription_waits`); `provider_calls` and
+  `capability_delivery` emit no `tracing` events. Filters that match by crate
+  or module prefix still work; only a filter on an exact module path needs
+  updating, so this stays **No action** for hosts that filter by crate or
+  module prefix.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04040-to-04050-internal-module-decomposition-506)
+
+- **No action** for default deployments, **Action needed** for some others
+  (router 0.37.1); upgrading is recommended for every router deployment. Check
+  the migration notes if you pin a `sonic-rs` older than 0.5.12, send request
+  JSON nested more than 200 levels deep, or raise `requestLimits.maxDepth` above
+  512 or `requestLimits.maxFields` above 1,000. Bounds nesting in request JSON,
+  requires a JSON parser version with a nesting limit, and limits the nesting,
+  expanded size, overlap and conflicts of GraphQL documents before validation;
+  requests beyond a limit receive a 400 response. The WebSocket gateway now
+  always closes its private connection when a client disconnects during setup.
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0370-to-0371-bound-request-documents)
 
 - **Action needed** for hosts that run the router on their own ntex runtime, and
   for non-conforming clients (router 0.38.0, #1496). Moves the pinned engine to

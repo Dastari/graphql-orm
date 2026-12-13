@@ -1337,7 +1337,7 @@ async fn env_test_helper_opts_into_plaintext_http_for_http_endpoints() {
                 Err(error) => panic!("accept: {error}"),
             };
             server_connections.fetch_add(1, Ordering::SeqCst);
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
             let mut request = Vec::new();
             let mut byte = [0];
             while !request.ends_with(b"\r\n\r\n") && request.len() < 16_384 {

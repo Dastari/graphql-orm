@@ -6,6 +6,7 @@ one hardening rule, and requires the checker to report it. The unmodified copy
 must pass, so every failure is caused by the single reverted rule.
 """
 
+import hashlib
 import importlib.util
 import shutil
 import json
@@ -13,19 +14,22 @@ import os
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("supply_chain", ROOT / "scripts/check-workflow-supply-chain.py")
 supply_chain = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(supply_chain)
+workflow_yaml = supply_chain.workflow_yaml
 
 COPIED = [
     ".github",
     "compose.yaml",
-    "scripts/check-schema-export.sh",
+    "crates/graphql-orm-router/fuzz/run.sh",
     "crates/graphql-orm-storage/tests/samba/run.sh",
 ]
+COPIED += [str(p.relative_to(ROOT)) for p in sorted((ROOT / "scripts").glob("*.sh"))]
 COPIED += [str(p.relative_to(ROOT)) for p in supply_chain.test_source_files(ROOT)]
 COPIED += [str(p.relative_to(ROOT)) for p in (ROOT / "crates").rglob("*")
            if p.is_file() and (p.name == "Dockerfile" or p.name.endswith(".Dockerfile") or p.name.startswith("Dockerfile."))]
@@ -188,7 +192,8 @@ default = [
         binary = self.root / "bin"
         binary.mkdir()
         cargo = binary / "cargo"
-        cargo.write_text('#!/bin/bash\nprintf "%s\\n" "$*"\n')
+        cargo.write_text('#!/bin/bash\nprintf "%s\\n" "$*"\n'
+                         'printf "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\\n"\n')
         cargo.chmod(0o755)
         env = {**os.environ, "PATH": str(binary) + ":" + os.environ["PATH"]}
         for variable in ("DATABASE_URL", "TEST_DATABASE_URL", "MSSQL_TEST_DATABASE_URL"):
@@ -250,10 +255,101 @@ default = [
                     self.assertNotIn('cargo ', step)
         self.assertEqual(count, 5)
 
+    def test_ci_and_release_call_the_same_shared_lanes(self):
+        lanes = [path.stem.removeprefix("lane-") for path in (self.root / ".github/workflows").glob("lane-*.yml")]
+        self.assertGreaterEqual(len(lanes), 12)
+        for file, ci in [("ci.yml", "true"), ("release.yml", "false")]:
+            workflow = supply_chain.jobs((self.root / ".github/workflows" / file).read_text())
+            for name in lanes:
+                with self.subTest(file=file, lane=name):
+                    self.assertEqual(supply_chain.called_workflow(workflow[name]),
+                                     f"./.github/workflows/lane-{name}.yml")
+                    called = (self.root / f".github/workflows/lane-{name}.yml").read_text()
+                    # Swatinem/rust-cache keys its cache on the called job's id.
+                    self.assertEqual(list(supply_chain.jobs(called)), [name])
+                    if "      ci:\n" in called:
+                        self.assertIn(f"      ci: {ci}\n", workflow[name])
+
+    def test_unlocked_dependencies_cannot_block_a_release(self):
+        # fresh-consumers resolves whatever third parties published that day.
+        command = "python3 scripts/check-storage-fresh-consumers.py"
+        workflows = self.root / ".github/workflows"
+        self.assertIn(f"      - run: {command}\n", supply_chain.jobs((workflows / "ci.yml").read_text())["fresh-consumers"])
+        for file in [workflows / "release.yml", *workflows.glob("lane-*.yml")]:
+            self.assertNotIn("check-storage-fresh-consumers", file.read_text())
+
+    def test_release_lanes_run_the_release_commands(self):
+        release = supply_chain.effective_job(self.root, self.release_job("s3-security"))
+        self.assertIn("          ref: ${{ inputs.target_ref }}\n", release)
+        self.assertIn("run: bash scripts/run-owned-s3-security-tests.sh\n", release)
+        self.assertIn("cargo test -p graphql-orm-storage --locked --features local,s3 --lib", release)
+        self.assertNotIn("inputs.ci", release)
+        self.assertNotIn(supply_chain.CI_ONLY_STEP, release)
+        ci = supply_chain.jobs((self.root / ".github/workflows/ci.yml").read_text())["s3-security"]
+        ci = supply_chain.effective_job(self.root, ci)
+        self.assertIn("run: bash scripts/run-owned-s3-security-tests.sh --nextest\n", ci)
+        self.assertIn(f"      - uses: {supply_chain.CI_ONLY_STEP}\n", ci)
+
+    def test_release_validation_follows_the_schema_export_call(self):
+        self.edit(".github/workflows/lane-schema-export.yml", "run: scripts/check-schema-export.sh", "run: 'true'")
+        self.assertReported("full release validation does not run scripts/check-schema-export.sh")
+
+    def test_calling_jobs_pass_only_a_read_token_and_the_release_commit(self):
+        call = "    uses: ./.github/workflows/lane-s3-security.yml\n"
+        read = "    permissions:\n      contents: read\n" + call
+        ref = call + "    with:\n      ref: ${{ inputs.target_ref }}\n"
+        for old, new, message in [
+            (call, call + "    secrets: inherit\n", "s3-security: calling job must not pass secrets"),
+            (call, call + "    secrets:\n      TOKEN: ${{ secrets.TOKEN }}\n", "s3-security: calling job must not pass secrets"),
+            (read, call, "s3-security: calling job must pass an explicit read-only token"),
+            (read, read.replace("contents: read", "contents: write"),
+             "s3-security: calling job must pass an explicit read-only token"),
+            (read, read.replace(":\n      contents: read", ": write-all"),
+             "s3-security: calling job must pass an explicit read-only token"),
+            (ref, call + "    with:\n", "s3-security: release lane does not pass the release commit"),
+            (call, "    uses: example/shared/.github/workflows/lane.yml@" + "a" * 40 + " # v1\n",
+             "s3-security: calls a workflow outside this repository"),
+            (call, "    uses: ./.github/workflows/absent.yml\n", "s3-security: calls a missing workflow"),
+            (call, "    uses: ./.github/workflows/fuzz.yml\n", "s3-security: calls a workflow without a workflow_call trigger"),
+        ]:
+            with self.subTest(message=message, new=new):
+                path = self.root / ".github/workflows/release.yml"
+                original = path.read_text()
+                self.edit(".github/workflows/release.yml", old, new)
+                self.assertReported(message)
+                path.write_text(original)
+
+    def test_shared_lanes_cannot_be_dispatched_skipped_or_widened(self):
+        lane = ".github/workflows/lane-s3-security.yml"
+        job = "  s3-security:\n"
+        step = "      - name: Lint the supported storage target profile\n"
+        for old, new, message in [
+            ("  workflow_call:\n", "  workflow_dispatch:\n  workflow_call:\n", "must have workflow_call as its only trigger"),
+            ("\npermissions:\n", "    secrets:\n      TOKEN:\n        required: true\n\npermissions:\n", "must not declare secrets"),
+            ("  contents: read\n", "  contents: write\n", "workflow-level permissions must be explicit and read-only"),
+            (job, job + "    permissions:\n      id-token: write\n", "s3-security: shared lane must not hold write permissions"),
+            (job, job + "    if: inputs.ci\n", "s3-security: shared lane job must not be conditional"),
+            (step, step + "        continue-on-error: true\n", "must not tolerate a failed step"),
+            (step, step + "        if: inputs.ci\n", "s3-security: verification step may be skipped: if: inputs.ci"),
+            ("          ref: ${{ inputs.ref }}\n", "", "s3-security: must check out the commit it is given"),
+            ("    timeout-minutes: 45\n", "", "s3-security: job must have a positive timeout"),
+            (f"uses: {CACHE}", "uses: Swatinem/rust-cache@v2", "action is not pinned to a full commit SHA"),
+            (job, "  nested:\n    uses: ./.github/workflows/lane-schema-export.yml\n" + job,
+             "nested: shared lane must not call another workflow"),
+        ]:
+            with self.subTest(message=message):
+                path = self.root / lane
+                original = path.read_text()
+                self.edit(lane, old, new)
+                self.assertReported(message)
+                path.write_text(original)
+
     def test_workspace_integrity_runs_both_contract_suites(self):
         ci = supply_chain.jobs((self.root / '.github/workflows/ci.yml').read_text())
-        for script in ['test-release-workflow-contract.py', 'test-reviewed-cargo-tool.py']:
-            self.assertIn('python3 scripts/' + script, ci['workspace-integrity'])
+        for script in ['check-workflow-supply-chain.py', 'test-workflow-supply-chain.py',
+                       'test-release-workflow-contract.py', 'test-reviewed-cargo-tool.py',
+                       'check-replay-release-positive.py']:
+            self.assertIn('          python3 scripts/' + script + '\n', ci['workspace-integrity'])
 
     def test_current_tree_passes(self):
         self.assertEqual(self.messages(), [])
@@ -318,13 +414,28 @@ default = [
 
     def test_release_validation_must_run_schema_export(self):
         # The #494 regression: the macros tests ran only in CI.
-        self.edit(".github/workflows/release.yml", "      - schema-export\n    runs-on", "    runs-on")
+        self.edit(".github/workflows/release.yml", "      - schema-export\n", "")
         self.assertReported("full release validation does not run scripts/check-schema-export.sh")
 
     def test_schema_export_script_must_run_locked_macros_tests(self):
         self.edit("scripts/check-schema-export.sh", "cargo test -p graphql-orm-macros --locked\n",
                   "cargo test -p graphql-orm-macros\n")
         self.assertReported("missing locked macros test")
+
+    def test_ai_parity_lane_must_run_schema_module_tests(self):
+        self.edit(
+            "scripts/run-owned-database-lanes.sh",
+            '  cargo test -p graphql-orm-ai --locked --no-default-features \\\n'
+            '    --features "${backend},provider-openai" --test schema_module -- --test-threads=1\n',
+            "",
+        )
+        self.assertReported("run_ai_parity is missing required AI parity test")
+
+    def test_ai_parity_lanes_must_route_postgres_and_mssql_through_run_ai_parity(self):
+        self.edit("scripts/run-owned-database-lanes.sh", "  run_ai_parity postgres\n", "")
+        self.assertReported("run_ai_postgres must invoke run_ai_parity postgres")
+        self.edit("scripts/run-owned-database-lanes.sh", "  ai-mssql) run_ai_parity mssql ;;\n", "  ai-mssql) true ;;\n")
+        self.assertReported("ai-mssql lane must invoke run_ai_parity mssql")
 
     def test_samba_image_must_be_digest_pinned(self):
         # The #495 regression: the SMB fixture pulled a floating tag.
@@ -353,6 +464,965 @@ default = [
         self.edit(".github/workflows/managed-smb.yml", "    runs-on: ubuntu-latest\n",
                   "    runs-on: ubuntu-latest\n    container: rust:1.97.1\n")
         self.assertReported("job container image is not pinned by digest: rust:1.97.1")
+
+
+RELEASE = ".github/workflows/release.yml"
+CI = ".github/workflows/ci.yml"
+S3 = ".github/workflows/lane-s3-security.yml"
+MSSQL = ".github/workflows/lane-sqlserver-security.yml"
+AUDIT = ".github/workflows/lane-dependency-audit.yml"
+POSTGRES_ACTION = ".github/actions/owned-postgres-complete/action.yml"
+FULL = "    if: inputs.validation_profile == 'full'\n"
+S3_CALL = "    uses: ./.github/workflows/lane-s3-security.yml\n"
+S3_LANE = "  s3-security:\n"
+S3_RUN = "        run: bash scripts/run-owned-s3-security-tests.sh${{ inputs.ci && ' --nextest' || '' }}\n"
+S3_LINT = "      - name: Lint the supported storage target profile\n"
+RELEASE_REF = "          ref: ${{ inputs.target_ref }}\n"
+LANE_REF = "          ref: ${{ inputs.ref }}\n"
+LANE_CHECKOUT = f"      - uses: {CHECKOUT}\n        with:\n          persist-credentials: false\n{LANE_REF}"
+ROUTER_TEST = "          cargo test -p graphql-orm-router-protocol --locked\n"
+NOT_YAML = "not in the reviewed YAML subset"
+GUARD_CHANGED = "guard: steps differ from the reviewed release proofs, GUARD_STEPS in scripts/reviewed_release_steps.py"
+PUBLISHER_CHANGED = ("release: steps differ from the reviewed bundle verification,"
+                     " PUBLISHER_STEPS in scripts/reviewed_release_steps.py")
+SCOPED_FINAL = "release-scoped: the tag and publish steps must equal those of release"
+TLS = ".github/workflows/lane-ai-provider-tls.yml"
+TLS_RUN = "        run: scripts/check-ai-provider-tls.sh all\n"
+DISK_ACTION = ".github/actions/reclaim-runner-disk/action.yml"
+TOOLS_ACTION = ".github/actions/ci-rust-test-tools/action.yml"
+CASES = ".github/workflows/lane-orm-case-features.yml"
+SQLITE = ".github/workflows/lane-orm-sqlite-features.yml"
+CONTRACTS = ".github/workflows/lane-orm-backend-contracts.yml"
+STANDALONE = ".github/workflows/lane-standalone-fixtures.yml"
+FILTERED_TEST_MSG = "filtered or unreviewed cargo test must use scripts/run-filtered-cargo-test.sh or cargo nextest run"
+CARGO_SUBCMD_MSG = "cargo command must use a reviewed subcommand"
+RUNNER_MSG = "runs-on must select a reviewed GitHub-hosted runner"
+BUNDLE_CHANGED = "steps differ from the reviewed bundle steps"
+SCOPED_VALIDATE_CHANGED = "replay-scoped-validate: steps differ from the reviewed scoped validation"
+OWNED_DB_SCRIPT = "scripts/run-owned-database-lanes.sh"
+AI_LANES_SCRIPT = "scripts/check-ai-provider-lanes.sh"
+CI_TRIGGERS_MSG = "ci.yml must keep exact pull_request, push (main) and schedule triggers"
+NOT_RUN = "full release validation does not run "
+PROOF_START = '          test "$protection" = true\n'
+IDENTITY = "      - name: Verify the bundle artifact identity\n"
+CHECKSUMS = "      - name: Verify every bundle file against the build job's checksum digest\n"
+SUMS = "          sha256sum --check --strict SHA256SUMS\n"
+MATRIX = "        toolchain: ['1.97.1', '1.98.1']\n"
+SKIPPED = "verification step may be skipped"
+HIDDEN = "verification command may hide a failure"
+
+# (what the change does, file, job or None, old text, new text, reported message).
+# The first three groups are every mutation in the review of PR #1494.
+REVIEW_CAUGHT = [
+    ("unpinned action in a lane", S3, None, f"uses: {CACHE}", "uses: Swatinem/rust-cache@v2",
+     "action is not pinned to a full commit SHA"),
+    ("release caller gains contents: write", RELEASE, "s3-security", "contents: read", "contents: write",
+     "s3-security: calling job must pass an explicit read-only token"),
+    ("release caller gains id-token: write", RELEASE, "s3-security", "      contents: read\n",
+     "      contents: read\n      id-token: write\n", "s3-security: calling job must pass an explicit read-only token"),
+    ("caller gains secrets: inherit", RELEASE, "s3-security", S3_CALL, S3_CALL + "    secrets: inherit\n",
+     "s3-security: calling job must not pass secrets"),
+    ("release caller omits ref", RELEASE, "s3-security", "      ref: ${{ inputs.target_ref }}\n", "",
+     "s3-security: release lane does not pass the release commit"),
+    ("release caller passes main", RELEASE, "s3-security", "ref: ${{ inputs.target_ref }}", "ref: main",
+     "s3-security: release lane does not pass the release commit"),
+    ("lane falls back to main", S3, None, LANE_REF, "          ref: ${{ inputs.ref || 'main' }}\n",
+     "s3-security: must check out the commit it is given"),
+    ("job condition in a lane", S3, None, S3_LANE, S3_LANE + "    if: inputs.ci\n",
+     "s3-security: shared lane job must not be conditional"),
+    ("step condition in a lane", S3, None, S3_LINT, S3_LINT + "        if: inputs.ci\n", SKIPPED),
+    ("continue-on-error in a lane step", S3, None, S3_LINT, S3_LINT + "        continue-on-error: true\n",
+     "s3-security: must not tolerate a failed step"),
+    ("call to another repository", RELEASE, "s3-security", S3_CALL,
+     "    uses: example/shared/.github/workflows/lane.yml@" + "a" * 40 + " # v1\n",
+     "s3-security: calls a workflow outside this repository"),
+    ("nested call in a lane", S3, None, S3_LANE,
+     "  nested:\n    uses: ./.github/workflows/lane-schema-export.yml\n" + S3_LANE,
+     "nested: shared lane must not call another workflow"),
+    ("pull_request_target on a lane", S3, None, "  workflow_call:\n", "  pull_request_target:\n  workflow_call:\n",
+     "shared lane must have workflow_call as its only trigger"),
+    ("lane loses its timeout", S3, None, "    timeout-minutes: 45\n", "", "s3-security: job must have a positive timeout"),
+    ("floating toolchain in a lane", S3, None, f"uses: {TOOLCHAIN}", "uses: dtolnay/rust-toolchain@stable",
+     "selects no reviewed toolchain"),
+    ("workflow-level write permission in a lane", S3, None, "  contents: read\n", "  contents: write\n",
+     "workflow-level permissions must be explicit and read-only"),
+    ("validate loses schema-export", RELEASE, "validate", "      - schema-export\n", "",
+     "validate: does not need validation lane schema-export"),
+]
+REVIEW_MISSED = [
+    ("validate loses s3-security", RELEASE, "validate", "      - s3-security\n", "",
+     "validate: does not need validation lane s3-security"),
+    ("validate loses sqlserver-security", RELEASE, "validate", "      - sqlserver-security\n", "",
+     "validate: does not need validation lane sqlserver-security"),
+    ("validate loses dependency-audit", RELEASE, "validate", "      - dependency-audit\n", "",
+     "validate: does not need validation lane dependency-audit"),
+    ("caller loses needs: guard", RELEASE, "s3-security", "    needs: guard\n", "",
+     "s3-security: release job must need guard"),
+    ("validate runs always", RELEASE, "validate", FULL, "    if: always()\n",
+     "validate: release job must run for exactly one validation profile"),
+    ("guard loses its environment", RELEASE, "guard", "    environment: release\n", "",
+     "guard: must keep the protected release environment"),
+    ("caller is switched off", RELEASE, "s3-security", FULL, "    if: false\n",
+     "s3-security: release job must run for exactly one validation profile"),
+    ("lane checks out another repository", S3, None, LANE_REF, LANE_REF + "          repository: someone/else\n",
+     "s3-security: checkout may not set repository"),
+    ("lane has no checkout", S3, None, LANE_CHECKOUT, "", "s3-security: must first check out the commit it is given"),
+    ("lane step ends in || true", S3, None, S3_RUN, S3_RUN.rstrip("\n") + " || true\n", HIDDEN),
+    ("quoted if on a lane job", S3, None, S3_LANE, S3_LANE + '    "if": false\n', NOT_YAML),
+    ("quoted secrets on a caller", RELEASE, "s3-security", S3_CALL, S3_CALL + '    "secrets": inherit\n', NOT_YAML),
+    ("flow-mapping permissions on a lane job", S3, None, S3_LANE, S3_LANE + "    permissions: {contents: write}\n", NOT_YAML),
+    ("environment on a lane job", S3, None, S3_LANE, S3_LANE + "    environment: release\n",
+     "s3-security: shared lane job may not set environment"),
+    ("secret in a lane", S3, None, S3_LINT, S3_LINT + "        env:\n          TOKEN: ${{ secrets.X }}\n",
+     "shared lane may only switch literals on inputs.ci: ${{ secrets.X }}"),
+    ("release ref with a suffix", RELEASE, "s3-security", "ref: ${{ inputs.target_ref }}", "ref: ${{ inputs.target_ref }}-x",
+     "s3-security: release lane does not pass the release commit"),
+    ("concurrency in a lane", S3, None, "\njobs:\n", "\nconcurrency:\n  group: ci\n\njobs:\n",
+     "shared lane may not set concurrency"),
+    ("inputs.ref in a lane command", S3, None, S3_RUN, "        run: cargo check ${{ inputs.ref }}\n",
+     "shared lane may only switch literals on inputs.ci: ${{ inputs.ref }}"),
+    ("ci: true from a release caller", RELEASE, "s3-security", "      ci: false\n", "      ci: true\n",
+     "s3-security: release lane must select the release mode with ci: false"),
+]
+# The same weaknesses in another place or spelling.
+VARIANTS = [
+    ("concurrency on a lane job", S3, None, S3_LANE, S3_LANE + "    concurrency: ci\n",
+     "s3-security: shared lane job may not set concurrency"),
+    ("continue-on-error on a lane job", S3, None, S3_LANE, S3_LANE + "    continue-on-error: true\n",
+     "s3-security: shared lane job may not set continue-on-error"),
+    ("strategy on a caller", RELEASE, "s3-security", S3_CALL, S3_CALL + "    strategy:\n      max-parallel: 1\n",
+     "s3-security: calling job may not set strategy"),
+    ("lane job writes", S3, None, S3_LANE, S3_LANE + "    permissions:\n      id-token: write\n",
+     "s3-security: shared lane must not hold write permissions"),
+    ("lane declares secrets", S3, None, "\npermissions:\n",
+     "    secrets:\n      TOKEN:\n        required: true\n\npermissions:\n", "shared lane must not declare secrets"),
+    ("lane loses its ref input", AUDIT, None,
+     "      ref:\n        description: Commit to check out; empty selects the calling event's commit\n"
+     "        type: string\n        default: ''\n", "      ci:\n        type: boolean\n",
+     "shared lane must take the inputs ref"),
+    ("lane checks out late", S3, None, LANE_CHECKOUT, "      - run: cargo check\n" + LANE_CHECKOUT,
+     "s3-security: must first check out the commit it is given"),
+    ("ci switch hides a release failure", S3, None, "' --nextest' || ''", "' --nextest' || ' || true'", HIDDEN),
+    ("ci switch hides a CI failure", S3, None, "' --nextest' || ''", "' --nextest || true' || ''", HIDDEN),
+    ("lane changes the shell", S3, None, S3_LINT, S3_LINT + "        shell: bash {0}\n",
+     "s3-security: verification step may not set shell"),
+    ("a verification step runs always", AUDIT, None, "      - run: python3 scripts/test-dependency-audit.py\n",
+     "      - if: always()\n        run: python3 scripts/test-dependency-audit.py\n", SKIPPED),
+    ("a toolchain input hidden behind env", CI, "router-msrv", "        with:\n          toolchain: 1.97.1\n",
+     "        env:\n          toolchain: 1.97.1\n        with:\n          toolchain: stable\n",
+     "router-msrv: rust-toolchain selects floating toolchain stable"),
+    ("a credential rule satisfied by a comment", CI, "router", "          persist-credentials: false\n",
+     "          persist-credentials: true # persist-credentials: false\n", "checkout must disable persisted credentials"),
+    ("a release matrix toolchain floats", RELEASE, "replay-scoped-positive", "['1.97.1', '1.98.1']", "['1.97.1', stable]",
+     "matrix toolchain values are not numeric releases"),
+    ("a new lane is not required", RELEASE, "validate", "  validate:\n",
+     "  extra:\n" + FULL + "    needs: guard\n    permissions:\n      contents: read\n" + S3_CALL
+     + "    with:\n      ref: ${{ inputs.target_ref }}\n      ci: false\n\n  validate:\n",
+     "validate: does not need validation lane extra"),
+    ("the scoped validator loses a lane", RELEASE, "replay-scoped-validate",
+     "needs: [guard, replay-scoped-integrity, replay-scoped-positive]", "needs: [guard, replay-scoped-positive]",
+     "replay-scoped-validate: does not need validation lane replay-scoped-integrity"),
+    ("the validator is missing", RELEASE, "validate", "  validate:\n", "  validated:\n",
+     "validate: release validation job is missing"),
+    ("the validator reads no results", RELEASE, "validate", "${{ toJSON(needs) }}", "{}", NOT_YAML),
+    ("the validator reads other results", RELEASE, "validate", "toJSON(needs)", "toJSON(needs.guard)",
+     "validate: must read the result of every needed job"),
+    ("the validator may fail", RELEASE, "validate", "    timeout-minutes: 10\n",
+     "    timeout-minutes: 10\n    continue-on-error: true\n", "validate: must not tolerate a failed job"),
+    ("the validator step may fail", RELEASE, "validate", "        env:\n", "        continue-on-error: true\n        env:\n",
+     "validate: must not tolerate a failed step"),
+    ("the validator step may be skipped", RELEASE, "validate", "        env:\n", "        if: false\n        env:\n",
+     "validate: step may not set if"),
+    ("the validator gains an environment", RELEASE, "validate", "    timeout-minutes: 10\n",
+     "    timeout-minutes: 10\n    environment: release\n", "validate may not set environment"),
+    ("the bundle does not wait for validation", RELEASE, "release-bundle", "      - validate\n", "",
+     "release-bundle: must need validate"),
+    ("the publisher does not wait for validation", RELEASE, "release", "      - validate\n", "", "release: must need validate"),
+    ("guard changes environment", RELEASE, "guard", "environment: release", "environment: preview",
+     "guard: must keep the protected release environment"),
+    ("guard becomes conditional", RELEASE, "guard", "    environment: release\n", "    environment: release\n    if: always()\n",
+     "guard may not set if"),
+    ("a guard step may be skipped", RELEASE, "guard", "      - id: git-auth\n", "      - id: git-auth\n        if: false\n",
+     "guard: step may not set if"),
+    ("guard stops comparing HEAD with main", RELEASE, "guard",
+     '          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"\n', "",
+     GUARD_CHANGED),
+    ("guard tolerates another commit", RELEASE, "guard", 'test "${GITHUB_SHA}" = "${TARGET_REF}"',
+     'test "${GITHUB_SHA}" = "${TARGET_REF}" || true', GUARD_CHANGED),
+    ("release gains a trigger", RELEASE, None, "on:\n  workflow_dispatch:\n", "on:\n  push:\n  workflow_dispatch:\n",
+     "release must have workflow_dispatch as its only trigger"),
+    ("release sets a default shell", RELEASE, None, "\njobs:\n", "\ndefaults:\n  run:\n    shell: bash {0}\n\njobs:\n",
+     "release workflow may not set defaults"),
+    ("inline release lane checks out main", RELEASE, "router", RELEASE_REF, "          ref: main\n",
+     "router: must check out the commit it is given"),
+    ("release bundle checks out another repository", RELEASE, "release-bundle", RELEASE_REF,
+     RELEASE_REF + "          repository: someone/else\n", "release-bundle: checkout may not set repository"),
+    ("inline release lane has no checkout", RELEASE, "ai-provider-matrix",
+     f"      - uses: {CHECKOUT}\n        with:\n          persist-credentials: false\n{RELEASE_REF}", "",
+     "ai-provider-matrix: must first check out the commit it is given"),
+    ("inline release lane hides a failure", RELEASE, "router", ROUTER_TEST, ROUTER_TEST.rstrip("\n") + " || true\n", HIDDEN),
+    ("inline release lane may be skipped", RELEASE, "router", "      - name: Verify router lanes\n",
+     "      - name: Verify router lanes\n        if: false\n", SKIPPED),
+    ("inline release lane gains an environment", RELEASE, "router", "    needs: guard\n",
+     "    needs: guard\n    environment: release\n", "router: release lane may not set environment"),
+    ("a matrix value hides a failure", RELEASE, "orm-security-portable", "authorized_page_context_binding\n",
+     "authorized_page_context_binding || true\n", "orm-security-portable: matrix value is not plain text"),
+    ("the shared PostgreSQL action hides a failure", POSTGRES_ACTION, None,
+     "        set -euo pipefail\n", "        set -uo pipefail\n", HIDDEN),
+    ("the shared PostgreSQL step may fail", POSTGRES_ACTION, None, "      shell: bash\n",
+     "      shell: bash\n      continue-on-error: true\n", "local action: must not tolerate a failed step"),
+    ("the PostgreSQL lane is bounded less", RELEASE, "owned-postgres-complete", "timeout-minutes: 120", "timeout-minutes: 350",
+     "owned PostgreSQL caller must use the shared action"),
+    ("a workflow has no jobs", ".github/workflows/fuzz.yml", None, "\njobs:\n", "\nwork:\n", "workflow has no jobs"),
+]
+# Every bypass in the review of PR #1502, and the same weaknesses elsewhere.
+SECOND_REVIEW = [
+    # Commands that bash and the checker could read differently.
+    ("a comment swallows a tolerated failure", TLS, None, TLS_RUN,
+     "        run: |\n          # note \\\n          scripts/check-ai-provider-tls.sh all || true\n", HIDDEN),
+    ("a comment swallows an early exit", TLS, None, TLS_RUN,
+     "        run: |\n          # note \\\n          exit 0\n          scripts/check-ai-provider-tls.sh all\n", HIDDEN),
+    ("an inline lane uses an expression as a command", RELEASE, "router", ROUTER_TEST,
+     ROUTER_TEST.rstrip("\n") + " ${{ '|| true' }}\n", "router: verification command uses an unreviewed expression"),
+    # The guard.
+    ("guard exits early", RELEASE, "guard", PROOF_START, "          exit 0\n" + PROOF_START, GUARD_CHANGED),
+    ("guard tolerates failures", RELEASE, "guard", PROOF_START, "          set +e\n" + PROOF_START, GUARD_CHANGED),
+    ("a guard proof never runs", RELEASE, "guard", PROOF_START,
+     "          if false; then\n  " + PROOF_START + "          fi\n", GUARD_CHANGED),
+    ("guard assumes the protection", RELEASE, "guard", PROOF_START, "          protection=true\n" + PROOF_START, GUARD_CHANGED),
+    ("guard trusts the event commit", RELEASE, "guard", "          TARGET_REF: ${{ inputs.target_ref }}\n",
+     "          TARGET_REF: ${{ github.sha }}\n", GUARD_CHANGED),
+    ("guard accepts any release ID", RELEASE, "guard", '          [[ "${RELEASE_ID}" =~ ', '          : [[ "${RELEASE_ID}" =~ ',
+     GUARD_CHANGED),
+    ("guard skips the scoped approval", RELEASE, "guard",
+     '              python3 scripts/check-release-approval.py "${RELEASE_APPROVAL}"\n', "", GUARD_CHANGED),
+    ("guard gains a step", RELEASE, "guard", "      - id: git-auth\n", "      - run: 'true'\n      - id: git-auth\n", GUARD_CHANGED),
+    ("guard has no checkout", RELEASE, "guard",
+     f"      - uses: {CHECKOUT}\n        with:\n          persist-credentials: false\n{RELEASE_REF}          fetch-depth: 0\n", "",
+     "guard: must first check out the commit it is given"),
+    # Environment variables.
+    ("BASH_ENV in a lane workflow", TLS, None, "\nenv:\n", "\nenv:\n  BASH_ENV: scripts/x.sh\n",
+     "shared lane: may not set the variable BASH_ENV; reviewed names are in LANE_ENV in scripts/check-workflow-supply-chain.py"),
+    ("BASH_ENV in a lane job", TLS, None, "    timeout-minutes: 45\n", "    timeout-minutes: 45\n    env:\n      BASH_ENV: scripts/x.sh\n",
+     "ai-provider-tls: may not set the variable BASH_ENV"),
+    ("BASH_ENV in a lane step", TLS, None, TLS_RUN, "        env:\n          BASH_ENV: scripts/x.sh\n" + TLS_RUN,
+     "ai-provider-tls: may not set the variable BASH_ENV"),
+    ("BASH_ENV before a lane command", TLS, None, "run: scripts/check", "run: BASH_ENV=scripts/x.sh scripts/check", HIDDEN),
+    ("a test runner in a lane", TLS, None, "\nenv:\n", "\nenv:\n  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: 'true'\n",
+     "may not set the variable CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"),
+    ("computed variables in a lane", TLS, None, TLS_RUN, "        env: computed\n" + TLS_RUN, "env must list its variables"),
+    ("BASH_ENV in the release workflow", RELEASE, None, "\nenv:\n", "\nenv:\n  BASH_ENV: scripts/x.sh\n",
+     "release workflow: may not set the variable BASH_ENV"),
+    ("PATH in an inline release lane", RELEASE, "ai-harnesses", "    env:\n", "    env:\n      PATH: /tmp\n",
+     "ai-harnesses: may not set the variable PATH"),
+    ("BASH_ENV in an inline release step", RELEASE, "ai-graphql-naming", "        env:\n", "        env:\n          BASH_ENV: scripts/x.sh\n",
+     "ai-graphql-naming: may not set the variable BASH_ENV"),
+    ("BASH_ENV in the validator", RELEASE, "validate", "        env:\n", "        env:\n          BASH_ENV: scripts/x.sh\n",
+     "validate: may not set the variable BASH_ENV; reviewed names are in RELEASE_STEP_ENV in"),
+    ("BASH_ENV in the bundle job", RELEASE, "release-bundle", "        env:\n", "        env:\n          BASH_ENV: scripts/x.sh\n",
+     "release-bundle: may not set the variable BASH_ENV"),
+    ("BASH_ENV in a local action", POSTGRES_ACTION, None, "      env:\n", "      env:\n        BASH_ENV: scripts/x.sh\n",
+     "local action: may not set the variable BASH_ENV"),
+    # What the lanes without a qualified counterpart run.
+    ("AI SQL Server parity runs SQLite", ".github/workflows/lane-ai-mssql-parity.yml", None, "lanes.sh ai-mssql\n", "lanes.sh ai-sqlite\n",
+     "ai-mssql-parity: " + NOT_RUN + "scripts/run-owned-database-lanes.sh ai-mssql"),
+    ("backend contracts lose mssql-rustls", CONTRACTS, None,
+     "mssql mssql-rustls; do\n            cargo ${{", "mssql; do\n            cargo ${{", "orm-backend-contracts: " + NOT_RUN),
+    ("the audit runs only its own tests", AUDIT, None, "run: python3 scripts/check-dependency-audit.py",
+     "run: python3 scripts/test-dependency-audit.py", "dependency-audit: " + NOT_RUN + "python3 scripts/check-dependency-audit.py"),
+    ("schema export is only named", ".github/workflows/lane-schema-export.yml", None, "run: scripts/check-schema-export.sh",
+     "run: echo scripts/check-schema-export.sh", "schema-export: " + NOT_RUN + "scripts/check-schema-export.sh (LANE_COMMANDS in"),
+    ("AI harnesses lose their suite", RELEASE, "ai-harnesses", "          cargo test -p graphql-orm-ai-harnesses --locked\n", "",
+     "ai-harnesses: " + NOT_RUN),
+    ("AI harnesses lose PascalCase", RELEASE, "ai-harnesses", "GRAPHQL_ORM_FIELD_CASE: PascalCase", "GRAPHQL_ORM_FIELD_CASE: camelCase",
+     "ai-harnesses: full release validation does not test PascalCase names"),
+    ("provider TLS checks one stack", TLS, None, "check-ai-provider-tls.sh all", "check-ai-provider-tls.sh ring",
+     "ai-provider-tls: " + NOT_RUN),
+    ("the PostgreSQL family is commented out", POSTGRES_ACTION, None, "        scripts/run-owned-database-lanes.sh postgres\n",
+     "        # scripts/run-owned-database-lanes.sh postgres\n", "owned-postgres-complete: " + NOT_RUN),
+    ("the legacy PostgreSQL family is gone", POSTGRES_ACTION, None, "        scripts/run-owned-database-lanes.sh postgres-legacy\n", "",
+     "owned-postgres-complete: " + NOT_RUN),
+    ("case features lose a target", CASES, None, " --test node_ids", "", "orm-case-features: " + NOT_RUN),
+    ("case features lose snake_case", CASES, None, "      GRAPHQL_ORM_FIELD_CASE: snake_case\n", "",
+     "orm-case-features: full release validation does not test snake_case names"),
+    ("SQLite features lose change-journal", SQLITE, None, "sqlite,change-journal", "sqlite", "orm-sqlite-features: " + NOT_RUN),
+    ("SQLite features lose PascalCase", SQLITE, None, "          GRAPHQL_ORM_ARGUMENT_CASE: PascalCase\n", "",
+     "orm-sqlite-features: full release validation does not test PascalCase names"),
+    ("an added lane is removed", RELEASE, "ai-provider-tls", "  ai-provider-tls:\n", "  other-lane:\n",
+     "release validation lane is missing: ai-provider-tls"),
+    # Local actions.
+    ("a lane uses an unreviewed local action", TLS, None, TLS_RUN, "        uses: ./tools/anything\n",
+     "ai-provider-tls: uses an unreviewed local action: ./tools/anything; reviewed ones are in LOCAL_ACTIONS in"),
+    ("CI uses an unreviewed action directory", CI, "orm", "./.github/actions/ci-rust-test-tools", "./.github/actions/other",
+     "orm: uses an unreviewed local action: ./.github/actions/other"),
+    ("a local action uses an unreviewed one", POSTGRES_ACTION, None, "./.github/actions/reclaim-runner-disk", "./tools/anything",
+     "uses an unreviewed local action: ./tools/anything"),
+    ("the disk action changes its script", DISK_ACTION, None, "        df -h /\n", "        df -h /\n        exit 0\n",
+     "setup script differs from the reviewed one"),
+    ("the test tools change their script", TOOLS_ACTION, None, "nextest='cargo-nextest-0.9.152'", "nextest='cargo-nextest-0.9.1'",
+     "setup script differs from the reviewed one"),
+    ("the disk action may fail", DISK_ACTION, None, "    - shell: bash\n", "    - shell: bash\n      continue-on-error: true\n",
+     "local action: must not tolerate a failed step"),
+    ("the test tools may be skipped", TOOLS_ACTION, None, "    - shell: bash\n", "    - shell: bash\n      if: false\n", SKIPPED),
+    ("a local action runs a program", DISK_ACTION, None, "  using: composite\n", "  using: node24\n", "local action must be composite"),
+    ("a local action has another entry point", DISK_ACTION, None, "  using: composite\n", "  using: composite\n  main: x.js\n",
+     "local action may not set main"),
+    # The publisher's own steps.
+    ("the publisher skips the bundle identity", RELEASE, "release", IDENTITY, IDENTITY + "        if: false\n", "release: step may not set if"),
+    ("the publisher skips the checksums", RELEASE, "release", CHECKSUMS, CHECKSUMS + "        if: false\n", "release: step may not set if"),
+    ("the publisher tolerates a wrong checksum", RELEASE, "release", SUMS, SUMS.rstrip("\n") + " || true\n", PUBLISHER_CHANGED),
+    ("the publisher stops before the checksums", RELEASE, "release", SUMS, "          exit 0\n" + SUMS, PUBLISHER_CHANGED),
+    ("the publisher expects any digest", RELEASE, "release", "EXPECTED_CHECKSUMS_SHA256: ${{ needs.release-bundle.outputs.checksums-sha256 }}",
+     "EXPECTED_CHECKSUMS_SHA256: ${{ needs.release-bundle.outputs.artifact-digest }}", PUBLISHER_CHANGED),
+    ("the publisher downloads another artifact", RELEASE, "release", "          merge-multiple: true\n",
+     "          merge-multiple: true\n          pattern: other\n", PUBLISHER_CHANGED),
+    ("the publisher changes verified files", RELEASE, "release", "      - name: Attest release assets\n",
+     "      - run: touch release-dist/extra\n      - name: Attest release assets\n", PUBLISHER_CHANGED),
+    ("the publisher changes attested files", RELEASE, "release", "      - name: Create annotated release tags\n",
+     "      - run: touch release-dist/extra\n      - name: Create annotated release tags\n", PUBLISHER_CHANGED),
+    ("the publisher changes its shell", RELEASE, "release", CHECKSUMS, CHECKSUMS + "        shell: bash {0}\n", "release: step may not set shell"),
+    ("the publisher sets job variables", RELEASE, "release", "    timeout-minutes: 30\n",
+     "    timeout-minutes: 30\n    env:\n      RELEASE_ID: other\n", "release: publisher may not set env"),
+    ("the publisher runs something else before its steps", RELEASE, "release",
+     f"      - uses: {CHECKOUT}\n        with:\n          persist-credentials: false\n{RELEASE_REF}          fetch-depth: 0\n",
+     "      - run: touch extra\n", "release: must first check out the commit it is given"),
+    ("the scoped publisher skips the checksums", RELEASE, "release-scoped", CHECKSUMS, CHECKSUMS + "        if: false\n",
+     "release-scoped: step may not set if"),
+    ("the scoped publisher tolerates a wrong checksum", RELEASE, "release-scoped", SUMS, SUMS.rstrip("\n") + " || true\n",
+     "release-scoped: steps differ from the reviewed bundle verification"),
+    ("a lane becomes a publisher", RELEASE, "router", "    needs: guard\n", "    needs: guard\n    permissions:\n      contents: write\n",
+     "router: job with write permissions has no reviewed steps"),
+    ("the bundle skips its checksums", RELEASE, "release-bundle", "      - name: Create checksums\n",
+     "      - name: Create checksums\n        if: false\n", "release-bundle: step may not set if"),
+    # Names that GitHub reads without regard to case.
+    ("an upper-case toolchain input", CI, "router-msrv", "          toolchain: 1.97.1\n",
+     "          toolchain: 1.97.1\n          Toolchain: nightly\n", "router-msrv: rust-toolchain selects floating toolchain nightly"),
+    ("an upper-case toolchain action", CI, "router", f"uses: {TOOLCHAIN}", "uses: DTolnay/rust-toolchain@" + "a" * 40 + " # x",
+     "router: rust-toolchain ref " + "a" * 40 + " selects no reviewed toolchain"),
+    ("a nightly matrix entry", RELEASE, "replay-scoped-positive", MATRIX, MATRIX + "        include:\n          - toolchain: nightly\n",
+     "matrix toolchain values are not numeric releases"),
+    ("an upper-case nightly matrix entry", RELEASE, "replay-scoped-positive", MATRIX,
+     MATRIX + "        include:\n          - Toolchain: nightly\n", "matrix toolchain values are not numeric releases"),
+    ("a computed matrix entry", RELEASE, "replay-scoped-positive", MATRIX, MATRIX + "        include: ${{ fromJSON(vars.X) }}\n",
+     "matrix toolchain values are not numeric releases"),
+    ("an upper-case checkout action", CI, "router", f"uses: {CHECKOUT}\n        with:\n          persist-credentials: false\n",
+     f"uses: {CHECKOUT.replace('actions/', 'Actions/')}\n", "checkout must disable persisted credentials"),
+    ("an upper-case checkout input", CI, "router", "          persist-credentials: false\n",
+     "          persist-credentials: false\n          Persist-Credentials: true\n",
+     "router: input name must be lower-case: Persist-Credentials"),
+    ("CI: true from a release caller", RELEASE, "s3-security", "      ci: false\n", "      ci: false\n      CI: true\n",
+     "s3-security: input name must be lower-case: CI"),
+    # The check itself.
+    ("CI stops running the check", CI, "workspace-integrity", "          python3 scripts/check-workflow-supply-chain.py\n", "",
+     "ci.yml: workspace-integrity: must run python3 scripts/check-workflow-supply-chain.py"),
+    ("CI stops running the tests of the check", CI, "workspace-integrity", "          python3 scripts/test-workflow-supply-chain.py\n", "",
+     "ci.yml: workspace-integrity: must run python3 scripts/test-workflow-supply-chain.py"),
+    ("release stops running the check", RELEASE, "workspace-integrity", "          python3 scripts/check-workflow-supply-chain.py\n", "",
+     "release.yml: workspace-integrity: must run python3 scripts/check-workflow-supply-chain.py"),
+    ("CI tolerates a failed check", CI, "workspace-integrity", "python3 scripts/check-release-state.py\n",
+     "python3 scripts/check-release-state.py || true\n", "workspace-integrity: " + HIDDEN),
+    ("CI skips the check", CI, "workspace-integrity", "      - name: Check Git-only release metadata\n",
+     "      - name: Check Git-only release metadata\n        if: false\n", "workspace-integrity: " + SKIPPED),
+    ("CI skips the whole job", CI, "workspace-integrity", "    if: github.event_name != 'schedule'\n", "    if: false\n",
+     "workspace-integrity: must run and pass for every change"),
+    ("CI tolerates the whole job", CI, "workspace-integrity", "    timeout-minutes: 45\n",
+     "    timeout-minutes: 45\n    continue-on-error: true\n", "workspace-integrity: must run and pass for every change"),
+]
+# The third review: constructs, values and steps that the rules above still let through.
+THIRD_REVIEW = [
+    ("an empty loop skips a lane", TLS, None, TLS_RUN,
+     "        run: |\n          for x in  ; do\n          scripts/check-ai-provider-tls.sh all\n          done\n", HIDDEN),
+    ("an open expansion holds a lane as text", TLS, None, TLS_RUN,
+     "        run: |\n          echo ${x:-\n          scripts/check-ai-provider-tls.sh all\n          echo a}\n", HIDDEN),
+    ("printf replaces PATH", TLS, None, TLS_RUN,
+     "        run: |\n          printf -v PATH '%s' \"$PWD/scripts/fake:$PATH\"\n          scripts/check-ai-provider-tls.sh all\n", HIDDEN),
+    ("ANSI-C quoting hides an operator", TLS, None, TLS_RUN,
+     "        run: scripts/check-ai-provider-tls.sh all $'\\'' || true \\'\n", HIDDEN),
+    ("a lane unsets its naming", CASES, None, "      - run: cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked "
+     "--no-default-features --features sqlite --test write_assurance_contracts",
+     "      - run: |\n          unset GRAPHQL_ORM_FIELD_CASE\n          cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked "
+     "--no-default-features --features sqlite --test write_assurance_contracts", HIDDEN),
+    ("rustdoc skips the doctests", TLS, None, "\nenv:\n", "\nenv:\n  RUSTDOCFLAGS: --no-run\n",
+     "shared lane: RUSTDOCFLAGS may only deny lints: --no-run"),
+    ("rustdoc skips the doctests of a release", RELEASE, None, "\nenv:\n", "\nenv:\n  RUSTDOCFLAGS: -D warnings --test-runtool true\n",
+     "release workflow: RUSTDOCFLAGS may only deny lints: -D warnings --test-runtool true"),
+    ("rustdoc loses its flags", TLS, None, "\nenv:\n", "\nenv:\n  RUSTDOCFLAGS:\n", "shared lane: RUSTDOCFLAGS may only deny lints"),
+    ("a release caller leaves the mode open", RELEASE, "s3-security", "      ci: false\n", "",
+     "s3-security: release lane must select the release mode with ci: false"),
+    ("the scoped publisher pushes another ref", RELEASE, "release-scoped", "git push --atomic origin ",
+     "git push --atomic origin HEAD:refs/heads/x ", SCOPED_FINAL),
+    ("the scoped publisher verifies no tag", RELEASE, "release-scoped", "            --verify-tag \\\n", "", SCOPED_FINAL),
+    ("the scoped publisher uploads another file", RELEASE, "release-scoped", "            target/scoped-dist/*\n",
+     "            target/scoped-dist/* README.md\n", SCOPED_FINAL),
+    ("the scoped publisher calls the API", RELEASE, "release-scoped", "          prerelease_flag=()\n",
+     "          gh api -X DELETE repos/x\n          prerelease_flag=()\n", SCOPED_FINAL),
+    ("the scoped publisher uses the other directory", RELEASE, "release-scoped", "            target/scoped-dist/*\n",
+     "            release-dist/*\n", SCOPED_FINAL),
+    ("the scoped tag step gains a variable", RELEASE, "release-scoped",
+     "          RELEASE_ID: ${{ inputs.release_id }}\n        run: |\n          set -euo pipefail\n          git config user.name",
+     "          RELEASE_ID: ${{ inputs.release_id }}\n          GH_TOKEN: ${{ github.token }}\n        run: |\n"
+     "          set -euo pipefail\n          git config user.name", SCOPED_FINAL),
+]
+# Issue #1539: zero-test filters, bundle/scoped/runner/CI checker gaps and standalone fixtures.
+ISSUE_1539 = [
+    # Item 1: filtered cargo test and nextest --no-tests.
+    ("CI runs a bare filtered cargo test", CI, "orm-backends",
+     'cargo nextest run -p graphql-orm --locked --no-default-features --features "$backend" --test compile_ui chrono_fields_require_explicit_orm_support',
+     'cargo test -p graphql-orm --locked --no-default-features --features "$backend" --test compile_ui chrono_fields_require_explicit_orm_support',
+     "orm-backends: " + FILTERED_TEST_MSG),
+    ("release runs a bare filtered cargo test", RELEASE, "orm-backends",
+     "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation",
+     "cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation",
+     "orm-backends: " + FILTERED_TEST_MSG),
+    ("SQLite lane runs bare replay_positive cargo test", SQLITE, None,
+     "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib replay_positive",
+     "cargo test -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib replay_positive",
+     "orm-sqlite-features: " + FILTERED_TEST_MSG),
+    ("backend contracts lane runs bare chrono cargo test", CONTRACTS, None,
+     "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql,chrono --lib chrono",
+     "cargo test -p graphql-orm --locked --no-default-features --features mssql,chrono --lib chrono",
+     "orm-backend-contracts: " + FILTERED_TEST_MSG),
+    ("shared lane release branch runs bare filtered cargo test", CASES, None,
+     "${{ inputs.ci && 'cargo nextest run' || 'scripts/run-filtered-cargo-test.sh' }} -p graphql-orm --locked --no-default-features --features sqlite --test compile_ui record_version_ui",
+     "cargo ${{ inputs.ci && 'nextest run' || 'test' }} -p graphql-orm --locked --no-default-features --features sqlite --test compile_ui record_version_ui",
+     "orm-case-features: " + FILTERED_TEST_MSG),
+    ("cargo test filters after --", RELEASE, "router", ROUTER_TEST,
+     "          cargo test -p graphql-orm-router-protocol --locked -- protocol_test\n",
+     "router: " + FILTERED_TEST_MSG),
+    ("cargo test uses --skip after --", RELEASE, "router", ROUTER_TEST,
+     "          cargo test -p graphql-orm-router-protocol --locked -- --skip slow\n",
+     "router: " + FILTERED_TEST_MSG),
+    ("cargo test with global flag before subcommand", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: cargo --locked test -p graphql-orm-router-protocol --lib foo\n",
+     "router: " + CARGO_SUBCMD_MSG),
+    ("cargo t alias with filter in CI", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: cargo t -p graphql-orm-router-protocol --lib foo\n",
+     "router: " + CARGO_SUBCMD_MSG),
+    ("cargo t alias with filter in a shared lane", SQLITE, None,
+     "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib replay_positive",
+     "cargo t -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib replay_positive",
+     "orm-sqlite-features: " + CARGO_SUBCMD_MSG),
+    ("cargo test --timings hides a filter", SQLITE, None,
+     "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib replay_positive",
+     "cargo test --timings replay_positive -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib",
+     "orm-sqlite-features: " + FILTERED_TEST_MSG),
+    ("cargo nextest r alias weakens --no-tests", CI, "orm-backends",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "cargo nextest r --no-tests pass -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "orm-backends: cargo nextest must invoke `run` directly"),
+    ("cargo nextest global flag hides --no-tests", CI, "orm-backends",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "cargo nextest --no-pager run --no-tests pass -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "orm-backends: cargo nextest must invoke `run` directly"),
+    ("time wrapper hides bare filtered cargo test", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: time cargo test -p graphql-orm-router-protocol --lib foo\n",
+     "router: " + FILTERED_TEST_MSG),
+    ("timeout wrapper hides bare filtered cargo test", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: timeout 60 cargo test -p graphql-orm-router-protocol --lib foo\n",
+     "router: " + FILTERED_TEST_MSG),
+    ("command wrapper hides bare filtered cargo test", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: command cargo test -p graphql-orm-router-protocol --lib foo\n",
+     "router: " + FILTERED_TEST_MSG),
+    ("env -u wrapper hides bare filtered cargo test", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: env -u FOO cargo test -p graphql-orm-router-protocol --lib foo\n",
+     "router: " + FILTERED_TEST_MSG),
+    ("bash -c hides bare filtered cargo test", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     '      - run: bash -c "cargo test -p graphql-orm-router-protocol --lib foo"\n',
+     "router: workflow step may not run an indirect shell command"),
+    ("echo to GITHUB_ENV sets NEXTEST_NO_TESTS", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     '      - run: echo NEXTEST_NO_TESTS=pass >> "$GITHUB_ENV"\n',
+     "router: workflow step may not write GITHUB_ENV"),
+    ("declare -x sets NEXTEST_NO_TESTS", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: declare -x NEXTEST_NO_TESTS=pass\n",
+     "router: may not set the variable NEXTEST_NO_TESTS"),
+    ("quoted <<EOF does not skip following cargo test", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     '      - run: |\n          echo "<<EOF"\n          cargo test -p graphql-orm-router-protocol --lib foo\n',
+     "router: " + FILTERED_TEST_MSG),
+    ("CI --ignored run reverts to bare cargo test", CI, "orm-backends",
+     "scripts/run-filtered-cargo-test.sh --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test runtime_strings -- --ignored --test-threads=1",
+     "cargo test --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test runtime_strings -- --ignored --test-threads=1",
+     "orm-backends: " + FILTERED_TEST_MSG),
+    ("release --ignored run reverts to bare cargo test", RELEASE, "orm-backends",
+     "scripts/run-filtered-cargo-test.sh -p graphql-orm --no-default-features --features postgres --test grouped_aggregates_postgres",
+     "cargo test -p graphql-orm --no-default-features --features postgres --test grouped_aggregates_postgres",
+     "orm-backends: " + FILTERED_TEST_MSG),
+    ("sqlserver-security release --ignored run reverts to bare cargo test", MSSQL, None,
+     "${{ inputs.ci && 'cargo nextest run --profile ci-mssql' || 'scripts/run-filtered-cargo-test.sh' }}",
+     "cargo ${{ inputs.ci && 'nextest run --profile ci-mssql' || 'test' }}",
+     "sqlserver-security: " + FILTERED_TEST_MSG),
+    ("owned database script reverts filtered test to bare cargo test", OWNED_DB_SCRIPT, None,
+     "  scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres,change-journal \\\n"
+     "    --lib catalog_read_cancellation",
+     "  cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal \\\n"
+     "    --lib catalog_read_cancellation",
+     OWNED_DB_SCRIPT + ": " + FILTERED_TEST_MSG),
+    ("owned database script reverts --ignored test to bare cargo test", OWNED_DB_SCRIPT, None,
+     "  scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres \\\n"
+     "    --test static_related_filter -- --ignored --test-threads=1",
+     "  cargo test -p graphql-orm --locked --no-default-features --features postgres \\\n"
+     "    --test static_related_filter -- --ignored --test-threads=1",
+     OWNED_DB_SCRIPT + ": " + FILTERED_TEST_MSG),
+    ("AI provider script reverts filtered test to bare cargo test", AI_LANES_SCRIPT, None,
+     '    scripts/run-filtered-cargo-test.sh -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib "$@" "${filter}"',
+     '    cargo test -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib "$@" "${filter}"',
+     AI_LANES_SCRIPT + ": " + FILTERED_TEST_MSG),
+    ("self-checking security script drops nonzero pass assertion", "scripts/run-security-test-targets.sh", None,
+     "^test result: ok\\. [1-9][0-9]* passed;",
+     "^test result: ok\\.",
+     "self-checking test runner is missing required check"),
+    ("self-checking S3 script drops --no-tests fail", "scripts/run-owned-s3-security-tests.sh", None,
+     "--no-tests fail",
+     "--no-tests pass",
+     "self-checking test runner is missing required check"),
+    ("nextest weakens --no-tests to pass", CI, "orm-backends",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "cargo nextest run --no-tests pass -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "orm-backends: cargo nextest run must not weaken --no-tests"),
+    ("nextest weakens --no-tests=warn", CI, "orm-backends",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "cargo nextest run --no-tests=warn -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "orm-backends: cargo nextest run must not weaken --no-tests"),
+    ("CI sets NEXTEST_NO_TESTS in workflow env", CI, None, "\nenv:\n", "\nenv:\n  NEXTEST_NO_TESTS: pass\n",
+     "CI workflow: may not set the variable NEXTEST_NO_TESTS; reviewed names are in CI_ENV"),
+    ("CI sets NEXTEST_NO_TESTS inline", CI, "orm-backends",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "NEXTEST_NO_TESTS=pass cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "orm-backends: may not set the variable NEXTEST_NO_TESTS"),
+    # Minor 4: newly pinned filtered lane command cannot be replaced.
+    ("SQLite lane replaces spatial_field_ui with cargo --version", SQLITE, None,
+     "${{ inputs.ci && 'cargo nextest run' || 'scripts/run-filtered-cargo-test.sh' }} -p graphql-orm --locked --features sqlite,spatial --test compile_ui spatial_field_ui::",
+     "cargo --version",
+     "orm-sqlite-features: " + NOT_RUN + "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --features sqlite,spatial --test compile_ui spatial_field_ui::"),
+    # Item 2a: bundle jobs step lists and job keys.
+    ("release-bundle sets container", RELEASE, "release-bundle", "    runs-on: ubuntu-latest\n",
+     "    runs-on: ubuntu-latest\n    container: rust@sha256:" + "a" * 64 + "\n",
+     "release-bundle: bundle may not set container"),
+    ("release-bundle sets defaults", RELEASE, "release-bundle", "    runs-on: ubuntu-latest\n",
+     "    runs-on: ubuntu-latest\n    defaults:\n      run:\n        shell: bash {0}\n",
+     "release-bundle: bundle may not set defaults"),
+    ("release-scoped-bundle sets container", RELEASE, "release-scoped-bundle", "    runs-on: ubuntu-latest\n",
+     "    runs-on: ubuntu-latest\n    container: rust@sha256:" + "a" * 64 + "\n",
+     "release-scoped-bundle: bundle may not set container"),
+    ("release-scoped-bundle sets defaults", RELEASE, "release-scoped-bundle", "    runs-on: ubuntu-latest\n",
+     "    runs-on: ubuntu-latest\n    defaults:\n      run:\n        shell: bash {0}\n",
+     "release-scoped-bundle: bundle may not set defaults"),
+    ("release-bundle restores a cache", RELEASE, "release-bundle", "      - name: Create checksums\n",
+     f"      - uses: {CACHE}\n      - name: Create checksums\n",
+     "release-bundle: " + BUNDLE_CHANGED),
+    ("release-bundle alters Create checksums", RELEASE, "release-bundle", "          sha256sum -- * > SHA256SUMS\n",
+     "          touch SHA256SUMS\n", "release-bundle: " + BUNDLE_CHANGED),
+    ("release-bundle alters outputs", RELEASE, "release-bundle",
+     "      checksums-sha256: ${{ steps.checksums.outputs.sha256 }}\n",
+     "      checksums-sha256: fixed\n",
+     "release-bundle: bundle outputs differ"),
+    ("release-bundle alters fetch-depth", RELEASE, "release-bundle",
+     "          fetch-depth: 0\n",
+     "          fetch-depth: 1\n",
+     "release-bundle: bundle checkout must set fetch-depth: 0"),
+    ("release-bundle widens read permissions", RELEASE, "release-bundle",
+     "    permissions:\n      contents: read\n",
+     "    permissions:\n      contents: read\n      actions: read\n",
+     "release-bundle: bundle job permissions must be contents: read only"),
+    ("release-scoped-bundle alters evidence step", RELEASE, "release-scoped-bundle",
+     "          python3 scripts/replay_release.py bundle",
+     "          echo scripts/replay_release.py bundle",
+     "release-scoped-bundle: " + BUNDLE_CHANGED),
+    ("release concurrency allows cancel-in-progress", RELEASE, None,
+     "  cancel-in-progress: false\n",
+     "  cancel-in-progress: true\n",
+     "release concurrency must set cancel-in-progress: false"),
+    # Item 2b: replay-scoped-integrity commands and replay-scoped-validate script.
+    ("replay-scoped-integrity drops its command", RELEASE, "replay-scoped-integrity",
+     "        run: python3 scripts/run-replay-release-positive.py metadata --output target/release-evidence/replay-scoped-integrity\n",
+     "        run: echo ok\n",
+     "replay-scoped-integrity: scoped release validation does not run"),
+    ("replay-scoped-positive drops its command", RELEASE, "replay-scoped-positive",
+     '        run: python3 scripts/run-replay-release-positive.py "${REPLAY_TOOLCHAIN}" --output "target/release-evidence/replay-scoped-${REPLAY_TOOLCHAIN}"\n',
+     "        run: echo ok\n",
+     "replay-scoped-positive: scoped release validation does not run"),
+    ("replay-scoped-validate weakens result check", RELEASE, "replay-scoped-validate",
+     "any(lane['result'] != 'success' for lane in lanes.values())",
+     "any(lane['result'] == 'failure' for lane in lanes.values())",
+     SCOPED_VALIDATE_CHANGED),
+    ("replay-scoped-validate drops a required gate from expected", RELEASE, "replay-scoped-validate",
+     "expected = {'guard', 'replay-scoped-integrity', 'replay-scoped-positive'}",
+     "expected = {'guard', 'replay-scoped-positive'}",
+     SCOPED_VALIDATE_CHANGED),
+    ("replay-scoped-validate alters bundle check", RELEASE, "replay-scoped-validate",
+     "python3 scripts/replay_release.py bundle",
+     "echo scripts/replay_release.py bundle",
+     SCOPED_VALIDATE_CHANGED),
+    # Item 2c: reject self-hosted runs-on labels.
+    ("CI job uses self-hosted runner", CI, "router", "    runs-on: ubuntu-latest\n", "    runs-on: self-hosted\n",
+     "router: " + RUNNER_MSG),
+    ("CI job uses self-hosted runner list", CI, "router", "    runs-on: ubuntu-latest\n",
+     "    runs-on: [self-hosted, linux]\n", "router: " + RUNNER_MSG),
+    ("release job uses self-hosted runner", RELEASE, "router", "    runs-on: ubuntu-latest\n",
+     "    runs-on: self-hosted\n", "router: " + RUNNER_MSG),
+    ("shared lane uses custom runner label", S3, None, "    runs-on: ubuntu-latest\n",
+     "    runs-on: custom-runner\n", "s3-security: " + RUNNER_MSG),
+    ("workflow job uses runner group mapping", ".github/workflows/fuzz.yml", "bearer-fuzz",
+     "    runs-on: ubuntu-latest\n", "    runs-on:\n      group: self-hosted-pool\n",
+     "bearer-fuzz: " + RUNNER_MSG),
+    # Item 2d & Minor 3 / Nits: ci.yml env allowlist, defaults, workspace-integrity keys, and exact triggers.
+    ("CI sets BASH_ENV at workflow level", CI, None, "\nenv:\n", "\nenv:\n  BASH_ENV: scripts/x.sh\n",
+     "CI workflow: may not set the variable BASH_ENV; reviewed names are in CI_ENV"),
+    ("CI sets SHELLOPTS at workflow level", CI, None, "\nenv:\n", "\nenv:\n  SHELLOPTS: noexec\n",
+     "CI workflow: may not set the variable SHELLOPTS; reviewed names are in CI_ENV"),
+    ("CI sets PYTHONPATH at workflow level", CI, None, "\nenv:\n", "\nenv:\n  PYTHONPATH: /tmp\n",
+     "CI workflow: may not set the variable PYTHONPATH; reviewed names are in CI_ENV"),
+    ("CI sets BASH_ENV at job level", CI, "orm", "    timeout-minutes: 70\n",
+     "    timeout-minutes: 70\n    env:\n      BASH_ENV: scripts/x.sh\n",
+     "orm: may not set the variable BASH_ENV; reviewed names are in CI_ENV"),
+    ("CI sets PATH at job level", CI, "orm", "    timeout-minutes: 70\n",
+     "    timeout-minutes: 70\n    env:\n      PATH: /tmp\n",
+     "orm: may not set the variable PATH; reviewed names are in CI_ENV"),
+    ("CI sets BASH_ENV at step level", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n        env:\n          BASH_ENV: scripts/x.sh\n",
+     "router: may not set the variable BASH_ENV; reviewed names are in CI_ENV"),
+    ("CI sets LD_PRELOAD at step level", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n        env:\n          LD_PRELOAD: /tmp/x.so\n",
+     "router: may not set the variable LD_PRELOAD; reviewed names are in CI_ENV"),
+    ("CI sets BASH_ENV inline", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: BASH_ENV=scripts/x.sh cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "router: may not set the variable BASH_ENV"),
+    ("CI sets SHELLOPTS inline", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: SHELLOPTS=noexec cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "router: may not set the variable SHELLOPTS"),
+    ("CI sets workflow-level defaults", CI, None, "\njobs:\n",
+     "\ndefaults:\n  run:\n    shell: bash {0}\n\njobs:\n",
+     "CI workflow may not set defaults"),
+    ("CI sets job-level defaults", CI, "workspace-integrity", "    timeout-minutes: 45\n",
+     "    timeout-minutes: 45\n    defaults:\n      run:\n        shell: bash {0}\n",
+     "workspace-integrity: job may not set defaults"),
+    ("CI workspace-integrity sets container", CI, "workspace-integrity", "    timeout-minutes: 45\n",
+     "    timeout-minutes: 45\n    container: rust@sha256:" + "a" * 64 + "\n",
+     "workspace-integrity may not set container"),
+    ("CI workspace-integrity sets needs", CI, "workspace-integrity", "    timeout-minutes: 45\n",
+     "    timeout-minutes: 45\n    needs: owned-postgres-complete\n",
+     "workspace-integrity may not set needs"),
+    ("CI removes pull_request trigger", CI, None, "  pull_request:\n", "", CI_TRIGGERS_MSG),
+    ("CI narrows pull_request trigger with paths", CI, None, "  pull_request:\n",
+     "  pull_request:\n    paths:\n      - README.md\n", CI_TRIGGERS_MSG),
+    ("CI adds pull_request_target trigger", CI, None, "  pull_request:\n",
+     "  pull_request:\n  pull_request_target:\n", CI_TRIGGERS_MSG),
+    ("CI drops push trigger", CI, None, "  push:\n    branches:\n      - main\n", "", CI_TRIGGERS_MSG),
+    # Item 3: standalone-fixtures shared lane commands.
+    ("standalone-fixtures drops backup adapter check", STANDALONE, None,
+     "        run: bash scripts/check-backup-backend-fixture.sh\n",
+     "        run: echo ok\n",
+     "standalone-fixtures: " + NOT_RUN + "bash scripts/check-backup-backend-fixture.sh"),
+    ("standalone-fixtures drops AI backup preflight test", STANDALONE, None,
+     "          cargo test --manifest-path crates/graphql-orm/tests/fixtures/ai-backup-preflight/Cargo.toml --target-dir target/fixtures --locked\n",
+     "",
+     "standalone-fixtures: " + NOT_RUN + "cargo test --manifest-path crates/graphql-orm/tests/fixtures/ai-backup-preflight/Cargo.toml"),
+    ("standalone-fixtures drops skill examples", STANDALONE, None,
+     "        run: cargo test --manifest-path skills/verify/Cargo.toml --target-dir target/fixtures --locked\n",
+     "        run: echo ok\n",
+     "standalone-fixtures: " + NOT_RUN + "cargo test --manifest-path skills/verify/Cargo.toml"),
+]
+
+
+class MutationTests(unittest.TestCase):
+    """Each weakening of the release gate is reported, and nothing else needs to be."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory(prefix="workflow-mutations-")
+        cls.root = Path(cls.directory.name)
+        copied = [".github", "crates/graphql-orm-router/fuzz/run.sh", "crates/graphql-orm-storage/tests/samba/run.sh"]
+        copied += [str(p.relative_to(ROOT)) for p in sorted((ROOT / "scripts").glob("*.sh"))]
+        for name in copied:
+            source, target = ROOT / name, cls.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(source, target) if source.is_dir() else shutil.copy2(source, target)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def messages(self):
+        fail = supply_chain.Failures()
+        supply_chain.check_workflows(self.root, fail)
+        return fail.messages
+
+    def assertMutationReported(self, file, job, old, new, message):
+        path = self.root / file
+        original = path.read_text()
+        section = supply_chain.jobs(original)[job] if job else original
+        self.assertIn(old, section, "the mutation no longer applies")
+        path.write_text(original.replace(section, section.replace(old, new, 1), 1))
+        try:
+            messages = self.messages()
+        finally:
+            path.write_text(original)
+        self.assertTrue(any(message in found for found in messages), f"expected {message!r} in {messages}")
+
+    def test_unchanged_workflows_pass(self):
+        self.assertEqual(self.messages(), [])
+
+    def test_mutations_are_reported(self):
+        for label, file, job, old, new, message in (
+                REVIEW_CAUGHT + REVIEW_MISSED + VARIANTS + SECOND_REVIEW + THIRD_REVIEW + ISSUE_1539):
+            with self.subTest(label):
+                self.assertMutationReported(file, job, old, new, message)
+
+    def test_validate_must_need_every_lane(self):
+        validate = supply_chain.jobs((ROOT / RELEASE).read_text())["validate"]
+        lanes = supply_chain.needs(workflow_yaml.parse((ROOT / RELEASE).read_text())["jobs"]["validate"])
+        self.assertGreater(len(lanes), 20)
+        for lane in lanes:
+            with self.subTest(lane):
+                message = ("validate: release job must need guard" if lane == "guard"
+                           else f"validate: does not need validation lane {lane}")
+                self.assertIn(f"      - {lane}\n", validate)
+                self.assertMutationReported(RELEASE, "validate", f"      - {lane}\n", "", message)
+
+    def test_every_guard_line_is_required(self):
+        guard = supply_chain.jobs((ROOT / RELEASE).read_text())["guard"]
+        script = guard[guard.index(PROOF_START):].splitlines()
+        self.assertGreater(len(script), 20)
+        for line in filter(str.strip, script):
+            with self.subTest(line):
+                self.assertMutationReported(RELEASE, "guard", line + "\n", "", GUARD_CHANGED)
+
+    def test_the_guard_keeps_its_proofs(self):
+        # Written out, so that changing the workflow and the literal together fails.
+        guard = workflow_yaml.parse((ROOT / RELEASE).read_text())["jobs"]["guard"]
+        script = guard["steps"][-1]["run"].splitlines()
+        for proof in [
+            "set -euo pipefail",
+            'test "$protection" = true',
+            '[[ "${RELEASE_ID}" =~ ^workspace-[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}\\.[0-9]+$ ]]',
+            'test "${GITHUB_REF}" = refs/heads/main',
+            'test "${GITHUB_SHA}" = "${TARGET_REF}"',
+            "git fetch origin main --tags --force",
+            'test "$(git rev-parse HEAD)" = "${TARGET_REF}"',
+            'test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"',
+            'if git show-ref --verify --quiet "refs/tags/${RELEASE_ID}"; then',
+            '  python3 scripts/check-release-approval.py "${ROUTER_APPROVAL}"',
+            '    python3 scripts/check-release-approval.py "${RELEASE_APPROVAL}"',
+        ]:
+            with self.subTest(proof):
+                self.assertIn(proof, script)
+
+    def test_every_named_lane_command_is_required(self):
+        for lane, commands in supply_chain.LANE_COMMANDS.items():
+            self.assertTrue(commands, lane)
+            for command in commands:
+                with self.subTest(lane=lane, command=command), unittest.mock.patch.dict(
+                        supply_chain.LANE_COMMANDS, {lane: [command + " --changed"]}):
+                    self.assertTrue(any(f"{lane}: {NOT_RUN}{command} --changed" in found for found in self.messages()))
+
+    def test_a_changed_setup_script_reports_its_new_digest(self):
+        script = workflow_yaml.parse((ROOT / DISK_ACTION).read_text())["runs"]["steps"][0]["run"]
+        digest = hashlib.sha256((script + "exit 0\n").encode()).hexdigest()
+        path = self.root / DISK_ACTION
+        original = path.read_text()
+        path.write_text(original.rstrip("\n") + "\n        exit 0\n")
+        try:
+            self.assertTrue(any(f"LOCAL_ACTIONS in scripts/check-workflow-supply-chain.py to {digest}" in found
+                                for found in self.messages()))
+        finally:
+            path.write_text(original)
+
+    def test_a_missing_local_action_is_reported(self):
+        path = self.root / DISK_ACTION
+        moved = path.with_name("action.yaml")
+        path.rename(moved)
+        try:
+            self.assertIn(f"{DISK_ACTION}: reviewed local action is missing", self.messages())
+        finally:
+            moved.rename(path)
+
+    def test_validate_script_rejects_every_unsuccessful_result(self):
+        step = workflow_yaml.parse((ROOT / RELEASE).read_text())["jobs"]["validate"]["steps"][0]
+        for result, status in [("success", 0), ("failure", 1), ("cancelled", 1), ("skipped", 1)]:
+            results = {"guard": {"result": "success"}, "s3-security": {"result": result}}
+            run = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True,
+                                 env={**os.environ, "LANE_RESULTS": json.dumps(results)})
+            with self.subTest(result):
+                self.assertEqual(run.returncode, status, run.stderr)
+
+    def test_replay_scoped_validate_script_rejects_every_unsuccessful_result(self):
+        step = workflow_yaml.parse((ROOT / RELEASE).read_text())["jobs"]["replay-scoped-validate"]["steps"][1]
+        base = {"guard": {"result": "success"}, "replay-scoped-integrity": {"result": "success"},
+                "replay-scoped-positive": {"result": "success"}}
+        for label, results, status in [
+            ("all success", base, 0),
+            ("integrity failure", {**base, "replay-scoped-integrity": {"result": "failure"}}, 1),
+            ("positive skipped", {**base, "replay-scoped-positive": {"result": "skipped"}}, 1),
+            ("positive cancelled", {**base, "replay-scoped-positive": {"result": "cancelled"}}, 1),
+            ("missing lane", {"guard": {"result": "success"}, "replay-scoped-positive": {"result": "success"}}, 1),
+        ]:
+            run = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True,
+                                 env={**os.environ, "LANE_RESULTS": json.dumps(results)})
+            with self.subTest(label):
+                self.assertEqual(run.returncode, status, run.stderr)
+
+    def test_every_scoped_lane_command_is_required(self):
+        for lane, commands in supply_chain.SCOPED_LANE_COMMANDS.items():
+            self.assertTrue(commands, lane)
+            for command in commands:
+                with self.subTest(lane=lane, command=command), unittest.mock.patch.dict(
+                        supply_chain.SCOPED_LANE_COMMANDS, {lane: [command + " --changed"]}):
+                    self.assertTrue(any(f"{lane}: scoped release validation does not run {command} --changed"
+                                        in found for found in self.messages()))
+
+    def test_a_changed_filtered_test_wrapper_reports_its_new_digest(self):
+        path = self.root / supply_chain.FILTERED_TEST_SCRIPT
+        original = path.read_bytes()
+        modified = original + b"# altered\n"
+        digest = hashlib.sha256(modified).hexdigest()
+        path.write_bytes(modified)
+        try:
+            self.assertTrue(any(f"FILTERED_TEST_SCRIPT_SHA256 in scripts/check-workflow-supply-chain.py to {digest}"
+                                in found for found in self.messages()))
+        finally:
+            path.write_bytes(original)
+
+    def test_filtered_cargo_test_wrapper_fails_on_zero_tests(self):
+        wrapper = ROOT / supply_chain.FILTERED_TEST_SCRIPT
+        with tempfile.TemporaryDirectory(prefix="filtered-cargo-test-") as directory:
+            binary = Path(directory) / "bin"
+            binary.mkdir()
+            cargo = binary / "cargo"
+            cargo.write_text('#!/bin/bash\nprintf "%b" "${STUB_OUT:-}"\nexit "${STUB_EXIT:-0}"\n')
+            cargo.chmod(0o755)
+            base_env = {**os.environ, "PATH": str(binary) + ":" + os.environ["PATH"]}
+            empty = subprocess.run([str(wrapper)], capture_output=True, env=base_env)
+            self.assertEqual(empty.returncode, 2)
+            for label, output, exit_code, expected in [
+                ("zero passed", "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out\n", "0", 1),
+                ("zero passed with ignored", "running 1 test\ntest a ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored\n", "0", 1),
+                ("no summary line", "   Compiling example v0.1.0\n", "0", 1),
+                ("one passed", "running 1 test\ntest a ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored\n", "0", 0),
+                ("ansi colored summary", "\\033[32mtest result: ok. 2 passed; 0 failed; 0 ignored\\033[0m\n", "0", 0),
+                ("ansi charset reset summary", "\\033[32m\\033(Btest result: ok. 2 passed; 0 failed; 0 ignored\\033[0m\n", "0", 0),
+                ("cargo failure propagates", "test result: ok. 1 passed; 0 failed;\n", "101", 101),
+            ]:
+                with self.subTest(label):
+                    run = subprocess.run([str(wrapper), "-p", "example", "--lib", "foo"],
+                                         capture_output=True, text=True,
+                                         env={**base_env, "STUB_OUT": output, "STUB_EXIT": exit_code})
+                    self.assertEqual(run.returncode, expected, run.stderr)
+
+    def test_owned_database_lanes_fail_on_zero_tests(self):
+        # With a stub cargo that reports 0 passed tests, every owned-database lane
+        # containing a filtered or --ignored command must exit non-zero.
+        with tempfile.TemporaryDirectory(prefix="zero-test-lanes-") as directory:
+            binary = Path(directory) / "bin"
+            binary.mkdir()
+            cargo = binary / "cargo"
+            cargo.write_text('#!/bin/bash\n'
+                             'printf "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 900 filtered out\\n"\n')
+            cargo.chmod(0o755)
+            env = {**os.environ, "PATH": str(binary) + ":" + os.environ["PATH"]}
+            for variable in ("DATABASE_URL", "TEST_DATABASE_URL", "MSSQL_TEST_DATABASE_URL"):
+                env.pop(variable, None)
+            for lane in ("postgres", "postgres-legacy", "mssql", "ai-postgres", "ai-mssql",
+                         "ai-sqlite", "sqlite", "migration-journal", "dependent-deletes",
+                         "index-introspection", "unique-index-preflight", "bulk-refusals",
+                         "postgres-table-case", "time-host-fields", "ordinary-write",
+                         "mssql-typed-parameters"):
+                with self.subTest(lane=lane):
+                    run = subprocess.run(["bash", "scripts/run-owned-database-lanes.sh", lane],
+                                         cwd=ROOT, env=env, capture_output=True, text=True)
+                    self.assertNotEqual(run.returncode, 0, f"{lane} unexpectedly passed with 0 tests")
+            ai_run = subprocess.run(["bash", "scripts/check-ai-provider-lanes.sh", "test", "provider-codex-app-server"],
+                                    cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertNotEqual(ai_run.returncode, 0, "check-ai-provider-lanes.sh unexpectedly passed with 0 tests")
+
+    def test_commands_that_can_hide_a_failure(self):
+        for script in ["cargo test || true", "cargo test ||\n  true", "cargo test \\\n  || :", "cargo test; true",
+                       "cargo test && echo ok", "cargo test | tee log", "cargo test &", "! cargo test",
+                       "if cargo test; then echo ok; fi", "set +e\ncargo test", "trap 'exit 0' EXIT", "exit 0", "true",
+                       "echo $(cargo test)", 'echo "$(cargo test)"', "echo `cargo test`", "export X=$(cargo test)",
+                       "bash -c 'cargo test || true'", "eval cargo test", "cargo test > /dev/null", "(cargo test)",
+                       "cat <<EOF\nEOF", "python3 - scripts/a.py", "echo 'open", "A=b",
+                       # Bash ends a comment at its newline, whatever comes before it.
+                       "# note \\\nscripts/lane.sh all || true", "# note \\\nexit 0\nscripts/lane.sh all",
+                       "  # note \\\nexit 0", "# one\n# two \\\nexit 0", "cargo test # note \\\nexit 0",
+                       "cargo test \\\n# note \\\nexit 0",
+                       # An escaped backslash does not continue the line.
+                       "echo a\\\\\nexit 0\nscripts/lane.sh all", "scripts/lane.sh all \\\\\n || true", "cargo test \\",
+                       "cargo te\\\nst || true", "scripts/lane.sh all |\\\n| true",
+                       # Bash starts a comment only at the start of a word.
+                       "scripts/lane.sh all#x || true", "scripts/lane.sh all#x; true", "cargo test a#b & true",
+                       "BASH_ENV=scripts/x.sh scripts/lane.sh", "PATH=/tmp cargo test", "CARGO_BUILD_JOBS=1 LD_PRELOAD=x cargo test",
+                       # Loops, expansions and quoting that skip or rewrite what follows.
+                       "for x in  ; do\nscripts/lane.sh all\ndone", "for x in ; do\nscripts/lane.sh all\ndone", "for x in a  ; do\ndone",
+                       "echo ${x:-\nscripts/lane.sh all\necho a}", "echo ${x:-a}", "echo $[\nscripts/lane.sh all\necho ]",
+                       "scripts/lane.sh all $'\\'' || true \\'",
+                       "printf -v PATH '%s' \"$PWD/scripts/fake:$PATH\"\ncargo test", 'printf "-v" PATH x', "printf '-v' PATH x",
+                       "printf {-v,PATH} x", "for x in -v; do\nprintf $x PATH a\ndone", "printf ''-v PATH x",
+                       "unset GRAPHQL_ORM_FIELD_CASE", "unset -f cargo", "unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER PATH",
+                       "RUSTDOCFLAGS=--no-run cargo test", 'RUSTDOCFLAGS="-D warnings --test-runtool true" cargo test',
+                       "RUSTDOCFLAGS= cargo doc", 'RUSTDOCFLAGS="$X" cargo doc']:
+            with self.subTest(script):
+                self.assertIsNotNone(supply_chain.command_problem(script))
+        for script in ["cargo test -p a -- --ignored", 'RUSTDOCFLAGS="-D warnings" cargo doc', "bash scripts/a.sh x \\\n  y",
+                       'for backend in postgres mssql; do\n  cargo check --features "$backend"\ndone',
+                       "# a || comment\ncargo check", "# note \\\ncargo check", "cargo che\\\nck", "scripts/lane.sh a#x",
+                       "unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+                       'RUSTDOCFLAGS="-D warnings -D rustdoc::broken_intra_doc_links" cargo doc', 'echo "${a}$b"',
+                       "set -euo pipefail\nvalue=$(scripts/a.sh --list)\n"
+                       "printf 'value=%s\\n' \"${value}\" >> \"${GITHUB_OUTPUT}\""]:
+            with self.subTest(script):
+                self.assertIsNone(supply_chain.command_problem(script))
+
+
+class WorkflowYamlTests(unittest.TestCase):
+    def test_reads_the_subset(self):
+        self.assertEqual(workflow_yaml.parse(
+            "# comment\non:\n  push:\n\njobs:\n  a:\n    needs: [b, 'c d'] # why\n    if: \"x\"\n    steps:\n"
+            "      - uses: ./x # v1\n        with:\n          key: it's\n      - run: |\n          one\n\n            two\n"
+            "      - run: >-\n          one\n          two\n      - plain\n"),
+            {"on": {"push": None}, "jobs": {"a": {
+                "needs": ["b", "c d"], "if": "x",
+                "steps": [{"uses": "./x", "with": {"key": "it's"}}, {"run": "one\n\n  two\n"}, {"run": "one two"}, "plain"]}}})
+
+    def test_rejects_every_other_spelling(self):
+        for text in ['"a": b', "'a': b", "a : b", "? a", "a: {b: c}", "{a: b}", "a: &x b", "a: *x", "a: !!str b", "<<: b",
+                     "a: b\na: c", "a:\n   b: c", "a:\n    b: c", "a:\n- b", "a: b\n  c", "a: b: c", "a:\tb", "a: b\r\nc: d",
+                     "a: b\x85c: d", "a: b\u2028c: d", "---\na: b", "a: b\n---\nc: d", "- a", "a", "", "a: # c\n  b: c", "a: ",
+                     'a: "b\\n"', 'a: "b', "a: 'b' c", "a: [b, [c]]", "a: [b: c]", "a: [b #c]", "a: [b]c]", "a:\n b: c", "a:\n  - b\n    c", "a:\n  - b: c\n   d: e", "a: [b,]", "a: [b", "a: |2\n  b",
+                     "a: |\n   b\n  c", "a: >\n  b\n    c", "a: >\n  b\n\n  c", "a: @b", "a: -", "a:  b", "a: |+\n  b\n\n", "a: >+\n  b", "a: |\n  b\n     \n  c", "a: |\n  b\n \n  c",
+                     "a: b\x00", "a: b\x1b", "a: b\x7f", "a: b\x9f", "a: |\n  b\x08", "a:\n  - b\n  c: d",
+                     "a:\n  b: c\n d: e", "\ufeffa: b", "a: b\n ${{ insert }}: c"]:
+            with self.subTest(text), self.assertRaises(workflow_yaml.WorkflowSyntaxError):
+                workflow_yaml.parse(text)
+
+    def test_agrees_with_a_complete_yaml_reader(self):
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("PyYAML is not installed")
+
+        def normal(node):
+            if isinstance(node, dict):
+                return {key: normal(value) for key, value in node.items()}
+            return [normal(value) for value in node] if isinstance(node, list) else node or None
+
+        for file in sorted((ROOT / ".github").rglob("*.yml")):
+            if file.parent.name == "workflows" or file.name == "action.yml":
+                with self.subTest(file.name):
+                    text = file.read_text()
+                    self.assertEqual(normal(workflow_yaml.parse(text)), normal(yaml.load(text, yaml.BaseLoader)))
 
 
 if __name__ == "__main__":

@@ -3,12 +3,21 @@ title: "graphql-orm-ai-harnesses"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # `graphql-orm-ai-harnesses`
+
+Version 0.9.1 replaces tight timeouts and short polling windows in
+`graphql-orm-ai-harnesses` unit and Unix process-group tests (#1542; test-only
+change, no API or runtime behavior change).
+[Migration guide](MIGRATION.md#090-to-091-replace-tight-timeouts-and-short-polling-windows-in-tests-1542).
+
+Version 0.9.0 adds the opt-in `postgres-hybrid-tls` pass-through feature for
+hybrid post-quantum TLS with PostgreSQL (refs #1467).
+[Migration guide](MIGRATION.md#090-opt-in-hybrid-post-quantum-tls-for-postgresql-1467).
 
 Version 0.8.0 adopts published `agql-auth` `v0.29.0` (commit
 `b2083ad02642e9b338e85f71cb56ae620e4d716d`, with `pqc` off by default)
@@ -112,6 +121,7 @@ feature required by `graphql-orm-ai`:
 
 - `sqlite` (default)
 - `postgres`
+- `postgres-hybrid-tls` (opt-in; forwards `graphql-orm-ai/postgres-hybrid-tls` for [hybrid post-quantum TLS](../../docs/reference/graphql-orm/backends.md#opting-in-on-postgresql); mutually exclusive with `postgres`)
 - `mssql` (forwards `graphql-orm-ai/mssql`, using `tiberius/native-tls`)
 - `mssql-rustls` (opt-in; forwards `graphql-orm-ai/mssql-rustls`, using `tiberius/rustls` with `ring` and without `native-tls`, OpenSSL, or `aws-lc-sys`; mutually exclusive with `mssql`)
 

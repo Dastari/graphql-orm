@@ -17,9 +17,19 @@ pub enum RuntimeLinkBackupError {
     /// A join relation's target collection is not in the schema.
     UnknownEndpoint(CollectionId),
     /// A link column names a key field its endpoint collection does not have.
-    UnknownKeyField { table: String, column: String },
+    UnknownKeyField {
+        /// Link table that holds the column.
+        table: String,
+        /// Link column whose key field is missing.
+        column: String,
+    },
     /// A link column's key kind has no portable backup representation.
-    UnsupportedKeyKind { table: String, column: String },
+    UnsupportedKeyKind {
+        /// Link table that holds the column.
+        table: String,
+        /// Link column whose key kind is unsupported.
+        column: String,
+    },
 }
 impl fmt::Display for RuntimeLinkBackupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

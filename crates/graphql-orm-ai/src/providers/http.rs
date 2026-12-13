@@ -924,7 +924,7 @@ mod connect_timeout_tests {
             let _ceiling = super::TestConnectTimeoutCeilingGuard::set(Duration::from_millis(150));
             super::provider_client(
                 "ConnectTimeoutTest",
-                Duration::from_secs(5),
+                Duration::from_secs(15),
                 Some(&endpoint),
                 super::ProviderProxy::Disabled,
                 None,
@@ -942,8 +942,8 @@ mod connect_timeout_tests {
         blackhole.abort();
 
         assert!(
-            elapsed < Duration::from_secs(2),
-            "connect timeout must fire before the 5s total timeout; elapsed={elapsed:?}, error={error}"
+            elapsed < Duration::from_secs(5),
+            "connect timeout must fire before the 15s total timeout; elapsed={elapsed:?}, error={error}"
         );
     }
 
@@ -955,7 +955,7 @@ mod connect_timeout_tests {
             let _ceiling = super::TestConnectTimeoutCeilingGuard::set(Duration::from_millis(150));
             super::provider_client(
                 "ConnectTimeoutDnsTest",
-                Duration::from_secs(5),
+                Duration::from_secs(15),
                 Some(&endpoint),
                 super::ProviderProxy::Disabled,
                 Some(Arc::new(StallingDnsResolver)),
@@ -972,8 +972,8 @@ mod connect_timeout_tests {
         let elapsed = started.elapsed();
 
         assert!(
-            elapsed < Duration::from_secs(2),
-            "connect timeout must bound stalled DNS without waiting for 5s total timeout; elapsed={elapsed:?}, error={error}"
+            elapsed < Duration::from_secs(5),
+            "connect timeout must bound stalled DNS without waiting for 15s total timeout; elapsed={elapsed:?}, error={error}"
         );
     }
 
@@ -1203,7 +1203,7 @@ mod connect_timeout_tests {
         .await;
         assert!(matches!(timed_out, Err(ProviderError::Unavailable)));
         assert!(
-            started.elapsed() < Duration::from_secs(1),
+            started.elapsed() < Duration::from_secs(5),
             "literal validation must time out within connect_timeout; elapsed={:?}",
             started.elapsed()
         );

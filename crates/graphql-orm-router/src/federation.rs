@@ -29,6 +29,7 @@ use hive_router::{
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use crate::document_limits::DocumentSchema;
 use crate::node_lookup::{NodeLookup, NodeLookupConfig, node_candidate, node_implementers_parsed};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -161,6 +162,8 @@ pub(crate) struct ActiveGraph {
     /// Each subgraph's own `@requiresScopes` declarations, which composition
     /// merges into one list of alternatives.
     pub(crate) scope_requirements: Arc<SubgraphScopeRequirements>,
+    /// How far operations can expand against this graph.
+    pub(crate) document_schema: Arc<DocumentSchema>,
 }
 
 #[cfg(test)]
@@ -300,6 +303,8 @@ pub(crate) fn build_active_graph_with_options(
             details: error.to_string(),
         })?;
 
+    let document_schema = Arc::new(DocumentSchema::new(&hive.planner));
+
     Ok(Arc::new(ActiveGraph {
         version,
         fingerprint,
@@ -308,6 +313,7 @@ pub(crate) fn build_active_graph_with_options(
         hive: Arc::new(hive),
         node_lookup: node_lookup_graph,
         scope_requirements: Arc::new(composed.scope_requirements),
+        document_schema,
     }))
 }
 
@@ -457,9 +463,42 @@ fn adapt_composed_supergraph(
         }
     }
 
+    add_union_join_types(&mut document);
     add_authorization_security_links(&mut document)?;
 
     Ok(document)
+}
+
+/// Names the subgraphs that define each union. The composer names them only on
+/// the members, and the planner finds no path to a field that returns a union
+/// in a subgraph without `@join__type`.
+fn add_union_join_types(
+    document: &mut hive_router::graphql_tools::static_graphql::schema::Document,
+) {
+    for definition in &mut document.definitions {
+        let Definition::TypeDefinition(TypeDefinition::Union(union)) = definition else {
+            continue;
+        };
+        let graphs_of = |name: &str| {
+            union
+                .directives
+                .iter()
+                .filter(|directive| directive.name == name)
+                .filter_map(|directive| directive_enum_argument(directive, "graph"))
+                .collect::<BTreeSet<_>>()
+        };
+        let missing = graphs_of("join__unionMember")
+            .difference(&graphs_of("join__type"))
+            .cloned()
+            .collect::<Vec<_>>();
+        for graph in missing {
+            union.directives.push(Directive {
+                position: Default::default(),
+                name: "join__type".to_owned(),
+                arguments: vec![("graph".to_owned(), Value::Enum(graph))],
+            });
+        }
+    }
 }
 
 fn add_authorization_security_links(
@@ -770,6 +809,45 @@ mod tests {
         assert!(graph.supergraph_sdl.contains("type Query @join__type"));
         assert!(graph.supergraph_sdl.contains("type Mutation @join__type"));
         assert!(graph.warnings.is_empty());
+    }
+
+    #[test]
+    fn composed_graph_plans_fields_that_return_unions() {
+        let search = r#"
+            extend schema @link(url: "https://specs.apollo.dev/federation/v2.7", import: ["@key"])
+            type Query { found: Found, all: [Found!]! }
+            union Found = Book | Author
+            type Book @key(fields: "id") { id: ID!, title: String }
+            type Author { name: String }
+        "#;
+        let library = r#"
+            extend schema @link(url: "https://specs.apollo.dev/federation/v2.7", import: ["@key"])
+            type Query { newest: Found }
+            union Found = Book | Film
+            type Book @key(fields: "id") { id: ID!, pages: Int }
+            type Film { length: Int }
+        "#;
+        let input = |name, sdl| CandidateSubgraph::new(name, "http://127.0.0.1:4101/graphql", sdl);
+
+        let graph = build_active_graph(&[input("search", search)], 1).unwrap();
+        for operation in [
+            "{ found { __typename } }",
+            "{ found { ... on Book { id title } ... on Author { name } } }",
+            "{ all { __typename ... on Author { name } } }",
+        ] {
+            assert_plan_builds(&graph, operation);
+        }
+
+        let inputs = [input("search", search), input("library", library)];
+        let graph = build_active_graph(&inputs, 1).unwrap();
+        for operation in [
+            "{ found { ... on Book { title pages } ... on Author { name } } }",
+            "{ newest { ... on Book { title pages } ... on Film { length } } }",
+        ] {
+            assert_plan_builds(&graph, operation);
+        }
+        let union = &graph.hive.planner.supergraph().definitions["Found"];
+        assert_eq!(union.subgraphs(), ["LIBRARY", "SEARCH"]);
     }
 
     #[test]

@@ -37,10 +37,17 @@ pub use traits::{
 pub trait ReadProjection<B: OrmBackend = DefaultBackend>:
     FromSqlRow<B> + Clone + Send + Sync + 'static
 {
+    /// The entity this projection is a subset of; it names the table and supplies the
+    /// default sort, read policies and field metadata.
     type Entity: Entity;
+    /// The entity's generated filter type accepted by projection queries.
     type Filter: DatabaseFilter + Clone + Send + Sync + 'static;
+    /// The entity's generated ordering type accepted by projection queries.
     type Order: DatabaseOrderBy;
 
+    /// Entries of the `SELECT` list, in the order the row decoder reads them. They are
+    /// spliced into the statement as given and are not quoted here; generated code
+    /// supplies them.
     const COLUMNS: &'static [&'static str];
     /// Rust field identities selected by this projection, in decode order.
     const FIELD_NAMES: &'static [&'static str] = &[];
@@ -89,11 +96,16 @@ pub(crate) use pagination::{
     scan_budget_exhausted, slice_matching_candidates,
 };
 
-pub(crate) use keyset::keyset_sql_value;
+#[cfg(feature = "postgres")]
+pub(super) use keyset::UNUSABLE_KEYSET_VALUE;
 pub use keyset::{
     KeysetDirection, KeysetNulls, KeysetOrderColumn, render_keyset_after, render_keyset_before,
 };
-pub(super) use keyset::{ResolvedKeysetTerm, render_keyset_bound_terms};
+pub(super) use keyset::{
+    KeysetRowReader, ResolvedKeysetTerm, apply_mssql_collations, bind_entity_keyset_cursor,
+    mssql_collation_lookup, native_nulls_last, null_in_not_null_column, readable_cursor_values,
+    render_keyset_bound_terms, unreached_null_predicate,
+};
 
 pub use filter_sql::{
     FuzzyMatcher, MatchResult, contains_like_pattern, count_placeholders, count_placeholders_for,

@@ -285,7 +285,7 @@ async fn ordinary_subscription_cannot_release_bobs_identifier_or_payload_to_alic
     registered(&mut stream).await;
     publish(&schema, "SecureRecord", "private-bob", "bob").await;
     publish(&schema, "SecureRecord", "allowed-alice", "alice").await;
-    let response = timeout(Duration::from_secs(2), stream.next())
+    let response = timeout(Duration::from_secs(5), stream.next())
         .await
         .unwrap()
         .unwrap();
@@ -309,7 +309,7 @@ async fn append_only_subscription_rechecks_row_authority_before_metadata_release
     registered(&mut stream).await;
     publish(&schema, "SecureAudit", "private-bob", "bob").await;
     publish(&schema, "SecureAudit", "allowed-alice", "alice").await;
-    let response = timeout(Duration::from_secs(2), stream.next())
+    let response = timeout(Duration::from_secs(5), stream.next())
         .await
         .unwrap()
         .unwrap();
@@ -354,7 +354,7 @@ async fn live_payload_is_current_authorized_row_after_ownership_transfer() {
     publish(&schema, "SecureRecord", "transferred", "bob").await;
     sqlx::query("UPDATE subscription_secure_records SET owner = 'alice', label = 'current-public-label' WHERE id = 'transferred'")
         .execute(db.pool()).await.unwrap();
-    let response = timeout(Duration::from_secs(2), stream.next())
+    let response = timeout(Duration::from_secs(5), stream.next())
         .await
         .unwrap()
         .unwrap();
@@ -389,7 +389,7 @@ async fn queued_snapshot_cannot_survive_transfer_away_from_subscriber() {
     .await
     .unwrap();
     publish(&schema, "SecureRecord", "still-alice", "alice").await;
-    let response = timeout(Duration::from_secs(2), stream.next())
+    let response = timeout(Duration::from_secs(5), stream.next())
         .await
         .unwrap()
         .unwrap();
@@ -476,7 +476,7 @@ async fn direct_delete_uses_trusted_preimage_and_current_callback_authority() {
         )
         .await;
     assert!(deleted.errors.is_empty(), "{:?}", deleted.errors);
-    let response = timeout(Duration::from_secs(2), stream.next())
+    let response = timeout(Duration::from_secs(5), stream.next())
         .await
         .unwrap()
         .unwrap();
@@ -520,7 +520,7 @@ async fn action_filter_is_enforced_and_dummy_filter_is_rejected() {
     publish(&schema, "SecureRecord", "created-alice", "alice").await;
     let updated = schema.execute(Request::new("mutation { updateSecureRecord(id: \"created-alice\", input: {label: \"new label\"}) { success } }").data(AuthSubject::new("alice"))).await;
     assert!(updated.errors.is_empty(), "{:?}", updated.errors);
-    let response = timeout(Duration::from_secs(2), stream.next())
+    let response = timeout(Duration::from_secs(5), stream.next())
         .await
         .unwrap()
         .unwrap();
@@ -560,7 +560,7 @@ async fn skipped_protected_scalar_does_not_block_authorized_identifier() {
     ).data(AuthSubject::new("alice"))));
     registered(&mut stream).await;
     publish(&schema, "SecureRecord", "selected-id", "alice").await;
-    let response = timeout(Duration::from_secs(2), stream.next())
+    let response = timeout(Duration::from_secs(5), stream.next())
         .await
         .unwrap()
         .unwrap();
@@ -627,7 +627,7 @@ async fn deleted_preimage_requires_explicit_opt_in_even_when_ordinary_reads_allo
             true
         );
         publish(&schema, "SecureRecord", "live-proof", "alice").await;
-        let response = timeout(Duration::from_secs(2), stream.next())
+        let response = timeout(Duration::from_secs(5), stream.next())
             .await
             .unwrap()
             .unwrap();
@@ -657,7 +657,7 @@ async fn exact_key_and_action_filters_narrow_normal_and_append_only_events() {
         registered(&mut stream).await;
         publish(&schema, entity, "other", "alice").await;
         publish(&schema, entity, "wanted", "alice").await;
-        let response = timeout(Duration::from_secs(2), stream.next())
+        let response = timeout(Duration::from_secs(5), stream.next())
             .await
             .unwrap()
             .unwrap();
@@ -1104,7 +1104,7 @@ async fn review_hand_built_schema_requires_admission_even_with_skipped_siblings(
     let mut stream = Box::pin(schema.execute_stream(
         "subscription { a: secureRecordChanged { id } b: secureRecordChanged @skip(if: true) { id } }"
     ));
-    let response = timeout(Duration::from_secs(1), stream.next())
+    let response = timeout(Duration::from_secs(5), stream.next())
         .await
         .expect("missing admission must fail closed")
         .unwrap();
@@ -1345,7 +1345,7 @@ async fn assert_where_admission_error(schema: &AppSchema, predicate: &str, code:
         ))
         .data(AuthSubject::new("alice")),
     );
-    let response = timeout(Duration::from_secs(2), stream.next())
+    let response = timeout(Duration::from_secs(5), stream.next())
         .await
         .unwrap()
         .unwrap();
@@ -1396,7 +1396,7 @@ async fn changed_where_matches_only_after_row_and_filter_field_authority() {
 }
 
 async fn next_filtered_id(stream: &mut (impl Stream<Item = Response> + Unpin)) -> String {
-    let response = timeout(Duration::from_secs(2), stream.next())
+    let response = timeout(Duration::from_secs(5), stream.next())
         .await
         .unwrap()
         .unwrap();

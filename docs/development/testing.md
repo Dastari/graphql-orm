@@ -3,8 +3,8 @@ title: "Testing and verification"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-10-31
-review_by: 2027-02-01
+last_reviewed: 2026-12-13
+review_by: 2027-03-11
 supersedes: []
 ---
 
@@ -69,6 +69,81 @@ test group to one thread. Select `--profile ci-postgres` or `--profile ci-mssql`
 for mixed test binaries running against an owned database. Use
 `--run-ignored ignored-only` for ignored tests alone, or `--run-ignored all` to
 include them with the regular suite. Automatic retries are disabled.
+
+### Lanes shared by CI and release validation
+
+CI and full release validation call the same reusable workflow for these lanes,
+so their steps, timeout and toolchain cannot drift apart:
+
+| Lane | What it checks |
+| --- | --- |
+| [`lane-dependency-audit.yml`](../../.github/workflows/lane-dependency-audit.yml) | Advisories for every tracked lockfile |
+| [`lane-schema-export.yml`](../../.github/workflows/lane-schema-export.yml) | Macros tests and schema-export equivalence |
+| [`lane-s3-security.yml`](../../.github/workflows/lane-s3-security.yml) | Owned S3 transport, deletion and storage tests |
+| [`lane-sqlserver-security.yml`](../../.github/workflows/lane-sqlserver-security.yml) | The owned SQL Server lane, TLS and query notifications |
+| [`lane-orm-security-sqlite.yml`](../../.github/workflows/lane-orm-security-sqlite.yml) | Current authority and subscription privacy on SQLite |
+| [`lane-orm-sqlite-features.yml`](../../.github/workflows/lane-orm-sqlite-features.yml) | SQLite with `chrono`, `time`, `spatial`, `change-journal`, `owned-planning-replay`, and `router-protocol` with PascalCase names |
+| [`lane-orm-backend-contracts.yml`](../../.github/workflows/lane-orm-backend-contracts.yml) | PostgreSQL and SQL Server contracts that need no owned server, the SQL Server suites with native TLS and Rustls, and PostgreSQL client TLS, write, sort and hidden-key contracts on an owned container |
+| [`lane-orm-case-features.yml`](../../.github/workflows/lane-orm-case-features.yml) | The suites that spell names, with snake_case naming |
+| [`lane-ai-postgres-parity.yml`](../../.github/workflows/lane-ai-postgres-parity.yml) | Durable AI services on an owned PostgreSQL container |
+| [`lane-ai-mssql-parity.yml`](../../.github/workflows/lane-ai-mssql-parity.yml) | Durable AI services on an owned SQL Server container |
+| [`lane-ai-provider-tls.yml`](../../.github/workflows/lane-ai-provider-tls.yml) | AI provider TLS selection: the ring build's dependencies and the one-stack guard |
+| [`lane-standalone-fixtures.yml`](../../.github/workflows/lane-standalone-fixtures.yml) | Locked standalone fixtures: backup adapter backend selection, AI backup preflight end-to-end fixture, and `graphql-orm-usage` skill examples |
+
+`ci.yml` and `release.yml` keep each lane's trigger condition, dependencies and
+token permissions. The `ref` input selects the commit; release validation passes
+its `target_ref`. Where a lane has a `ci` input, `true` selects CI's tools from the
+section above (mold, and nextest where the lane uses it) and CI's debug-info
+setting. `false` selects the default linker, `cargo test` and no debug info.
+
+When you change a shared lane:
+
+- Set every environment variable the lane reads in the lane file. A caller's
+  workflow-level `env` does not reach a called workflow.
+- Keep the called job's ID equal to the calling job's ID. `rust-cache` builds
+  its key from the called job's ID.
+- Expect GitHub to report the check as `<calling job> / <called job>`, for example
+  `dependency-audit / dependency-audit`. A branch rule that requires one of these
+  checks must use that name.
+- Keep lanes that differ in what they verify in `ci.yml` and `release.yml`.
+- Add a new lane to `needs` of `validate` in `release.yml`, to `ADDED_FULL_JOBS`
+  and `EXCLUDED_JOBS` in the two replay scripts, and its commands to
+  `LANE_COMMANDS` in `scripts/check-workflow-supply-chain.py`. CI fails until all
+  of them agree.
+- Write each command on its own line. A lane may not use `||`, `&&`, a pipe, a
+  redirect or a shell condition, because each can hide a failed command. Put a
+  comment on its own line.
+- Set only environment variables listed in `LANE_ENV` in that script. Others, such
+  as `BASH_ENV`, can replace the commands that follow.
+- Use only the local actions listed in `LOCAL_ACTIONS`. When you change the script
+  of an action that prepares the runner, update its digest there.
+- Run filtered and `-- --ignored` `cargo test` commands (in workflows and in
+  workflow-called shell scripts such as `scripts/run-owned-database-lanes.sh`)
+  through `scripts/run-filtered-cargo-test.sh` (or `cargo nextest run` in CI
+  without weakening `--no-tests`), so a filter or `--ignored` selection that
+  matches zero tests always fails.
+
+`scripts/check-workflow-supply-chain.py` enforces the security rules for shared
+lanes and for every release lane; see the
+[release process](../operations/release/process.md#release-validation-gate). It
+accepts one YAML spelling only: plain keys, two-column indentation and no flow
+mappings. `scripts/workflow_yaml.py` describes that subset.
+
+### What only CI runs
+
+Release validation leaves out these CI checks:
+
+- PostgreSQL, SQL Server and `sqlite,postgres` runs of selected `compile_ui`
+  modules, and their `spatial` and `chrono` variants. They compare compiler
+  diagnostics. The release `orm` job runs the complete default `compile_ui` suite.
+- `--lib` tests with only `sqlite` or only `postgres`. Release runs the same tests
+  with `runtime-graphql` enabled as well.
+- Some Clippy, Rustdoc and `cargo check` feature combinations.
+- `fresh-consumers`, which builds storage consumers without a lockfile. It resolves
+  the newest allowed dependency versions, so a new third-party release can fail it
+  without a change in this repository. It runs on pull requests, on `main` and
+  weekly, but cannot block a release.
+- The pull-request checks: package release policy, SemVer and documentation impact.
 
 ## Baseline ORM lane
 
@@ -177,15 +252,17 @@ the tests that acquire the shared `support/ui.rs` lock one at a time in the
 CI and release validation select security integration targets explicitly. The
 default SQLite package suite does not enable `auth-agql` and therefore cannot
 exercise the current-authority integration tests. The `orm-security-sqlite` job
-enables `sqlite,auth-agql` and runs `current_authority`, `authorization_mode`,
-`authorized_pagination`, `subscription_release_authorization`,
+enables `sqlite,auth-agql` and runs `current_authority`,
+`hook_request_authority_agql`, `authorization_mode`, `authorized_pagination`, `subscription_release_authorization`,
 `subscription_provenance_authorization` and `subscription_repository_provenance`.
 These cover accepted-request coherence and revocation, strict policy modes,
 bounded authorized pagination, event-time authority and private provenance.
 
 The `orm-security-portable` matrix runs `subscription_portable_authorization`,
 `bounded_protected_scans` and `authorized_page_context_binding` with exactly one backend selected: SQLite, PostgreSQL
-or MSSQL. SQLite uses temporary in-memory databases. The other profiles create
+or MSSQL. In release validation, the matrix runs `authorized_page_context_binding`
+on MSSQL only; the `orm` and `owned-postgres-complete` jobs run it on the other
+two backends. SQLite uses temporary in-memory databases. The other profiles create
 their own disposable loopback containers with random ownership identities and
 exact-identity cleanup; they do not take an application database URL. These
 portable tests are not ignored, so an `--ignored` invocation would skip them.
@@ -204,7 +281,7 @@ remain excluded. Run the same explicit targets locally through the applicable
 resource-controlled runner:
 
 ```sh
-bash scripts/run-security-test-targets.sh sqlite,auth-agql current_authority authorization_mode authorized_pagination subscription_release_authorization subscription_provenance_authorization subscription_repository_provenance
+bash scripts/run-security-test-targets.sh sqlite,auth-agql current_authority hook_request_authority_agql authorization_mode authorized_pagination subscription_release_authorization subscription_provenance_authorization subscription_repository_provenance
 bash scripts/run-security-test-targets.sh postgres subscription_portable_authorization bounded_protected_scans authorized_page_context_binding
 bash scripts/run-security-test-targets.sh mssql subscription_portable_authorization bounded_protected_scans authorized_page_context_binding
 ```
@@ -237,6 +314,9 @@ MSSQL and SQLite/MSSQL all-target check and warnings-denied Clippy coverage. The
 difference is that the SQLite migration API fixture now runs only through the
 default suite's `consumer_fixtures::migration_api_compatibility_fixture` module, which ran the
 same command.
+
+The shared `orm-sqlite-features` and `orm-backend-contracts` lanes run beside these
+jobs in both workflows.
 
 CI runs the same three jobs, and also moves the fixture runner tests into a
 fourth parallel job, `orm-fixtures`. The `orm` job excludes fixture tests with
@@ -463,6 +543,14 @@ scripts/run-owned-database-lanes.sh mssql
 scripts/run-owned-database-lanes.sh ai-postgres
 ```
 
+`scripts/run-owned-database-lanes.sh postgres-client-tls` runs `postgres_client_tls`
+on owned PostgreSQL 17 and 18 containers with `postgres` and `postgres-hybrid-tls`,
+each alone and in a build that contains both rustls providers. It checks that only
+`sslmode=verify-ca` installs a process-wide provider and that one installed by the
+application stays. It reads the key-exchange group from
+the server's handshake bytes, checks classical fallback and the refusal of untrusted
+certificates and wrong host names, and proves that a build in which SQLx selects
+`ring` is refused. The `orm-backend-contracts` lane runs it in CI and in releases.
 `scripts/run-owned-database-lanes.sh page-limit-contract` runs
 `page_limit_contract` (the opt-in oversized page refusal, the declared
 `schema_roots!` maximum, host keyset maxima and exact host `paginate` reads) on SQLite, an owned PostgreSQL
@@ -470,6 +558,17 @@ container and an owned SQL Server container.
 `scripts/run-owned-database-lanes.sh authorized-page` runs the context-bound
 authorized page regressions (`authorized_page_context_binding`) on SQLite,
 PostgreSQL and SQL Server. The `postgres` lane includes the same test binary.
+`scripts/run-owned-database-lanes.sh keyset-index-order` runs
+`keyset_index_order`, `keyset_cursor_equality` and `null_column_decode` on SQLite, an
+owned PostgreSQL container and an owned SQL Server container: keyset pages against a fully null-ranked reference, cursors
+issued by an earlier version, rows deleted between pages, `NULL` in a column
+declared `NOT NULL`, cross-backend `NULL` decoding for non-`Option` columns,
+complete traversals over every stored form, collation and code page, the single statement
+of a page without a cursor, the existence query of a page with one, row-level
+security on PostgreSQL, the exact SQL difference, the plan and rows read that
+a matching index gives for first and deep pages, and on PostgreSQL the plan of
+the `NULL` search in text order. The three backend lanes include the same test
+binaries.
 
 `scripts/run-owned-database-lanes.sh unique-index-preflight` runs the conditional
 unique-index regressions on SQLite and test-owned PostgreSQL: a newly added

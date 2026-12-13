@@ -14,6 +14,7 @@ use super::{
     RuntimeRecord, RuntimeRecordError, RuntimeRelationHandle, RuntimeRowDecoder, RuntimeValue,
     RuntimeValueKind, SchemaFingerprint, SqlDialect, SqlValue, ValidatedRuntimeSchema,
 };
+use crate::graphql::pagination::exact_float;
 
 mod checked;
 pub use checked::*;
@@ -24,16 +25,33 @@ const RUNTIME_CURSOR_PREFIX: &str = "gormrq1.";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeQueryErrorCode {
+    /// A handle belongs to another schema, or is stale or unknown in this one.
     InvalidHandle,
+    /// A request is malformed, for example it orders by the same field twice or its page size
+    /// does not fit.
     InvalidRequest,
+    /// A filter is invalid: the field is not filterable, or a literal is `NULL` or of the wrong
+    /// value kind.
     InvalidFilter,
+    /// The operator is not defined for the field's value kind, for example ordered comparison
+    /// on JSON or substring matching on a non-string.
     UnsupportedOperator,
+    /// An order term uses a field that is not sortable or is a JSON field.
     UnsupportedOrder,
+    /// The backend or its row decoder cannot run runtime reads. SQL Server is not supported.
     UnsupportedBackend,
+    /// A configured [`RuntimeQueryLimits`] or [`RuntimeSearchLimits`] bound was exceeded or
+    /// the page size is outside `1..=max_page_size`.
     ResourceLimit,
+    /// A cursor is malformed, fails its checksum, or does not match this request's order or
+    /// search.
     CursorInvalid,
+    /// A well-formed cursor was issued for another schema or collection.
     CursorSchemaMismatch,
+    /// A database row could not be decoded into the requested runtime values.
     Decode,
+    /// The database returned an error while the read ran. The underlying error is retained as
+    /// the source and never shown in the message.
     BackendExecution,
     /// The collection declares no search, or the search input is empty or
     /// malformed.
@@ -43,6 +61,7 @@ pub enum RuntimeQueryErrorCode {
 }
 
 impl RuntimeQueryErrorCode {
+    /// The `snake_case` spelling used in serialization and in the error's message.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::InvalidHandle => "invalid_handle",
@@ -109,12 +128,15 @@ impl RuntimeQueryError {
         self
     }
 
+    /// The stable machine-usable category.
     pub const fn code(&self) -> RuntimeQueryErrorCode {
         self.code
     }
+    /// The collection the failure concerns, when known.
     pub fn collection_id(&self) -> Option<&CollectionId> {
         self.collection.as_ref()
     }
+    /// The field the failure concerns, when known.
     pub fn field_id(&self) -> Option<&FieldId> {
         self.field.as_ref()
     }
@@ -154,15 +176,28 @@ impl From<RuntimeRecordError> for RuntimeQueryError {
 /// Hard validation limits applied before rendering or database I/O.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RuntimeQueryLimits {
+    /// Deepest nesting of `and`/`or`/`not` allowed in a predicate. Default 16.
     pub max_predicate_depth: usize,
+    /// Most nodes allowed in one predicate. Default 256.
     pub max_predicate_nodes: usize,
+    /// Most values in one `in` / `not in` list. Default 100.
     pub max_values_per_list: usize,
+    /// Most bound SQL parameters one request may use, counting predicate, search and cursor
+    /// values. Default 999.
     pub max_bind_parameters: usize,
+    /// Most order terms, including primary-key tie-breakers added by validation. Default 16.
     pub max_order_terms: usize,
+    /// Most fields in one projection. Default 128.
     pub max_projection_fields: usize,
+    /// Page size used by the runtime GraphQL layer when a client supplies none. Not checked by
+    /// this module's read validation. Default 50.
     pub default_page_size: u32,
+    /// Largest page size a read may request, as a number of edges. Default 100.
     pub max_page_size: u32,
+    /// Largest decoded cursor payload in bytes; encoded cursors may be twice as long plus the
+    /// prefix. Default 16 KiB (16 384).
     pub max_cursor_bytes: usize,
+    /// Most values one cursor may carry. The effective order must not exceed it. Default 32.
     pub max_cursor_values: usize,
 }
 
@@ -309,21 +344,32 @@ pub(crate) fn fold_diacritics(text: &str) -> String {
 /// Frozen scalar operator set for the first runtime-query version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RuntimeScalarOperator {
+    /// Equal. Not defined for JSON.
     Eq,
+    /// Not equal. Not defined for JSON.
     Ne,
+    /// Less than. Defined for integer, float, date-time, string and decimal fields.
     Lt,
+    /// Less than or equal. Same kinds as [`Self::Lt`].
     Lte,
+    /// Greater than. Same kinds as [`Self::Lt`].
     Gt,
+    /// Greater than or equal. Same kinds as [`Self::Lt`].
     Gte,
+    /// Substring match. String fields only.
     Contains,
+    /// Prefix match. String fields only.
     StartsWith,
+    /// Suffix match. String fields only.
     EndsWith,
 }
 
 /// Membership operator for bounded value lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RuntimeListOperator {
+    /// Value is one of the listed values. An empty list matches nothing.
     In,
+    /// Value is none of the listed values. An empty list matches everything.
     NotIn,
 }
 
@@ -718,15 +764,20 @@ impl RuntimePredicate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeNullPlacement {
+    /// `NULL` values sort before all other values.
     First,
+    /// `NULL` values sort after all other values. Used for the primary-key tie-breakers.
     Last,
 }
 
 /// Caller-supplied order term. Validation resolves it into an executable order.
 #[derive(Clone, Debug)]
 pub struct RuntimeOrderInput {
+    /// The field to order by; it must be sortable and not JSON.
     pub field: RuntimeFieldHandle,
+    /// Ascending or descending.
     pub direction: RuntimeOrderDirection,
+    /// Where `NULL` values sort.
     pub nulls: RuntimeNullPlacement,
 }
 
@@ -739,12 +790,15 @@ pub struct RuntimeEffectiveOrderTerm {
 }
 
 impl RuntimeEffectiveOrderTerm {
+    /// The ordered field.
     pub fn field(&self) -> &RuntimeFieldHandle {
         &self.field
     }
+    /// The sort direction.
     pub const fn direction(&self) -> RuntimeOrderDirection {
         self.direction
     }
+    /// Where `NULL` values sort.
     pub const fn nulls(&self) -> RuntimeNullPlacement {
         self.nulls
     }
@@ -759,6 +813,8 @@ pub struct RuntimeOrder {
 }
 
 impl RuntimeOrder {
+    /// The terms, in significance order: the caller's terms followed by primary-key tie-breakers
+    /// for key fields the caller did not order by.
     pub fn terms(&self) -> &[RuntimeEffectiveOrderTerm] {
         &self.terms
     }
@@ -771,14 +827,30 @@ impl RuntimeOrder {
 /// Bounded bidirectional keyset window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuntimePageRequest {
-    First { size: i64, after: Option<String> },
-    Last { size: i64, before: Option<String> },
+    /// The first `size` rows in the read's order, after a cursor.
+    First {
+        /// Number of edges requested, in `1..=max_page_size`.
+        size: i64,
+        /// Cursor of the edge to start after; `None` starts at the beginning.
+        after: Option<String>,
+    },
+    /// The last `size` rows in the read's order, before a cursor.
+    Last {
+        /// Number of edges requested, in `1..=max_page_size`.
+        size: i64,
+        /// Cursor of the edge to end before; `None` ends at the end.
+        before: Option<String>,
+    },
 }
 
 impl RuntimePageRequest {
+    /// A forward page of `size` edges starting after the cursor `after`, if any. `size` must be
+    /// in `1..=max_page_size`.
     pub fn first(size: i64, after: Option<String>) -> Self {
         Self::First { size, after }
     }
+    /// A backward page of `size` edges ending before the cursor `before`, if any. `size` must be
+    /// in `1..=max_page_size`.
     pub fn last(size: i64, before: Option<String>) -> Self {
         Self::Last { size, before }
     }
@@ -852,7 +924,9 @@ impl fmt::Debug for RuntimeReadRequest {
 /// One runtime connection edge.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeEdge {
+    /// The record.
     pub node: RuntimeRecord,
+    /// Opaque cursor identifying this edge's position for the read's order.
     pub cursor: String,
     /// Relevance of this record to the read's search; none without a search.
     /// Comparable only within one backend.
@@ -868,17 +942,26 @@ impl Eq for RuntimeScore {}
 /// Complete runtime keyset page information.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimePageInfo {
+    /// Whether a page follows. For a forward page, a further row existed; for a backward page,
+    /// a `before` cursor was supplied.
     pub has_next_page: bool,
+    /// Whether a page precedes. For a backward page, a further row existed; for a forward
+    /// page, an `after` cursor was supplied (not that a row was checked to precede it).
     pub has_previous_page: bool,
+    /// Cursor of the first edge, if any.
     pub start_cursor: Option<String>,
+    /// Cursor of the last edge, if any.
     pub end_cursor: Option<String>,
 }
 
 /// Bounded runtime connection. Count is absent unless explicitly requested.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeConnection {
+    /// The page's edges, in the read's order.
     pub edges: Vec<RuntimeEdge>,
+    /// Paging information for the page.
     pub page_info: RuntimePageInfo,
+    /// Total rows matching the read's filters and search, if the request asked for the count.
     pub total_count: Option<i64>,
 }
 
@@ -1551,12 +1634,85 @@ impl ValidatedRuntimeSchema {
     }
 }
 
+/// The values of a runtime cursor as [`RuntimeValue`] writes them, except that a float
+/// which JSON would not return exactly is text. See [`exact_float`].
+pub(crate) mod cursor_values {
+    use super::{RuntimeValue, exact_float};
+    use crate::graphql::orm::RuntimeFloat;
+    use serde::de::Error;
+
+    struct Written<'a>(&'a RuntimeValue);
+    impl serde::Serialize for Written<'_> {
+        fn serialize<S: serde::Serializer>(&self, output: S) -> Result<S::Ok, S::Error> {
+            if let RuntimeValue::Float(value) = self.0
+                && let Some(text) = exact_float::text(value.get())
+            {
+                return output.serialize_newtype_variant("RuntimeValue", 3, "float", &text);
+            }
+            self.0.serialize(output)
+        }
+    }
+
+    pub(crate) fn serialize<S: serde::Serializer>(
+        values: &[RuntimeValue],
+        output: S,
+    ) -> Result<S::Ok, S::Error> {
+        output.collect_seq(values.iter().map(Written))
+    }
+
+    pub(crate) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        input: D,
+    ) -> Result<Vec<RuntimeValue>, D::Error> {
+        let values = <Vec<serde_json::Value> as serde::Deserialize>::deserialize(input)?;
+        values
+            .into_iter()
+            .map(
+                |value| match value.get("float").filter(|float| float.is_string()) {
+                    Some(float) => exact_float::read(float)
+                        .and_then(|float| RuntimeFloat::new(float).ok())
+                        .map(RuntimeValue::Float)
+                        .ok_or_else(|| D::Error::custom("expected a finite number")),
+                    None => serde_json::from_value(value).map_err(D::Error::custom),
+                },
+            )
+            .collect()
+    }
+}
+
+/// [`exact_float`] for the relevance of a ranked search.
+mod cursor_score {
+    use super::exact_float;
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        score: &Option<f64>,
+        output: S,
+    ) -> Result<S::Ok, S::Error> {
+        match score {
+            Some(score) => exact_float::serialize(score, output),
+            None => output.serialize_none(),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        input: D,
+    ) -> Result<Option<f64>, D::Error> {
+        let score = <Option<serde_json::Value> as serde::Deserialize>::deserialize(input)?;
+        score
+            .map(|score| {
+                exact_float::read(&score)
+                    .ok_or_else(|| serde::de::Error::custom("expected a number"))
+            })
+            .transpose()
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct CursorEnvelope {
     version: u8,
     schema: SchemaFingerprint,
     collection: CollectionId,
     order: Vec<(FieldId, RuntimeOrderDirection, RuntimeNullPlacement)>,
+    #[serde(with = "cursor_values")]
     values: Vec<RuntimeValue>,
     checksum: String,
     /// Digest of the search the cursor belongs to; absent without a search, so
@@ -1564,7 +1720,11 @@ struct CursorEnvelope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     search: Option<String>,
     /// Relevance of the cursor's record when the search ranks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "cursor_score"
+    )]
     score: Option<f64>,
 }
 
@@ -1666,6 +1826,7 @@ fn encode_cursor(
 
 fn decode_cursor(
     request: &RuntimeReadRequest,
+    backend: DatabaseBackend,
     cursor: &str,
 ) -> Result<(Vec<RuntimeValue>, Option<f64>), RuntimeQueryError> {
     if cursor.len()
@@ -1730,18 +1891,94 @@ fn decode_cursor(
             .collection(request.collection.id()));
     }
     for (value, term) in envelope.values.iter().zip(&request.order.terms) {
-        if !matches!(value, RuntimeValue::Null) && value.kind() != Some(term.field.value_kind()) {
-            return Err(
-                RuntimeQueryError::new(RuntimeQueryErrorCode::CursorInvalid).field(&term.field)
-            );
-        }
-        if matches!(value, RuntimeValue::Null) && !term.field.nullable() {
+        if !is_cursor_value(backend, &term.field, value) {
             return Err(
                 RuntimeQueryError::new(RuntimeQueryErrorCode::CursorInvalid).field(&term.field)
             );
         }
     }
     Ok((envelope.values, envelope.score))
+}
+
+pub(crate) fn cursor_value_bind(
+    backend: DatabaseBackend,
+    value: &RuntimeValue,
+) -> Option<SqlValue> {
+    if backend == DatabaseBackend::Postgres
+        && let RuntimeValue::String(text) = value
+    {
+        return Some(SqlValue::PgKeysetString(text.clone()));
+    }
+    value_bind(backend, value)
+}
+
+/// The cursor values of `record`, as `row` stores them.
+///
+/// SQLite keeps UUIDs and date-times as text in more than one accepted spelling and
+/// booleans as any integer, and compares what is stored. A value in another form is
+/// carried in that form: see [`is_cursor_value`].
+pub(crate) fn runtime_cursor_values<B: OrmBackend>(
+    row: &B::Row,
+    order: &RuntimeOrder,
+    record: &RuntimeRecord,
+) -> Result<Vec<RuntimeValue>, RuntimeRecordError> {
+    use crate::graphql::pagination::KeysetValue;
+    order
+        .terms
+        .iter()
+        .map(|term| {
+            let value = match record.state(&term.field)? {
+                super::RuntimeFieldState::Null => return Ok(RuntimeValue::Null),
+                super::RuntimeFieldState::Value(value) => value,
+                super::RuntimeFieldState::Unloaded => {
+                    return Err(RuntimeRecordError::new(
+                        super::RuntimeRecordErrorCode::MissingColumn,
+                    )
+                    .for_field(&term.field));
+                }
+            };
+            let bound = match value {
+                RuntimeValue::Uuid(value) => KeysetValue::Uuid(value.to_string()),
+                RuntimeValue::DateTime(value) => KeysetValue::String(value.as_str().to_owned()),
+                RuntimeValue::Boolean(value) => KeysetValue::Bool(*value),
+                value => return Ok(value.clone()),
+            };
+            let stored = (B::DIALECT == DatabaseBackend::Sqlite)
+                .then(|| B::stored_keyset_value(row, term.field.physical_column(), &bound))
+                .flatten();
+            Ok(match stored {
+                Some(KeysetValue::String(text)) => RuntimeValue::String(text),
+                Some(KeysetValue::Int(number)) => RuntimeValue::Integer(number),
+                _ => value.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Whether a cursor may carry `value` for `field`: a value of its kind, `NULL` for a
+/// nullable field, or on SQLite another stored form that decodes to its kind.
+pub(crate) fn is_cursor_value(
+    backend: DatabaseBackend,
+    field: &RuntimeFieldHandle,
+    value: &RuntimeValue,
+) -> bool {
+    if value.kind().is_none() {
+        return field.nullable();
+    }
+    if value.kind() == Some(field.value_kind()) {
+        return true;
+    }
+    backend == DatabaseBackend::Sqlite
+        && match (field.value_kind(), value) {
+            (RuntimeValueKind::Uuid, RuntimeValue::String(text)) => {
+                uuid::Uuid::parse_str(text).is_ok()
+            }
+            (RuntimeValueKind::DateTime, RuntimeValue::String(text)) => {
+                super::RuntimeDateTime::parse_stored(text).is_ok()
+            }
+            (RuntimeValueKind::Boolean, RuntimeValue::Integer(_)) => true,
+            _ => false,
+        }
 }
 
 pub(crate) fn value_bind(backend: DatabaseBackend, value: &RuntimeValue) -> Option<SqlValue> {
@@ -2061,14 +2298,37 @@ fn render_scoped(
     }
 }
 
+/// Render the rows after a cursor position in `order`.
+///
+/// `leads` states that `order` is the read's whole order, so its first column is
+/// the first order column. A non-nullable one then also gets a bound of its own,
+/// which an index can seek to: see [`super::query::render_keyset_bound_terms`].
 pub(crate) fn cursor_after_sql(
     backend: DatabaseBackend,
     order: &[RuntimeEffectiveOrderTerm],
     cursor: &[RuntimeValue],
     values: &mut Vec<SqlValue>,
     row: Option<&str>,
+    leads: bool,
 ) -> String {
     let mut branches = Vec::new();
+    // A single strict comparison already is that bound.
+    let leading = match (order, cursor) {
+        ([first, _, ..], [value, ..])
+            if leads && !first.field.nullable() && !matches!(value, RuntimeValue::Null) =>
+        {
+            let column = ordered_column(backend, &first.field, row);
+            let operator = if first.direction == RuntimeOrderDirection::Asc {
+                ">="
+            } else {
+                "<="
+            };
+            let bind = placeholder(backend, values.len() + 1, first.field.value_kind());
+            values.push(cursor_value_bind(backend, value).expect("validated cursor"));
+            Some(format!("{column} {operator} {bind}"))
+        }
+        _ => None,
+    };
     for index in 0..order.len() {
         let mut terms = Vec::new();
         for prior in 0..index {
@@ -2086,10 +2346,35 @@ pub(crate) fn cursor_after_sql(
             &cursor[index],
             values,
             row,
+            leads && index == 0,
         ));
         branches.push(format!("({})", terms.join(" AND ")));
     }
-    format!("({})", branches.join(" OR "))
+    let position = format!("({})", branches.join(" OR "));
+    match leading {
+        Some(bound) => format!("({bound} AND {position})"),
+        None => position,
+    }
+}
+
+/// The predicate for rows that a bounded read running to the end of `order` has
+/// not reached: its first column is not nullable, holds `NULL`, and natively
+/// sorts last. `None` when the read reaches such rows itself.
+pub(crate) fn unreached_null_predicate(
+    backend: DatabaseBackend,
+    order: &[RuntimeEffectiveOrderTerm],
+    row: Option<&str>,
+) -> Option<String> {
+    let first = order.first()?;
+    // Without the collation of the order, which `IS NULL` does not depend on:
+    // PostgreSQL 17 drops the test for a `NOT NULL` column only when it names the
+    // column alone.
+    (!first.field.nullable() && nulls_natively_last(backend, first))
+        .then(|| format!("{} IS NULL", runtime_column(backend, &first.field, row)))
+}
+
+fn nulls_natively_last(backend: DatabaseBackend, term: &RuntimeEffectiveOrderTerm) -> bool {
+    super::query::native_nulls_last(backend, term.direction == RuntimeOrderDirection::Asc)
 }
 
 pub(crate) fn effective_terms(
@@ -2126,23 +2411,23 @@ pub(crate) fn render_order_terms(
         .iter()
         .flat_map(|term| {
             let column = ordered_column(backend, &term.field, row);
-            let null_rank = if term.nulls == RuntimeNullPlacement::First {
-                0
-            } else {
-                1
-            };
             let direction = if term.direction == RuntimeOrderDirection::Asc {
                 "ASC"
             } else {
                 "DESC"
             };
-            vec![
+            // A NOT NULL column needs no null rank, and an index on the order
+            // columns can supply the order only without one.
+            let null_rank = term.field.nullable().then(|| {
+                let null_rank = u8::from(term.nulls == RuntimeNullPlacement::Last);
                 format!(
                     "CASE WHEN {column} IS NULL THEN {null_rank} ELSE {} END ASC",
                     1 - null_rank
-                ),
-                format!("{column} {direction}"),
-            ]
+                )
+            });
+            null_rank
+                .into_iter()
+                .chain([format!("{column} {direction}")])
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -2160,7 +2445,7 @@ fn cursor_equal(
         format!("{column} IS NULL")
     } else {
         let bind = placeholder(backend, values.len() + 1, term.field.value_kind());
-        values.push(value_bind(backend, value).expect("validated cursor"));
+        values.push(cursor_value_bind(backend, value).expect("validated cursor"));
         format!("{column} = {bind}")
     }
 }
@@ -2171,6 +2456,7 @@ fn cursor_compare(
     value: &RuntimeValue,
     values: &mut Vec<SqlValue>,
     row: Option<&str>,
+    leading: bool,
 ) -> String {
     let column = ordered_column(backend, &term.field, row);
     match value {
@@ -2180,13 +2466,23 @@ fn cursor_compare(
         },
         value => {
             let bind = placeholder(backend, values.len() + 1, term.field.value_kind());
-            values.push(value_bind(backend, value).expect("validated cursor"));
+            values.push(cursor_value_bind(backend, value).expect("validated cursor"));
             let operator = if term.direction == RuntimeOrderDirection::Asc {
                 ">"
             } else {
                 "<"
             };
             let scalar = format!("{column} {operator} {bind}");
+            if !term.field.nullable() {
+                // A live column can accept NULL against its declaration. Name it
+                // where it sorts last, except in the bound an index seeks to:
+                // `unreached_null_predicate` covers that one.
+                return if !leading && nulls_natively_last(backend, term) {
+                    format!("({column} IS NULL OR {scalar})")
+                } else {
+                    scalar
+                };
+            }
             match term.nulls {
                 RuntimeNullPlacement::First => format!("({column} IS NOT NULL AND {scalar})"),
                 RuntimeNullPlacement::Last => format!("({column} IS NULL OR {scalar})"),
@@ -2339,7 +2635,7 @@ fn render_request(
     };
     let effective = effective_terms(&request.order, backward);
     if let Some(cursor) = cursor {
-        let (cursor_values, cursor_score) = decode_cursor(request, cursor)?;
+        let (cursor_values, cursor_score) = decode_cursor(request, backend, cursor)?;
         let filter_binds = request
             .predicate
             .as_ref()
@@ -2360,13 +2656,14 @@ fn render_request(
                 values.push(SqlValue::Float(score));
                 let second = placeholder(backend, values.len() + 1, RuntimeValueKind::Float);
                 values.push(SqlValue::Float(score));
-                let after = cursor_after_sql(backend, &effective, &cursor_values, &mut values, row);
+                let after =
+                    cursor_after_sql(backend, &effective, &cursor_values, &mut values, row, false);
                 let operator = if backward { ">" } else { "<" };
                 format!(
                     "({score_column} {operator} {first} OR ({score_column} = {second} AND {after}))"
                 )
             }
-            _ => cursor_after_sql(backend, &effective, &cursor_values, &mut values, row),
+            _ => cursor_after_sql(backend, &effective, &cursor_values, &mut values, row, true),
         });
     }
     if values.len() > request.limits.max_bind_parameters {
@@ -2406,45 +2703,79 @@ fn render_request(
     sql.push_str(&order_sql);
     sql.push_str(&format!(" LIMIT {}", size + 1));
     let count = if request.include_total_count {
-        let mut count_values = Vec::new();
-        let count_join = request
-            .search
-            .as_ref()
-            .map(|search| render_search_join(backend, table, search, &mut count_values))
-            .unwrap_or_default();
-        let mut count_sql = format!(
-            "SELECT COUNT(*) AS {} FROM {source}{count_join}",
-            backend.quote_identifier("__graphql_orm_runtime_count")
-        );
-        let mut count_predicates = Vec::new();
-        if let Some(predicate) = &request.predicate {
-            count_predicates.push(render_scoped(
-                backend,
-                &predicate.expr,
-                &mut count_values,
-                row,
-                0,
-            ));
-        }
-        if let Some(min_score) = request
-            .search
-            .as_ref()
-            .and_then(|search| render_min_score(backend, search, &mut count_values))
-        {
-            count_predicates.push(min_score);
-        }
-        if !count_predicates.is_empty() {
-            count_sql.push_str(" WHERE ");
-            count_sql.push_str(&count_predicates.join(" AND "));
-        }
+        let (matching, count_values) = render_matching_rows(request, backend);
         if count_values.len() > request.limits.max_bind_parameters {
             return Err(limit_error(request.collection.id()));
         }
-        Some((count_sql, count_values))
+        let alias = backend.quote_identifier("__graphql_orm_runtime_count");
+        Some((
+            format!("SELECT COUNT(*) AS {alias}{matching}"),
+            count_values,
+        ))
     } else {
         None
     };
     Ok((sql, values, count, backward))
+}
+
+/// ` FROM .. WHERE ..` for every row the request matches, without its cursor.
+fn render_matching_rows(
+    request: &RuntimeReadRequest,
+    backend: DatabaseBackend,
+) -> (String, Vec<SqlValue>) {
+    let mut values = Vec::new();
+    let table = request.collection.physical_table();
+    let row = request.search.as_ref().map(|_| SEARCH_ROW);
+    let mut sql = format!(" FROM {}", backend.quote_identifier(table));
+    if let Some(search) = &request.search {
+        let join = render_search_join(backend, table, search, &mut values);
+        sql.push_str(&format!(" AS {SEARCH_ROW}{join}"));
+    }
+    let mut predicates = Vec::new();
+    if let Some(predicate) = &request.predicate {
+        predicates.push(render_scoped(backend, &predicate.expr, &mut values, row, 0));
+    }
+    if let Some(min_score) = request
+        .search
+        .as_ref()
+        .and_then(|search| render_min_score(backend, search, &mut values))
+    {
+        predicates.push(min_score);
+    }
+    if !predicates.is_empty() {
+        sql.push_str(" WHERE ");
+        sql.push_str(&predicates.join(" AND "));
+    }
+    (sql, values)
+}
+
+/// The statement that finds a matching row this bounded read passed over when it
+/// ran to the end of its order, or `None` when there can be none. See
+/// [`unreached_null_predicate`].
+fn render_unreached_null(
+    request: &RuntimeReadRequest,
+    backend: DatabaseBackend,
+) -> Option<(String, Vec<SqlValue>)> {
+    let backward = match &request.page {
+        RuntimePageRequest::First { after, .. } => after.as_ref().map(|_| false),
+        RuntimePageRequest::Last { before, .. } => before.as_ref().map(|_| true),
+    }?;
+    // Relevance leads a ranked search, whose bound names such rows inline.
+    if request.search.as_ref().is_some_and(|search| search.rank) {
+        return None;
+    }
+    let row = request.search.as_ref().map(|_| SEARCH_ROW);
+    let order = effective_terms(&request.order, backward);
+    let predicate = unreached_null_predicate(backend, &order, row)?;
+    let (mut sql, values) = render_matching_rows(request, backend);
+    let filtered = request.predicate.is_some()
+        || request
+            .search
+            .as_ref()
+            .is_some_and(|search| search.input.min_score.is_some());
+    sql.push_str(if filtered { " AND " } else { " WHERE " });
+    sql.push_str(&predicate);
+    Some((format!("SELECT 1 AS unreached{sql} LIMIT 1"), values))
 }
 
 impl<B> crate::db::Database<B>
@@ -2542,6 +2873,32 @@ where
             }
         };
         let lookahead = rows.len() > requested;
+        if !lookahead && let Some((sql, values)) = render_unreached_null(request, B::DIALECT) {
+            let backend_error = |error| {
+                RuntimeQueryError::new(RuntimeQueryErrorCode::BackendExecution)
+                    .collection(request.collection.id())
+                    .source(error)
+            };
+            let unreached = if let Some(guard) = guard {
+                let Some((unreached, _)) =
+                    guarded_rows::<B>(self.pool(), guard, &[(&sql, &values)], auth)
+                        .await
+                        .map_err(backend_error)?
+                else {
+                    return Ok(None);
+                };
+                unreached
+            } else {
+                super::fetch_rows_with_auth::<B>(self.pool(), &sql, &values, auth)
+                    .await
+                    .map_err(backend_error)?
+            };
+            if !unreached.is_empty() {
+                return Err(RuntimeQueryError::new(RuntimeQueryErrorCode::Decode)
+                    .field(&request.order.terms[0].field)
+                    .source(super::query::null_in_not_null_column()));
+            }
+        }
         let mut decoded = rows
             .into_iter()
             .take(requested)
@@ -2554,36 +2911,20 @@ where
                     .map_err(|error| {
                         RuntimeQueryError::new(RuntimeQueryErrorCode::Decode).source(error)
                     })?;
-                request
+                let record = request
                     .decode_projection
                     .decode_row::<B>(&row)
-                    .map(|record| (record, score))
-                    .map_err(RuntimeQueryError::from)
+                    .map_err(RuntimeQueryError::from)?;
+                let cursor_values = runtime_cursor_values::<B>(&row, &request.order, &record)
+                    .map_err(RuntimeQueryError::from)?;
+                Ok::<_, RuntimeQueryError>((record, cursor_values, score))
             })
             .collect::<Result<Vec<_>, _>>()?;
         if backward {
             decoded.reverse();
         }
         let mut edges = Vec::with_capacity(decoded.len());
-        for (decoded_record, score) in decoded {
-            let cursor_values = request
-                .order
-                .terms
-                .iter()
-                .map(|term| {
-                    match decoded_record
-                        .state(&term.field)
-                        .map_err(RuntimeQueryError::from)?
-                    {
-                        super::RuntimeFieldState::Null => Ok(RuntimeValue::Null),
-                        super::RuntimeFieldState::Value(value) => Ok(value.clone()),
-                        super::RuntimeFieldState::Unloaded => {
-                            Err(RuntimeQueryError::new(RuntimeQueryErrorCode::Decode)
-                                .field(&term.field))
-                        }
-                    }
-                })
-                .collect::<Result<Vec<_>, RuntimeQueryError>>()?;
+        for (decoded_record, cursor_values, score) in decoded {
             let cursor = encode_cursor(request, cursor_values, score)?;
             let node = decoded_record
                 .into_projection(&request.output_projection)
@@ -2827,7 +3168,18 @@ mod tests {
     }
 
     fn schema() -> ValidatedRuntimeSchema {
+        schema_with(Vec::new())
+    }
+
+    fn schema_with(more: Vec<RuntimeField>) -> ValidatedRuntimeSchema {
         let id = field("id", RuntimeValueKind::Integer, false);
+        let mut fields = vec![
+            id.clone(),
+            field("name", RuntimeValueKind::String, false),
+            field("note", RuntimeValueKind::String, true),
+            field("data", RuntimeValueKind::Json, true),
+        ];
+        fields.extend(more);
         RuntimeSchema {
             repository_only: false,
             format_version: 1,
@@ -2843,12 +3195,7 @@ mod tests {
                 primary_key: vec![id.id.clone()],
                 append_only: false,
                 retention_purge: false,
-                fields: vec![
-                    id.clone(),
-                    field("name", RuntimeValueKind::String, false),
-                    field("note", RuntimeValueKind::String, true),
-                    field("data", RuntimeValueKind::Json, true),
-                ],
+                fields,
                 relations: vec![],
                 indexes: vec![],
                 composite_unique: vec![],
@@ -2862,6 +3209,107 @@ mod tests {
         }
         .validate()
         .unwrap()
+    }
+
+    /// Values that JSON returns exactly keep the form that every version reads.
+    #[test]
+    fn cursors_return_every_value_exactly() {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Cursor {
+            #[serde(with = "cursor_values")]
+            values: Vec<RuntimeValue>,
+            #[serde(with = "cursor_score")]
+            score: Option<f64>,
+        }
+        let float =
+            |value| RuntimeValue::Float(crate::graphql::orm::RuntimeFloat::new(value).unwrap());
+        let decimal = r#"{"decimal":{"value":"12.50","definition":{"precision":12,"scale":2}}}"#;
+        let unchanged = vec![
+            RuntimeValue::Null,
+            RuntimeValue::Boolean(true),
+            RuntimeValue::Integer(i64::MIN),
+            float(-0.5),
+            float(100.07),
+            float(f64::MAX),
+            RuntimeValue::String("é".into()),
+            RuntimeValue::Uuid(uuid::Uuid::from_u128(10)),
+            RuntimeValue::Json(serde_json::json!({"float": "1"})),
+            RuntimeValue::Bytes(vec![0, 255]),
+            RuntimeValue::DateTime(RuntimeDateTime::parse_stored("2024-01-01T00:00:00Z").unwrap()),
+            serde_json::from_str(decimal).unwrap(),
+        ];
+        let before = serde_json::to_string(&unchanged).unwrap();
+        let cursor = Cursor {
+            values: unchanged.clone(),
+            score: Some(0.25),
+        };
+        let json = serde_json::to_string(&cursor).unwrap();
+        assert_eq!(json, format!(r#"{{"values":{before},"score":0.25}}"#));
+        let read: Cursor = serde_json::from_str(&json).unwrap();
+        assert_eq!((read.values, read.score), (unchanged, Some(0.25)));
+
+        let mut as_text = 0;
+        for step in 0..5_000 {
+            let value = f64::from(step) * 0.000_123;
+            let cursor = Cursor {
+                values: vec![float(value)],
+                score: Some(value),
+            };
+            let json = serde_json::to_string(&cursor).unwrap();
+            as_text += usize::from(json.contains(r#"{"float":""#));
+            let read: Cursor = serde_json::from_str(&json).unwrap();
+            assert_eq!((read.values, read.score), (cursor.values, Some(value)));
+        }
+        assert!(as_text > 0);
+        for forged in ["NaN", "inf", "x"] {
+            let json = format!(r#"{{"values":[{{"float":"{forged}"}}],"score":null}}"#);
+            assert!(serde_json::from_str::<Cursor>(&json).is_err());
+        }
+    }
+
+    /// A cursor can be forged: what is not a stored form of the field is refused, so
+    /// it cannot compare a column with a value of another kind.
+    #[test]
+    fn cursor_values_are_of_the_kind_of_their_field() {
+        use RuntimeValueKind::{Boolean, DateTime, Uuid};
+        let schema = schema_with(vec![
+            field("token", Uuid, false),
+            field("at", DateTime, true),
+            field("flag", Boolean, false),
+        ]);
+        let items = schema.resolve_collection(&collection_id("items")).unwrap();
+        let text = |value: &str| RuntimeValue::String(value.to_string());
+        for (name, value, sqlite, elsewhere) in [
+            (
+                "token",
+                text("0AABCDEF00004000800000000000ABCD"),
+                true,
+                false,
+            ),
+            ("token", text("not a UUID"), false, false),
+            ("token", RuntimeValue::Null, false, false),
+            ("at", text("2024-01-01T00:00:00Z"), true, false),
+            ("at", text("zzzz"), false, false),
+            ("at", RuntimeValue::Integer(1), false, false),
+            ("at", RuntimeValue::Null, true, true),
+            ("flag", RuntimeValue::Integer(-1), true, false),
+            ("flag", text("1"), false, false),
+            ("flag", RuntimeValue::Boolean(true), true, true),
+            ("name", text("any"), true, true),
+            ("name", RuntimeValue::Integer(1), false, false),
+        ] {
+            let field = schema.resolve_field(&items, &field_id(name)).unwrap();
+            for (backend, accepted) in [
+                (DatabaseBackend::Sqlite, sqlite),
+                (DatabaseBackend::Postgres, elsewhere),
+            ] {
+                assert_eq!(
+                    is_cursor_value(backend, &field, &value),
+                    accepted,
+                    "{name}, {value:?}, {backend:?}"
+                );
+            }
+        }
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
@@ -3039,6 +3487,167 @@ mod tests {
         }
     }
 
+    /// Only a nullable column is rendered with a null rank and null checks, and the
+    /// order and the cursor predicate agree on which columns those are.
+    #[test]
+    fn null_handling_is_rendered_only_for_nullable_columns() {
+        let schema = schema();
+        let collection = schema.resolve_collection(&collection_id("items")).unwrap();
+        let limits = RuntimeQueryLimits::default();
+        let term = |id: &str, direction, nulls| RuntimeOrderInput {
+            field: schema.resolve_field(&collection, &field_id(id)).unwrap(),
+            direction,
+            nulls,
+        };
+        let order = schema
+            .runtime_order(
+                &collection,
+                Some(vec![
+                    term(
+                        "note",
+                        RuntimeOrderDirection::Asc,
+                        RuntimeNullPlacement::Last,
+                    ),
+                    term(
+                        "name",
+                        RuntimeOrderDirection::Desc,
+                        RuntimeNullPlacement::First,
+                    ),
+                ]),
+                limits,
+            )
+            .unwrap();
+        let name = schema
+            .resolve_field(&collection, &field_id("name"))
+            .unwrap();
+        let mut request = schema
+            .runtime_read_request(
+                &collection,
+                &schema.resolve_projection(&collection, &[name]).unwrap(),
+                None,
+                order,
+                RuntimePageRequest::first(2, None),
+                false,
+                limits,
+            )
+            .unwrap();
+        let cursor = encode_cursor(
+            &request,
+            vec![
+                RuntimeValue::String("n".into()),
+                RuntimeValue::String("mid".into()),
+                RuntimeValue::Integer(2),
+            ],
+            None,
+        )
+        .unwrap();
+        for (page, predicate, order) in [
+            (
+                RuntimePageRequest::first(2, Some(cursor.clone())),
+                "(((note COLLATE BINARY IS NULL OR note COLLATE BINARY > ?)) \
+                 OR (note COLLATE BINARY = ? AND (name COLLATE BINARY IS NULL OR name COLLATE BINARY < ?)) \
+                 OR (note COLLATE BINARY = ? AND name COLLATE BINARY = ? AND id > ?))",
+                "CASE WHEN note COLLATE BINARY IS NULL THEN 1 ELSE 0 END ASC, \
+                 note COLLATE BINARY ASC, name COLLATE BINARY DESC, id ASC",
+            ),
+            (
+                RuntimePageRequest::last(2, Some(cursor)),
+                "(((note COLLATE BINARY IS NOT NULL AND note COLLATE BINARY < ?)) \
+                 OR (note COLLATE BINARY = ? AND name COLLATE BINARY > ?) \
+                 OR (note COLLATE BINARY = ? AND name COLLATE BINARY = ? AND (id IS NULL OR id < ?)))",
+                "CASE WHEN note COLLATE BINARY IS NULL THEN 0 ELSE 1 END ASC, \
+                 note COLLATE BINARY DESC, name COLLATE BINARY ASC, id DESC",
+            ),
+        ] {
+            request.page = page;
+            let (sql, values, _, _) = render_request(&request, DatabaseBackend::Sqlite).unwrap();
+            let quoted = |text: &str| {
+                ["note", "name", "id"]
+                    .iter()
+                    .fold(text.to_string(), |text, column| {
+                        text.replace(column, &DatabaseBackend::Sqlite.quote_identifier(column))
+                    })
+            };
+            let (_, rest) = sql.split_once(" WHERE ").unwrap();
+            assert_eq!(
+                rest,
+                format!("{} ORDER BY {} LIMIT 3", quoted(predicate), quoted(order))
+            );
+            assert_eq!(values.len(), 6);
+        }
+    }
+
+    /// The rendered runtime order is one a matching index supplies.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_matching_index_supplies_a_not_null_order() {
+        use sqlx::Row;
+        let schema = schema();
+        let collection = schema.resolve_collection(&collection_id("items")).unwrap();
+        let limits = RuntimeQueryLimits::default();
+        let name = schema
+            .resolve_field(&collection, &field_id("name"))
+            .unwrap();
+        let order = schema
+            .runtime_order(
+                &collection,
+                Some(vec![RuntimeOrderInput {
+                    field: name.clone(),
+                    direction: RuntimeOrderDirection::Asc,
+                    nulls: RuntimeNullPlacement::Last,
+                }]),
+                limits,
+            )
+            .unwrap();
+        let mut request = schema
+            .runtime_read_request(
+                &collection,
+                &schema.resolve_projection(&collection, &[name]).unwrap(),
+                None,
+                order,
+                RuntimePageRequest::first(2, None),
+                false,
+                limits,
+            )
+            .unwrap();
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        for statement in [
+            "CREATE TABLE runtime_items (id INTEGER NOT NULL PRIMARY KEY, name TEXT NOT NULL, note TEXT, data TEXT)",
+            "CREATE INDEX runtime_items_name ON runtime_items (name, id)",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        let cursor = encode_cursor(
+            &request,
+            vec![RuntimeValue::String("n".into()), RuntimeValue::Integer(2)],
+            None,
+        )
+        .unwrap();
+        for (page, seeks) in [
+            (RuntimePageRequest::first(2, None), false),
+            (RuntimePageRequest::last(2, None), false),
+            (RuntimePageRequest::first(2, Some(cursor.clone())), true),
+            (RuntimePageRequest::last(2, Some(cursor)), true),
+        ] {
+            request.page = page;
+            let (sql, ..) = render_request(&request, DatabaseBackend::Sqlite).unwrap();
+            let plan = sqlx::query(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get::<String, _>("detail"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            assert!(
+                plan.contains("INDEX runtime_items_name") && !plan.contains("TEMP B-TREE"),
+                "{plan}"
+            );
+            // A resumed page starts the index search at its position.
+            assert_eq!(plan.contains("SEARCH"), seeks, "{plan}");
+        }
+    }
+
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn expanded_cursor_budget_rejects_before_lazy_pool_connection() {
@@ -3052,7 +3661,8 @@ mod tests {
             .resolve_field(&collection, &field_id("name"))
             .unwrap();
         let limits = RuntimeQueryLimits {
-            max_bind_parameters: 2,
+            // One short of the bound on `name`, its two comparisons and the key.
+            max_bind_parameters: 3,
             ..Default::default()
         };
         let order = schema
@@ -3107,7 +3717,7 @@ mod tests {
             RuntimeQueryErrorCode::ResourceLimit
         );
         assert_eq!(connections.load(Ordering::SeqCst), 0);
-        request.limits.max_bind_parameters = 3;
+        request.limits.max_bind_parameters = 4;
         assert_eq!(
             database
                 .execute_runtime_read(&request, None)

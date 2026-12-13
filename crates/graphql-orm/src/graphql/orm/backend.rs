@@ -1,10 +1,9 @@
-#![deny(missing_docs)]
-
 use super::core::{
     AppliedMigrationRecord, DbAuthContext, MigrationApplicationMetadata, SchemaModel, SqlValue,
 };
 use super::dialect::{DatabaseBackend, SqlDialect};
 use super::rls::{LiveRlsEnforcement, LiveRlsTable, LiveRlsTarget, RlsTableProbe};
+use crate::graphql::pagination::KeysetValue;
 use futures::future::BoxFuture;
 
 /// Backend contract for fetching rows, decoding common values, and rendering SQL placeholders.
@@ -34,6 +33,21 @@ pub trait OrmBackend: Copy + Clone + Send + Sync + 'static {
         _order: &[super::KeysetOrderColumn],
     ) -> Result<(), crate::graphql::errors::OrmPublicError> {
         Ok(())
+    }
+
+    /// The value that `column` holds in `row`, when binding `decoded` would not
+    /// compare as equal to it. `None` when `decoded` already does.
+    ///
+    /// A keyset position must equal the stored value: a decoder may accept more
+    /// than one stored form of a value, such as an upper-case UUID, and a page that
+    /// continues from the canonical form then loses or repeats rows.
+    #[doc(hidden)]
+    fn stored_keyset_value(
+        _row: &Self::Row,
+        _column: &str,
+        _decoded: &KeysetValue,
+    ) -> Option<KeysetValue> {
+        None
     }
 
     /// Execute a bound statement and return all rows.
@@ -633,18 +647,23 @@ impl OrmBackend for SqliteBackend {
     }
 
     fn try_get_i64(row: &Self::Row, column: &str) -> crate::Result<i64> {
-        use sqlx::Row;
-        row.try_get(column)
+        sqlite_try_get_required(row, column)
     }
 
     fn try_get_f64(row: &Self::Row, column: &str) -> crate::Result<f64> {
-        use sqlx::Row;
-        row.try_get(column)
+        sqlite_try_get_required(row, column)
     }
 
     fn try_get_string(row: &Self::Row, column: &str) -> crate::Result<String> {
-        use sqlx::Row;
-        row.try_get(column)
+        sqlite_try_get_required(row, column)
+    }
+
+    fn stored_keyset_value(
+        row: &Self::Row,
+        column: &str,
+        decoded: &KeysetValue,
+    ) -> Option<KeysetValue> {
+        sqlite_stored_keyset_value(row, column, decoded)
     }
 
     fn try_get_optional_i64(row: &Self::Row, column: &str) -> crate::Result<Option<i64>> {
@@ -1053,6 +1072,14 @@ impl OrmBackend for PostgresBackend {
         use sqlx::Row;
         row.try_get(column)
     }
+
+    fn stored_keyset_value(
+        row: &Self::Row,
+        column: &str,
+        decoded: &KeysetValue,
+    ) -> Option<KeysetValue> {
+        postgres_stored_keyset_value(row, column, decoded)
+    }
 }
 
 #[cfg(feature = "postgres")]
@@ -1324,6 +1351,14 @@ impl OrmBackend for MssqlBackend {
     fn try_get_optional_bytes(row: &Self::Row, column: &str) -> crate::Result<Option<Vec<u8>>> {
         <Vec<u8> as crate::db::mssql::MssqlScalar>::try_get_optional(row, column)
     }
+
+    fn stored_keyset_value(
+        row: &Self::Row,
+        column: &str,
+        decoded: &KeysetValue,
+    ) -> Option<KeysetValue> {
+        row.stored_keyset_value(column, decoded)
+    }
 }
 
 #[cfg(feature = "_mssql")]
@@ -1409,13 +1444,113 @@ impl TransactionBackend for MssqlBackend {
 #[cfg(feature = "_mssql")]
 impl SubscriptionBackend for MssqlBackend {}
 
+/// Decode a required SQLite column, failing with [`sqlx::error::UnexpectedNullError`]
+/// naming the column when the stored value is `NULL`.
+///
+/// `sqlx-sqlite` skips its type check for `NULL`, so direct `row.try_get::<T, _>`
+/// calls for integers, floats, booleans, strings and byte vectors return a default
+/// value instead of an error.
+#[cfg(feature = "sqlite")]
+#[doc(hidden)]
+pub fn sqlite_try_get_required<T>(row: &sqlx::sqlite::SqliteRow, column: &str) -> crate::Result<T>
+where
+    for<'r> T: sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite>,
+{
+    use sqlx::Row;
+    row.try_get::<Option<T>, _>(column)?
+        .ok_or_else(|| sqlx::Error::ColumnDecode {
+            index: column.to_string(),
+            source: Box::new(sqlx::error::UnexpectedNullError),
+        })
+}
+
+/// SQLite compares by storage class, and every storage class has its own
+/// [`KeysetValue`], so the stored value is always available exactly.
+#[cfg(feature = "sqlite")]
+fn sqlite_stored_keyset_value(
+    row: &sqlx::sqlite::SqliteRow,
+    column: &str,
+    decoded: &KeysetValue,
+) -> Option<KeysetValue> {
+    use sqlx::{Row, TypeInfo, ValueRef};
+
+    let raw = row.try_get_raw(column).ok()?;
+    if raw.is_null() {
+        return (*decoded != KeysetValue::Null).then_some(KeysetValue::Null);
+    }
+    let storage = raw.type_info();
+    // What binding `decoded` sends: a UUID is text and a boolean is 0 or 1.
+    let same = match (storage.name(), decoded) {
+        ("TEXT", KeysetValue::String(text) | KeysetValue::Uuid(text)) => {
+            row.try_get_unchecked::<&str, _>(column).ok()? == text
+        }
+        ("INTEGER", KeysetValue::Int(value)) => {
+            row.try_get_unchecked::<i64, _>(column).ok()? == *value
+        }
+        ("INTEGER", KeysetValue::Bool(value)) => {
+            row.try_get_unchecked::<i64, _>(column).ok()? == i64::from(*value)
+        }
+        ("REAL", KeysetValue::Float(value)) => {
+            row.try_get_unchecked::<f64, _>(column).ok()? == *value
+        }
+        ("BLOB", KeysetValue::Bytes(value)) => {
+            row.try_get_unchecked::<&[u8], _>(column).ok()? == value.as_slice()
+        }
+        _ => false,
+    };
+    if same {
+        return None;
+    }
+    match storage.name() {
+        "TEXT" => row.try_get_unchecked(column).map(KeysetValue::String),
+        "INTEGER" => row.try_get_unchecked(column).map(KeysetValue::Int),
+        "REAL" => row.try_get_unchecked(column).map(KeysetValue::Float),
+        _ => row.try_get_unchecked(column).map(KeysetValue::Bytes),
+    }
+    .ok()
+}
+
+/// Text is the only PostgreSQL value whose decoded form can differ from the
+/// stored one. Its cursor parameter takes the column's own type, which PostgreSQL
+/// reads from binary: for a type without a text representation that would be
+/// another value, so a row of such a column gets a position no read accepts.
+#[cfg(feature = "postgres")]
+fn postgres_stored_keyset_value(
+    row: &sqlx::postgres::PgRow,
+    column: &str,
+    decoded: &KeysetValue,
+) -> Option<KeysetValue> {
+    use sqlx::{Row, Type, ValueRef, postgres::PgTypeKind};
+
+    fn is_text(type_info: &sqlx::postgres::PgTypeInfo) -> bool {
+        match type_info.kind() {
+            PgTypeKind::Enum(_) => true,
+            PgTypeKind::Domain(base) => is_text(base),
+            _ => <str as Type<sqlx::Postgres>>::compatible(type_info),
+        }
+    }
+
+    let KeysetValue::String(decoded) = decoded else {
+        return None;
+    };
+    let raw = row.try_get_raw(column).ok()?;
+    if raw.is_null() {
+        return Some(KeysetValue::Null);
+    }
+    if !is_text(&raw.type_info()) {
+        return Some(super::query::UNUSABLE_KEYSET_VALUE);
+    }
+    let stored = raw.as_str().ok()?;
+    (stored != decoded).then(|| KeysetValue::String(stored.to_string()))
+}
+
 #[cfg(feature = "sqlite")]
 fn bind_sqlite_value<'q>(
     query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
     value: &'q SqlValue,
 ) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
     match value {
-        SqlValue::String(value) => query.bind(value),
+        SqlValue::String(value) | SqlValue::PgKeysetString(value) => query.bind(value),
         SqlValue::Temporal(value) => {
             #[cfg(feature = "time")]
             if let Some(stamp) = value.time_offset() {
@@ -1628,12 +1763,33 @@ pub fn postgres_offset_datetime(
 }
 
 #[cfg(feature = "postgres")]
+struct PgKeysetText<'a>(&'a str);
+
+#[cfg(feature = "postgres")]
+impl sqlx::Type<sqlx::Postgres> for PgKeysetText<'_> {
+    fn type_info() -> sqlx::postgres::PgTypeInfo {
+        sqlx::postgres::PgTypeInfo::with_oid(sqlx::postgres::types::Oid(0))
+    }
+}
+
+#[cfg(feature = "postgres")]
+impl sqlx::Encode<'_, sqlx::Postgres> for PgKeysetText<'_> {
+    fn encode_by_ref(
+        &self,
+        buf: &mut sqlx::postgres::PgArgumentBuffer,
+    ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        <&str as sqlx::Encode<sqlx::Postgres>>::encode_by_ref(&self.0, buf)
+    }
+}
+
+#[cfg(feature = "postgres")]
 pub(super) fn bind_postgres_value<'q>(
     query: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
     value: &'q SqlValue,
 ) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
     match value {
         SqlValue::String(value) => query.bind(value),
+        SqlValue::PgKeysetString(value) => query.bind(PgKeysetText(value)),
         SqlValue::Temporal(value) => {
             #[cfg(feature = "time")]
             if let Some(stamp) = value.time_offset() {

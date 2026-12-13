@@ -3,7 +3,7 @@ title: Dependency security disposition
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-15
 supersedes: []
 ---
@@ -60,6 +60,8 @@ Later exceptions carry their own accepted date.
 | 2026-11-19 | `RUSTSEC-2026-0580:heapless:{0.6.1,0.7.17,0.8.0}` | Unsound treiber-stack pools, not called: rstar uses only `binary_heap::BinaryHeap`; 0.6.1/0.7.17 are lockfile-only (geo-types weak `serde` features). No geo/geo-types release accepts heapless 0.9. |
 | 2026-11-19 | `RUSTSEC-2026-0581:heapless:{0.6.1,0.7.17,0.8.0}` | Unsound `Deque::make_contiguous`, not called: rstar uses only `binary_heap::BinaryHeap`; 0.6.1/0.7.17 are lockfile-only (geo-types weak `serde` features). No geo/geo-types release accepts heapless 0.9. |
 | 2026-11-19 | `RUSTSEC-2026-0582:heapless:{0.6.1,0.7.17,0.8.0}` | Unsound `IndexMap::insert` at `u16::MAX`, not called: rstar uses only `binary_heap::BinaryHeap`; 0.6.1/0.7.17 are lockfile-only (geo-types weak `serde` features). No geo/geo-types release accepts heapless 0.9. |
+| 2026-12-13 | `RUSTSEC-2025-0012:backoff:0.4.0` | Informational unmaintained notice; no fixed or newer release. Required by `ntex-util 4.11.1`, which `hive-router 0.3.27` pins, for a reconnect helper that neither Hive, the other ntex crates nor the router uses. Re-check at the next Hive update. |
+| 2026-12-13 | `RUSTSEC-2024-0384:instant:0.1.13` | Informational unmaintained notice; no fixed or newer release. Required only by `backoff 0.4.0`, so it is reached only through the same unused reconnect helper. Re-check together with `backoff`. |
 
 ### Dispositions rechecked on 2026-11-23
 
@@ -367,7 +369,7 @@ CI checks both fixture backends and each ORM backend with `auth-agql`.
 | Remaining stack | Resolved owners and constraint |
 | --- | --- |
 | reqwest 0.12 and 0.13 | AI, router and the federation fixture use 0.13 with default features disabled. Hive directly requires 0.12 and also brings it in through its HTTP middleware and object_store. Hive telemetry uses 0.13. Cargo also locks SSPI's optional 0.12 dependency for SMB. |
-| rustls with ring and AWS-LC | Hive enables both via its direct rustls/hyper-rustls dependencies and reqwest 0.12. The router's own reqwest 0.13 `rustls` feature also selects AWS-LC. S3 and the standard AI HTTP features select AWS-LC. PostgreSQL uses SQLx 0.8's ring provider with WebPKI roots. SQLx 0.8's `verify-ca` verifier relies on an unambiguous or host-installed process-wide provider. Switching PostgreSQL to AWS-LC would introduce a panic risk for hosts that explicitly pair PostgreSQL with AI's ring provider. AI's explicit ring option uses the platform verifier. AI tests also build ring through rcgen for the loopback ring test. |
+| rustls with ring and AWS-LC | Hive enables both via its direct rustls/hyper-rustls dependencies and reqwest 0.12. The router's own reqwest 0.13 `rustls` feature also selects AWS-LC. S3 and the standard AI HTTP features select AWS-LC. The `postgres` feature uses SQLx 0.8's ring provider with WebPKI roots; the opt-in `postgres-hybrid-tls` feature uses AWS-LC with the same roots. SQLx 0.8's `verify-ca` verifier relies on an unambiguous or host-installed process-wide provider. Pairing the opt-in with AI's ring provider, or with any other ring client, puts both providers in one build. For `verify-ca`, the ORM's connect functions therefore install AWS-LC if the process has no provider; with `postgres` they install ring in the same way (#1545). A host that builds its own pool must install one at startup. AI's explicit ring option uses the platform verifier. AI tests also build ring through rcgen for the loopback ring test. |
 | Native TLS/OpenSSL on Linux | The pinned Tiberius driver selects native TLS for SQL Server. Its rustls alternative uses tokio-rustls 0.24, adding a second rustls version. Switching transports requires the driver and certificate coverage tracked in #516. AI also offers native TLS as an explicit host choice. |
 
 PostgreSQL and AI HTTP can share ring as their only rustls provider when the

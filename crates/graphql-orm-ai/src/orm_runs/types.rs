@@ -409,4 +409,5 @@ pub struct OrmAiRunService {
     pub(super) clock: Arc<dyn Clock>,
     pub(super) limits: AiRunServiceLimits,
     pub(super) cancellation_hub: Option<Arc<AiRunCancellationHub>>,
+    pub(super) approved_sweep: Arc<std::sync::Mutex<super::approval_handoff::ApprovedSweep>>,
 }

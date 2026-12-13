@@ -3,12 +3,32 @@ title: graphql-orm-router
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router
+
+Version 0.37.3 replaces fixed waits, tight wall-clock bounds, short timeouts,
+and freed-port reuse assumptions in router tests with explicit signals, paused
+virtual clocks, dedicated loopback re-bind checks, and generous bounds (refs
+#1542; test changes only, no API, configuration, or wire-format change). See
+[MIGRATION.md](MIGRATION.md#0372-to-0373-replace-fixed-waits-tight-timeouts-and-port-reuse-checks-in-router-tests-1542).
+
+Version 0.37.2 bounds the memory for cached operations by size, contains an
+unexpected panic to the request or WebSocket operation that caused it, and closes
+the HTTP connection when it answers before it has read the request body. It needs
+no configuration. Upgrading is recommended for every router deployment. See
+[MIGRATION.md](MIGRATION.md#0371-to-0372-bound-cache-memory-and-contain-panics).
+
+Version 0.37.1 bounds nesting in request JSON, requires a JSON parser version
+with a nesting limit, and limits the nesting, expanded size, overlap and
+conflicts of GraphQL documents before validation. Requests beyond a limit
+receive a 400 response. Upgrading is recommended for every router deployment.
+Deployments with raised request limits should check them first. See
+[MIGRATION.md](MIGRATION.md#0370-to-0371-bound-request-documents) and
+[memory for cached operations](docs/configuration.md#memory-for-cached-operations).
 
 Version 0.37.0 aligns `JwksAuthenticationProvider` ML-DSA bearer-token
 validation under `--features pqc` with the classical JWKS path (#1470, refs

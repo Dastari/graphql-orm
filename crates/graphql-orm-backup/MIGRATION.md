@@ -3,12 +3,28 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.45.0 to 0.45.1: replace fixed waits in restore and Postgres test helpers (#1542)
+
+**No action** required for callers, repositories, or existing snapshots. Only
+test code changes.
+
+## 0.44.1 to 0.45.0: opt-in hybrid post-quantum TLS for PostgreSQL (#1467)
+
+**No action** required for callers, repositories, or existing snapshots. To opt in,
+replace `orm-postgres` with `orm-postgres-hybrid-tls` and follow the
+[workspace migration guide](../../MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467).
+
+## 0.44.0 to 0.44.1: order a timing-dependent restore test (#1536)
+
+**No action** required for callers, repositories, or existing snapshots. Only a
+test changes.
 
 ## 0.43.0 to 0.44.0: cancel-safe export table sinks (#1148)
 

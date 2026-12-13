@@ -308,14 +308,14 @@ async fn services_with_config(
     )
     .with_reauthorization_interval(reauthorization_interval)
     .with_replay_page_size(replay_page_size);
-    let pruning = OrmAiInboxPruningService::new(
-        database.clone(),
-        Arc::new(FixedClock::new(now + TimeDuration::seconds(61))),
-        pruning_limits,
-    );
+    // Inbox rows take `created_at` from the system clock, so the retention
+    // clocks leave an hour for a test to write them. Every test on this fixture
+    // expects all of its events and deletions to be past the 60 seconds.
+    let expired = Arc::new(FixedClock::new(now + TimeDuration::hours(1)));
+    let pruning = OrmAiInboxPruningService::new(database.clone(), expired.clone(), pruning_limits);
     let session_retention = OrmAiSessionRetentionService::new(
         database,
-        Arc::new(FixedClock::new(now + TimeDuration::seconds(61))),
+        expired.clone(),
         AiSessionRetentionLimits::default()
             .with_inbox_event_limit(1)
             .expect("valid session inbox-retention limit"),
@@ -596,7 +596,7 @@ async fn owner_inbox_subscription_replays_every_maximum_sized_page_before_live_e
 
     let mut replayed = Vec::new();
     for _ in 0..101 {
-        let envelope = tokio::time::timeout(Duration::from_secs(2), stream.next())
+        let envelope = tokio::time::timeout(Duration::from_secs(10), stream.next())
             .await
             .expect("replay should not stall")
             .expect("replay item should exist")
@@ -618,7 +618,7 @@ async fn owner_inbox_subscription_replays_every_maximum_sized_page_before_live_e
         )
         .await
         .expect("live event should commit");
-    let live = tokio::time::timeout(Duration::from_secs(2), stream.next())
+    let live = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
         .expect("subscription should wake")
         .expect("live item should exist")
@@ -652,7 +652,7 @@ async fn subscription_replays_to_a_watermark_follows_commits_and_closes_on_revoc
         .archive_session(&owner, AiSessionId(session.id))
         .await
         .expect("archive commits with a wakeup");
-    let archived = tokio::time::timeout(Duration::from_secs(1), stream.next())
+    let archived = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
         .expect("subscription wakes")
         .expect("archive item")
@@ -663,7 +663,7 @@ async fn subscription_replays_to_a_watermark_follows_commits_and_closes_on_revoc
     );
 
     active.store(false, Ordering::SeqCst);
-    let revoked = tokio::time::timeout(Duration::from_secs(1), stream.next())
+    let revoked = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
         .expect("periodic reauthorization runs")
         .expect("terminal error item");

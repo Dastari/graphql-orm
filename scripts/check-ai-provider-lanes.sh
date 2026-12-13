@@ -88,7 +88,7 @@ run_lib_filtered_tests() {
   if [[ "${GRAPHQL_ORM_AI_NEXTEST:-0}" == 1 ]]; then
     cargo nextest run -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib "$@" "${filter}"
   else
-    cargo test -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib "$@" "${filter}"
+    scripts/run-filtered-cargo-test.sh -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib "$@" "${filter}"
   fi
 }
 

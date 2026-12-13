@@ -5,7 +5,7 @@ use graphql_orm::graphql::orm::OrderDirection;
 use uuid::Uuid;
 
 use crate::persistence::{
-    AiProviderBackgroundSubmissionRecord, AiProviderWebhookReceiptRecordOrderByInput,
+    AiProviderBackgroundSubmissionRecord, AiProviderWebhookReceiptRecordOrderField,
     AiProviderWebhookReceiptRecordWhereInput,
 };
 
@@ -45,10 +45,21 @@ pub(in crate::orm_background) fn background_receipt_filter(
     }
 }
 
-pub(super) fn background_receipt_order() -> AiProviderWebhookReceiptRecordOrderByInput {
-    AiProviderWebhookReceiptRecordOrderByInput {
-        received_at: Some(OrderDirection::Asc),
-        provider_event_id: Some(OrderDirection::Asc),
-        id: Some(OrderDirection::Asc),
-    }
-}
+/// Earliest received first, then provider event ID and receipt ID.
+pub(super) const BACKGROUND_RECEIPT_ORDER: [(
+    AiProviderWebhookReceiptRecordOrderField,
+    OrderDirection,
+); 3] = [
+    (
+        AiProviderWebhookReceiptRecordOrderField::ReceivedAt,
+        OrderDirection::Asc,
+    ),
+    (
+        AiProviderWebhookReceiptRecordOrderField::ProviderEventId,
+        OrderDirection::Asc,
+    ),
+    (
+        AiProviderWebhookReceiptRecordOrderField::Id,
+        OrderDirection::Asc,
+    ),
+];

@@ -1,3 +1,31 @@
+//! Connection types, cursors and page inputs shared by generated resolvers.
+//!
+//! # Documentation of the GraphQL types
+//!
+//! `PageInfo` and `KeysetPageInput` derive `async_graphql::SimpleObject` and `InputObject`,
+//! which copies doc comments into the exported schema. Their undocumented fields carry a narrow
+//! `#[allow(missing_docs)]` and no doc comments, so the SDL stays unchanged. They are described
+//! here instead.
+//!
+//! - `PageInfo` fields:
+//!   - `has_next_page`: another page follows the last edge.
+//!   - `has_previous_page`: a page precedes the first edge. Offset connections set it when the
+//!     offset is above zero; keyset connections look for a row before the first edge when the
+//!     read has a cursor. Without one, a forward page starts the order and this is `false`, as
+//!     `has_next_page` is for a backward page.
+//!   - `start_cursor`, `end_cursor`: the cursors of the first and last edge, absent for an empty
+//!     page.
+//!   - `total_count`: the exact number of matching rows, absent when the read did not count them.
+//! - `KeysetPageInput` fields:
+//!   - `after`: the `end_cursor` of the previous page, or absent for the first page. A cursor
+//!     issued for another order, entity or filter, or an offset cursor, is refused.
+//!   - `limit`: the number of rows wanted. It must be positive (otherwise `INVALID_INPUT`). A
+//!     limit above the maximum page limit is reduced for a GraphQL client, or refused when the
+//!     host opted into refusal, and is an error for a trusted Rust caller. Omitted, the default
+//!     page size applies.
+//!   - `include_total_count` (default `false`): ask for the exact total. Counting can be costly,
+//!     so it is opt-in.
+
 /// Connection page metadata shared by every generated connection type.
 ///
 /// Every `graphql-orm` subgraph exports an identical `PageInfo` object. Without
@@ -22,6 +50,10 @@
 )]
 #[cfg_attr(graphql_orm_field_case = "lower", graphql(rename_fields = "lowercase"))]
 #[cfg_attr(graphql_orm_field_case = "upper", graphql(rename_fields = "UPPERCASE"))]
+#[allow(
+    missing_docs,
+    reason = "async-graphql turns doc comments on this object type's fields into SDL descriptions, which would change reviewed schema output; the module documentation describes them instead"
+)]
 pub struct PageInfo {
     #[cfg_attr(graphql_orm_field_case = "lower", graphql(name = "hasnextpage"))]
     #[cfg_attr(graphql_orm_field_case = "upper", graphql(name = "HASNEXTPAGE"))]
@@ -40,33 +72,93 @@ pub struct PageInfo {
     pub total_count: Option<i64>,
 }
 
+/// One node of a connection with its cursor.
 #[derive(Clone, Debug)]
 pub struct Edge<T> {
+    /// The node.
     pub node: T,
+    /// Cursor of this edge. Offset connections use [`encode_cursor`], keyset connections
+    /// an opaque `gomk1.` cursor.
     pub cursor: String,
 }
 
+/// One page of nodes with its paging information.
 #[derive(Clone, Debug)]
 pub struct Connection<T> {
+    /// The page's edges, in the read's order.
     pub edges: Vec<Edge<T>>,
+    /// Paging information for the page.
     pub page_info: PageInfo,
 }
 
+/// Offset cursor of position `offset`: its decimal text. It is a plain position, not
+/// an opaque or signed token; keyset reads refuse it as legacy.
 pub fn encode_cursor(offset: i64) -> String {
     offset.to_string()
 }
 
 /// Portable scalar stored in a keyset cursor.
+///
+/// A cursor carries a value as the database stores it. Where the stored form is not
+/// the canonical one, such as an upper-case UUID in SQLite, the variant is that of
+/// the stored form.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "t", content = "v")]
 pub enum KeysetValue {
+    /// SQL `NULL`.
     Null,
+    /// Text.
     String(String),
+    /// Signed 64-bit integer.
     Int(i64),
-    Float(f64),
+    /// Double-precision float.
+    Float(#[serde(with = "exact_float")] f64),
+    /// Boolean.
     Bool(bool),
+    /// UUID in its canonical text form.
     Uuid(String),
+    /// Raw bytes.
     Bytes(Vec<u8>),
+}
+
+/// A float in a cursor is a JSON number when JSON returns exactly the same value, and
+/// otherwise text: JSON has no infinity or NaN, and `serde_json` may round the last
+/// digit.
+pub(crate) mod exact_float {
+    use serde_json::{Number, Value};
+
+    /// The text that stands for `value` where a JSON number would not.
+    pub(crate) fn text(value: f64) -> Option<String> {
+        let exact = serde_json::to_string(&value)
+            .ok()
+            .and_then(|json| serde_json::from_str::<f64>(&json).ok())
+            .is_some_and(|read| read.to_bits() == value.to_bits());
+        (!exact).then(|| value.to_string())
+    }
+
+    /// A number of either form.
+    pub(crate) fn read(value: &Value) -> Option<f64> {
+        match value {
+            Value::Number(number) => Number::as_f64(number),
+            Value::String(text) => text.parse().ok(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn serialize<S: serde::Serializer>(
+        value: &f64,
+        output: S,
+    ) -> Result<S::Ok, S::Error> {
+        match text(*value) {
+            Some(text) => output.serialize_str(&text),
+            None => output.serialize_f64(*value),
+        }
+    }
+
+    pub(crate) fn deserialize<'de, D: serde::Deserializer<'de>>(input: D) -> Result<f64, D::Error> {
+        let value = <Value as serde::Deserialize>::deserialize(input)?;
+        read(&value).ok_or_else(|| serde::de::Error::custom("expected a number"))
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -144,6 +236,10 @@ pub fn decode_keyset_cursor(
 
 /// Bounded forward keyset request. Legacy offset cursors are never decoded.
 #[derive(async_graphql::InputObject, Clone, Debug, Default)]
+#[allow(
+    missing_docs,
+    reason = "async-graphql turns doc comments on this input type's fields into SDL descriptions, which would change reviewed schema output; the module documentation describes them instead"
+)]
 pub struct KeysetPageInput {
     pub after: Option<String>,
     pub limit: Option<i64>,

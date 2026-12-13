@@ -3,7 +3,7 @@ title: graphql-orm-router configuration reference
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -120,7 +120,9 @@ Marked, over HTTP and the WebSocket gateway alike:
 - the router's own refusals: an invalid or unverifiable bearer, a root or
   nested `@authenticated`/`@requiresScopes` refusal and an unavailable
   authorization state (`UNAUTHENTICATED`, `FORBIDDEN`), the field limit
-  (`OPERATION_LIMIT_EXCEEDED`), a subscription over HTTP
+  (`OPERATION_LIMIT_EXCEEDED`), the request JSON and document limits
+  (`BAD_REQUEST`, `OPERATION_LIMIT_EXCEEDED`, `GRAPHQL_VALIDATION_FAILED`), a
+  subscription over HTTP
   (`SUBSCRIPTIONS_NOT_SUPPORTED`), anonymous introspection, persisted-document
   refusals (`PERSISTED_DOCUMENT_*`, and `SERVICE_UNAVAILABLE` when the
   persisted-document runtime cannot be verified), and the WebSocket gateway's
@@ -515,6 +517,109 @@ The default `requestLimits` are 1 MiB body, 64 KiB aggregate headers, 10000
 parser tokens, depth 20, 50 aliases, 100 directives, and normalized field cost
 500. Every value is configurable with its matching `max...` JSON field and
 must remain within the crate's hard safety ceiling.
+
+Request JSON, in a body or in the `variables` and `extensions` query
+parameters, also has a fixed nesting limit. It is refused with 400 `BAD_REQUEST`
+when arrays and objects nest more than 200 levels deep.
+
+The router checks every GraphQL document before validation, over HTTP and the
+WebSocket gateway. These limits need no configuration. Two grow with
+`maxFields` and one with `maxDepth`, from the default upward, and each stops at
+a maximum:
+
+| Limit | Default | When the host raises a limit | Counts |
+| --- | --- | --- | --- |
+| Selection sets around a selection once fragments are expanded | 256 | Follows a `maxDepth` above 256, up to 512 | Every operation and fragment |
+| Growth once fragments and object types are expanded: selections, directives and argument values, with long names and strings counted by length | 80,000 above the size written | 160 for each field of a `maxFields` above 500, up to 200,000 | The selected operation, and all fragments together without object types |
+| Comparisons between overlapping selections | 250,000 above the size written | 500 for each field of a `maxFields` above 500, up to 500,000 | Every operation and fragment |
+| Text needed to report conflicting selections | 1 MiB | Fixed | Every operation and fragment |
+| Text needed to check variable uses in shared fragments | 8 MiB | Fixed | Every operation |
+| Bytes in one name | 1,024 | Fixed | Every operation and fragment |
+| Introspection lists (`fields`, `interfaces`, `possibleTypes`, `inputFields`) inside each other | 2 | Fixed | The selected operation |
+
+Lowering `maxFields` or `maxDepth` does not lower these limits, and neither does
+raising `maxFields` to 500 or `maxDepth` to 256 raise them. The limits on growth
+and comparisons estimate the work an operation takes; they do not measure it
+exactly.
+
+- **Growth.** A document is never refused for the size it was written with. A
+  fragment or field on an interface or union counts once for each object type
+  the router expands it to, and repeating one very many times counts for merging
+  the copies as well. A selection that a constant `@skip(if: true)` or
+  `@include(if: false)` drops does not count.
+- **Comparisons.** Validation compares selections that give the same response
+  name in one place, and remembers which fragments it has compared. The limit
+  does so as well, so spreading one fragment many times costs little. A
+  comparison of fields with many arguments, or of large selection sets, counts
+  as more than one.
+- **Conflicts.** Only a document that fails validation can reach this limit.
+  Different fields may share a response name on object types that cannot both
+  apply, and those do not count.
+
+`maxFields` still limits the result, where repeated selections are merged. The
+router can also find that an operation is at or beyond `maxFields` before it
+validates the document; the refusal is the same as after validation.
+
+An operation beyond a limit is refused with 400 `OPERATION_LIMIT_EXCEEDED`. A
+fragment that spreads itself, directly or through other fragments, is refused
+with 400 `GRAPHQL_VALIDATION_FAILED`. Over the WebSocket gateway the client
+receives an `error` message with the same code, and the connection stays open.
+An operation that only exceeds `maxFields` after normalization receives the same
+code in a `next` message, followed by `complete`.
+
+A document that fails validation is answered with at most 100 validation errors,
+each with a message of at most 1 KiB and 64 KiB together. They come in the same
+order every time.
+
+### Choosing `maxFields` and `maxDepth`
+
+The limits in the table above follow these two settings and have no settings of
+their own. The defaults leave little room above the largest ordinary operations
+the router is tested with, so they are not lower.
+
+1. Start with the defaults.
+2. Raise a setting only when an operation you need is refused, and only as far as
+   that operation needs. Each step allows more work for every client.
+3. Lower `maxFields`, `maxDepth`, `maxParserTokens` and `maxRequestBodyBytes` to
+   what your largest operations use. This lowers the size of an operation that is
+   answered. It does not lower the limits in the table.
+4. If you know all operations in advance, accept only
+   [persisted documents](#persisted-documents).
+
+### Memory for cached operations
+
+The router keeps recent work for distinct operations: 1,000 parsed documents,
+1,000 normalized operations, 1,000 validation results and 1,000 query plans.
+Together they hold at most an estimated 512 MiB. This budget covers every graph
+the router still serves, and is not configurable.
+
+Beyond the budget the router removes the largest entries first, down to three
+quarters of it, and logs a warning with the number of entries removed. An
+operation that was removed is still answered. It is parsed, validated and
+planned again at its next use.
+
+With 1,000 distinct operations of one kind, a release build took:
+
+- about 0.1 GB for operations of 50 fields;
+- 0.3 to 0.4 GB for screens that reuse 30 to 40 components in several lists.
+
+Neither reaches the budget. Plan the memory of a deployment with these points in
+mind:
+
+- The sizes are estimates. They include the enum values and type names that a
+  cached operation keeps from the schema. The process can still hold more than
+  the estimate, usually less than twice as much, because the allocator cannot
+  return all the memory between values that stay.
+- The router measures new entries every 100 milliseconds, so the caches can
+  exceed the budget for that long.
+- Requests in progress need memory of their own, which the budget does not
+  cover. An allocator may keep some of it for each worker thread.
+
+A literal value in the text makes each request a distinct operation, so clients
+should send values as variables. If the warning repeats, look for operations
+with large literal values.
+
+### WebSocket and subscription limits
 
 The default `subscriptions` limits are 1024 process-wide authenticated
 connections, 384 process-wide connections waiting for `connection_init`, 128

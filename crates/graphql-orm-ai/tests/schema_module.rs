@@ -1,7 +1,26 @@
 //! AI schema module ownership and migration contracts.
 
+#[cfg(feature = "_mssql")]
+use graphql_orm::graphql::orm::IndexDirection;
 use graphql_orm::graphql::orm::{ColumnBackupPolicy, SchemaModuleCatalog};
 use graphql_orm_ai::{AI_SCHEMA_MODULE_VERSION, AI_TABLE_NAMESPACE, AiSchemaModule};
+
+fn normalize_identifier(identifier: &str) -> &str {
+    let identifier = identifier.trim();
+    identifier
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .or_else(|| {
+            identifier
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+        })
+        .unwrap_or(identifier)
+}
+
+fn normalize_table_name(table_name: &str) -> &str {
+    normalize_identifier(table_name.rsplit('.').next().unwrap_or(table_name))
+}
 
 #[test]
 fn ai_schema_module_owns_only_reserved_namespace_tables() {
@@ -10,14 +29,16 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
 
     assert_eq!(catalog.modules().len(), 1);
     assert_eq!(catalog.modules()[0].version, AI_SCHEMA_MODULE_VERSION);
-    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.92.0");
+    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.93.0");
     assert_eq!(catalog.entities().len(), 53);
     // The stored-response ledger keeps its identifiers in backups so a
     // restored deletion debt is not lost.
     let ledger = catalog
         .entities()
         .iter()
-        .find(|entity| entity.table_name == "graphql_orm_ai_stored_provider_responses")
+        .find(|entity| {
+            normalize_table_name(entity.table_name) == "graphql_orm_ai_stored_provider_responses"
+        })
         .expect("stored-response ledger should be module-owned");
     assert_eq!(
         ledger
@@ -32,14 +53,14 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
         catalog
             .entities()
             .iter()
-            .all(|entity| entity.table_name.starts_with(AI_TABLE_NAMESPACE))
+            .all(|entity| normalize_table_name(entity.table_name).starts_with(AI_TABLE_NAMESPACE))
     );
-    assert!(
-        catalog
-            .entities()
-            .iter()
-            .filter(|entity| matches!(
-                entity.table_name,
+    let append_only_entities = catalog
+        .entities()
+        .iter()
+        .filter(|entity| {
+            matches!(
+                normalize_table_name(entity.table_name),
                 "graphql_orm_ai_run_attempts"
                     | "graphql_orm_ai_run_attempt_outcomes"
                     | "graphql_orm_ai_run_checkpoints"
@@ -49,9 +70,11 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
                     | "graphql_orm_ai_pricing_policies"
                     | "graphql_orm_ai_audit_events"
                     | "graphql_orm_ai_egress_events"
-            ))
-            .all(|entity| entity.append_only)
-    );
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(append_only_entities.len(), 9);
+    assert!(append_only_entities.iter().all(|entity| entity.append_only));
     let retention_entities = catalog
         .entities()
         .iter()
@@ -62,7 +85,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     } else {
         assert_eq!(retention_entities.len(), 1);
         assert_eq!(
-            retention_entities[0].table_name,
+            normalize_table_name(retention_entities[0].table_name),
             "graphql_orm_ai_run_checkpoints"
         );
         assert_eq!(
@@ -76,7 +99,9 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let native_candidate = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_native_approval_candidates")
+        .find(|table| {
+            normalize_table_name(&table.table_name) == "graphql_orm_ai_native_approval_candidates"
+        })
         .expect("protected native approval candidate table should exist");
     assert!(native_candidate.columns.iter().any(|column| {
         column.name == "budget_reservation_id" && column.is_unique && !column.nullable
@@ -91,7 +116,10 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
         let metadata = catalog
             .entities()
             .iter()
-            .find(|entity| entity.table_name == native_candidate.table_name)
+            .find(|entity| {
+                normalize_table_name(entity.table_name)
+                    == normalize_table_name(&native_candidate.table_name)
+            })
             .unwrap();
         assert_eq!(
             metadata
@@ -106,7 +134,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let tool_call = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_tool_calls")
+        .find(|table| normalize_table_name(&table.table_name) == "graphql_orm_ai_tool_calls")
         .unwrap();
     for column in [
         "execution_provenance",
@@ -124,12 +152,12 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let counter = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_budget_counters")
+        .find(|table| normalize_table_name(&table.table_name) == "graphql_orm_ai_budget_counters")
         .expect("budget counter table should exist");
     let budget_policy = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_budget_policies")
+        .find(|table| normalize_table_name(&table.table_name) == "graphql_orm_ai_budget_policies")
         .expect("budget policy table should exist");
     assert!(
         budget_policy
@@ -140,26 +168,62 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let pricing_policy = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_pricing_policies")
+        .find(|table| normalize_table_name(&table.table_name) == "graphql_orm_ai_pricing_policies")
         .expect("pricing policy table should exist");
     assert!(pricing_policy.append_only);
     assert!(pricing_policy.columns.iter().any(|column| {
         column.name == "version_reference" && column.is_unique && !column.nullable
     }));
     for expected in ["scope_key", "provider_kind", "provider_model"] {
+        if cfg!(feature = "_mssql") {
+            // SQL Server stores plain filterable strings as NVARCHAR(MAX),
+            // which cannot be an index key unless a declared index narrows it.
+            assert!(
+                pricing_policy
+                    .columns
+                    .iter()
+                    .any(|column| column.name == expected && column.sql_type == "NVARCHAR(MAX)"),
+                "MSSQL pricing_policy.{expected} should remain NVARCHAR(MAX)"
+            );
+            assert!(
+                !pricing_policy
+                    .indexes
+                    .iter()
+                    .any(|index| index.columns == [expected.to_owned()]),
+                "MSSQL cannot generate an index on NVARCHAR(MAX) column pricing_policy.{expected}"
+            );
+        } else {
+            assert!(
+                pricing_policy
+                    .indexes
+                    .iter()
+                    .any(|index| { index.columns == [expected.to_owned()] && !index.is_unique })
+            );
+        }
+    }
+    if cfg!(feature = "_mssql") {
+        // SQL Server stores plain filterable strings as NVARCHAR(MAX),
+        // which cannot be an index key.
         assert!(
-            pricing_policy
+            budget_policy
+                .columns
+                .iter()
+                .any(|column| column.name == "scope_key" && column.sql_type == "NVARCHAR(MAX)")
+        );
+        assert!(
+            !budget_policy
                 .indexes
                 .iter()
-                .any(|index| { index.columns == [expected.to_owned()] && !index.is_unique })
+                .any(|index| index.columns == ["scope_key"])
+        );
+    } else {
+        assert!(
+            budget_policy
+                .indexes
+                .iter()
+                .any(|index| { index.columns == ["scope_key"] && !index.is_unique })
         );
     }
-    assert!(
-        budget_policy
-            .indexes
-            .iter()
-            .any(|index| { index.columns == ["scope_key"] && !index.is_unique })
-    );
     assert!(
         counter.composite_unique_indexes.iter().any(|columns| {
             columns == &["budget_policy_id".to_owned(), "period_key".to_owned()]
@@ -168,7 +232,9 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let reservation = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_budget_reservations")
+        .find(|table| {
+            normalize_table_name(&table.table_name) == "graphql_orm_ai_budget_reservations"
+        })
         .expect("budget reservation table should exist");
     assert!(reservation.composite_unique_indexes.iter().any(|columns| {
         columns
@@ -192,7 +258,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let inbox_stream = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_inbox_streams")
+        .find(|table| normalize_table_name(&table.table_name) == "graphql_orm_ai_inbox_streams")
         .expect("principal inbox stream table should exist");
     assert!(inbox_stream.composite_unique_indexes.iter().any(|columns| {
         columns == &["principal_kind".to_owned(), "principal_subject".to_owned()]
@@ -200,7 +266,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let inbox_event = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_inbox_events")
+        .find(|table| normalize_table_name(&table.table_name) == "graphql_orm_ai_inbox_events")
         .expect("principal inbox event table should exist");
     assert!(inbox_event.composite_unique_indexes.iter().any(|columns| {
         columns
@@ -213,7 +279,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let message = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_messages")
+        .find(|table| normalize_table_name(&table.table_name) == "graphql_orm_ai_messages")
         .expect("message table should exist");
     assert!(
         message
@@ -236,7 +302,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let attachment = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_attachments")
+        .find(|table| normalize_table_name(&table.table_name) == "graphql_orm_ai_attachments")
         .expect("attachment table should exist");
     assert!(
         attachment
@@ -247,7 +313,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let attachment_metadata = catalog
         .entities()
         .iter()
-        .find(|entity| entity.table_name == "graphql_orm_ai_attachments")
+        .find(|entity| normalize_table_name(entity.table_name) == "graphql_orm_ai_attachments")
         .expect("attachment metadata should exist");
     assert_eq!(
         attachment_metadata
@@ -272,7 +338,9 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let artifact_metadata = catalog
         .entities()
         .iter()
-        .find(|entity| entity.table_name == "graphql_orm_ai_attachment_artifacts")
+        .find(|entity| {
+            normalize_table_name(entity.table_name) == "graphql_orm_ai_attachment_artifacts"
+        })
         .expect("attachment artifact metadata should exist");
     assert_eq!(
         artifact_metadata
@@ -301,7 +369,9 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let retention = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_retention_policies")
+        .find(|table| {
+            normalize_table_name(&table.table_name) == "graphql_orm_ai_retention_policies"
+        })
         .expect("retention policy table should exist");
     assert!(
         retention
@@ -312,7 +382,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let usage = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_usage_entries")
+        .find(|table| normalize_table_name(&table.table_name) == "graphql_orm_ai_usage_entries")
         .expect("usage table should exist");
     assert!(usage.columns.iter().any(|column| {
         column.name == "budget_reservation_id" && column.is_unique && !column.nullable
@@ -345,10 +415,23 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
             && index.columns == ["created_at", "id"]
             && !index.is_unique
     }));
+    // Without the tenant: see the entity. On SQL Server the scope columns are
+    // NVARCHAR(MAX) and cannot be index keys, so only SQLite and PostgreSQL
+    // declare this index.
+    assert_eq!(
+        usage.indexes.iter().any(|index| {
+            index.name == "idx_graphql_orm_ai_usage_entries_scope_created"
+                && index.columns == ["scope_kind", "scope_id", "created_at", "id"]
+                && !index.is_unique
+        }),
+        !cfg!(feature = "_mssql")
+    );
     let external_usage = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_external_usage_entries")
+        .find(|table| {
+            normalize_table_name(&table.table_name) == "graphql_orm_ai_external_usage_entries"
+        })
         .expect("external usage table should exist");
     assert!(external_usage.append_only);
     assert!(
@@ -365,9 +448,16 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let webhook_receipt = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_provider_webhook_receipts")
+        .find(|table| {
+            normalize_table_name(&table.table_name) == "graphql_orm_ai_provider_webhook_receipts"
+        })
         .expect("provider webhook receipt table should exist");
-    assert_eq!(webhook_receipt.primary_keys(), ["id", "provider_kind"]);
+    let webhook_primary_keys = webhook_receipt
+        .primary_keys()
+        .iter()
+        .map(|column| normalize_identifier(column))
+        .collect::<Vec<_>>();
+    assert_eq!(webhook_primary_keys, ["id", "provider_kind"]);
     assert!(webhook_receipt.indexes.iter().any(|index| {
         index.columns
             == [
@@ -394,7 +484,10 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let background_submission = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_provider_background_submissions")
+        .find(|table| {
+            normalize_table_name(&table.table_name)
+                == "graphql_orm_ai_provider_background_submissions"
+        })
         .expect("provider background submission table should exist");
     for required_column in [
         "reconciliation_owner",
@@ -426,7 +519,61 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
                 .any(|index| index.columns == [indexed_column] && !index.is_unique)
         );
     }
-    for indexed_column in [
+    for defaulted_column in [
+        "reconciliation_examine_after",
+        "reconciliation_failure_kinds",
+    ] {
+        assert!(background_submission.columns.iter().any(|column| {
+            column.name == defaulted_column
+                && !column.nullable
+                && column.default.as_deref() == Some("0")
+        }));
+    }
+    // SQL Server has other columns here because `state` is NVARCHAR(MAX) and
+    // cannot be an index key: see
+    // `sql_server_run_state_has_an_ordered_candidate_index`.
+    if !cfg!(feature = "_mssql") {
+        for (queue, columns) in [
+            (
+                "claim",
+                &[
+                    "state",
+                    "reconciliation_examine_after",
+                    "reconciliation_next_attempt_at",
+                    "created_at",
+                    "id",
+                    "reconciliation_deadline",
+                ][..],
+            ),
+            (
+                "expiry",
+                &[
+                    "state",
+                    "reconciliation_examine_after",
+                    "reconciliation_deadline",
+                    "created_at",
+                    "id",
+                ],
+            ),
+        ] {
+            assert!(
+                background_submission.indexes.iter().any(|index| {
+                    index.name
+                        == format!("idx_graphql_orm_ai_provider_background_submissions_{queue}")
+                        && index.columns == columns
+                        && !index.is_unique
+                }),
+                "{queue}"
+            );
+        }
+    }
+    assert!(
+        usage
+            .indexes
+            .iter()
+            .any(|index| { index.columns == ["created_at"] && !index.is_unique })
+    );
+    for indexed_string_column in [
         "scope_kind",
         "scope_id",
         "tenant_id",
@@ -434,14 +581,31 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
         "principal_subject",
         "provider_kind",
         "provider_model",
-        "created_at",
     ] {
-        assert!(
-            usage
-                .indexes
-                .iter()
-                .any(|index| { index.columns == [indexed_column] && !index.is_unique })
-        );
+        if cfg!(feature = "_mssql") {
+            // SQL Server keeps these legacy filterable strings as NVARCHAR(MAX)
+            // so upgrades stay strictly additive; MAX columns cannot be indexed.
+            assert!(
+                usage.columns.iter().any(|column| {
+                    column.name == indexed_string_column && column.sql_type == "NVARCHAR(MAX)"
+                }),
+                "MSSQL usage.{indexed_string_column} should remain NVARCHAR(MAX)"
+            );
+            assert!(
+                !usage
+                    .indexes
+                    .iter()
+                    .any(|index| index.columns == [indexed_string_column]),
+                "MSSQL cannot generate an index on NVARCHAR(MAX) column usage.{indexed_string_column}"
+            );
+        } else {
+            assert!(
+                usage
+                    .indexes
+                    .iter()
+                    .any(|index| { index.columns == [indexed_string_column] && !index.is_unique })
+            );
+        }
     }
     assert!(
         retention
@@ -458,7 +622,9 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let attempt_outcome = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_run_attempt_outcomes")
+        .find(|table| {
+            normalize_table_name(&table.table_name) == "graphql_orm_ai_run_attempt_outcomes"
+        })
         .expect("run attempt outcome table should exist");
     assert!(
         attempt_outcome
@@ -469,7 +635,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let run = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_runs")
+        .find(|table| normalize_table_name(&table.table_name) == "graphql_orm_ai_runs")
         .expect("run table should exist");
     assert!(
         run.columns
@@ -479,7 +645,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let checkpoint = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_run_checkpoints")
+        .find(|table| normalize_table_name(&table.table_name) == "graphql_orm_ai_run_checkpoints")
         .expect("run checkpoint table should exist");
     assert_eq!(checkpoint.retention_purge, !cfg!(feature = "_mssql"));
     assert!(
@@ -491,7 +657,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let session_triage = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_session_triage")
+        .find(|table| normalize_table_name(&table.table_name) == "graphql_orm_ai_session_triage")
         .expect("session triage table should exist");
     for required_column in [
         "session_id",
@@ -521,7 +687,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let session_triage_metadata = catalog
         .entities()
         .iter()
-        .find(|entity| entity.table_name == "graphql_orm_ai_session_triage")
+        .find(|entity| normalize_table_name(entity.table_name) == "graphql_orm_ai_session_triage")
         .expect("session triage metadata should exist");
     assert!(
         session_triage_metadata
@@ -532,7 +698,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let session_visits = schema
         .tables
         .iter()
-        .find(|table| table.table_name == "graphql_orm_ai_session_visits")
+        .find(|table| normalize_table_name(&table.table_name) == "graphql_orm_ai_session_visits")
         .expect("session visits table should exist");
     for required_column in [
         "session_id",
@@ -558,7 +724,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let session_visits_metadata = catalog
         .entities()
         .iter()
-        .find(|entity| entity.table_name == "graphql_orm_ai_session_visits")
+        .find(|entity| normalize_table_name(entity.table_name) == "graphql_orm_ai_session_visits")
         .expect("session visits metadata should exist");
     assert!(
         session_visits_metadata
@@ -568,6 +734,8 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     );
 }
 
+// PostgreSQL's 63-byte limit does not apply to SQL Server identifiers.
+#[cfg(not(feature = "_mssql"))]
 #[test]
 fn ai_schema_identifiers_fit_postgres_identifier_limit() {
     let module = AiSchemaModule;
@@ -843,12 +1011,87 @@ fn sql_server_run_state_has_an_ordered_candidate_index() {
             }),
             "MSSQL {legacy_string_col} must stay NVARCHAR(MAX) so 0.88.0 -> 0.90.0 is strictly additive"
         );
+        assert!(
+            !usage
+                .indexes
+                .iter()
+                .any(|index| index.columns.contains(&legacy_string_col)),
+            "MSSQL cannot index NVARCHAR(MAX) {legacy_string_col}"
+        );
     }
     assert!(usage.indexes.iter().any(|index| {
         index.name == "idx_graphql_orm_ai_usage_entries_created_id"
             && index.columns == ["created_at", "id"]
             && !index.is_unique
     }));
+
+    // The state cannot be an index key here, so the queue indexes start with
+    // `reconciled_at` and hold every column that the queue scans compare.
+    let submissions = schema
+        .tables
+        .iter()
+        .find(|table| table.table_name == "[graphql_orm_ai_provider_background_submissions]")
+        .expect("MSSQL background submissions table");
+    for (name, columns, filter) in [
+        (
+            "idx_graphql_orm_ai_provider_background_submissions_claim",
+            &[
+                "reconciled_at",
+                "reconciliation_examine_after",
+                "reconciliation_next_attempt_at",
+                "created_at",
+                "id",
+                "reconciliation_deadline",
+            ][..],
+            None,
+        ),
+        (
+            "idx_graphql_orm_ai_provider_background_submissions_expiry",
+            &[
+                "reconciled_at",
+                "reconciliation_examine_after",
+                "reconciliation_deadline",
+                "created_at",
+                "id",
+                "reconciliation_next_attempt_at",
+            ],
+            Some("reconciliation_next_attempt_at"),
+        ),
+        (
+            "idx_graphql_orm_ai_provider_background_submiss_0586a31d24b4c53c",
+            &["reconciliation_examine_after"],
+            None,
+        ),
+        (
+            "idx_graphql_orm_ai_provider_background_submiss_f7daba86b0168cb8",
+            &["reconciled_at"],
+            None,
+        ),
+    ] {
+        let index = submissions
+            .indexes
+            .iter()
+            .find(|index| index.name == name)
+            .unwrap_or_else(|| panic!("{name} should exist"));
+        assert_eq!(index.columns, columns, "{name}");
+        assert!(!index.is_unique && index.included_columns.is_empty());
+        assert!(
+            index
+                .column_directions
+                .iter()
+                .all(|direction| *direction == IndexDirection::Asc),
+            "{name}"
+        );
+        // A column without values means `IS NOT NULL`.
+        assert_eq!(
+            index
+                .predicate
+                .as_ref()
+                .map(|predicate| (predicate.column, predicate.values.len())),
+            filter.map(|column| (column, 0)),
+            "{name}"
+        );
+    }
 }
 
 #[cfg(feature = "sqlite")]
@@ -993,7 +1236,7 @@ fn schema_module_0_89_0_advertises_new_version_and_refuses_downgrade_by_fingerpr
     let current = &current_catalog.modules()[0];
     let legacy = &legacy_catalog.modules()[0];
 
-    assert_eq!(current.version, "0.92.0");
+    assert_eq!(current.version, "0.93.0");
     assert_eq!(legacy.version, "0.86.0");
     assert_ne!(
         current.fingerprint, legacy.fingerprint,
@@ -1003,7 +1246,9 @@ fn schema_module_0_89_0_advertises_new_version_and_refuses_downgrade_by_fingerpr
     let adoption_entity = current_catalog
         .entities()
         .iter()
-        .find(|entity| entity.table_name == "graphql_orm_ai_subscription_wait_adoptions")
+        .find(|entity| {
+            normalize_table_name(entity.table_name) == "graphql_orm_ai_subscription_wait_adoptions"
+        })
         .expect("adoption entity must be module-owned");
     assert_eq!(
         adoption_entity

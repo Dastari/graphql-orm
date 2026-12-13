@@ -12,7 +12,7 @@ mod wait_policy;
 mod wait_reconciliation;
 mod wait_snapshot;
 
-#[cfg(all(test, feature = "sqlite"))]
+#[cfg(test)]
 mod unit_tests;
 
 pub(super) use binding::map_protection;

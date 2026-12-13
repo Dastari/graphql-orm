@@ -3,7 +3,7 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -53,6 +53,64 @@ supersedes: []
     `crypto-bigint` 0.5, `curve25519-dalek` 4 or `quick-xml` 0.39. ntex 4 adds
     `backoff` 0.4.0 and `instant` 0.1.13, both reported as unmaintained.
   [Migration](MIGRATION.md#0370-to-0380-hive-router-0327-and-ntex-4-1496)
+## Unreleased - 0.37.3
+
+- **No action (refs #1542):** Replaces fixed waits, tight wall-clock bounds,
+  short timeouts, and freed-port reuse assumptions in `graphql-orm-router`
+  tests with explicit signals, paused virtual clocks, dedicated loopback
+  addresses with re-bind listener-release checks, and generous bounds so tests
+  stay deterministic on busy runners. Test changes only; no API, configuration,
+  or wire-format change.
+  [Migration](MIGRATION.md#0372-to-0373-replace-fixed-waits-tight-timeouts-and-port-reuse-checks-in-router-tests-1542)
+
+## Unreleased - 0.37.2
+
+- **No action (#1538).** No API, configuration or message-format change.
+  Upgrading is recommended for every router deployment.
+  - The router now closes the HTTP connection, with `Connection: close`, when it
+    answers before it has read the request body. Clients open a new connection
+    for their next request. Connections whose request body was read stay open.
+  - Bounds the memory for cached operations by size as well as by count. The
+    caches still keep up to 1,000 entries each. Once they hold an estimated 512
+    MiB together, the router removes the largest entries and logs a warning.
+  - Contains unexpected panics. The request or WebSocket operation that failed
+    receives a generic `INTERNAL_SERVER_ERROR`, and its slots are released. The
+    log names the stage that failed, without the panic message. A WebSocket
+    connection closes with `1011` after repeated failures.
+  - The `graphql-orm-router` executable reports a panic by its source location
+    only, because a panic message can quote request contents. It also keeps
+    running when its standard output or standard error is closed.
+  - The WebSocket gateway closes its private connection within a short time after
+    the client has left.
+  - Documents how to choose `maxFields` and `maxDepth`, and the larger stack that
+    an unoptimized build needs.
+  [Migration](MIGRATION.md#0371-to-0372-bound-cache-memory-and-contain-panics)
+
+## Unreleased - 0.37.1
+
+- **No action** for default deployments. **Action needed** if you pin an older
+  `sonic-rs`, send request JSON nested more than 200 levels deep, or raise
+  `requestLimits.maxDepth` above 512 or `requestLimits.maxFields` above 1,000:
+  check those against the migration guide. Upgrading is recommended for every
+  router deployment.
+  - Bounds nesting in request JSON and requires a JSON parser version with a
+    nesting limit. Over-nested requests receive a 400 response.
+  - Adds limits that apply to a GraphQL document before validation: its nesting
+    and size once fragments are expanded, how many comparisons its overlapping
+    selections need, how many of them conflict, how many variable uses its
+    operations share, the length of its names and the nesting of introspection
+    lists. Fragments that spread themselves are refused at the same point. A
+    refused operation receives a 400 response, or an `error` message over the
+    WebSocket gateway. The limits are sized so that operations which reuse
+    fragments normally stay within them.
+  - A document that fails validation is answered with at most 100 validation
+    errors, each with a message of at most 1 KiB and 64 KiB together, in the
+    same order every time.
+  - The WebSocket gateway now reads operations with the same GraphQL parser as
+    the HTTP path.
+  - The WebSocket gateway now always closes its private connection when a client
+    disconnects during setup.
+  [Migration](MIGRATION.md#0370-to-0371-bound-request-documents)
 
 ## Unreleased - 0.37.0
 

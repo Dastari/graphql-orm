@@ -1,30 +1,57 @@
 //! Standalone CLI binary for validating and running `graphql-orm-router` from a JSON configuration file.
 
-use std::{path::PathBuf, process::ExitCode};
+use std::{fmt::Display, io::Write, path::PathBuf, process::ExitCode};
 
 use graphql_orm_router::RouterFileConfig;
 
 const CONFIG_ENV: &str = "GRAPHQL_ORM_ROUTER_CONFIG";
 
 fn main() -> ExitCode {
+    install_panic_hook();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("graphql-orm-router: {error}");
+            write_line(
+                std::io::stderr(),
+                format_args!("graphql-orm-router: {error}"),
+            );
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Writes a line that nobody may be able to read any more, for example because
+/// the program that collected it has ended. `println!` and `eprintln!` panic in
+/// that case, and a panic inside the panic hook would end the process.
+fn write_line(mut output: impl Write, line: impl Display) {
+    let _ = writeln!(output, "{line}");
+}
+
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|panic| {
+        write_line(std::io::stderr(), describe_panic(panic));
+    }));
+}
+
+/// Says where a panic happened without its message, which can quote a document,
+/// a variable or a credential.
+fn describe_panic(panic: &std::panic::PanicHookInfo<'_>) -> String {
+    match panic.location() {
+        Some(location) => format!("graphql-orm-router: panic at {location}"),
+        None => "graphql-orm-router: panic".to_owned(),
     }
 }
 
 fn run() -> Result<(), String> {
     let arguments = parse_arguments()?;
     if arguments.help {
-        println!(
+        write_line(
+            std::io::stdout(),
             "Usage: graphql-orm-router --config <router.json> [--check | --listen-stdin]\n\
              \n\
              GRAPHQL_ORM_ROUTER_CONFIG may supply the path. Listener overrides use\n\
              GRAPHQL_ORM_ROUTER_LISTENER and GRAPHQL_ORM_ROUTER_ADMIN_LISTENER.\n\
-             On Unix, --listen-stdin accepts a bound TCP listener on stdin."
+             On Unix, --listen-stdin accepts a bound TCP listener on stdin.",
         );
         return Ok(());
     }
@@ -45,10 +72,13 @@ fn run() -> Result<(), String> {
             .build(hive_router::ntex::rt::DefaultRuntime)
             .block_on(async move {
                 let prepared = config.prepare().await.map_err(|error| error.to_string())?;
-                println!(
-                    "configuration ready: graph_version={} graph_fingerprint={}",
-                    prepared.active_graph().version(),
-                    prepared.active_graph().fingerprint()
+                write_line(
+                    std::io::stdout(),
+                    format_args!(
+                        "configuration ready: graph_version={} graph_fingerprint={}",
+                        prepared.active_graph().version(),
+                        prepared.active_graph().fingerprint()
+                    ),
                 );
                 Ok(())
             })
@@ -104,4 +134,53 @@ fn parse_arguments() -> Result<Arguments, String> {
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        process::{Command, Stdio},
+        sync::mpsc,
+    };
+
+    const UNREADABLE_STDERR: &str = "GRAPHQL_ORM_ROUTER_TEST_UNREADABLE_STDERR";
+
+    /// Runs itself again in a process whose standard error nobody reads.
+    #[test]
+    fn a_panic_is_survived_when_standard_error_is_closed() {
+        if std::env::var_os(UNREADABLE_STDERR).is_some() {
+            super::install_panic_hook();
+            assert!(std::panic::catch_unwind(|| panic!("contained")).is_err());
+            return;
+        }
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::a_panic_is_survived_when_standard_error_is_closed",
+                "--nocapture",
+            ])
+            .env(UNREADABLE_STDERR, "1")
+            .stdout(Stdio::null())
+            .stderr(writer)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{status}");
+    }
+
+    #[test]
+    fn a_panic_is_reported_without_its_message() {
+        let (sender, reports) = mpsc::channel();
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
+            let _ = sender.send(super::describe_panic(panic));
+        }));
+        let panicked = std::panic::catch_unwind(|| panic!("secret value"));
+        std::panic::set_hook(previous);
+        assert!(panicked.is_err());
+        let report = reports.recv().unwrap();
+        assert!(report.contains(file!()), "{report}");
+        assert!(!report.contains("secret"), "{report}");
+    }
 }

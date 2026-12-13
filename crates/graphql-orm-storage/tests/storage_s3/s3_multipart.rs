@@ -315,19 +315,34 @@ async fn a_cancelled_put_aborts_its_multipart_upload(store: &S3StorageBackend) {
             .await
     });
     // Wait until the first part is uploaded, then cancel the write.
-    let mut started = false;
-    for _ in 0..200 {
-        if !incomplete_uploads(store, "cancelled").await.is_empty() {
-            started = true;
+    let start_deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut part_uploaded = false;
+    while std::time::Instant::now() < start_deadline {
+        let uploads = store
+            .list_incomplete_multipart("cancelled", None, 100)
+            .await
+            .expect("list uploads")
+            .uploads;
+        if let Some(upload) = uploads.first()
+            && !store
+                .list_parts(&upload.handle)
+                .await
+                .unwrap_or_default()
+                .is_empty()
+        {
+            part_uploaded = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(started, "the multipart upload never started");
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        part_uploaded,
+        "the multipart upload never uploaded its first part"
+    );
     put.abort();
     assert!(put.await.expect_err("cancelled").is_cancelled());
-    for _ in 0..200 {
+    let cleanup_deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < cleanup_deadline {
         if incomplete_uploads(store, "cancelled").await.is_empty() {
             return;
         }

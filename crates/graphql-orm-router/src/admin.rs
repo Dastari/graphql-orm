@@ -288,7 +288,7 @@ pub(crate) fn build_admin_server(
         let registration_runtime = runtime.clone();
         let removal_runtime = runtime.clone();
         let metrics_runtime = runtime.clone();
-        web::App::<()>::new()
+        let app = web::App::<()>::new()
             .middleware(DisconnectGuard)
             // The JSON extractor reads its limit from this configuration only.
             // Ntex 4 ignores one stored in application state and falls back to
@@ -315,7 +315,8 @@ pub(crate) fn build_admin_server(
             )))
             .service(web::resource("/_router/subgraphs/{name}").route(
                 web::delete().to(move |request| removal_handler(request, removal_runtime.clone())),
-            ))
+            ));
+        hive_router::ntex::service::apply(crate::containment::OutermostLayer, app)
     })
     .affinity(AFFINITY)
     .load_balancing(LOAD_BALANCING)

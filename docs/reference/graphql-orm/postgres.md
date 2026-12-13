@@ -3,7 +3,7 @@ title: "PostgreSQL RLS"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -15,9 +15,13 @@ database-level defense in depth. It does not replace GraphQL authorization: gene
 enforce their selected generated auth mode and still evaluate configured entity, row, and field
 policies.
 
-PostgreSQL client connections use SQLx's rustls stack with the `ring` provider, so they negotiate
-classical TLS key exchange only and do not offer hybrid post-quantum `X25519MLKEM768`. See
+PostgreSQL client connections use SQLx's rustls stack. The `postgres` feature selects the `ring`
+provider, which negotiates classical TLS key exchange only. The opt-in `postgres-hybrid-tls` feature
+selects `aws-lc-rs` instead and offers hybrid post-quantum `X25519MLKEM768` first. It needs a matching
+`ssl_groups` setting on PostgreSQL 18 or later. See
 [Database client TLS and post-quantum key exchange](backends.md#database-client-tls-and-post-quantum-key-exchange).
+If your application builds its own pool with `sslmode=verify-ca`, install a rustls provider at startup:
+see [two rustls providers](backends.md#sslmodeverify-ca-with-two-rustls-providers).
 
 ## Entity Attribute
 

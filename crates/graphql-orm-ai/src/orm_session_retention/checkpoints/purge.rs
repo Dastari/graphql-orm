@@ -17,7 +17,7 @@ use crate::orm_support::map_transaction;
 #[cfg(not(feature = "_mssql"))]
 use crate::persistence::AiRunCheckpointRecord;
 use crate::persistence::{
-    AiAuditEventRecord, AiRetentionPolicyRecord, AiRunCheckpointRecordOrderByInput,
+    AiAuditEventRecord, AiRetentionPolicyRecord, AiRunCheckpointRecordOrderField,
     AiRunCheckpointRecordWhereInput, AiRunCheckpointRetentionProjection,
     CreateAiAuditEventRecordInput,
 };
@@ -88,10 +88,13 @@ async fn execute_deleting_checkpoint_purge(
             }),
             ..Default::default()
         })
-        .order_by(AiRunCheckpointRecordOrderByInput {
-            created_at: Some(OrderDirection::Asc),
-            id: Some(OrderDirection::Asc),
-        })
+        .order_by_fields([
+            (
+                AiRunCheckpointRecordOrderField::CreatedAt,
+                OrderDirection::Asc,
+            ),
+            (AiRunCheckpointRecordOrderField::Id, OrderDirection::Asc),
+        ])
         .internal_limit(checkpoint_limit)
         .fetch_all()
         .await

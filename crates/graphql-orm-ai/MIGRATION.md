@@ -3,12 +3,500 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.411.0 to 0.411.1: replace fixed waits and tight timeouts in AI tests (#1542)
+
+**No action.** Only test code changes: no schema, data, GraphQL or Rust API
+change, and `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`. Workers on 0.411.0
+and 0.411.1 can run together.
+
+## 0.410.0 to 0.411.0: opt-in hybrid post-quantum TLS for PostgreSQL (#1467)
+
+**No action.** The schema module stays at `0.93.0`, and existing features keep
+their dependencies and behavior. To opt in, replace `postgres` with
+`postgres-hybrid-tls` on every `graphql-orm*` package in the build, and follow the
+[workspace migration guide](../../MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467).
+
+## 0.408.0 to 0.410.0: SQL Server and PostgreSQL schema module test coverage (#1535)
+
+**No action.** There is no library, schema, data, GraphQL or Rust API change,
+and `AI_SCHEMA_MODULE_VERSION` stays at `0.93.0`. Migration SQL for all
+backends is unchanged.
+
+This version fixes packaged test assumptions in `tests/schema_module.rs` so the
+schema-module contract suite passes on SQL Server (normalizing bracket-quoted
+table and primary-key identifiers and asserting SQL Server's `NVARCHAR(MAX)`
+and queue-index rules directly) and runs `--test schema_module` in both the
+`ai-postgres` and `ai-mssql` owned-database lanes in CI and release validation.
+
+## 0.407.0 to 0.408.0: waits of deleted sessions and unreadable linked rows (#1523, #1524)
+
+**No action.** There is no schema, data, GraphQL or Rust API change, and the
+schema module stays at `0.93.0`. Workers on 0.407.0 and 0.408.0 can run together.
+
+**Deleted sessions.** The first reconciliation pass after the upgrade closes
+approval waits that a deleted session left behind because its owner no longer
+resolves: the run becomes `cancelled` with `approval_wait_session_unavailable`,
+and the approval `expired`. Retention then purges the session as usual. Waits of
+active and archived sessions still stay open while the owner cannot be resolved.
+
+**Rows that a policy hides.** If your AI workers use a database handle with a row
+policy, or a PostgreSQL role with row-level security active on an AI table, a
+linked row they cannot see no longer closes anything. Expect errors or skipped
+counts instead, until the row is readable:
+
+| Call | Before | Now |
+|---|---|---|
+| Subscription-wait `claim_next`, `process_next` | Wait and run closed | `PersistenceFailed` if nothing else was claimed; one `ai.subscription_wait.claim_candidate_failed` audit per episode when the claim failed |
+| `claim_next_approved` | Approval expired as `approval_handoff_invalid` | `PersistenceFailed` if nothing else was claimed; the approval stays approved until its own expiry |
+| `reconcile_waits` | Run closed, counted in `recovery_required` | Counted in `skipped` |
+| Provider-session `claim_cleanup` | Parked session claimed for deletion | Not claimed until its wait or binding expires |
+
+SQL Server does not report its row security, so this applies there to every
+linked row that is not found. The
+[recovery guide](docs/recovery-and-restore.md#linked-rows-a-worker-cannot-read)
+has the complete rules, and names the rows for which neither expiry nor
+cancellation closes the wait (#1530). These workers need to read all AI tables.
+
+**Approvals and parked sessions that cannot be read no longer block others.**
+`claim_next_approved` and `claim_cleanup` also look behind them, over several
+calls if there are many. The position is kept in memory by `OrmAiRunService`,
+shared with its clones, and by `OrmAiProviderSessionService`, which is shared
+through an `Arc`. If your worker builds a new service for every call, keep one of
+each per process instead.
+
+**Optional: sessions that are already stuck.** When earlier versions closed a
+subscription wait at claim time, they could leave part of it open. Such a session
+cannot be purged after it is deleted, and no worker looks at what was left again,
+because the waiter is closed. There are two cases.
+
+*Only the tool call was left open.* Its run is closed. This finds the calls:
+
+```sql
+SELECT c.id, c.run_id, r.session_id
+FROM graphql_orm_ai_tool_calls c
+JOIN graphql_orm_ai_runs r ON r.id = c.run_id
+WHERE c.state = 'waiting_subscription' AND c.completed_at IS NULL
+  AND r.state = 'recovery_required'
+  AND r.error_code = 'subscription_wait_graph_invalid';
+```
+
+*The run was left open too.* It still says `waiting_subscription`, but its waiter
+is closed, so it never continues. This finds the runs and the state of their
+sessions:
+
+```sql
+SELECT r.id, r.session_id, s.state AS session_state
+FROM graphql_orm_ai_runs r
+JOIN graphql_orm_ai_subscription_waiters w ON w.run_id = r.id
+JOIN graphql_orm_ai_sessions s ON s.id = r.session_id
+WHERE r.state = 'waiting_subscription' AND w.state = 'recovery_required';
+```
+
+If `session_state` is `active` or `archived`, let the owner cancel the run. That
+closes the run, its call and its step. A deleted session refuses cancellation, so
+its runs need the repair below.
+
+If either query still returns rows and you want retention to purge those
+sessions, take a full backup and run these three statements in this order, in one
+transaction. They write what 0.408.0 writes when it closes such a wait, with the
+time at which its waiter was closed. They change no run of a session that is not
+being deleted, and running them again changes nothing.
+
+```sql
+UPDATE graphql_orm_ai_runs
+SET state = 'recovery_required',
+    error_code = 'subscription_wait_graph_invalid',
+    next_attempt_at = NULL,
+    row_version = row_version + 1
+WHERE state = 'waiting_subscription'
+  AND id IN (SELECT run_id FROM graphql_orm_ai_subscription_waiters
+             WHERE state = 'recovery_required')
+  AND session_id IN (SELECT id FROM graphql_orm_ai_sessions
+                     WHERE state = 'deleting');
+
+UPDATE graphql_orm_ai_run_steps
+SET state = 'recovery_required',
+    error_code = 'subscription_wait_graph_invalid',
+    finished_at = (SELECT w.updated_at FROM graphql_orm_ai_subscription_waiters w
+                   WHERE w.run_id = graphql_orm_ai_run_steps.run_id),
+    row_version = row_version + 1
+WHERE state = 'waiting_subscription' AND finished_at IS NULL
+  AND run_id IN (SELECT r.id FROM graphql_orm_ai_runs r
+                 JOIN graphql_orm_ai_subscription_waiters w ON w.run_id = r.id
+                 WHERE r.state = 'recovery_required'
+                   AND r.error_code = 'subscription_wait_graph_invalid');
+
+UPDATE graphql_orm_ai_tool_calls
+SET state = 'recovery_required',
+    authorization_code = 'subscription_wait_graph_invalid',
+    completed_at = (SELECT w.updated_at FROM graphql_orm_ai_subscription_waiters w
+                    WHERE w.run_id = graphql_orm_ai_tool_calls.run_id),
+    row_version = row_version + 1
+WHERE state = 'waiting_subscription' AND completed_at IS NULL
+  AND run_id IN (SELECT r.id FROM graphql_orm_ai_runs r
+                 JOIN graphql_orm_ai_subscription_waiters w ON w.run_id = r.id
+                 WHERE r.state = 'recovery_required'
+                   AND r.error_code = 'subscription_wait_graph_invalid');
+```
+
+## 0.405.0 to 0.407.0: subscription waits, usage index and background reconciliation (#1127, #1128, #1514, #1518)
+
+**Action needed.** Apply AI schema module `0.93.0` (from `0.92.0`) before you
+start the new version. 0.406.0 and 0.407.0 ship in the same release, so follow
+this section once; it covers both. The upgrade adds three columns and five
+indexes to these tables. No data migration, Rust change or GraphQL change is
+needed.
+
+- `graphql_orm_ai_subscription_waiters`
+- `graphql_orm_ai_provider_background_submissions`
+- `graphql_orm_ai_usage_entries` (SQLite and PostgreSQL only)
+
+**PostgreSQL only: check for oversized usage scopes first.** An index row cannot
+exceed 2,704 bytes. Current scopes are far below that, but usage written before
+AI 0.84.0 could hold a longer scope, and one such row makes the index build fail
+and the migration roll back. This finds them:
+
+```sql
+SELECT id, octet_length(scope_kind) AS kind_bytes, octet_length(scope_id) AS id_bytes
+FROM graphql_orm_ai_usage_entries
+WHERE octet_length(scope_kind) + octet_length(scope_id) > 2600;
+```
+
+If it returns no rows, continue. Otherwise stay on 0.405.0 until you have decided
+what to do with those rows. No usage read can return them, because their scope
+fails validation, but the table is append-only, so moving or removing them needs
+your own reviewed maintenance.
+
+1. **Take a full backup** with the version you run now, as for every module
+   upgrade. See "Backups" below.
+2. **Stop the AI workers and the hosts that register subscription waits or start
+   OpenAI background runs.** The new version reads the new columns, so it fails
+   on a `0.92.0` table. A host that only settles or reclaims budgets can keep
+   running 0.405.0, but it also writes usage rows. On PostgreSQL its writes wait
+   while the usage index builds, so stop it too, or build that index ahead.
+3. **Plan and apply the managed migration** with the 0.407.0 entities:
+
+   ```rust
+   use graphql_orm::graphql::orm::{ApplyOptions, OrmSchemaModule};
+
+   let module = graphql_orm_ai::AiSchemaModule;
+   let schema = database.schema();
+   let plan = schema
+       .plan_migration_to_entities("ai-0.93.0", "AI schema 0.93.0", module.entities())
+       .await?;
+   // SQLite and PostgreSQL. On SQL Server, run `plan.statements` with your
+   // own DDL process, as before.
+   schema.apply_migration(&plan, ApplyOptions::default()).await?;
+   ```
+
+   From `0.92.0` the plan has exactly these additive steps. Stop and review it
+   if it contains anything else.
+
+   - `AddColumn`, each a 64-bit integer, `NOT NULL DEFAULT 0`:
+     - `claim_failure_kinds` on the waiter table;
+     - `reconciliation_examine_after` and `reconciliation_failure_kinds` on the
+       submission table.
+   - `CreateIndex`:
+     - `idx_graphql_orm_ai_subscription_waiters_overdue`;
+     - `idx_graphql_orm_ai_provider_background_submissions_claim`;
+     - `idx_graphql_orm_ai_provider_background_submissions_expiry`;
+     - `idx_graphql_orm_ai_provider_background_submiss_0586a31d24b4c53c`, the
+       generated index on `reconciliation_examine_after`;
+     - on SQL Server, `idx_graphql_orm_ai_provider_background_submiss_f7daba86b0168cb8`,
+       the generated index on `reconciled_at`;
+     - on SQLite and PostgreSQL, `idx_graphql_orm_ai_usage_entries_scope_created`.
+4. **Start 0.407.0** and take a new full backup.
+
+**Large tables.** The waiter table holds one row for each registered wait, until
+retention removes it. The submission table holds one row for each background run
+and the usage table one for each settled provider call, and both are never pruned.
+For most deployments the usage table is by far the largest, so its index can take
+much longer than the others. Work on the tables waits while the indexes build:
+
+| Backend | New columns | Waiter and submission indexes | Usage index |
+|---|---|---|---|
+| SQLite | No row is rewritten. | Hold the database write lock until the migration commits. | The same. |
+| PostgreSQL | No row is rewritten, but `ALTER TABLE` takes an `ACCESS EXCLUSIVE` lock. | Run in the same transaction, so **reads and writes** of both tables wait until the migration commits. | Takes a `SHARE` lock: **writes** of the usage table wait until the migration commits, reads continue. |
+| SQL Server | Take a schema lock. Enterprise edition and Azure SQL Database change only metadata; other editions update every row. | An offline build blocks writes, not reads. | Not created: the scope columns are `NVARCHAR(MAX)`, which cannot be an index key. |
+
+To keep that time short on a large PostgreSQL or SQL Server table, build the
+indexes yourself before step 2, while 0.405.0 still runs. You can do this for one
+table and leave the others to step 3. The submission indexes need one of the new
+columns first. 0.405.0 ignores that column, and adding it takes the short lock
+shown above. The plan in step 3 then omits everything you already created.
+
+```sql
+-- PostgreSQL, outside a transaction
+CREATE INDEX CONCURRENTLY idx_graphql_orm_ai_subscription_waiters_overdue
+    ON graphql_orm_ai_subscription_waiters (state, claim_expires_at, expires_at, id);
+
+CREATE INDEX CONCURRENTLY idx_graphql_orm_ai_usage_entries_scope_created
+    ON graphql_orm_ai_usage_entries (scope_kind, scope_id, created_at DESC, id DESC);
+
+ALTER TABLE graphql_orm_ai_provider_background_submissions
+    ADD COLUMN reconciliation_examine_after BIGINT NOT NULL DEFAULT 0;
+CREATE INDEX CONCURRENTLY idx_graphql_orm_ai_provider_background_submiss_0586a31d24b4c53c
+    ON graphql_orm_ai_provider_background_submissions (reconciliation_examine_after);
+CREATE INDEX CONCURRENTLY idx_graphql_orm_ai_provider_background_submissions_claim
+    ON graphql_orm_ai_provider_background_submissions
+    (state, reconciliation_examine_after, reconciliation_next_attempt_at, created_at, id,
+     reconciliation_deadline);
+CREATE INDEX CONCURRENTLY idx_graphql_orm_ai_provider_background_submissions_expiry
+    ON graphql_orm_ai_provider_background_submissions
+    (state, reconciliation_examine_after, reconciliation_deadline, created_at, id);
+```
+
+```sql
+-- SQL Server editions with online index operations
+CREATE INDEX idx_graphql_orm_ai_subscription_waiters_overdue
+    ON dbo.graphql_orm_ai_subscription_waiters (state, claim_expires_at, expires_at, id)
+    WITH (ONLINE = ON);
+
+ALTER TABLE dbo.graphql_orm_ai_provider_background_submissions
+    ADD reconciliation_examine_after BIGINT NOT NULL DEFAULT 0;
+GO
+CREATE INDEX idx_graphql_orm_ai_provider_background_submiss_0586a31d24b4c53c
+    ON dbo.graphql_orm_ai_provider_background_submissions (reconciliation_examine_after)
+    WITH (ONLINE = ON);
+CREATE INDEX idx_graphql_orm_ai_provider_background_submiss_f7daba86b0168cb8
+    ON dbo.graphql_orm_ai_provider_background_submissions (reconciled_at)
+    WITH (ONLINE = ON);
+CREATE INDEX idx_graphql_orm_ai_provider_background_submissions_claim
+    ON dbo.graphql_orm_ai_provider_background_submissions
+    (reconciled_at, reconciliation_examine_after, reconciliation_next_attempt_at,
+     created_at, id, reconciliation_deadline)
+    WITH (ONLINE = ON);
+CREATE INDEX idx_graphql_orm_ai_provider_background_submissions_expiry
+    ON dbo.graphql_orm_ai_provider_background_submissions
+    (reconciled_at, reconciliation_examine_after, reconciliation_deadline, created_at,
+     id, reconciliation_next_attempt_at)
+    WHERE reconciliation_next_attempt_at IS NOT NULL
+    WITH (ONLINE = ON);
+```
+
+SQL Server builds the filtered expiry index only with `QUOTED_IDENTIFIER` on; for
+`sqlcmd` that is the `-I` option.
+
+Use these exact names, columns and directions. If a concurrent PostgreSQL build
+fails, it leaves an invalid index behind: drop it and build it again before
+step 3. If a 0.405.0 host plans and applies its own schema at startup, do not
+restart it after you build these indexes: its plan removes everything that
+0.405.0 does not know. Switch that off first, or build the indexes after you stop
+the hosts in step 2.
+
+**Backups.** The module version and fingerprint change. A 0.407.0 backup is
+refused by `AiBackupRestorePreflight` on older builds, with no rows written. A
+backup from an older module is reported as `OlderModule`, and its waiter and
+submission rows do not have the new columns, so the ORM refuses to import them
+into `0.93.0` tables. Restore such a backup with the release that made it, into
+that release's schema, and then follow the steps above. The
+[recovery guide](docs/recovery-and-restore.md) describes the reviewed-mismatch
+path.
+
+**What changes for subscription waits and usage:**
+
+- A waiter whose claims fail writes at most one
+  `ai.subscription_wait.claim_candidate_failed` and one
+  `ai.subscription_wait.claim_quarantine_failed` audit row per failure episode,
+  across all workers and restarts. An episode ends when the waiter is claimed
+  again or closed. If you alert on these actions, a change of failure kind that
+  another worker sees is now reported, and restarts no longer repeat old ones.
+- A waiter that is already in a failure episode during the upgrade starts with
+  no recorded kinds, so it can write one more row of each kind.
+- On SQLite and PostgreSQL, usage rollups and usage details with
+  `created_from`/`created_to` read only that range of the requested scope. Keep
+  sending both: without them, a page still reads and sorts every matching row of
+  the scope (#1517), and on SQL Server it may scan the whole table.
+- Claim passes read candidates in index order. Eligibility, lease fencing, the
+  scan window and the order in which a pass tries the candidates it loaded are
+  unchanged. When more waiters qualify than the window holds, timed-out waiters
+  are now loaded by earliest expiry, and failing ones by oldest failure.
+- Expiry filters for subscription waits, title work, background reconciliation
+  and stranded-budget settlement are 64-bit and keep working after 2038-01-19.
+
+**What changes for OpenAI background reconciliation:**
+
+- `claim_next` takes the submission that has been due longest, and
+  `close_expired` closes the oldest deadlines first (#1514).
+- **One defective submission no longer blocks the others (#1518).** A submission
+  that fails validation, or whose run, session, attempt, budget, egress decision
+  or receipt does not match, is still never claimed or closed. Both methods now
+  leave it alone for `maximum_retry_delay` (5 minutes by default) and go on with
+  the next one. Then they check it again in full, so once you fix the cause, for
+  example a `maximum_retries` that was set too low, it continues without a
+  manual repair.
+- **New audit action.** The first failed claim and the first failed close of a
+  submission each write one audit row and one warning. The action is
+  `postpone_provider_background_reconciliation`, the outcome `failed`, and the
+  reason `background_submission_claim_invalid` or
+  `background_submission_expiry_invalid`. Later failures write nothing more,
+  across all workers and restarts, until the submission has been claimed. Alert
+  on this action with one of these two reasons: it needs an operator. Do not
+  alert on its third reason, `background_submission_session_ended` (see below).
+- **After its deadline, a defective submission stays open.** It keeps its state,
+  its run stays `waiting_provider`, and its budget stays uncertain. Fix the cause
+  and the next check closes it, or cancel the run. The owner can cancel only
+  until they delete the session; after that, fixing the cause is the only way,
+  and the open run keeps retention from purging the session.
+- **Archived and deleted sessions.** A background run whose session was archived
+  or deleted is still never claimed, but `close_expired` now closes it after its
+  deadline. Retention can then purge the deleted session. Runs that were stuck
+  this way close in the first passes after the upgrade, so expect more closed
+  runs, terminal events and purged sessions than usual. The first claim that
+  passes such a submission audits it once with the reason
+  `background_submission_session_ended`. That follows from an ordinary action of
+  the owner: it is not a warning or an error, and nobody needs to act.
+- **A refusal is not a defect.** If a statement fails, a policy refuses a write or
+  a row policy or row security may hide a bound row, the submission is not
+  postponed or audited. It moves behind the others, and the next pass after you
+  correct the cause handles it. On SQL Server this applies to every missing bound
+  row, because the database does not report its row security. The background guide
+  has a [query that finds them](docs/openai-background.md#missing-bound-rows).
+- **Three refusals in a row end a pass**, unless a bound row was only missing. A
+  lasting failure, for example of one table, then costs each pass three
+  submissions instead of the whole window. The refused ones moved behind the
+  others, so the next passes reach every submission.
+- **One warning for each pass that refused something.** Its code is
+  `background_submission_refused`. `error_code` holds the first error code, for
+  example `INTERNAL_ERROR` or `FORBIDDEN`, or `BOUND_ROW_NOT_READ` if bound rows
+  were only missing, and `refusals` the number of submissions.
+- **Return values.** `claim_next` returns an error only if it claimed nothing in
+  that pass. `close_expired` returns an error for a defective submission only if
+  it closed nothing, and for a refused close always. Between two checks of a
+  defective submission both return `Ok`. A runtime epoch that is not live,
+  lasting contention and a lost database still end the pass.
+- **Configure all workers alike.** A lower `maximum_retries` on one worker makes
+  it postpone submissions that the others could still claim.
+- **`close_expired` closes each submission in its own transaction.** It used one
+  transaction for the batch. If a pass fails halfway, the submissions it already
+  closed stay closed.
+- **`close_expired` now needs a live runtime epoch**, as `claim_next` already
+  did, and otherwise returns `RuntimeNotReady`. A host that expires submissions
+  before it has opened its epoch must open it first.
+- Each pass examines up to `maximum_candidate_scan` submissions without an earlier
+  failure and up to the same number that failed a check before.
+- Cancelling a run now clears its submission's next-attempt time.
+
+The [background guide](docs/openai-background.md#defective-submissions) has the
+details, including what can still stop a pass and what SQL Server does not
+report.
+
+**What changes for restores.** `reconcile_restore` now also closes every open
+background submission, as `recovery_required` with one audit row each, and
+refuses with `InvalidConfiguration` if more than `maximum_runs` are open. A
+worker that stopped between preparing and sending a request left its submission
+`prepared` for good, and these count too. If there are too many, raise the limit
+(10,000 by default, at most 1,000,000) with
+`OrmAiRuntimeRecoveryService::with_limits`. The count of closed submissions is in
+`AiRuntimeClosureCounts::background_submissions_closed` and in the ledger row of
+the closure. If you restored a store with an earlier release, submissions of that
+time may still be open: see
+[Reopening after a restore](docs/recovery-and-restore.md#reopening-after-a-restore).
+
+**Run-checkpoint retention (#1514).** Both scans now go oldest first. Expired
+checkpoints are no longer left in place behind a recent one with a lower ID, so
+the first passes after the upgrade can delete more than usual.
+
+**Rollback.** To go back to 0.405.0, stop the new workers and start the old
+version. It ignores the additional columns and indexes, so leave them in place
+and do not apply a schema migration planned by the old version, which would drop
+them. 0.405.0 again lets one defective submission block the background queue. It
+also does not maintain the new columns: a waiter or submission that was failing
+at the moment of the rollback can keep an old value, and after you upgrade again,
+one later failure of that kind may go without an audit row.
+
+## 0.404.0 to 0.405.0: internal module decomposition (#506)
+
+**No action.** Public Rust APIs, GraphQL SDL, serde representations, feature
+gates, runtime behavior, and persistence schemas are unchanged
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.92.0"`). No schema, data, or API
+migration is needed.
+
+- Four modules are now thin Rust 2018+ module roots with explicit
+  visibility-preserving re-exports and private submodules (no glob re-exports,
+  no `mod.rs`, no effective visibility widened):
+  - `src/providers/codex_app_server.rs` (19,235 -> 102 lines): 23 private production submodules (`constants`, `dynamic_tool_counter`, `launch_profile`, `process`, `protocol_accept`, `protocol_actor`, `protocol_envelopes`, `protocol_items`, `protocol_notifications`, `protocol_threads`, `protocol_turns`, `protocol_types`, `protocol_writer`, `provider`, `registration`, `run_limits`, `run_pool`, `run_pool_threads`, `run_pool_turns`, `schema_projection`, `turn_input`, `validation`, `web_search`) and 18 `#[cfg(test)]` modules (`tests`, `tests_cleanup`, `tests_item_timing`, `tests_live`, `tests_native_controls`, `tests_protocol_dynamic_tools`, `tests_protocol_lifecycle`, `tests_protocol_notifications`, `tests_protocol_threads`, `tests_protocol_writer`, `tests_provider`, `tests_read_state`, `tests_registration`, `tests_run_pool`, `tests_run_pool_lifecycle`, `tests_schema_projection`, `tests_version_readiness`, `tests_web_search`) under `src/providers/codex_app_server/`.
+  - `src/provider_calls.rs` (20,326 -> 40 lines): 11 new private production submodules (most with nested submodules) under `src/provider_calls/` (`dispatch/{live,retention,turn}`, `dynamic_tools/{delivery,execution,respond,responder}`, `egress`, `executor`, `limits`, `plan/{accessors,construction,predicates,types}`, `plan_tools/{capability_surface,classified_plans,read_plans,rule_usage,supervised_plans}`, `result/{checkpoint,continuation,provider_session,types}`, `retained_turn/{active,finish,lifecycle,prepare}`, `usage`, `withheld_replay`); the existing `static_offering`, `tool_media` and `tool_source_delivery` submodules keep their bodies and only replace `use super::*` with explicit imports. The inline tests move to `tests.rs`, 20 new files under `tests/`, `plan/frozen_tool_surface_budget_tests` and the `plan` and `result` `test_support` files; the existing test files are unchanged.
+  - `src/orm_subscription_waits.rs` (8,881 -> 31 lines): private production submodules `adapters`, `admission`, `adoption/{adopt,claim,consume,egress_denied}`, `auth`, `capability`, `claiming/{attempt,candidates,claim_next,failure_episodes,failure_rotation,quarantine}`, `conditions`, `outcomes/{close,persist,queue,release}`, `processing/{open_claim,process}`, `protected`, `registration/{persist,register}`, `service`, `support` and `types` under `src/orm_subscription_waits/`; the inline tests move to `tests` (shared fixtures, no tests) and `tests/{claim_rotation,conditions,lifecycle,quarantine}`, and `tests/brokered` and `tests/brokered_support` are unchanged.
+  - `src/capability_delivery.rs` (13,113 -> 102 lines): 30 private production submodules (`active_targets`, `admission`, `arguments`, `authority`, `broker`, `broker_loading`, `broker_search`, `candidates`, `constants`, `continuation`, `definitions`, `description`, `description_examples`, `dispatch_browse`, `dispatch_continuation`, `dispatch_describe`, `dispatch_discover`, `dispatch_execute`, `execution`, `fingerprints`, `limits`, `loaded_binding`, `operation`, `refusals`, `response_bounds`, `session`, `session_binding`, `surface`, `turn`, `type_request`) and 12 `#[cfg(test)]` modules (`tests`, `tests_browse`, `tests_continuation`, `tests_delivery_surface`, `tests_describe`, `tests_discovery`, `tests_discovery_cache`, `tests_entity_roots`, `tests_mutations`, `tests_static_tools`, `tests_subscriptions`, `tests_visible_state`) under `src/capability_delivery/`; the existing `tests/pinned_resolver_catalog.rs` is unchanged.
+  Edits beyond pure moves (no function was split, merged or rewritten, and no
+  helper was extracted, in any of the four modules; compile, Clippy and tests
+  are covered by CI, not by the reviews):
+  - `pub(super)` (scoped to the module's own tree) on items, methods, fields
+    and test helpers that sibling submodules now share, in all four modules
+    (`pub(in crate::provider_calls)` and
+    `pub(in crate::orm_subscription_waits)` where the item is shared from a
+    deeper submodule). The `pub` and `pub(crate)` counts of
+    `providers/codex_app_server`, `orm_subscription_waits` and
+    `capability_delivery` are unchanged, and nothing is visible more widely
+    than before.
+  - Import paths: each new file imports what it needs. The glob imports of
+    `provider_calls` and `orm_subscription_waits` (including
+    `use crate::persistence::*`) become explicit imports (the new
+    `orm_subscription_waits` test files keep `use super::*`, as
+    `tests/brokered.rs` already does); the existing `provider_calls`
+    `static_offering`, `tool_media` and `tool_source_delivery` replace
+    `use super::*` with explicit imports (bodies unchanged); the
+    `capability_delivery` root's test glob is replaced by explicit imports in
+    each test module; and the `codex_app_server` root keeps four
+    `cfg(all(test, feature = "tool-media-image"))` imports so
+    `codex_tool_media.rs` stays unchanged and imports the `cfg(test)` hook
+    `BEFORE_CODEX_TURN_WRITE` behind `#[cfg(test)]` in `protocol_turns`.
+  - Doc-link targets: seven rustdoc links in `codex_app_server`, three in
+    `provider_calls` (two on `admitted_on_frozen_tool_surface_share`, one on
+    `withhold_subscription_results`), one in `orm_subscription_waits`
+    (`AiSubscriptionWaitRegistrationContext::with_capability_delivery`) and 28
+    items in `capability_delivery` (including a few private ones) now give an
+    explicit target path, because the names are no longer in scope.
+  - Re-exports: `provider_calls::withheld_subscription_output` keeps its
+    `pub(crate)` marker but the root re-exports it only for
+    `cfg(all(test, feature = "sqlite"))` (only tests use it outside
+    `withheld_replay`, and an unused re-export fails warnings-denied Clippy);
+    `capability_delivery::brokered_mutation_binding` stays `pub(crate)` but the
+    root no longer re-exports it (nothing outside the module uses it).
+  - Inherent `impl` blocks that span files are now several blocks:
+    `AiCodexAppServerProtocolActor` (6 blocks) and `AiCodexAppServerRunPool`
+    (3 blocks), `OrmAiSubscriptionWaitService` (one block per file) and
+    `AiCapabilityDiscoveryBroker` (two blocks became eight).
+  - Formatting and test layout: rustfmt removed the braces around one
+    single-expression closure in the `provider_calls` test
+    `background_submission_binds_one_call_and_parks_run_without_a_lease` and a
+    trailing generic comma in the `orm_subscription_waits` test fixture
+    `TestReplaySource`; the `provider_calls` `tests.rs` drops two `#[path]`
+    attributes that only named the default path; and the two opt-in live
+    Codex checks now run from `tests_live`, so the `--exact` test paths in the
+    provider-session guide
+    (`docs/provider-sessions-and-hosted-activity.md`) are updated.
+  Log targets: `tracing` events and spans without an explicit `target:` report
+  the module path of the file that holds them, so after this change they name
+  the new submodule instead of the module root. Two of the four modules
+  contain such events:
+  - `codex_app_server`: the ignored-notification warning
+    (`ignored Codex notification`, `method = "thread/readState/changed"`)
+    now reports
+    `graphql_orm_ai::providers::codex_app_server::protocol_notifications`
+    instead of `graphql_orm_ai::providers::codex_app_server`.
+  - `orm_subscription_waits`: the four `claim_next` events (three `warn!`, one
+    `debug!`) now report
+    `graphql_orm_ai::orm_subscription_waits::claiming::claim_next` instead of
+    `graphql_orm_ai::orm_subscription_waits`.
+  `provider_calls` and `capability_delivery` emit no `tracing` events or
+  spans, so their targets are unchanged. Filters that match by crate or module
+  prefix (for example `graphql_orm_ai::orm_subscription_waits=warn`) still
+  match; only a filter on an exact module path needs updating. This stays
+  **No action** for hosts that filter by crate or module prefix.
+  No effective visibility widened, and no public Rust API, SemVer, GraphQL SDL,
+  serde, feature-gate, process launch, sandbox, protocol, disclosure, budget,
+  tool-dispatch, capability visibility, authorization, leasing, fencing,
+  persistence, or behavioral changes. These are internal refactors; hosts
+  using the public `graphql-orm-ai` API need no change.
 
 ## 0.403.0 to 0.404.0: internal module decomposition (#506)
 

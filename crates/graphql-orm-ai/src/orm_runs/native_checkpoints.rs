@@ -57,10 +57,11 @@ pub(crate) async fn candidate(
 
 /// Why a native checkpoint graph check failed.
 ///
-/// Only lease recovery inspects the kind. Every other caller converts it with
-/// `From`, which yields exactly the outward error these checks always
-/// returned: `Conflict` for a graph check, `NotFound` for a row read, and the
-/// operational error unchanged.
+/// Lease recovery, the approved-run claim and approval-wait reconciliation
+/// inspect the kind. Every other caller converts it with `From`, which yields
+/// exactly the outward error these checks always returned: `Conflict` for a
+/// graph check, `NotFound` for a row read, and the operational error
+/// unchanged.
 #[derive(Debug)]
 pub(crate) enum NativeCheckError {
     /// Two rows that were both read, or a row's own fields, contradict each

@@ -3,7 +3,7 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -30,6 +30,368 @@ subgraph timeouts: the router refuses some malformed requests and invalid input
 that it accepted before, and some error codes and paths changed. The
 [router migration guide](crates/graphql-orm-router/MIGRATION.md#0370-to-0380-hive-router-0327-and-ntex-4-1496)
 lists each change.
+## 0.331.0: page every stored form and reject SQLite NULLs in required columns (#1522, #1525, #1546)
+
+**Action needed** on SQLite if a live table holds `NULL` in a column that an entity
+reads as a non-`Option` field, and on SQL Server if a keyset orders by a `VARCHAR` or
+`CHAR` column with an `SQL_` or binary collation that has no `mssql_type`. **No
+action** otherwise. SDL, catalogues, order fingerprints, authorization predicates and
+index plans are unchanged, and no database migration is needed.
+
+### 1. SQLite `NULL` in a non-`Option` field (#1522)
+
+`sqlx` skips its type check for `NULL` on SQLite, so such a read returned `0`, `0.0`,
+`false`, `""` or an empty `Vec`. It now fails with `sqlx::Error::ColumnDecode`
+(`UnexpectedNullError`) naming the column, as on PostgreSQL and SQL Server. The same
+applies to `SqliteBackend::try_get_i64`, `try_get_f64` and `try_get_string`.
+`Option<T>` fields still return `None`.
+
+To find the rows before upgrading:
+
+1. Run `SchemaManager::validate_against_entities` (or `validate_target`). It lists
+   every live column that lacks its `NOT NULL` constraint as
+   `SchemaDiagnosticKind::NullabilityMismatch`.
+2. For each one, run `SELECT rowid, * FROM <table> WHERE <column> IS NULL`.
+3. Backfill those rows and add the constraint, or declare the field `Option<T>`.
+
+A host scalar may decode `NULL` to a value of its own. `sqlx` gives the ORM no way to
+tell it from a newtype that passes `NULL` on to `i64`, so `NULL` in a required field
+of that type fails too. Declare the field `Option<T>` and map `None` in the host:
+
+```rust,ignore
+// Before: Level decoded NULL to Level::Unknown.
+level: Level,
+// After: None is the former Level::Unknown.
+level: Option<Level>,
+```
+
+### 2. Keyset cursors carry the stored value (#1525)
+
+A cursor used to carry the decoded value of the last row. When that did not compare
+equal to the stored value, the next page skipped rows, repeated them or never ended.
+A cursor now carries the stored value, so these listings page completely in both
+directions without changes to the data:
+
+- **SQLite:** upper-case and unhyphenated UUIDs, RFC 3339 dates of runtime schemas in
+  any accepted spelling (typed entities write `2024-01-01T00:00:00Z`), booleans other
+  than `0` and `1`, `f32` fields, infinities, and values in another storage class.
+- **PostgreSQL:** `CHAR(n)`, `citext` and domains over them, infinities and `NaN`. The
+  cursor parameter takes the type of the column, so its index is still used.
+- **SQL Server:** columns with `mssql_type = "VARCHAR(n)"`, `"VARCHAR(MAX)"` or
+  `"CHAR(n)"` under every collation, and booleans in `INT` and `SMALLINT` columns.
+
+Runtime-schema cursors also return every float exactly (#1546). Before, a listing
+ordered by a float, or a search ordered by relevance, could refuse its own cursor as
+invalid.
+
+**Cursors issued by an earlier version.** A cursor over a canonical value is the same
+in both versions. One over another stored form keeps its earlier, possibly wrong,
+position: start such a listing again. During a rolling upgrade 0.328.0 refuses
+runtime-schema cursors with a stored form, and cursors with an infinity, with `NaN` or
+with a float that it could not read back exactly, as `CURSOR_INVALID`.
+
+**Cursors that cannot continue.** The page is returned, and only continuing from the
+row fails, with `CURSOR_INVALID`:
+
+- A keyset connection orders by a field with `#[transform(read = "...")]`, and the
+  transform changed the value by more than case or surrounding space. Generated
+  GraphQL does not offer such orders. A connection cursor is readable, so it must not
+  contain what the transform hides. Use an authorized scan, whose continuation is
+  encrypted, or order by another field.
+- A handwritten PostgreSQL entity returns `KeysetValue::String` for a column that is
+  not text. Return the variant of the column type, such as `KeysetValue::Int`.
+
+**SQL Server columns without `mssql_type`.** Their cursor bound is `NVARCHAR`, as in
+0.328.0. Under an `SQL_` collation, or a binary collation with characters outside
+ASCII, SQL Server sorts `VARCHAR` differently from `NVARCHAR`, and a traversal can
+still skip rows. The ORM does not look up the type of each text column, because that
+would add a query to every page. Find the columns with:
+
+```sql
+SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLLATION_NAME
+FROM INFORMATION_SCHEMA.COLUMNS
+WHERE DATA_TYPE IN ('varchar', 'char')
+  AND (COLLATION_NAME LIKE 'SQL[_]%' OR COLLATION_NAME LIKE '%[_]BIN%');
+```
+
+Declare `#[graphql_orm(mssql_type = "VARCHAR(n)")]` (or `"CHAR(n)"`) on those that a
+keyset orders by.
+
+## 0.330.2: replace fixed waits and tight timeouts in ORM tests (#1542)
+
+**No action** in `graphql-orm` / `graphql-orm-macros` `0.330.2`. Only test code
+changes: no API, SDL, schema, dependency or runtime behavior changes, and no
+database or AI schema-module migration is needed.
+
+## 0.330.1: PostgreSQL `sslmode=verify-ca` with two rustls providers (#1545)
+
+**No action** if the ORM opens your PostgreSQL connections, or if you do not use
+`sslmode=verify-ca`. No API, SDL, schema or database migration is involved.
+
+For `sslmode=verify-ca`, SQLx verifies certificates with rustls's process-wide
+provider. A build with both `ring` and `aws-lc-rs`, for example the `postgres`
+feature beside an HTTPS client, panicked there unless the application had installed
+a provider. `Database::connect_postgres` and `connect_postgres_with_options` now
+install the provider of the selected PostgreSQL feature, `ring` for `postgres`, if
+the process has none. Certificate checks are unchanged.
+
+If your application installs a provider itself, it must do so before the first
+connect: during or after a `verify-ca` connect, `install_default()` can return an
+error, so `install_default().expect(..)` can panic. Install one at startup if:
+
+- your application builds its own `PgPool` with `sslmode=verify-ca`. That pool
+  connects before the ORM sees it, so the panic remains possible; or
+- HTTPS clients in the same process must keep hybrid post-quantum key exchange.
+  Clients that follow the process-wide provider, such as the AI provider and
+  router clients, use `ring` when they are created after such a connection.
+
+```rust,ignore
+rustls::crypto::aws_lc_rs::default_provider()
+    .install_default()
+    .expect("no other rustls provider is installed yet");
+```
+
+See [two rustls providers](docs/reference/graphql-orm/backends.md#sslmodeverify-ca-with-two-rustls-providers).
+
+## 0.330.0: opt-in hybrid post-quantum TLS for PostgreSQL (#1467)
+
+**No action.** The default features and every existing feature selection keep their
+dependencies, TLS provider and behavior. No API, SDL, schema or database migration
+is involved. `graphql-orm-ai` 0.411.0, `graphql-orm-ai-harnesses` 0.9.0 and
+`graphql-orm-backup` 0.45.0 forward the new selection.
+
+The new `postgres-hybrid-tls` feature is the `postgres` backend with SQLx's
+`aws-lc-rs` provider. It offers the hybrid post-quantum group `X25519MLKEM768`
+first and falls back to classical key exchange. To opt in:
+
+1. Replace `postgres` with `postgres-hybrid-tls` on `graphql-orm`, `graphql-orm-ai`
+   and `graphql-orm-ai-harnesses`, and `orm-postgres` with
+   `orm-postgres-hybrid-tls` on `graphql-orm-backup`, in every crate of the build.
+   Both selections together fail the build.
+2. In your own `sqlx` dependency, replace `runtime-tokio-rustls` with
+   `runtime-tokio`, and remove other `tls-*` features. SQLx prefers `ring` to
+   `aws-lc-rs`, so otherwise the ORM refuses to connect with
+   `Error::Configuration`. Native TLS features replace `aws-lc-rs` and its root
+   certificates, and are refused only if the platform's library does not offer
+   the hybrid group first.
+3. If your application builds its own `PgPool`, call
+   `graphql_orm::db::verify_postgres_hybrid_tls()` at startup. The ORM only logs
+   an error when such a pool is wrapped in `Database`, and reports nothing for a
+   `PgPool` that is passed to it directly.
+4. On the server, use PostgreSQL 18 with OpenSSL 3.5 or later and put the hybrid
+   group first: `ssl_groups = 'X25519MLKEM768:X25519:prime256v1'`. Other servers
+   keep working with classical key exchange.
+
+Your own `#[cfg(feature = "postgres")]` refers to your crate's features and does
+not change. SQL Server connections are not covered; #1467 stays open for them.
+See [Database client TLS](docs/reference/graphql-orm/backends.md#database-client-tls-and-post-quantum-key-exchange)
+for verification steps and limits.
+
+## 0.328.0: let an index supply the order of keyset reads (#1517, #1520)
+
+**Action needed** on PostgreSQL for filtered keyset reads without a fitting index
+(case 1), and on any backend for cases 2 and 3. GraphQL SDL,
+schema targets, cursor format, order fingerprints and cursor binding are
+unchanged, and a cursor issued by an earlier version continues at the same row.
+No database or AI schema-module migration is needed.
+
+Generated keyset pages, authorized scans, transaction keyset pages,
+runtime-schema reads and runtime relation pages rendered a null rank
+(`CASE WHEN column IS NULL THEN 1 ELSE 0 END`) and null checks for every order
+column. No plain index could supply that order, so each page sorted every
+matching row. For columns whose metadata is `nullable: false`:
+
+- `ORDER BY` names the column alone, so a matching index supplies the order.
+- The cursor predicate starts with a bound on the first order column, as in
+  `a <= x AND (a < x OR (a = x AND b < y))`. A page starts at its position in the
+  index instead of reading the rows before it.
+
+Row order, caller filters and authorization predicates do not change. Nullable
+columns, stored sort keys, derived scalars and handwritten `KeysetOrderColumn`
+values keep their previous SQL; an order that starts with one gets no such bound.
+
+1. **A filtered keyset read without a fitting index, on PostgreSQL.** Earlier
+   versions always filtered first and sorted the result. The database can now also
+   walk an index that starts with the order columns, the primary key's included, and
+   apply the filter to each row. It does so when it expects to find the matches soon.
+   If they sit at the far end of the order, it reads most of the table. This affects
+   a first page, and a page near the end of the traversal that has to pass the rest
+   of the table to fill up.
+
+   Measured through the ORM with 300,000 rows, 1,500 matches that hold the oldest
+   keys, page size 100, an index on the filter column and one on the order:
+
+   | Read | 0.327.0 | 0.328.0 | 0.328.0 with a fitting index |
+   |---|---|---|---|
+   | PostgreSQL 17, first page, newest first | 4.4 ms | 19.0 ms | 1.9 ms |
+   | PostgreSQL 17, later page, newest first | 4.2 ms | 3.3 ms | 2.7 ms |
+   | PostgreSQL 17, last page, oldest first | 2.8 ms | 19.7 ms | 2.1 ms |
+   | SQL Server 2022, first page, newest first | 31.5 ms | 16.5 ms | 3.4 ms |
+   | SQL Server 2022, later page, newest first | 42.7 ms | 6.9 ms | 4.9 ms |
+   | SQLite, first page, newest first | 4.6 ms | 4.1 ms | 3.6 ms |
+
+   The cost on PostgreSQL grows with the table: with 1,000,000 rows, the first page
+   went from 4 to 57 ms and the last page from 3 to 59 ms. Other data can be worse.
+   When the matches are spread evenly, the new order is the faster one.
+
+   SQL Server can choose the same kind of plan, but on this data no page took longer
+   there than on 0.327.0 as long as a row lies behind it. A fitting index makes these
+   reads faster there too.
+
+   On both, a page with a cursor and no fitting index is slower when no row that the
+   read may see is left behind it, because rows were deleted or changed since: 24 ms
+   instead of 5 ms on PostgreSQL 17, and 386 ms instead of 43 ms on SQL Server 2022 for
+   the first 15 or so runs.
+
+   What to do: for each filtered keyset read on a large table, add an index on the
+   columns filtered by equality followed by the keyset order, such as
+   `(scope, created_at DESC, id DESC)`. To find affected reads on PostgreSQL, run
+   `EXPLAIN (ANALYZE)` on the statement. An `Index Scan` whose `Filter` names your
+   filter column, with a large `Rows Removed by Filter`, is this case; with a
+   fitting index the column moves into `Index Cond`.
+2. **A column that is declared `NOT NULL` but accepts `NULL` in the live
+   database.** This can happen with an externally managed or hand-altered schema. A
+   traversal that selects a row holding `NULL` in such an order column now fails or
+   returns the row; it does not end without it. A row that the caller's filter or a
+   row policy's SQL predicate excludes cannot cause the failure. A row that only a
+   row callback would hide can: on PostgreSQL and SQL Server it does not decode, so
+   the callback cannot judge it, as before. On SQLite only an authorized scan lets the
+   callback decide; other keyset pages fail. On earlier versions PostgreSQL
+   and SQL Server reads and runtime-schema reads failed with a decode error when
+   they reached the row. Generated SQLite reads decode a `NULL` as the type's zero
+   value (#1522); a cursor taken from such a row can still repeat rows, or pass over
+   negative values. `SchemaManager::validate_against_entities` and
+   `validate_target` report the difference as a `NullabilityMismatch` error. Run one
+   of them, then either add the constraint or declare the field as `Option<T>`. For
+   a runtime schema, set `nullable: true` on the field or add the constraint.
+3. **An expression index built for the previous order.** If you created an index
+   over the null-rank expressions, the rendered order no longer matches it. Replace
+   it with a plain index as in case 1.
+
+The check for case 2 costs one more statement on PostgreSQL and SQLite, and only
+for the page that ends a resumed traversal in the direction that sorts `NULL`
+last: ascending on PostgreSQL, descending on SQLite. A generated keyset page with a
+cursor also runs it for the other direction when no row that the read may see is left
+behind it. Other pages do not run it. It asks only whether such a row exists. An
+authorized scan with a row callback reads the rows for the callback to judge, and
+fails when there are 100 or more.
+
+PostgreSQL 17 and SQLite read nothing for the check when the live column is
+`NOT NULL`. PostgreSQL 16 and earlier use an index on the column, whatever its
+collation; about 0.5 ms with a fitting index. Without an index they search the filtered
+rows, which added about 3 ms for 15,000 matches. An observer sees the statement of a
+generated read. SQL Server needs none.
+
+A resumed page binds its first order value once more than before. Runtime reads
+that sit exactly at `max_bind_parameters` need that limit raised by one for each
+cursor.
+
+**A page without a cursor no longer looks before itself.** Generated keyset pages
+ran one more statement for `hasPreviousPage`, or for `hasNextPage` on a `last`
+page. They now run it only when the request has an `after` or `before` cursor.
+Without one, the flag is `false`, because such a page starts at the end of the
+order. Transaction, runtime-schema and relation pages already worked this way, and
+authorized scans have no such flag.
+
+Rows that the caller's filter or a row policy hides never made this flag `true`,
+and a callback that hides a row of the page still fails a repository read. The flag
+could be `true` without a cursor in these cases, and is `false` now:
+
+- A row was written before the first edge after the page's statement had run. If a
+  row callback hid that row, the read failed with `forbidden`; it now succeeds.
+- The first row's stored value does not compare equal to the value it decodes to,
+  so the statement found the page's own row or a later one. Examples are `CHAR(n)`
+  text on PostgreSQL, and a UUID stored as uppercase text or a `NULL` in a
+  `NOT NULL` column on SQLite.
+
+An observer sees one statement less for each first page.
+
+**A page with a cursor only asks whether a row lies behind it.** The same statement
+read the first such row in the page's order, which is the one farthest away for a
+forward page. It is now `SELECT 1 AS found … LIMIT 1`, ordered outward from the page,
+so it normally stops at the cursor's own row. It reads no column, and has the same
+caller filter, row policy, cursor bound and auth context. The flag has the same value, with one difference: a row behind the
+page that cannot be decoded no longer fails the page. A page that returns that row
+still fails.
+
+When a row callback applies, the statement still reads the first row in the page's
+order, and the callback has to allow it, as before.
+
+`KeysetOrderColumn::not_null()` is new. Use it in a handwritten
+`AuthorizedKeysetEntity::KEYSET_ORDER` for a column whose constraint the database
+enforces. With `order_sql` and `render_keyset_after`/`render_keyset_before`, your
+own statement has no check for case 2 on PostgreSQL and SQLite.
+`KeysetOrderColumn` implements `PartialEq`, and the marker is part of the value:
+code that compares a generated `KEYSET_ORDER` with its own `KeysetOrderColumn`
+values must add `.not_null()` to the matching columns.
+
+See [Indexes for keyset orders](docs/reference/graphql-orm/pagination-migration.md#indexes-for-keyset-orders).
+
+## 0.327.0: document the core ORM API and enforce `missing_docs` (#545)
+
+**No action** in `graphql-orm` / `graphql-orm-macros` `0.327.0`. This release
+adds documentation and lint attributes only: no signature, visibility, logic,
+GraphQL SDL, schema or runtime behavior changes, and no database or AI
+schema-module migration is needed.
+
+The filter types, the `graphql::orm::core` modules `helpers`, `metadata`,
+`migration_types`, `mutation_context`, `mutation_ops`, `mutation_query`,
+`mutation_types`, `policies`, `schema_model`, `schema_snapshot` and
+`transient_input`, and the `graphql::orm` modules `runtime_schema`,
+`runtime_query`, `runtime_mutation`, `backup`, `dialect` and `query::traits` now
+document every public item, and each module (together with `auth_context`,
+`decimal`, `policy_handle`, `retention` and `sql_value`) denies `missing_docs`.
+GraphQL input and enum types that async-graphql would otherwise describe in the
+SDL are exempted item by item and documented at module level, so hosts'
+reviewed SDL and schema fingerprints are unchanged. The `@transientInput`
+directive function moved into a private module (re-exported at the same public
+path) so its macro-generated items can carry the exemption; the generated code
+and the directive's SDL are unchanged. Hosts that vendor or re-export these
+types need not change anything.
+
+The same release documents the remaining public API: the pagination, loader,
+query builder and renderer modules (`query/*`, `authorized_pagination/*`,
+`graphql::pagination`, `graphql::loaders`), `execution`, `migrations`,
+`schema_manager`, `runtime_relation`, `runtime_key_read`, `runtime_backup`,
+`search`, and the `runtime-graphql` module tree. A single crate-wide
+`#![deny(missing_docs)]` in `lib.rs` now replaces the per-module attributes and
+the `#![allow(missing_docs)]` in `graphql::federation`; it holds on `sqlite`,
+`postgres`, `mssql`, `mssql-rustls` and with every optional feature enabled. The
+GraphQL types `PageInfo`, `KeysetPageInput`, `AuthorizedScanInput`, `ScanStatus`
+and `ScanPageInfo` are exempted item by item and described in module
+documentation, as the filter types are. The `@changedWhere`,
+`@federation__authenticated` and `@federation__requiresScopes` directive
+functions moved into private modules (re-exported at the same public paths) so
+their macro-generated items can carry the exemption; their generated code and
+SDL are unchanged. Hosts need not change anything. Hosts that build with
+`#![deny(missing_docs)]` of their own are not affected: the lint only covers
+this crate.
+
+## 0.326.0: hand-emitted query and mutation roots (#677)
+
+**No action** in `graphql-orm` / `graphql-orm-macros` `0.326.0`. Update both
+packages together, as always: the derives now name a hidden runtime module that
+older `graphql-orm` releases do not have.
+
+Entity derives no longer expand async-graphql's `#[Object]` for the generated
+query and mutation roots. They emit the same objects directly, as field data
+plus one dispatch arm per operation. These stay the same:
+
+- SDL, the GraphQL registry metadata behind it, and the operation, resolver and
+  semantic catalogues with their fingerprints;
+- the names, paths and methods of the generated Rust root types;
+- error text, codes, paths and locations, and the order in which argument
+  decoding, context lookup and authority checks run;
+- Federation entity resolution.
+
+No database migration is needed. Hand-written `#[Object]` roots and resolvers
+are unaffected.
+
+## 0.325.2: order a timing-dependent hook test (#1536)
+
+**No action** in `graphql-orm` / `graphql-orm-macros` `0.325.2`. Only a test
+changes: no API, SDL, schema, dependency or runtime behavior changes, and no
+database or AI schema-module migration is needed.
 
 ## 0.325.1: document database client TLS key exchange (#1467)
 

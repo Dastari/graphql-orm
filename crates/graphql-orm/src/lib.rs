@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 //! Runtime crate for `graphql-orm`.
 //!
@@ -348,6 +349,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "_mssql")))]
 compile_error!("Enable at least one backend feature for graphql-orm.");
 
+#[cfg(all(feature = "_postgres", not(feature = "postgres")))]
+compile_error!(
+    "Enable `postgres` or `postgres-hybrid-tls` to select the PostgreSQL TLS implementation."
+);
+
 #[cfg(all(
     feature = "_mssql",
     not(any(feature = "mssql", feature = "mssql-rustls"))
@@ -470,6 +476,14 @@ pub mod __private {
             __generated_create_composite_hook_id, __run_generated_create,
             __run_generated_create_with_transient, GeneratedCreate, GeneratedCreateInsert,
             GeneratedCreateState,
+        };
+    }
+
+    #[doc(hidden)]
+    pub mod root_object {
+        pub use crate::graphql::root_object::{
+            GeneratedRootObject, RootArgument, RootEntityKey, RootEntityKeyArgument, RootField,
+            RootResolution, argument, create_type_info, representation, resolve, resolve_field,
         };
     }
 
