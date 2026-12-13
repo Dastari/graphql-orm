@@ -88,6 +88,7 @@ mod hidden_rows;
 #[cfg(feature = "sqlite")]
 mod lifecycle;
 mod quarantine;
+mod repair;
 mod waiter_schema_upgrade;
 
 #[cfg(feature = "sqlite")]

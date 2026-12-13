@@ -46,6 +46,8 @@ mod durable_database;
 #[cfg(test)]
 mod hidden_rows_test_policy;
 #[cfg(test)]
+mod migrated_test_database;
+#[cfg(test)]
 #[path = "../tests/support/query_plan.rs"]
 mod query_plan;
 #[cfg(test)]

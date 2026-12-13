@@ -21,7 +21,8 @@ describes the changed outcomes.
   before it looked at the session, so a disabled or removed account left the run
   in `waiting_approval` for good, and retention could not purge the session. A
   wait of a deleting session now closes without the principal or the
-  content-protection policy. The approval expires unused; no approval is granted
+  content-protection policy, if the session is still being deleted when the
+  closure is committed. The approval expires unused; no approval is granted
   or consumed, and no tool or provider is called. The run keeps its terminal
   event, audit and budget settlement; only the protected
   `approval_wait_reconciled` event is left out. For every other session, a
@@ -30,6 +31,10 @@ describes the changed outcomes.
   subscription.** Closing such a waiter at claim time closed the run but left its
   tool call and step in `waiting_subscription`, which retention does not purge.
   Both now close as `recovery_required`, whatever the reason for the closure.
+  A waiter with invalid counters, or whose run or session is gone, closes
+  together with whatever is left of its run, call and step. The
+  migration guide has queries and a repair for waits that earlier versions left
+  partly open.
 - **Fixed (#1524): a linked row that a worker cannot see no longer closes a
   healthy wait.** A row policy on the database handle or PostgreSQL row-level
   security can hide a run, session, tool call, step, checkpoint or reservation.
@@ -43,6 +48,12 @@ describes the changed outcomes.
   - `OrmAiApprovalWaitReconciliationService::reconcile_waits`, which closed the
     run as `approval_wait_linkage_invalid`;
   - provider-session cleanup, which deleted the parked provider session.
+- **Fixed (#1524): work that cannot be read does not hold up the work behind it.**
+  `claim_next_approved` examines the oldest approvals in every call and then up
+  to three more windows behind them, going on where the last call stopped.
+  Provider-session cleanup goes on behind parked sessions it cannot read in the
+  same way. The position is kept in memory and shared by clones of the service,
+  so keep one service per worker process.
 - **Fixed (#1524): an approved wait whose tool step is missing or does not match
   no longer fails the whole approved-run claim.** The step is now checked with
   the other rows of that wait, so only its own approval expires.

@@ -68,9 +68,9 @@ contradict each other are a defect everywhere.
 | Expired-lease recovery | Run closes as `recovery_required` | Run is skipped |
 | Subscription-wait claim | Waiter, run, call and step close as `recovery_required` | Waiter stays open, moves behind the others and is audited once as `ai.subscription_wait.claim_candidate_failed` |
 | Processing a claimed subscription wait | Wait closes | `PersistenceFailed`; the claim lapses and the wait stays open |
-| Approved-run claim | Approval expires as `approval_handoff_invalid` | Approval stays approved until it expires; the claim goes on with the next one |
+| Approved-run claim | Approval expires as `approval_handoff_invalid` | Approval stays approved until it expires; the claim goes on with the ones behind it |
 | Approval-wait reconciliation | Run closes as `recovery_required` | Wait is skipped |
-| Provider-session cleanup | Parked session is deleted at the provider | Parked session is kept until its wait or binding expires |
+| Provider-session cleanup | Parked session is deleted at the provider | Parked session is kept until its wait or binding expires; cleanup goes on with the ones behind it |
 | Background reconciliation | Submission is postponed | Submission is refused; see [OpenAI background runs](openai-background.md) |
 
 `claim_next` and `claim_next_approved` return `PersistenceFailed` only when they
@@ -78,8 +78,47 @@ claimed nothing and a candidate failed this way. Work continues with the next
 pass after the row is readable again. Give the AI worker role access to all AI
 tables, and do not put a row policy that hides AI rows on its handle.
 
-On SQL Server, a wait whose linked row really was removed stays open, and its
-worker keeps reporting it, until the run is cancelled or the approval expires.
+Candidates that cannot be read keep their place, so each worker also looks
+behind them. A subscription waiter moves to the back of its queue. The
+approved-run claim examines the oldest approvals in every call, and then up to
+three more windows of `maximum_candidate_scan` behind them. Provider cleanup
+examines one further page of parked sessions in every call. Both go on where the
+previous call stopped. That position is kept in memory by the service and its
+clones, so keep one service per worker process; a restarted worker starts at the
+front again.
+
+### When the row is really gone
+
+Where a worker cannot prove that a row is gone (always on SQL Server, elsewhere
+with a row policy or active row security), the wait stays open and the worker
+keeps reporting it. Reconciliation skips it before it looks at the expiry, so an
+expired approval does not close the run either. What is left depends on the row:
+
+| Missing row | Way out |
+|---|---|
+| Tool call or budget reservation | The owner cancels the run |
+| Approval or step | None: an expired approval does not close the run, and cancellation fails with `PersistenceFailed` ([#1530](https://github.com/Dastari/graphql-orm/issues/1530)) |
+| Latest checkpoint of the run | None, for the same reason |
+| Run or session | None: there is nothing that could be cancelled |
+
+On SQLite and PostgreSQL, one pass by a worker that reads every row, without a
+row policy or active row security, closes such a wait as `recovery_required`. On
+SQL Server it stays open until #1530 is fixed.
+
+### Known gaps
+
+These keep work open, or a deleted session from being purged, for other reasons:
+
+- [#1529](https://github.com/Dastari/graphql-orm/issues/1529): a run that closed
+  as `recovery_required` after a worker crash or with a broken approval link can
+  leave its tool call open.
+- [#1531](https://github.com/Dastari/graphql-orm/issues/1531): the principal
+  reference stored on a run cannot be decoded.
+- [#1532](https://github.com/Dastari/graphql-orm/issues/1532): the owner stored on
+  a session differs from the owner stored on its run.
+- [#1527](https://github.com/Dastari/graphql-orm/issues/1527): an identity outage
+  or a failed adoption closes a subscription wait or a run, and a claimed
+  subscription wait with a permanently hidden row never reaches its timeout.
 
 ## Privileged uncertain-effect recovery contract
 

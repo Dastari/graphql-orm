@@ -77,40 +77,35 @@ impl OrmAiSubscriptionWaitService {
                         state.observed_state = waiter.state.clone();
                         state.attempted_quarantine = false;
                     }
-                    if waiter.events_examined < 0
+                    // All linked rows are read before anything is closed, so
+                    // that the waiter, its run and its call close together.
+                    let run = tx
+                        .find_by_id::<AiRunRecord>(&waiter.run_id)
+                        .await
+                        .map_err(OrmPublicError::from)?;
+                    let session = tx
+                        .find_by_id::<AiSessionRecord>(&waiter.session_id)
+                        .await
+                        .map_err(OrmPublicError::from)?;
+                    let call = tx
+                        .find_by_id::<AiToolCallRecord>(&waiter.tool_call_id)
+                        .await
+                        .map_err(OrmPublicError::from)?;
+                    if !missing_row_is_defect
+                        && (run.is_none() || session.is_none() || call.is_none())
+                    {
+                        return Err(missing_linked_row(false));
+                    }
+                    let malformed = waiter.events_examined < 0
                         || waiter.maximum_events <= 0
                         || waiter.events_examined > waiter.maximum_events
                         || waiter.claim_generation < 0
                         || waiter.claim_generation == i64::MAX
                         || waiter.protected_request.is_none()
-                        || waiter.protected_cursor.is_none()
-                    {
-                        attempt_state
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .attempted_quarantine = true;
-                        crate::orm_support::heap_future(|| {
-                            quarantine_waiter_candidate(
-                                tx,
-                                &waiter,
-                                None,
-                                None,
-                                missing_row_is_defect,
-                                &worker_id,
-                                now_unix,
-                            )
-                        })
-                        .await?;
-                        return Ok(None);
-                    }
-                    let Some(run) = tx
-                        .find_by_id::<AiRunRecord>(&waiter.run_id)
-                        .await
-                        .map_err(OrmPublicError::from)?
+                        || waiter.protected_cursor.is_none();
+                    let (Some(run), Some(session), Some(call), false) =
+                        (&run, &session, &call, malformed)
                     else {
-                        if !missing_row_is_defect {
-                            return Err(missing_linked_row(false));
-                        }
                         attempt_state
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -119,60 +114,8 @@ impl OrmAiSubscriptionWaitService {
                             quarantine_waiter_candidate(
                                 tx,
                                 &waiter,
-                                None,
-                                None,
-                                missing_row_is_defect,
-                                &worker_id,
-                                now_unix,
-                            )
-                        })
-                        .await?;
-                        return Ok(None);
-                    };
-                    let Some(session) = tx
-                        .find_by_id::<AiSessionRecord>(&waiter.session_id)
-                        .await
-                        .map_err(OrmPublicError::from)?
-                    else {
-                        if !missing_row_is_defect {
-                            return Err(missing_linked_row(false));
-                        }
-                        attempt_state
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .attempted_quarantine = true;
-                        crate::orm_support::heap_future(|| {
-                            quarantine_waiter_candidate(
-                                tx,
-                                &waiter,
-                                Some(&run),
-                                None,
-                                missing_row_is_defect,
-                                &worker_id,
-                                now_unix,
-                            )
-                        })
-                        .await?;
-                        return Ok(None);
-                    };
-                    let Some(call) = tx
-                        .find_by_id::<AiToolCallRecord>(&waiter.tool_call_id)
-                        .await
-                        .map_err(OrmPublicError::from)?
-                    else {
-                        if !missing_row_is_defect {
-                            return Err(missing_linked_row(false));
-                        }
-                        attempt_state
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .attempted_quarantine = true;
-                        crate::orm_support::heap_future(|| {
-                            quarantine_waiter_candidate(
-                                tx,
-                                &waiter,
-                                Some(&run),
-                                None,
+                                run.as_ref(),
+                                call.as_ref(),
                                 missing_row_is_defect,
                                 &worker_id,
                                 now_unix,
@@ -218,8 +161,8 @@ impl OrmAiSubscriptionWaitService {
                             quarantine_waiter_candidate(
                                 tx,
                                 &waiter,
-                                Some(&run),
-                                Some(&call),
+                                Some(run),
+                                Some(call),
                                 missing_row_is_defect,
                                 &worker_id,
                                 now_unix,

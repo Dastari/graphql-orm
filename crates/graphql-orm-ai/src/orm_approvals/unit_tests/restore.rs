@@ -6,9 +6,7 @@ use time::Duration;
 use crate::AiError;
 use crate::persistence::{AiApprovalRecord, AiRunRecord, AiRuntimeRecoveryRecord};
 
-use super::support::{
-    approved_wait, fixture, fixture_on, migrated_database, request_wait, seed_running_tool,
-};
+use super::support::{approved_wait, fixture, fixture_on, request_wait, seed_running_tool};
 
 /// Exports every AI-owned table through the portable ORM backup runtime.
 async fn export_snapshot(
@@ -44,7 +42,7 @@ async fn restore_snapshot(
     rows: &std::collections::BTreeMap<String, Vec<graphql_orm::graphql::orm::BackupRow>>,
 ) -> Database<SqliteBackend> {
     use graphql_orm::graphql::orm::{GraphqlOrmBackupRuntime, RestoreContext};
-    let target = migrated_database().await;
+    let (target, _) = crate::migrated_test_database::migrated_test_database().await;
     let entities = crate::AiSchemaModule.entities().to_vec();
     let current = target.schema_snapshot("ai-approval-test-v1", &entities);
     let mut restore_source = rows.clone();

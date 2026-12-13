@@ -77,7 +77,9 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   resolves. A linked row that a row policy or database row security may hide from
   a worker no longer closes a wait, expires a granted approval or deletes a
   parked provider session: the worker reports `PersistenceFailed` or a skipped
-  count and goes on. The guide has a query for sessions that earlier versions
+  count and goes on with the work behind it. Keep one `OrmAiRunService` and one
+  `OrmAiProviderSessionService` per worker process, because they remember how far
+  they got. The guide has queries and a repair for sessions that earlier versions
   left stuck.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04070-to-04080-waits-of-deleted-sessions-and-unreadable-linked-rows-1523-1524)
 - **Action needed** (AI 0.407.0, the same schema migration as 0.406.0 below,

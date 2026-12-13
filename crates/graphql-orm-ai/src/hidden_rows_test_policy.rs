@@ -51,6 +51,7 @@ fn row_id(row: &(dyn Any + Send + Sync)) -> Option<Uuid> {
         AiRunStepRecord,
         AiSessionRecord,
         AiToolCallRecord,
+        crate::orm_provider_session::AiProviderSessionBindingRecord,
     );
     row.downcast_ref::<AiRunAttemptOutcomeRecord>()
         .map(|row| row.attempt_id)

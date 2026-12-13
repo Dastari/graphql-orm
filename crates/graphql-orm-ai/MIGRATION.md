@@ -36,12 +36,21 @@ counts instead, until the row is readable:
 SQL Server does not report its row security, so this applies there to every
 linked row that is not found. The
 [recovery guide](docs/recovery-and-restore.md#linked-rows-a-worker-cannot-read)
-has the complete rules. These workers need to read all AI tables.
+has the complete rules, and names the rows for which neither expiry nor
+cancellation closes the wait (#1530). These workers need to read all AI tables.
 
-**Optional: sessions that are already stuck.** Earlier versions could close a
-subscription wait and leave its tool call open. Such a session cannot be purged
-after it is deleted, and the new version does not look at the call again, because
-its run is closed. This finds the calls:
+**Approvals and parked sessions that cannot be read no longer block others.**
+`claim_next_approved` and `claim_cleanup` also look behind them, over several
+calls if there are many. The position is kept in memory by
+`OrmAiRunService` and `OrmAiProviderSessionService` and shared by their clones.
+If your worker builds a new service for every call, keep one per process instead.
+
+**Optional: sessions that are already stuck.** When earlier versions closed a
+subscription wait at claim time, they could leave part of it open. Such a session
+cannot be purged after it is deleted, and no worker looks at what was left again,
+because the waiter is closed. There are two cases.
+
+*Only the tool call was left open.* Its run is closed. This finds the calls:
 
 ```sql
 SELECT c.id, c.run_id, r.session_id
@@ -52,33 +61,63 @@ WHERE c.state = 'waiting_subscription' AND c.completed_at IS NULL
   AND r.error_code = 'subscription_wait_graph_invalid';
 ```
 
-If it returns rows and you want retention to purge those sessions, take a full
-backup and run this in one transaction. It writes what 0.408.0 writes when it
-closes such a wait, except that the closing time was not stored, so the run's
-creation time stands in for it:
+*The run was left open too.* It still says `waiting_subscription`, but its waiter
+is closed, so it never continues. This finds the runs and the state of their
+sessions:
 
 ```sql
+SELECT r.id, r.session_id, s.state AS session_state
+FROM graphql_orm_ai_runs r
+JOIN graphql_orm_ai_subscription_waiters w ON w.run_id = r.id
+JOIN graphql_orm_ai_sessions s ON s.id = r.session_id
+WHERE r.state = 'waiting_subscription' AND w.state = 'recovery_required';
+```
+
+If `session_state` is `active` or `archived`, let the owner cancel the run. That
+closes the run, its call and its step. A deleted session refuses cancellation, so
+its runs need the repair below.
+
+If either query still returns rows and you want retention to purge those
+sessions, take a full backup and run these three statements in this order, in one
+transaction. They write what 0.408.0 writes when it closes such a wait, with the
+time at which its waiter was closed. They change no run of a session that is not
+being deleted, and running them again changes nothing.
+
+```sql
+UPDATE graphql_orm_ai_runs
+SET state = 'recovery_required',
+    error_code = 'subscription_wait_graph_invalid',
+    next_attempt_at = NULL,
+    row_version = row_version + 1
+WHERE state = 'waiting_subscription'
+  AND id IN (SELECT run_id FROM graphql_orm_ai_subscription_waiters
+             WHERE state = 'recovery_required')
+  AND session_id IN (SELECT id FROM graphql_orm_ai_sessions
+                     WHERE state = 'deleting');
+
 UPDATE graphql_orm_ai_run_steps
 SET state = 'recovery_required',
     error_code = 'subscription_wait_graph_invalid',
-    finished_at = (SELECT r.created_at FROM graphql_orm_ai_runs r
-                   WHERE r.id = graphql_orm_ai_run_steps.run_id),
+    finished_at = (SELECT w.updated_at FROM graphql_orm_ai_subscription_waiters w
+                   WHERE w.run_id = graphql_orm_ai_run_steps.run_id),
     row_version = row_version + 1
 WHERE state = 'waiting_subscription' AND finished_at IS NULL
-  AND run_id IN (SELECT id FROM graphql_orm_ai_runs
-                 WHERE state = 'recovery_required'
-                   AND error_code = 'subscription_wait_graph_invalid');
+  AND run_id IN (SELECT r.id FROM graphql_orm_ai_runs r
+                 JOIN graphql_orm_ai_subscription_waiters w ON w.run_id = r.id
+                 WHERE r.state = 'recovery_required'
+                   AND r.error_code = 'subscription_wait_graph_invalid');
 
 UPDATE graphql_orm_ai_tool_calls
 SET state = 'recovery_required',
     authorization_code = 'subscription_wait_graph_invalid',
-    completed_at = (SELECT r.created_at FROM graphql_orm_ai_runs r
-                    WHERE r.id = graphql_orm_ai_tool_calls.run_id),
+    completed_at = (SELECT w.updated_at FROM graphql_orm_ai_subscription_waiters w
+                    WHERE w.run_id = graphql_orm_ai_tool_calls.run_id),
     row_version = row_version + 1
 WHERE state = 'waiting_subscription' AND completed_at IS NULL
-  AND run_id IN (SELECT id FROM graphql_orm_ai_runs
-                 WHERE state = 'recovery_required'
-                   AND error_code = 'subscription_wait_graph_invalid');
+  AND run_id IN (SELECT r.id FROM graphql_orm_ai_runs r
+                 JOIN graphql_orm_ai_subscription_waiters w ON w.run_id = r.id
+                 WHERE r.state = 'recovery_required'
+                   AND r.error_code = 'subscription_wait_graph_invalid');
 ```
 
 ## 0.405.0 to 0.407.0: subscription waits, usage index and background reconciliation (#1127, #1128, #1514, #1518)

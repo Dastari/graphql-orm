@@ -16,7 +16,7 @@ use crate::orm_runs::{
 };
 use crate::orm_support::{
     content_context, map_orm, map_transaction, principal_identity, record_scope,
-    reference_principal_kind,
+    reference_principal_kind, session_is_deleting,
 };
 use crate::persisted_state::ToolCallState;
 use crate::persistence::{
@@ -167,7 +167,7 @@ impl OrmAiApprovalWaitReconciliationService {
                 // A session that is being deleted never becomes active again,
                 // so its wait can only close. That needs no current authority:
                 // the approval expires, and nothing is granted or disclosed.
-                let deleting = session.state == "deleting" && session.deleted_at.is_some();
+                let deleting = session_is_deleting(session);
                 let resolved = if delegated {
                     None
                 } else {
@@ -388,6 +388,7 @@ impl OrmAiApprovalWaitReconciliationService {
                     expected_scope_kind: scope.kind,
                     expected_scope_id: scope.id,
                     expected_tenant_id: scope.tenant_id,
+                    requires_deleting_session: !delegated && protected_event.is_none(),
                     outcome,
                     outcome_code: outcome_code.to_owned(),
                     policy_version,

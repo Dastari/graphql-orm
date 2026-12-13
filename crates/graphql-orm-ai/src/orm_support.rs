@@ -74,6 +74,11 @@ pub(crate) fn reference_principal_kind(reference: &agql_auth::PrincipalReference
     }
 }
 
+/// Whether the owner deleted the session and retention has not purged it yet.
+pub(crate) fn session_is_deleting(session: &AiSessionRecord) -> bool {
+    session.state == "deleting" && session.deleted_at.is_some()
+}
+
 pub(crate) fn record_scope(session: &AiSessionRecord) -> AiScope {
     stored_scope(
         &session.scope_kind,
