@@ -10,6 +10,78 @@ supersedes: []
 
 # Migration Guide
 
+## 0.329.0: reject SQLite NULLs in required columns and mismatched keyset cursor values (#1522, #1525)
+
+**Action needed** if a live SQLite table holds `NULL` in a column declared
+non-`Option`, or if a keyset order column holds values whose stored form does
+not compare equal to its decoded cursor form (for example uppercase UUID text
+or non-canonical date/time text on SQLite, or a non-Unicode `VARCHAR`/`CHAR`
+keyset column on SQL Server). GraphQL SDL, schema targets, cursor format,
+order fingerprints, authorization predicates and index plans for healthy data
+are unchanged. No database or AI schema-module migration is needed.
+
+### 1. SQLite `NULL` in a non-`Option` column now fails instead of returning a default (#1522)
+
+Previously, `sqlx-sqlite` skipped its type check for `NULL`, so generated SQLite
+entity and projection decoders (and `SqliteBackend::try_get_i64`,
+`try_get_f64`, `try_get_string`) returned `0`, `0.0`, `false`, `""` or an empty
+`Vec` when a live SQLite column held `NULL` for a non-`Option` field. A read
+that previously returned a default now fails with `sqlx::Error::ColumnDecode`
+(`UnexpectedNullError`) naming the column, matching PostgreSQL and SQL Server.
+`Option<T>` columns are unchanged and still return `None`.
+
+**How to find affected rows before upgrading:**
+
+1. Run `SchemaManager::validate_against_entities` (or `validate_target`) to
+   list every live column missing its `NOT NULL` constraint
+   (`SchemaDiagnosticKind::NullabilityMismatch`).
+2. For each flagged table and column, find rows holding `NULL`:
+
+   ```sql
+   SELECT rowid, * FROM <table> WHERE <column> IS NULL;
+   ```
+
+3. Either backfill those rows and add the `NOT NULL` constraint, or declare the
+   Rust field as `Option<T>`.
+
+### 2. Keyset cursor values that do not compare equal to the stored value (#1525)
+
+A keyset traversal must visit every matching row exactly once or fail with a
+clear error; it must never end early or loop.
+
+- **PostgreSQL `CHAR(n)` (`bpchar`), `citext` and `name`:** Keyset text cursor
+  parameters on plain text columns now let PostgreSQL infer the parameter type
+  from the column (`Oid(0)`), so `CHAR(n)`, `citext` and `name` compare under
+  the same rules as `ORDER BY` and traverse every row once while keeping index
+  scans. `TEXT` and `VARCHAR` keep exact text semantics (including trailing
+  spaces) and identical index plans.
+- **SQLite non-canonical stored forms and dynamic affinity:** Rewriting SQL
+  predicates (for example `LOWER(id)` or `datetime(col)`) would disable index
+  seeks for every healthy read. Instead, keyset reads verify each returned
+  row's raw SQLite storage class and value in memory against its bound cursor
+  value and fail with a decode error naming the column when they do not match:
+  - uppercase, mixed-case, unhyphenated or non-TEXT UUIDs (`WHERE id != lower(id)` or `length(id) != 36`);
+  - non-canonical RFC 3339 date/time text in runtime-schema keyset columns (expected `YYYY-MM-DDTHH:MM:SS.ffffffZ`);
+  - boolean integers outside `0`/`1`, precision-losing `f32`/`f64` or non-finite floats, and storage-class mismatches (`typeof(<col>)` differing from the declared type).
+- **SQL Server non-Unicode `VARCHAR`/`CHAR` keyset columns:** `tiberius` binds
+  string parameters as `NVARCHAR`, which promotes a non-Unicode `VARCHAR`/`CHAR`
+  column to `NVARCHAR` and switches from SQL collation ordering (such as the
+  default `SQL_Latin1_General_CP1_CI_AS`) to Windows Unicode ordering while
+  disabling index seeks. Casting every string parameter to `VARCHAR` would
+  corrupt Unicode `NVARCHAR`/`NCHAR` reads. Keyset reads therefore keep
+  `NVARCHAR`/`NCHAR` fast on their indexes and fail with a decode error naming
+  the column on non-Unicode `VARCHAR`/`CHAR` keyset columns, as well as on
+  `INT`/`SMALLINT` booleans outside `0`/`1` and precision-losing `f32` reads of
+  `FLOAT` columns. Find non-Unicode columns with:
+
+  ```sql
+  SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE
+  FROM INFORMATION_SCHEMA.COLUMNS
+  WHERE DATA_TYPE IN ('varchar', 'char', 'text');
+  ```
+
+  Migrate affected keyset columns to `NVARCHAR`/`NCHAR`.
+
 ## 0.328.0: let an index supply the order of keyset reads (#1517, #1520)
 
 **Action needed** on PostgreSQL for filtered keyset reads without a fitting index

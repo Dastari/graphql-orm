@@ -10,6 +10,12 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.329.0 routes generated SQLite non-`Option` entity and projection
+decoders through `sqlite_try_get_required`, so `NULL` in a non-`Option` column
+fails with a `ColumnDecode` error naming the column instead of returning a
+default value (#1522), and stays aligned with
+[ORM 0.329.0](../../MIGRATION.md#03290-reject-sqlite-nulls-in-required-columns-and-mismatched-keyset-cursor-values-1522-1525).
+
 Version 0.328.0 marks the `NOT NULL` columns of generated keyset orders with
 `KeysetOrderColumn::not_null()`, so
 [ORM 0.328.0](../../MIGRATION.md#03280-let-an-index-supply-the-order-of-keyset-reads-1517-1520)

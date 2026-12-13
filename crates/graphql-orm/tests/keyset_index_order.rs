@@ -1249,11 +1249,20 @@ async fn a_page_without_a_cursor_does_not_look_before_itself() {
 
     // PostgreSQL pads this text and compares the padded value that a row decodes
     // to as greater than the stored one, so a probe would find the page's own row.
+    // SQL Server uses NCHAR(8) for Unicode fixed-width text; non-Unicode CHAR(8)
+    // compares under a different collation than NVARCHAR cursor binds (#1525).
     execute(&db, "DROP TABLE keyset_events").await;
+    let fixed_char = if cfg!(feature = "_mssql") {
+        "NCHAR(8)"
+    } else {
+        "CHAR(8)"
+    };
     execute(
         &db,
-        "CREATE TABLE keyset_events (id CHAR(8) NOT NULL PRIMARY KEY, scope BIGINT NOT NULL, \
-         occurred_at BIGINT NOT NULL, label CHAR(8) NOT NULL, priority BIGINT NULL)",
+        &format!(
+            "CREATE TABLE keyset_events (id {fixed_char} NOT NULL PRIMARY KEY, scope BIGINT NOT NULL, \
+             occurred_at BIGINT NOT NULL, label {fixed_char} NOT NULL, priority BIGINT NULL)"
+        ),
     )
     .await;
     execute(
@@ -2535,17 +2544,13 @@ async fn generated_traversals_never_pass_over_a_drifted_null() {
             assert_not_silent(traversal, false, &format!("policy, {order:?}, {backward}"));
         }
     }
-    // A row callback judges the decoded row. PostgreSQL and SQL Server cannot
-    // decode this one, so there the scan fails, as it does for any such row.
+    // A row callback judges the decoded row. Every backend now fails to decode
+    // NULL in a non-Option column (#1522), so the scan fails on all three.
     execute(&db, DRIFTED_ROW).await;
     let mut restricted = db.clone();
     restricted.set_row_policy(CallbackPolicy::hiding("c"));
     let traversal = scan::<KeysetEvent>(&restricted, 2, |row| &row.id).await;
-    if cfg!(feature = "sqlite") {
-        assert_not_silent(traversal, false, "a hidden row in a scan");
-    } else {
-        assert_eq!(traversal, None);
-    }
+    assert_eq!(traversal, None);
 
     // The drifted row is all that precedes a resumed page: the probe for rows
     // before it must not report that there are none.
@@ -2586,11 +2591,113 @@ async fn generated_traversals_never_pass_over_a_drifted_null() {
     owned.finish();
 }
 
-/// SQLite decodes a drifted row, so a scan that ends asks the row callback about
-/// the rows it passed over.
+/// A handwritten decoder that tolerates `NULL` in a `not_null` column still
+/// lets a scan judge passed-over rows with the row callback.
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn a_scan_judges_passed_over_rows_with_the_row_callback() {
+    #[derive(Clone, Debug)]
+    struct LenientKeysetEvent(KeysetEvent);
+
+    impl DatabaseEntity for LenientKeysetEvent {
+        const TABLE_NAME: &'static str = KeysetEvent::TABLE_NAME;
+        const PLURAL_NAME: &'static str = KeysetEvent::PLURAL_NAME;
+        const PRIMARY_KEY: &'static str = KeysetEvent::PRIMARY_KEY;
+        const DEFAULT_SORT: &'static str = KeysetEvent::DEFAULT_SORT;
+        fn column_names() -> &'static [&'static str] {
+            KeysetEvent::column_names()
+        }
+    }
+    impl DatabaseSearchSchema for LenientKeysetEvent {}
+    impl DatabaseSchema for LenientKeysetEvent {
+        fn columns() -> &'static [ColumnDef] {
+            KeysetEvent::columns()
+        }
+        fn indexes() -> &'static [IndexDef] {
+            KeysetEvent::indexes()
+        }
+        fn composite_unique_indexes() -> &'static [&'static [&'static str]] {
+            KeysetEvent::composite_unique_indexes()
+        }
+    }
+    impl EntityRelations for LenientKeysetEvent {
+        fn relation_metadata() -> &'static [RelationMetadata] {
+            KeysetEvent::relation_metadata()
+        }
+    }
+    impl Entity for LenientKeysetEvent {
+        fn entity_name() -> &'static str {
+            KeysetEvent::entity_name()
+        }
+        fn metadata() -> &'static EntityMetadata {
+            KeysetEvent::metadata()
+        }
+        fn repository_field_policies() -> &'static [RepositoryFieldPolicyDef] {
+            KeysetEvent::repository_field_policies()
+        }
+    }
+    impl FromSqlRow<SqliteBackend> for LenientKeysetEvent {
+        fn from_row(row: &<SqliteBackend as OrmBackend>::Row) -> graphql_orm::Result<Self> {
+            use graphql_orm::sqlx::Row;
+            Ok(Self(KeysetEvent {
+                id: row.try_get("id")?,
+                scope: row.try_get("scope")?,
+                occurred: row.try_get::<Option<i64>, _>("occurred_at")?.unwrap_or(0),
+                label: row.try_get("label")?,
+                priority: row.try_get("priority")?,
+            }))
+        }
+    }
+    impl AuthorizedKeysetEntity for LenientKeysetEvent {
+        const KEYSET_ORDER: &'static [KeysetOrderColumn] = KeysetEvent::KEYSET_ORDER;
+        const KEYSET_FINGERPRINT: &'static str = KeysetEvent::KEYSET_FINGERPRINT;
+        const KEYSET_CURSOR_FIELDS: &'static [KeysetCursorField] =
+            KeysetEvent::KEYSET_CURSOR_FIELDS;
+        fn keyset_values(&self) -> Vec<KeysetValue> {
+            self.0.keyset_values()
+        }
+    }
+    struct LenientCallbackPolicy(&'static str);
+    impl RowPolicy for LenientCallbackPolicy {
+        fn read_visibility<'a>(
+            &'a self,
+            _: Option<&'a async_graphql::Context<'_>>,
+            _: &'a Database,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: EntityAccessSurface,
+        ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<ReadVisibility>>
+        {
+            Box::pin(async { Ok(ReadVisibility::CallbackOnly) })
+        }
+        fn can_read_row<'a>(
+            &'a self,
+            _: Option<&'a async_graphql::Context<'_>>,
+            _: &'a Database,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: EntityAccessSurface,
+            row: &'a (dyn std::any::Any + Send + Sync),
+        ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
+            let prefix = self.0;
+            let visible = row
+                .downcast_ref::<LenientKeysetEvent>()
+                .is_some_and(|event| !event.0.id.starts_with(prefix));
+            Box::pin(async move { Ok(visible) })
+        }
+        fn can_write_row<'a>(
+            &'a self,
+            _: Option<&'a async_graphql::Context<'_>>,
+            _: &'a Database,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: EntityAccessSurface,
+            _: &'a (dyn std::any::Any + Send + Sync),
+        ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
     let owned = Owned::start().await;
     let db = owned
         .db
@@ -2620,8 +2727,8 @@ async fn a_scan_judges_passed_over_rows_with_the_row_callback() {
             execute(&db, sql).await;
         }
         let mut restricted = db.clone();
-        restricted.set_row_policy(CallbackPolicy::hiding("c"));
-        let seen = scan::<KeysetEvent>(&restricted, 2, |row| &row.id).await;
+        restricted.set_row_policy(LenientCallbackPolicy("c"));
+        let seen = scan::<LenientKeysetEvent>(&restricted, 2, |row| &row.0.id).await;
         let expected = ["g", "f", "e", "d", "b", "a"].map(str::to_string).to_vec();
         assert_eq!(seen, ends.then_some(expected), "{rows:?}");
         execute(&db, "DROP TABLE keyset_events").await;
@@ -2702,12 +2809,7 @@ async fn traverse(
             return Some(seen);
         }
     }
-    // SQLite decodes the NULL as 0, so a cursor after that row does not lead past
-    // it and the read returns the row again: wrong, but not silent.
-    if cfg!(not(feature = "sqlite")) {
-        panic!("the traversal does not end: {seen:?}");
-    }
-    None
+    panic!("the traversal does not end: {seen:?}");
 }
 
 /// `NOT NULL` metadata over a column that accepts `NULL` is a schema mismatch
@@ -2740,9 +2842,7 @@ async fn a_null_in_a_declared_not_null_column_is_reported_by_validation() {
         }),
         "{report:?}"
     );
-    // A page that reaches the row fails on PostgreSQL and SQL Server. SQLite
-    // decodes the NULL as the type's zero value, so only validation reports it.
-    #[cfg(not(feature = "sqlite"))]
+    // A page that reaches the row fails with a decode error on every backend (#1522).
     KeysetEvent::keyset_page(db, event_filter(), Default::default())
         .await
         .unwrap_err();

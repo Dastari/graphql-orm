@@ -388,9 +388,14 @@ async fn fixture(label: &str) -> Result<Fixture, Box<dyn std::error::Error>> {
         async move { <DefaultBackend as WriteBackend>::execute_with_binds(db.pool(), &sql, &[]).await }
     };
     execute(
-        "CREATE TABLE bound_page_rows (id VARCHAR(80) PRIMARY KEY, seq BIGINT NOT NULL, \
-         owner VARCHAR(80) NOT NULL, body VARCHAR(100) NOT NULL)"
-            .into(),
+        if cfg!(feature = "_mssql") {
+            "CREATE TABLE bound_page_rows (id NVARCHAR(80) PRIMARY KEY, seq BIGINT NOT NULL, \
+             owner NVARCHAR(80) NOT NULL, body NVARCHAR(100) NOT NULL)"
+        } else {
+            "CREATE TABLE bound_page_rows (id VARCHAR(80) PRIMARY KEY, seq BIGINT NOT NULL, \
+             owner VARCHAR(80) NOT NULL, body VARCHAR(100) NOT NULL)"
+        }
+        .into(),
     )
     .await?;
     for index in 0..60 {

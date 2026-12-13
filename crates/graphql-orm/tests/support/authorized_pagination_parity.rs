@@ -427,7 +427,14 @@ pub async fn verify(mut db: Database<Backend>) {
 }
 
 pub fn seed_sql() -> String {
-    let mut sql = "CREATE TABLE pagination_parity (id VARCHAR(40) PRIMARY KEY, ordinal BIGINT NOT NULL, bucket INTEGER, owner VARCHAR(10) NOT NULL);".to_string();
+    let text = if cfg!(feature = "_mssql") {
+        "NVARCHAR"
+    } else {
+        "VARCHAR"
+    };
+    let mut sql = format!(
+        "CREATE TABLE pagination_parity (id {text}(40) PRIMARY KEY, ordinal BIGINT NOT NULL, bucket INTEGER, owner {text}(10) NOT NULL);"
+    );
     for i in 0..40 {
         sql.push_str(&format!(
             "INSERT INTO pagination_parity VALUES ('{i:04}', {i}, {}, '{}');",
@@ -435,7 +442,9 @@ pub fn seed_sql() -> String {
             if i % 2 == 0 { "a" } else { "b" }
         ));
     }
-    sql.push_str("CREATE TABLE pagination_grants (id VARCHAR(40) PRIMARY KEY, owner VARCHAR(10), subject VARCHAR(40)); INSERT INTO pagination_grants VALUES ('grant', 'a', 'reader');");
+    sql.push_str(&format!(
+        "CREATE TABLE pagination_grants (id {text}(40) PRIMARY KEY, owner {text}(10), subject {text}(40)); INSERT INTO pagination_grants VALUES ('grant', 'a', 'reader');"
+    ));
     sql
 }
 

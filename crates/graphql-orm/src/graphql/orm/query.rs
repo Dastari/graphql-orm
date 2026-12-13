@@ -96,13 +96,13 @@ pub(crate) use pagination::{
     scan_budget_exhausted, slice_matching_candidates,
 };
 
-pub(crate) use keyset::keyset_sql_value;
 pub use keyset::{
     KeysetDirection, KeysetNulls, KeysetOrderColumn, render_keyset_after, render_keyset_before,
 };
 pub(super) use keyset::{
-    KeysetTermNulls, ResolvedKeysetTerm, native_nulls_last, null_in_not_null_column,
-    render_keyset_bound_terms, unreached_null_predicate,
+    KeysetTermNulls, ResolvedKeysetTerm, bind_entity_keyset_cursor, native_nulls_last,
+    null_in_not_null_column, render_keyset_bound_terms, unreached_null_predicate,
+    validate_entity_keyset_row,
 };
 
 pub use filter_sql::{

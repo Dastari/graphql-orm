@@ -1826,6 +1826,35 @@ fn decode_cursor(
     Ok((envelope.values, envelope.score))
 }
 
+pub(crate) fn cursor_value_bind(
+    backend: DatabaseBackend,
+    value: &RuntimeValue,
+) -> Option<SqlValue> {
+    if backend == DatabaseBackend::Postgres
+        && let RuntimeValue::String(text) = value
+    {
+        return Some(SqlValue::PgKeysetString(text.clone()));
+    }
+    value_bind(backend, value)
+}
+
+pub(crate) fn validate_runtime_keyset_row<B: OrmBackend>(
+    row: &B::Row,
+    order: &RuntimeOrder,
+    record: &RuntimeRecord,
+) -> Result<(), Box<(RuntimeFieldHandle, sqlx::Error)>> {
+    for term in &order.terms {
+        let bound = match record.state(&term.field) {
+            Ok(super::RuntimeFieldState::Null) => None,
+            Ok(super::RuntimeFieldState::Value(value)) => cursor_value_bind(B::DIALECT, value),
+            _ => continue,
+        };
+        B::validate_keyset_row_value(row, term.field.physical_column(), bound.as_ref())
+            .map_err(|error| Box::new((term.field.clone(), error)))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn value_bind(backend: DatabaseBackend, value: &RuntimeValue) -> Option<SqlValue> {
     match value {
         RuntimeValue::Null => None,
@@ -2169,7 +2198,7 @@ pub(crate) fn cursor_after_sql(
                 "<="
             };
             let bind = placeholder(backend, values.len() + 1, first.field.value_kind());
-            values.push(value_bind(backend, value).expect("validated cursor"));
+            values.push(cursor_value_bind(backend, value).expect("validated cursor"));
             Some(format!("{column} {operator} {bind}"))
         }
         _ => None,
@@ -2287,7 +2316,7 @@ fn cursor_equal(
         format!("{column} IS NULL")
     } else {
         let bind = placeholder(backend, values.len() + 1, term.field.value_kind());
-        values.push(value_bind(backend, value).expect("validated cursor"));
+        values.push(cursor_value_bind(backend, value).expect("validated cursor"));
         format!("{column} = {bind}")
     }
 }
@@ -2308,7 +2337,7 @@ fn cursor_compare(
         },
         value => {
             let bind = placeholder(backend, values.len() + 1, term.field.value_kind());
-            values.push(value_bind(backend, value).expect("validated cursor"));
+            values.push(cursor_value_bind(backend, value).expect("validated cursor"));
             let operator = if term.direction == RuntimeOrderDirection::Asc {
                 ">"
             } else {
@@ -2753,11 +2782,17 @@ where
                     .map_err(|error| {
                         RuntimeQueryError::new(RuntimeQueryErrorCode::Decode).source(error)
                     })?;
-                request
+                let record = request
                     .decode_projection
                     .decode_row::<B>(&row)
-                    .map(|record| (record, score))
-                    .map_err(RuntimeQueryError::from)
+                    .map_err(RuntimeQueryError::from)?;
+                validate_runtime_keyset_row::<B>(&row, &request.order, &record).map_err(|err| {
+                    let (field, error) = *err;
+                    RuntimeQueryError::new(RuntimeQueryErrorCode::Decode)
+                        .field(&field)
+                        .source(error)
+                })?;
+                Ok::<_, RuntimeQueryError>((record, score))
             })
             .collect::<Result<Vec<_>, _>>()?;
         if backward {

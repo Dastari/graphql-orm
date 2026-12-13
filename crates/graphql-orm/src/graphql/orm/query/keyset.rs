@@ -123,11 +123,99 @@ pub(crate) fn keyset_sql_value(
         KeysetValue::Null => None,
         KeysetValue::String(value) => Some(SqlValue::String(value.clone())),
         KeysetValue::Int(value) => Some(SqlValue::Int(*value)),
-        KeysetValue::Float(value) => Some(SqlValue::Float(*value)),
+        KeysetValue::Float(value) => value.is_finite().then_some(SqlValue::Float(*value)),
         KeysetValue::Bool(value) => Some(SqlValue::Bool(*value)),
         KeysetValue::Uuid(value) => uuid::Uuid::parse_str(value).ok().map(SqlValue::Uuid),
         KeysetValue::Bytes(value) => Some(SqlValue::Bytes(value.clone())),
     }
+}
+
+/// Convert decoded keyset cursor values into exact backend bind parameters for
+/// `T` and `order`.
+pub(in crate::graphql::orm) fn bind_entity_keyset_cursor<T, B>(
+    order: &[KeysetOrderColumn],
+    values: &[crate::graphql::pagination::KeysetValue],
+) -> Result<Vec<Option<SqlValue>>, crate::graphql::errors::OrmPublicError>
+where
+    B: super::super::OrmBackend,
+    T: super::traits::Entity,
+{
+    use super::super::core::BackupValueKind;
+    use super::super::runtime_decimal::{canonical_runtime_decimal, parse_runtime_decimal};
+    use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
+    use crate::graphql::pagination::KeysetValue;
+
+    let invalid_cursor = || OrmPublicError::new(OrmErrorCode::CursorInvalid);
+    if order.len() != values.len() {
+        return Err(invalid_cursor());
+    }
+    let dialect = B::DIALECT;
+    order
+        .iter()
+        .zip(values)
+        .map(|(column, value)| {
+            let col_meta = T::columns().iter().find(|field| {
+                dialect.quote_identifier_path(field.name)
+                    == dialect.quote_identifier_path(column.column)
+            });
+            if let Some(field) = col_meta
+                && let Some(definition) = field.decimal.filter(|def| !def.is_mssql_money())
+            {
+                return match value {
+                    KeysetValue::Null if field.nullable => Ok(None),
+                    KeysetValue::String(text) => parse_runtime_decimal(definition, text)
+                        .ok()
+                        .filter(|value| canonical_runtime_decimal(*value) == *text)
+                        .map(|value| Some(SqlValue::Decimal(value)))
+                        .ok_or_else(invalid_cursor),
+                    _ => Err(invalid_cursor()),
+                };
+            }
+            if matches!(value, KeysetValue::Null) {
+                return Ok(None);
+            }
+            let mut bound = keyset_sql_value(value).ok_or_else(invalid_cursor)?;
+            if dialect == DatabaseBackend::Postgres
+                && let SqlValue::String(text) = bound
+            {
+                let is_plain_text_col = col_meta.is_some_and(|field| {
+                    field.logical_type == BackupValueKind::String && !field.is_date_time
+                });
+                bound = if is_plain_text_col {
+                    SqlValue::PgKeysetString(text)
+                } else {
+                    SqlValue::String(text)
+                };
+            } else if dialect == DatabaseBackend::Mssql {
+                bound = bound.with_mssql_type(
+                    super::traits::mssql_parameter_type::<T>(column.column).unwrap_or(""),
+                );
+            }
+            Ok(Some(bound))
+        })
+        .collect()
+}
+
+/// Validate that every keyset order column in `row` compares equal to the value
+/// that will be bound back from `cursor_values`.
+pub(in crate::graphql::orm) fn validate_entity_keyset_row<T, B>(
+    row: &B::Row,
+    order: &[KeysetOrderColumn],
+    cursor_values: &[crate::graphql::pagination::KeysetValue],
+) -> crate::Result<()>
+where
+    B: super::super::OrmBackend,
+    T: super::traits::Entity,
+{
+    let binds = bind_entity_keyset_cursor::<T, B>(order, cursor_values).map_err(|_| {
+        sqlx::Error::Decode(
+            "decoded keyset row value cannot be encoded into a valid keyset cursor".into(),
+        )
+    })?;
+    for (column, bound) in order.iter().zip(&binds) {
+        B::validate_keyset_row_value(row, column.column, bound.as_ref())?;
+    }
+    Ok(())
 }
 
 /// Render the lexicographic `after` predicate with explicit nullable ordering,

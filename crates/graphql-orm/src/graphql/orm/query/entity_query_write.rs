@@ -275,15 +275,7 @@ where
             .collect::<Result<Vec<_>, OrmPublicError>>()?;
         let unbounded = cursor.is_some().then(|| query.clone());
         if let Some(values) = cursor {
-            let binds_cursor = values
-                .iter()
-                .map(|value| match value {
-                    crate::graphql::pagination::KeysetValue::Null => Ok(None),
-                    other => super::keyset::keyset_sql_value(other)
-                        .map(Some)
-                        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::CursorInvalid)),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+            let binds_cursor = super::keyset::bind_entity_keyset_cursor::<T, B>(order, values)?;
             let (predicate, binds) = super::keyset::render_keyset_bound_terms(
                 B::DIALECT,
                 &resolved_terms,
@@ -305,13 +297,27 @@ where
             query.order_clauses.push(sort.clause);
             query.order_values.push(sort.values);
         }
-        let rows = query
+        let rendered = query
             .paginate(&PageInput {
                 limit: Some(fetch),
                 offset: Some(0),
             })
-            .fetch_read_query_in_transaction(context)
+            .render_select_with_config(PaginationConfig::unbounded(), false)?;
+        let raw_rows = context
+            .fetch_read_rows(&rendered.sql, &rendered.values)
             .await?;
+        let page_len = usize::try_from(fetch.saturating_sub(1).max(0)).unwrap_or(0);
+        let mut rows = Vec::with_capacity(raw_rows.len());
+        for (index, raw) in raw_rows.into_iter().enumerate() {
+            let entity = T::from_row(&raw)?;
+            if index < page_len {
+                let values = entity
+                    .keyset_values_at(clock)
+                    .map_err(|_| OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured))?;
+                super::keyset::validate_entity_keyset_row::<T, B>(&raw, order, &values)?;
+            }
+            rows.push(entity);
+        }
         // See `refuse_unreached_null`: the same check on this transaction.
         if (rows.len() as i64) < fetch
             && let Some(unbounded) = unbounded

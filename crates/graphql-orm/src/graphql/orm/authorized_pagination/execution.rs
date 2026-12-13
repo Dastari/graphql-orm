@@ -9,7 +9,7 @@ use super::scan_cursor::{
 use super::visibility::{ReadVisibility, keyset_read_visibility_refusal};
 use super::{input_error, invalid, query_error};
 use crate::db::Database;
-use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
+use crate::graphql::errors::OrmPublicError;
 use crate::graphql::pagination::*;
 
 impl<T, B> EntityQuery<T, B>
@@ -220,47 +220,9 @@ where
         before: bool,
         inclusive: bool,
     ) -> async_graphql::Result<Self> {
-        let invalid_cursor =
-            || OrmPublicError::new(OrmErrorCode::CursorInvalid).into_graphql_error();
-        if order.len() != values.len() {
-            return Err(invalid_cursor());
-        }
         let terms = Self::resolve_keyset_terms(order, self.policy_clock)?;
-        let cursor = order
-            .iter()
-            .zip(values)
-            .map(|(column, value)| {
-                let dialect = B::DIALECT;
-                let decimal_column = T::columns().iter().find_map(|field| {
-                    let definition = field.decimal.filter(|def| !def.is_mssql_money())?;
-                    (dialect.quote_identifier_path(field.name)
-                        == dialect.quote_identifier_path(column.column))
-                    .then_some((definition, field.nullable))
-                });
-                if let Some((definition, nullable)) = decimal_column {
-                    // Decimal cursor values are canonical text. The column's
-                    // definition supplies the scale and selects the exact bind.
-                    return match value {
-                        KeysetValue::Null if nullable => Ok(None),
-                        KeysetValue::String(text) => parse_runtime_decimal(definition, text)
-                            .ok()
-                            .filter(|value| canonical_runtime_decimal(*value) == *text)
-                            .map(|value| Some(SqlValue::Decimal(value)))
-                            .ok_or_else(invalid_cursor),
-                        _ => Err(invalid_cursor()),
-                    };
-                }
-                if matches!(value, KeysetValue::Null) {
-                    return Ok(None);
-                }
-                let mut value = super::super::keyset_sql_value(value).ok_or_else(invalid_cursor)?;
-                if dialect == DatabaseBackend::Mssql {
-                    value = value
-                        .with_mssql_type(mssql_parameter_type::<T>(column.column).unwrap_or(""));
-                }
-                Ok(Some(value))
-            })
-            .collect::<async_graphql::Result<Vec<_>>>()?;
+        let cursor = super::super::query::bind_entity_keyset_cursor::<T, B>(order, values)
+            .map_err(|e| e.into_graphql_error())?;
         let (clause, binds) = super::super::query::render_keyset_bound_terms(
             B::DIALECT,
             &terms,
@@ -374,6 +336,30 @@ where
             .fetch_all_with_auth_and_pagination(db, auth, PaginationConfig::unbounded())
             .await
             .map_err(query_error)
+    }
+
+    async fn bounded_raw_and_decoded_rows(
+        &self,
+        db: &Database<B>,
+        auth: Option<&DbAuthContext>,
+        limit: i64,
+    ) -> async_graphql::Result<Vec<(B::Row, T)>> {
+        let raw_rows = self
+            .clone()
+            .paginate(&PageInput {
+                limit: Some(limit),
+                offset: Some(0),
+            })
+            .fetch_raw_rows_with_auth_and_pagination(db, auth, PaginationConfig::unbounded())
+            .await
+            .map_err(query_error)?;
+        raw_rows
+            .into_iter()
+            .map(|raw| {
+                let entity = T::from_row(&raw).map_err(query_error)?;
+                Ok((raw, entity))
+            })
+            .collect()
     }
 
     async fn check_repository_candidates(
@@ -591,12 +577,35 @@ where
         if backward {
             Self::apply_keyset_order_terms(&mut query, &resolved_terms, true);
         }
-        let mut nodes = query
-            .bounded_rows(db, auth, limit.saturating_add(1))
+        let mut pairs = query
+            .bounded_raw_and_decoded_rows(db, auth, limit.saturating_add(1))
             .await?;
-        Self::check_repository_candidates(db, &visibility, &nodes).await?;
-        let has_more = nodes.len() > limit as usize;
-        nodes.truncate(limit as usize);
+        if visibility.requires_residual_checks() {
+            for (_, row) in &pairs {
+                if !db
+                    .can_read_row(
+                        None,
+                        T::entity_name(),
+                        T::metadata().read_policy,
+                        EntityAccessSurface::Repository,
+                        row,
+                    )
+                    .await
+                    .map_err(crate::graphql::errors::graphql_error_from_callback)?
+                {
+                    return Err(OrmPublicError::forbidden().into_graphql_error());
+                }
+            }
+        }
+        let has_more = pairs.len() > limit as usize;
+        pairs.truncate(limit as usize);
+        let mut nodes = Vec::with_capacity(pairs.len());
+        for (raw, node) in pairs {
+            let values = values_for(&node)?;
+            super::super::query::validate_entity_keyset_row::<T, B>(&raw, order, &values)
+                .map_err(query_error)?;
+            nodes.push(node);
+        }
         // Rows on the side the cursor came from. A read without a cursor starts at
         // the end of the order, so nothing it may see comes before it. It also
         // reaches every row by itself, a misplaced `NULL` included.
@@ -900,14 +909,23 @@ where
             } else {
                 base.clone()
             };
-            let rows = query.bounded_rows(db, auth, i64::from(batch_size)).await?;
+            let rows = query
+                .bounded_raw_and_decoded_rows(db, auth, i64::from(batch_size))
+                .await?;
             let short = rows.len() < batch_size as usize;
             if short && position.is_some() {
                 base.refuse_unreached_null_in_scan(db, ctx, auth, visibility, &resolved_terms)
                     .await?;
             }
-            for row in rows {
-                position = Some(row.keyset_values_at(effective_clock)?);
+            for (raw, row) in rows {
+                let values = row.keyset_values_at(effective_clock)?;
+                super::super::query::validate_entity_keyset_row::<T, B>(
+                    &raw,
+                    T::KEYSET_ORDER,
+                    &values,
+                )
+                .map_err(query_error)?;
+                position = Some(values);
                 scanned += 1;
                 if !visibility.requires_residual_checks()
                     || Self::can_read_candidate(db, ctx, &row).await?

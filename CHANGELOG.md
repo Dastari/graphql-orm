@@ -14,6 +14,43 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.329.0
+
+- **Action needed on SQLite for live tables holding `NULL` in columns declared
+  non-`Option`, and on any backend for keyset order columns holding
+  non-canonical or mismatched stored values (#1522, #1525):**
+  - **SQLite `NULL` decoding (#1522):** Generated SQLite entity and projection
+    decoders and SQLite runtime required-column decoders (`SqliteBackend::try_get_i64`,
+    `try_get_f64`, `try_get_string`, change-journal reads and migration-history
+    reads) now decode required fields as `Option<T>` and fail with
+    `sqlx::Error::ColumnDecode` naming the column (`UnexpectedNullError`) when a
+    non-`Option` column holds `NULL`, matching PostgreSQL and SQL Server. Reads
+    that previously returned a default (`0`, `0.0`, `false`, `""` or an empty
+    `Vec`) now fail instead of silently substituting defaults. `Option<T>`
+    columns continue to return `None`.
+  - **Keyset cursor value equality (#1525):** Every keyset read path (generated
+    pages, transaction pages, authorized scans, runtime-schema pages and runtime
+    relation pages, forward and backward) now ensures each cursor value compares
+    equal to the stored row under the query's ordering and predicate rules:
+    - On PostgreSQL, keyset string cursor parameters on text columns bind with
+      server-inferred parameter type (`Oid(0)`), so `CHAR(n)` (`bpchar`),
+      `citext` and `name` columns compare under their own rules and keep using
+      their index, while `TEXT` and `VARCHAR` keep exact text semantics and
+      index seeks.
+    - Across SQLite, PostgreSQL and SQL Server, each returned keyset row is
+      verified against its bound cursor value in memory (zero extra SQL,
+      unchanged index plans for healthy data): non-canonical SQLite UUID text
+      (such as uppercase or unhyphenated UUIDs), non-canonical SQLite RFC 3339
+      date/time text, SQLite/SQL Server integer booleans outside `0`/`1`,
+      precision-losing `f32`/`f64` or non-finite floats, SQLite storage-class
+      mismatches, and SQL Server non-Unicode `VARCHAR`/`CHAR` columns (which
+      compare under different collation rules than `NVARCHAR` cursor binds) fail
+      with a clear decode error naming the column instead of ending early or
+      looping.
+    - Transaction keyset reads share the same column-aware cursor binder as
+      repository keyset reads.
+  [Migration](MIGRATION.md#03290-reject-sqlite-nulls-in-required-columns-and-mismatched-keyset-cursor-values-1522-1525)
+
 ## Unreleased - 0.328.0
 
 - **Action needed on PostgreSQL for filtered keyset reads without an index on the

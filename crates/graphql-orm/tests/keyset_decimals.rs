@@ -364,7 +364,11 @@ async fn decimal_keyset_order_and_filter_compare_exact_stored_values() {
     #[cfg(not(feature = "sqlite"))]
     <DefaultBackend as WriteBackend>::execute_with_binds(
         db.pool(),
-        "CREATE TABLE keyset_amounts (id VARCHAR(40) PRIMARY KEY, stored_amount DECIMAL(18,2))",
+        if cfg!(feature = "_mssql") {
+            "CREATE TABLE keyset_amounts (id NVARCHAR(40) PRIMARY KEY, stored_amount DECIMAL(18,2))"
+        } else {
+            "CREATE TABLE keyset_amounts (id VARCHAR(40) PRIMARY KEY, stored_amount DECIMAL(18,2))"
+        },
         &[],
     )
     .await

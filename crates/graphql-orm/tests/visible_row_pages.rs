@@ -368,7 +368,11 @@ async fn fixture() -> Result<(Database, FixtureOwner), Box<dyn std::error::Error
     };
     execute(
         &database,
-        "CREATE TABLE visible_page_rows (id VARCHAR(40) PRIMARY KEY, rank BIGINT NOT NULL, owner VARCHAR(40) NOT NULL)",
+        if cfg!(feature = "_mssql") {
+            "CREATE TABLE visible_page_rows (id NVARCHAR(40) PRIMARY KEY, rank BIGINT NOT NULL, owner NVARCHAR(40) NOT NULL)"
+        } else {
+            "CREATE TABLE visible_page_rows (id VARCHAR(40) PRIMARY KEY, rank BIGINT NOT NULL, owner VARCHAR(40) NOT NULL)"
+        },
     )
     .await?;
     #[cfg(any(feature = "sqlite", feature = "postgres"))]

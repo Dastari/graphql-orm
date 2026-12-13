@@ -92,6 +92,22 @@ where
         self.apply_in_memory_filtering(rows, pagination_config, false)
     }
 
+    pub(crate) async fn fetch_raw_rows_with_auth_and_pagination<P>(
+        &self,
+        provider: &P,
+        auth: Option<&DbAuthContext>,
+        pagination_config: PaginationConfig,
+    ) -> crate::Result<Vec<B::Row>>
+    where
+        P: PoolProvider<B> + ?Sized,
+    {
+        let rendered = self.render_select_with_config(pagination_config, false)?;
+        let rows =
+            B::fetch_rows_with_auth(provider.pool(), &rendered.sql, &rendered.values, auth).await?;
+        provider.observe_read(&rendered.sql, rows.len());
+        Ok(rows)
+    }
+
     /// [`Self::fetch_all`] on an executor. It cannot see a `Database`
     /// configuration, so an explicit page limit is checked against
     /// [`PaginationConfig::DEFAULT_MAX_LIMIT`] (or [`Self::with_max_limit`]):

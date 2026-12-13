@@ -72,6 +72,21 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.325.1; `graphql-orm-macros` 0.325.1; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; `graphql-orm-backup` 0.44.0; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.405.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.0.
 
+- **Action needed** — ORM/macros 0.329.0 (#1522, #1525):
+  SQLite reads of `NULL` in a non-`Option` column that previously returned a
+  default (`0`, `0.0`, `false`, `""` or empty `Vec`) now fail with a
+  `ColumnDecode` error naming the column, matching PostgreSQL and SQL Server
+  (`Option<T>` columns are unchanged); run `validate_against_entities` and
+  `SELECT ... WHERE <column> IS NULL` to find affected rows. Keyset reads now
+  bind PostgreSQL text cursors with column-inferred types so `CHAR(n)`,
+  `citext` and `name` traverse every row once without losing index scans on
+  `TEXT`/`VARCHAR`, and verify returned keyset rows in memory on SQLite,
+  PostgreSQL and SQL Server so non-canonical UUID/date-time text, non-`0`/`1`
+  booleans, precision-losing or non-finite floats, SQLite affinity mismatches
+  and SQL Server non-Unicode `VARCHAR`/`CHAR` keyset columns fail with a clear
+  error instead of ending early or looping.
+  [Migration](../../MIGRATION.md#03290-reject-sqlite-nulls-in-required-columns-and-mismatched-keyset-cursor-values-1522-1525)
+
 - **Action needed** — ORM/macros 0.328.0 (#1517, #1520), PostgreSQL:
   give filtered keyset reads on large tables an index on the filter columns
   followed by the keyset order. Without one, the first or the last page of such a

@@ -1582,6 +1582,175 @@ impl MssqlRow {
         .map_err(map_tiberius_error)
     }
 
+    pub(crate) fn validate_keyset_value(
+        &self,
+        column: &str,
+        bound: Option<&SqlValue>,
+    ) -> crate::Result<()> {
+        use tiberius::ColumnType;
+
+        let Some(index) = self
+            .inner
+            .columns()
+            .iter()
+            .position(|c| c.name() == column)
+            .or_else(|| {
+                self.inner
+                    .columns()
+                    .iter()
+                    .position(|c| c.name().eq_ignore_ascii_case(column))
+            })
+        else {
+            return Ok(());
+        };
+        let col_type = self.inner.columns()[index].column_type();
+        let raw = index
+            .try_get_raw::<RawColumn<'_>>(&self.inner)
+            .map_err(map_tiberius_error)?;
+        let Some(RawColumn(cell)) = raw else {
+            return if bound.is_none() {
+                Ok(())
+            } else {
+                Err(sqlx::Error::ColumnDecode {
+                    index: column.to_string(),
+                    source: "stored SQL Server NULL does not match non-NULL keyset cursor value"
+                        .into(),
+                })
+            };
+        };
+        let mismatch = |reason: &'static str| sqlx::Error::ColumnDecode {
+            index: column.to_string(),
+            source: reason.into(),
+        };
+        let is_cell_null = matches!(
+            cell,
+            ColumnData::U8(None)
+                | ColumnData::I16(None)
+                | ColumnData::I32(None)
+                | ColumnData::I64(None)
+                | ColumnData::F32(None)
+                | ColumnData::F64(None)
+                | ColumnData::Bit(None)
+                | ColumnData::String(None)
+                | ColumnData::Guid(None)
+                | ColumnData::Binary(None)
+                | ColumnData::Numeric(None)
+                | ColumnData::Xml(None)
+                | ColumnData::DateTime(None)
+                | ColumnData::SmallDateTime(None)
+                | ColumnData::Time(None)
+                | ColumnData::Date(None)
+                | ColumnData::DateTime2(None)
+                | ColumnData::DateTimeOffset(None)
+        );
+        let Some(bound) = bound else {
+            return if is_cell_null {
+                Ok(())
+            } else {
+                Err(mismatch(
+                    "stored SQL Server value is not NULL but keyset cursor value is NULL",
+                ))
+            };
+        };
+        if is_cell_null {
+            return Err(mismatch(
+                "stored SQL Server NULL does not match non-NULL keyset cursor value",
+            ));
+        }
+        match bound.without_mssql_type() {
+            SqlValue::String(expected) | SqlValue::PgKeysetString(expected) => {
+                if matches!(
+                    col_type,
+                    ColumnType::BigVarChar | ColumnType::BigChar | ColumnType::Text
+                ) {
+                    return Err(mismatch(
+                        "SQL Server non-Unicode VARCHAR/CHAR keyset column compares under a different collation than NVARCHAR cursor parameters",
+                    ));
+                }
+                match cell {
+                    ColumnData::String(Some(actual)) if actual.as_ref() == expected.as_str() => {
+                        Ok(())
+                    }
+                    ColumnData::String(Some(_)) => Err(mismatch(
+                        "decoded keyset string does not equal the stored SQL Server value",
+                    )),
+                    ColumnData::DateTime(_)
+                    | ColumnData::SmallDateTime(_)
+                    | ColumnData::DateTime2(_)
+                    | ColumnData::DateTimeOffset(_)
+                    | ColumnData::Date(_)
+                    | ColumnData::Time(_)
+                    | ColumnData::Guid(_) => Ok(()),
+                    _ => Err(mismatch(
+                        "stored SQL Server column type does not match text keyset cursor value",
+                    )),
+                }
+            }
+            SqlValue::Bool(expected) => match cell {
+                ColumnData::Bit(Some(actual)) if actual == expected => Ok(()),
+                ColumnData::I32(Some(actual)) if *actual == i32::from(*expected) => Ok(()),
+                ColumnData::I16(Some(actual)) if *actual == i16::from(*expected) => Ok(()),
+                _ => Err(mismatch(
+                    "stored SQL Server boolean value does not compare equal to its keyset cursor value",
+                )),
+            },
+            SqlValue::Int(expected) => match cell {
+                ColumnData::I64(Some(actual)) if actual == expected => Ok(()),
+                ColumnData::I32(Some(actual)) if i64::from(*actual) == *expected => Ok(()),
+                ColumnData::I16(Some(actual)) if i64::from(*actual) == *expected => Ok(()),
+                ColumnData::U8(Some(actual)) if i64::from(*actual) == *expected => Ok(()),
+                _ => Err(mismatch(
+                    "stored SQL Server integer value does not compare equal to its keyset cursor value",
+                )),
+            },
+            SqlValue::Float(expected) => {
+                if !expected.is_finite() {
+                    return Err(mismatch(
+                        "non-finite floating-point value cannot be used in a keyset cursor",
+                    ));
+                }
+                match cell {
+                    ColumnData::F64(Some(actual)) if *actual == *expected => Ok(()),
+                    ColumnData::F32(Some(actual)) if f64::from(*actual) == *expected => Ok(()),
+                    _ => Err(mismatch(
+                        "stored SQL Server floating-point value does not compare equal to its keyset cursor value",
+                    )),
+                }
+            }
+            SqlValue::Uuid(expected) => match cell {
+                ColumnData::Guid(Some(actual)) if actual == expected => Ok(()),
+                _ => Err(mismatch(
+                    "stored SQL Server UUID value does not compare equal to its keyset cursor value",
+                )),
+            },
+            SqlValue::Bytes(expected) => match cell {
+                ColumnData::Binary(Some(actual)) if actual.as_ref() == expected.as_slice() => {
+                    Ok(())
+                }
+                _ => Err(mismatch(
+                    "stored SQL Server binary value does not compare equal to its keyset cursor value",
+                )),
+            },
+            SqlValue::Decimal(expected) => match cell {
+                ColumnData::Numeric(Some(numeric)) => {
+                    let decoded = decimal_from_numeric(numeric.value(), numeric.scale())
+                        .map_err(|_| mismatch("stored SQL Server DECIMAL value is out of range"))?;
+                    if decoded == expected.value() {
+                        Ok(())
+                    } else {
+                        Err(mismatch(
+                            "stored SQL Server DECIMAL value does not compare equal to its keyset cursor value",
+                        ))
+                    }
+                }
+                _ => Err(mismatch(
+                    "stored SQL Server DECIMAL value does not compare equal to its keyset cursor value",
+                )),
+            },
+            _ => Ok(()),
+        }
+    }
+
     /// Decode a column by name or ordinal into the requested Rust type.
     ///
     /// # Errors
@@ -2306,7 +2475,9 @@ fn statement_failure(error: tiberius::error::Error) -> StatementFailure {
 impl MssqlParamValue {
     fn from_value(value: &SqlValue, options: &MssqlPoolOptions) -> crate::Result<Self> {
         Ok(match value {
-            SqlValue::String(value) => Self::String(value.clone()),
+            SqlValue::String(value) | SqlValue::PgKeysetString(value) => {
+                Self::String(value.clone())
+            }
             SqlValue::Temporal(value) if options.typed_temporal_parameters || value.is_typed() => {
                 Self::Native(encode_temporal(value.parameter())?)
             }

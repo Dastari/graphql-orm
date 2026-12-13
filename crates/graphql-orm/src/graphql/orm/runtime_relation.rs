@@ -1700,7 +1700,7 @@ where
         let count_sets = sets.split_off(row_statements.len());
         let rows = sets.into_iter().flatten();
         let count_rows = counts_requested.then(|| count_sets.into_iter().flatten());
-        let mut decoded = BTreeMap::<usize, Vec<RuntimeRecord>>::new();
+        let mut decoded = BTreeMap::<usize, Vec<(B::Row, RuntimeRecord)>>::new();
         for row in rows {
             let group = usize::try_from(B::try_get_i64(&row, GROUP_ALIAS).map_err(|error| {
                 RuntimeRelationError::new(RuntimeRelationErrorCode::Decode).source(error)
@@ -1708,10 +1708,8 @@ where
             .map_err(|error| {
                 RuntimeRelationError::new(RuntimeRelationErrorCode::Decode).source(error)
             })?;
-            decoded
-                .entry(group)
-                .or_default()
-                .push(request.decode_projection.decode_row::<B>(&row)?);
+            let record = request.decode_projection.decode_row::<B>(&row)?;
+            decoded.entry(group).or_default().push((row, record));
         }
         let exhausted = groups
             .iter()
@@ -1795,7 +1793,7 @@ where
                     }
                     let value = records
                         .pop()
-                        .map(|record| {
+                        .map(|(_, record)| {
                             let anchors = record_anchors(&record, &request.target_anchors, 0)?;
                             Ok::<_, RuntimeRelationError>((
                                 record.into_projection(&request.output_projection)?,
@@ -1830,6 +1828,22 @@ where
                     };
                     let lookahead = records.len() > size;
                     records.truncate(size);
+                    let mut validated = Vec::with_capacity(records.len());
+                    for (raw, record) in records {
+                        super::runtime_query::validate_runtime_keyset_row::<B>(
+                            &raw,
+                            &request.order,
+                            &record,
+                        )
+                        .map_err(|err| {
+                            let (_, error) = *err;
+                            RuntimeRelationError::new(RuntimeRelationErrorCode::Decode)
+                                .for_relation(&request.relation)
+                                .source(error)
+                        })?;
+                        validated.push(record);
+                    }
+                    let mut records = validated;
                     if backward {
                         records.reverse();
                     }
