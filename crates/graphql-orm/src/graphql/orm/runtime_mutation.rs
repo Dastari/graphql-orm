@@ -16,22 +16,51 @@ pub use dependents::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RuntimeMutationErrorCode {
+    /// The request is malformed: a value of the wrong kind, `NULL` for a non-null field, an
+    /// incomplete key, a handle that does not resolve, or another request defect.
     InvalidInput,
+    /// A create omits a non-nullable field that has no default and no automatic value.
     MissingRequired,
+    /// The request supplies a field it may not set: a generated field, an automatic timestamp,
+    /// an identity version field, an actor stamp without actor assignment, or a primary-key
+    /// field on update.
     FieldDenied,
+    /// The host authority refused the write, or a requested link target is missing or not
+    /// visible. Missing and hidden rows are not distinguished.
     Denied,
+    /// No row matches the key and the authorized row predicate.
     NotFound,
+    /// A link removal affected a different number of rows than planned, because the links
+    /// changed concurrently.
     Conflict,
+    /// The database refused the write for a constraint (unique, foreign key, check).
     ConstraintViolation,
+    /// The collection is append-only: updates and deletes are refused.
     AppendOnly,
+    /// The backend cannot run runtime mutations. SQL Server is not supported.
     UnsupportedBackend,
+    /// The collection has a generated field that is not a `Uuid`; only generated UUID fields
+    /// are supported by runtime writes.
     UnsupportedGeneration,
+    /// A delete would trigger a cascading or set-null foreign-key action and the request did
+    /// not opt into dependent changes.
     UnsupportedCascade,
+    /// A handle, key, grant or predicate belongs to a different schema or collection than the
+    /// request.
     SchemaMismatch,
+    /// A configured [`RuntimeMutationLimits`] bound was exceeded: input fields, key fields,
+    /// value or record bytes, JSON depth, or a dependent or link row limit.
     LimitExceeded,
+    /// The database asked for the transaction to be retried (deadlock, serialization failure or
+    /// a busy lock). Retry the whole transaction; the public error is marked retryable.
     RetryableTransaction,
+    /// A host mutation hook failed. The ORM does not raise this itself: hosts return it from
+    /// [`RuntimeMutationHook::before_commit`].
     HookFailed,
+    /// The database failed unexpectedly, or an internal consistency check failed.
     DatabaseFailed,
+    /// The commit's outcome is unknown. Nothing in this crate constructs it; it is reserved for
+    /// hosts that run their own commit. Maps to an internal public error.
     CommitUnknown,
 }
 impl RuntimeMutationErrorCode {
@@ -140,11 +169,19 @@ fn database_error<B: WriteBackend>(e: sqlx::Error) -> RuntimeMutationError {
 /// Bounds enforced before protected I/O and when decoding authoritative records.
 #[derive(Clone, Copy, Debug)]
 pub struct RuntimeMutationLimits {
+    /// Most fields one create or update request may set. Default 128.
     pub max_input_fields: usize,
+    /// Most primary-key fields a collection may have for a mutation. Default 16.
     pub max_key_fields: usize,
+    /// Largest serialized size of one value in bytes (its JSON encoding). Default 1 MiB.
     pub max_value_bytes: usize,
+    /// Largest serialized size of the fields one request sets, or of a record read back, in
+    /// bytes. Default 4 MiB.
     pub max_record_bytes: usize,
+    /// Deepest nesting of a JSON value; the top-level value is depth 1. Default 32.
     pub max_json_depth: usize,
+    /// Limits for the predicates and reads a mutation performs (`expected` predicates and
+    /// return projections).
     pub query: RuntimeQueryLimits,
 }
 impl Default for RuntimeMutationLimits {
@@ -162,8 +199,11 @@ impl Default for RuntimeMutationLimits {
 /// Exact operation; no bulk, nested writes or implicit upsert.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeMutationAction {
+    /// Insert one row.
     Create,
+    /// Update one row by complete primary key.
     Update,
+    /// Delete one row by complete primary key.
     Delete,
 }
 /// Complete, non-null primary key bound to a validated schema.
@@ -227,6 +267,7 @@ impl RuntimeKey {
     pub fn fields(&self) -> &[(RuntimeFieldHandle, RuntimeValue)] {
         &self.fields
     }
+    /// The collection the key belongs to.
     pub fn collection(&self) -> &RuntimeCollectionHandle {
         &self.collection
     }
@@ -237,21 +278,28 @@ pub struct RuntimeWriteIntent<'a> {
     request: &'a RuntimeMutationRequest,
 }
 impl<'a> RuntimeWriteIntent<'a> {
+    /// The write's action.
     pub fn action(self) -> RuntimeMutationAction {
         self.request.action
     }
+    /// The collection being written.
     pub fn collection(self) -> &'a RuntimeCollectionHandle {
         &self.request.collection
     }
+    /// The fields the request sets, in request order. Omission is distinct from `NULL`.
     pub fn fields(self) -> &'a [(RuntimeFieldHandle, RuntimeValue)] {
         &self.request.fields
     }
+    /// The complete primary key of an update or delete; `None` for a create.
     pub fn key(self) -> Option<&'a RuntimeKey> {
         self.request.key.as_ref()
     }
+    /// The optimistic-concurrency predicate the target row must satisfy, if any.
     pub fn expected(self) -> Option<&'a RuntimePredicate> {
         self.request.expected.as_ref()
     }
+    /// The projection the caller asked to have returned, if any. The host's return grant
+    /// narrows it.
     pub fn returning(self) -> Option<&'a RuntimeProjection> {
         self.request.returning.as_ref()
     }
@@ -282,13 +330,18 @@ impl<'a> RuntimeWriteIntent<'a> {
 }
 /// Authoritative preimage from the pinned transaction, never a caller preview.
 pub struct RuntimePreimageCheck<'a> {
+    /// The intent that was authorized.
     pub intent: RuntimeWriteIntent<'a>,
+    /// The row exactly as read from the pinned transaction, under lock.
     pub record: &'a RuntimeRecord,
 }
 /// Actual staged result, including defaults; delete uses its authorized preimage.
 pub struct RuntimeResultCheck<'a> {
+    /// The intent that was authorized.
     pub intent: RuntimeWriteIntent<'a>,
+    /// The authorized preimage of an update or delete; `None` for a create.
     pub preimage: Option<&'a RuntimeRecord>,
+    /// The staged row as stored, including defaults.
     pub record: &'a RuntimeRecord,
 }
 redacted_debug!(
@@ -381,6 +434,7 @@ pub struct RuntimeReturnGrant {
     projection: Option<RuntimeProjection>,
 }
 impl RuntimeReturnGrant {
+    /// A grant returning the fields of `projection`, or no fields for `None`.
     pub fn new(projection: Option<RuntimeProjection>) -> Self {
         Self { projection }
     }
@@ -388,16 +442,23 @@ impl RuntimeReturnGrant {
 redacted_debug!(RuntimeWriteGrant, RuntimeReturnGrant);
 /// Required host authority; there is no default allow implementation.
 pub trait RuntimeWriteAuthority<B: RuntimeMutationBackend>: Send + Sync {
+    /// Approves the request before any SQL write. The returned grant bounds the row predicate
+    /// and the fields the ORM may read back. Return an error to refuse the write.
     fn authorize_intent<'a>(
         &'a self,
         check: RuntimeWriteIntent<'a>,
         tx: &'a mut MutationContext<'_, B>,
     ) -> BoxFuture<'a, Result<RuntimeWriteGrant, RuntimeMutationError>>;
+    /// Approves the row read from the pinned transaction (under lock) before an update or
+    /// delete changes it. Return an error to refuse the write.
     fn authorize_preimage<'a>(
         &'a self,
         check: RuntimePreimageCheck<'a>,
         tx: &'a mut MutationContext<'_, B>,
     ) -> BoxFuture<'a, Result<(), RuntimeMutationError>>;
+    /// Approves the staged result after the write and fixes the projection a caller may
+    /// receive. Called with the authorized preimage for a delete. Return an error to roll the
+    /// transaction back.
     fn authorize_result<'a>(
         &'a self,
         check: RuntimeResultCheck<'a>,
@@ -452,6 +513,7 @@ impl RuntimeMutationEffect {
     pub fn links(&self) -> &[RuntimeLinkEffect] {
         &self.links
     }
+    /// The action the write performed.
     pub fn action(&self) -> RuntimeMutationAction {
         self.action
     }
@@ -488,6 +550,8 @@ impl RuntimeMutationEffect {
 redacted_debug!(RuntimeMutationEffect);
 /// Atomic host journal hook. Invoke only through `run_runtime_before_commit`.
 pub trait RuntimeMutationHook<B: RuntimeMutationBackend>: Send + Sync {
+    /// Runs inside the mutation's transaction after the write and before commit. An error
+    /// rolls the transaction back.
     fn before_commit<'a>(
         &'a self,
         tx: &'a mut MutationContext<'_, B>,
@@ -496,6 +560,8 @@ pub trait RuntimeMutationHook<B: RuntimeMutationBackend>: Send + Sync {
 }
 /// Additive opt-in capability; existing third-party backends gain no required methods.
 pub trait RuntimeMutationBackend: TransactionBackend + RuntimeRowDecoder {
+    /// Whether this backend can run runtime mutations. `false` makes every mutation fail with
+    /// `unsupported_backend`.
     const RUNTIME_MUTATIONS_SUPPORTED: bool;
 
     /// Whether this backend supports transactional runtime point reads.

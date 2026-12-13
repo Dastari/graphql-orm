@@ -9,8 +9,10 @@ use crate::orm_runs::{
 };
 use crate::persistence::{
     AiApprovalRecord, AiApprovalRecordWhereInput, AiAuditEventRecord, AiEgressConsentRecord,
-    AiEgressConsentRecordOrderByInput, AiRunRecord, CreateAiAuditEventRecordInput,
-    UpdateAiApprovalRecordInput, UpdateAiEgressConsentRecordInput, UpdateAiRunRecordInput,
+    AiEgressConsentRecordOrderByInput, AiProviderBackgroundSubmissionRecord,
+    AiProviderBackgroundSubmissionRecordWhereInput, AiRunRecord, CreateAiAuditEventRecordInput,
+    UpdateAiApprovalRecordInput, UpdateAiEgressConsentRecordInput,
+    UpdateAiProviderBackgroundSubmissionRecordInput, UpdateAiRunRecordInput,
 };
 use crate::{AiOrmBackend, AiRestoreCollectorLimits, AiRunState};
 
@@ -33,6 +35,12 @@ const RESTORE_CLOSED_RUN_STATES: [AiRunState; 9] = [
     AiRunState::WaitingProvider,
     AiRunState::WaitingSubscription,
 ];
+
+/// Background submission states that still expect a provider response.
+const OPEN_SUBMISSION_STATES: [&str; 3] = ["prepared", "waiting_provider", "reconciling"];
+
+/// Error code of every run and background submission a restore closes.
+const RESTORE_RECOVERY_REQUIRED: &str = "restore_recovery_required";
 
 pub(super) async fn expire_reusable_approvals(
     tx: &mut MutationContext<'_, AiOrmBackend>,
@@ -240,7 +248,7 @@ pub(super) async fn close_restored_runs(
                     lease_heartbeat_at: Some(None),
                     recovery_epoch_id: Some(None),
                     next_attempt_at: Some(None),
-                    error_code: Some(Some("restore_recovery_required".to_owned())),
+                    error_code: Some(Some(RESTORE_RECOVERY_REQUIRED.to_owned())),
                     ..Default::default()
                 },
             )
@@ -254,7 +262,7 @@ pub(super) async fn close_restored_runs(
                 tx,
                 &lease,
                 AiRunState::RecoveryRequired,
-                "restore_recovery_required".to_owned(),
+                RESTORE_RECOVERY_REQUIRED.to_owned(),
                 None,
                 now_time,
             )
@@ -264,11 +272,80 @@ pub(super) async fn close_restored_runs(
             tx,
             &updated,
             AiRunState::RecoveryRequired,
-            Some("restore_recovery_required"),
+            Some(RESTORE_RECOVERY_REQUIRED),
             now_time,
         )
         .await?;
         counts.runs_recovery_required = counts.runs_recovery_required.saturating_add(1);
+    }
+    Ok(())
+}
+
+/// Moves every open background submission to `recovery_required`.
+///
+/// A submission is bound to the attempt and lease generation of its run, and
+/// [`close_restored_runs`] has just changed both. Left open, it could never be
+/// claimed or expired again. The states alone select the rows, so this also
+/// closes one whose run an earlier release closed without it.
+pub(super) async fn close_restored_submissions(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    maximum: usize,
+    counts: &mut AiRuntimeClosureCounts,
+) -> Result<(), OrmPublicError> {
+    let submissions = tx
+        .query::<AiProviderBackgroundSubmissionRecord>()
+        .filter(AiProviderBackgroundSubmissionRecordWhereInput {
+            state: Some(StringFilter {
+                in_list: Some(OPEN_SUBMISSION_STATES.map(str::to_owned).to_vec()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .internal_limit(bounded_limit(maximum))
+        .fetch_all()
+        .await
+        .map_err(OrmPublicError::from)?;
+    if submissions.len() > maximum {
+        return Err(bound_reached());
+    }
+    for submission in submissions {
+        let outcome = tx
+            .compare_and_swap::<AiProviderBackgroundSubmissionRecord>(
+                &submission.id,
+                submission.row_version,
+                Default::default(),
+                UpdateAiProviderBackgroundSubmissionRecordInput {
+                    state: Some("recovery_required".to_owned()),
+                    safe_error_code: Some(Some(RESTORE_RECOVERY_REQUIRED.to_owned())),
+                    reconciliation_owner: Some(None),
+                    reconciliation_lease_expires_at: Some(None),
+                    reconciliation_next_attempt_at: Some(None),
+                    reconciliation_examine_after: Some(0),
+                    reconciliation_failure_kinds: Some(0),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(OrmPublicError::from)?;
+        if !matches!(outcome, ConditionalUpdateOutcome::Updated(_)) {
+            return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+        }
+        tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
+            actor_principal_kind: RECOVERY_ACTOR_KIND.to_owned(),
+            actor_subject: RECOVERY_ACTOR_SUBJECT.to_owned(),
+            action: "ai.provider_background_submission.recovery_required".to_owned(),
+            resource_kind: "ai_provider_background_submission".to_owned(),
+            resource_reference: submission.id.to_string(),
+            outcome: "recovery_required".to_owned(),
+            reason_code: RESTORE_RECOVERY_REQUIRED.to_owned(),
+            correlation_id: submission.id.to_string(),
+            causation_id: Some(submission.run_id.to_string()),
+            policy_version: None,
+        })
+        .await
+        .map_err(OrmPublicError::from)?;
+        counts.background_submissions_closed =
+            counts.background_submissions_closed.saturating_add(1);
     }
     Ok(())
 }

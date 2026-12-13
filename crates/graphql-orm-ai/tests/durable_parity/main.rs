@@ -3445,7 +3445,7 @@ async fn owned_database_0_88_0_to_0_90_0_usage_upgrade_is_non_destructive() {
     const EXTERNAL_USAGE_TABLE: &str = "[graphql_orm_ai_external_usage_entries]";
 
     // Construct the exact physical 0.88.0 schema model (52 tables, no external usage table,
-    // and graphql_orm_ai_usage_entries without the 5 new 0.90.0 columns or created_id index).
+    // and graphql_orm_ai_usage_entries without the 5 new 0.90.0 columns or the later indexes).
     let mut legacy_088 = target_090.clone();
     legacy_088
         .tables
@@ -3468,6 +3468,7 @@ async fn owned_database_0_88_0_to_0_90_0_usage_upgrade_is_non_destructive() {
     });
     legacy_usage.indexes.retain(|index| {
         index.name != "idx_graphql_orm_ai_usage_entries_created_id"
+            && index.name != "idx_graphql_orm_ai_usage_entries_scope_created"
             && !index
                 .columns
                 .iter()
@@ -4098,8 +4099,8 @@ async fn owned_database_external_usage_concurrent_duplicate_ingest_and_atomic_co
     let rollups = OrmAiUsageRollupService::new(database, Arc::new(FixedWholeScopeAccess));
 
     // 1. Race 4 concurrent writers submitting identical overlapping batches on
-    //    owned PostgreSQL / MSSQL. Unique-constraint races surface as
-    //    `OrmErrorCode::ConstraintViolation` and must retry cleanly so all
+    //    owned PostgreSQL / MSSQL. The losers see a unique violation on
+    //    PostgreSQL and a deadlock on SQL Server; both must retry so all
     //    callers succeed idempotently.
     let base_ts = now.unix_timestamp();
     let batch: Vec<AiExternalUsageRecordInput> = (0..6)

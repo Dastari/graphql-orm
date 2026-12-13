@@ -1,9 +1,11 @@
 //! Webhook receipt event-kind expectations and invariant validation for background runs.
 
-use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
+use graphql_orm::graphql::errors::OrmPublicError;
 
 use crate::ProviderBackgroundStatus;
 use crate::persistence::{AiProviderBackgroundSubmissionRecord, AiProviderWebhookReceiptRecord};
+
+use super::super::graph::submission_invalid;
 
 pub(in crate::orm_background) fn expected_receipt_kind(
     status: ProviderBackgroundStatus,
@@ -26,7 +28,7 @@ pub(super) fn validate_background_receipt(
     let provider_response_id = submission
         .provider_response_id
         .as_deref()
-        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        .ok_or_else(submission_invalid)?;
     let (receipt_key, receipt_id) = crate::providers::webhook_receipt_identity(
         &receipt.provider_profile_id,
         &receipt.provider_event_id,
@@ -55,7 +57,7 @@ pub(super) fn validate_background_receipt(
                 && receipt.attempt_id == Some(submission.attempt_id))
         || (!expected_match && (receipt.run_id.is_some() || receipt.attempt_id.is_some()))
     {
-        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        return Err(submission_invalid());
     }
     Ok(())
 }

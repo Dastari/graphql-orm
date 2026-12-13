@@ -144,7 +144,9 @@ pub enum RuntimeProjectionPurpose {
     Read,
     /// A committed mutation payload released by `authorize_mutation_result`.
     MutationResult {
+        /// Whether the released payload followed a create, an update or a delete.
         action: RuntimeMutationAction,
+        /// Whether the record is the committed result or the deleted preimage.
         kind: super::RuntimeMutationRecordKind,
     },
 }
@@ -152,13 +154,21 @@ pub enum RuntimeProjectionPurpose {
 /// One bounded batch of distinct, non-null, already-authorized stored values.
 /// Everything is borrowed for the duration of the call only.
 pub struct RuntimeProjectionBatch<'a> {
+    /// The validated schema the field belongs to.
     pub schema: &'a ValidatedRuntimeSchema,
+    /// The projected stored field.
     pub field: &'a RuntimeFieldHandle,
+    /// The field's semantic format descriptor, as bound to the projector.
     pub format: &'a RuntimeFieldFormat,
+    /// Distinct stored values to project: no duplicates, no nulls, at most
+    /// `RuntimeProjectionLimits::max_values_per_call` of them. The projector must
+    /// return one entry for each.
     pub values: &'a [RuntimeValue],
     /// Output object fields the client selected; only these are emitted.
     pub selected: &'a [&'a str],
+    /// Whether this call serves a read or a released mutation payload.
     pub purpose: RuntimeProjectionPurpose,
+    /// The database authorization context of the request, if one was supplied.
     pub auth: Option<&'a DbAuthContext>,
     /// Trusted request data supplied by the host, if any.
     pub context: Option<&'a (dyn Any + Send + Sync)>,
@@ -256,8 +266,11 @@ impl RuntimeProjectionLimits {
 /// One projected field and its requested object fields, shown to authorities.
 #[derive(Clone, Copy, Debug)]
 pub struct RuntimeProjectedSelection<'a> {
+    /// The projected stored field.
     pub field: &'a RuntimeFieldHandle,
+    /// Name of the host object type the field projects to.
     pub object: &'a str,
+    /// Object fields the client selected, which the projector must emit.
     pub fields: &'a [String],
 }
 

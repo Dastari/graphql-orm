@@ -1,4 +1,5 @@
 //! Registration, adoption, closure, restore and retention of durable waits.
+use super::repair::delete_and_purge;
 use super::*;
 
 #[cfg(feature = "sqlite")]
@@ -564,4 +565,41 @@ async fn sqlite_stop_closes_waiter_tool_and_run_once() {
         fixture.service.process_next("stopped-worker").await,
         Ok(AiSubscriptionWaitWorkerOutcome::Idle)
     ));
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_a_deleted_session_is_purged_while_its_run_waits_on_a_subscription() {
+    for principal_active in [true, false] {
+        let fixture = wait_fixture().await;
+        let registered = fixture.register().await;
+        let session_id = AiRunRecord::find_by_id(&fixture.database, &registered.run_id().0)
+            .await
+            .unwrap()
+            .unwrap()
+            .session_id;
+        fixture
+            .principal_active
+            .store(principal_active, Ordering::SeqCst);
+        let purged = delete_and_purge(&fixture, session_id, async |fixture| {
+            assert!(matches!(
+                fixture.service.process_next("deleted-session-worker").await,
+                Ok(AiSubscriptionWaitWorkerOutcome::Idle)
+            ));
+        })
+        .await;
+        let run = AiRunRecord::find_by_id(&fixture.database, &registered.run_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        let call = AiToolCallRecord::find_by_id(&fixture.database, &registered.tool_call_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            purged,
+            "principal_active={principal_active}: run {} call {}",
+            run.state, call.state
+        );
+    }
 }

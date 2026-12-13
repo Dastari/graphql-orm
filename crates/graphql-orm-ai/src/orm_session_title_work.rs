@@ -13,7 +13,7 @@ use agql_auth::{
 use async_trait::async_trait;
 use graphql_orm::db::Database;
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
-use graphql_orm::graphql::filters::{IntFilter, StringFilter, UuidFilter};
+use graphql_orm::graphql::filters::{Int64Filter, StringFilter, UuidFilter};
 use graphql_orm::graphql::orm::{
     ConditionalUpdateOutcome, MutationContext, TransactionError, TransactionMode,
 };
@@ -286,9 +286,7 @@ impl OrmAiSessionTitleWorkService {
         let limit = i64::try_from(self.limits.maximum_candidate_scan).map_err(|_| {
             TransactionError::Rejected(OrmPublicError::new(OrmErrorCode::InvalidInput))
         })?;
-        let filter_time = i32::try_from(now.unix_timestamp()).map_err(|_| {
-            TransactionError::Rejected(OrmPublicError::new(OrmErrorCode::InternalError))
-        })?;
+        let filter_time = now.unix_timestamp();
         self.database
             .transaction(TransactionMode::StateMachine, move |tx| {
                 Box::pin(async move {
@@ -303,7 +301,7 @@ impl OrmAiSessionTitleWorkService {
                                 ]),
                                 ..Default::default()
                             }),
-                            next_attempt_at: Some(IntFilter {
+                            next_attempt_at: Some(Int64Filter {
                                 lte: Some(filter_time),
                                 ..Default::default()
                             }),
@@ -321,7 +319,7 @@ impl OrmAiSessionTitleWorkService {
                                 eq: Some("leased".to_owned()),
                                 ..Default::default()
                             }),
-                            lease_expires_at: Some(IntFilter {
+                            lease_expires_at: Some(Int64Filter {
                                 lte: Some(filter_time),
                                 ..Default::default()
                             }),
@@ -1377,6 +1375,70 @@ mod delegated_reference_tests {
             .heartbeat(&claim)
             .await
             .expect("the ordinary claim is still current");
+    }
+
+    #[tokio::test]
+    async fn title_work_is_claimed_and_taken_over_after_2038() {
+        let database = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+            .await
+            .unwrap();
+        let plan = database
+            .schema()
+            .plan_migration_to_entities(
+                "ai-title-2038-v1",
+                "AI title work",
+                crate::AiSchemaModule.entities(),
+            )
+            .await
+            .unwrap();
+        database
+            .schema()
+            .apply_migration(&plan, ApplyOptions::default())
+            .await
+            .unwrap();
+        crate::orm_runtime_recovery::open_test_epoch(&database).await;
+        // 2040-12-25, past the last signed 32-bit second.
+        let now = OffsetDateTime::from_unix_timestamp(2_240_000_000).unwrap();
+        let clock = FixedClock::new(now);
+        let owner = AuthPrincipal::from(
+            AuthUser::new("title-owner".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default())
+                .with_token_claims(AccessTokenMetadata {
+                    expires_at: Some(
+                        time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+                    ),
+                    tenant_id: Some("tenant-title".to_owned()),
+                    ..AccessTokenMetadata::default()
+                }),
+        );
+        let calls = Arc::new(Calls::default());
+        let limits = AiSessionTitleWorkLimits::default();
+        let service = OrmAiSessionTitleWorkService::new(
+            database.clone(),
+            Arc::new(Allow),
+            Arc::new(Policy(calls.clone())),
+            Arc::new(crate::DatabaseManagedContentProtector),
+            Arc::new(Resolver(calls.clone(), owner.clone(), clock.clone())),
+            Arc::new(clock.clone()),
+            limits,
+        );
+        let work = seed(&database, &owner.reference(), now.unix_timestamp()).await;
+        let first = service.claim_next("title-worker-1").await.unwrap().unwrap();
+        assert_eq!((first.work_id, first.lease_generation), (work, 1));
+        assert!(
+            service
+                .claim_next("title-worker-2")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        clock.advance_seconds(limits.lease_ttl.whole_seconds() + 1);
+        let second = service.claim_next("title-worker-2").await.unwrap().unwrap();
+        assert_eq!((second.work_id, second.lease_generation), (work, 2));
+        service
+            .heartbeat(&first)
+            .await
+            .expect_err("the superseded lease stays fenced out");
     }
 
     #[tokio::test]

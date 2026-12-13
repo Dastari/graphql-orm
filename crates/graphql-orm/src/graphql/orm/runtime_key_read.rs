@@ -8,14 +8,34 @@ use std::{error::Error as StdError, fmt};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RuntimeKeyReadErrorCode {
+    /// The key, projection or predicate was built from a different schema (fingerprint)
+    /// than the one the request is made on, or key validation reported a schema
+    /// mismatch.
     InvalidHandle,
+    /// The key does not validate for its collection, for a reason other than a schema
+    /// mismatch or a limit.
     InvalidKey,
+    /// A predicate belongs to another schema or collection, references a field that is no
+    /// longer current, or cannot be used in a key read. SQL Server also refuses string
+    /// range predicates (`Lt`, `Lte`, `Gt`, `Gte`, `Between`) with this code.
     InvalidPredicate,
+    /// The projection is for another collection or schema, or a projected field does not
+    /// resolve.
     InvalidProjection,
+    /// The request exceeds its [`RuntimeQueryLimits`]: an empty projection or more
+    /// projected fields than allowed, or the key, predicates and binds together exceed
+    /// the predicate node, depth or bind-parameter maximum.
     LimitExceeded,
+    /// The backend cannot decode runtime rows or run this key read. Plain key reads run
+    /// on SQLite and PostgreSQL, locked reads also on SQL Server.
     UnsupportedBackend,
+    /// A locking read was requested on SQLite outside [`TransactionMode::StateMachine`].
     InvalidTransactionMode,
+    /// More than one row matched the complete key. A missing row, or one hidden by the
+    /// required predicate, is a successful `None` instead.
     UnexpectedMultiplicity,
+    /// The database or the row decoder failed. The source error is kept for trusted
+    /// diagnostics only.
     BackendFailure,
 }
 

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use agql_auth::PrincipalReference;
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
-use graphql_orm::graphql::filters::{IntFilter, StringFilter};
+use graphql_orm::graphql::filters::{Int64Filter, StringFilter};
 use graphql_orm::graphql::orm::{MutationContext, TransactionError};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
@@ -289,14 +289,10 @@ where
 /// Serialization-retry bound for services without their own retry limit.
 pub(crate) const DEFAULT_TRANSACTION_RETRIES: usize = 8;
 
-/// Builds an `IntFilter` selecting timestamps at or before `timestamp`.
-///
-/// ORM integer filters carry `i32` values. After 2038 the predicate cannot be
-/// expressed, so the filter is omitted and the caller's in-memory check
-/// remains authoritative instead of the scan failing.
-pub(crate) fn timestamp_at_or_before(timestamp: i64) -> Option<IntFilter> {
-    i32::try_from(timestamp).ok().map(|timestamp| IntFilter {
+/// Builds a 64-bit filter selecting timestamps at or before `timestamp`.
+pub(crate) fn timestamp_at_or_before(timestamp: i64) -> Int64Filter {
+    Int64Filter {
         lte: Some(timestamp),
         ..Default::default()
-    })
+    }
 }

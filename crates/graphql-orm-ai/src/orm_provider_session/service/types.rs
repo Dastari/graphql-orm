@@ -25,8 +25,9 @@ pub struct OrmAiProviderSessionService {
     pub(in crate::orm_provider_session) clock: Arc<dyn Clock>,
     pub(in crate::orm_provider_session) limits: AiProviderSessionLimits,
     pub(super) maximum_principal_age: Duration,
-    /// Process-local resume offset for the legacy parked-wait fallback
-    /// page. An optimisation only: cleanup progress never depends on it.
+    /// Process-local resume offset for the parked-wait fallback page.
+    /// Cleanup reaches a park behind a full window of parks that it cannot
+    /// read only by going on from here, so the service must be reused.
     pub(in crate::orm_provider_session) parked_scan_offset: Arc<std::sync::Mutex<usize>>,
 }
 

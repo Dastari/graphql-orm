@@ -44,6 +44,8 @@ pub(crate) use events::{
     append_terminal_run_event, open_metadata_only_event, open_terminal_event_metadata,
     provider_session_event_metadata,
 };
+#[cfg(feature = "provider-openai-core")]
+pub(crate) use events::{session_accepts_terminal_event, terminal_event_session};
 pub(crate) use fencing::{
     DEFAULT_TRANSACTION_RETRIES, canonical_second, coordinator_checkpoint_hash, exact_state,
     final_output_checkpoint_hash, lease_from_record, load_and_validate_active_lease,
@@ -58,7 +60,10 @@ pub(crate) use prepared::{
     PreparedProviderBlock, PreparedProviderOutput, PreparedToolCallFinish, PreparedToolCallStart,
     PreparedToolLifecycleEvent, PreparedUiIntentEvent,
 };
-pub(crate) use recovery::{recovery_filtering_excluded, stamp_run_recovery_progress};
+pub(crate) use recovery::{
+    is_linked_row_not_visible, missing_linked_row, recovery_filtering_excluded,
+    stamp_run_recovery_progress,
+};
 pub use types::{
     AiApprovedRunClaim, AiRunCompletion, AiRunLease, AiRunRecoveryReport, AiRunServiceLimits,
     OrmAiRunService,

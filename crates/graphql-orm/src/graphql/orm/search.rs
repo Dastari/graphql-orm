@@ -13,8 +13,13 @@ use std::marker::PhantomData;
 /// One weighted text fragment inside a generated search document.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchDocumentChunk {
+    /// Where the text came from.
     pub source: SearchDocumentSource,
+    /// Importance of the fragment (`A` highest, `D` lowest). The fallback scorer multiplies
+    /// matches in it by [`SearchWeight::score_multiplier`].
     pub weight: SearchWeight,
+    /// The fragment's text. Fragments that are empty or only whitespace are skipped when
+    /// the document text is joined.
     pub text: String,
 }
 
@@ -22,15 +27,24 @@ pub struct SearchDocumentChunk {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SearchDocumentSource {
     /// Text came from a local entity field.
-    Field { field_name: &'static str },
+    Field {
+        /// Rust name of the entity field the text came from (the placeholder `runtime`
+        /// for runtime-schema collections).
+        field_name: &'static str,
+    },
     /// Text came from a configured JSON path on a local entity field.
     JsonPath {
+        /// Rust name of the JSON entity field the text came from (the placeholder
+        /// `runtime` for runtime-schema collections).
         field_name: &'static str,
+        /// JSON path configured on the search index for that field.
         path: &'static str,
     },
     /// Text came from a configured relation field.
     RelationField {
+        /// Relation field on this entity.
         relation_field: &'static str,
+        /// Field on the related entity whose text was used.
         target_field: &'static str,
     },
 }
@@ -38,8 +52,11 @@ pub enum SearchDocumentSource {
 /// Denormalized search document for one entity row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchDocument {
+    /// Stable text key of the entity row, as [`SearchableEntity::search_key`] returns it.
     pub entity_pk: String,
+    /// The same key as JSON, for rebuilds and diagnostics.
     pub entity_pk_json: serde_json::Value,
+    /// Weighted fragments in the order the entity emitted them.
     pub chunks: Vec<SearchDocumentChunk>,
 }
 
@@ -69,22 +86,31 @@ impl SearchDocument {
 /// One scored search result returned by generated Rust search helpers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchHit<T> {
+    /// Relevance score. Higher ranks first. It is the database's native search score when
+    /// the backend ranks in SQL, or the deterministic fallback score otherwise, so scores
+    /// compare only within one backend and one search.
     pub score: f64,
+    /// The matching entity.
     pub entity: T,
 }
 
 /// GraphQL connection edge for generated search resolvers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchConnectionEdge<T> {
+    /// Opaque cursor encoding the edge's offset position in the result.
     pub cursor: String,
+    /// Relevance score, as for [`SearchHit::score`].
     pub score: f64,
+    /// The matching entity.
     pub node: T,
 }
 
 /// GraphQL-style connection returned by generated search resolvers.
 #[derive(Clone, Debug)]
 pub struct SearchConnection<T> {
+    /// The page's edges, in result order.
     pub edges: Vec<SearchConnectionEdge<T>>,
+    /// Paging information for the page.
     pub page_info: PageInfo,
 }
 

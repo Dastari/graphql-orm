@@ -6,12 +6,22 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 
+/// Declared type of one projected part of a relation key. It decides how
+/// [`RelationKey::from_projected_parts`] reads back the text a database projection
+/// returned.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub enum RelationKeyPartKind {
+    /// Text; compared exactly.
     String,
+    /// UUID; parsed and re-spelled in canonical lowercase form, because SQL Server may
+    /// render a different case than Rust.
     Uuid,
+    /// Integer.
     Int,
+    /// Floating-point number; parsed and re-spelled as Rust prints it, because each
+    /// backend prints floats its own way.
     Float,
+    /// Boolean.
     Bool,
 }
 
@@ -28,6 +38,9 @@ enum RelationValueType {
     UntypedNull,
 }
 
+/// Identity of one relation parent key, used to group batched relation loads.
+/// Comparison includes the value types and nullability, so a SQL `NULL` is never
+/// equal to an empty string or empty bytes.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct RelationKey {
     parts: Vec<String>,
@@ -35,11 +48,13 @@ pub struct RelationKey {
 }
 
 impl RelationKey {
+    /// A key of text parts, every part typed as non-null text.
     pub fn new(parts: Vec<String>) -> Self {
         let types = vec![(RelationValueType::String, false); parts.len()];
         Self { parts, types }
     }
 
+    /// A single-part key; see [`Self::new`].
     pub fn single(part: String) -> Self {
         Self::new(vec![part])
     }
@@ -133,6 +148,7 @@ impl RelationKey {
         Self { parts, types }
     }
 
+    /// The key's parts as text.
     pub fn parts(&self) -> &[String] {
         &self.parts
     }
@@ -154,13 +170,18 @@ pub trait BatchLoadEntity<B: OrmBackend = DefaultBackend>:
     + Sync
     + 'static
 {
+    /// SQL column that carries the batch key.
     fn batch_column() -> &'static str;
+    /// The batch key of a fetched row, as text.
     fn batch_key_from_row(row: &B::Row) -> crate::Result<String>;
 
+    /// All batch key columns. The default is [`Self::batch_column`] alone.
     fn batch_columns() -> Vec<&'static str> {
         vec![Self::batch_column()]
     }
 
+    /// The typed relation key of a fetched row. The default is a single text part built
+    /// from [`Self::batch_key_from_row`].
     fn batch_relation_key_from_row(row: &B::Row) -> crate::Result<RelationKey> {
         Self::batch_key_from_row(row).map(RelationKey::single)
     }
@@ -423,12 +444,18 @@ impl Hash for CompositeRelationQueryKey {
     }
 }
 
+/// One relation page as the loader returns it before it becomes a connection.
 #[derive(Clone, Debug)]
 pub struct RelationLoadResult<T> {
+    /// The entities on the page.
     pub entities: Vec<T>,
+    /// Number of rows that match before paging.
     pub total_count: i64,
+    /// Whether rows follow the page.
     pub has_next_page: bool,
+    /// Whether rows precede the page.
     pub has_previous_page: bool,
+    /// Offset of the first entity on the page.
     pub offset: i64,
 }
 
@@ -815,6 +842,10 @@ fn sql_value_key_part(value: &crate::graphql::orm::SqlValue) -> String {
     }
 }
 
+/// SQL expression that renders `column` as text in the canonical form
+/// [`RelationKey::from_projected_parts`] reads for `kind`: `true` or `false` for a
+/// boolean, a round-trippable decimal for a float, and the backend's text cast
+/// otherwise. `column` is spliced into the SQL as given and is not quoted.
 pub fn relation_key_projection(
     dialect: DatabaseBackend,
     column: &str,
@@ -2242,10 +2273,14 @@ pub struct FederationEntityKey {
     pub key: &'static str,
     /// Backend-quoted key columns in declaration order.
     pub columns: Vec<&'static str>,
+    /// Declared type of each key part, in column order.
     pub key_part_kinds: Vec<RelationKeyPartKind>,
+    /// Key values in column order, bound as SQL parameters.
     pub values: Vec<crate::graphql::orm::SqlValue>,
     /// Canonical string form of `values`, matched against the projected row.
     pub representation: RelationKey,
+    /// Database authorization context the lookup runs under. Keys with different
+    /// contexts are never batched into one statement.
     pub auth_context: Option<DbAuthContext>,
 }
 
@@ -2301,6 +2336,7 @@ pub struct FederationKeyLoader<T, B: OrmBackend = DefaultBackend> {
 }
 
 impl<T, B: OrmBackend> FederationKeyLoader<T, B> {
+    /// A loader that reads through `db`. The generated schema builder registers it.
     pub fn new(db: crate::db::Database<B>) -> Self {
         Self {
             db,

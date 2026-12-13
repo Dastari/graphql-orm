@@ -12,11 +12,26 @@ use crate::{
 };
 use async_graphql::{Context, InputType, InputValueResult, Result, Value};
 
-/// Describes the opted-in operand grammar on a generated Changed root's SDL.
-#[doc(hidden)]
-#[async_graphql::TypeDirective(name = "changedWhere", location = "FieldDefinition")]
-pub fn changed_where_directive(fields: Vec<String>, eq: String, inclusion: String, max_items: u32) {
+// `TypeDirective` turns the function below into a unit struct and an `apply` function that
+// no doc comment can reach, and an `allow` beside the attribute does not cover them. The
+// private module carries the allow instead; the re-export keeps the public path.
+#[allow(
+    missing_docs,
+    reason = "async_graphql::TypeDirective generates the directive struct and its apply function without doc comments; the function's own doc comment is the directive's SDL description"
+)]
+mod changed_where_directive_definition {
+    /// Describes the opted-in operand grammar on a generated Changed root's SDL.
+    #[doc(hidden)]
+    #[async_graphql::TypeDirective(name = "changedWhere", location = "FieldDefinition")]
+    pub fn changed_where_directive(
+        fields: Vec<String>,
+        eq: String,
+        inclusion: String,
+        max_items: u32,
+    ) {
+    }
 }
+pub use changed_where_directive_definition::changed_where_directive;
 
 /// An object of declared Changed field predicates, validated at admission.
 #[doc(hidden)]

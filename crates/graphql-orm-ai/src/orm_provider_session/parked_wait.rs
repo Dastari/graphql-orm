@@ -6,4 +6,4 @@ mod park;
 mod reclaim;
 mod validation;
 
-pub(super) use confirm::reconcile_parked_confirmation;
+pub(super) use confirm::{ParkedConfirmation, reconcile_parked_confirmation};

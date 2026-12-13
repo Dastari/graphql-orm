@@ -24,7 +24,10 @@ use crate::orm_support::{map_orm, map_transaction};
 use crate::persistence::{
     AiRunCheckpointRecord, AiRunCheckpointRecordWhereInput, AiRunRecord, AiSessionRecord,
 };
-use crate::{AiError, AiProviderSessionParkedWait, AiProviderSessionState};
+use crate::{
+    AiError, AiProviderSessionParkedWait, AiProviderSessionState, AiProviderSessionWaitKind,
+    AiRunState,
+};
 
 impl OrmAiProviderSessionService {
     pub(in crate::orm_provider_session) async fn confirm_parked_wait_inner(
@@ -188,26 +191,48 @@ impl OrmAiProviderSessionService {
     }
 }
 
+/// Whether an unconfirmed parked binding could be confirmed from the stored
+/// wait of its run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::orm_provider_session) enum ParkedConfirmation {
+    Confirmed,
+    /// The stored rows show that this park has no live wait to confirm.
+    Refused,
+    /// A linked row was not found. Only evidence that reads are not filtered
+    /// makes this a refusal.
+    LinkMissing,
+}
+
 pub(in crate::orm_provider_session) async fn reconcile_parked_confirmation(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     binding: &AiProviderSessionBindingRecord,
     now: OffsetDateTime,
-) -> Result<bool, OrmPublicError> {
+) -> Result<ParkedConfirmation, OrmPublicError> {
     let Some(run_id) = binding.claimed_run_id else {
-        return Ok(false);
+        return Ok(ParkedConfirmation::Refused);
     };
     let Some(source_checkpoint_id) = binding.parked_source_checkpoint_id else {
-        return Ok(false);
+        return Ok(ParkedConfirmation::Refused);
     };
     let Some(run) = tx
         .find_by_id::<AiRunRecord>(&run_id)
         .await
         .map_err(OrmPublicError::from)?
     else {
-        return Ok(false);
+        return Ok(ParkedConfirmation::LinkMissing);
     };
+    // A park is written before its wait. A run that is not waiting has no wait
+    // to confirm, whichever other rows can be read.
+    let wait = persisted_wait_identity(binding)?;
+    let waiting = match wait.kind() {
+        AiProviderSessionWaitKind::Approval => AiRunState::WaitingApproval,
+        AiProviderSessionWaitKind::Subscription => AiRunState::WaitingSubscription,
+    };
+    if run.state != waiting.as_str() {
+        return Ok(ParkedConfirmation::Refused);
+    }
     let Some(parked_checkpoint_id) = run.latest_checkpoint_id else {
-        return Ok(false);
+        return Ok(ParkedConfirmation::Refused);
     };
     let source_checkpoint = tx
         .query::<AiRunCheckpointRecord>()
@@ -237,10 +262,9 @@ pub(in crate::orm_provider_session) async fn reconcile_parked_confirmation(
         .map_err(OrmPublicError::from)?;
     let (Some(source_checkpoint), Some(parked_checkpoint)) = (source_checkpoint, parked_checkpoint)
     else {
-        return Ok(false);
+        return Ok(ParkedConfirmation::LinkMissing);
     };
-    let wait = persisted_wait_identity(binding)?;
-    let Ok(wait_expires_at) = validate_wait_confirmation(
+    let wait_expires_at = match validate_wait_confirmation(
         tx,
         binding,
         &run,
@@ -250,8 +274,12 @@ pub(in crate::orm_provider_session) async fn reconcile_parked_confirmation(
         now,
     )
     .await
-    else {
-        return Ok(false);
+    {
+        Ok(wait_expires_at) => wait_expires_at,
+        Err(error) if error.code == OrmErrorCode::NotFound => {
+            return Ok(ParkedConfirmation::LinkMissing);
+        }
+        Err(_) => return Ok(ParkedConfirmation::Refused),
     };
     let outcome = tx
         .compare_and_swap::<AiProviderSessionBindingRecord>(
@@ -276,5 +304,9 @@ pub(in crate::orm_provider_session) async fn reconcile_parked_confirmation(
         )
         .await
         .map_err(OrmPublicError::from)?;
-    Ok(matches!(outcome, ConditionalUpdateOutcome::Updated(_)))
+    Ok(if matches!(outcome, ConditionalUpdateOutcome::Updated(_)) {
+        ParkedConfirmation::Confirmed
+    } else {
+        ParkedConfirmation::Refused
+    })
 }

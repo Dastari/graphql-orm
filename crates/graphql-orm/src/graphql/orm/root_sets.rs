@@ -6,8 +6,6 @@
 //! descriptors in this module are informative only and grant no resolver,
 //! field, row, or database authority.
 
-#![warn(missing_docs)]
-
 use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
