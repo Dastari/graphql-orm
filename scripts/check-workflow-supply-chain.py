@@ -105,6 +105,7 @@ LANE_WORKFLOW_KEYS = {"name", "on", "permissions", "env", "jobs"}
 LANE_JOB_KEYS = {"runs-on", "timeout-minutes", "permissions", "env", "steps"}
 CALLER_KEYS = {"name", "if", "needs", "permissions", "uses", "with"}
 CI_WORKFLOW_KEYS = {"name", "on", "concurrency", "env", "permissions", "jobs"}
+WORKSPACE_INTEGRITY_KEYS = {"name", "if", "runs-on", "timeout-minutes", "permissions", "steps"}
 RELEASE_WORKFLOW_KEYS = {"name", "on", "permissions", "concurrency", "env", "jobs"}
 RELEASE_LANE_KEYS = LANE_JOB_KEYS | {"name", "if", "needs", "strategy", "outputs"}
 GUARD_KEYS = {"name", "runs-on", "timeout-minutes", "environment", "permissions", "steps"}
@@ -112,20 +113,35 @@ STEP_KEYS = {"id", "name", "uses", "with", "env", "run"}
 CHECKOUT_INPUTS = {"persist-credentials", "ref", "fetch-depth"}
 # Every non-calling workflow job must run on a reviewed GitHub-hosted runner.
 REVIEWED_RUNNERS = {"ubuntu-latest", "ubuntu-24.04", "ubuntu-22.04"}
-# Variables that can hijack bash or silence empty nextest filters in CI/other workflows.
-FORBIDDEN_CI_ENV = {"BASH_ENV", "ENV", "NEXTEST_NO_TESTS"}
 # Reviewed wrapper that fails when a filtered `cargo test` runs zero passing tests.
 FILTERED_TEST_SCRIPT = "scripts/run-filtered-cargo-test.sh"
-FILTERED_TEST_SCRIPT_SHA256 = "13fc8507d9179a754eb7b79b0c9bdca5f9479bffbab661661e3eaf388d7da797"
-CARGO_TEST_VALUE_OPTIONS = {
-    "-p", "--package", "--exclude", "--bin", "--example", "--test", "--bench",
-    "-F", "--features", "--target", "--target-dir", "--manifest-path",
-    "--profile", "--color", "--message-format", "-j", "--jobs", "--config",
-    "-Z", "--timings", "--lockfile-path", "--artifact-dir",
+FILTERED_TEST_SCRIPT_SHA256 = "7a3c21940cc621f0b1c18a70aa5d16397a02b6b42f8ce9e5180a4d4d9e262598"
+# Positive allowlists for `cargo` invocations in workflows, actions and called scripts.
+# Bare `cargo test` may only be unfiltered and use reviewed options; any test filter,
+# `--ignored`, `--skip`, or unreviewed option must use FILTERED_TEST_SCRIPT or nextest.
+REVIEWED_CARGO_SUBCOMMANDS = {
+    "build", "check", "clippy", "cyclonedx", "doc", "fmt", "metadata",
+    "nextest", "run", "semver-checks", "test", "tree",
 }
-LIBTEST_VALUE_OPTIONS = {
-    "--test-threads", "--color", "--format", "--logfile", "--skip", "--shuffle-seed", "-Z",
+CARGO_TEST_ALLOWED_FLAGS = {"--locked", "--no-default-features", "--lib", "--doc", "--all-targets", "--no-run"}
+CARGO_TEST_ALLOWED_VALUE_OPTS = {
+    "-p", "--package", "--features", "--manifest-path", "--target-dir", "--test", "--message-format",
 }
+LIBTEST_ALLOWED_FLAGS = {"--include-ignored", "--nocapture"}
+LIBTEST_ALLOWED_VALUE_OPTS = {"--test-threads"}
+NEXTEST_ALLOWED_FLAGS = {"--locked", "--no-default-features", "--lib"}
+NEXTEST_ALLOWED_VALUE_OPTS = {
+    "-p", "--package", "--features", "--manifest-path", "--target-dir", "--test",
+    "--profile", "--run-ignored", "--test-threads", "-E", "--cargo-message-format", "--no-tests",
+}
+NEXTEST_AFTER_DD_FLAGS = {"--ignored"}
+# Workflow-called scripts that already verify a nonzero passing-test count themselves.
+SELF_CHECKING_TEST_SCRIPTS = {
+    "scripts/run-owned-s3-security-tests.sh": ("^test result: ok\\. [1-9][0-9]* passed;", "--no-tests fail"),
+    "scripts/run-security-test-targets.sh": ("^test result: ok\\. [1-9][0-9]* passed;",),
+}
+# Workflow-called scripts that forward `"$@"` to unfiltered `cargo test` (never called with a filter).
+PASSTHROUGH_CARGO_SCRIPTS = {"scripts/check-ai-provider-lanes.sh", "scripts/test-smb-vendor.sh"}
 SHELL_SEPARATORS = {";", ";;", "&", "&&", "|", "||", "(", ")", "{", "}", "then", "do", "else", "elif"}
 # The variables a lane may set. Others, such as BASH_ENV or PATH, can replace or
 # skip the commands that follow.
@@ -134,6 +150,14 @@ LANE_ENV = {
     "GRAPHQL_ORM_AI_CASE", "GRAPHQL_ORM_ARGUMENT_CASE", "GRAPHQL_ORM_FIELD_CASE", "GRAPHQL_ORM_RESOLVER_CASE",
     "GRAPHQL_ORM_TEST_MSSQL_PULL", "INSTALL_NEXTEST", "PROVIDER", "REPLAY_TOOLCHAIN", "RUSTDOCFLAGS",
 }
+# The variables ci.yml may set. Anything else (such as BASH_ENV, SHELLOPTS, PATH,
+# LD_PRELOAD, PYTHONPATH or NEXTEST_NO_TESTS) is rejected.
+CI_ENV = LANE_ENV | {
+    "BASE_SHA", "GH_TOKEN", "GRAPHQL_ORM_AI_NEXTEST", "GRAPHQL_ORM_AI_PRUNE_TEST_EXECUTABLES",
+    "PR_NUMBER", "REPOSITORY",
+}
+OTHER_WORKFLOW_ENV = CI_ENV | {"SMB_TEST_PULL_POLICY"}
+INLINE_WORKFLOW_ENV = CI_ENV | {"PR_BODY", "SOURCE_DATE_EPOCH"}
 # Other rustdoc flags can skip the doctests.
 DENIED_LINTS = re.compile(r"-D [a-z_:]+( -D [a-z_:]+)*")
 # A lane may unset only the linker choice that CI's test tools make. Unsetting another
@@ -217,12 +241,20 @@ LANE_COMMANDS = {
         " --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test grouped_aggregates"
         " --test subscription_path_order --test composite_subscription_scopes --test operation_catalog_sdl_conformance"
         " --test sqlite_input_disclosure --test client_facing_metadata",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features sqlite"
+        " --test compile_ui record_version_ui",
     ],
     "orm-sqlite-features": [
         "cargo test -p graphql-orm --locked --features chrono,time --test temporal_bind_compatibility",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --features chrono,time"
+        " --test sqlite_sql_and_metadata_contracts temporal_engine_compatibility::",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --features chrono,time"
+        " --test compile_ui chrono_fields_require_explicit_orm_support",
         "cargo test -p graphql-orm --locked --features sqlite,spatial --test filter_spatial_and_redaction_contracts"
         " --test sqlite_sql_and_metadata_contracts --test sqlite_query_inputs --test sqlite_schema_contracts"
         " --test sqlite_missing_database",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --features sqlite,spatial"
+        " --test compile_ui spatial_field_ui::",
         "cargo test -p graphql-orm --locked --no-default-features --features sqlite,change-journal"
         " --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip"
         " --test generated_error_sanitization",
@@ -237,6 +269,14 @@ LANE_COMMANDS = {
         "for backend in postgres mssql; do\n"
         'cargo test -p graphql-orm --locked --no-default-features --features "$backend" --test runtime_record_contracts'
         " --test runtime_default_sort",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql"
+        " --test compile_ui default_sort_ui::",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql"
+        " --test compile_ui mssql_search_ui::",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql"
+        " --test compile_ui mssql_temporal_column_ui::",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql,chrono,time"
+        " --test compile_ui mssql_temporal_column_ui::a_chrono_type_name_cannot_exempt_a_different_resolved_type",
         "for backend in postgres mssql; do\n"
         'cargo test -p graphql-orm --locked --no-default-features --features "$backend,router-protocol"'
         " --test composite_subscription_scopes",
@@ -744,7 +784,10 @@ def variables(node):
 
 def check_env(path, owner, node, allowed, fail):
     """A workflow, job or step sets only reviewed variables."""
-    constant = "LANE_ENV" if allowed is LANE_ENV else "RELEASE_STEP_ENV"
+    constant = ("LANE_ENV" if allowed is LANE_ENV
+                else "CI_ENV" if allowed is CI_ENV
+                else "OTHER_WORKFLOW_ENV" if allowed is OTHER_WORKFLOW_ENV
+                else "RELEASE_STEP_ENV")
     if isinstance(node.get("env"), str):
         fail(path, f"{owner}: env must list its variables")
     for name in sorted(variables(node).keys() - allowed):
@@ -918,8 +961,10 @@ def check_publisher_steps(path, name, job, fail):
 
 
 def check_bundle_steps(path, name, job, fail):
-    """The read-only bundle job keeps only reviewed keys and steps."""
+    """The read-only bundle job keeps only reviewed keys, permissions, outputs and steps."""
     check_keys(path, f"{name}: bundle", job, BUNDLE_KEYS, fail)
+    if job.get("permissions") != {"contents": "read"}:
+        fail(path, f"{name}: bundle job permissions must be contents: read only")
     if job.get("outputs") != BUNDLE_OUTPUTS:
         fail(path, f"{name}: bundle outputs differ from the reviewed artifact identity outputs")
     job_steps = job.get("steps") or []
@@ -927,6 +972,8 @@ def check_bundle_steps(path, name, job, fail):
         allowed = STEP_KEYS | ({"if"} if step.get("if") == ROUTER_ONLY else set())
         check_keys(path, f"{name}: step", step, allowed, fail)
     check_checkout(path, name, job_steps, "${{ inputs.target_ref }}", fail)
+    if job_steps and (job_steps[0].get("with") or {}).get("fetch-depth") != "0":
+        fail(path, f"{name}: bundle checkout must set fetch-depth: 0")
     if name not in BUNDLES:
         fail(path, f"{name}: bundle job has no reviewed steps")
         return
@@ -946,27 +993,42 @@ def check_runners(path, document, fail):
                  f" (REVIEWED_RUNNERS in {THIS_SCRIPT}): {runner}")
 
 
-def check_forbidden_env(path, owner, node, fail):
-    if isinstance(node.get("env"), str):
-        fail(path, f"{owner}: env must list its variables")
-    for name in sorted(variables(node).keys() & FORBIDDEN_CI_ENV):
-        fail(path, f"{owner}: may not set the variable {name}")
-
-
 def check_ci_workflow(path, document, fail):
-    """CI keeps an unfiltered pull_request trigger and sets no BASH_ENV or default shell."""
+    """CI keeps its exact triggers, reviewed env allowlist, and no default shell overrides."""
     check_keys(path, "CI workflow", document, CI_WORKFLOW_KEYS, fail)
-    if "pull_request" not in triggers(document) or triggers(document)["pull_request"] is not None:
-        fail(path, "ci.yml must keep an unfiltered pull_request trigger")
-    check_forbidden_env(path, "CI workflow", document, fail)
+    on = triggers(document)
+    if (set(on) != {"pull_request", "push", "schedule"}
+            or on.get("pull_request") is not None
+            or on.get("push") != {"branches": ["main"]}):
+        fail(path, "ci.yml must keep exact pull_request, push (main) and schedule triggers")
+    check_env(path, "CI workflow", document, CI_ENV, fail)
     for name, job in document["jobs"].items():
         if "defaults" in job:
             fail(path, f"{name}: job may not set defaults")
-        check_forbidden_env(path, name, job, fail)
+        check_env(path, name, job, CI_ENV, fail)
         for step in job.get("steps") or []:
-            check_forbidden_env(path, name, step, fail)
+            check_env(path, name, step, CI_ENV, fail)
             if "shell" in step and step["shell"] != "bash":
                 fail(path, f"{name}: step may not override shell: {step['shell']}")
+
+
+def heredoc_delimiter(line):
+    """Return the heredoc delimiter opened by an unquoted `<<` token, or None."""
+    if not line.strip() or line.lstrip(" ").startswith("#"):
+        return None
+    try:
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = "#"
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    for i, token in enumerate(tokens):
+        if token == "<<" and i + 1 < len(tokens):
+            if tokens[i + 1] == "-" and i + 2 < len(tokens):
+                return tokens[i + 2]
+            return tokens[i + 1]
+    return None
 
 
 def script_without_heredocs(script):
@@ -977,10 +1039,7 @@ def script_without_heredocs(script):
                 delimiter = None
             continue
         lines.append(line)
-        if not line.lstrip(" ").startswith("#"):
-            match = re.search(r"(?<!<)<<(?!<)-?\s*(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_]*))", line)
-            if match:
-                delimiter = match[1] or match[2] or match[3]
+        delimiter = heredoc_delimiter(line)
     return "\n".join(lines)
 
 
@@ -1026,58 +1085,113 @@ def shell_subcommands(script):
     return commands
 
 
-def cargo_test_is_filtered(args):
-    """Whether `cargo test` arguments select a test-name filter or --skip."""
-    after_dd = False
-    i = 0
-    while i < len(args):
-        token = args[i]
-        if not after_dd and token == "--":
-            after_dd = True
-            i += 1
-            continue
-        if not after_dd:
-            if token in CARGO_TEST_VALUE_OPTIONS:
-                i += 2
-                continue
-            if token.startswith("-"):
+def check_cargo_command(path, owner, rest, allow_passthrough, fail):
+    """Positive check for every `cargo` command in workflows, actions and called scripts."""
+    rendered = " ".join(rest)
+    if len(rest) < 2 or rest[1] not in REVIEWED_CARGO_SUBCOMMANDS:
+        fail(path, f"{owner}: cargo command must use a reviewed subcommand"
+             f" (REVIEWED_CARGO_SUBCOMMANDS in {THIS_SCRIPT}): {rendered}")
+        return
+    sub = rest[1]
+    if sub == "test":
+        args = rest[2:]
+        after_dd = False
+        i = 0
+        while i < len(args):
+            token = args[i]
+            if not after_dd and token == "--":
+                after_dd = True
                 i += 1
                 continue
-            return True
-        if token == "--skip" or token.startswith("--skip="):
-            return True
-        if token in LIBTEST_VALUE_OPTIONS:
-            i += 2
-            continue
-        if token.startswith("-"):
+            if not after_dd:
+                if allow_passthrough and token == "$@":
+                    i += 1
+                    continue
+                if token in CARGO_TEST_ALLOWED_FLAGS:
+                    i += 1
+                    continue
+                if token in CARGO_TEST_ALLOWED_VALUE_OPTS and i + 1 < len(args):
+                    i += 2
+                    continue
+                if "=" in token and token.partition("=")[0] in CARGO_TEST_ALLOWED_VALUE_OPTS:
+                    i += 1
+                    continue
+                fail(path, f"{owner}: filtered or unreviewed cargo test must use {FILTERED_TEST_SCRIPT}"
+                     f" or cargo nextest run: {rendered}")
+                return
+            if token in LIBTEST_ALLOWED_FLAGS:
+                i += 1
+                continue
+            if token in LIBTEST_ALLOWED_VALUE_OPTS and i + 1 < len(args):
+                i += 2
+                continue
+            if "=" in token and token.partition("=")[0] in LIBTEST_ALLOWED_VALUE_OPTS:
+                i += 1
+                continue
+            fail(path, f"{owner}: filtered or unreviewed cargo test must use {FILTERED_TEST_SCRIPT}"
+                 f" or cargo nextest run: {rendered}")
+            return
+    elif sub == "nextest":
+        if len(rest) < 3 or rest[2] != "run":
+            fail(path, f"{owner}: cargo nextest must invoke `run` directly: {rendered}")
+            return
+        args = rest[3:]
+        after_dd = False
+        i = 0
+        while i < len(args):
+            token = args[i]
+            if not after_dd and token == "--":
+                after_dd = True
+                i += 1
+                continue
+            if not after_dd:
+                if allow_passthrough and token == "$@":
+                    i += 1
+                    continue
+                if token == "--no-tests":
+                    value = args[i + 1] if i + 1 < len(args) else ""
+                    if value != "fail":
+                        fail(path, f"{owner}: cargo nextest run must not weaken --no-tests: {rendered}")
+                        return
+                    i += 2
+                    continue
+                if token.startswith("--no-tests="):
+                    if token.partition("=")[2] != "fail":
+                        fail(path, f"{owner}: cargo nextest run must not weaken --no-tests: {rendered}")
+                        return
+                    i += 1
+                    continue
+                if token in NEXTEST_ALLOWED_FLAGS:
+                    i += 1
+                    continue
+                if token in NEXTEST_ALLOWED_VALUE_OPTS and i + 1 < len(args):
+                    i += 2
+                    continue
+                if "=" in token and token.partition("=")[0] in NEXTEST_ALLOWED_VALUE_OPTS:
+                    i += 1
+                    continue
+                if token.startswith("-"):
+                    fail(path, f"{owner}: cargo nextest run uses an unreviewed option {token}: {rendered}")
+                    return
+                i += 1
+                continue
+            if token in NEXTEST_AFTER_DD_FLAGS:
+                i += 1
+                continue
+            if token.startswith("-"):
+                fail(path, f"{owner}: cargo nextest run uses an unreviewed test option {token}: {rendered}")
+                return
             i += 1
-            continue
-        return True
-    return False
-
-
-def nextest_weakens_no_tests(args):
-    """Whether `cargo nextest run` overrides `--no-tests` to something other than `fail`."""
-    i = 0
-    while i < len(args):
-        token = args[i]
-        if token == "--":
-            return False
-        if token == "--no-tests":
-            value = args[i + 1] if i + 1 < len(args) else ""
-            if value != "fail":
-                return True
-            i += 2
-            continue
-        if token.startswith("--no-tests="):
-            if token.partition("=")[2] != "fail":
-                return True
-        i += 1
-    return False
 
 
 def check_filtered_tests(path, document, fail):
-    """Filtered `cargo test` runs must fail on zero tests, and nextest must not silence them."""
+    """Workflow steps keep reviewed cargo test/nextest shapes and cannot inject env overrides."""
+    is_pinned_setup_action = path in {
+        action.removeprefix("./") + "/action.yml"
+        for action, digest in LOCAL_ACTIONS.items() if digest is not None
+    }
+    if is_pinned_setup_action:
+        return
     for job_name, job_steps in steps_by_job(document).items():
         for step in job_steps:
             script = step.get("run") or ""
@@ -1087,35 +1201,50 @@ def check_filtered_tests(path, document, fail):
             if variants[0] == variants[1]:
                 variants = [variants[0]]
             for expanded in variants:
+                for line in join_shell_lines(expanded):
+                    if re.search(r"\bGITHUB_ENV\b", line):
+                        fail(path, f"{job_name}: workflow step may not write GITHUB_ENV: {line}")
                 for words in shell_subcommands(expanded):
-                    i = 0
-                    if words and words[0] == "export":
+                    if not words:
+                        continue
+                    head = words[0]
+                    if head in {"export", "declare", "typeset", "local", "readonly"}:
                         for token in words[1:]:
-                            name = token.partition("=")[0]
-                            if name in FORBIDDEN_CI_ENV:
-                                fail(path, f"{job_name}: may not set the variable {name}")
+                            if token.startswith("-"):
+                                continue
+                            var_name = token.partition("=")[0]
+                            if re.fullmatch(r"[A-Z][A-Z0-9_]*", var_name) and var_name not in INLINE_WORKFLOW_ENV:
+                                fail(path, f"{job_name}: may not set the variable {var_name};"
+                                     f" reviewed names are in CI_ENV in {THIS_SCRIPT}")
                         continue
-                    while i < len(words) and (
-                            words[i] == "env" or (assign := re.match(r"([A-Za-z_][A-Za-z0-9_]*)=", words[i]))):
-                        if words[i] != "env" and assign[1] in FORBIDDEN_CI_ENV:
-                            fail(path, f"{job_name}: may not set the variable {assign[1]}")
-                        i += 1
-                    rest = words[i:]
-                    if not rest or rest[0] != "cargo":
+                    if head == "eval" or (head in {"bash", "sh"} and any(t == "-c" or t.startswith("-c") for t in words[1:])):
+                        fail(path, f"{job_name}: workflow step may not run an indirect shell command: {' '.join(words)}")
                         continue
-                    idx = 1
-                    while idx < len(rest) and (rest[idx].startswith("+") or rest[idx].startswith("-")):
-                        if rest[idx] in {"-C", "--color", "--config", "-Z"}:
-                            idx += 2
-                        else:
-                            idx += 1
-                    if idx < len(rest) and rest[idx] == "test":
-                        if cargo_test_is_filtered(rest[idx + 1:]):
-                            fail(path, f"{job_name}: filtered cargo test must use {FILTERED_TEST_SCRIPT}"
-                                 f" or cargo nextest run: {' '.join(rest)}")
-                    elif idx + 1 < len(rest) and rest[idx] == "nextest" and rest[idx + 1] == "run":
-                        if nextest_weakens_no_tests(rest[idx + 2:]):
-                            fail(path, f"{job_name}: cargo nextest run must not weaken --no-tests: {' '.join(rest)}")
+                    allowed_inline = (INLINE_WORKFLOW_ENV | {"LC_ALL", "IFS"}
+                                      if path.endswith("/release.yml") and job_name in PUBLISHERS
+                                      else INLINE_WORKFLOW_ENV)
+                    i = 0
+                    while i < len(words):
+                        token = words[i]
+                        if token in {"env", "time", "command"}:
+                            i += 1
+                            while i < len(words) and words[i].startswith("-"):
+                                i += 2 if words[i] in {"-u", "--unset", "-C", "--chdir"} else 1
+                            continue
+                        if token == "timeout":
+                            i += 2
+                            continue
+                        if assign := re.match(r"([A-Z][A-Z0-9_]*)=", token):
+                            if assign[1] not in allowed_inline:
+                                fail(path, f"{job_name}: may not set the variable {assign[1]};"
+                                     f" reviewed names are in CI_ENV in {THIS_SCRIPT}")
+                            i += 1
+                            continue
+                        break
+                    for pos, token in enumerate(words):
+                        if token == "cargo":
+                            check_cargo_command(path, job_name, words[pos:], False, fail)
+                            break
 
 
 def check_filtered_test_script(root, fail):
@@ -1127,6 +1256,33 @@ def check_filtered_test_script(root, fail):
     if digest != FILTERED_TEST_SCRIPT_SHA256:
         fail(FILTERED_TEST_SCRIPT, f"filtered cargo test wrapper differs from the reviewed one; after review,"
              f" set FILTERED_TEST_SCRIPT_SHA256 in {THIS_SCRIPT} to {digest}")
+
+
+def check_called_scripts(root, files, fail):
+    """Every shell script called by a workflow or action follows the cargo test/nextest rules."""
+    called = sorted({
+        match[0]
+        for file in files
+        for match in re.finditer(r"(?:scripts|crates)/[A-Za-z0-9_./-]+\.sh", file.read_text())
+    })
+    for script_path in called:
+        if script_path == FILTERED_TEST_SCRIPT:
+            continue
+        file = root / script_path
+        if not file.is_file():
+            continue
+        text = file.read_text()
+        if script_path in SELF_CHECKING_TEST_SCRIPTS:
+            for pattern in SELF_CHECKING_TEST_SCRIPTS[script_path]:
+                if pattern not in text:
+                    fail(script_path, f"self-checking test runner is missing required check: {pattern}")
+            continue
+        allow_passthrough = script_path in PASSTHROUGH_CARGO_SCRIPTS
+        for words in shell_subcommands(text):
+            for pos, token in enumerate(words):
+                if token == "cargo":
+                    check_cargo_command(script_path, script_path, words[pos:], allow_passthrough, fail)
+                    break
 
 
 def check_scoped_commands(path, document, documents, fail):
@@ -1158,6 +1314,8 @@ def check_release_workflow(path, document, fail):
     all_jobs = document["jobs"]
     if list(triggers(document)) != ["workflow_dispatch"]:
         fail(path, "release must have workflow_dispatch as its only trigger")
+    if (document.get("concurrency") or {}).get("cancel-in-progress") != "false":
+        fail(path, "release concurrency must set cancel-in-progress: false")
     guard = all_jobs.get("guard") or {}
     if guard.get("environment") != "release":
         fail(path, "guard: must keep the protected release environment")
@@ -1280,6 +1438,7 @@ def check_self_checks(documents, fail):
     job = ci["jobs"].get("workspace-integrity") or {}
     if job.get("if") != "github.event_name != 'schedule'" or "continue-on-error" in job:
         fail(".github/workflows/ci.yml", "workspace-integrity: must run and pass for every change")
+    check_keys(".github/workflows/ci.yml", "workspace-integrity", job, WORKSPACE_INTEGRITY_KEYS | {"continue-on-error"}, fail)
 
 
 def check_schema_export_script(root, fail):
@@ -1472,11 +1631,11 @@ def check_workflows(root, fail):
                 elif path.endswith("/ci.yml"):
                     check_ci_workflow(path, document, fail)
                 else:
-                    check_forbidden_env(path, "workflow", document, fail)
+                    check_env(path, "workflow", document, OTHER_WORKFLOW_ENV, fail)
                     for name, job in document["jobs"].items():
-                        check_forbidden_env(path, name, job, fail)
+                        check_env(path, name, job, OTHER_WORKFLOW_ENV, fail)
                         for step in job.get("steps") or []:
-                            check_forbidden_env(path, name, step, fail)
+                            check_env(path, name, step, OTHER_WORKFLOW_ENV, fail)
             for image in re.findall(r"(?m)^\s+(?:image|container):[ \t]*(\S+)$", strip_comments(text)):
                 if not IMAGE_DIGEST.search(image.strip("'\"")):
                     fail(path, f"job container image is not pinned by digest: {image}")
@@ -1485,6 +1644,7 @@ def check_workflows(root, fail):
     check_self_checks(documents, fail)
     check_schema_export_script(root, fail)
     check_filtered_test_script(root, fail)
+    check_called_scripts(root, files, fail)
     return len(files)
 
 

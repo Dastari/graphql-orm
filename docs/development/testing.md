@@ -117,8 +117,10 @@ When you change a shared lane:
   as `BASH_ENV`, can replace the commands that follow.
 - Use only the local actions listed in `LOCAL_ACTIONS`. When you change the script
   of an action that prepares the runner, update its digest there.
-- Run filtered `cargo test` commands through `scripts/run-filtered-cargo-test.sh`
-  (or `cargo nextest run` in CI without weakening `--no-tests`), so a filter that
+- Run filtered and `-- --ignored` `cargo test` commands (in workflows and in
+  workflow-called shell scripts such as `scripts/run-owned-database-lanes.sh`)
+  through `scripts/run-filtered-cargo-test.sh` (or `cargo nextest run` in CI
+  without weakening `--no-tests`), so a filter or `--ignored` selection that
   matches zero tests always fails.
 
 `scripts/check-workflow-supply-chain.py` enforces the security rules for shared

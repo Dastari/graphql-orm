@@ -327,9 +327,13 @@ def check_orm_split(old, new):
     expected = [line.replace("--test cross_crate_relations_fixture", "--test cross_crate_fixtures")
                 .replace("--test runtime_records --test query_ir", "--test runtime_record_contracts")
                 if line.startswith("cargo test -p graphql-orm ") else line for line in expected]
+    # Fail closed if `-- --ignored` runs match zero tests (#1539).
+    expected = [line.replace("cargo test ", "scripts/run-filtered-cargo-test.sh ", 1)
+                if line.startswith("cargo test ") and " -- --ignored" in line else line
+                for line in expected]
     require(sorted(split) == sorted(expected), "ORM lane commands changed by the split")
     for line in [line for name in ORM_JOBS for line in new[name].splitlines()
-                 if FIXTURE_MANIFEST in line and line.strip().startswith("cargo ")]:
+                 if FIXTURE_MANIFEST in line and line.strip().startswith(("cargo ", "scripts/run-filtered-cargo-test.sh "))]:
         require("--target-dir target/fixtures" in line, "fixture command builds into the source tree")
     require("CARGO_BUILD_JOBS" not in new["orm"] and "CARGO_BUILD_JOBS" not in new["orm-backends"]
             and new["orm-runtime-graphql"].count('CARGO_BUILD_JOBS: "2"') == 1,
@@ -414,7 +418,7 @@ def main():
       - name: Verify TLS and retained query notifications on owned servers
         env:
           GRAPHQL_ORM_TEST_MSSQL_PULL: missing
-        run: cargo test -p graphql-orm --locked --no-default-features --features mssql --test mssql_owned_connections -- --ignored --test-threads=1
+        run: scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql --test mssql_owned_connections -- --ignored --test-threads=1
 """
             require(current in body, "complete owned MSSQL execution is required")
             body = body.replace(current, previous, 1)

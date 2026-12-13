@@ -288,7 +288,7 @@ jobs:
       - name: Execute the private runtime string consumer on owned PostgreSQL
         env:
           CARGO_BUILD_JOBS: "2"
-        run: cargo test --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test runtime_strings -- --ignored --test-threads=1
+        run: scripts/run-filtered-cargo-test.sh --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test runtime_strings -- --ignored --test-threads=1
       - name: Execute the private runtime string consumer on owned SQLite
         run: cargo run --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features sqlite --example runtime_strings
       - name: Execute owned runtime migration preservation and compatibility
@@ -303,7 +303,7 @@ jobs:
       - name: Execute host timestamps on owned PostgreSQL
         run: cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test host_timestamps --run-ignored ignored-only
       - name: Execute the private PostgreSQL host timestamp consumer
-        run: cargo test --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test host_timestamps -- --ignored --test-threads=1
+        run: scripts/run-filtered-cargo-test.sh --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test host_timestamps -- --ignored --test-threads=1
       - name: Check explicit chrono host support on PostgreSQL and SQL Server
         run: |
           for backend in postgres mssql; do
@@ -399,7 +399,7 @@ jobs:
       - name: Execute existing aggregates on a test-owned PostgreSQL container
         run: cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test grouped_aggregates_postgres --test portable_group_pages --run-ignored ignored-only
       - name: Execute the private PostgreSQL consumer without query SQL
-        run: cargo test --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test portable_groups -- --ignored --test-threads=1
+        run: scripts/run-filtered-cargo-test.sh --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test portable_groups -- --ignored --test-threads=1
       - name: Check alternate-backend Rustdoc and consumer fixture Clippy
         run: |
           for backend in postgres mssql; do

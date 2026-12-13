@@ -20,6 +20,7 @@ if ! awk '
   {
     line = $0
     gsub(/\033\[[0-9;]*[A-Za-z]/, "", line)
+    gsub(/\033\([A-Za-z0-9]/, "", line)
     if (line ~ /^test result: ok\. [1-9][0-9]* passed;/) {
       found = 1
     }
