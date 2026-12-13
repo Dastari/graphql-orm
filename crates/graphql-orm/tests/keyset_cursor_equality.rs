@@ -1367,6 +1367,50 @@ async fn continued_pages_seek_their_index() {
     owned.finish();
 }
 
+/// The cursor and the first row of the page can have their text outside ASCII in
+/// different columns.
+#[cfg(feature = "_mssql")]
+#[tokio::test]
+#[ignore = "requires a disposable database container"]
+async fn one_read_looks_up_its_collations_once() {
+    let owned = Owned::start().await;
+    let capture = Capture::default();
+    let db = owned.db.clone().with_read_query_observer(capture.clone());
+    execute(
+        &db,
+        "CREATE TABLE varchar_rows (
+             id VARCHAR(40) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL PRIMARY KEY,
+             label VARCHAR(40) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL
+         );
+         INSERT INTO varchar_rows VALUES ('a1', N'café'), (N'é2', N'café'), ('z3', N'café')",
+    )
+    .await;
+    let page = |input| {
+        EntityQuery::<VarcharRow>::new().fetch_authorized_keyset_connection(&db, None, None, input)
+    };
+    let first = page(window(1, false, None)).await.unwrap();
+    capture.0.lock().unwrap().clear();
+    let next = page(window(1, false, first.page_info.end_cursor))
+        .await
+        .unwrap();
+    assert_eq!(next.edges[0].node.id, "é2");
+    let sql = capture.0.lock().unwrap().clone();
+    assert_eq!(sql.len(), 3, "{sql:?}");
+
+    // What the same statement returns for a query that it cannot describe.
+    let unknown = [SqlValue::String(
+        "SELECT label FROM no_such_table".to_string(),
+    )];
+    let rows = DefaultBackend::fetch_rows(db.pool(), &sql[0], &unknown)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].try_get::<i64, _>("ordinal").unwrap(), 0);
+    let collation = rows[0].try_get::<Option<String>, _>("collation").unwrap();
+    assert_eq!(collation, None);
+    owned.finish();
+}
+
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 mod runtime_schema {
     use super::*;

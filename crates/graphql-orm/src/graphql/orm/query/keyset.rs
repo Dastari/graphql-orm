@@ -318,11 +318,13 @@ fn is_other_form(stored: &KeysetValue, decoded: &KeysetValue) -> bool {
         (String(stored), Int(decoded)) => stored.parse() == Ok(*decoded),
         (String(stored), Float(decoded)) => stored.parse() == Ok(*decoded),
         (Int(stored), Bool(decoded)) => (*stored != 0) == *decoded,
-        (Int(stored), Float(decoded)) => *stored as f64 == *decoded,
+        (Int(stored), Float(decoded)) => {
+            *stored as f64 == *decoded || f64::from(*stored as f32) == *decoded
+        }
         (Int(stored), String(decoded)) => decoded.parse() == Ok(*stored),
         (Float(stored), Float(decoded)) => {
-            stored.total_cmp(decoded).is_eq()
-                || stored == decoded
+            stored == decoded
+                || (stored.is_nan() && decoded.is_nan())
                 || f64::from(*stored as f32) == *decoded
         }
         (Float(stored), Int(decoded)) => *stored == *decoded as f64,
@@ -380,26 +382,22 @@ impl MssqlCursorText {
     }
 }
 
-/// The statement that reads the live collation of each declared `VARCHAR` or `CHAR`
-/// term whose cursor value is not ASCII, and the terms it describes. `None` when
-/// every collation that `values` needs is known.
+/// The statement that reads the live collation of every declared `VARCHAR` or `CHAR`
+/// term, and the terms it describes. `None` while all their values are ASCII, and once
+/// the collations are known: one read needs the statement at most once.
 pub(in crate::graphql::orm) fn mssql_collation_lookup<T: super::traits::DatabaseEntity>(
     terms: &[ResolvedKeysetTerm],
     values: &[KeysetValue],
 ) -> Option<(String, Vec<SqlValue>, Vec<usize>)> {
-    let wanted = terms
-        .iter()
-        .zip(values)
-        .enumerate()
-        .filter(|(_, (term, value))| {
-            term.mssql_text == MssqlCursorText::NonUnicode
-                && matches!(value, KeysetValue::String(text) if !text.is_ascii())
-        })
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    if wanted.is_empty() {
+    let declared = |term: &ResolvedKeysetTerm| term.mssql_text == MssqlCursorText::NonUnicode;
+    if !terms.iter().zip(values).any(|(term, value)| {
+        declared(term) && matches!(value, KeysetValue::String(text) if !text.is_ascii())
+    }) {
         return None;
     }
+    let wanted = (0..terms.len())
+        .filter(|index| declared(&terms[*index]))
+        .collect::<Vec<_>>();
     let columns = wanted
         .iter()
         .map(|index| terms[*index].expr.as_str())
@@ -409,11 +407,12 @@ pub(in crate::graphql::orm) fn mssql_collation_lookup<T: super::traits::Database
         "SELECT {columns} FROM {}",
         DatabaseBackend::Mssql.render_identifier_path(T::TABLE_NAME)
     );
-    // 167 is VARCHAR and 175 is CHAR.
+    // 167 is VARCHAR and 175 is CHAR. A failure is one row with an error number.
     Some((
-        "SELECT CAST(column_ordinal AS BIGINT) AS ordinal, CAST(collation_name AS NVARCHAR(128)) AS collation \
+        "SELECT CAST(COALESCE(column_ordinal, 0) AS BIGINT) AS ordinal, \
+         CAST(collation_name AS NVARCHAR(128)) AS collation \
          FROM sys.dm_exec_describe_first_result_set(@P1, NULL, 0) \
-         WHERE system_type_id IN (167, 175)"
+         WHERE system_type_id IN (167, 175) OR error_number IS NOT NULL"
             .to_string(),
         vec![SqlValue::String(described)],
         wanted,
@@ -421,28 +420,50 @@ pub(in crate::graphql::orm) fn mssql_collation_lookup<T: super::traits::Database
 }
 
 /// Record the result of [`mssql_collation_lookup`]. A column without a row in it is
-/// not `VARCHAR` or `CHAR` and takes a Unicode bound.
+/// not `VARCHAR` or `CHAR` and takes a Unicode bound. A row that names no collation is
+/// an error: such a bound could silently skip rows.
 pub(in crate::graphql::orm) fn apply_mssql_collations<B: OrmBackend>(
     terms: &mut [ResolvedKeysetTerm],
     wanted: &[usize],
     rows: &[B::Row],
 ) -> crate::Result<()> {
+    let described = rows
+        .iter()
+        .map(|row| {
+            Ok((
+                B::try_get_i64(row, "ordinal")?,
+                B::try_get_optional_string(row, "collation")?,
+            ))
+        })
+        .collect::<crate::Result<Vec<_>>>()?;
+    record_collations(terms, wanted, described)
+}
+
+fn record_collations(
+    terms: &mut [ResolvedKeysetTerm],
+    wanted: &[usize],
+    described: Vec<(i64, Option<String>)>,
+) -> crate::Result<()> {
     for index in wanted {
         terms[*index].mssql_text = MssqlCursorText::Unicode;
     }
-    for row in rows {
-        let described = usize::try_from(B::try_get_i64(row, "ordinal")?)
+    for (ordinal, collation) in described {
+        let index = usize::try_from(ordinal)
             .ok()
             .and_then(|ordinal| wanted.get(ordinal.checked_sub(1)?));
-        let collation = B::try_get_string(row, "collation")?;
-        // It becomes part of the statement.
-        if let Some(index) = described
-            && collation
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        {
-            terms[*index].mssql_text = MssqlCursorText::Collation(collation);
-        }
+        // The name becomes part of the statement.
+        let collation = collation.filter(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        });
+        let (Some(index), Some(collation)) = (index, collation) else {
+            return Err(sqlx::Error::Protocol(
+                "SQL Server did not describe the collation of a keyset order column".to_string(),
+            ));
+        };
+        terms[*index].mssql_text = MssqlCursorText::Collation(collation);
     }
     Ok(())
 }
@@ -847,6 +868,7 @@ mod tests {
                 Float(9_007_199_254_740_992.0),
                 true,
             ),
+            (Int(16_777_217), Float(16_777_216.0), true),
             (Int(1234), Float(0.0), false),
             (Int(1234), Int(0), false),
             (Int(1234), text("1234"), true),
@@ -866,7 +888,42 @@ mod tests {
             let expected = if shown { stored } else { UNUSABLE_KEYSET_VALUE };
             assert_eq!(cursor, [expected], "{decoded:?}");
         }
-        let nan = readable_cursor_values(&[Float(f64::NAN)], vec![Float(f64::NAN)]);
+        let other_nan = f64::from_bits(f64::NAN.to_bits() | 1);
+        let nan = readable_cursor_values(&[Float(f64::NAN)], vec![Float(other_nan)]);
         assert!(matches!(nan[..], [Float(value)] if value.is_nan()));
+    }
+
+    #[test]
+    fn a_column_whose_collation_is_not_described_is_an_error() {
+        let term = |mssql_text| ResolvedKeysetTerm {
+            mssql_text,
+            ..ResolvedKeysetTerm::physical(KeysetOrderColumn::asc("label"))
+        };
+        let declared = || {
+            vec![
+                term(MssqlCursorText::Unicode),
+                term(MssqlCursorText::NonUnicode),
+            ]
+        };
+        let name = |name: &str| Some(name.to_string());
+
+        let mut terms = declared();
+        record_collations(&mut terms, &[1], vec![(1, name("Polish_CI_AS"))]).unwrap();
+        let polish = MssqlCursorText::Collation("Polish_CI_AS".to_string());
+        assert_eq!(terms[1].mssql_text, polish);
+        // Not VARCHAR or CHAR after all.
+        let mut terms = declared();
+        record_collations(&mut terms, &[1], Vec::new()).unwrap();
+        assert_eq!(terms[1].mssql_text, MssqlCursorText::Unicode);
+
+        for row in [
+            (0, None),
+            (1, None),
+            (1, name("")),
+            (1, name("a b")),
+            (2, name("a")),
+        ] {
+            record_collations(&mut declared(), &[1], vec![row]).unwrap_err();
+        }
     }
 }

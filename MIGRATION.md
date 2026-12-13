@@ -10,7 +10,7 @@ supersedes: []
 
 # Migration Guide
 
-## 0.329.0: page every stored form and reject SQLite NULLs in required columns (#1522, #1525, #1546)
+## 0.331.0: page every stored form and reject SQLite NULLs in required columns (#1522, #1525, #1546)
 
 **Action needed** on SQLite if a live table holds `NULL` in a column that an entity
 reads as a non-`Option` field, and on SQL Server if a keyset orders by a `VARCHAR` or
@@ -67,8 +67,8 @@ invalid.
 **Cursors issued by an earlier version.** A cursor over a canonical value is the same
 in both versions. One over another stored form keeps its earlier, possibly wrong,
 position: start such a listing again. During a rolling upgrade 0.328.0 refuses
-runtime-schema cursors with a stored form, and cursors with an infinity or with a
-float that it could not read back exactly, as `CURSOR_INVALID`.
+runtime-schema cursors with a stored form, and cursors with an infinity, with `NaN` or
+with a float that it could not read back exactly, as `CURSOR_INVALID`.
 
 **Cursors that cannot continue.** The page is returned, and only continuing from the
 row fails, with `CURSOR_INVALID`:

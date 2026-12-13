@@ -14,7 +14,7 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - 0.329.0
+## Unreleased - 0.331.0
 
 - **Action needed on SQLite for tables that hold `NULL` in a column read as a
   non-`Option` field (#1522).** Such a read returned `0`, `0.0`, `false`, `""` or an
@@ -49,7 +49,7 @@ for historical context.
   that gives a text cursor value for a column of another type. The page itself is
   returned.
 
-  [Migration](MIGRATION.md#03290-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
+  [Migration](MIGRATION.md#03310-page-every-stored-form-and-reject-sqlite-nulls-in-required-columns-1522-1525-1546)
 
 ## Unreleased - 0.328.0
 
