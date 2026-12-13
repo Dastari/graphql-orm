@@ -15,8 +15,11 @@ mod validation;
 mod tests_cleanup_and_binding;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests_parked_wait;
-#[cfg(all(test, feature = "sqlite"))]
+#[cfg(test)]
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 mod tests_support;
+#[cfg(test)]
+mod tests_unreadable_parks;
 
 pub(crate) use record::AiProviderSessionBindingRecord;
 pub use record::{

@@ -43,6 +43,16 @@ pub type AiOrmBackend = graphql_orm::prelude::MssqlBackend;
 #[cfg(all(test, any(feature = "postgres", feature = "_mssql")))]
 #[path = "../tests/support/durable_database.rs"]
 mod durable_database;
+#[cfg(test)]
+mod hidden_rows_test_policy;
+#[cfg(test)]
+mod migrated_test_database;
+#[cfg(test)]
+#[path = "../tests/support/query_plan.rs"]
+mod query_plan;
+#[cfg(test)]
+#[path = "../tests/support/seeded_rows.rs"]
+mod seeded_rows;
 
 mod access;
 mod agent_loop;

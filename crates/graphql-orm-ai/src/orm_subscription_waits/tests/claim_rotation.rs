@@ -431,9 +431,6 @@ async fn claim_next_rotates_more_than_eight_failing_waiters_in_one_pass() {
 async fn claim_next_repeat_failure_warning_is_true_rate_limit() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    const CLAIM_ACTION: &str = "ai.subscription_wait.claim_candidate_failed";
-    const QUARANTINE_ACTION: &str = "ai.subscription_wait.claim_quarantine_failed";
-
     struct RefuseWaitAdoptionReads {
         refuse: Arc<AtomicBool>,
     }
@@ -498,35 +495,27 @@ async fn claim_next_repeat_failure_warning_is_true_rate_limit() {
     //    (avoiding global tracing-core callsite interest races across parallel tests).
     let unit_service = make_guarded_service();
     let synthetic_waiter = Uuid::new_v4();
-    unit_service.record_failure_warning(synthetic_waiter, 1_000, CLAIM_ACTION);
+    unit_service.record_failure_warning(synthetic_waiter, 1_000);
     for offset in [10, 20, 30, 40, 50] {
         assert!(
             !unit_service.should_warn_repeat_failure(
                 synthetic_waiter,
                 1_000 + offset,
                 Some(1_000 + offset - 10),
-                CLAIM_ACTION,
             ),
             "t=+{offset}s must remain suppressed within the 60s window"
         );
     }
     assert!(
-        unit_service
-            .should_warn_repeat_failure(synthetic_waiter, 1_060, Some(1_050), CLAIM_ACTION,),
+        unit_service.should_warn_repeat_failure(synthetic_waiter, 1_060, Some(1_050)),
         "true 60s rate limit must warn again at t=+60s despite 10s retry cadence"
     );
     assert!(
-        !unit_service.should_warn_repeat_failure(
-            synthetic_waiter,
-            1_070,
-            Some(1_060),
-            CLAIM_ACTION,
-        ),
+        !unit_service.should_warn_repeat_failure(synthetic_waiter, 1_070, Some(1_060),),
         "t=+70s must remain suppressed after the t=+60s warning"
     );
     assert!(
-        unit_service
-            .should_warn_repeat_failure(synthetic_waiter, 1_120, Some(1_070), CLAIM_ACTION,),
+        unit_service.should_warn_repeat_failure(synthetic_waiter, 1_120, Some(1_070)),
         "true 60s rate limit must warn again at t=+120s"
     );
 
@@ -534,56 +523,22 @@ async fn claim_next_repeat_failure_warning_is_true_rate_limit() {
     // and anchors at the persisted stamp so the next warning fires at +60s.
     let restarted_waiter = Uuid::new_v4();
     assert!(
-        !unit_service.should_warn_repeat_failure(
-            restarted_waiter,
-            2_010,
-            Some(2_000),
-            CLAIM_ACTION,
-        ),
+        !unit_service.should_warn_repeat_failure(restarted_waiter, 2_010, Some(2_000),),
         "restart 10s after persisted rotation stamp must not burst a warning"
     );
     assert!(
-        !unit_service.should_warn_repeat_failure(
-            restarted_waiter,
-            2_050,
-            Some(2_010),
-            CLAIM_ACTION,
-        ),
+        !unit_service.should_warn_repeat_failure(restarted_waiter, 2_050, Some(2_010),),
         "restart anchor must stay at persisted stamp 2_000 through t=2_050"
     );
     assert!(
-        unit_service
-            .should_warn_repeat_failure(restarted_waiter, 2_060, Some(2_050), CLAIM_ACTION,),
+        unit_service.should_warn_repeat_failure(restarted_waiter, 2_060, Some(2_050)),
         "restart anchor 2_000 must allow warning at t=2_060"
     );
 
     // Restart when persisted rotation stamp is already >= 60s old warns immediately.
     let stale_restart_waiter = Uuid::new_v4();
-    assert!(unit_service.should_warn_repeat_failure(
-        stale_restart_waiter,
-        3_060,
-        Some(3_000),
-        CLAIM_ACTION,
-    ));
-    assert!(!unit_service.should_warn_repeat_failure(
-        stale_restart_waiter,
-        3_070,
-        Some(3_060),
-        CLAIM_ACTION,
-    ));
-
-    // Failure-kind change tracking: audits each distinct kind at most once per episode
-    // (preventing unbounded audit growth under A/B/A/B oscillation).
-    assert!(!unit_service.failure_kind_changed(synthetic_waiter, CLAIM_ACTION));
-    assert!(unit_service.failure_kind_changed(synthetic_waiter, QUARANTINE_ACTION));
-    unit_service.record_failure_warning(synthetic_waiter, 1_125, QUARANTINE_ACTION);
-    assert!(!unit_service.failure_kind_changed(synthetic_waiter, QUARANTINE_ACTION));
-    assert!(
-        !unit_service.failure_kind_changed(synthetic_waiter, CLAIM_ACTION),
-        "oscillating back to an already-audited failure kind in the same episode must not re-audit"
-    );
-    unit_service.clear_failure_episode(synthetic_waiter);
-    assert!(!unit_service.failure_kind_changed(synthetic_waiter, QUARANTINE_ACTION));
+    assert!(unit_service.should_warn_repeat_failure(stale_restart_waiter, 3_060, Some(3_000),));
+    assert!(!unit_service.should_warn_repeat_failure(stale_restart_waiter, 3_070, Some(3_060),));
 
     // 2. End-to-end claim_next state-machine check across t=0..180s (including restart).
     let guarded_service = make_guarded_service();

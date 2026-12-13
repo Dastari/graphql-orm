@@ -60,6 +60,12 @@ impl OrmAiOpenAiBackgroundReconciliationService {
         self
     }
 
+    /// Whether no read of this service can have been filtered, so that a row
+    /// it did not find does not exist.
+    pub(super) async fn filtering_excluded(&self) -> bool {
+        crate::orm_runs::recovery_filtering_excluded(&self.host_database).await
+    }
+
     /// Returns the host database handle this service was built from, for
     /// host composition.
     ///

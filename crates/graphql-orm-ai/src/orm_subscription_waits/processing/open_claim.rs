@@ -4,6 +4,7 @@ use agql_auth::PrincipalReference;
 use graphql_orm::graphql::errors::OrmPublicError;
 use uuid::Uuid;
 
+use crate::orm_runs::recovery_filtering_excluded;
 use crate::orm_subscription_waits::protected::{
     ProtectedProviderResult, ProtectedResolvedCall, ProtectedWaitRequest,
 };
@@ -46,6 +47,19 @@ pub(in crate::orm_subscription_waits) struct OpenedWait {
 }
 
 impl OrmAiSubscriptionWaitService {
+    /// The error for a linked row of a claimed wait that was not found.
+    ///
+    /// Only a row that is certainly gone is a refusal, which closes the wait.
+    /// A row that a policy may be hiding is an operational failure: the claim
+    /// lapses and the wait stays open.
+    async fn missing_wait_row(&self) -> AiError {
+        if recovery_filtering_excluded(self.database()).await {
+            AiError::NotFound
+        } else {
+            AiError::PersistenceFailed
+        }
+    }
+
     pub(super) async fn open_claim(
         &self,
         claim: &AiSubscriptionWaitClaim,
@@ -66,32 +80,44 @@ impl OrmAiSubscriptionWaitService {
         {
             return Err(AiError::Conflict);
         }
-        let session = AiSessionRecord::find_by_id(self.custody_database(), &waiter.session_id)
+        let Some(session) =
+            AiSessionRecord::find_by_id(self.custody_database(), &waiter.session_id)
+                .await
+                .map_err(|error| map_orm(OrmPublicError::from(error)))?
+        else {
+            return Err(self.missing_wait_row().await);
+        };
+        let Some(run) = AiRunRecord::find_by_id(self.custody_database(), &waiter.run_id)
             .await
             .map_err(|error| map_orm(OrmPublicError::from(error)))?
-            .ok_or(AiError::NotFound)?;
-        let run = AiRunRecord::find_by_id(self.custody_database(), &waiter.run_id)
-            .await
-            .map_err(|error| map_orm(OrmPublicError::from(error)))?
-            .ok_or(AiError::NotFound)?;
-        let call = AiToolCallRecord::find_by_id(self.custody_database(), &waiter.tool_call_id)
-            .await
-            .map_err(|error| map_orm(OrmPublicError::from(error)))?
-            .ok_or(AiError::NotFound)?;
-        let source_checkpoint = AiRunCheckpointRecord::find_by_id(
+        else {
+            return Err(self.missing_wait_row().await);
+        };
+        let Some(call) =
+            AiToolCallRecord::find_by_id(self.custody_database(), &waiter.tool_call_id)
+                .await
+                .map_err(|error| map_orm(OrmPublicError::from(error)))?
+        else {
+            return Err(self.missing_wait_row().await);
+        };
+        let Some(source_checkpoint) = AiRunCheckpointRecord::find_by_id(
             self.custody_database(),
             &waiter.source_checkpoint_id,
         )
         .await
         .map_err(|error| map_orm(OrmPublicError::from(error)))?
-        .ok_or(AiError::NotFound)?;
-        let parked_checkpoint = AiRunCheckpointRecord::find_by_id(
+        else {
+            return Err(self.missing_wait_row().await);
+        };
+        let Some(parked_checkpoint) = AiRunCheckpointRecord::find_by_id(
             self.custody_database(),
             &waiter.parked_checkpoint_id,
         )
         .await
         .map_err(|error| map_orm(OrmPublicError::from(error)))?
-        .ok_or(AiError::NotFound)?;
+        else {
+            return Err(self.missing_wait_row().await);
+        };
         if run.session_id != waiter.session_id
             || run.state != AiRunState::WaitingSubscription.as_str()
             || run.attempt_id.is_some()

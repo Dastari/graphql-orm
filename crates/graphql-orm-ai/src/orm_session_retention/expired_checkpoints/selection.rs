@@ -13,7 +13,7 @@ use super::super::validation::run_state_is_retention_closed;
 use super::context::ExpiredCheckpointLimits;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::persistence::{
-    AiRunCheckpointRecordOrderByInput, AiRunCheckpointRecordWhereInput,
+    AiRunCheckpointRecordOrderField, AiRunCheckpointRecordWhereInput,
     AiRunCheckpointRetentionProjection, AiRunRecord, AiRunRecordWhereInput,
 };
 use crate::{AiOrmBackend, AiRunState};
@@ -174,10 +174,13 @@ async fn collect_eligible_checkpoints(
             }),
             ..Default::default()
         })
-        .order_by(AiRunCheckpointRecordOrderByInput {
-            created_at: Some(OrderDirection::Asc),
-            id: Some(OrderDirection::Asc),
-        })
+        .order_by_fields([
+            (
+                AiRunCheckpointRecordOrderField::CreatedAt,
+                OrderDirection::Asc,
+            ),
+            (AiRunCheckpointRecordOrderField::Id, OrderDirection::Asc),
+        ])
         .internal_limit(limits.checkpoint_scan_limit)
         .fetch_all()
         .await

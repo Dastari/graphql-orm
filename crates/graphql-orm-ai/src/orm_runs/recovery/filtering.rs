@@ -81,12 +81,19 @@ const LINKED_ROW_NOT_VISIBLE: &str = "AI run recovery could not read a linked ro
 
 /// A linked row recovery could not read, or a check that needs a complete
 /// set of rows failed. Durable only when `filtering_excluded`.
-pub(super) fn missing_linked_row(filtering_excluded: bool) -> OrmPublicError {
+pub(crate) fn missing_linked_row(filtering_excluded: bool) -> OrmPublicError {
     if filtering_excluded {
         recovery_state_invalid()
     } else {
         OrmPublicError::with_message(OrmErrorCode::ServiceUnavailable, LINKED_ROW_NOT_VISIBLE)
     }
+}
+
+/// Whether `error` reports a linked row that was not found while it may still
+/// exist. A worker that has not decided yet whether reads can be filtered
+/// decides it on the first such error and repeats its transaction.
+pub(crate) fn is_linked_row_not_visible(error: &OrmPublicError) -> bool {
+    error.code == OrmErrorCode::ServiceUnavailable && error.message == LINKED_ROW_NOT_VISIBLE
 }
 
 pub(super) fn is_recovery_state_invalid(error: &OrmPublicError) -> bool {

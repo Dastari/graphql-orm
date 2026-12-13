@@ -5,6 +5,7 @@ use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionMode};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use super::failure_episodes::ClaimFailureKind;
 use crate::AiError;
 use crate::orm_runs::retry_transaction;
 use crate::orm_subscription_waits::service::OrmAiSubscriptionWaitService;
@@ -32,22 +33,20 @@ pub(super) struct FailedWaiterCandidate {
     pub(super) observed_state: String,
     pub(super) worker_id: String,
     pub(super) now: OffsetDateTime,
-    pub(super) audit_action: &'static str,
-    pub(super) reason_code: &'static str,
-    pub(super) audit_on_kind_change: bool,
+    pub(super) kind: ClaimFailureKind,
 }
 
 impl OrmAiSubscriptionWaitService {
     /// Rotates a failed candidate behind peers by bumping its `row_version` and
     /// `updated_at` and stamping `claim_expires_at` to `now` on the unowned
-    /// `waiting` row (never a live claim lease). Writes a durable audit row on
-    /// the first transition into the rotated failing state or when
-    /// `failed.audit_on_kind_change` signals a best-effort, per-instance
-    /// mid-episode failure-kind change (capped to at most one audit row per
-    /// distinct failure kind per episode on a given service instance; kind
-    /// changes across separate worker processes, restarts, or after in-memory
-    /// state eviction are not re-audited). Repeat failures of an
-    /// already-audited kind avoid inserting additional audit rows.
+    /// `waiting` row (never a live claim lease).
+    ///
+    /// Writes one durable audit row the first time each [`ClaimFailureKind`]
+    /// occurs in a failure episode. The kinds already audited are kept on the
+    /// waiter row and updated by the same compare-and-swap, so the bound holds
+    /// across workers, restarts and lost races. An episode is open while a
+    /// `waiting` row carries a stamp; claiming, releasing or closing the
+    /// waiter clears the stamp, so the next failure opens a new episode.
     pub(super) async fn record_candidate_failure_and_rotate(
         &self,
         failed: FailedWaiterCandidate,
@@ -78,8 +77,12 @@ impl OrmAiSubscriptionWaitService {
                         let previous_rotation_stamp = (current.state == "waiting")
                             .then_some(current.claim_expires_at)
                             .flatten();
-                        let should_audit =
-                            previous_rotation_stamp.is_none() || failed.audit_on_kind_change;
+                        let audited_kinds = match previous_rotation_stamp {
+                            Some(_) => current.claim_failure_kinds,
+                            None => 0,
+                        };
+                        let kind_bit = failed.kind.audit_bit();
+                        let should_audit = audited_kinds & kind_bit == 0;
                         let updated = tx
                             .compare_and_swap::<AiSubscriptionWaiterRecord>(
                                 &failed.waiter_id,
@@ -89,6 +92,7 @@ impl OrmAiSubscriptionWaitService {
                                     state: Some("waiting".to_owned()),
                                     claim_owner: Some(None),
                                     claim_expires_at: Some(Some(now_unix)),
+                                    claim_failure_kinds: Some(audited_kinds | kind_bit),
                                     ..Default::default()
                                 },
                             )
@@ -101,11 +105,11 @@ impl OrmAiSubscriptionWaitService {
                             tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
                                 actor_principal_kind: "ai_worker".to_owned(),
                                 actor_subject: failed.worker_id,
-                                action: failed.audit_action.to_owned(),
+                                action: failed.kind.audit_action().to_owned(),
                                 resource_kind: "ai_subscription_waiter".to_owned(),
                                 resource_reference: failed.waiter_id.to_string(),
                                 outcome: "failed".to_owned(),
-                                reason_code: failed.reason_code.to_owned(),
+                                reason_code: failed.kind.reason_code().to_owned(),
                                 correlation_id: failed.run_id.to_string(),
                                 causation_id: Some(failed.waiter_id.to_string()),
                                 policy_version: None,

@@ -12,5 +12,8 @@ pub(crate) use metadata::{
     PROVIDER_SESSION_REBOUND_EVENT, PROVIDER_SESSION_RESET_EVENT, open_metadata_only_event,
     open_terminal_event_metadata, provider_session_event_metadata,
 };
-pub(super) use terminal::terminal_event_session;
-pub(crate) use terminal::{append_attempt_outcome, append_terminal_run_event};
+#[cfg(feature = "provider-openai-core")]
+pub(crate) use terminal::session_accepts_terminal_event;
+pub(crate) use terminal::{
+    append_attempt_outcome, append_terminal_run_event, terminal_event_session,
+};
