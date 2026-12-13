@@ -19,7 +19,7 @@ use std::{
     panic::AssertUnwindSafe,
     sync::{
         Arc, Mutex, PoisonError, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
@@ -34,7 +34,6 @@ use hive_router::{
         },
         validation::utils::ValidationError,
     },
-    query_planner::planner::plan_nodes::QueryPlan,
     tokio::{sync::Notify, time},
 };
 use serde::Serialize;
@@ -54,16 +53,6 @@ const ALLOCATION: usize = 16;
 
 /// Bookkeeping that a cache keeps for each entry.
 const ENTRY: usize = 512;
-
-/// Number of lock-free slots tracking when cached query plans were last used.
-const PLAN_TOUCH_SLOTS: usize = 4096;
-
-/// Plan cache misses after which an unused plan has the same eviction weight
-/// as entries without recency tracking.
-const MAX_PLAN_AGE: u64 = 31;
-
-/// Eviction weight applied to cold plans and entries from other caches.
-const COLD_WEIGHT: u64 = MAX_PLAN_AGE + 1;
 
 type ParsedDocument = Document<'static, String>;
 
@@ -106,8 +95,6 @@ pub(crate) struct CacheMemory {
     documents: Mutex<Vec<NewDocument>>,
     missed: Notify,
     used: AtomicBool,
-    plan_epoch: AtomicU64,
-    plan_touches: Box<[AtomicU64]>,
     latest: Mutex<CacheMemorySnapshot>,
     #[cfg(test)]
     panic_next_round: AtomicBool,
@@ -126,8 +113,6 @@ impl CacheMemory {
             documents: Mutex::default(),
             missed: Notify::new(),
             used: AtomicBool::new(false),
-            plan_epoch: AtomicU64::new(1),
-            plan_touches: (0..PLAN_TOUCH_SLOTS).map(|_| AtomicU64::new(0)).collect(),
             latest: Mutex::default(),
             #[cfg(test)]
             panic_next_round: AtomicBool::new(false),
@@ -147,26 +132,9 @@ impl CacheMemory {
         self.missed.notify_one();
     }
 
-    /// Records that Hive served or built a cached query plan.
-    ///
-    /// Warm hits take no lock and avoid atomic writes while no new plans enter
-    /// the cache, because `plan_epoch` advances only on plan cache misses.
-    pub(crate) fn plan_used(&self, plan: &QueryPlan, miss: bool) {
-        let index = plan_touch_index(std::ptr::from_ref(plan).addr());
-        if miss {
-            let epoch = self
-                .plan_epoch
-                .fetch_add(1, Ordering::Relaxed)
-                .wrapping_add(1);
-            self.plan_touches[index].store(epoch, Ordering::Relaxed);
-            self.missed.notify_one();
-        } else {
-            let epoch = self.plan_epoch.load(Ordering::Relaxed);
-            let slot = &self.plan_touches[index];
-            if slot.load(Ordering::Relaxed) != epoch {
-                slot.store(epoch, Ordering::Relaxed);
-            }
-        }
+    /// Records that Hive has just planned and cached an operation.
+    pub(crate) fn operation_planned(&self) {
+        self.missed.notify_one();
     }
 
     /// Records that an operation reached normalization, whose cache misses no
@@ -211,6 +179,14 @@ impl CacheMemory {
     }
 
     fn ingest_parsed_documents(&self, known: &mut Sizes) {
+        self.ingest_parsed_documents_with(known, parsed_bytes);
+    }
+
+    fn ingest_parsed_documents_with(
+        &self,
+        known: &mut Sizes,
+        mut measure: impl FnMut(&ParsedDocument, usize) -> usize,
+    ) {
         let new_documents = std::mem::take(
             &mut *self
                 .documents
@@ -221,7 +197,7 @@ impl CacheMemory {
             if let Some(document) = new.document.upgrade()
                 && let Some(bytes) =
                     crate::containment::contain_now("operation cache accounting", || {
-                        parsed_bytes(&document, new.source_bytes)
+                        measure(&document, new.source_bytes)
                     })
             {
                 known.insert(Slot::Parsed(new.key), Some(bytes));
@@ -297,21 +273,17 @@ impl CacheMemory {
             !self.panic_next_round.swap(false, Ordering::AcqRel),
             "synthetic cache accounting failure"
         );
-        let plan_epoch = self.plan_epoch.load(Ordering::Relaxed);
-        let mut plan_recency = HashMap::new();
         for (runtime, validated, normalized, planned) in &runtimes {
             let runtime = *runtime;
-            let mut measure = |slot, measured: &dyn Fn() -> usize| {
-                let size = known.get(&slot).copied().flatten().unwrap_or_else(measured);
-                live.insert(slot, Some(size));
-            };
             for (key, errors) in validated.iter() {
                 let slot = Slot::Validated { runtime, key: *key };
-                measure(slot, &|| validated_bytes(&errors));
+                measure_slot(known, &mut live, &mut unreported, slot, || {
+                    validated_bytes(&errors)
+                });
             }
             for (key, operation) in normalized.iter() {
                 let slot = Slot::Normalized { runtime, key: *key };
-                measure(slot, &|| {
+                measure_slot(known, &mut live, &mut unreported, slot, || {
                     let introspection = operation.operation_for_introspection.as_deref();
                     structure_bytes(&*operation.operation_for_plan)
                         + introspection.map_or(0, structure_bytes)
@@ -320,13 +292,13 @@ impl CacheMemory {
             }
             for (key, operation) in planned.iter() {
                 let slot = Slot::Planned { runtime, key: *key };
-                measure(slot, &|| structure_bytes(&*operation.plan));
-                let index = plan_touch_index(std::ptr::from_ref(&*operation.plan).addr());
-                plan_recency.insert(slot, self.plan_touches[index].load(Ordering::Relaxed));
+                measure_slot(known, &mut live, &mut unreported, slot, || {
+                    structure_bytes(&*operation.plan)
+                });
             }
         }
 
-        let (removed, retained) = over_budget(&live, &plan_recency, plan_epoch, self.budget);
+        let (removed, retained) = over_budget(&live, self.budget);
         let removed = [unreported, removed].concat();
         for slot in &removed {
             live.remove(slot);
@@ -383,43 +355,30 @@ fn parse_cache_key(query: &Option<String>) -> u64 {
     hasher.finish()
 }
 
-/// Maps the address of a cached `QueryPlan` to a fixed-size touch slot.
-fn plan_touch_index(addr: usize) -> usize {
-    let mut x = addr as u64;
-    x ^= x >> 33;
-    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
-    x ^= x >> 33;
-    (x as usize) & (PLAN_TOUCH_SLOTS - 1)
-}
-
-/// Eviction priority for one cached entry. Higher scores are removed first.
-/// Recently used query plans get a smaller weight (down to `1`), while cold
-/// plans and entries from other caches share `COLD_WEIGHT`.
-fn eviction_score(
+/// Reuses a known size for `slot` or measures it behind panic containment.
+/// An entry whose measurement panics is queued for removal so it cannot stay
+/// outside the budget or break later rounds.
+fn measure_slot(
+    known: &Sizes,
+    live: &mut Sizes,
+    unmeasurable: &mut Vec<Slot>,
     slot: Slot,
-    size: usize,
-    plan_recency: &HashMap<Slot, u64>,
-    plan_epoch: u64,
-) -> u128 {
-    let weight = match slot {
-        Slot::Planned { .. } => match plan_recency.get(&slot).copied().unwrap_or(0) {
-            0 => COLD_WEIGHT,
-            last_used => plan_epoch.saturating_sub(last_used).min(MAX_PLAN_AGE) + 1,
-        },
-        Slot::Parsed(_) | Slot::Validated { .. } | Slot::Normalized { .. } => COLD_WEIGHT,
-    };
-    (size as u128) * (weight as u128)
+    measure: impl FnOnce() -> usize,
+) {
+    if let Some(size) = known.get(&slot).copied().flatten() {
+        live.insert(slot, Some(size));
+    } else if let Some(size) =
+        crate::containment::contain_now("operation cache accounting", measure)
+    {
+        live.insert(slot, Some(size));
+    } else {
+        unmeasurable.push(slot);
+    }
 }
 
-/// Picks the entries to remove, considering recency for query plans as well as
-/// size, and returns the bytes that remain. Removal goes a quarter below the
-/// budget, so it does not run for each miss.
-fn over_budget(
-    sizes: &Sizes,
-    plan_recency: &HashMap<Slot, u64>,
-    plan_epoch: u64,
-    budget: usize,
-) -> (Vec<Slot>, usize) {
+/// Picks the entries to remove, largest first, and the bytes that remain.
+/// Removal goes a quarter below the budget, so it does not run for each miss.
+fn over_budget(sizes: &Sizes, budget: usize) -> (Vec<Slot>, usize) {
     let mut entries = sizes
         .iter()
         .filter_map(|(slot, size)| size.map(|size| (size, *slot)))
@@ -428,11 +387,7 @@ fn over_budget(
     if retained <= budget {
         return (Vec::new(), retained);
     }
-    entries.sort_unstable_by(|(size_a, slot_a), (size_b, slot_b)| {
-        let score_a = eviction_score(*slot_a, *size_a, plan_recency, plan_epoch);
-        let score_b = eviction_score(*slot_b, *size_b, plan_recency, plan_epoch);
-        score_b.cmp(&score_a).then_with(|| size_b.cmp(size_a))
-    });
+    entries.sort_unstable_by_key(|(size, _)| std::cmp::Reverse(*size));
     let target = budget / 4 * 3;
     let removed = entries
         .into_iter()
@@ -724,52 +679,54 @@ mod tests {
     }
 
     #[test]
-    fn over_budget_prefers_evicting_cold_plans_over_a_recently_used_larger_plan() {
-        let hot = Slot::Planned { runtime: 1, key: 1 };
-        let cold_a = Slot::Planned { runtime: 1, key: 2 };
-        let cold_b = Slot::Planned { runtime: 1, key: 3 };
-        let tiny_old = Slot::Planned { runtime: 1, key: 4 };
-        let sizes = Sizes::from([
-            (hot, Some(200_000)),
-            (cold_a, Some(100_000)),
-            (cold_b, Some(100_000)),
-            (tiny_old, Some(1_000)),
-        ]);
-        let epoch = 40;
-        let recency = HashMap::from([
-            (hot, epoch),
-            (cold_a, epoch - 20),
-            (cold_b, epoch - 15),
-            (tiny_old, 1),
-        ]);
-        let budget = 350_000;
-        let (removed, retained) = over_budget(&sizes, &recency, epoch, budget);
-        assert!(retained <= budget / 4 * 3, "retained={retained}");
+    fn ingest_parsed_documents_contains_a_panic_and_keeps_other_documents() {
+        let cache_memory = CacheMemory::default();
+        let existing_query = Some("query Existing { hello }".to_owned());
+        let bad_query = Some("query Panicking { hello }".to_owned());
+        let good_query = Some("query Healthy { hello }".to_owned());
+        let bad_doc = Arc::new(parse_operation(bad_query.as_deref().unwrap()));
+        let good_doc = Arc::new(parse_operation(good_query.as_deref().unwrap()));
+        let existing_key = parse_cache_key(&existing_query);
+        let bad_key = parse_cache_key(&bad_query);
+        let good_key = parse_cache_key(&good_query);
+
+        cache_memory.document_parsed(&bad_query, &bad_doc);
+        cache_memory.document_parsed(&good_query, &good_doc);
+
+        let mut sizes = Sizes::from([(Slot::Parsed(existing_key), Some(1_024))]);
+        let bad_ptr = Arc::as_ptr(&bad_doc);
+        cache_memory.ingest_parsed_documents_with(&mut sizes, |doc, source_bytes| {
+            assert!(
+                !std::ptr::eq(doc, bad_ptr),
+                "synthetic single-document measurement failure"
+            );
+            parsed_bytes(doc, source_bytes)
+        });
+
+        assert_eq!(sizes.get(&Slot::Parsed(existing_key)), Some(&Some(1_024)));
+        assert!(!sizes.contains_key(&Slot::Parsed(bad_key)));
         assert!(
-            !removed.contains(&hot),
-            "recently used larger plan must be kept ahead of cold plans: {removed:?}"
+            matches!(sizes.get(&Slot::Parsed(good_key)), Some(Some(bytes)) if *bytes > 0),
+            "other parsed documents must still be measured after one panics: {sizes:?}"
         );
-        assert!(
-            !removed.contains(&tiny_old),
-            "tiny old plan must not be evicted ahead of much larger cold plans: {removed:?}"
-        );
-        assert!(removed.contains(&cold_a) && removed.contains(&cold_b));
     }
 
     #[test]
-    fn over_budget_still_enforces_the_budget_when_every_plan_is_recent() {
-        let epoch = 10;
-        let mut sizes = Sizes::new();
-        let mut recency = HashMap::new();
-        for key in 1..=10 {
-            let slot = Slot::Planned { runtime: 1, key };
-            sizes.insert(slot, Some(100_000));
-            recency.insert(slot, epoch);
-        }
-        let budget = 500_000;
-        let (removed, retained) = over_budget(&sizes, &recency, epoch, budget);
-        assert!(retained <= budget / 4 * 3, "retained={retained}");
-        assert!(!removed.is_empty());
+    fn measure_slot_contains_a_panic_and_marks_only_that_entry_for_removal() {
+        let known = Sizes::new();
+        let mut live = Sizes::new();
+        let mut unmeasurable = Vec::new();
+        let failing = Slot::Planned { runtime: 1, key: 1 };
+        let healthy = Slot::Planned { runtime: 1, key: 2 };
+
+        measure_slot(&known, &mut live, &mut unmeasurable, failing, || {
+            panic!("synthetic entry measurement failure");
+        });
+        measure_slot(&known, &mut live, &mut unmeasurable, healthy, || 4_096);
+
+        assert_eq!(unmeasurable, vec![failing]);
+        assert!(!live.contains_key(&failing));
+        assert_eq!(live.get(&healthy), Some(&Some(4_096)));
     }
 
     #[test]

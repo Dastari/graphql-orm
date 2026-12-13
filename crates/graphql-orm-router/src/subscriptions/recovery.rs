@@ -31,9 +31,14 @@ pub(super) const VANISHED_OPERATION_CHECK: Duration = if cfg!(test) {
 
 /// How often a connection replaces its private transport before closing, so
 /// that a client whose connection keeps failing connects again under the
-/// limits for new connections. The count resets after one `idle_timeout`
-/// (60 seconds by default) without a failure.
+/// limits for new connections. Each quiet period of at least
+/// [`MIN_REPLACEMENT_RECOVERY_PERIOD`] (or `idle_timeout`, whichever is longer)
+/// without a failure restores one replacement.
 const MAX_REPLACEMENTS: u32 = 3;
+
+/// Lower limit on the failure-free period that restores one private-transport
+/// replacement, so a short `idle_timeout` does not weaken the limit.
+const MIN_REPLACEMENT_RECOVERY_PERIOD: Duration = Duration::from_secs(60);
 
 /// Lives as long as Hive works on one operation.
 pub(crate) type OperationLife = std::sync::Weak<RequestIdentifiers>;
@@ -50,7 +55,7 @@ pub(super) struct Recovery {
     probe: Option<Probe>,
     /// The last operation sent over an earlier private connection.
     replaced_after: u64,
-    /// How many private connections were replaced since the last quiet period.
+    /// Replacements currently charged against [`MAX_REPLACEMENTS`].
     replacements: u32,
     /// When the most recent private connection was replaced.
     last_replacement: Option<tokio::time::Instant>,
@@ -260,16 +265,17 @@ pub(super) async fn replace_private_connection(
         let mut state = state.borrow_mut();
         let given = state.next_operation;
         let now = tokio::time::Instant::now();
-        let reset_after = state.gateway.config.idle_timeout;
-        let replacements = if state
+        let period = state
+            .gateway
+            .config
+            .idle_timeout
+            .max(MIN_REPLACEMENT_RECOVERY_PERIOD);
+        let elapsed = state
             .recovery
             .last_replacement
-            .is_some_and(|last| now.saturating_duration_since(last) >= reset_after)
-        {
-            0
-        } else {
-            state.recovery.replacements
-        };
+            .map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+        let recovered = u32::try_from(elapsed.as_nanos() / period.as_nanos()).unwrap_or(u32::MAX);
+        let replacements = state.recovery.replacements.saturating_sub(recovered);
         if state.phase != ConnectionPhase::Ready
             || given == state.recovery.replaced_after
             || replacements >= MAX_REPLACEMENTS

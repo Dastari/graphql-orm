@@ -70,13 +70,21 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.331.0**; **`graphql-orm-macros` 0.331.0**; `graphql-orm-operation-catalog` 0.24.0; **`graphql-orm-storage` 0.35.1**; **`graphql-orm-backup` 0.45.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.411.1**; **`graphql-orm-ai-harnesses` 0.9.1**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.3**.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.331.0; `graphql-orm-macros` 0.331.0; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.1; `graphql-orm-backup` 0.45.1; `graphql-orm-ai-tool-profiles` 0.53.0; `graphql-orm-ai` 0.411.1; `graphql-orm-ai-harnesses` 0.9.1; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.4**.
 
-- **No action** (router 0.37.4, #1551). Resets the WebSocket private-transport
-  replacement limit after one `idleTimeoutMs` without failures, considers
-  recency alongside size when evicting cached query plans, and preserves
-  parsed-document sizes across contained cache-accounting panics.
+- **No action** (router 0.37.4, #1551). Restores one WebSocket private-transport
+  replacement for each failure-free period of at least 60 seconds (or
+  `idleTimeoutMs`, whichever is longer), preserves safely measured
+  parsed-document sizes across contained cache-accounting panics, and removes
+  any single cache entry whose size measurement panics.
   [Migration](../../crates/graphql-orm-router/MIGRATION.md#0373-to-0374-router-cache-and-panic-containment-follow-ups-1551)
+
+### workspace-2026.12.13.4
+
+Commit `220a96f6179e` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.13.4)
+
+Packages (changed in bold): **`graphql-orm` 0.331.0**; **`graphql-orm-macros` 0.331.0**; `graphql-orm-operation-catalog` 0.24.0; **`graphql-orm-storage` 0.35.1**; **`graphql-orm-backup` 0.45.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.411.1**; **`graphql-orm-ai-harnesses` 0.9.1**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.3**.
+
 - **Action needed** (ORM/macros 0.331.0, #1522) on SQLite: a read of `NULL` in a
   non-`Option` field fails with an error naming the column instead of returning a
   default value. Find the columns with `validate_against_entities`, then backfill the

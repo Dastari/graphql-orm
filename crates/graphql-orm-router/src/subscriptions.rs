@@ -3013,52 +3013,136 @@ mod tests {
     }
 
     #[ntex::test]
-    async fn private_connection_replacement_limit_resets_after_idle_timeout_without_failures() {
+    async fn private_connection_replacement_limit_recovers_one_per_quiet_period() {
         hive_router::tokio::time::pause();
-        let gateway = test_gateway();
-        let reset_after = gateway.config.idle_timeout;
-        let state = operation_test_state(gateway);
-        state.borrow_mut().recovery.bearer = Some("bearer-token".to_owned());
-        let (client_io, _server_io) = hive_router::ntex::io::testing::IoTest::create();
-        let io = hive_router::ntex::io::Io::new(client_io, SharedCfg::default());
-        let sink = PublicWsSink::new(io.get_ref(), ntex_ws::Codec::new());
 
-        let attempt = |operation: u64| {
-            let sink = sink.clone();
-            let state = state.clone();
-            async move {
-                state.borrow_mut().next_operation = operation;
-                assert!(!replace_private_connection(&sink, &state).await);
-                state.borrow_mut().recovery.acknowledged.take().is_some()
-            }
+        let gateway_with_idle = |idle_timeout: Duration| {
+            SubscriptionGateway::new(
+                SubscriptionConfig::default().with_idle_timeout(idle_timeout),
+                Arc::new(UnusedAuthentication),
+                InternalSubscriptionEndpoint::generate().unwrap(),
+                "127.0.0.1:12345".parse().unwrap(),
+                Arc::new(RouterMetrics::default()),
+                None,
+                false,
+                DocumentLimits::default(),
+                None,
+            )
         };
 
-        // Failures spaced closer than `idle_timeout` still exhaust the limit
-        // even when the span from the first failure exceeds `idle_timeout`.
-        assert!(attempt(1).await);
-        hive_router::tokio::time::advance(reset_after / 2).await;
-        assert!(attempt(2).await);
-        hive_router::tokio::time::advance(reset_after / 2).await;
-        assert!(attempt(3).await);
-        hive_router::tokio::time::advance(reset_after - Duration::from_secs(1)).await;
-        assert!(
-            !attempt(4).await,
-            "a connection that keeps failing before idle_timeout must still close"
-        );
+        // Default idle_timeout (60 s): one replacement is restored for each
+        // full 60 s quiet period, not the full burst of three.
+        {
+            let gateway = test_gateway();
+            let period = gateway.config.idle_timeout;
+            let state = operation_test_state(gateway);
+            state.borrow_mut().recovery.bearer = Some("bearer-token".to_owned());
+            let (client_io, _server_io) = hive_router::ntex::io::testing::IoTest::create();
+            let io = hive_router::ntex::io::Io::new(client_io, SharedCfg::default());
+            let sink = PublicWsSink::new(io.get_ref(), ntex_ws::Codec::new());
 
-        // Once a full `idle_timeout` passes after the last failure, the limit
-        // resets for another burst of up to three replacements.
-        hive_router::tokio::time::advance(Duration::from_secs(1)).await;
-        assert!(
-            attempt(5).await,
-            "replacement limit must reset after idle_timeout without failures"
-        );
-        assert!(attempt(6).await);
-        assert!(attempt(7).await);
-        assert!(
-            !attempt(8).await,
-            "repeated failures after reset must still hit the limit"
-        );
+            let attempt = |operation: u64| {
+                let sink = sink.clone();
+                let state = state.clone();
+                async move {
+                    state.borrow_mut().next_operation = operation;
+                    assert!(!replace_private_connection(&sink, &state).await);
+                    state.borrow_mut().recovery.acknowledged.take().is_some()
+                }
+            };
+
+            // Failures spaced closer than the period still exhaust the limit
+            // even when the span from the first failure exceeds the period.
+            assert!(attempt(1).await);
+            hive_router::tokio::time::advance(period / 2).await;
+            assert!(attempt(2).await);
+            hive_router::tokio::time::advance(period / 2).await;
+            assert!(attempt(3).await);
+            hive_router::tokio::time::advance(period - Duration::from_secs(1)).await;
+            assert!(
+                !attempt(4).await,
+                "a connection that keeps failing before a full quiet period must still close"
+            );
+
+            // Completing one quiet period restores exactly one replacement.
+            hive_router::tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(
+                attempt(5).await,
+                "one quiet period must restore one replacement"
+            );
+            assert!(
+                !attempt(6).await,
+                "a single quiet period must not restore more than one replacement"
+            );
+
+            // Two quiet periods restore two replacements.
+            hive_router::tokio::time::advance(period * 2).await;
+            assert!(attempt(7).await);
+            assert!(attempt(8).await);
+            assert!(
+                !attempt(9).await,
+                "two quiet periods must restore exactly two replacements"
+            );
+        }
+
+        // A short idle_timeout is clamped to the 60-second lower limit.
+        {
+            let state = operation_test_state(gateway_with_idle(Duration::from_secs(5)));
+            state.borrow_mut().recovery.bearer = Some("bearer-token".to_owned());
+            let (client_io, _server_io) = hive_router::ntex::io::testing::IoTest::create();
+            let io = hive_router::ntex::io::Io::new(client_io, SharedCfg::default());
+            let sink = PublicWsSink::new(io.get_ref(), ntex_ws::Codec::new());
+            for op in 1..=3 {
+                state.borrow_mut().next_operation = op;
+                assert!(!replace_private_connection(&sink, &state).await);
+                assert!(state.borrow_mut().recovery.acknowledged.take().is_some());
+            }
+            hive_router::tokio::time::advance(Duration::from_secs(10)).await;
+            state.borrow_mut().next_operation = 4;
+            assert!(!replace_private_connection(&sink, &state).await);
+            assert!(
+                state.borrow_mut().recovery.acknowledged.take().is_none(),
+                "a short idle_timeout must not shorten the recovery period below 60 seconds"
+            );
+            hive_router::tokio::time::advance(Duration::from_secs(50)).await;
+            state.borrow_mut().next_operation = 5;
+            assert!(!replace_private_connection(&sink, &state).await);
+            assert!(
+                state.borrow_mut().recovery.acknowledged.take().is_some(),
+                "60 quiet seconds must restore one replacement"
+            );
+            state.borrow_mut().next_operation = 6;
+            assert!(!replace_private_connection(&sink, &state).await);
+            assert!(state.borrow_mut().recovery.acknowledged.take().is_none());
+        }
+
+        // A longer idle_timeout requires the full configured idle_timeout.
+        {
+            let state = operation_test_state(gateway_with_idle(Duration::from_secs(120)));
+            state.borrow_mut().recovery.bearer = Some("bearer-token".to_owned());
+            let (client_io, _server_io) = hive_router::ntex::io::testing::IoTest::create();
+            let io = hive_router::ntex::io::Io::new(client_io, SharedCfg::default());
+            let sink = PublicWsSink::new(io.get_ref(), ntex_ws::Codec::new());
+            for op in 1..=3 {
+                state.borrow_mut().next_operation = op;
+                assert!(!replace_private_connection(&sink, &state).await);
+                assert!(state.borrow_mut().recovery.acknowledged.take().is_some());
+            }
+            hive_router::tokio::time::advance(Duration::from_secs(60)).await;
+            state.borrow_mut().next_operation = 4;
+            assert!(!replace_private_connection(&sink, &state).await);
+            assert!(
+                state.borrow_mut().recovery.acknowledged.take().is_none(),
+                "a longer idle_timeout must still wait the full idle_timeout"
+            );
+            hive_router::tokio::time::advance(Duration::from_secs(60)).await;
+            state.borrow_mut().next_operation = 5;
+            assert!(!replace_private_connection(&sink, &state).await);
+            assert!(
+                state.borrow_mut().recovery.acknowledged.take().is_some(),
+                "120 quiet seconds must restore one replacement"
+            );
+        }
     }
 
     #[ntex::test]

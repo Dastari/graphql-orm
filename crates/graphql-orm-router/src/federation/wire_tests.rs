@@ -196,8 +196,6 @@ async fn run_wire_app() {
                             "panics": latest.panics,
                             "parse_hits": PARSE_HITS.load(Ordering::Acquire),
                             "parse_misses": PARSE_MISSES.load(Ordering::Acquire),
-                            "plan_hits": PLAN_HITS.load(Ordering::Acquire),
-                            "plan_misses": PLAN_MISSES.load(Ordering::Acquire),
                         });
                         async move { web::HttpResponse::Ok().json(&report) }
                     }),
@@ -240,8 +238,6 @@ static PRIVATE: std::sync::OnceLock<(InternalSubscriptionEndpoint, Arc<CacheMemo
     std::sync::OnceLock::new();
 static PARSE_HITS: AtomicUsize = AtomicUsize::new(0);
 static PARSE_MISSES: AtomicUsize = AtomicUsize::new(0);
-static PLAN_HITS: AtomicUsize = AtomicUsize::new(0);
-static PLAN_MISSES: AtomicUsize = AtomicUsize::new(0);
 
 struct WireProofPlugin {
     store: GraphStore,
@@ -362,20 +358,7 @@ impl RouterPlugin for WireProofPlugin {
     ) -> OnQueryPlanStartHookResult<'execution> {
         let name = payload.filtered_operation_for_plan.name.as_deref();
         assert_ne!(name, Some(PANICKING_OPERATION), "synthetic failure");
-        payload.on_end(|payload| {
-            let miss = matches!(payload.cache_hint, CacheHint::Miss);
-            if miss {
-                PLAN_MISSES.fetch_add(1, Ordering::AcqRel);
-            } else {
-                PLAN_HITS.fetch_add(1, Ordering::AcqRel);
-            }
-            PRIVATE
-                .get()
-                .unwrap()
-                .1
-                .plan_used(payload.query_plan(), miss);
-            payload.proceed()
-        })
+        payload.proceed()
     }
 
     async fn on_graphql_analysis<'execution>(
@@ -842,84 +825,6 @@ fn operation_caches_stay_within_their_memory_budget() {
     }
     // The small operations were worth keeping.
     assert!(entries(&large)[0] >= OPERATIONS as u64, "{large}");
-    router.stop();
-}
-
-#[test]
-fn frequently_used_large_plan_survives_cache_budget_eviction() {
-    const BUDGET: usize = 200 * 1024;
-    const COLD_OPERATIONS: usize = 40;
-
-    let products = LoopbackSubgraph::start(SubgraphKind::Products);
-    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
-    let temp = TemporaryConfig::new();
-    let budget = BUDGET.to_string();
-    let environment = [(CACHE_BUDGET_ENV, budget.as_str())];
-    let mut router =
-        TestRouter::spawn_with_env(&temp, products.endpoint(), reviews.endpoint(), &environment);
-    router.wait_until_ready();
-    let caches = || {
-        let response = raw_http(router.address, "GET", "/caches", &[], &[]).unwrap();
-        serde_json::from_slice::<Value>(&response.body).unwrap()
-    };
-    let wait_for_round_after = |min_rounds: u64| {
-        let deadline = Instant::now() + TEST_TIMEOUT;
-        loop {
-            let current = caches();
-            if current["rounds"].as_u64().unwrap() > min_rounds {
-                return current;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "accounting round did not advance past {min_rounds}: {current}"
-            );
-            thread::sleep(Duration::from_millis(25));
-        }
-    };
-
-    // Hot has more fields than each cold operation, so pure size eviction
-    // removes Hot's plan before any cold operation's plan.
-    let hot_fields = (0..450)
-        .map(|field| format!("hot_{field}: name "))
-        .collect::<String>();
-    let hot = json!({"query": format!("query Hot {{ product(id: \"p1\") {{ {hot_fields} }} }}")});
-    router.graphql(hot.clone(), &[]);
-
-    for index in 0..COLD_OPERATIONS {
-        let fields = (0..300)
-            .map(|field| format!("cold{index}_{field}: name "))
-            .collect::<String>();
-        router.graphql(
-            json!({"query": format!("query Cold{index} {{ product(id: \"p1\") {{ {fields} }} }}")}),
-            &[],
-        );
-        // Keep Hot in active use across the cold flood.
-        if index % 4 == 3 {
-            router.graphql(hot.clone(), &[]);
-        }
-    }
-
-    // Trigger and wait for an accounting round after the final cold operation.
-    let rounds_before = caches()["rounds"].as_u64().unwrap();
-    router.graphql(hot.clone(), &[]);
-    let settled = wait_for_round_after(rounds_before);
-    let retained = settled["retained"].as_u64().unwrap() as usize;
-    assert!(retained > 0 && retained <= BUDGET, "{settled}");
-    let plan_entries = settled["entries"][3].as_u64().unwrap();
-    assert!(
-        plan_entries < (1 + COLD_OPERATIONS) as u64,
-        "plan cache must actually evict cold entries under budget: {settled}"
-    );
-
-    // Hot must hit the plan cache on every repeat use, including after the
-    // final post-flood eviction round.
-    router.graphql(hot, &[]);
-    let after = caches();
-    assert_eq!(
-        after["plan_misses"].as_u64().unwrap(),
-        (1 + COLD_OPERATIONS) as u64,
-        "frequently used large plan must never be evicted: settled={settled}, after={after}"
-    );
     router.stop();
 }
 

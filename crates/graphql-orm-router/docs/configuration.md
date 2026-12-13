@@ -593,12 +593,10 @@ The router keeps recent work for distinct operations: 1,000 parsed documents,
 Together they hold at most an estimated 512 MiB. This budget covers every graph
 the router still serves, and is not configurable.
 
-Beyond the budget the router removes entries down to three quarters of it and
-logs a warning with the number of entries removed. Eviction removes the largest
-entries first, and also considers recency for query plans so that a large
-operation in frequent use stays cached ahead of colder entries. An operation
-that was removed is still answered. It is parsed, validated and planned again
-at its next use.
+Beyond the budget the router removes the largest entries first, down to three
+quarters of it, and logs a warning with the number of entries removed. An
+operation that was removed is still answered. It is parsed, validated and
+planned again at its next use.
 
 With 1,000 distinct operations of one kind, a release build took:
 
@@ -628,7 +626,9 @@ connections, 384 process-wide connections waiting for `connection_init`, 128
 connection attempts per second with one second of burst capacity, 32
 operations per connection, downstream broadcast capacity 32, upstream buffer
 capacity 1024, 64 KiB client messages (enforced in the WebSocket frame codec),
-a 3000 ms `connection_init` deadline, a 60000 ms idle timeout (`idleTimeoutMs`),
+a 3000 ms `connection_init` deadline, a 60000 ms idle timeout (`idleTimeoutMs`,
+which with a 60-second lower limit also sets the failure-free period that
+restores one private-transport replacement),
 and a 30000 ms server keepalive `Ping` interval (`pingIntervalMs`, defaulting
 to half of `idleTimeoutMs`). After any server-initiated WebSocket `Close` frame
 the router allows a short close-handshake grace period (1 s) before shutting

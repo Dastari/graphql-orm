@@ -1396,10 +1396,9 @@ impl RouterPlugin for StaticGraphPlugin {
         payload: OnQueryPlanStartHookPayload<'execution>,
     ) -> OnQueryPlanStartHookResult<'execution> {
         payload.on_end(|payload| {
-            self.runtime.cache_memory.plan_used(
-                payload.query_plan(),
-                matches!(payload.cache_hint, CacheHint::Miss),
-            );
+            if matches!(payload.cache_hint, CacheHint::Miss) {
+                self.runtime.cache_memory.operation_planned();
+            }
             payload.proceed()
         })
     }
