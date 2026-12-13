@@ -326,7 +326,7 @@ where
         {
             let unreached = unbounded
                 .where_values(&predicate, Vec::new())
-                .render_exists()?;
+                .render_exists(Vec::new())?;
             let unreached = context
                 .fetch_read_rows(&unreached.sql, &unreached.values)
                 .await?;

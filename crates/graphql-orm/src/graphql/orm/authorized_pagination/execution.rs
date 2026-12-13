@@ -186,6 +186,19 @@ where
             .collect()
     }
 
+    fn keyset_sorts(
+        terms: &[super::super::query::ResolvedKeysetTerm],
+        backward: bool,
+    ) -> impl Iterator<Item = SortExpression> {
+        terms.iter().map(move |term| {
+            if backward {
+                term.reversed().to_sort_expression()
+            } else {
+                term.to_sort_expression()
+            }
+        })
+    }
+
     fn apply_keyset_order_terms(
         query: &mut Self,
         terms: &[super::super::query::ResolvedKeysetTerm],
@@ -193,12 +206,7 @@ where
     ) {
         query.order_clauses.clear();
         query.order_values.clear();
-        for term in terms {
-            let sort = if backward {
-                term.reversed().to_sort_expression()
-            } else {
-                term.to_sort_expression()
-            };
+        for sort in Self::keyset_sorts(terms, backward) {
             query.order_clauses.push(sort.clause);
             query.order_values.push(sort.values);
         }
@@ -260,8 +268,10 @@ where
         before: bool,
     ) -> async_graphql::Result<()> {
         if let Some(unreached) = self.unreached_nulls(terms, before)
+            // There is normally no such row, so no order leads to one: it could only
+            // make the planner walk the order's index.
             && unreached
-                .exists_with_auth(db, auth)
+                .exists_with_auth(db, auth, Vec::new())
                 .await
                 .map_err(query_error)?
         {
@@ -627,8 +637,11 @@ where
                 Self::check_repository_candidates(db, &visibility, &rows).await?;
                 !rows.is_empty()
             } else {
+                // Outward from the page: the row next to it, usually the cursor's, is
+                // the first one. Without an order the planner may scan the table.
+                let outward = Self::keyset_sorts(&resolved_terms, !backward).collect();
                 probe
-                    .exists_with_auth(db, auth)
+                    .exists_with_auth(db, auth, outward)
                     .await
                     .map_err(query_error)?
             };

@@ -129,8 +129,14 @@ values keep their previous SQL; an order that starts with one gets no such bound
    went from 4 to 57 ms and the last page from 3 to 59 ms. Other data can be worse.
    When the matches are spread evenly, the new order is the faster one.
 
-   SQL Server can choose the same kind of plan, but no read of this data took longer
-   there than on 0.327.0. A fitting index makes these reads faster there too.
+   SQL Server can choose the same kind of plan, but on this data no page took longer
+   there than on 0.327.0 as long as a row lies behind it. A fitting index makes these
+   reads faster there too.
+
+   On both, a page with a cursor and no fitting index is slower when no row that the
+   read may see is left behind it, because rows were deleted or changed since: 24 ms
+   instead of 5 ms on PostgreSQL 17, and 386 ms instead of 43 ms on SQL Server 2022 for
+   the first 15 or so runs.
 
    What to do: for each filtered keyset read on a large table, add an index on the
    columns filtered by equality followed by the keyset order, such as
@@ -190,19 +196,15 @@ could be `true` without a cursor in these cases, and is `false` now:
 An observer sees one statement less for each first page.
 
 **A page with a cursor only asks whether a row lies behind it.** The same statement
-read the first such row in order. It now reads no column and has no order:
-`SELECT 1 AS found … LIMIT 1`, with the same caller filter, row policy, cursor bound
-and auth context. The flag has the same value, with one difference: a row behind the
+read the first such row in the page's order, which is the one farthest away for a
+forward page. It is now `SELECT 1 AS found … LIMIT 1`, ordered outward from the page,
+so it normally stops at the cursor's own row. It reads no column, and has the same
+caller filter, row policy, cursor bound and auth context. The flag has the same value, with one difference: a row behind the
 page that cannot be decoded no longer fails the page. A page that returns that row
 still fails.
 
-When a row callback applies, the statement still reads the first row in order, and
-the callback has to allow it, as before.
-
-Without the order, PostgreSQL may scan the table from its start until it finds a
-row. It did so for a page near the start of a read that filters few rows out: the
-second page of 300,000 unfiltered rows took 12 ms, of 1,000,000 rows 36 ms. On
-0.327.0 the page for 300,000 rows took 97 ms.
+When a row callback applies, the statement still reads the first row in the page's
+order, and the callback has to allow it, as before.
 
 `KeysetOrderColumn::not_null()` is new. Use it in a handwritten
 `AuthorizedKeysetEntity::KEYSET_ORDER` for a column whose constraint the database

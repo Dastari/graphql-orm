@@ -2,7 +2,7 @@ use super::super::core::{DbAuthContext, SqlValue};
 use super::super::{OrmBackend, SqlxBackend};
 use super::aggregate::AggregateFunction;
 use super::entity_query::EntityQuery;
-use super::expressions::{DeleteQuery, FilterExpression, RenderedQuery};
+use super::expressions::{DeleteQuery, FilterExpression, RenderedQuery, SortExpression};
 use super::pagination::{PaginationConfig, PaginationRequest};
 use super::render::{
     SelectLock, render_aggregate_query, render_delete_query, render_select_query,
@@ -331,10 +331,12 @@ where
     }
 
     /// The statement that asks whether the filter selects any row. It names no
-    /// column of `T` in its select list and no order, so no row is decoded and the
-    /// planner may take whichever it finds first. The filter must not need in-memory
-    /// evaluation, which this statement cannot apply.
-    pub(super) fn render_exists(&self) -> crate::Result<RenderedQuery> {
+    /// column of `T` in its select list, so no row is decoded.
+    ///
+    /// `sorts` replaces the order of this query. It cannot change the answer, only
+    /// steer the planner to where a row is likely; pass none where no place is. The
+    /// filter must not need in-memory evaluation, which this statement cannot apply.
+    pub(super) fn render_exists(&self, sorts: Vec<SortExpression>) -> crate::Result<RenderedQuery> {
         if self.requires_in_memory_filtering() {
             return Err(sqlx::Error::Protocol(
                 "an existence read needs a filter that SQL can evaluate".into(),
@@ -342,7 +344,7 @@ where
         }
         let mut query = self.build_select_query()?;
         query.columns = vec!["1 AS found".to_string()];
-        query.sorts.clear();
+        query.sorts = sorts;
         query.pagination = Some(PaginationRequest {
             limit: Some(1),
             offset: 0,
@@ -350,18 +352,20 @@ where
         Ok(render_select_query(B::DIALECT, &query))
     }
 
-    /// Whether the filter selects any row, passing `auth` to the database as its
-    /// authorization context. Like [`Self::count_with_auth`] it applies no entity,
-    /// field or row read policy beyond the visibility attached to this query.
+    /// Whether the filter selects any row, as [`Self::render_exists`] asks it, passing
+    /// `auth` to the database as its authorization context. Like
+    /// [`Self::count_with_auth`] it applies no entity, field or row read policy beyond
+    /// the visibility attached to this query.
     pub(crate) async fn exists_with_auth<P>(
         &self,
         provider: &P,
         auth: Option<&DbAuthContext>,
+        sorts: Vec<SortExpression>,
     ) -> crate::Result<bool>
     where
         P: PoolProvider<B> + ?Sized,
     {
-        let rendered = self.render_exists()?;
+        let rendered = self.render_exists(sorts)?;
         let rows =
             B::fetch_rows_with_auth(provider.pool(), &rendered.sql, &rendered.values, auth).await?;
         provider.observe_read(&rendered.sql, rows.len());
