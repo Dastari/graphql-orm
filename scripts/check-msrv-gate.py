@@ -9,7 +9,8 @@ Fails closed (`run_full=true`) when:
 - any PR build job in `.github/workflows/ci.yml` (or `rust-toolchain.toml`)
   selects a different compiler than `router-msrv`'s recognized pin, uses an
   unresolved pin/input combination, overrides the toolchain in shell/env, or
-  runs Rust/build work without a resolved toolchain pin.
+  runs Rust/build work without a resolved toolchain pin. A job that calls a
+  shared lane is judged by the called workflow.
 """
 
 import argparse
@@ -18,6 +19,8 @@ from pathlib import Path
 import re
 import subprocess
 import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
 
 # Reviewed `dtolnay/rust-toolchain` commits that accept an explicit numeric
 # `toolchain:` input (unlike release-branch pins in `REVIEWED_TOOLCHAIN_REFS`,
@@ -187,7 +190,7 @@ def job_needs_resolved_toolchain(job_text, supply_chain):
     return False
 
 
-def should_run_full_msrv(ci_text, toolchain_toml_text, event_name, changed_files=None):
+def should_run_full_msrv(ci_text, toolchain_toml_text, event_name, changed_files=None, root=ROOT):
     """Return `(run_full, reason)` for the given CI workflow, event, and PR diff."""
     if event_name != "pull_request":
         return True, f"event is {event_name!r}, running full MSRV check"
@@ -230,6 +233,15 @@ def should_run_full_msrv(ci_text, toolchain_toml_text, event_name, changed_files
         if job_name == "router-msrv" or job_is_push_only(job_text):
             continue
 
+        called = supply_chain.called_workflow(job_text)
+        if called:
+            job_text = supply_chain.effective_job(root, job_text)
+            if job_text is None:
+                return True, f"{job_name} calls an unreadable workflow"
+            # The called file's workflow-level env applies to the lane too.
+            if job_selects_shell_toolchain((root / called).read_text(), supply_chain):
+                return True, f"{called} selects or overrides a Rust toolchain in shell/env"
+
         if job_selects_shell_toolchain(job_text, supply_chain):
             return True, f"{job_name} selects or overrides a Rust toolchain in shell/env"
 
@@ -271,7 +283,7 @@ def should_run_full_msrv(ci_text, toolchain_toml_text, event_name, changed_files
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--event", required=True, help="GitHub event name (e.g. pull_request, push)")
     parser.add_argument(
         "--base",
@@ -289,7 +301,7 @@ def main():
         else []
     )
     run_full, reason = should_run_full_msrv(
-        ci_text, toolchain_text, args.event, changed_files=changed_files
+        ci_text, toolchain_text, args.event, changed_files=changed_files, root=args.root
     )
     value = "true" if run_full else "false"
     print(f"msrv-gate: run_full={value} ({reason})")

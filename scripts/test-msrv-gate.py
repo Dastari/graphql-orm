@@ -3,6 +3,8 @@
 
 import importlib.util
 from pathlib import Path
+import shutil
+import tempfile
 import unittest
 
 
@@ -275,6 +277,35 @@ class MsrvGateTests(unittest.TestCase):
             changed_files=self.ordinary_pr_files,
         )
         self.assertFalse(run_full)
+
+    def test_shared_lane_toolchains_are_checked(self):
+        lane = ".github/workflows/lane-schema-export.yml"
+        pin = "dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1\n        with:\n"
+        original = (ROOT / lane).read_text()
+        self.assertIn("uses: ./" + lane, self.ci_text)
+        with tempfile.TemporaryDirectory(prefix="msrv-gate-") as directory:
+            root = Path(directory)
+            shutil.copytree(ROOT / ".github", root / ".github")
+
+            def run_full():
+                return GATE.should_run_full_msrv(
+                    self.ci_text, self.toolchain_text, "pull_request",
+                    changed_files=self.ordinary_pr_files, root=root)[0]
+
+            self.assertFalse(run_full())
+            for old, new in (
+                (pin, "dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master\n"
+                      "        with:\n          toolchain: 1.99.0\n"),
+                ("      - uses: " + pin + "          components: rustfmt\n", ""),
+                ('  CARGO_INCREMENTAL: "0"\n', '  CARGO_INCREMENTAL: "0"\n  RUSTUP_TOOLCHAIN: 1.99.0\n'),
+                ("run: scripts/check-schema-export.sh", "run: cargo +1.99.0 check"),
+            ):
+                with self.subTest(new=new):
+                    self.assertIn(old, original)
+                    (root / lane).write_text(original.replace(old, new, 1))
+                    self.assertTrue(run_full())
+            (root / lane).unlink()
+            self.assertTrue(run_full())
 
     def test_unchanged_toolchain_paths_allow_short_lane(self):
         for paths in (
