@@ -182,9 +182,10 @@ async fn database_parity_a_retry_ends_the_unused_approval_of_its_attempt() {
                 .set(APPROVALS, approval_id, "state = 'resume_claimed'")
                 .await;
         }
+        let lease = fixture.current_lease(requested.lease()).await;
         fixture
             .run_service
-            .schedule_retry(requested.lease(), Duration::ZERO, "provider_unavailable")
+            .schedule_retry(&lease, Duration::ZERO, "provider_unavailable")
             .await
             .unwrap();
         fixture

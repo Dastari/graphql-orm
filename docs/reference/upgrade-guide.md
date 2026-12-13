@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
 
+- **No action** (AI 0.414.0, #1559). A retry now closes the open tool call,
+  approval, prepared action and subscription wait of its attempt, and session
+  retention settles those that closed runs left open. Deleted sessions that are
+  stuck for this reason are purged without a repair. If an entity or row policy
+  limits the retention worker, check that it can update these records. On
+  PostgreSQL, expired raw checkpoints of active sessions are no longer kept
+  because of rounded times.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04130-to-04140-work-that-a-closed-or-retried-run-left-open-1559)
 - **No action** (AI 0.413.0, #1556). Deleted sessions are purged when one of their
   runs was retried after a checkpoint, restored while it waited, or resumed by
   another worker after an approval. Sessions that are stuck today need no repair.

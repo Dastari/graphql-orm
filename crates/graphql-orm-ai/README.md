@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.414.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) closes
+the tool call, approval, prepared action and subscription wait that a retry left
+open, and lets session retention settle those of runs that are closed already, so
+that their deleted sessions are purged. It also stops PostgreSQL's rounding of
+checkpoint times, and a parked approval wait of another run, from blocking the
+purge of expired raw checkpoints (#1559). See the
+[migration guide](MIGRATION.md#04130-to-04140-work-that-a-closed-or-retried-run-left-open-1559).
+
 AI 0.413.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) lets
 session retention purge the run checkpoints of an earlier attempt: a run that was
 retried after a checkpoint, restored while it waited, or resumed by another

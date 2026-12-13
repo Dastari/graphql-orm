@@ -10,6 +10,52 @@ supersedes: []
 
 # Migration Guide
 
+## 0.413.0 to 0.414.0: work that a closed or retried run left open (#1559)
+
+**No action**, unless an entity or row policy limits the retention worker (see
+below). There is no schema, data, GraphQL or Rust API change, and the schema
+module stays at `0.93.0`. Workers on 0.413.0 and 0.414.0 can run together.
+
+**Retries.** `OrmAiRunService::schedule_retry` now closes, in its own
+transaction, what only the given-up attempt could still use:
+
+| Open record | Becomes |
+|---|---|
+| Tool call (`executing`, `source_retained`, `waiting_approval`, `waiting_subscription`) and its step | `recovery_required`, with the retry's error code |
+| Unused approval | `expired` |
+| Action that a native provider only prepared | `abandoned`; its call and step `cancelled` |
+| Parked provider session | `cleanup_required` |
+| Subscription wait whose outcome was not consumed, and that outcome | `recovery_required` |
+
+`recovery_required` means that the outcome is unknown. A retry starts a new
+provider turn, which may request the same tool again. Hosts that call
+`schedule_retry` themselves should finish the run as `RecoveryRequired` instead
+when an open call may have changed something. If the step of an open call cannot
+be read and may only be hidden, `schedule_retry` now fails like the other
+closures, and the run keeps its lease until it expires.
+
+**Sessions that are stuck today.** Before it purges a session, retention now
+settles the same records of runs that are closed and have no lease. Deleted
+sessions that stayed in `deleting` with `tool_payload_purges_blocked` finish in
+the next passes. No manual repair is needed. Active sessions are settled too;
+the payloads of a settled call then expire `raw_payload_retention_seconds` after
+the settlement. Each settled run gets one `ai.run.leftovers_closed` audit event.
+
+**Hosts with an entity or row policy on the retention worker.** To settle, the
+worker reads and updates `AiToolCallRecord`, `AiRunStepRecord`,
+`AiApprovalRecord`, `AiNativeApprovalCandidateRecord`,
+`AiSubscriptionWaiterRecord`, `AiSubscriptionWaitAdoptionRecord` and
+`AiProviderSessionBindingRecord`, reads `AiRunRecord` and writes
+`AiAuditEventRecord`. Where that is refused, the worker logs a warning with the
+session and run ID, purges what it could purge before, and leaves the session as
+it is today.
+
+**Expired raw checkpoints in active sessions.** On PostgreSQL the phase accepts a
+checkpoint time one second after the end of its attempt, which is what rounding
+the stored default can add. A closed run that points at its
+`approval_wait_parked` checkpoint no longer holds back other runs. Expect a
+one-time rise of `expired_run_checkpoints_deleted`.
+
 ## 0.412.0 to 0.413.0: run checkpoints of earlier attempts (#1556)
 
 **No action.** There is no schema, data, GraphQL or Rust API change, and the

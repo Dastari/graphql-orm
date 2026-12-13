@@ -10,6 +10,46 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.414.0
+
+No schema, GraphQL or Rust API change. Sessions that are stuck today are settled
+and purged by the next retention passes without a repair. See the
+[migration guide](MIGRATION.md#04130-to-04140-work-that-a-closed-or-retried-run-left-open-1559).
+
+- **Fixed (#1559): a retry closes what only its attempt could still use.**
+  `OrmAiRunService::schedule_retry` gave up the lease but left an open tool call
+  and its step open. When a later attempt succeeded, nothing closed them, and the
+  deleted session was never purged. The call and step now become
+  `recovery_required` in the same transaction: the outcome is unknown, so it is
+  recorded neither as a success nor as certainly not run. An unused approval
+  expires, an action that a native provider only prepared is abandoned, a parked
+  provider session goes to cleanup, and a subscription wait whose outcome was not
+  consumed closes. A prepared action left by a retry also refused every later
+  write and the success of the run.
+- **Fixed (#1559): retention settles what closed runs left open.** This covers
+  the sessions that are stuck today, and rows that a row policy hid when their
+  run closed. It applies to open calls, steps, approvals, prepared actions and
+  subscription waits, in deleted and active sessions, and writes one
+  `ai.run.leftovers_closed` audit event for each run. A run that is not closed or
+  has a lease, and a wait that a worker holds, keep everything. A call whose step
+  cannot be read stays open until it can.
+- **Fixed (#1559): a failed subscription wait no longer keeps its deleted
+  session.** Retention did not know the `failed` state of such a tool call.
+- **Fixed (#1559): PostgreSQL's rounding no longer blocks the purge of expired
+  raw checkpoints.** PostgreSQL rounds the default `created_at` to the nearest
+  second while service times are cut off, so a checkpoint could be stored one
+  second after the end of its attempt. Exactly that second is now accepted on
+  PostgreSQL. Later times still block the phase, and SQLite is unchanged.
+- **Fixed (#1559): a parked approval wait no longer holds back the checkpoints of
+  other runs.** A closed run that still points at its `approval_wait_parked`
+  checkpoint keeps its own checkpoints in an active session, as intended. It also
+  blocked the whole phase, and so did a run that was still waiting. Now the other
+  runs of the session are purged first. `raw_checkpoint_purges_blocked` still
+  reports the closed run once nothing else is left to purge.
+- **Changed (#1559): a call that was closed while its approval was unused counts
+  as never started.** An owner can therefore retry such a failed run, as the
+  terminal event already said.
+
 ## Unreleased - 0.413.0
 
 No schema, GraphQL or Rust API change. Sessions that are stuck today are purged

@@ -233,7 +233,7 @@ impl PurgeFixture {
     }
 
     /// Writes the final answer of the turn and makes it the run's checkpoint.
-    async fn write_output(&self, lease: &AiRunLease, turn: Uuid) -> Uuid {
+    async fn write_output(&self, lease: &AiRunLease, turn: Uuid) -> (AiRunLease, Uuid) {
         let turn = AiRunCheckpointRecord::find_by_id(&self.database, &turn)
             .await
             .unwrap()
@@ -308,7 +308,12 @@ impl PurgeFixture {
         )
         .await
         .unwrap();
-        id
+        (self.current_lease(lease).await, id)
+    }
+
+    /// The lease as the run stores it now, after a test changed the run.
+    pub(super) async fn current_lease(&self, lease: &AiRunLease) -> AiRunLease {
+        crate::orm_runs::lease_from_record(&self.run(lease.run_id().0).await).unwrap()
     }
 
     pub(super) async fn retry(&self, lease: &AiRunLease, code: &str) {
@@ -803,10 +808,10 @@ async fn database_parity_rounded_checkpoint_times_do_not_keep_a_turn() {
         let case = format!("output: {with_output}, {ahead} s ahead");
         let session_id = fixture.open_session().await;
         let lease = fixture.start_run(session_id).await;
-        let (lease, turn) = fixture.write_turn(&lease).await;
+        let (mut lease, turn) = fixture.write_turn(&lease).await;
         let mut last = turn;
         if with_output {
-            last = fixture.write_output(&lease, turn).await;
+            (lease, last) = fixture.write_output(&lease, turn).await;
         }
         let stamped = AiRunCheckpointRecord::find_by_id(&fixture.database, &last)
             .await

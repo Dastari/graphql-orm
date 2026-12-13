@@ -160,13 +160,33 @@ active parked-session dependencies remain protected. The configured
 `maximum_run_checkpoints_per_session` remains a strict row cap: a cap of one
 blocks a two-row native pair, so configure at least two to clean such pairs.
 
-A denied, cancelled or restored wait that still owns the current
-`approval_wait_parked` checkpoint remains blocked in an active session. An idle reclaimed provider binding may retain historical wait
+A closed run whose wait was denied, cancelled or restored still owns the current
+`approval_wait_parked` checkpoint. That checkpoint refers to the turn before the
+wait, and this phase does not clear a current pointer to get around it. In an
+active session the run therefore keeps all of its checkpoints until the session
+is deleted. It does not hold back other runs: their expired checkpoints are
+purged first, and once none is left the phase reports
+`raw_checkpoint_purges_blocked` for the run that keeps its own. A run that still
+waits is not closed and blocks nothing.
+
+An idle reclaimed provider binding may retain historical wait
 metadata without blocking cleanup only while its last run is the exact native
 run. A later ordinary provider turn can change that last-run reference while
 preserving the old wait metadata; the conservative proof then retains the older
 native graph until session cleanup or binding replacement. This purge path does
 not clear lifecycle pointers to bypass either dependency.
+
+The database stamps a checkpoint, and the service clock stamps its attempt, both
+in whole seconds. SQLite and the service clock cut the fraction off. PostgreSQL's
+default `EXTRACT(EPOCH FROM NOW())::bigint` rounds to the nearest second, so a
+checkpoint written just before its attempt ended can be stored one second after
+that end. On PostgreSQL the phase accepts exactly that second. A time this
+tolerance accepts is stored alike for a timely and a late write, so no comparison
+of the stored values could separate them, and any later time still blocks. The
+time is only a plausibility check: the run, the attempt and the generation, which
+were written under the live lease, decide where a checkpoint belongs. A database
+clock that runs ahead of the service clock by more than that still blocks the
+phase.
 
 All selected rows validate before one exact-cardinality purge and redacted
 audit. A missing attempt outcome, untombstoned call/approval, incomplete
