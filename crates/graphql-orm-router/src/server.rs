@@ -13,7 +13,7 @@ use futures::future::try_join_all;
 use hive_router::config::HiveRouterConfig;
 use hive_router::{
     GraphQLError, PlanExecutionOutput, PluginRegistry, RouterPaths, background_tasks,
-    ntex::web,
+    ntex::{service::apply, web},
     pipeline::request_identifiers::RequestIdentifiersService,
     plugins::{
         hooks::{
@@ -28,6 +28,7 @@ use hive_router::{
                 OnHttpRequestHookFuture, OnHttpRequestHookPayload, OnHttpRequestHookResult,
             },
             on_plugin_init::{OnPluginInitPayload, OnPluginInitResult},
+            on_query_plan::{OnQueryPlanStartHookPayload, OnQueryPlanStartHookResult},
             on_subgraph_execute::{
                 OnSubgraphExecuteStartHookPayload, OnSubgraphExecuteStartHookResult,
             },
@@ -36,7 +37,7 @@ use hive_router::{
             },
         },
         plugin_trait::{
-            EndHookPayload, FromGraphQLErrorsToResponse, RouterPlugin, StartHookPayload,
+            CacheHint, EndHookPayload, FromGraphQLErrorsToResponse, RouterPlugin, StartHookPayload,
         },
         plugins_service::PluginService,
     },
@@ -47,6 +48,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::auth::VariableResolution;
+use crate::cache_memory::CacheMemory;
+use crate::containment::{INTERNAL_ERROR, PanicContainment, contain, contain_now};
 use crate::document_limits::{DocumentLimits, DocumentRefusal, DocumentSchema, ErrorLimit};
 use crate::{
     AuthenticatedPrincipal, AuthenticationProvider, RouterConfig, RouterError, RouterErrorKind,
@@ -238,6 +241,7 @@ pub struct PreparedRouter {
     byte_routes: Option<Arc<ByteRouteRuntime>>,
     identity: ActiveGraphIdentity,
     composition_warnings: Vec<String>,
+    cache_memory: Arc<CacheMemory>,
 }
 
 impl RouterConfig {
@@ -327,6 +331,7 @@ impl PreparedRouter {
             byte_routes,
             identity,
             composition_warnings,
+            cache_memory: Arc::default(),
         })
     }
 
@@ -445,6 +450,7 @@ impl PreparedRouter {
             persisted_documents_enabled: self.config.persisted_documents.is_some(),
             persisted_documents: self.config.persisted_documents.clone(),
             verified_runtimes: Arc::new(VerifiedRuntimeCache::default()),
+            cache_memory: self.cache_memory.clone(),
             strict_persisted_documents: self
                 .config
                 .persisted_documents
@@ -502,6 +508,11 @@ impl PreparedRouter {
 
         let logger = subgraph_error_logger.clone();
         background_tasks.register_handle(async move { logger.report_drops().await });
+        background_tasks.register_handle(
+            self.cache_memory
+                .clone()
+                .run(shared_state.clone(), schema_state.clone()),
+        );
 
         let listener = self.config.listener;
         let paths = RouterPaths::new(
@@ -559,11 +570,11 @@ impl PreparedRouter {
             u16::try_from(self.config.graceful_shutdown_timeout.as_secs())
                 .expect("validated graceful shutdown timeout fits u16"),
         );
-        let server =
-            web::HttpServer::new(async move || {
-                let paths = paths.clone();
-                let subscription_gateway = subscription_gateway.clone();
-                let public_graphql_path = public_graphql_path.clone();
+        let server = web::HttpServer::new(async move || {
+            let paths = paths.clone();
+            let subscription_gateway = subscription_gateway.clone();
+            let public_graphql_path = public_graphql_path.clone();
+            let app =
                 web::App::new()
                     .middleware(PluginService::new(plugin_paths.clone(), None))
                     .middleware(RequestIdentifiersService)
@@ -593,9 +604,10 @@ impl PreparedRouter {
                             );
                         }
                         hive_router::configure_ntex_app(routes, &paths, None);
-                    })
-            })
-            .shutdown_timeout(graceful_shutdown_timeout);
+                    });
+            apply(PanicContainment, app.finish())
+        })
+        .shutdown_timeout(graceful_shutdown_timeout);
         #[cfg(target_family = "unix")]
         let server = server.disable_signals();
         let bound = if let Some(owned) = owned_listener {
@@ -827,6 +839,7 @@ struct PluginRuntime {
     persisted_documents_enabled: bool,
     persisted_documents: Option<crate::persisted::PersistedDocuments>,
     verified_runtimes: Arc<VerifiedRuntimeCache>,
+    cache_memory: Arc<CacheMemory>,
 }
 
 struct PendingPluginRuntime(u64);
@@ -1224,12 +1237,13 @@ impl RouterPlugin for StaticGraphPlugin {
                     hive_router::http::StatusCode::SERVICE_UNAVAILABLE,
                 );
             };
+            let identifiers = hive_router::telemetry::logging::request_id::REQUEST_IDENTIFIERS
+                .try_with(Arc::clone)
+                .ok();
+            let life = identifiers.as_ref().map(Arc::downgrade);
             if let Some(op_id) = binding.operation_id {
-                let Ok(identifiers) =
-                    hive_router::telemetry::logging::request_id::REQUEST_IDENTIFIERS
-                        .try_with(Arc::clone)
-                else {
-                    let _ = binding.bound.send(());
+                let Some(identifiers) = &identifiers else {
+                    let _ = binding.bound.send(life);
                     return payload.end_with_graphql_error(
                         self.refusal(GraphQLError::from_message_and_code(
                             "Subscription continuity binding is unavailable",
@@ -1238,9 +1252,9 @@ impl RouterPlugin for StaticGraphPlugin {
                         hive_router::http::StatusCode::SERVICE_UNAVAILABLE,
                     );
                 };
-                internal.continuity.bind_request(&identifiers, op_id);
+                internal.continuity.bind_request(identifiers, op_id);
             }
-            let _ = binding.bound.send(());
+            let _ = binding.bound.send(life);
             return payload.proceed();
         }
         // The pinned runtime accepts one operation object, never an HTTP batch.
@@ -1314,7 +1328,12 @@ impl RouterPlugin for StaticGraphPlugin {
                 .context
                 .get_ref::<AuthenticatedPrincipal>()
                 .is_none();
+        let cache_memory = self.runtime.cache_memory.clone();
+        let query = &payload.graphql_params.query;
         payload.on_end(move |payload| {
+            if matches!(payload.cache_hint, CacheHint::Miss) {
+                cache_memory.document_parsed(query, &payload.document);
+            }
             // Bound the document before validation and planning. The WebSocket
             // gateway has done so already, but the graph can have changed.
             let (document, name) = (&payload.document, operation_name.as_deref());
@@ -1372,10 +1391,23 @@ impl RouterPlugin for StaticGraphPlugin {
         payload.with_validation_rule(ErrorLimit).proceed()
     }
 
+    async fn on_query_plan<'execution>(
+        &'execution self,
+        payload: OnQueryPlanStartHookPayload<'execution>,
+    ) -> OnQueryPlanStartHookResult<'execution> {
+        payload.on_end(|payload| {
+            if matches!(payload.cache_hint, CacheHint::Miss) {
+                self.runtime.cache_memory.operation_planned();
+            }
+            payload.proceed()
+        })
+    }
+
     async fn on_graphql_analysis<'execution>(
         &'execution self,
         payload: &mut OnGraphqlAnalysisHookPayload<'execution>,
     ) -> OnGraphqlAnalysisHookResult {
+        self.runtime.cache_memory.operation_normalized();
         // Backstop for the parse-stage refusal: Hive's selected operation is
         // authoritative here, and this still precedes planning and execution.
         if payload.client_request_details.operation.kind == "subscription" {
@@ -1444,7 +1476,15 @@ impl RouterPlugin for StaticGraphPlugin {
             }
             return OnGraphqlAnalysisHookResult::Proceed;
         };
-        let principal = match self.operation_principal(payload.context) {
+        let Some(principal) = contain_now("operation authentication", || {
+            self.operation_principal(payload.context)
+        }) else {
+            let (error, status) = internal_failure();
+            return OnGraphqlAnalysisHookResult::EndWithResponse(
+                PlanExecutionOutput::from_graphql_errors_to_response(vec![error], status),
+            );
+        };
+        let principal = match principal {
             Ok(principal) => principal,
             Err(error) => {
                 let (graphql_error, status) = authority_failure(&error);
@@ -1485,17 +1525,24 @@ impl RouterPlugin for StaticGraphPlugin {
         let variables = subscription_variables
             .as_ref()
             .unwrap_or(&payload.graphql_params.variables);
-        let denials = catalog.authorize_operation(
-            payload.filtered_operation_for_plan,
-            variables,
-            principal.as_ref(),
-            self.runtime.scope_matcher.as_ref(),
-            if trusted_subscription {
-                VariableResolution::Complete
-            } else {
-                VariableResolution::Preflight
-            },
-        );
+        let Some(denials) = contain_now("operation authorization", || {
+            catalog.authorize_operation(
+                payload.filtered_operation_for_plan,
+                variables,
+                principal.as_ref(),
+                self.runtime.scope_matcher.as_ref(),
+                if trusted_subscription {
+                    VariableResolution::Complete
+                } else {
+                    VariableResolution::Preflight
+                },
+            )
+        }) else {
+            let (error, status) = internal_failure();
+            return OnGraphqlAnalysisHookResult::EndWithResponse(
+                PlanExecutionOutput::from_graphql_errors_to_response(vec![error], status),
+            );
+        };
         if denials.is_empty() {
             return OnGraphqlAnalysisHookResult::Proceed;
         }
@@ -1535,7 +1582,13 @@ impl RouterPlugin for StaticGraphPlugin {
             }
             return payload.proceed();
         };
-        let principal = match self.operation_principal(payload.context) {
+        let Some(principal) = contain_now("operation authentication", || {
+            self.operation_principal(payload.context)
+        }) else {
+            let (error, status) = internal_failure();
+            return payload.end_with_graphql_error(error, status);
+        };
+        let principal = match principal {
             Ok(principal) => principal,
             Err(error) => {
                 let (graphql_error, status) = authority_failure(&error);
@@ -1548,13 +1601,18 @@ impl RouterPlugin for StaticGraphPlugin {
         // subgraph execution.
         let empty_variables = std::collections::HashMap::new();
         let variables = payload.variable_values.as_ref().unwrap_or(&empty_variables);
-        let denials = catalog.authorize_operation(
-            payload.operation_for_plan,
-            variables,
-            principal.as_ref(),
-            self.runtime.scope_matcher.as_ref(),
-            VariableResolution::Complete,
-        );
+        let Some(denials) = contain_now("operation authorization", || {
+            catalog.authorize_operation(
+                payload.operation_for_plan,
+                variables,
+                principal.as_ref(),
+                self.runtime.scope_matcher.as_ref(),
+                VariableResolution::Complete,
+            )
+        }) else {
+            let (error, status) = internal_failure();
+            return payload.end_with_graphql_error(error, status);
+        };
         if denials.is_empty() {
             return payload.proceed();
         }
@@ -1699,6 +1757,15 @@ impl RouterPlugin for StaticGraphPlugin {
     }
 }
 
+/// The answer to an operation whose authentication or authorization panicked.
+fn internal_failure() -> (GraphQLError, hive_router::http::StatusCode) {
+    let (message, code) = INTERNAL_ERROR;
+    (
+        GraphQLError::from_message_and_code(message, code),
+        hive_router::http::StatusCode::INTERNAL_SERVER_ERROR,
+    )
+}
+
 impl StaticGraphPlugin {
     /// Marks a router refusal raised before any subgraph request.
     fn refusal(&self, error: GraphQLError) -> GraphQLError {
@@ -1736,7 +1803,7 @@ impl background_tasks::BackgroundTask for SchemaRefreshTask {
             hive_router::tokio::select! {
                 _ = token.cancelled() => return,
                 // The lifecycle records failures in status and metrics.
-                _ = self.lifecycle.refresh() => {}
+                _ = contain("schema refresh", self.lifecycle.refresh()) => {}
             }
         }
     }
@@ -1755,7 +1822,11 @@ impl background_tasks::BackgroundTask for AuthenticationRefreshTask {
                 _ = hive_router::tokio::time::sleep(self.interval) => {
                     // The provider keeps its previous verification state on
                     // failure; record the failure without credential detail.
-                    if let Err(error) = self.provider.refresh().await {
+                    let refreshed = contain("authentication refresh", self.provider.refresh()).await;
+                    if refreshed.is_none() {
+                        self.metrics.authentication_refresh_failed();
+                    }
+                    if let Some(Err(error)) = refreshed {
                         self.metrics.authentication_refresh_failed();
                         tracing::warn!(
                             task = self.id,
@@ -2276,6 +2347,7 @@ mod tests {
                 subgraph_error_logger: Arc::new(SubgraphErrorLogger::new(
                     crate::SubgraphErrorLogConfig::default(),
                 )),
+                cache_memory: Arc::default(),
                 strict_persisted_documents: false,
                 persisted_documents_enabled: false,
                 persisted_documents: None,

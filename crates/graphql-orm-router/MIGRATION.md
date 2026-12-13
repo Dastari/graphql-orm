@@ -3,12 +3,42 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.37.1 to 0.37.2: bound cache memory and contain panics
+
+**No action.** The release has no API, configuration or wire-format change, and
+accepts the same operations as 0.37.1. Refresh the consumer lockfile with
+`graphql-orm-router` `0.37.2`. Upgrading is recommended for every router
+deployment.
+
+What an operator can newly meet:
+
+- **A warning that operation caches exceeded their memory budget.** The router
+  removed the largest cached operations. Requests are still answered, but a
+  removed operation is parsed and planned again at its next use. See
+  [memory for cached operations](docs/configuration.md#memory-for-cached-operations).
+- **An error event "recovered from an unexpected panic".** One request or
+  operation failed with a panic. Report it with the event's `stage`. See
+  [unexpected panics](docs/operations.md#unexpected-panics).
+
+What a client can newly meet, only after such a panic:
+
+- An HTTP request is answered with 500 and the code `INTERNAL_SERVER_ERROR`. The
+  connection used to close without an answer.
+- A WebSocket operation ends with the same code, and its connection stays open.
+  Other subscriptions on the connection can end with
+  `SUBSCRIPTION_CONTINUITY_LOST`, and other operations in progress with
+  `INTERNAL_SERVER_ERROR`.
+
+A host that embeds the crate keeps its own panic hook, which still receives the
+original panic message. Panics cannot be contained in a binary built with
+`panic = "abort"`.
 
 ## 0.37.0 to 0.37.1: bound request documents
 

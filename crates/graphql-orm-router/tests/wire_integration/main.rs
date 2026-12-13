@@ -678,7 +678,10 @@ impl AuthenticationProvider for TestAuthenticationProvider {
                 return Err(AuthenticationError::unavailable("JWKS cache is stale"));
             }
         }
+        assert_ne!(token, "panicking", "synthetic provider failure");
         let (subject, scopes) = match token {
+            // Reads make the scope matcher panic; `p1` events do not need it.
+            "panicking-scope" => ("test-subject", vec!["products.p1.events", "products.panic"]),
             "product-p1" => ("test-subject", vec!["products.p1.read"]),
             "product-admin" => ("test-subject", vec!["products.admin"]),
             "product-writer" => ("test-subject", vec!["products.write"]),
@@ -748,6 +751,7 @@ struct TestHierarchicalScopeMatcher;
 
 impl ScopeMatcher for TestHierarchicalScopeMatcher {
     fn matches(&self, granted: &str, required: &str) -> bool {
+        assert_ne!(granted, "products.panic", "synthetic matcher failure");
         granted == required
             || granted
                 .strip_suffix('*')
@@ -4791,6 +4795,111 @@ fn authenticated_quiet_cancellation_preserves_sibling_and_reuses_public_operatio
     }
 }
 
+fn assert_internal_error(errors: &Value) {
+    let expected = json!([{
+        "message": "Internal server error",
+        "extensions": {"code": "INTERNAL_SERVER_ERROR"}
+    }]);
+    assert_eq!(errors, &expected);
+}
+
+#[test]
+fn panics_in_host_code_are_contained_to_their_operation() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    products.quiet.enabled.store(true, Ordering::Release);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let mut operations = authenticated_product_operations(false);
+    operations[0].authorization = AuthorizationRequirement::AllScopes {
+        scopes: vec![scope("products.{id}.read")],
+    };
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        operations,
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let mut router = TestRouter::spawn_authenticated_subscriptions(
+        products.endpoint(),
+        reviews.endpoint(),
+        products_sdl.endpoint(),
+        reviews_sdl.endpoint(),
+        products_protocol.endpoint(),
+        reviews_protocol.endpoint(),
+    );
+    router.wait_until_ready();
+    let read = "query { product(id: \"p1\") { name } }";
+
+    // One HTTP connection serves every request.
+    let mut stream = TcpStream::connect(router.address).unwrap();
+    stream.set_read_timeout(Some(TEST_TIMEOUT)).unwrap();
+    let body = json!({"query": read}).to_string();
+    let mut send = |token: &str| {
+        write!(
+            stream,
+            "POST /api/graphql HTTP/1.1\r\nHost: router\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let (head, mut body) = read_head_and_body(&mut stream).expect("the connection stays open");
+        read_http_body(&mut stream, &head, &mut body).unwrap();
+        (head, serde_json::from_slice::<Value>(&body).unwrap())
+    };
+    for token in ["panicking", "panicking-scope"] {
+        let (head, response) = send(token);
+        assert!(head.starts_with("HTTP/1.1 500"), "{head}");
+        assert_internal_error(&response["errors"]);
+        let (head, response) = send("product-p1");
+        assert!(head.starts_with("HTTP/1.1 200"), "{head} {response}");
+        assert!(response.get("errors").is_none(), "{response}");
+    }
+
+    // More failures than a connection has operation slots, beside a
+    // subscription that keeps running.
+    let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+    socket.connection_init_bearer("panicking-scope");
+    let events = "subscription { productChanged(id: \"p1\") { id } }";
+    socket.subscribe("live", events);
+    wait_until("the subscription to start", || {
+        products.quiet.active_ordinals() == [1]
+    });
+    for id in ["a", "a", "b", "c", "d"] {
+        socket.subscribe(id, read);
+        let failure = socket.wait_for_operation_failure(id);
+        assert_internal_error(&failure["payload"]["errors"]);
+    }
+    assert_eq!(products.quiet.active_ordinals(), [1]);
+    socket.subscribe("a", events);
+    wait_until("another subscription to start", || {
+        products.quiet.active_ordinals() == [1, 2]
+    });
+    socket.close();
+    wait_until("the subscriptions to end", || {
+        products.quiet.active_ordinals().is_empty()
+    });
+
+    // More failures than the router has connection slots.
+    for _ in 0..3 {
+        let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+        socket.send_json(&json!({
+            "type": "connection_init",
+            "payload": {"authorization": "Bearer panicking"}
+        }));
+        assert_eq!(socket.wait_for_close(), 1011);
+    }
+    let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+    socket.connection_init();
+    socket.close();
+    router.stop();
+}
+
 fn assert_quiet_subscription_cancellation(close_socket: bool, keep_sibling: bool) {
     let products = LoopbackSubgraph::start(SubgraphKind::Products);
     products.quiet.enabled.store(true, Ordering::Release);
@@ -7581,6 +7690,7 @@ fn handle_subgraph_websocket(
                 | "Bearer product-events-refreshed"
                 | "Bearer short-lived"
                 | "Bearer role-events"
+                | "Bearer panicking-scope"
         )
     ) {
         return write_server_websocket_close(&mut request.stream, 4401, "unauthorized");

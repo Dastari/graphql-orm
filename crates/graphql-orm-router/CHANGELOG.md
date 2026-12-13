@@ -3,12 +3,29 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.37.2
+
+- **No action (#1538).** No API, configuration or wire-format change. Upgrading
+  is recommended for every router deployment.
+  - Bounds the memory for cached operations by size as well as by count. The
+    caches still keep up to 1,000 entries each. Once they hold an estimated 512
+    MiB together, the router removes the largest entries and logs a warning.
+  - Contains unexpected panics. The request or WebSocket operation that failed
+    receives a generic `INTERNAL_SERVER_ERROR`, its connection stays open, and
+    its slots are released. The log names the stage that failed, without the
+    panic message.
+  - The `graphql-orm-router` executable reports a panic by its source location
+    only, because a panic message can quote request contents.
+  - Documents how to choose `maxFields` and `maxDepth`, and the larger stack that
+    an unoptimized build needs.
+  [Migration](MIGRATION.md#0371-to-0372-bound-cache-memory-and-contain-panics)
 
 ## Unreleased - 0.37.1
 

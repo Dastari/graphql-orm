@@ -7,12 +7,22 @@ use graphql_orm_router::RouterFileConfig;
 const CONFIG_ENV: &str = "GRAPHQL_ORM_ROUTER_CONFIG";
 
 fn main() -> ExitCode {
+    std::panic::set_hook(Box::new(|panic| eprintln!("{}", describe_panic(panic))));
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("graphql-orm-router: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Says where a panic happened without its message, which can quote a document,
+/// a variable or a credential.
+fn describe_panic(panic: &std::panic::PanicHookInfo<'_>) -> String {
+    match panic.location() {
+        Some(location) => format!("graphql-orm-router: panic at {location}"),
+        None => "graphql-orm-router: panic".to_owned(),
     }
 }
 
@@ -104,4 +114,24 @@ fn parse_arguments() -> Result<Arguments, String> {
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    #[test]
+    fn a_panic_is_reported_without_its_message() {
+        let (sender, reports) = mpsc::channel();
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
+            let _ = sender.send(super::describe_panic(panic));
+        }));
+        let panicked = std::panic::catch_unwind(|| panic!("secret value"));
+        std::panic::set_hook(previous);
+        assert!(panicked.is_err());
+        let report = reports.recv().unwrap();
+        assert!(report.contains(file!()), "{report}");
+        assert!(!report.contains("secret"), "{report}");
+    }
 }

@@ -25,16 +25,24 @@ use hive_router::{
             on_graphql_analysis::{
                 OnGraphqlAnalysisHookPayload, OnGraphqlAnalysisHookResult, Selection,
             },
+            on_graphql_params::{OnGraphQLParamsStartHookPayload, OnGraphQLParamsStartHookResult},
+            on_graphql_parse::{OnGraphQLParseHookResult, OnGraphQLParseStartHookPayload},
             on_http_request::{OnHttpRequestHookFuture, OnHttpRequestHookPayload},
             on_plugin_init::{OnPluginInitPayload, OnPluginInitResult},
+            on_query_plan::{OnQueryPlanStartHookPayload, OnQueryPlanStartHookResult},
         },
-        plugin_trait::{RouterPlugin, StartHookPayload},
+        plugin_trait::{CacheHint, EndHookPayload, RouterPlugin, StartHookPayload},
     },
 };
 use serde_json::{Value, json};
 
 use crate::{
     AuthenticatedPrincipal, AuthenticationError, AuthenticationProvider, SubscriptionConfig,
+    cache_memory::CacheMemory,
+    subscriptions::{
+        INTERNAL_SUBSCRIPTION_CONNECTION_HEADER, InternalConnectionContinuity,
+        InternalSubscriptionEndpoint,
+    },
 };
 
 use super::{CandidateSubgraph, GraphStore};
@@ -42,6 +50,10 @@ use super::{CandidateSubgraph, GraphStore};
 const CHILD_ENV: &str = "GRAPHQL_ORM_ROUTER_PRIVATE_WIRE_CHILD";
 const PRODUCTS_ENDPOINT_ENV: &str = "GRAPHQL_ORM_ROUTER_PRIVATE_WIRE_PRODUCTS_ENDPOINT";
 const REVIEWS_ENDPOINT_ENV: &str = "GRAPHQL_ORM_ROUTER_PRIVATE_WIRE_REVIEWS_ENDPOINT";
+/// Bytes that the operation caches of the child may hold.
+const CACHE_BUDGET_ENV: &str = "GRAPHQL_ORM_ROUTER_PRIVATE_WIRE_CACHE_BUDGET";
+/// An operation of this name panics while Hive plans it.
+const PANICKING_OPERATION: &str = "Panicking";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 const PRODUCTS_V1: &str = r#"
@@ -94,6 +106,10 @@ async fn run_wire_app() {
     let mut telemetry = hive_router::telemetry::Telemetry::init_global(config).unwrap();
     let internal = crate::subscriptions::InternalSubscriptionEndpoint::generate().unwrap();
     internal.continuity.install(&mut telemetry.context);
+    let budget = env::var(CACHE_BUDGET_ENV).map(|budget| budget.parse().unwrap());
+    let cache_memory = Arc::new(budget.map_or_else(|_| CacheMemory::default(), CacheMemory::new));
+    let private = (internal.clone(), cache_memory.clone());
+    assert!(PRIVATE.set(private).is_ok());
     let mut tasks = background_tasks::BackgroundTasksManager::new();
     let (state, schema) = hive_router::configure_app_from_config(
         config,
@@ -103,6 +119,7 @@ async fn run_wire_app() {
     )
     .await
     .unwrap();
+    tasks.register_handle(cache_memory.clone().run(state.clone(), schema.clone()));
     let paths = hive_router::RouterPaths::new(
         config.graphql_path().to_owned(),
         Some(internal.path.clone()),
@@ -126,7 +143,7 @@ async fn run_wire_app() {
     );
     let public_path = config.websocket_path().unwrap().to_owned();
     web::HttpServer::new(async move || {
-        web::App::new()
+        let app = web::App::new()
             .middleware(hive_router::plugins::plugins_service::PluginService::new(
                 paths.clone(),
                 None,
@@ -151,7 +168,28 @@ async fn run_wire_app() {
                         })),
                 );
                 hive_router::configure_ntex_app(routes, &paths, None);
-            })
+                let (state, schema) = (state.clone(), schema.clone());
+                let cache_memory = cache_memory.clone();
+                routes.route(
+                    "/caches",
+                    web::get().to(move || {
+                        let mut entries = [state.parse_cache.iter().count(), 0, 0, 0];
+                        schema.for_each_runtime(|runtime| {
+                            entries[1] += runtime.validate_cache.iter().count();
+                            entries[2] += runtime.normalize_cache.iter().count();
+                            entries[3] += runtime.plan_cache.iter().count();
+                        });
+                        let latest = cache_memory.latest();
+                        let report = json!({
+                            "entries": entries,
+                            "retained": latest.retained_bytes,
+                            "removed": latest.removed_entries,
+                        });
+                        async move { web::HttpResponse::Ok().json(&report) }
+                    }),
+                );
+            });
+        ntex::service::apply(crate::containment::PanicContainment, app.finish())
     })
     .workers(1)
     .listen(listener)
@@ -181,6 +219,11 @@ impl AuthenticationProvider for PrivateWireAuthProvider {
         ))
     }
 }
+
+/// The private endpoint and the cache accounting that the plugin shares with
+/// the app of this child process.
+static PRIVATE: std::sync::OnceLock<(InternalSubscriptionEndpoint, Arc<CacheMemory>)> =
+    std::sync::OnceLock::new();
 
 struct WireProofPlugin {
     store: GraphStore,
@@ -249,8 +292,56 @@ impl RouterPlugin for WireProofPlugin {
                 _ => {}
             }
             payload.set_supergraph(self.store.load().hive.clone());
+            let slot = payload
+                .router_http_request
+                .headers()
+                .get(INTERNAL_SUBSCRIPTION_CONNECTION_HEADER)
+                .and_then(|token| PRIVATE.get()?.0.take_connection(token.to_str().ok()?));
+            if let Some(slot) = slot {
+                payload.context.insert(slot);
+            }
             payload.proceed()
         })
+    }
+
+    async fn on_graphql_params<'execution>(
+        &'execution self,
+        payload: OnGraphQLParamsStartHookPayload<'execution>,
+    ) -> OnGraphQLParamsStartHookResult<'execution> {
+        let binding = payload
+            .context
+            .get_ref::<Arc<InternalConnectionContinuity>>()
+            .and_then(|slot| slot.take());
+        if let Some(binding) = binding {
+            let life = hive_router::telemetry::logging::request_id::REQUEST_IDENTIFIERS
+                .try_with(Arc::downgrade)
+                .ok();
+            let _ = binding.bound.send(life);
+        }
+        payload.proceed()
+    }
+
+    async fn on_graphql_parse<'execution>(
+        &'execution self,
+        payload: OnGraphQLParseStartHookPayload<'execution>,
+    ) -> OnGraphQLParseHookResult<'execution> {
+        let query = &payload.graphql_params.query;
+        payload.on_end(move |payload| {
+            if matches!(payload.cache_hint, CacheHint::Miss) {
+                let cache_memory = &PRIVATE.get().unwrap().1;
+                cache_memory.document_parsed(query, &payload.document);
+            }
+            payload.proceed()
+        })
+    }
+
+    async fn on_query_plan<'execution>(
+        &'execution self,
+        payload: OnQueryPlanStartHookPayload<'execution>,
+    ) -> OnQueryPlanStartHookResult<'execution> {
+        let name = payload.filtered_operation_for_plan.name.as_deref();
+        assert_ne!(name, Some(PANICKING_OPERATION), "synthetic failure");
+        payload.proceed()
     }
 
     async fn on_graphql_analysis<'execution>(
@@ -429,6 +520,226 @@ fn hive_websocket_subscription_retires_and_reconnects_on_graph_replacement() {
     router.stop();
 }
 
+fn assert_internal_error(message: &Value) {
+    let errors = if message["type"] == "error" {
+        &message["payload"]
+    } else {
+        &message["errors"]
+    };
+    let expected = json!([{
+        "message": "Internal server error",
+        "extensions": {"code": "INTERNAL_SERVER_ERROR"}
+    }]);
+    assert_eq!(errors, &expected, "{message}");
+}
+
+#[test]
+fn a_panicked_http_request_keeps_its_connection() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let temp = TemporaryConfig::new();
+    let mut router = TestRouter::spawn(&temp, products.endpoint(), reviews.endpoint());
+    router.wait_until_ready();
+
+    let mut stream = TcpStream::connect(router.address).unwrap();
+    stream.set_read_timeout(Some(TEST_TIMEOUT)).unwrap();
+    let mut send = |name: &str| {
+        let query = format!("query {name} {{ product(id: \"p1\") {{ name }} }}");
+        let body = json!({"query": query}).to_string();
+        write!(
+            stream,
+            "POST /graphql HTTP/1.1\r\nHost: router\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let (head, mut body) = read_head_and_body(&mut stream).expect("the connection stays open");
+        read_http_body(&mut stream, &head, &mut body).unwrap();
+        (head, serde_json::from_slice::<Value>(&body).unwrap())
+    };
+    for _ in 0..2 {
+        let (head, response) = send(PANICKING_OPERATION);
+        assert!(head.starts_with("HTTP/1.1 500"), "{head}");
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("content-type: application/json")
+        );
+        assert_internal_error(&response);
+        let (head, response) = send("Working");
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert_eq!(response["data"]["product"]["name"], "desk");
+    }
+    router.stop();
+}
+
+#[test]
+fn a_panicked_websocket_operation_keeps_its_connection() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let temp = TemporaryConfig::new();
+    let mut router = TestRouter::spawn(&temp, products.endpoint(), reviews.endpoint());
+    router.wait_until_ready();
+    let panicking = format!("query {PANICKING_OPERATION} {{ product(id: \"p1\") {{ name }} }}");
+    let panicking_subscription =
+        format!("subscription {PANICKING_OPERATION} {{ productChanged(id: \"p1\") {{ id }} }}");
+    let working = "query Working { product(id: \"p1\") { name } }";
+    let subscription = "subscription Live { productChanged(id: \"p1\") { id } }";
+
+    let mut socket = TestWebSocket::connect(router.address);
+    socket.connection_init();
+    // Alone on the connection.
+    for id in ["a", "b"] {
+        socket.subscribe(id, &panicking);
+        assert_internal_error(&socket.wait_for_operation_message(id, "error"));
+        socket.subscribe(id, working);
+        let result = socket.wait_for_operation_message(id, "next");
+        assert_eq!(result["payload"]["data"]["product"]["name"], "desk");
+        socket.wait_for_operation_message(id, "complete");
+    }
+    // A subscription that fails this way must not tell the client to retry.
+    socket.subscribe("failing", &panicking_subscription);
+    assert_internal_error(&socket.wait_for_operation_message("failing", "error"));
+    // Beside a running subscription, which the client can start again.
+    socket.subscribe("live", subscription);
+    socket.wait_for_operation_message("live", "next");
+    socket.subscribe("c", &panicking);
+    let mut answers = [socket.next_message(), socket.next_message()];
+    answers.sort_by_key(|answer| answer["id"].to_string());
+    assert_internal_error(&answers[0]);
+    assert_eq!(answers[1]["id"], "live");
+    assert_eq!(
+        answers[1]["payload"][0]["extensions"]["code"],
+        "SUBSCRIPTION_CONTINUITY_LOST"
+    );
+    socket.subscribe("live", subscription);
+    socket.wait_for_operation_message("live", "next");
+    // Cancelled before its failure shows.
+    socket.subscribe("cancelled", &panicking);
+    socket.complete("cancelled");
+    socket.subscribe("d", working);
+    loop {
+        let message = socket.next_message();
+        assert_ne!(message["type"], "connection_ack");
+        if message["id"] == "d" {
+            if message["type"] == "error" {
+                // It was sent over the connection that failed.
+                assert_internal_error(&message);
+                socket.subscribe("d", working);
+                continue;
+            }
+            break;
+        }
+    }
+    router.stop();
+}
+
+#[test]
+fn a_panicked_websocket_operation_spares_operations_in_progress() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let temp = TemporaryConfig::new();
+    let mut router = TestRouter::spawn(&temp, products.endpoint(), reviews.endpoint());
+    router.wait_until_ready();
+
+    let mut socket = TestWebSocket::connect(router.address);
+    socket.connection_init();
+    socket.subscribe("slow", "query { product(id: \"slow\") { name } }");
+    products.wait_for_slow_request();
+    socket.subscribe(
+        "panicked",
+        &format!("query {PANICKING_OPERATION} {{ product(id: \"p1\") {{ name }} }}"),
+    );
+    let answer = socket.next_message();
+    assert_eq!(answer["id"], "panicked");
+    assert_internal_error(&answer);
+    products.release_slow_request();
+    let result = socket.wait_for_operation_message("slow", "next");
+    assert_eq!(result["payload"]["data"]["product"]["name"], "desk");
+    socket.wait_for_operation_message("slow", "complete");
+    socket.subscribe("panicked", "query { product(id: \"p1\") { name } }");
+    socket.wait_for_operation_message("panicked", "complete");
+    // Closing the connection still ends what runs on it.
+    socket.subscribe("live", "subscription { productChanged(id: \"p1\") { id } }");
+    products.wait_for_streams(1);
+    drop(socket);
+    products.wait_for_streams(0);
+    router.stop();
+}
+
+#[test]
+fn operation_caches_stay_within_their_memory_budget() {
+    const BUDGET: usize = 2 * 1024 * 1024;
+    const OPERATIONS: usize = 60;
+
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let temp = TemporaryConfig::new();
+    let budget = BUDGET.to_string();
+    let environment = [(CACHE_BUDGET_ENV, budget.as_str())];
+    let mut router =
+        TestRouter::spawn_with_env(&temp, products.endpoint(), reviews.endpoint(), &environment);
+    router.wait_until_ready();
+    let caches = || {
+        let response = raw_http(router.address, "GET", "/caches", &[], &[]).unwrap();
+        serde_json::from_slice::<Value>(&response.body).unwrap()
+    };
+    let entries = |caches: &Value| {
+        let entries = caches["entries"].as_array().unwrap().clone();
+        entries
+            .iter()
+            .map(|count| count.as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    // Waits until the accounting has caught up with the requests.
+    let settled = || {
+        let mut previous = caches();
+        loop {
+            thread::sleep(Duration::from_millis(300));
+            let current = caches();
+            if current == previous {
+                return current;
+            }
+            previous = current;
+        }
+    };
+
+    // Small operations stay cached: the budget is the only limit that moved.
+    for index in 0..OPERATIONS {
+        router.graphql(
+            json!({"query": format!("query Small{index} {{ product(id: \"p1\") {{ name }} }}")}),
+            &[],
+        );
+    }
+    let small = settled();
+    assert_eq!(small["removed"], 0, "{small}");
+    assert_eq!(entries(&small)[0], OPERATIONS as u64, "{small}");
+
+    for index in 0..OPERATIONS {
+        let fields = (0..500)
+            .map(|field| format!("large{index}_{field}: name "))
+            .collect::<String>();
+        router.graphql(
+            json!({"query": format!("query Large{index} {{ product(id: \"p1\") {{ {fields} }} }}")}),
+            &[],
+        );
+    }
+    let large = settled();
+    let retained = large["retained"].as_u64().unwrap() as usize;
+    assert!(retained > 0 && retained <= BUDGET, "{large}");
+    assert!(
+        large["removed"].as_u64().unwrap() > OPERATIONS as u64,
+        "{large}"
+    );
+    for cached in [0, 2] {
+        assert!(
+            entries(&large)[cached] < entries(&small)[cached] + OPERATIONS as u64 / 2,
+            "{large}"
+        );
+    }
+    // The small operations were worth keeping.
+    assert!(entries(&large)[0] >= OPERATIONS as u64, "{large}");
+    router.stop();
+}
+
 #[derive(Clone)]
 struct TestRouter {
     address: SocketAddr,
@@ -441,7 +752,17 @@ impl TestRouter {
         products_endpoint: String,
         reviews_endpoint: String,
     ) -> Self {
+        Self::spawn_with_env(config, products_endpoint, reviews_endpoint, &[])
+    }
+
+    fn spawn_with_env(
+        config: &TemporaryConfig,
+        products_endpoint: String,
+        reviews_endpoint: String,
+        environment: &[(&str, &str)],
+    ) -> Self {
         let mut child = Command::new(env::current_exe().expect("test executable path"))
+            .envs(environment.iter().copied())
             .arg("--exact")
             .arg("federation::wire_tests::router_child_entrypoint")
             .arg("--nocapture")
@@ -725,6 +1046,7 @@ impl SlowGate {
 struct LoopbackSubgraph {
     address: SocketAddr,
     opens: Arc<AtomicUsize>,
+    streams: Arc<AtomicUsize>,
     slow_gate: Arc<SlowGate>,
     stopping: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -735,9 +1057,11 @@ impl LoopbackSubgraph {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
         let opens = Arc::new(AtomicUsize::new(0));
+        let streams = Arc::new(AtomicUsize::new(0));
         let slow_gate = Arc::new(SlowGate::default());
         let stopping = Arc::new(AtomicBool::new(false));
         let t_opens = opens.clone();
+        let t_streams = streams.clone();
         let t_slow = slow_gate.clone();
         let t_stop = stopping.clone();
         let thread = thread::spawn(move || {
@@ -747,14 +1071,16 @@ impl LoopbackSubgraph {
                 }
                 let Ok(stream) = incoming else { continue };
                 let opens = t_opens.clone();
+                let streams = t_streams.clone();
                 let slow = t_slow.clone();
                 let stop = t_stop.clone();
-                thread::spawn(move || handle_subgraph(stream, kind, opens, slow, stop));
+                thread::spawn(move || handle_subgraph(stream, kind, opens, streams, slow, stop));
             }
         });
         Self {
             address,
             opens,
+            streams,
             slow_gate,
             stopping,
             thread: Some(thread),
@@ -767,6 +1093,15 @@ impl LoopbackSubgraph {
 
     fn opens(&self) -> usize {
         self.opens.load(Ordering::Acquire)
+    }
+
+    /// Waits until this many subscription streams are open.
+    fn wait_for_streams(&self, expected: usize) {
+        let deadline = Instant::now() + TEST_TIMEOUT;
+        while self.streams.load(Ordering::Acquire) != expected {
+            assert!(Instant::now() < deadline, "{expected} open streams");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn wait_for_slow_request(&self) {
@@ -793,6 +1128,7 @@ fn handle_subgraph(
     mut stream: TcpStream,
     kind: SubgraphKind,
     opens: Arc<AtomicUsize>,
+    streams: Arc<AtomicUsize>,
     slow_gate: Arc<SlowGate>,
     stopping: Arc<AtomicBool>,
 ) {
@@ -817,7 +1153,9 @@ fn handle_subgraph(
             ("productChanged", "v1")
         };
         let event = json!({"data": {field: {"id": "p1", "name": name}}});
+        streams.fetch_add(1, Ordering::AcqRel);
         let _ = write_sse_subscription(stream, &event, &stopping);
+        streams.fetch_sub(1, Ordering::AcqRel);
         return;
     }
     let response = match kind {

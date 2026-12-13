@@ -287,7 +287,7 @@ pub(crate) fn build_admin_server(
         let registration_runtime = runtime.clone();
         let removal_runtime = runtime.clone();
         let metrics_runtime = runtime.clone();
-        web::App::new()
+        let app = web::App::new()
             .state(web::types::JsonConfig::default().limit(body_limit))
             .service(web::resource("/_router/status").route(
                 web::get().to(move |request| status_handler(request, status_runtime.clone())),
@@ -305,7 +305,8 @@ pub(crate) fn build_admin_server(
             )))
             .service(web::resource("/_router/subgraphs/{name}").route(
                 web::delete().to(move |request| removal_handler(request, removal_runtime.clone())),
-            ))
+            ));
+        hive_router::ntex::service::apply(crate::containment::PanicContainment, app.finish())
     })
     .shutdown_timeout(hive_router::ntex::time::Seconds(shutdown_timeout));
     #[cfg(target_family = "unix")]

@@ -2858,7 +2858,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-router"
-version = "0.37.1"
+version = "0.37.2"
 dependencies = [
  "agql-auth",
  "arc-swap",
@@ -2885,6 +2885,7 @@ dependencies = [
  "time",
  "tracing",
  "url",
+ "xxhash-rust",
 ]
 
 [[package]]

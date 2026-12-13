@@ -3,7 +3,7 @@ title: graphql-orm-router threat model
 kind: architecture
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-11-16
+last_reviewed: 2026-12-13
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -60,6 +60,11 @@ and RLS remain authoritative after router preflight.
 - Public/admin bodies, headers, parsing, graph complexity, downstream time,
   connection pools, WebSockets, operations, messages, and subscription queues
   are bounded.
+- Cached operations are bounded by entry count and by an
+  [estimated size](configuration.md#memory-for-cached-operations).
+- An [unexpected panic](operations.md#unexpected-panics) ends the request or
+  WebSocket operation that caused it, not the connection, and is logged without
+  its message.
 - Subscriptions run only through the public `graphql-transport-ws` gateway,
   which requires a bearer, ends the connection at credential expiry, limits
   connection attempts and signals continuity loss. Authenticated connection
