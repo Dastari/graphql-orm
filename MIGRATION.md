@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.325.2: order a timing-dependent hook test (#1536)
+
+**No action** in `graphql-orm` / `graphql-orm-macros` `0.325.2`. Only a test
+changes: no API, SDL, schema, dependency or runtime behavior changes, and no
+database or AI schema-module migration is needed.
+
 ## 0.325.1: document database client TLS key exchange (#1467)
 
 **No action** in `graphql-orm` / `graphql-orm-macros` `0.325.1`. This release
