@@ -190,8 +190,10 @@ install the provider of the selected feature, `ring` for `postgres` and
 a provider that your application installed. Certificate checks are the same in both
 cases.
 
-rustls accepts one installation per process, so install your own provider at
-startup, before the first connection. Do so in these cases:
+rustls accepts one installation per process, so your application must install its
+own provider before the first connect. During or after a `verify-ca` connect,
+`install_default()` can return an error, and `install_default().expect(..)` then
+panics. Install a provider at startup in these cases:
 
 - **You build the `PgPool` yourself.** The ORM receives it after it has
   connected, so SQLx can panic before the ORM can help.

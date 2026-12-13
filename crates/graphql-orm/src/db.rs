@@ -2885,7 +2885,8 @@ impl Database<crate::graphql::orm::PostgresBackend> {
     /// process-wide crypto provider. If the process has none, this installs the
     /// provider of the selected PostgreSQL TLS feature: `ring` for `postgres`,
     /// `aws-lc-rs` for `postgres-hybrid-tls`. To choose one yourself, call
-    /// rustls's `CryptoProvider::install_default()` at startup.
+    /// rustls's `CryptoProvider::install_default()` before the first connect:
+    /// rustls accepts one installation per process, so a later call fails.
     ///
     /// # Errors
     ///

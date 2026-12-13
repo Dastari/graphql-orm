@@ -22,7 +22,9 @@ a provider. `Database::connect_postgres` and `connect_postgres_with_options` now
 install the provider of the selected PostgreSQL feature, `ring` for `postgres`, if
 the process has none. Certificate checks are unchanged.
 
-Install a provider yourself, at startup and before the first connection, if:
+If your application installs a provider itself, it must do so before the first
+connect: during or after a `verify-ca` connect, `install_default()` can return an
+error, so `install_default().expect(..)` can panic. Install one at startup if:
 
 - your application builds its own `PgPool` with `sslmode=verify-ca`. That pool
   connects before the ORM sees it, so the panic remains possible; or
