@@ -593,10 +593,12 @@ The router keeps recent work for distinct operations: 1,000 parsed documents,
 Together they hold at most an estimated 512 MiB. This budget covers every graph
 the router still serves, and is not configurable.
 
-Beyond the budget the router removes the largest entries first, down to three
-quarters of it, and logs a warning with the number of entries removed. An
-operation that was removed is still answered. It is parsed, validated and
-planned again at its next use.
+Beyond the budget the router removes entries down to three quarters of it and
+logs a warning with the number of entries removed. Eviction removes the largest
+entries first, and also considers recency for query plans so that a large
+operation in frequent use stays cached ahead of colder entries. An operation
+that was removed is still answered. It is parsed, validated and planned again
+at its next use.
 
 With 1,000 distinct operations of one kind, a release build took:
 

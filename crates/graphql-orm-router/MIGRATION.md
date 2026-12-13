@@ -10,6 +10,22 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
+## 0.37.3 to 0.37.4: router cache and panic-containment follow-ups (#1551)
+
+**No action.** No API, configuration, dependency, or wire-format change.
+Refresh consumer lockfiles with `graphql-orm-router` `0.37.4`.
+
+- A long-lived WebSocket connection now resets its private-transport
+  replacement count (3) after one `idleTimeoutMs` (60 seconds by default)
+  without failures. Connections that keep failing within that period still
+  close with `1011`. See [unexpected panics](docs/operations.md#unexpected-panics).
+- Cache eviction above the 512 MiB budget now considers recency as well as size
+  for query plans so recently used large plans stay cached ahead of colder
+  entries. See
+  [memory for cached operations](docs/configuration.md#memory-for-cached-operations).
+- Already-measured parsed documents stay cached instead of being re-parsed
+  after a contained panic in cache-memory accounting.
+
 ## 0.37.2 to 0.37.3: replace fixed waits, tight timeouts and port-reuse checks in router tests (#1542)
 
 **No action.** Only test code changes: no API, configuration, dependency, or

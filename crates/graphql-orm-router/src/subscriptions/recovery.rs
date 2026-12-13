@@ -29,9 +29,10 @@ pub(super) const VANISHED_OPERATION_CHECK: Duration = if cfg!(test) {
     Duration::from_secs(5)
 };
 
-/// How often a connection replaces its private transport. One that keeps
-/// failing is closed, so that its client connects again under the limits for
-/// new connections.
+/// How often a connection replaces its private transport before closing, so
+/// that a client whose connection keeps failing connects again under the
+/// limits for new connections. The count resets after one `idle_timeout`
+/// (60 seconds by default) without a failure.
 const MAX_REPLACEMENTS: u32 = 3;
 
 /// Lives as long as Hive works on one operation.
@@ -49,8 +50,10 @@ pub(super) struct Recovery {
     probe: Option<Probe>,
     /// The last operation sent over an earlier private connection.
     replaced_after: u64,
-    /// How many private connections were replaced.
+    /// How many private connections were replaced since the last quiet period.
     replacements: u32,
+    /// When the most recent private connection was replaced.
+    last_replacement: Option<tokio::time::Instant>,
 }
 
 /// Operations that Hive has stopped working on while the gateway still waits
@@ -256,9 +259,20 @@ pub(super) async fn replace_private_connection(
     let (gateway, bearer, answers) = {
         let mut state = state.borrow_mut();
         let given = state.next_operation;
+        let now = tokio::time::Instant::now();
+        let reset_after = state.gateway.config.idle_timeout;
+        let replacements = if state
+            .recovery
+            .last_replacement
+            .is_some_and(|last| now.saturating_duration_since(last) >= reset_after)
+        {
+            0
+        } else {
+            state.recovery.replacements
+        };
         if state.phase != ConnectionPhase::Ready
             || given == state.recovery.replaced_after
-            || state.recovery.replacements == MAX_REPLACEMENTS
+            || replacements >= MAX_REPLACEMENTS
         {
             return false;
         }
@@ -285,7 +299,8 @@ pub(super) async fn replace_private_connection(
         state.internal_sink = None;
         state.recovery.probe = None;
         state.recovery.replaced_after = given;
-        state.recovery.replacements += 1;
+        state.recovery.replacements = replacements + 1;
+        state.recovery.last_replacement = Some(now);
         (state.gateway.clone(), bearer, answers)
     };
     hive_router::tracing::error!(

@@ -373,6 +373,134 @@ fn inherited_listener_refuses_non_socket_stdin_and_check_combination() {
     }
 }
 
+#[test]
+fn executable_keeps_working_when_standard_output_is_closed() {
+    let closed_stdout = || {
+        let (reader, writer) = std::io::pipe().expect("pipe for closed stdout");
+        drop(reader);
+        writer
+    };
+
+    // `--help` writes to stdout; a closed pipe must not make it panic or fail.
+    let help = Command::new(env!("CARGO_BIN_EXE_graphql-orm-router"))
+        .arg("--help")
+        .stdout(closed_stdout())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("router --help should run with closed stdout");
+    assert!(
+        help.status.success(),
+        "--help failed with closed stdout: {} stderr={}",
+        help.status,
+        String::from_utf8_lossy(&help.stderr)
+    );
+
+    let subgraph = FixtureSubgraph::start();
+    let token = bearer_token();
+    let listener = TcpListener::bind((std::net::Ipv4Addr::new(127, 0, 1, 3), 0))
+        .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
+        .unwrap();
+    let router_address = listener.local_addr().unwrap();
+    let config = TemporaryConfig::new(format!(
+        r#"{{
+          "listener": "{router_address}",
+          "graphqlPath": "/graphql",
+          "authentication": {{
+            "jwksUrl": "{}/jwks",
+            "issuer": "{TOKEN_ISSUER}",
+            "audiences": ["{TOKEN_AUDIENCE}"],
+            "allowInsecureLoopbackJwks": true
+          }},
+          "gracefulShutdownTimeoutSeconds": 1,
+          "publicRequestTimeoutMs": 1000,
+          "subgraphRequestTimeoutMs": 100,
+          "subgraphs": [{{
+            "name": "hello",
+            "graphqlUrl": "{}/graphql",
+            "sdlUrl": "{}/sdl",
+            "protocolUrl": "{}/.well-known/graphql-router"
+          }}],
+          "telemetry": {{"logLevel": "debug", "textLogsForDevelopment": true}}
+        }}"#,
+        subgraph.origin(),
+        subgraph.origin(),
+        subgraph.origin(),
+        subgraph.origin(),
+    ));
+
+    // `--check` writes the readiness summary to stdout; it must succeed with
+    // nobody reading standard output.
+    let checked = Command::new(env!("CARGO_BIN_EXE_graphql-orm-router"))
+        .arg("--config")
+        .arg(config.path())
+        .arg("--check")
+        .stdout(closed_stdout())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("router --check should run with closed stdout");
+    assert!(
+        checked.status.success(),
+        "--check failed with closed stdout: {} stderr={}",
+        checked.status,
+        String::from_utf8_lossy(&checked.stderr)
+    );
+
+    // Live serving writes debug logs to stdout; it must answer requests and
+    // shut down cleanly when standard output is closed.
+    let mut runtime_json: Value =
+        serde_json::from_slice(&fs::read(config.path()).unwrap()).unwrap();
+    runtime_json["listener"] = json!("127.0.0.1:0");
+    let runtime_config = TemporaryConfig::new(serde_json::to_string(&runtime_json).unwrap());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_graphql-orm-router"))
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(listener)))
+        .arg("--listen-stdin")
+        .arg("--config")
+        .arg(runtime_config.path())
+        .stdout(closed_stdout())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("router executable should start with closed stdout");
+
+    wait_until_ready(router_address, &mut child);
+    let authorization = format!("Bearer {token}");
+    // The fixture holds the first GraphQL request so the subgraph timeout logs;
+    // subsequent requests must still be answered normally.
+    let first = http(
+        router_address,
+        "POST",
+        "/graphql",
+        &[("authorization", authorization.as_str())],
+        br#"{"query":"query { hello }"}"#,
+    )
+    .expect("first GraphQL response");
+    assert_eq!(first.0, 200);
+    for _ in 0..3 {
+        let response = http(
+            router_address,
+            "POST",
+            "/graphql",
+            &[("authorization", authorization.as_str())],
+            br#"{"query":"query { hello }"}"#,
+        )
+        .expect("GraphQL response with closed stdout");
+        assert_eq!(response.0, 200, "{}", String::from_utf8_lossy(&response.1));
+        let body: Value = serde_json::from_slice(&response.1).unwrap();
+        assert_eq!(body["data"]["hello"], "world", "{body}");
+    }
+
+    let signal = Command::new("kill")
+        .arg("-TERM")
+        .arg(child.id().to_string())
+        .status()
+        .expect("SIGTERM command should run");
+    assert!(signal.success());
+    let status = wait_for_exit(&mut child);
+    assert!(
+        status.success(),
+        "router exited with {status} when stdout was closed"
+    );
+}
+
 fn wait_for_exit(child: &mut Child) -> std::process::ExitStatus {
     let deadline = Instant::now() + TIMEOUT;
     loop {

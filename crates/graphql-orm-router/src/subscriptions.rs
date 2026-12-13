@@ -3012,6 +3012,111 @@ mod tests {
         }
     }
 
+    #[ntex::test]
+    async fn private_connection_replacement_limit_resets_after_idle_timeout_without_failures() {
+        hive_router::tokio::time::pause();
+        let gateway = test_gateway();
+        let reset_after = gateway.config.idle_timeout;
+        let state = operation_test_state(gateway);
+        state.borrow_mut().recovery.bearer = Some("bearer-token".to_owned());
+        let (client_io, _server_io) = hive_router::ntex::io::testing::IoTest::create();
+        let io = hive_router::ntex::io::Io::new(client_io, SharedCfg::default());
+        let sink = PublicWsSink::new(io.get_ref(), ntex_ws::Codec::new());
+
+        let attempt = |operation: u64| {
+            let sink = sink.clone();
+            let state = state.clone();
+            async move {
+                state.borrow_mut().next_operation = operation;
+                assert!(!replace_private_connection(&sink, &state).await);
+                state.borrow_mut().recovery.acknowledged.take().is_some()
+            }
+        };
+
+        // Failures spaced closer than `idle_timeout` still exhaust the limit
+        // even when the span from the first failure exceeds `idle_timeout`.
+        assert!(attempt(1).await);
+        hive_router::tokio::time::advance(reset_after / 2).await;
+        assert!(attempt(2).await);
+        hive_router::tokio::time::advance(reset_after / 2).await;
+        assert!(attempt(3).await);
+        hive_router::tokio::time::advance(reset_after - Duration::from_secs(1)).await;
+        assert!(
+            !attempt(4).await,
+            "a connection that keeps failing before idle_timeout must still close"
+        );
+
+        // Once a full `idle_timeout` passes after the last failure, the limit
+        // resets for another burst of up to three replacements.
+        hive_router::tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(
+            attempt(5).await,
+            "replacement limit must reset after idle_timeout without failures"
+        );
+        assert!(attempt(6).await);
+        assert!(attempt(7).await);
+        assert!(
+            !attempt(8).await,
+            "repeated failures after reset must still hit the limit"
+        );
+    }
+
+    #[ntex::test]
+    async fn spawn_connection_task_closes_connection_with_1011_after_panic() {
+        let gateway = test_gateway();
+        let state = operation_test_state(gateway.clone());
+        let (client, server) = hive_router::ntex::io::testing::IoTest::create();
+        client.remote_buffer_cap(64 * 1024);
+        let client_io = hive_router::ntex::io::Io::new(client, SharedCfg::default());
+        let server_io = hive_router::ntex::io::Io::new(server, SharedCfg::default());
+        let sink = PublicWsSink::new(server_io.get_ref(), ntex_ws::Codec::new());
+
+        // A task that finishes without panicking leaves the connection ready.
+        let (done_tx, done_rx) = hive_router::tokio::sync::oneshot::channel();
+        spawn_connection_task(
+            "test healthy connection task",
+            Rc::downgrade(&state),
+            sink.clone(),
+            async move {
+                let _ = done_tx.send(());
+            },
+        );
+        hive_router::tokio::time::timeout(Duration::from_secs(5), done_rx)
+            .await
+            .expect("healthy connection task should complete")
+            .expect("completion channel should receive");
+        assert_eq!(state.borrow().phase, ConnectionPhase::Ready);
+
+        // A task that panics is contained and closes the public socket with 1011.
+        spawn_connection_task(
+            "test panicking connection task",
+            Rc::downgrade(&state),
+            sink,
+            async {
+                panic!("synthetic connection task failure");
+            },
+        );
+
+        let client_codec = ntex_ws::Codec::new().client_mode();
+        let frame = hive_router::tokio::time::timeout(
+            Duration::from_secs(5),
+            client_io.recv(&client_codec),
+        )
+        .await
+        .expect("panicking connection task must send a close frame")
+        .expect("client codec should decode the close frame")
+        .expect("client should receive a close frame before EOF");
+        let ws::Frame::Close(Some(reason)) = frame else {
+            panic!("expected close frame 1011, got {frame:?}");
+        };
+        assert_eq!(u16::from(reason.code), 1011);
+        assert_eq!(reason.description.as_deref(), Some("Internal server error"));
+        assert_eq!(state.borrow().phase, ConnectionPhase::Closed);
+        assert!(state.borrow().operations.is_empty());
+        assert_eq!(gateway.active_operations.load(Ordering::Acquire), 0);
+        drop((client_io, server_io));
+    }
+
     fn next_message(id: &str, state: &SharedConnectionState) -> Value {
         serde_json::from_str(
             &public_server_message(
