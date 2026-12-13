@@ -56,10 +56,13 @@ first and falls back to classical key exchange. To opt in:
 2. In your own `sqlx` dependency, replace `runtime-tokio-rustls` with
    `runtime-tokio`, and remove other `tls-*` features. SQLx prefers `ring` to
    `aws-lc-rs`, so otherwise the ORM refuses to connect with
-   `Error::Configuration`.
+   `Error::Configuration`. Native TLS features replace `aws-lc-rs` and its root
+   certificates, and are refused only if the platform's library does not offer
+   the hybrid group first.
 3. If your application builds its own `PgPool`, call
-   `graphql_orm::db::verify_postgres_hybrid_tls()` at startup. The ORM can only log
-   an error for a pool that is already open.
+   `graphql_orm::db::verify_postgres_hybrid_tls()` at startup. The ORM only logs
+   an error when such a pool is wrapped in `Database`, and reports nothing for a
+   `PgPool` that is passed to it directly.
 4. On the server, use PostgreSQL 18 with OpenSSL 3.5 or later and put the hybrid
    group first: `ssl_groups = 'X25519MLKEM768:X25519:prime256v1'`. Other servers
    keep working with classical key exchange.

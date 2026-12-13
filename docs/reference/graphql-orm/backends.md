@@ -128,23 +128,32 @@ build, and SQLx uses `ring` whenever anything enables it, with or without
 
 - `postgres` and `postgres-hybrid-tls` together, also through a companion
   package, fail the build.
-- A direct `sqlx` dependency with `runtime-tokio-rustls`, `tls-rustls`, any
-  `tls-rustls-ring*` or a native TLS feature cannot be seen at compile time.
+- A direct `sqlx` dependency with `runtime-tokio-rustls`, `tls-rustls` or any
+  `tls-rustls-ring*` feature cannot be seen at compile time.
   `Database::connect_postgres` and `connect_postgres_with_options` inspect what
-  SQLx offers and return `Error::Configuration` before they connect. Use
-  `sqlx/runtime-tokio` in your own manifest; `graphql-orm` supplies the TLS
-  feature. `cargo tree -e features -i sqlx-core` names the crate responsible.
-- A pool that your application builds itself is already connected when the ORM
-  receives it, so the ORM can only log an error. Call
-  `graphql_orm::db::verify_postgres_hybrid_tls()` at startup and stop if it fails:
+  SQLx offers and return `Error::Configuration` before they connect unless the
+  hybrid group comes first. Use `sqlx/runtime-tokio` in your own manifest;
+  `graphql-orm` supplies the TLS feature. `cargo tree -e features -i sqlx-core`
+  names the crate responsible.
+- A pool that your application builds itself is outside the ORM's control. The
+  ORM logs an error when you wrap such a pool in `Database`, and reports nothing
+  when you pass a `PgPool` directly to a query, schema introspection or a
+  repository helper. Call `graphql_orm::db::verify_postgres_hybrid_tls()` at
+  startup and stop if it fails:
 
 ```rust,ignore
 graphql_orm::db::verify_postgres_hybrid_tls()?;
 let pool = sqlx::PgPool::connect(&database_url).await?;
 ```
 
+Do not enable a native TLS feature of `sqlx` either. The platform's library then
+replaces `aws-lc-rs`, and its trust store replaces the bundled root certificates.
+The check refuses this only if that library does not offer the hybrid group
+first; OpenSSL 3.5 does offer it first.
+
 **The server decides.** The check proves what the client offers. PostgreSQL then
-applies its own order, so configure it too:
+applies its own order (`ssl_prefer_server_ciphers`, on by default), so configure
+it too:
 
 - PostgreSQL 18 with OpenSSL 3.5 or later supports the group, but does not enable
   it by default. List it first:
