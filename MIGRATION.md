@@ -165,8 +165,9 @@ values keep their previous SQL; an order that starts with one gets no such bound
    traversal that selects a row holding `NULL` in such an order column now fails or
    returns the row; it does not end without it. A row that the caller's filter or a
    row policy's SQL predicate excludes cannot cause the failure. A row that only a
-   row callback would hide can where the row does not decode, because the callback
-   cannot judge it; that was so before. On earlier versions PostgreSQL
+   row callback would hide can: on PostgreSQL and SQL Server it does not decode, so
+   the callback cannot judge it, as before. On SQLite only an authorized scan lets the
+   callback decide; other keyset pages fail. On earlier versions PostgreSQL
    and SQL Server reads and runtime-schema reads failed with a decode error when
    they reached the row. Generated SQLite reads decode a `NULL` as the type's zero
    value (#1522); a cursor taken from such a row can still repeat rows, or pass over
@@ -180,12 +181,17 @@ values keep their previous SQL; an order that starts with one gets no such bound
 
 The check for case 2 costs one more statement on PostgreSQL and SQLite, and only
 for the page that ends a resumed traversal in the direction that sorts `NULL`
-last: ascending on PostgreSQL, descending on SQLite. First and intermediate pages
-do not run it. It asks only whether such a row exists; an authorized scan with a row
-callback reads up to 100 such rows for the callback to judge. It took about 0.5 ms
-with a fitting index on PostgreSQL 16 and 17. Without one, PostgreSQL 16 and earlier
-search the filtered rows for it, which added about 3 ms for 15,000 matches. An
-observer sees the statement. SQL Server needs none.
+last: ascending on PostgreSQL, descending on SQLite. A generated keyset page with a
+cursor also runs it for the other direction when no row that the read may see is left
+behind it. Other pages do not run it. It asks only whether such a row exists. An
+authorized scan with a row callback reads the rows for the callback to judge, and
+fails when there are 100 or more.
+
+PostgreSQL 17 and SQLite read nothing for the check when the live column is
+`NOT NULL`. PostgreSQL 16 and earlier use an index on the column, whatever its
+collation; about 0.5 ms with a fitting index. Without an index they search the filtered
+rows, which added about 3 ms for 15,000 matches. An observer sees the statement of a
+generated read. SQL Server needs none.
 
 A resumed page binds its first order value once more than before. Runtime reads
 that sit exactly at `max_bind_parameters` need that limit raised by one for each

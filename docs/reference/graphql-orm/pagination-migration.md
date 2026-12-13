@@ -741,14 +741,18 @@ live column accepts `NULL`, a traversal that selects a row holding one fails wit
 decode error, or returns the row. It does not end without it, and a row that the
 filter or a row policy excludes does not affect it. A row policy that needs a
 callback cannot judge a row that does not decode, so there the read fails for any
-such candidate. Generated SQLite reads do decode it, so there the callback decides. `SchemaManager::validate_against_entities` and `validate_target`
-report the difference as a `NullabilityMismatch` error; run one of them at start-up
-when another tool manages the schema.
+such candidate. On SQLite an authorized scan does decode it, so there the callback
+decides, for fewer than 100 such rows. A repository or transaction keyset page that
+passes over such a row fails with a decode error on SQLite too, without asking the
+callback. `SchemaManager::validate_against_entities` and `validate_target` report the
+difference as a `NullabilityMismatch` error; run one of them at start-up when another
+tool manages the schema.
 
 PostgreSQL and SQLite look for such a row with one extra statement when a resumed
 traversal ends in the direction that sorts `NULL` last, ascending on PostgreSQL and
-descending on SQLite. It uses the same filter, row policies and auth context as the
-page.
+descending on SQLite. A generated keyset page also looks in the other direction when no
+visible row is left behind it. The statement uses the same filter, row policies and auth
+context as the page.
 
 ### Decimal keyset ordering
 

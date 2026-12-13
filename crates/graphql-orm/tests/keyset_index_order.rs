@@ -2418,6 +2418,102 @@ mod runtime_schema {
         }
         owned.finish();
     }
+
+    /// A page that ends a traversal in text order also looks for a misplaced
+    /// `NULL`. PostgreSQL 17 drops that search for a `NOT NULL` column when it
+    /// names the column alone, without the collation of the order.
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    #[ignore = "requires a disposable database container"]
+    async fn the_last_page_in_text_order_does_not_scan_for_a_null() {
+        use graphql_orm::sqlx::Row;
+        let owned = Owned::start().await;
+        // One connection, so that it holds every statement the reads prepared.
+        let pool = graphql_orm::sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&owned.owner.url)
+            .await
+            .unwrap();
+        let db = Database::new(pool.clone());
+        // No index on the label; the key has its own.
+        create_table(&db, "NOT NULL").await;
+        execute(
+            &db,
+            "INSERT INTO keyset_events (id, scope, occurred_at, label, priority) \
+             SELECT 'e' || lpad(n::text, 4, '0'), CASE WHEN n <= 30 THEN 1 ELSE 2 END, n, \
+             'l' || lpad(n::text, 4, '0'), NULL FROM generate_series(1, 2000) AS n",
+        )
+        .await;
+        execute(
+            &db,
+            "CREATE TABLE keyset_scopes (scope_id BIGINT NOT NULL PRIMARY KEY)",
+        )
+        .await;
+        execute(&db, "INSERT INTO keyset_scopes (scope_id) VALUES (1), (2)").await;
+        execute(&db, "VACUUM ANALYZE keyset_events").await;
+        let events = Events::build(true);
+        let orders = [
+            vec![("label", asc("label")), ("id", asc("id"))],
+            vec![("id", asc("id"))],
+        ];
+        let mut reads_the_table = Vec::new();
+        for related in [false, true] {
+            for terms in &orders {
+                let order = events.order(terms);
+                let context = format!("{terms:?}, related {related}");
+                // A new connection has prepared nothing yet.
+                pool.acquire().await.unwrap().close().await.unwrap();
+                assert_eq!(
+                    events
+                        .traverse(&db, &order, 20, false, related)
+                        .await
+                        .unwrap()
+                        .len(),
+                    30
+                );
+                let rows = graphql_orm::sqlx::raw_sql(
+                    "SELECT statement FROM pg_prepared_statements \
+                     WHERE statement LIKE 'SELECT 1 AS unreached%'",
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                assert_eq!(rows.len(), 1, "{context}");
+                let sql: String = rows[0].get(0);
+                let plan = plan(&db, &sql, &[SqlValue::Int(1)]).await;
+                if plan.text.contains("Relation Name") {
+                    reads_the_table.push(format!("{context}: {plan:?}"));
+                }
+            }
+        }
+
+        assert!(reads_the_table.is_empty(), "{reads_the_table:#?}");
+
+        // Where the live column accepts it, the search still finds the `NULL`, and
+        // only in the rows that the read selects.
+        execute(
+            &db,
+            "ALTER TABLE keyset_events ALTER COLUMN label DROP NOT NULL",
+        )
+        .await;
+        for (scope, found) in [(2, false), (1, true)] {
+            execute(
+                &db,
+                &format!(
+                    "INSERT INTO keyset_events (id, scope, occurred_at, label, priority) \
+                     VALUES ('x{scope}', {scope}, 1, NULL, NULL)"
+                ),
+            )
+            .await;
+            for related in [false, true] {
+                let order = events.order(&orders[0]);
+                let traversal = events.traverse(&db, &order, 20, false, related).await;
+                assert_eq!(traversal.is_none(), found, "{scope}, related {related}");
+            }
+        }
+        pool.close().await;
+        owned.finish();
+    }
 }
 
 /// Six rows of scope 1 and, in a column that accepts `NULL` although the metadata
