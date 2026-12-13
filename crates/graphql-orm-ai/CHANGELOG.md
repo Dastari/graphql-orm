@@ -3,17 +3,17 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Changelog
 
-## Unreleased - 0.409.0
+## Unreleased - 0.412.0
 
 No schema, GraphQL or Rust API change. The
-[migration guide](MIGRATION.md#04080-to-04090-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
+[migration guide](MIGRATION.md#04100-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
 includes an idempotent repair for sessions already stuck from earlier versions.
 
 - **Fixed (#1529): deleted sessions purge after a closed run leaves a tool call
@@ -56,6 +56,22 @@ includes an idempotent repair for sessions already stuck from earlier versions.
   with healthy sessions on the page. Added SQLite and PostgreSQL detection
   queries and an idempotent settlement procedure to the
   [recovery guide](docs/recovery-and-restore.md#sessions-whose-owner-differs-from-a-run).
+
+## Unreleased - 0.410.0
+
+No library, schema, GraphQL or Rust API change. The
+[migration guide](MIGRATION.md#04080-to-04100-sql-server-and-postgresql-schema-module-test-coverage-1535)
+records the test and lane update.
+
+- **Fixed (#1535): AI schema module tests pass on SQL Server and run in the
+  SQL Server and PostgreSQL parity lanes.**
+  `tests/schema_module.rs` now compares normalized table and primary-key
+  identifiers instead of assuming unquoted SQLite/PostgreSQL spelling, and
+  asserts the SQL Server `NVARCHAR(MAX)` and queue-index contracts explicitly
+  instead of expecting SQLite/PostgreSQL-only indexes.
+  `scripts/run-owned-database-lanes.sh` now runs `--test schema_module` in
+  `run_ai_parity` for both `ai-postgres` and `ai-mssql` (covering CI and full
+  release validation), pinned by `scripts/check-workflow-supply-chain.py`.
 
 ## Unreleased - 0.408.0
 

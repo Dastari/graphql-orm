@@ -102,7 +102,7 @@ ORM_JOBS = ["orm", "orm-runtime-graphql", "orm-backends"]
 # counterpart; the scoped verification record lists them as unexecuted (#494).
 ADDED_FULL_JOBS = ["schema-export", "dependency-audit", "owned-postgres-complete", "ai-harnesses",
                    "orm-sqlite-features", "orm-backend-contracts", "orm-case-features",
-                   "ai-mssql-parity", "ai-provider-tls"]
+                   "ai-mssql-parity", "ai-provider-tls", "standalone-fixtures"]
 # Reviewed changes to qualified lanes: (current text, qualified text). Each entry
 # adds verification or renames a test target; none removes a qualified command.
 REVIEWED_LANE_CHANGES = {
@@ -307,7 +307,8 @@ def check_orm_split(old, new):
     expected += [
         'cargo test -p graphql-orm --locked --no-default-features --features postgres --test postgres_rls --test postgres_rls_drift -- --include-ignored --test-threads=1',
         'cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal --test postgres_rls_coverage --test postgres_change_journal_paths --test dependent_delete_repro -- --include-ignored --test-threads=1',
-        'cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation -- --include-ignored --test-threads=1',
+        # Fail closed if the filtered catalog_read_cancellation test matches nothing (#1539).
+        'scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation -- --include-ignored --test-threads=1',
     ]
     # The naming features became build variables (#508): the same test under
     # the same PascalCase-field, snake_case-argument contract.
@@ -326,9 +327,13 @@ def check_orm_split(old, new):
     expected = [line.replace("--test cross_crate_relations_fixture", "--test cross_crate_fixtures")
                 .replace("--test runtime_records --test query_ir", "--test runtime_record_contracts")
                 if line.startswith("cargo test -p graphql-orm ") else line for line in expected]
+    # Fail closed if `-- --ignored` runs match zero tests (#1539).
+    expected = [line.replace("cargo test ", "scripts/run-filtered-cargo-test.sh ", 1)
+                if line.startswith("cargo test ") and " -- --ignored" in line else line
+                for line in expected]
     require(sorted(split) == sorted(expected), "ORM lane commands changed by the split")
     for line in [line for name in ORM_JOBS for line in new[name].splitlines()
-                 if FIXTURE_MANIFEST in line and line.strip().startswith("cargo ")]:
+                 if FIXTURE_MANIFEST in line and line.strip().startswith(("cargo ", "scripts/run-filtered-cargo-test.sh "))]:
         require("--target-dir target/fixtures" in line, "fixture command builds into the source tree")
     require("CARGO_BUILD_JOBS" not in new["orm"] and "CARGO_BUILD_JOBS" not in new["orm-backends"]
             and new["orm-runtime-graphql"].count('CARGO_BUILD_JOBS: "2"') == 1,
@@ -413,7 +418,7 @@ def main():
       - name: Verify TLS and retained query notifications on owned servers
         env:
           GRAPHQL_ORM_TEST_MSSQL_PULL: missing
-        run: cargo test -p graphql-orm --locked --no-default-features --features mssql --test mssql_owned_connections -- --ignored --test-threads=1
+        run: scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql --test mssql_owned_connections -- --ignored --test-threads=1
 """
             require(current in body, "complete owned MSSQL execution is required")
             body = body.replace(current, previous, 1)

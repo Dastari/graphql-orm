@@ -3,17 +3,17 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
 
-## 0.408.0 to 0.409.0: deleted-session purge and run closure (#1529, #1530, #1531, #1532)
+## 0.410.0 to 0.412.0: deleted-session purge and run closure (#1529, #1530, #1531, #1532)
 
 **No action.** There is no schema, data, GraphQL or Rust API change, and the
-schema module stays at `0.93.0`. Workers on 0.408.0 and 0.409.0 can run together.
+schema module stays at `0.93.0`. Workers on 0.410.0 and 0.412.0 can run together.
 
 **Tool calls interrupted when a run closes (#1529).** Whenever a run moves to a
 non-completed closed state (`cancelled`, `failed`, or `recovery_required`), any
@@ -124,6 +124,18 @@ WHERE state IN ('pending', 'approved', 'resume_claimed')
   );
 ```
 
+## 0.408.0 to 0.410.0: SQL Server and PostgreSQL schema module test coverage (#1535)
+
+**No action.** There is no library, schema, data, GraphQL or Rust API change,
+and `AI_SCHEMA_MODULE_VERSION` stays at `0.93.0`. Migration SQL for all
+backends is unchanged.
+
+This version fixes packaged test assumptions in `tests/schema_module.rs` so the
+schema-module contract suite passes on SQL Server (normalizing bracket-quoted
+table and primary-key identifiers and asserting SQL Server's `NVARCHAR(MAX)`
+and queue-index rules directly) and runs `--test schema_module` in both the
+`ai-postgres` and `ai-mssql` owned-database lanes in CI and release validation.
+
 ## 0.407.0 to 0.408.0: waits of deleted sessions and unreadable linked rows (#1523, #1524)
 
 **No action.** There is no schema, data, GraphQL or Rust API change, and the
@@ -151,7 +163,7 @@ SQL Server does not report its row security, so this applies there to every
 linked row that is not found. The
 [recovery guide](docs/recovery-and-restore.md#linked-rows-a-worker-cannot-read)
 has the complete rules (owner cancellation closes missing linked rows as of
-0.409.0 above, #1530). These workers need to read all AI tables.
+0.412.0 above, #1530). These workers need to read all AI tables.
 
 **Approvals and parked sessions that cannot be read no longer block others.**
 `claim_next_approved` and `claim_cleanup` also look behind them, over several

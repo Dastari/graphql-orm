@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -72,7 +72,7 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
 
-- **No action** (AI 0.409.0, #1529, #1530, #1531, #1532). Non-completed run
+- **No action** (AI 0.412.0, #1529, #1530, #1531, #1532). Non-completed run
   closures now close still-open tool calls and steps as `recovery_required` so
   deleted sessions purge after worker crashes or invalid approval waits. Owner
   run cancellation closes the run and every readable linked row even when a
@@ -82,7 +82,20 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   automatically while logging `session_id`; the recovery guide documents how to
   find and settle them, and the migration guide has an idempotent repair for
   sessions already stuck from earlier versions.
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04080-to-04090-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04100-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
+- **No action** (router 0.37.2, #1538). Bounds the memory for cached operations
+  by size, and contains an unexpected panic to the request or WebSocket operation
+  that caused it. The router now closes the HTTP connection when it answers before
+  it has read the request body; HTTP clients open a new one. No API, configuration
+  or message-format change. Upgrading is recommended for every router deployment.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0371-to-0372-bound-cache-memory-and-contain-panics)
+
+- **No action** (AI 0.410.0, #1535). Test-only package bump: `tests/schema_module.rs`
+  now passes on SQL Server by normalizing quoted identifiers and checking SQL
+  Server's `NVARCHAR(MAX)` and queue-index contracts explicitly, and both the
+  PostgreSQL and SQL Server AI parity lanes now run `--test schema_module` in CI
+  and release validation.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04080-to-04100-sql-server-and-postgresql-schema-module-test-coverage-1535)
 - **No action** (AI 0.408.0, #1523, #1524). A deleted session can be purged while
   its run waits on an approval or a subscription, also when its owner no longer
   resolves. A linked row that a row policy or database row security may hide from

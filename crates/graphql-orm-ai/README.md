@@ -3,14 +3,14 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # graphql-orm-ai
 
-AI 0.409.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) fixes
+AI 0.412.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) fixes
 four remaining cases where a deleted AI session could not be purged or a run
 could not be closed. Any non-completed run closure now closes still-open tool
 calls and steps as `recovery_required` so worker crashes and invalid approval
@@ -20,7 +20,13 @@ each skipped row (#1530); waits of a deleting session close even when
 `principal_reference` cannot be decoded while active and archived sessions stay
 open (#1531); and owner-mismatched sessions keep refusing automatically while
 logging `session_id` and documenting operator detection and settlement (#1532).
-See the [migration guide](MIGRATION.md#04080-to-04090-deleted-session-purge-and-run-closure-1529-1530-1531-1532).
+See the [migration guide](MIGRATION.md#04100-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532).
+
+AI 0.410.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) fixes
+SQL Server identifier and index assertions in `tests/schema_module.rs` and runs
+`--test schema_module` in both the PostgreSQL and SQL Server parity lanes in CI
+and release validation (#1535). See the
+[migration guide](MIGRATION.md#04080-to-04100-sql-server-and-postgresql-schema-module-test-coverage-1535).
 
 AI 0.408.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) lets a
 deleted session be purged while its run waits. An approval wait of a deleting

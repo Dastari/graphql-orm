@@ -1,9 +1,9 @@
-"""The reviewed steps of the release guard and publishers, as workflow YAML.
+"""The reviewed steps of the release guard, validators, bundle jobs and publishers.
 
 `check-workflow-supply-chain.py` compares `release.yml` with these literals, so a
-change to a step that approves or verifies a release needs the same change here.
-The comparison ignores action versions, which their own rule pins, and YAML
-comments, but not comments inside a script.
+change to a step that approves, validates, bundles or verifies a release needs the
+same change here. The comparison ignores action versions, which their own rule
+pins, and YAML comments, but not comments inside a script.
 """
 
 # Shared by the guard, bundle and publisher jobs.
@@ -18,6 +18,25 @@ GIT_AUTH = r'''  - id: git-auth
       header="AUTHORIZATION: basic ${encoded}"
       echo "::add-mask::${header}"
       printf 'header=%s\n' "${header}" >> "${GITHUB_OUTPUT}"
+'''
+
+# Shared by the bundle and publisher jobs.
+RESTORE_TAG_VISIBILITY = r'''  - name: Restore release tag visibility
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: http.https://github.com/.extraheader
+      GIT_CONFIG_VALUE_0: ${{ steps.git-auth.outputs.header }}
+      TARGET_REF: ${{ inputs.target_ref }}
+    run: |
+      set -euo pipefail
+      # The release identity proof - current main, unused workspace tag,
+      # router approval - runs once in the guard job before any validation
+      # lane, exactly as it did before validation was split. This job only
+      # re-establishes the tag data that the manifest generator and the tag
+      # step read, and confirms this runner checked out the validated
+      # commit.
+      git fetch origin main --tags --force
+      test "$(git rev-parse HEAD)" = "${TARGET_REF}"
 '''
 
 # Every guard step after the checkout.
@@ -66,23 +85,7 @@ GUARD_STEPS = GIT_AUTH + r'''  - name: Prove the selected source is current main
 
 # Every publisher step from the checkout up to the tags. BUILDER is the bundle job
 # and BUNDLE_PATH the directory it uploaded.
-PUBLISHER_STEPS = GIT_AUTH + r'''  - name: Restore release tag visibility
-    env:
-      GIT_CONFIG_COUNT: "1"
-      GIT_CONFIG_KEY_0: http.https://github.com/.extraheader
-      GIT_CONFIG_VALUE_0: ${{ steps.git-auth.outputs.header }}
-      TARGET_REF: ${{ inputs.target_ref }}
-    run: |
-      set -euo pipefail
-      # The release identity proof - current main, unused workspace tag,
-      # router approval - runs once in the guard job before any validation
-      # lane, exactly as it did before validation was split. This job only
-      # re-establishes the tag data that the manifest generator and the tag
-      # step read, and confirms this runner checked out the validated
-      # commit.
-      git fetch origin main --tags --force
-      test "$(git rev-parse HEAD)" = "${TARGET_REF}"
-  - name: Verify the bundle artifact identity
+PUBLISHER_STEPS = GIT_AUTH + RESTORE_TAG_VISIBILITY + r'''  - name: Verify the bundle artifact identity
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_ID: ${{ inputs.release_id }}
@@ -133,3 +136,150 @@ PUBLISHER_STEPS = GIT_AUTH + r'''  - name: Restore release tag visibility
 # with the qualified release. check-workflow-supply-chain.py requires those of
 # `release-scoped` to equal them, apart from the directory.
 PUBLISHER_FINAL_STEPS = ["Create annotated release tags", "Publish immutable workspace release"]
+
+# Every step of `release-bundle` after the checkout.
+RELEASE_BUNDLE_STEPS = GIT_AUTH + RESTORE_TAG_VISIBILITY + r'''  - name: Reclaim runner disk
+    if: inputs.include_router_artifact
+    uses: ./.github/actions/reclaim-runner-disk
+  - uses: dtolnay/rust-toolchain
+  - name: Generate deterministic release bundle
+    env:
+      RELEASE_ID: ${{ inputs.release_id }}
+    run: |
+      mkdir -p release-dist
+      python3 scripts/generate-release-manifest.py \
+        --release-id "${RELEASE_ID}" \
+        --ref HEAD \
+        --check-clean \
+        --verify-tags \
+        --output "release-dist/${RELEASE_ID}.json" \
+        --notes-output "release-dist/${RELEASE_ID}.md"
+  - name: Build approved router artifact
+    if: inputs.include_router_artifact
+    env:
+      RELEASE_ID: ${{ inputs.release_id }}
+      ROUTER_APPROVAL: ${{ inputs.router_distribution_approval }}
+    run: |
+      set -euo pipefail
+      test "$(rustc -vV | sed -n 's/^host: //p')" = "x86_64-unknown-linux-gnu"
+      SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
+      export SOURCE_DATE_EPOCH
+      python3 scripts/install-reviewed-cargo-tool.py cargo-cyclonedx
+      cargo build -p graphql-orm-router --release --features auth-agql --locked
+      cargo cyclonedx \
+        --manifest-path crates/graphql-orm-router/Cargo.toml \
+        --format json \
+        --spec-version 1.5 \
+        --features auth-agql \
+        --target x86_64-unknown-linux-gnu
+      install -m 0755 target/release/graphql-orm-router release-dist/graphql-orm-router
+      cp crates/graphql-orm-router/graphql-orm-router.cdx.json \
+        release-dist/graphql-orm-router.cdx.json
+      cargo metadata --format-version 1 --locked \
+        --filter-platform x86_64-unknown-linux-gnu \
+        --features graphql-orm-router/auth-agql > release-dist/router-metadata.json
+      python3 scripts/generate-router-notices.py \
+        --metadata release-dist/router-metadata.json \
+        --sbom release-dist/graphql-orm-router.cdx.json \
+        --output release-dist/router-notices \
+        --rust-sysroot "$(rustc --print sysroot)"
+      rm release-dist/router-metadata.json
+      cp LICENSE release-dist/LICENSE
+      printf '%s\n' "${ROUTER_APPROVAL}" > release-dist/router-distribution-approval.txt
+      tar -C release-dist --sort=name --mtime="@${SOURCE_DATE_EPOCH}" \
+        --owner=0 --group=0 --numeric-owner \
+        -czf "release-dist/${RELEASE_ID}-graphql-orm-router-x86_64-unknown-linux-gnu.tar.gz" \
+        graphql-orm-router graphql-orm-router.cdx.json LICENSE \
+        router-distribution-approval.txt router-notices
+      rm -r -- release-dist/router-notices
+      rm release-dist/graphql-orm-router release-dist/graphql-orm-router.cdx.json \
+        release-dist/LICENSE release-dist/router-distribution-approval.txt
+  - name: Create checksums
+    run: |
+      cd release-dist
+      sha256sum -- * > SHA256SUMS
+  - id: checksums
+    name: Record the checksum list digest for the publisher
+    env:
+      BUNDLE_DIR: release-dist
+    run: printf 'sha256=%s\n' "$(sha256sum "${BUNDLE_DIR}/SHA256SUMS" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+  - id: bundle
+    uses: actions/upload-artifact
+    with:
+      name: ${{ inputs.release_id }}
+      path: release-dist/
+      if-no-files-found: error
+      retention-days: 30
+'''
+
+# Every step of `release-scoped-bundle` after the checkout.
+SCOPED_BUNDLE_STEPS = GIT_AUTH + RESTORE_TAG_VISIBILITY + r'''  - uses: dtolnay/rust-toolchain
+  - uses: actions/download-artifact
+    with:
+      pattern: replay-scoped-*
+      path: target/scoped-results
+  - name: Retain verified scoped evidence and original qualification archives
+    env:
+      RELEASE_ID: ${{ inputs.release_id }}
+      RELEASE_APPROVAL: ${{ inputs.release_approval_reference }}
+    run: |
+      python3 scripts/replay_release.py bundle --results target/scoped-results \
+        --release-id "${RELEASE_ID}" --approval-reference "${RELEASE_APPROVAL}" \
+        --output "target/scoped-dist/${RELEASE_ID}-verification.json"
+  - name: Generate deterministic release bundle
+    env:
+      RELEASE_ID: ${{ inputs.release_id }}
+    run: |
+      mkdir -p target/scoped-dist
+      python3 scripts/generate-release-manifest.py \
+        --release-id "${RELEASE_ID}" \
+        --ref HEAD \
+        --check-clean \
+        --verification-evidence "target/scoped-dist/${RELEASE_ID}-verification.json" \
+        --verify-tags \
+        --output "target/scoped-dist/${RELEASE_ID}.json" \
+        --notes-output "target/scoped-dist/${RELEASE_ID}.md"
+  - name: Create checksums
+    run: |
+      cd target/scoped-dist
+      sha256sum -- * > SHA256SUMS
+  - id: checksums
+    name: Record the checksum list digest for the publisher
+    env:
+      BUNDLE_DIR: target/scoped-dist
+    run: printf 'sha256=%s\n' "$(sha256sum "${BUNDLE_DIR}/SHA256SUMS" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+  - id: bundle
+    uses: actions/upload-artifact
+    with:
+      name: ${{ inputs.release_id }}
+      path: target/scoped-dist/
+      if-no-files-found: error
+      retention-days: 30
+'''
+
+# Every step of `replay-scoped-validate` after the checkout.
+SCOPED_VALIDATE_STEPS = r'''  - name: Require all selected scoped jobs to have succeeded
+    env:
+      LANE_RESULTS: ${{ toJSON(needs) }}
+    run: |
+      python3 - <<'PYTHON'
+      import json, os
+      lanes = json.loads(os.environ['LANE_RESULTS'])
+      expected = {'guard', 'replay-scoped-integrity', 'replay-scoped-positive'}
+      if set(lanes) != expected or any(lane['result'] != 'success' for lane in lanes.values()):
+          raise SystemExit('mandatory scoped release gate did not succeed')
+      print('Every mandatory scoped gate succeeded; excluded full-profile gates remain unexecuted.')
+      PYTHON
+  - uses: actions/download-artifact
+    with:
+      pattern: replay-scoped-*
+      path: target/scoped-results
+  - name: Verify complete source-bound records, counts and checksums
+    env:
+      RELEASE_ID: ${{ inputs.release_id }}
+      RELEASE_APPROVAL: ${{ inputs.release_approval_reference }}
+    run: |
+      python3 scripts/replay_release.py bundle --results target/scoped-results \
+        --release-id "${RELEASE_ID}" --approval-reference "${RELEASE_APPROVAL}" \
+        --output "target/validated/${RELEASE_ID}-verification.json"
+'''

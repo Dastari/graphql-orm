@@ -32,6 +32,16 @@ The rules are:
 - Each profile's validator needs `guard` and every job of its profile that does
   not publish. That set comes from the workflow, so a new lane cannot be left
   out. Inline release lanes follow the same step rules as shared lanes.
+- Bundle jobs keep only reviewed job keys and equal their reviewed step lists.
+- Scoped release validation pins the commands of `replay-scoped-integrity` and
+  `replay-scoped-positive` and the reviewed steps of `replay-scoped-validate`.
+- Every workflow job runs on a reviewed GitHub-hosted runner label (no
+  `self-hosted` or custom runner labels).
+- `ci.yml` keeps an unfiltered `pull_request` trigger and sets neither
+  `BASH_ENV` nor a default shell.
+- Every filtered `cargo test` invocation in workflows uses the reviewed
+  `scripts/run-filtered-cargo-test.sh` wrapper (or `cargo nextest run` without
+  weakening `--no-tests`), so a filter matching zero tests always fails.
 - Each lane that has no counterpart in the qualified release runs its named
   commands. CI runs this check and its tests.
 - Container images used by tests and local compose files are pinned by digest,
@@ -94,11 +104,45 @@ EXPRESSION = re.compile(r"\$\{\{.*?\}\}", re.S)
 LANE_WORKFLOW_KEYS = {"name", "on", "permissions", "env", "jobs"}
 LANE_JOB_KEYS = {"runs-on", "timeout-minutes", "permissions", "env", "steps"}
 CALLER_KEYS = {"name", "if", "needs", "permissions", "uses", "with"}
+CI_WORKFLOW_KEYS = {"name", "on", "concurrency", "env", "permissions", "jobs"}
+WORKSPACE_INTEGRITY_KEYS = {"name", "if", "runs-on", "timeout-minutes", "permissions", "steps"}
 RELEASE_WORKFLOW_KEYS = {"name", "on", "permissions", "concurrency", "env", "jobs"}
 RELEASE_LANE_KEYS = LANE_JOB_KEYS | {"name", "if", "needs", "strategy", "outputs"}
 GUARD_KEYS = {"name", "runs-on", "timeout-minutes", "environment", "permissions", "steps"}
 STEP_KEYS = {"id", "name", "uses", "with", "env", "run"}
 CHECKOUT_INPUTS = {"persist-credentials", "ref", "fetch-depth"}
+# Every non-calling workflow job must run on a reviewed GitHub-hosted runner.
+REVIEWED_RUNNERS = {"ubuntu-latest", "ubuntu-24.04", "ubuntu-22.04"}
+# Reviewed wrapper that fails when a filtered `cargo test` runs zero passing tests.
+FILTERED_TEST_SCRIPT = "scripts/run-filtered-cargo-test.sh"
+FILTERED_TEST_SCRIPT_SHA256 = "7a3c21940cc621f0b1c18a70aa5d16397a02b6b42f8ce9e5180a4d4d9e262598"
+# Positive allowlists for `cargo` invocations in workflows, actions and called scripts.
+# Bare `cargo test` may only be unfiltered and use reviewed options; any test filter,
+# `--ignored`, `--skip`, or unreviewed option must use FILTERED_TEST_SCRIPT or nextest.
+REVIEWED_CARGO_SUBCOMMANDS = {
+    "build", "check", "clippy", "cyclonedx", "doc", "fmt", "metadata",
+    "nextest", "run", "semver-checks", "test", "tree",
+}
+CARGO_TEST_ALLOWED_FLAGS = {"--locked", "--no-default-features", "--lib", "--doc", "--all-targets", "--no-run"}
+CARGO_TEST_ALLOWED_VALUE_OPTS = {
+    "-p", "--package", "--features", "--manifest-path", "--target-dir", "--test", "--message-format",
+}
+LIBTEST_ALLOWED_FLAGS = {"--include-ignored", "--nocapture"}
+LIBTEST_ALLOWED_VALUE_OPTS = {"--test-threads"}
+NEXTEST_ALLOWED_FLAGS = {"--locked", "--no-default-features", "--lib"}
+NEXTEST_ALLOWED_VALUE_OPTS = {
+    "-p", "--package", "--features", "--manifest-path", "--target-dir", "--test",
+    "--profile", "--run-ignored", "--test-threads", "-E", "--cargo-message-format", "--no-tests",
+}
+NEXTEST_AFTER_DD_FLAGS = {"--ignored"}
+# Workflow-called scripts that already verify a nonzero passing-test count themselves.
+SELF_CHECKING_TEST_SCRIPTS = {
+    "scripts/run-owned-s3-security-tests.sh": ("^test result: ok\\. [1-9][0-9]* passed;", "--no-tests fail"),
+    "scripts/run-security-test-targets.sh": ("^test result: ok\\. [1-9][0-9]* passed;",),
+}
+# Workflow-called scripts that forward `"$@"` to unfiltered `cargo test` (never called with a filter).
+PASSTHROUGH_CARGO_SCRIPTS = {"scripts/check-ai-provider-lanes.sh", "scripts/test-smb-vendor.sh"}
+SHELL_SEPARATORS = {";", ";;", "&", "&&", "|", "||", "(", ")", "{", "}", "then", "do", "else", "elif"}
 # The variables a lane may set. Others, such as BASH_ENV or PATH, can replace or
 # skip the commands that follow.
 LANE_ENV = {
@@ -106,6 +150,14 @@ LANE_ENV = {
     "GRAPHQL_ORM_AI_CASE", "GRAPHQL_ORM_ARGUMENT_CASE", "GRAPHQL_ORM_FIELD_CASE", "GRAPHQL_ORM_RESOLVER_CASE",
     "GRAPHQL_ORM_TEST_MSSQL_PULL", "INSTALL_NEXTEST", "PROVIDER", "REPLAY_TOOLCHAIN", "RUSTDOCFLAGS",
 }
+# The variables ci.yml may set. Anything else (such as BASH_ENV, SHELLOPTS, PATH,
+# LD_PRELOAD, PYTHONPATH or NEXTEST_NO_TESTS) is rejected.
+CI_ENV = LANE_ENV | {
+    "BASE_SHA", "GH_TOKEN", "GRAPHQL_ORM_AI_NEXTEST", "GRAPHQL_ORM_AI_PRUNE_TEST_EXECUTABLES",
+    "PR_NUMBER", "REPOSITORY",
+}
+OTHER_WORKFLOW_ENV = CI_ENV | {"SMB_TEST_PULL_POLICY"}
+INLINE_WORKFLOW_ENV = CI_ENV | {"PR_BODY", "SOURCE_DATE_EPOCH"}
 # Other rustdoc flags can skip the doctests.
 DENIED_LINTS = re.compile(r"-D [a-z_:]+( -D [a-z_:]+)*")
 # A lane may unset only the linker choice that CI's test tools make. Unsetting another
@@ -129,6 +181,25 @@ PUBLISHERS = {
     "release-scoped": ("release-scoped-bundle", "target/scoped-dist"),
 }
 PUBLISHER_KEYS = {"name", "if", "needs", "permissions", "runs-on", "timeout-minutes", "steps"}
+BUNDLE_KEYS = PUBLISHER_KEYS | {"outputs"}
+BUNDLE_OUTPUTS = {
+    "artifact-id": "${{ steps.bundle.outputs.artifact-id }}",
+    "artifact-digest": "${{ steps.bundle.outputs.artifact-digest }}",
+    "checksums-sha256": "${{ steps.checksums.outputs.sha256 }}",
+}
+BUNDLES = {
+    "release-bundle": "RELEASE_BUNDLE_STEPS",
+    "release-scoped-bundle": "SCOPED_BUNDLE_STEPS",
+}
+SCOPED_LANE_COMMANDS = {
+    "replay-scoped-integrity": [
+        "python3 scripts/run-replay-release-positive.py metadata --output target/release-evidence/replay-scoped-integrity",
+    ],
+    "replay-scoped-positive": [
+        'python3 scripts/run-replay-release-positive.py "${REPLAY_TOOLCHAIN}"'
+        ' --output "target/release-evidence/replay-scoped-${REPLAY_TOOLCHAIN}"',
+    ],
+}
 # The bundle job builds the router only when the release asks for it.
 ROUTER_ONLY = "inputs.include_router_artifact"
 
@@ -170,12 +241,20 @@ LANE_COMMANDS = {
         " --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test grouped_aggregates"
         " --test subscription_path_order --test composite_subscription_scopes --test operation_catalog_sdl_conformance"
         " --test sqlite_input_disclosure --test client_facing_metadata",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features sqlite"
+        " --test compile_ui record_version_ui",
     ],
     "orm-sqlite-features": [
         "cargo test -p graphql-orm --locked --features chrono,time --test temporal_bind_compatibility",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --features chrono,time"
+        " --test sqlite_sql_and_metadata_contracts temporal_engine_compatibility::",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --features chrono,time"
+        " --test compile_ui chrono_fields_require_explicit_orm_support",
         "cargo test -p graphql-orm --locked --features sqlite,spatial --test filter_spatial_and_redaction_contracts"
         " --test sqlite_sql_and_metadata_contracts --test sqlite_query_inputs --test sqlite_schema_contracts"
         " --test sqlite_missing_database",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --features sqlite,spatial"
+        " --test compile_ui spatial_field_ui::",
         "cargo test -p graphql-orm --locked --no-default-features --features sqlite,change-journal"
         " --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip"
         " --test generated_error_sanitization",
@@ -183,13 +262,21 @@ LANE_COMMANDS = {
         " --test subscription_path_order --test empty_filter_semantics --test composite_subscription_scopes"
         " --test node_id_version_relations --test link_relation_patterns --test operation_catalog_sdl_conformance"
         " --test sqlite_input_disclosure --test client_facing_metadata",
-        "cargo test -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay"
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay"
         " --lib replay_positive",
     ],
     "orm-backend-contracts": [
         "for backend in postgres mssql; do\n"
         'cargo test -p graphql-orm --locked --no-default-features --features "$backend" --test runtime_record_contracts'
         " --test runtime_default_sort",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql"
+        " --test compile_ui default_sort_ui::",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql"
+        " --test compile_ui mssql_search_ui::",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql"
+        " --test compile_ui mssql_temporal_column_ui::",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql,chrono,time"
+        " --test compile_ui mssql_temporal_column_ui::a_chrono_type_name_cannot_exempt_a_different_resolved_type",
         "for backend in postgres mssql; do\n"
         'cargo test -p graphql-orm --locked --no-default-features --features "$backend,router-protocol"'
         " --test composite_subscription_scopes",
@@ -199,6 +286,7 @@ LANE_COMMANDS = {
         " --test server_only_relation_keys -- --include-ignored --test-threads=1",
         "cargo test -p graphql-orm --locked --no-default-features --features mssql --lib"
         " --test complete_group_pages_unsupported",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql,chrono --lib chrono",
         "cargo test -p graphql-orm --locked --no-default-features --features mssql-rustls --lib",
         "for backend in mssql mssql-rustls; do\n"
         'cargo test -p graphql-orm --locked --no-default-features --features "$backend" --test mssql_federation_contracts'
@@ -208,6 +296,14 @@ LANE_COMMANDS = {
         " --test mssql_owned_writes",
         "cargo test -p graphql-orm --locked --no-default-features --features sqlite,mssql,router-protocol"
         " --test composed_root_sets_contracts --test ui_composed",
+    ],
+    "standalone-fixtures": [
+        "bash scripts/check-backup-backend-fixture.sh",
+        "cargo test --manifest-path crates/graphql-orm/tests/fixtures/ai-backup-preflight/Cargo.toml"
+        " --target-dir target/fixtures --locked",
+        "cargo clippy --manifest-path crates/graphql-orm/tests/fixtures/ai-backup-preflight/Cargo.toml"
+        " --target-dir target/fixtures --locked --all-targets -- -D warnings",
+        "cargo test --manifest-path skills/verify/Cargo.toml --target-dir target/fixtures --locked",
     ],
 }
 # The naming that a lane's command must build with. Without it, the command repeats
@@ -226,6 +322,16 @@ SELF_CHECKS = [
 SCHEMA_EXPORT_MACROS_TESTS = [
     "cargo test -p graphql-orm-macros --locked\n",
     "cargo test -p graphql-orm-macros --locked --features schema-export-only\n",
+]
+AI_PARITY_REQUIRED_COMMANDS = [
+    'cargo test -p graphql-orm-ai --locked --no-default-features'
+    ' --features "${backend},provider-openai" --test schema_module -- --test-threads=1',
+    'cargo test -p graphql-orm-ai --locked --no-default-features'
+    ' --features "${backend},provider-openai" --test durable_parity -- --test-threads=1',
+    'scripts/run-filtered-cargo-test.sh -p graphql-orm-ai --locked --no-default-features'
+    ' --features "${backend},provider-openai" --lib backup_identity::tests:: -- --test-threads=1',
+    'scripts/run-filtered-cargo-test.sh -p graphql-orm-ai --locked --no-default-features'
+    ' --features "${backend},provider-openai" --lib database_parity_ -- --ignored --test-threads=1',
 ]
 
 # Test fixtures that start containers from a default image reference.
@@ -688,7 +794,10 @@ def variables(node):
 
 def check_env(path, owner, node, allowed, fail):
     """A workflow, job or step sets only reviewed variables."""
-    constant = "LANE_ENV" if allowed is LANE_ENV else "RELEASE_STEP_ENV"
+    constant = ("LANE_ENV" if allowed is LANE_ENV
+                else "CI_ENV" if allowed is CI_ENV
+                else "OTHER_WORKFLOW_ENV" if allowed is OTHER_WORKFLOW_ENV
+                else "RELEASE_STEP_ENV")
     if isinstance(node.get("env"), str):
         fail(path, f"{owner}: env must list its variables")
     for name in sorted(variables(node).keys() - allowed):
@@ -861,6 +970,346 @@ def check_publisher_steps(path, name, job, fail):
         fail(path, f"{name}: steps differ from the reviewed bundle verification, PUBLISHER_STEPS in {REVIEWED_STEPS}")
 
 
+def check_bundle_steps(path, name, job, fail):
+    """The read-only bundle job keeps only reviewed keys, permissions, outputs and steps."""
+    check_keys(path, f"{name}: bundle", job, BUNDLE_KEYS, fail)
+    if job.get("permissions") != {"contents": "read"}:
+        fail(path, f"{name}: bundle job permissions must be contents: read only")
+    if job.get("outputs") != BUNDLE_OUTPUTS:
+        fail(path, f"{name}: bundle outputs differ from the reviewed artifact identity outputs")
+    job_steps = job.get("steps") or []
+    for step in job_steps:
+        allowed = STEP_KEYS | ({"if"} if step.get("if") == ROUTER_ONLY else set())
+        check_keys(path, f"{name}: step", step, allowed, fail)
+    check_checkout(path, name, job_steps, "${{ inputs.target_ref }}", fail)
+    if job_steps and (job_steps[0].get("with") or {}).get("fetch-depth") != "0":
+        fail(path, f"{name}: bundle checkout must set fetch-depth: 0")
+    if name not in BUNDLES:
+        fail(path, f"{name}: bundle job has no reviewed steps")
+        return
+    reviewed = reviewed_steps(getattr(reviewed_release_steps, BUNDLES[name]))
+    if without_versions(job_steps[1:]) != reviewed:
+        fail(path, f"{name}: steps differ from the reviewed bundle steps, {BUNDLES[name]} in {REVIEWED_STEPS}")
+
+
+def check_runners(path, document, fail):
+    """Every non-calling workflow job must run on a reviewed GitHub-hosted runner."""
+    for name, job in document["jobs"].items():
+        if "uses" in job:
+            continue
+        runner = job.get("runs-on")
+        if not isinstance(runner, str) or runner not in REVIEWED_RUNNERS:
+            fail(path, f"{name}: runs-on must select a reviewed GitHub-hosted runner"
+                 f" (REVIEWED_RUNNERS in {THIS_SCRIPT}): {runner}")
+
+
+def check_ci_workflow(path, document, fail):
+    """CI keeps its exact triggers, reviewed env allowlist, and no default shell overrides."""
+    check_keys(path, "CI workflow", document, CI_WORKFLOW_KEYS, fail)
+    on = triggers(document)
+    if (set(on) != {"pull_request", "push", "schedule"}
+            or on.get("pull_request") is not None
+            or on.get("push") != {"branches": ["main"]}):
+        fail(path, "ci.yml must keep exact pull_request, push (main) and schedule triggers")
+    check_env(path, "CI workflow", document, CI_ENV, fail)
+    for name, job in document["jobs"].items():
+        if "defaults" in job:
+            fail(path, f"{name}: job may not set defaults")
+        check_env(path, name, job, CI_ENV, fail)
+        for step in job.get("steps") or []:
+            check_env(path, name, step, CI_ENV, fail)
+            if "shell" in step and step["shell"] != "bash":
+                fail(path, f"{name}: step may not override shell: {step['shell']}")
+
+
+def heredoc_delimiter(line):
+    """Return the heredoc delimiter opened by an unquoted `<<` token, or None."""
+    if not line.strip() or line.lstrip(" ").startswith("#"):
+        return None
+    try:
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = "#"
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    for i, token in enumerate(tokens):
+        if token == "<<" and i + 1 < len(tokens):
+            if tokens[i + 1] == "-" and i + 2 < len(tokens):
+                return tokens[i + 2]
+            return tokens[i + 1]
+    return None
+
+
+def script_without_heredocs(script):
+    lines, delimiter = [], None
+    for line in script.split("\n"):
+        if delimiter is not None:
+            if line.strip(" \t") == delimiter:
+                delimiter = None
+            continue
+        lines.append(line)
+        delimiter = heredoc_delimiter(line)
+    return "\n".join(lines)
+
+
+def join_shell_lines(script):
+    found, continued = [], None
+    for line in script_without_heredocs(script).split("\n"):
+        if continued is None and line.lstrip(" ").startswith("#"):
+            continue
+        line = (continued or "") + line
+        continued = None
+        if line.endswith("\\") and not line.endswith("\\\\"):
+            continued = line[:-1]
+        else:
+            found.append(line.strip(" "))
+    if continued is not None:
+        found.append(continued.strip(" "))
+    return found
+
+
+def shell_subcommands(script):
+    commands = []
+    separators = SHELL_SEPARATORS | {"if", "!", "while", "until"}
+    for line in join_shell_lines(script):
+        if not line:
+            continue
+        try:
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            lexer.commenters = "#"
+            tokens = list(lexer)
+        except ValueError:
+            tokens = line.split()
+        current = []
+        for token in tokens:
+            if token in separators:
+                if current:
+                    commands.append(current)
+                    current = []
+            else:
+                current.append(token)
+        if current:
+            commands.append(current)
+    return commands
+
+
+def check_cargo_command(path, owner, rest, allow_passthrough, fail):
+    """Positive check for every `cargo` command in workflows, actions and called scripts."""
+    rendered = " ".join(rest)
+    if len(rest) < 2 or rest[1] not in REVIEWED_CARGO_SUBCOMMANDS:
+        fail(path, f"{owner}: cargo command must use a reviewed subcommand"
+             f" (REVIEWED_CARGO_SUBCOMMANDS in {THIS_SCRIPT}): {rendered}")
+        return
+    sub = rest[1]
+    if sub == "test":
+        args = rest[2:]
+        after_dd = False
+        i = 0
+        while i < len(args):
+            token = args[i]
+            if not after_dd and token == "--":
+                after_dd = True
+                i += 1
+                continue
+            if not after_dd:
+                if allow_passthrough and token == "$@":
+                    i += 1
+                    continue
+                if token in CARGO_TEST_ALLOWED_FLAGS:
+                    i += 1
+                    continue
+                if token in CARGO_TEST_ALLOWED_VALUE_OPTS and i + 1 < len(args):
+                    i += 2
+                    continue
+                if "=" in token and token.partition("=")[0] in CARGO_TEST_ALLOWED_VALUE_OPTS:
+                    i += 1
+                    continue
+                fail(path, f"{owner}: filtered or unreviewed cargo test must use {FILTERED_TEST_SCRIPT}"
+                     f" or cargo nextest run: {rendered}")
+                return
+            if token in LIBTEST_ALLOWED_FLAGS:
+                i += 1
+                continue
+            if token in LIBTEST_ALLOWED_VALUE_OPTS and i + 1 < len(args):
+                i += 2
+                continue
+            if "=" in token and token.partition("=")[0] in LIBTEST_ALLOWED_VALUE_OPTS:
+                i += 1
+                continue
+            fail(path, f"{owner}: filtered or unreviewed cargo test must use {FILTERED_TEST_SCRIPT}"
+                 f" or cargo nextest run: {rendered}")
+            return
+    elif sub == "nextest":
+        if len(rest) < 3 or rest[2] != "run":
+            fail(path, f"{owner}: cargo nextest must invoke `run` directly: {rendered}")
+            return
+        args = rest[3:]
+        after_dd = False
+        i = 0
+        while i < len(args):
+            token = args[i]
+            if not after_dd and token == "--":
+                after_dd = True
+                i += 1
+                continue
+            if not after_dd:
+                if allow_passthrough and token == "$@":
+                    i += 1
+                    continue
+                if token == "--no-tests":
+                    value = args[i + 1] if i + 1 < len(args) else ""
+                    if value != "fail":
+                        fail(path, f"{owner}: cargo nextest run must not weaken --no-tests: {rendered}")
+                        return
+                    i += 2
+                    continue
+                if token.startswith("--no-tests="):
+                    if token.partition("=")[2] != "fail":
+                        fail(path, f"{owner}: cargo nextest run must not weaken --no-tests: {rendered}")
+                        return
+                    i += 1
+                    continue
+                if token in NEXTEST_ALLOWED_FLAGS:
+                    i += 1
+                    continue
+                if token in NEXTEST_ALLOWED_VALUE_OPTS and i + 1 < len(args):
+                    i += 2
+                    continue
+                if "=" in token and token.partition("=")[0] in NEXTEST_ALLOWED_VALUE_OPTS:
+                    i += 1
+                    continue
+                if token.startswith("-"):
+                    fail(path, f"{owner}: cargo nextest run uses an unreviewed option {token}: {rendered}")
+                    return
+                i += 1
+                continue
+            if token in NEXTEST_AFTER_DD_FLAGS:
+                i += 1
+                continue
+            if token.startswith("-"):
+                fail(path, f"{owner}: cargo nextest run uses an unreviewed test option {token}: {rendered}")
+                return
+            i += 1
+
+
+def check_filtered_tests(path, document, fail):
+    """Workflow steps keep reviewed cargo test/nextest shapes and cannot inject env overrides."""
+    is_pinned_setup_action = path in {
+        action.removeprefix("./") + "/action.yml"
+        for action, digest in LOCAL_ACTIONS.items() if digest is not None
+    }
+    if is_pinned_setup_action:
+        return
+    for job_name, job_steps in steps_by_job(document).items():
+        for step in job_steps:
+            script = step.get("run") or ""
+            if not script:
+                continue
+            variants = [CI_SWITCH.sub(lambda match: match[group], script) for group in (1, 2)]
+            if variants[0] == variants[1]:
+                variants = [variants[0]]
+            for expanded in variants:
+                for line in join_shell_lines(expanded):
+                    if re.search(r"\bGITHUB_ENV\b", line):
+                        fail(path, f"{job_name}: workflow step may not write GITHUB_ENV: {line}")
+                for words in shell_subcommands(expanded):
+                    if not words:
+                        continue
+                    head = words[0]
+                    if head in {"export", "declare", "typeset", "local", "readonly"}:
+                        for token in words[1:]:
+                            if token.startswith("-"):
+                                continue
+                            var_name = token.partition("=")[0]
+                            if re.fullmatch(r"[A-Z][A-Z0-9_]*", var_name) and var_name not in INLINE_WORKFLOW_ENV:
+                                fail(path, f"{job_name}: may not set the variable {var_name};"
+                                     f" reviewed names are in CI_ENV in {THIS_SCRIPT}")
+                        continue
+                    if head == "eval" or (head in {"bash", "sh"} and any(t == "-c" or t.startswith("-c") for t in words[1:])):
+                        fail(path, f"{job_name}: workflow step may not run an indirect shell command: {' '.join(words)}")
+                        continue
+                    allowed_inline = (INLINE_WORKFLOW_ENV | {"LC_ALL", "IFS"}
+                                      if path.endswith("/release.yml") and job_name in PUBLISHERS
+                                      else INLINE_WORKFLOW_ENV)
+                    i = 0
+                    while i < len(words):
+                        token = words[i]
+                        if token in {"env", "time", "command"}:
+                            i += 1
+                            while i < len(words) and words[i].startswith("-"):
+                                i += 2 if words[i] in {"-u", "--unset", "-C", "--chdir"} else 1
+                            continue
+                        if token == "timeout":
+                            i += 2
+                            continue
+                        if assign := re.match(r"([A-Z][A-Z0-9_]*)=", token):
+                            if assign[1] not in allowed_inline:
+                                fail(path, f"{job_name}: may not set the variable {assign[1]};"
+                                     f" reviewed names are in CI_ENV in {THIS_SCRIPT}")
+                            i += 1
+                            continue
+                        break
+                    for pos, token in enumerate(words):
+                        if token == "cargo":
+                            check_cargo_command(path, job_name, words[pos:], False, fail)
+                            break
+
+
+def check_filtered_test_script(root, fail):
+    script = root / FILTERED_TEST_SCRIPT
+    if not script.is_file():
+        fail(FILTERED_TEST_SCRIPT, "reviewed filtered cargo test wrapper is missing")
+        return
+    digest = hashlib.sha256(script.read_bytes()).hexdigest()
+    if digest != FILTERED_TEST_SCRIPT_SHA256:
+        fail(FILTERED_TEST_SCRIPT, f"filtered cargo test wrapper differs from the reviewed one; after review,"
+             f" set FILTERED_TEST_SCRIPT_SHA256 in {THIS_SCRIPT} to {digest}")
+
+
+def check_called_scripts(root, files, fail):
+    """Every shell script called by a workflow or action follows the cargo test/nextest rules."""
+    called = sorted({
+        match[0]
+        for file in files
+        for match in re.finditer(r"(?:scripts|crates)/[A-Za-z0-9_./-]+\.sh", file.read_text())
+    })
+    for script_path in called:
+        if script_path == FILTERED_TEST_SCRIPT:
+            continue
+        file = root / script_path
+        if not file.is_file():
+            continue
+        text = file.read_text()
+        if script_path in SELF_CHECKING_TEST_SCRIPTS:
+            for pattern in SELF_CHECKING_TEST_SCRIPTS[script_path]:
+                if pattern not in text:
+                    fail(script_path, f"self-checking test runner is missing required check: {pattern}")
+            continue
+        allow_passthrough = script_path in PASSTHROUGH_CARGO_SCRIPTS
+        for words in shell_subcommands(text):
+            for pos, token in enumerate(words):
+                if token == "cargo":
+                    check_cargo_command(script_path, script_path, words[pos:], allow_passthrough, fail)
+                    break
+
+
+def check_scoped_commands(path, document, documents, fail):
+    """Scoped release lanes run their exact reviewed positive commands."""
+    required = needs(document["jobs"].get("replay-scoped-validate") or {})
+    for lane, commands in SCOPED_LANE_COMMANDS.items():
+        job = document["jobs"].get(lane)
+        if job is None:
+            fail(path, f"scoped release lane is missing: {lane}")
+        job_steps = lane_steps(job or {}, documents) if lane in required else []
+        scripts = [script_lines(step) for step in job_steps]
+        for command in commands:
+            if not any(f"\n{command}\n" in f"\n{script}\n" for script in scripts):
+                fail(path, f"{lane}: scoped release validation does not run {command}"
+                     f" (SCOPED_LANE_COMMANDS in {THIS_SCRIPT})")
+
+
 def check_final_publisher_steps(path, all_jobs, fail):
     """Both publishers tag and publish alike, from their own directory."""
     final = {name: repr(((all_jobs.get(name) or {}).get("steps") or [])[-2:]) for name in PUBLISHERS}
@@ -875,6 +1324,8 @@ def check_release_workflow(path, document, fail):
     all_jobs = document["jobs"]
     if list(triggers(document)) != ["workflow_dispatch"]:
         fail(path, "release must have workflow_dispatch as its only trigger")
+    if (document.get("concurrency") or {}).get("cancel-in-progress") != "false":
+        fail(path, "release concurrency must set cancel-in-progress: false")
     guard = all_jobs.get("guard") or {}
     if guard.get("environment") != "release":
         fail(path, "guard: must keep the protected release environment")
@@ -925,9 +1376,7 @@ def check_release_workflow(path, document, fail):
             if name in publishers:
                 check_publisher_steps(path, name, profile[name], fail)
                 continue
-            for step in profile[name].get("steps") or []:
-                allowed = STEP_KEYS | ({"if"} if step.get("if") == ROUTER_ONLY else set())
-                check_keys(path, f"{name}: step", step, allowed, fail)
+            check_bundle_steps(path, name, profile[name], fail)
         results = [step for step in validator.get("steps") or []
                    if (step.get("env") or {}).get("LANE_RESULTS") == "${{ toJSON(needs) }}"]
         if not results:
@@ -935,6 +1384,12 @@ def check_release_workflow(path, document, fail):
         check_keys(path, validator_name, validator, RELEASE_LANE_KEYS, fail)
         for step in validator.get("steps") or []:
             check_keys(path, f"{validator_name}: step", step, STEP_KEYS, fail)
+        if validator_name == "replay-scoped-validate":
+            validator_steps = validator.get("steps") or []
+            check_checkout(path, validator_name, validator_steps, "${{ inputs.target_ref }}", fail)
+            if without_versions(validator_steps[1:]) != reviewed_steps(reviewed_release_steps.SCOPED_VALIDATE_STEPS):
+                fail(path, f"{validator_name}: steps differ from the reviewed scoped validation,"
+                     f" SCOPED_VALIDATE_STEPS in {REVIEWED_STEPS}")
         for name in sorted(lanes):
             job = profile[name]
             if "uses" in job:
@@ -993,6 +1448,7 @@ def check_self_checks(documents, fail):
     job = ci["jobs"].get("workspace-integrity") or {}
     if job.get("if") != "github.event_name != 'schedule'" or "continue-on-error" in job:
         fail(".github/workflows/ci.yml", "workspace-integrity: must run and pass for every change")
+    check_keys(".github/workflows/ci.yml", "workspace-integrity", job, WORKSPACE_INTEGRITY_KEYS | {"continue-on-error"}, fail)
 
 
 def check_schema_export_script(root, fail):
@@ -1001,6 +1457,25 @@ def check_schema_export_script(root, fail):
     for command in SCHEMA_EXPORT_MACROS_TESTS:
         if command not in script:
             fail(script_path, f"missing locked macros test: {command.strip()}")
+
+
+def check_ai_parity_script(root, fail):
+    script_path = "scripts/run-owned-database-lanes.sh"
+    script = (root / script_path).read_text()
+    match = re.search(r"(?ms)^run_ai_parity\(\) \{\n(.*?)^\}\n", script)
+    if not match:
+        fail(script_path, "missing run_ai_parity function")
+        return
+    body_lines = [re.sub(r"\s+", " ", line) for line in shell_lines(match[1]) or []]
+    for command in AI_PARITY_REQUIRED_COMMANDS:
+        if command not in body_lines:
+            fail(script_path, f"run_ai_parity is missing required AI parity test: {command}")
+    postgres_match = re.search(r"(?ms)^run_ai_postgres\(\) \{\n(.*?)^\}\n", script)
+    postgres_lines = [re.sub(r"\s+", " ", line) for line in shell_lines(postgres_match[1]) or []] if postgres_match else []
+    if "run_ai_parity postgres" not in postgres_lines:
+        fail(script_path, "run_ai_postgres must invoke run_ai_parity postgres")
+    if not re.search(r"(?m)^\s*ai-mssql\)\s*run_ai_parity mssql\s*;;\s*$", script):
+        fail(script_path, "ai-mssql lane must invoke run_ai_parity mssql")
 
 
 def compose_files(root):
@@ -1170,15 +1645,26 @@ def check_workflows(root, fail):
         if document is not None:
             check_toolchains(path, document, fail)
             check_steps_use_reviewed_names(path, document, fail)
+            check_filtered_tests(path, document, fail)
         if "/workflows/" in f"/{path}":
             if document is not None:
+                check_runners(path, document, fail)
                 check_publishers(path, text, document, fail)
                 check_workflow_calls(path, document, documents, fail)
                 if is_shared_lane(document):
                     check_shared_lane(path, document, fail)
-                if path.endswith("/release.yml"):
+                elif path.endswith("/release.yml"):
                     check_release_workflow(path, document, fail)
                     check_lane_commands(path, document, documents, fail)
+                    check_scoped_commands(path, document, documents, fail)
+                elif path.endswith("/ci.yml"):
+                    check_ci_workflow(path, document, fail)
+                else:
+                    check_env(path, "workflow", document, OTHER_WORKFLOW_ENV, fail)
+                    for name, job in document["jobs"].items():
+                        check_env(path, name, job, OTHER_WORKFLOW_ENV, fail)
+                        for step in job.get("steps") or []:
+                            check_env(path, name, step, OTHER_WORKFLOW_ENV, fail)
             for image in re.findall(r"(?m)^\s+(?:image|container):[ \t]*(\S+)$", strip_comments(text)):
                 if not IMAGE_DIGEST.search(image.strip("'\"")):
                     fail(path, f"job container image is not pinned by digest: {image}")
@@ -1186,6 +1672,9 @@ def check_workflows(root, fail):
     check_local_actions(documents, fail)
     check_self_checks(documents, fail)
     check_schema_export_script(root, fail)
+    check_filtered_test_script(root, fail)
+    check_called_scripts(root, files, fail)
+    check_ai_parity_script(root, fail)
     return len(files)
 
 

@@ -46,4 +46,4 @@ jobs:
       - name: Verify TLS and retained query notifications on owned servers
         env:
           GRAPHQL_ORM_TEST_MSSQL_PULL: missing
-        run: cargo ${{ inputs.ci && 'nextest run --profile ci-mssql' || 'test' }} -p graphql-orm --locked --no-default-features --features mssql --test mssql_owned_connections ${{ inputs.ci && '--run-ignored ignored-only' || '-- --ignored --test-threads=1' }}
+        run: ${{ inputs.ci && 'cargo nextest run --profile ci-mssql' || 'scripts/run-filtered-cargo-test.sh' }} -p graphql-orm --locked --no-default-features --features mssql --test mssql_owned_connections ${{ inputs.ci && '--run-ignored ignored-only' || '-- --ignored --test-threads=1' }}

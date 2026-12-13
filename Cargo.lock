@@ -3221,7 +3221,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.409.0"
+version = "0.412.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -3340,7 +3340,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-router"
-version = "0.37.1"
+version = "0.37.2"
 dependencies = [
  "agql-auth",
  "arc-swap",
@@ -3372,6 +3372,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "xxhash-rust",
 ]
 
 [[package]]

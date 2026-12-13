@@ -1267,7 +1267,7 @@ fn split_sql_statements(block: &str) -> Vec<String> {
 )]
 async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotently() {
     let blocks =
-        extract_sql_blocks_under(include_str!("../../MIGRATION.md"), "## 0.408.0 to 0.409.0:");
+        extract_sql_blocks_under(include_str!("../../MIGRATION.md"), "## 0.410.0 to 0.412.0:");
     assert_eq!(blocks.len(), 2, "expected detection and repair SQL blocks");
     let detection_sql = &blocks[0];
     let repair_statements = split_sql_statements(&blocks[1]);
@@ -1313,7 +1313,7 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
         )
         .await
         .unwrap();
-    // Simulate a pre-0.409.0 closed run leaving the executing call open.
+    // Simulate a pre-0.412.0 closed run leaving the executing call open.
     AiRunRecord::update_by_id(
         &fixture.database,
         &consumed_run_id,
