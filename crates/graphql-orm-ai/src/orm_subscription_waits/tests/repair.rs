@@ -563,11 +563,7 @@ async fn database_parity_the_published_repair_closes_waits_that_were_left_open()
         )
         .await;
     }
-    for (waiter_id, state) in [
-        (only_call, "deleting"),
-        (with_run, "deleting"),
-        (archived, "archived"),
-    ] {
+    for (waiter_id, state) in [(with_run, "deleting"), (archived, "archived")] {
         let session_id = Graph::load(&fixture, waiter_id).await.waiter.session_id;
         AiSessionRecord::update_by_id(
             &fixture.database,
@@ -582,7 +578,11 @@ async fn database_parity_the_published_repair_closes_waits_that_were_left_open()
         .expect("session updates")
         .expect("session exists");
     }
-    // The new version does not close them by itself, and they block a purge.
+    // `claim_next` does not close them by itself, and an open run still blocks
+    // a purge. (As of 0.412.0 retention itself closes leftover open calls/steps
+    // of an already-closed run on a deleting session, so `only_call`'s session
+    // is deleted after this pre-repair check to still exercise the 0.408.0
+    // repair SQL on both cases.)
     while let Some(claim) = fixture
         .service
         .claim_next("repair-worker")
@@ -593,15 +593,23 @@ async fn database_parity_the_published_repair_closes_waits_that_were_left_open()
     }
     let left = Graph::load(&fixture, with_run).await;
     assert_eq!(left.states()[1..], ALL_WAITING[1..]);
+    let only_call_session = Graph::load(&fixture, only_call).await.waiter.session_id;
     #[cfg(not(feature = "_mssql"))]
-    let stuck_sessions = [
-        Graph::load(&fixture, only_call).await.waiter.session_id,
-        left.waiter.session_id,
-    ];
+    let stuck_sessions = [only_call_session, left.waiter.session_id];
     #[cfg(not(feature = "_mssql"))]
-    for session_id in stuck_sessions {
-        assert!(!delete_and_purge(&fixture, session_id, async |_| {}).await);
-    }
+    assert!(!delete_and_purge(&fixture, left.waiter.session_id, async |_| {}).await);
+    AiSessionRecord::update_by_id(
+        &fixture.database,
+        &only_call_session,
+        UpdateAiSessionRecordInput {
+            state: Some("deleting".to_owned()),
+            deleted_at: Some(Some(TEST_NOW - 120)),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("session updates")
+    .expect("session exists");
 
     assert_eq!(found(&fixture, open_calls).await, 1);
     assert_eq!(found(&fixture, open_runs).await, 3);
