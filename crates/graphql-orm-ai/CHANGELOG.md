@@ -10,6 +10,30 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.413.0
+
+No schema, GraphQL or Rust API change. Sessions that are stuck today are purged
+by the next retention passes without a repair. See the
+[migration guide](MIGRATION.md#04120-to-04130-run-checkpoints-of-earlier-attempts-1556).
+
+- **Fixed (#1556): run checkpoints of an earlier attempt no longer block session
+  retention.** Every claim of a run and every restore raises the run's lease
+  generation, while a checkpoint keeps the generation it was written under.
+  Retention required both to be equal. A deleted session therefore stayed in
+  `deleting` when a run had been retried after a checkpoint, restored while it
+  waited, or resumed by another worker after an approval. Each checkpoint is now
+  checked against the attempt that wrote it. A generation above the run's, a
+  checkpoint that fits no attempt of its run, and an attempt row that a row
+  policy or row-level security may hide are still refused: the session counts in
+  `sessions_failed`, keeps its checkpoints and does not hold up other sessions.
+- **Fixed (#1556): active sessions purge the expired raw checkpoints of such
+  runs.** One retried, restored or resumed run could block this phase
+  (`raw_checkpoint_purges_blocked`) or fail the whole session in every pass. A
+  closed run that still points at its `approval_wait_parked` checkpoint blocks
+  the phase in an active session as before.
+  Runs that are not closed, and the current checkpoint of every run, keep their
+  checkpoints as before.
+
 ## Unreleased - 0.412.0
 
 No schema, GraphQL or Rust API change. The

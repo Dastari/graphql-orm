@@ -72,6 +72,13 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.328.0**; **`graphql-orm-macros` 0.328.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.0; **`graphql-orm-backup` 0.44.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.408.0**; `graphql-orm-ai-harnesses` 0.8.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.1.
 
+- **No action** (AI 0.413.0, #1556). Deleted sessions are purged when one of their
+  runs was retried after a checkpoint, restored while it waited, or resumed by
+  another worker after an approval. Sessions that are stuck today need no repair.
+  In active sessions, closed runs of this kind now also lose the raw checkpoints
+  that are past the raw-payload cutoff, so expect a one-time rise of
+  `expired_run_checkpoints_deleted`.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04120-to-04130-run-checkpoints-of-earlier-attempts-1556)
 - **No action** (AI 0.412.0, #1529, #1530, #1531, #1532). Non-completed run
   closures now close still-open tool calls and steps as `recovery_required` so
   deleted sessions purge after worker crashes or invalid approval waits. Owner
