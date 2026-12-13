@@ -14,11 +14,13 @@ supersedes: []
 
 - **No action (#1534):** On SQLite, `OrmBackupAdapter::clear_restore_target`
   now starts its delete transaction with `BEGIN IMMEDIATE`, finishes rollback
-  before returning errors (preserving the original error even if rollback
-  fails), and closes the pooled connection on drop if cancelled while
-  `PRAGMA foreign_keys = OFF` or while the transaction is active.
-  `OrmBackupAdapter::restore_target_is_empty` finishes closing its read
-  transaction before returning.
+  before re-enabling foreign keys or returning errors (preserving the original
+  error even if rollback fails), and closes the pooled connection on drop if
+  cancelled while `PRAGMA foreign_keys = OFF` or if SQLx's transaction depth
+  remains stuck (such as after a `RAISE(ROLLBACK, ...)` trigger).
+  `OrmBackupAdapter::restore_target_is_empty` now awaits `ROLLBACK` on its
+  read-only transaction before returning (on both SQLite and PostgreSQL, so on
+  a stalled PostgreSQL connection the return waits for that rollback).
   - [Migration](MIGRATION.md#0441-to-0442-take-sqlite-write-locks-immediately-and-guard-cancellation-in-clear_restore_target-1534).
 
 ## Unreleased - 0.44.1

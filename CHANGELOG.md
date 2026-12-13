@@ -21,11 +21,17 @@ for historical context.
   write lock before reading table counts and wait for the pool's `busy_timeout`
   instead of failing immediately with `database is locked` (SQLite error code 5)
   on a read-to-write lock upgrade. Refused or failed restores finish their
-  rollback before returning the error, preserve the original error even if
-  rollback fails, and close the connection on cancellation or uncertain
-  transaction state so no active transaction returns to the pool. Dry runs
-  remain write-free and take no lock; PostgreSQL and SQL Server behaviour and
-  restore safety check order are unchanged.
+  rollback before returning the error and preserve the original error even if
+  rollback fails. Cancelling during `BEGIN IMMEDIATE` (before SQLx constructs
+  its transaction guard) or failing in a way that leaves SQLx's transaction
+  depth stuck (such as a `RAISE(ROLLBACK, ...)` trigger) closes the connection
+  so no dirty connection returns to the pool; ordinary refusals, failed commits
+  that roll back cleanly, and cancellations after `BEGIN IMMEDIATE` keep the
+  connection open. On PostgreSQL, a refused or failed restore now awaits
+  `ROLLBACK` before returning the error (so on a stalled connection the error
+  arrives after the rollback finishes or times out); SQL statements, safety
+  checks and their order, dry runs (write-free and lock-free), and SQL Server
+  behaviour are unchanged.
 
   [Migration](MIGRATION.md#03320-take-sqlite-restore-write-locks-immediately-and-finish-rollback-before-returning-1534)
 

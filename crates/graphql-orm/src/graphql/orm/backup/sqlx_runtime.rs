@@ -1030,10 +1030,12 @@ macro_rules! sqlx_backup_runtime {
             ///
             /// Starts with `BEGIN IMMEDIATE` so SQLite acquires the write lock before any
             /// emptiness read and waits for `busy_timeout` instead of failing immediately on
-            /// a read-to-write lock upgrade. Marks the connection `close_on_drop()` until
-            /// commit or rollback has finished cleanly, so cancelling the future at any
-            /// point (including while `BEGIN IMMEDIATE` is in flight) closes the connection
-            /// and rolls back instead of returning an active transaction to the pool.
+            /// a read-to-write lock upgrade. Marks the connection `close_on_drop()` while
+            /// `BEGIN IMMEDIATE` is in flight—before SQLx constructs its `Transaction`
+            /// guard—so cancelling in that window closes the connection instead of returning
+            /// an open transaction to the pool. Once `begin` returns `Ok(tx)`, SQLx's own
+            /// `Transaction` drop rolls back without closing the connection, preserving
+            /// caller-built single-connection `sqlite::memory:` pools.
             #[cfg($sqlite)]
             struct RestoreLease {
                 connection: Option<sqlx::pool::PoolConnection<sqlx::Sqlite>>,
@@ -1068,7 +1070,11 @@ macro_rules! sqlx_backup_runtime {
                         .as_mut()
                         .expect("restore lease owns its connection");
                     match connection.begin_with("BEGIN IMMEDIATE").await {
-                        Ok(tx) => Ok(tx),
+                        Ok(tx) => {
+                            // SQLx's Transaction guard now owns rollback-on-drop.
+                            self.finished = true;
+                            Ok(tx)
+                        }
                         Err(error) => {
                             let is_busy = error
                                 .as_database_error()
@@ -1091,7 +1097,21 @@ macro_rules! sqlx_backup_runtime {
                 async fn close_uncertain(mut self) {
                     use sqlx::Connection as _;
 
-                    if let Some(connection) = self.connection.take() {
+                    // Arm the drop guard while probing so cancelling mid-ping still
+                    // discards the connection. `ping()` flushes any rollback queued by
+                    // the dropped transaction (for example after a failed commit); keep
+                    // the connection when it is healthy and out of a transaction, and
+                    // close it otherwise (such as a stuck depth after `RAISE(ROLLBACK)`).
+                    self.finished = false;
+                    let clean = match self.connection.as_mut() {
+                        Some(connection) => {
+                            connection.ping().await.is_ok() && !connection.is_in_transaction()
+                        }
+                        None => true,
+                    };
+                    if clean {
+                        self.finished = true;
+                    } else if let Some(connection) = self.connection.take() {
                         let _ = connection.detach().close().await;
                     }
                 }

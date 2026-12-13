@@ -2,8 +2,11 @@
 
 #![cfg(not(windows))]
 
+use std::future::Future;
+use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use graphql_orm::graphql::orm::Entity;
@@ -33,6 +36,31 @@ struct ClearLockChild {
     id: Uuid,
     parent_id: Uuid,
     label: String,
+}
+
+enum PollOutcome<T> {
+    Cancelled,
+    Finished(T),
+}
+
+struct CancelAfterPolls<F> {
+    future: Pin<Box<F>>,
+    remaining: usize,
+}
+
+impl<F: Future> Future for CancelAfterPolls<F> {
+    type Output = PollOutcome<F::Output>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.remaining == 0 {
+            return Poll::Ready(PollOutcome::Cancelled);
+        }
+        self.remaining -= 1;
+        match self.future.as_mut().poll(cx) {
+            Poll::Ready(output) => Poll::Ready(PollOutcome::Finished(output)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
 }
 
 async fn open_sqlite_file(
@@ -95,9 +123,10 @@ async fn wait_for_pool_busy(pool: &sqlx::SqlitePool) {
     }
 }
 
-/// When the first table cleared is empty (or read by a trigger) and a later table has rows,
-/// `clear_restore_target` must still take its write lock at transaction start (`BEGIN IMMEDIATE`)
-/// so it waits for the busy timeout instead of failing immediately with `database is locked`.
+/// Verifies `clear_restore_target` takes its write lock up front (`BEGIN IMMEDIATE`), waits for
+/// a concurrent writer up to `busy_timeout`, and clears every target table once the writer
+/// commits. (SQLite `DELETE` already took a write lock on the first statement under deferred
+/// `BEGIN`; `BEGIN IMMEDIATE` makes the write-lock acquisition explicit at transaction start.)
 #[tokio::test]
 async fn clear_restore_target_waits_for_concurrent_writer_lock() {
     let dir = TempDir::new().unwrap();
@@ -109,17 +138,7 @@ async fn clear_restore_target_waits_for_concurrent_writer_lock() {
         .execute(db.pool())
         .await
         .unwrap();
-    // Leave clear_lock_zz_children empty with a delete trigger so SQLite scans the empty table
-    // (taking a SHARED lock) instead of using the truncate optimization. With a deferred BEGIN,
-    // the next DELETE on clear_lock_aa_parents then tries to upgrade SHARED -> RESERVED while
-    // `holder` holds the write lock and fails immediately with SQLITE_BUSY.
-    sqlx::query(
-        "CREATE TRIGGER observe_child_delete BEFORE DELETE ON clear_lock_zz_children \
-         BEGIN SELECT 1; END",
-    )
-    .execute(db.pool())
-    .await
-    .unwrap();
+
     let mut holder = holder_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
     sqlx::query("INSERT INTO clear_lock_scratch (id, note) VALUES (1, 'holding')")
         .execute(&mut *holder)
@@ -156,59 +175,113 @@ async fn clear_restore_target_waits_for_concurrent_writer_lock() {
     assert_eq!(remaining, 0);
 }
 
-/// Cancelling `clear_restore_target` while it waits on a write lock after suspending foreign keys
-/// must discard the connection rather than returning it to the pool with `foreign_keys = OFF`.
+/// Dropping `clear_restore_target` at any poll point on a single-connection pool must discard
+/// the connection rather than returning it with `PRAGMA foreign_keys = OFF` or an open
+/// transaction.
 #[tokio::test]
-async fn cancelled_clear_restore_target_does_not_leak_disabled_foreign_keys() {
+async fn cancelled_clear_restore_target_poll_sweep_preserves_foreign_keys_and_clean_pool() {
     let dir = TempDir::new().unwrap();
-    let (db, holder_pool, _zero) = open_sqlite_file(&dir, "clear-cancel-fk", 1).await;
+    let (db, _holder_pool, _zero) = open_sqlite_file(&dir, "clear-cancel-sweep", 1).await;
+    let adapter = Arc::new(OrmBackupAdapter::new(
+        Arc::clone(&db),
+        vec![ClearLockParent::metadata(), ClearLockChild::metadata()],
+    ));
 
     let parent_id = Uuid::new_v4().to_string();
+    let child_id = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO clear_lock_aa_parents (id, label) VALUES (?1, 'kept')")
         .bind(&parent_id)
         .execute(db.pool())
         .await
         .unwrap();
+    sqlx::query(
+        "INSERT INTO clear_lock_zz_children (id, parent_id, label) VALUES (?1, ?2, 'kept')",
+    )
+    .bind(&child_id)
+    .bind(&parent_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
 
-    let mut holder = holder_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    sqlx::query("INSERT INTO clear_lock_scratch (id, note) VALUES (1, 'holding')")
-        .execute(&mut *holder)
-        .await
-        .unwrap();
+    let mut cancelled_points = 0usize;
+    for polls in 1..100 {
+        let clear_adapter = Arc::clone(&adapter);
+        let outcome = CancelAfterPolls {
+            future: Box::pin(async move { clear_adapter.clear_restore_target().await }),
+            remaining: polls,
+        }
+        .await;
 
-    let adapter = Arc::new(OrmBackupAdapter::new(
-        Arc::clone(&db),
-        vec![ClearLockParent::metadata(), ClearLockChild::metadata()],
-    ));
-    let clear_adapter = Arc::clone(&adapter);
-    let task = tokio::spawn(async move {
-        let _ = clear_adapter.clear_restore_target().await;
-    });
+        let mut conn = db.pool().acquire().await.unwrap();
+        assert!(
+            !conn.is_in_transaction(),
+            "clear poll {polls}: connection returned inside a transaction"
+        );
+        let fk_enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(
+            fk_enabled, 1,
+            "clear poll {polls}: cancelled clear_restore_target leaked PRAGMA foreign_keys = OFF"
+        );
+        let tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        tx.rollback().await.unwrap();
+        drop(conn);
 
-    wait_for_pool_busy(db.pool()).await;
-    // Wait briefly so PRAGMA foreign_keys = OFF has executed and the task is blocked on the lock.
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
-    holder.commit().await.unwrap();
-
-    let fk_enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
-        .fetch_one(db.pool())
-        .await
-        .unwrap();
-    assert_eq!(
-        fk_enabled, 1,
-        "cancelled clear_restore_target returned a connection with PRAGMA foreign_keys = OFF"
+        match outcome {
+            PollOutcome::Cancelled => {
+                cancelled_points += 1;
+                let parents: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clear_lock_aa_parents")
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap();
+                let children: i64 =
+                    sqlx::query_scalar("SELECT COUNT(*) FROM clear_lock_zz_children")
+                        .fetch_one(db.pool())
+                        .await
+                        .unwrap();
+                assert!(
+                    (parents, children) == (1, 1) || (parents, children) == (0, 0),
+                    "clear poll {polls}: partial clear state ({parents}, {children})"
+                );
+                if parents == 0 {
+                    sqlx::query(
+                        "INSERT INTO clear_lock_aa_parents (id, label) VALUES (?1, 'kept')",
+                    )
+                    .bind(&parent_id)
+                    .execute(db.pool())
+                    .await
+                    .unwrap();
+                    sqlx::query(
+                        "INSERT INTO clear_lock_zz_children (id, parent_id, label) VALUES (?1, ?2, 'kept')",
+                    )
+                    .bind(&child_id)
+                    .bind(&parent_id)
+                    .execute(db.pool())
+                    .await
+                    .unwrap();
+                }
+            }
+            PollOutcome::Finished(result) => {
+                result.unwrap();
+                break;
+            }
+        }
+    }
+    assert!(
+        cancelled_points >= 2,
+        "clear poll sweep only observed {cancelled_points} cancellation points"
     );
 }
 
 /// A failed `clear_restore_target` (including a `RAISE(ROLLBACK, ...)` trigger that causes the
-/// explicit rollback to fail) preserves the original error, re-enables or discards the connection
-/// with foreign keys intact, and releases the write lock before returning.
+/// explicit rollback to fail) preserves the original error, discards the stuck connection, keeps
+/// foreign keys enabled on pooled connections, and releases the write lock before returning.
 #[tokio::test]
 async fn failed_clear_restore_target_preserves_original_error_and_releases_lock() {
     let dir = TempDir::new().unwrap();
-    let (db, _holder_pool, zero_timeout) = open_sqlite_file(&dir, "clear-fail", 2).await;
+    let (db, _holder_pool, zero_timeout) = open_sqlite_file(&dir, "clear-fail", 1).await;
 
     let parent_id = Uuid::new_v4().to_string();
     let child_id = Uuid::new_v4().to_string();
@@ -231,6 +304,9 @@ async fn failed_clear_restore_target_preserves_original_error_and_releases_lock(
     .await
     .unwrap();
 
+    let mut probe = zero_timeout.acquire().await.unwrap();
+    sqlx::query("SELECT 1").execute(&mut *probe).await.unwrap();
+
     let adapter = OrmBackupAdapter::new(
         Arc::clone(&db),
         vec![ClearLockParent::metadata(), ClearLockChild::metadata()],
@@ -241,21 +317,90 @@ async fn failed_clear_restore_target_preserves_original_error_and_releases_lock(
             || format!("{err:?}").contains("forced clear rollback"),
         "expected original clear failure, got: {err:?}"
     );
-    let mut probe = zero_timeout.acquire().await.unwrap();
     let tx = probe
         .begin_with("BEGIN IMMEDIATE")
         .await
         .expect("write lock must be released before clear_restore_target returns Err");
     tx.rollback().await.unwrap();
 
-    // Child delete was rolled back, and foreign keys remain enabled on pooled connections.
+    // Child delete was rolled back, foreign keys remain enabled, and the sole connection is clean.
     let child_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clear_lock_zz_children")
         .fetch_one(db.pool())
         .await
         .unwrap();
     assert_eq!(child_count, 1);
+    let mut conn = db.pool().acquire().await.unwrap();
+    assert!(!conn.is_in_transaction());
     let fk_enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(fk_enabled, 1);
+}
+
+/// On a caller-built raw single-connection `sqlite::memory:` pool (`Database::new(pool)`), a
+/// refused `clear_restore_target` that rolls back cleanly (such as `RAISE(ABORT, ...)`) must keep
+/// the connection open—preserving the in-memory database and unrelated tables—and restore
+/// `PRAGMA foreign_keys = ON`.
+#[tokio::test]
+async fn raw_in_memory_refused_clear_restore_target_preserves_database_and_foreign_keys() {
+    let raw_opts = SqliteConnectOptions::from_str("sqlite::memory:")
+        .unwrap()
+        .foreign_keys(true);
+    let raw_pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(raw_opts)
+        .await
+        .unwrap();
+    for ddl in [
+        "CREATE TABLE keep_outside_clear (id INTEGER PRIMARY KEY, note TEXT NOT NULL)",
+        "INSERT INTO keep_outside_clear (id, note) VALUES (1, 'survives')",
+        "CREATE TABLE clear_lock_aa_parents (id TEXT PRIMARY KEY, label TEXT NOT NULL)",
+        "CREATE TABLE clear_lock_zz_children (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES clear_lock_aa_parents(id), label TEXT NOT NULL)",
+        "CREATE TRIGGER abort_parent_clear BEFORE DELETE ON clear_lock_aa_parents BEGIN SELECT RAISE(ABORT, 'refused clear'); END",
+    ] {
+        sqlx::query(ddl).execute(&raw_pool).await.unwrap();
+    }
+    let parent_id = Uuid::new_v4().to_string();
+    let child_id = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO clear_lock_aa_parents (id, label) VALUES (?1, 'p')")
+        .bind(&parent_id)
+        .execute(&raw_pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO clear_lock_zz_children (id, parent_id, label) VALUES (?1, ?2, 'c')")
+        .bind(&child_id)
+        .bind(&parent_id)
+        .execute(&raw_pool)
+        .await
+        .unwrap();
+
+    let db = Arc::new(Database::<SqliteBackend>::new(raw_pool));
+    let adapter = OrmBackupAdapter::new(
+        Arc::clone(&db),
+        vec![ClearLockParent::metadata(), ClearLockChild::metadata()],
+    );
+    let err = adapter.clear_restore_target().await.unwrap_err();
+    assert!(
+        err.to_string().contains("clear_lock_aa_parents")
+            || format!("{err:?}").contains("refused clear"),
+        "expected original clear failure, got: {err:?}"
+    );
+
+    let kept: String = sqlx::query_scalar("SELECT note FROM keep_outside_clear WHERE id = 1")
         .fetch_one(db.pool())
+        .await
+        .expect("refused clear_restore_target must not erase a raw in-memory database");
+    assert_eq!(kept, "survives");
+    let child_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clear_lock_zz_children")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(child_count, 1);
+    let mut conn = db.pool().acquire().await.unwrap();
+    assert!(!conn.is_in_transaction());
+    let fk_enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+        .fetch_one(&mut *conn)
         .await
         .unwrap();
     assert_eq!(fk_enabled, 1);

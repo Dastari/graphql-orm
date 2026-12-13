@@ -12,9 +12,9 @@ supersedes: []
 
 Version 0.44.2 starts SQLite `OrmBackupAdapter::clear_restore_target` write
 transactions with `BEGIN IMMEDIATE`, finishes rollback before returning errors,
-guards cancelled connections from leaking `PRAGMA foreign_keys = OFF`, and
-finishes the read transaction in `restore_target_is_empty` before returning
-(#1534).
+guards cancelled or stuck connections from leaking `PRAGMA foreign_keys = OFF`,
+and awaits `ROLLBACK` on the read-only transaction in `restore_target_is_empty`
+before returning (#1534).
 [Migration](MIGRATION.md#0441-to-0442-take-sqlite-write-locks-immediately-and-guard-cancellation-in-clear_restore_target-1534).
 
 Version 0.44.1 orders a timing-dependent restore scheduling test by explicit

@@ -18,9 +18,19 @@ supersedes: []
   transaction with `BEGIN IMMEDIATE`, finishes rollback before re-enabling
   foreign keys or returning an error (preserving the original error if rollback
   fails), and discards the connection on drop if cancelled while foreign keys
-  are suspended or the transaction is active.
-- `OrmBackupAdapter::restore_target_is_empty` now finishes closing its
-  read-only transaction before returning.
+  are suspended or if SQLx's transaction depth cannot be cleared (for example
+  after a `RAISE(ROLLBACK, ...)` trigger).
+- **Caller-built single-connection `sqlite::memory:` pools (`Database::new(pool)`):**
+  ordinary refused clears that roll back cleanly keep the connection open and
+  re-enable foreign keys; cancelling while `PRAGMA foreign_keys = OFF` is
+  active or hitting a `RAISE(ROLLBACK, ...)` trigger closes that sole
+  connection and clears the in-memory database. Use
+  `Database::connect_sqlite("sqlite::memory:")` when an in-memory database must
+  survive connection retirement.
+- `OrmBackupAdapter::restore_target_is_empty` now awaits `ROLLBACK` on its
+  read-only transaction before returning (on both SQLite and PostgreSQL, so on
+  a stalled PostgreSQL connection the return waits for the rollback to finish
+  or time out).
 
 ## 0.44.0 to 0.44.1: order a timing-dependent restore test (#1536)
 

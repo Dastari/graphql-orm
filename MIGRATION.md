@@ -23,12 +23,22 @@ supersedes: []
   a read transaction to a write transaction.
 - A refused or failed restore finishes its `ROLLBACK` before returning the
   error, and returns the original restore error even if the rollback itself
-  fails (for example, when a trigger rolls the transaction back). Cancelling
-  the restore future closes its pooled connection on drop rather than returning
-  an open transaction to the pool.
+  fails (for example, when a trigger rolls the transaction back).
+- **Caller-built single-connection `sqlite::memory:` pools (`Database::new(pool)`):**
+  ordinary refused restores, failed commits that roll back cleanly, and
+  restores cancelled after `BEGIN IMMEDIATE` keep the pooled connection open
+  and preserve the in-memory database. In the rarer cases where the connection
+  cannot safely return to the pool—cancellation while `BEGIN IMMEDIATE` itself
+  is in flight, or a `RAISE(ROLLBACK, ...)` trigger that leaves SQLx's
+  transaction depth stuck—closing that sole connection clears the in-memory
+  database. Use `Database::connect_sqlite("sqlite::memory:")`, which retains a
+  keeper connection, when an in-memory database must survive connection
+  retirement.
 - `RestoreMode::DryRun` stays free of writes and takes no database lock.
-  PostgreSQL and SQL Server behaviour and the order of restore safety checks
-  are unchanged.
+- On PostgreSQL, a refused or failed restore now awaits `ROLLBACK` before
+  returning the error, so on a stalled connection the original error arrives
+  after the rollback finishes or times out; SQL statements, restore safety
+  checks and their order, and SQL Server behaviour are unchanged.
 
 ## 0.329.0: page every stored form and reject SQLite NULLs in required columns (#1522, #1525, #1546)
 

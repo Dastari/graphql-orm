@@ -77,14 +77,20 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   `BEGIN IMMEDIATE` so they wait for the pool's `busy_timeout` instead of
   failing immediately with `database is locked`, finish rollback before
   returning errors (preserving the original error even if rollback fails), and
-  close cancelled restore connections on drop. Dry runs remain write-free and
-  lock-free; PostgreSQL and SQL Server behaviour is unchanged.
+  close the connection only when cancelling during `BEGIN IMMEDIATE` or when
+  transaction state cannot be recovered (use `Database::connect_sqlite` if a
+  single-connection in-memory database must survive those rarer cases). Dry
+  runs remain write-free and lock-free; on PostgreSQL, a refused or failed
+  restore now awaits `ROLLBACK` before returning the error, while statements,
+  safety checks and SQL Server behaviour are unchanged.
   [Migration](../../MIGRATION.md#03320-take-sqlite-restore-write-locks-immediately-and-finish-rollback-before-returning-1534)
 - **No action** (backup 0.44.2, #1534) on SQLite: `OrmBackupAdapter::clear_restore_target`
   now opens its delete transaction with `BEGIN IMMEDIATE`, finishes rollback
-  before returning errors, and closes cancelled connections on drop so
-  `PRAGMA foreign_keys = OFF` never leaks into the pool; `restore_target_is_empty`
-  finishes closing its read transaction before returning.
+  before returning errors, and closes connections that are cancelled while
+  `PRAGMA foreign_keys = OFF` or whose transaction depth cannot be cleared (use
+  `Database::connect_sqlite` for single-connection in-memory databases that must
+  survive those cases); `restore_target_is_empty` awaits `ROLLBACK` on its
+  read-only transaction before returning on SQLite and PostgreSQL.
   [Migration](../../crates/graphql-orm-backup/MIGRATION.md#0441-to-0442-take-sqlite-write-locks-immediately-and-guard-cancellation-in-clear_restore_target-1534)
 - **Action needed** (ORM/macros 0.329.0, #1522) on SQLite: a read of `NULL` in a
   non-`Option` field fails with an error naming the column instead of returning a

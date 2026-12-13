@@ -7,12 +7,15 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 struct FileDb {
@@ -27,25 +30,31 @@ impl Drop for FileDb {
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_file(format!("{}-wal", self.path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", self.path.display()));
+        let _ = std::fs::remove_file(format!("{}-journal", self.path.display()));
     }
 }
 
-async fn open_file_db(
+async fn open_file_db_with_options(
     label: &str,
     max_connections: u32,
     journal_mode: SqliteJournalMode,
+    cache_size: Option<&str>,
+    deferred_fk: bool,
 ) -> FileDb {
     let path = std::env::temp_dir().join(format!(
         "graphql-orm-restore-lock-{label}-{}.sqlite3",
         graphql_orm::uuid::Uuid::new_v4().simple()
     ));
     let url = format!("sqlite://{}?mode=rwc", path.display());
-    let base_options = SqliteConnectOptions::from_str(&url)
+    let mut base_options = SqliteConnectOptions::from_str(&url)
         .unwrap()
         .create_if_missing(true)
         .journal_mode(journal_mode)
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(15));
+    if let Some(cache) = cache_size {
+        base_options = base_options.pragma("cache_size", cache.to_string());
+    }
     let pool = SqlitePoolOptions::new()
         .min_connections(1)
         .max_connections(max_connections)
@@ -64,9 +73,14 @@ async fn open_file_db(
         .connect_with(base_options.busy_timeout(Duration::ZERO))
         .await
         .unwrap();
+    let items_ddl = if deferred_fk {
+        "CREATE TABLE lock_items (id INTEGER PRIMARY KEY, early_id INTEGER NOT NULL REFERENCES lock_early(id) DEFERRABLE INITIALLY DEFERRED, label TEXT NOT NULL)"
+    } else {
+        "CREATE TABLE lock_items (id INTEGER PRIMARY KEY, early_id INTEGER NOT NULL REFERENCES lock_early(id), label TEXT NOT NULL)"
+    };
     for ddl in [
         "CREATE TABLE lock_early (id INTEGER PRIMARY KEY, label TEXT NOT NULL)",
-        "CREATE TABLE lock_items (id INTEGER PRIMARY KEY, early_id INTEGER NOT NULL REFERENCES lock_early(id), label TEXT NOT NULL)",
+        items_ddl,
         "CREATE TABLE lock_scratch (id INTEGER PRIMARY KEY, note TEXT NOT NULL)",
     ] {
         sqlx::query(ddl).execute(&pool).await.unwrap();
@@ -77,6 +91,14 @@ async fn open_file_db(
         holder_pool,
         zero_timeout_pool,
     }
+}
+
+async fn open_file_db(
+    label: &str,
+    max_connections: u32,
+    journal_mode: SqliteJournalMode,
+) -> FileDb {
+    open_file_db_with_options(label, max_connections, journal_mode, None, false).await
 }
 
 fn entities() -> Vec<EntityBackupDescriptor> {
@@ -171,6 +193,44 @@ fn sample_rows() -> BTreeMap<String, Vec<BackupRow>> {
     ])
 }
 
+fn bulk_rows(early_count: i64, label_len: usize) -> BTreeMap<String, Vec<BackupRow>> {
+    let padding = "x".repeat(label_len);
+    let early_rows = (1..=early_count)
+        .map(|id| {
+            let values = BTreeMap::from([
+                ("id".to_string(), BackupValue::Integer(id)),
+                (
+                    "label".to_string(),
+                    BackupValue::String(format!("row-{id:06}-{padding}")),
+                ),
+            ]);
+            BackupRow {
+                table_name: "lock_early".into(),
+                primary_key: id.to_string(),
+                row_hash: canonical_row_hash("lock_early", &values),
+                values,
+            }
+        })
+        .collect();
+    let item_values = BTreeMap::from([
+        ("id".to_string(), BackupValue::Integer(10)),
+        ("early_id".to_string(), BackupValue::Integer(1)),
+        ("label".to_string(), BackupValue::String("beta".into())),
+    ]);
+    BTreeMap::from([
+        ("lock_early".to_string(), early_rows),
+        (
+            "lock_items".to_string(),
+            vec![BackupRow {
+                table_name: "lock_items".into(),
+                primary_key: "10".into(),
+                row_hash: canonical_row_hash("lock_items", &item_values),
+                values: item_values,
+            }],
+        ),
+    ])
+}
+
 async fn count_rows(db: &Database<SqliteBackend>, table: &str) -> i64 {
     sqlx::query(&format!("SELECT COUNT(*) FROM {table}"))
         .fetch_one(db.pool())
@@ -198,18 +258,50 @@ async fn wait_for_pool_busy(pool: &sqlx::SqlitePool) {
     }
 }
 
-async fn assert_write_lock_immediately_available(
+async fn open_warm_probe_connection(
     zero_timeout_pool: &sqlx::SqlitePool,
+) -> sqlx::pool::PoolConnection<sqlx::Sqlite> {
+    let mut conn = zero_timeout_pool.acquire().await.unwrap();
+    sqlx::query("SELECT 1").execute(&mut *conn).await.unwrap();
+    conn
+}
+
+async fn assert_write_lock_immediately_available(
+    probe: &mut sqlx::pool::PoolConnection<sqlx::Sqlite>,
     context: &str,
 ) {
-    let mut conn = zero_timeout_pool.acquire().await.unwrap();
-    let tx = conn
+    let tx = probe
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap_or_else(|error| {
             panic!("write lock was still held after {context}: {error}");
         });
     tx.rollback().await.unwrap();
+}
+
+enum PollOutcome<T> {
+    Cancelled,
+    Finished(T),
+}
+
+struct CancelAfterPolls<F> {
+    future: Pin<Box<F>>,
+    remaining: usize,
+}
+
+impl<F: Future> Future for CancelAfterPolls<F> {
+    type Output = PollOutcome<F::Output>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.remaining == 0 {
+            return Poll::Ready(PollOutcome::Cancelled);
+        }
+        self.remaining -= 1;
+        match self.future.as_mut().poll(cx) {
+            Poll::Ready(output) => Poll::Ready(PollOutcome::Finished(output)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
 }
 
 /// Deterministic zero-sleep reproduction: inside `take_table_rows`, after `restore_backup_rows`
@@ -422,65 +514,30 @@ async fn import_table_rows_waits_for_concurrent_writer_lock() {
     }
 }
 
-fn bulk_rows(early_count: i64) -> BTreeMap<String, Vec<BackupRow>> {
-    let early_rows = (1..=early_count)
-        .map(|id| {
-            let values = BTreeMap::from([
-                ("id".to_string(), BackupValue::Integer(id)),
-                (
-                    "label".to_string(),
-                    BackupValue::String(format!("row-{id:06}-{}", "x".repeat(128))),
-                ),
-            ]);
-            BackupRow {
-                table_name: "lock_early".into(),
-                primary_key: id.to_string(),
-                row_hash: canonical_row_hash("lock_early", &values),
-                values,
-            }
-        })
-        .collect();
-    let item_values = BTreeMap::from([
-        ("id".to_string(), BackupValue::Integer(10)),
-        ("early_id".to_string(), BackupValue::Integer(1)),
-        ("label".to_string(), BackupValue::String("beta".into())),
-    ]);
-    BTreeMap::from([
-        ("lock_early".to_string(), early_rows),
-        (
-            "lock_items".to_string(),
-            vec![BackupRow {
-                table_name: "lock_items".into(),
-                primary_key: "10".into(),
-                row_hash: canonical_row_hash("lock_items", &item_values),
-                values: item_values,
-            }],
-        ),
-    ])
-}
-
 /// A refused restore or import finishes its rollback before returning the error, and a valid
 /// restore directly after a refused one succeeds reliably across many iterations.
+///
+/// Uses DELETE journal mode with a small page cache (`cache_size = 10`), ~3,000 rows with
+/// 400-byte labels, and a pre-opened zero-timeout probe connection so an unawaited rollback
+/// reliably still holds the write lock when `Err` returns even on an unloaded machine.
 #[tokio::test]
 async fn valid_restore_directly_after_refused_restores_releases_lock_before_return() {
-    let target = open_file_db("refused-then-valid", 4, SqliteJournalMode::Wal).await;
+    let target = open_file_db_with_options(
+        "refused-then-valid-delete",
+        4,
+        SqliteJournalMode::Delete,
+        Some("10"),
+        false,
+    )
+    .await;
     let entities = entities();
     let snap = snapshot(&entities);
     let valid_rows = sample_rows();
+    let mut probe = open_warm_probe_connection(&target.zero_timeout_pool).await;
 
-    // Insert enough rows in the first table before the second table is refused that an
-    // asynchronous rollback on drop would still be holding the SQLite write lock when
-    // `restore_backup_rows` returns.
-    let mut invalid_second_table = bulk_rows(1_500);
-    {
-        let row = &mut invalid_second_table.get_mut("lock_items").unwrap()[0];
-        row.values.insert("label".into(), BackupValue::Integer(999));
-        row.row_hash = canonical_row_hash(&row.table_name, &row.values);
-    }
-
-    // 1. Single-table import refused after inserting rows (bad row hash) must finish rollback
-    //    before returning the error.
-    let mut bad_hash_rows = bulk_rows(1_500).remove("lock_early").unwrap();
+    // 1. Single-table import refused on row-hash mismatch after inserting 3,000 rows must finish
+    //    its rollback before returning the error.
+    let mut bad_hash_rows = bulk_rows(3_000, 400).remove("lock_early").unwrap();
     bad_hash_rows[0].row_hash = "0000000000000000".into();
     let import_err = target
         .db
@@ -492,12 +549,18 @@ async fn valid_restore_directly_after_refused_restores_releases_lock_before_retu
         .await
         .unwrap_err();
     assert!(import_err.to_string().contains("row hash"), "{import_err}");
-    assert_write_lock_immediately_available(&target.zero_timeout_pool, "refused import_table_rows")
-        .await;
+    assert_write_lock_immediately_available(&mut probe, "refused import_table_rows").await;
     assert_eq!(count_rows(&target.db, "lock_early").await, 0);
 
-    // 2. Repeated refused-then-valid full restores across a multi-connection pool.
-    for round in 0..20 {
+    // 2. Repeated refused-then-valid full restores in DELETE mode with a small page cache.
+    let mut invalid_second_table = bulk_rows(3_000, 400);
+    {
+        let row = &mut invalid_second_table.get_mut("lock_items").unwrap()[0];
+        row.values.insert("label".into(), BackupValue::Integer(999));
+        row.row_hash = canonical_row_hash(&row.table_name, &row.values);
+    }
+
+    for round in 0..8 {
         let mut refused_source = invalid_second_table.clone();
         let err = target
             .db
@@ -511,11 +574,11 @@ async fn valid_restore_directly_after_refused_restores_releases_lock_before_retu
             .unwrap_err();
         assert!(
             !is_sqlite_busy(&err),
-            "round {round} refused restore hit SQLITE_BUSY: {err}"
+            "delete round {round} refused restore hit SQLITE_BUSY: {err}"
         );
         assert_write_lock_immediately_available(
-            &target.zero_timeout_pool,
-            &format!("refused restore round {round}"),
+            &mut probe,
+            &format!("refused restore delete round {round}"),
         )
         .await;
 
@@ -530,7 +593,9 @@ async fn valid_restore_directly_after_refused_restores_releases_lock_before_retu
             )
             .await
             .unwrap_or_else(|error| {
-                panic!("round {round} valid restore failed right after refused restore: {error}");
+                panic!(
+                    "delete round {round} valid restore failed right after refused restore: {error}"
+                );
             });
         assert_eq!(reports.len(), 2);
         assert_eq!(count_rows(&target.db, "lock_early").await, 1);
@@ -546,10 +611,18 @@ async fn valid_restore_directly_after_refused_restores_releases_lock_before_retu
             .unwrap();
     }
 
-    // 3. Burst of back-to-back refused restores directly followed by a valid restore.
-    for round in 0..10 {
-        let mut refused_source = invalid_second_table.clone();
-        let err = target
+    // 3. Burst of back-to-back refused restores directly followed by a valid restore (no probe
+    //    between them) in WAL mode across a 4-connection pool.
+    let wal_target = open_file_db("refused-then-valid-wal", 4, SqliteJournalMode::Wal).await;
+    let mut wal_invalid = bulk_rows(200, 128);
+    {
+        let row = &mut wal_invalid.get_mut("lock_items").unwrap()[0];
+        row.values.insert("label".into(), BackupValue::Integer(999));
+        row.row_hash = canonical_row_hash(&row.table_name, &row.values);
+    }
+    for round in 0..15 {
+        let mut refused_source = wal_invalid.clone();
+        let err = wal_target
             .db
             .restore_backup_rows(
                 &snap,
@@ -561,11 +634,11 @@ async fn valid_restore_directly_after_refused_restores_releases_lock_before_retu
             .unwrap_err();
         assert!(
             !is_sqlite_busy(&err),
-            "burst {round} hit SQLITE_BUSY: {err}"
+            "wal burst {round} hit SQLITE_BUSY: {err}"
         );
     }
-    let mut final_source = valid_rows.clone();
-    target
+    let mut final_source = valid_rows;
+    wal_target
         .db
         .restore_backup_rows(
             &snap,
@@ -575,16 +648,17 @@ async fn valid_restore_directly_after_refused_restores_releases_lock_before_retu
         )
         .await
         .unwrap();
-    assert_eq!(count_rows(&target.db, "lock_early").await, 1);
-    assert_eq!(count_rows(&target.db, "lock_items").await, 1);
+    assert_eq!(count_rows(&wal_target.db, "lock_early").await, 1);
+    assert_eq!(count_rows(&wal_target.db, "lock_items").await, 1);
 }
 
 /// When SQLite has already rolled back the transaction (e.g. a `RAISE(ROLLBACK, ...)` trigger),
 /// the explicit rollback fails with "cannot rollback - no transaction is active". Restore and
-/// import must still return the original database error and leave the pool usable.
+/// import must still return the original database error and discard the stuck connection so the
+/// pool remains usable.
 #[tokio::test]
 async fn restore_and_import_preserve_original_error_when_rollback_fails() {
-    let target = open_file_db("rollback-failure", 2, SqliteJournalMode::Wal).await;
+    let target = open_file_db("rollback-failure", 1, SqliteJournalMode::Wal).await;
     let entities = entities();
     let snap = snapshot(&entities);
     let rows = sample_rows();
@@ -613,6 +687,13 @@ async fn restore_and_import_preserve_original_error_when_rollback_fails() {
     );
     assert_eq!(count_rows(&target.db, "lock_early").await, 0);
     assert_eq!(count_rows(&target.db, "lock_items").await, 0);
+    {
+        let conn = target.db.pool().acquire().await.unwrap();
+        assert!(
+            !conn.is_in_transaction(),
+            "connection must not return with stuck transaction depth after RAISE(ROLLBACK)"
+        );
+    }
 
     // Same for single-table import_table_rows (trigger on lock_early).
     sqlx::query(
@@ -650,7 +731,7 @@ async fn restore_and_import_preserve_original_error_when_rollback_fails() {
         .execute(target.db.pool())
         .await
         .unwrap();
-    let mut ok_source = rows.clone();
+    let mut ok_source = rows;
     target
         .db
         .restore_backup_rows(
@@ -665,11 +746,12 @@ async fn restore_and_import_preserve_original_error_when_rollback_fails() {
     assert_eq!(count_rows(&target.db, "lock_items").await, 1);
 }
 
-/// Dropping/cancelling a restore future mid-transaction (after importing the first table) or while
-/// waiting on `BEGIN IMMEDIATE` rolls back all partial work and never returns a dirty connection
-/// to the pool.
+/// On both a caller-built raw single-connection `sqlite::memory:` pool (`Database::new(pool)`)
+/// and a file-backed database, cancelling a restore after `BEGIN IMMEDIATE` or failing at
+/// `COMMIT` (deferred foreign key violation) must roll back cleanly, release any write lock,
+/// leave the connection usable, and keep the database and unrelated tables intact.
 #[tokio::test]
-async fn cancelled_restore_rolls_back_and_leaves_pool_clean() {
+async fn cancellation_and_failed_commit_preserve_raw_in_memory_and_file_databases() {
     struct PauseOnSecondTable {
         rows: BTreeMap<String, Vec<BackupRow>>,
         paused_tx: Option<tokio::sync::oneshot::Sender<()>>,
@@ -694,42 +776,139 @@ async fn cancelled_restore_rolls_back_and_leaves_pool_clean() {
         }
     }
 
-    // Part A: cancel after lock_early has already been inserted inside the restore transaction.
-    let target = open_file_db("cancel-mid-restore", 1, SqliteJournalMode::Wal).await;
-    let entities = entities();
-    let snap = snapshot(&entities);
-    let rows = sample_rows();
+    async fn run_assertions(
+        label: &str,
+        db: &Database<SqliteBackend>,
+        mut probe: Option<sqlx::pool::PoolConnection<sqlx::Sqlite>>,
+    ) {
+        sqlx::query(
+            "CREATE TABLE keep_outside_backup (id INTEGER PRIMARY KEY, note TEXT NOT NULL)",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO keep_outside_backup (id, note) VALUES (1, 'survives')")
+            .execute(db.pool())
+            .await
+            .unwrap();
 
-    let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
-    let restore_db = target.db.clone();
-    let restore_snap = snap.clone();
-    let cancel_rows = rows.clone();
-    let task = tokio::spawn(async move {
-        let mut source = PauseOnSecondTable {
-            rows: cancel_rows,
-            paused_tx: Some(paused_tx),
+        let entities = entities();
+        let snap = snapshot(&entities);
+        let rows = sample_rows();
+
+        // Case 1: cancel mid-restore after inserting lock_early (past BEGIN IMMEDIATE).
+        let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
+        let restore_db = db.clone();
+        let restore_snap = snap.clone();
+        let cancel_rows = rows.clone();
+        let task = tokio::spawn(async move {
+            let mut source = PauseOnSecondTable {
+                rows: cancel_rows,
+                paused_tx: Some(paused_tx),
+            };
+            let _ = restore_db
+                .restore_backup_rows(
+                    &restore_snap,
+                    &restore_snap,
+                    &mut source,
+                    &RestoreContext::empty_database(),
+                )
+                .await;
+        });
+        paused_rx.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+
+        let kept: String = sqlx::query_scalar("SELECT note FROM keep_outside_backup WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap_or_else(|error| {
+                panic!("{label}: cancellation erased outside table: {error}");
+            });
+        assert_eq!(kept, "survives");
+        assert_eq!(count_rows(db, "lock_early").await, 0);
+        let mut conn = db.pool().acquire().await.unwrap();
+        assert!(
+            !conn.is_in_transaction(),
+            "{label}: connection still in transaction after cancel"
+        );
+        let tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        tx.rollback().await.unwrap();
+        drop(conn);
+
+        // Case 2: COMMIT fails on a deferred foreign key violation in restore_backup_rows
+        // (single-table snapshot of lock_items referencing missing lock_early.id = 999).
+        let item_only_entities = vec![entities[1].clone()];
+        let item_only_snap = snapshot(&item_only_entities);
+        let orphan_values = BTreeMap::from([
+            ("id".to_string(), BackupValue::Integer(42)),
+            ("early_id".to_string(), BackupValue::Integer(999)),
+            ("label".to_string(), BackupValue::String("orphan".into())),
+        ]);
+        let orphan_row = BackupRow {
+            table_name: "lock_items".into(),
+            primary_key: "42".into(),
+            row_hash: canonical_row_hash("lock_items", &orphan_values),
+            values: orphan_values,
         };
-        let _ = restore_db
+        let mut orphan_source =
+            BTreeMap::from([("lock_items".to_string(), vec![orphan_row.clone()])]);
+        let commit_err = db
             .restore_backup_rows(
-                &restore_snap,
-                &restore_snap,
-                &mut source,
+                &item_only_snap,
+                &item_only_snap,
+                &mut orphan_source,
                 &RestoreContext::empty_database(),
             )
-            .await;
-    });
-    paused_rx.await.unwrap();
-    task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
+            .await
+            .unwrap_err();
+        assert!(
+            commit_err
+                .as_database_error()
+                .is_some_and(|e| e.is_foreign_key_violation()),
+            "{label}: expected deferred FK commit failure, got: {commit_err}"
+        );
+        if let Some(probe) = probe.as_mut() {
+            assert_write_lock_immediately_available(probe, "failed commit in restore_backup_rows")
+                .await;
+        }
+        let kept: String = sqlx::query_scalar("SELECT note FROM keep_outside_backup WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap_or_else(|error| {
+                panic!("{label}: failed commit erased outside table: {error}");
+            });
+        assert_eq!(kept, "survives");
+        assert_eq!(count_rows(db, "lock_items").await, 0);
 
-    assert_eq!(count_rows(&target.db, "lock_early").await, 0);
-    assert_eq!(count_rows(&target.db, "lock_items").await, 0);
+        // Same failed-commit check for import_table_rows.
+        let import_commit_err = db
+            .import_table_rows(
+                &entities[1],
+                &[orphan_row],
+                &RestoreContext::empty_database(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            import_commit_err
+                .as_database_error()
+                .is_some_and(|e| e.is_foreign_key_violation()),
+            "{label}: expected deferred FK commit failure on import, got: {import_commit_err}"
+        );
+        if let Some(probe) = probe.as_mut() {
+            assert_write_lock_immediately_available(probe, "failed commit in import_table_rows")
+                .await;
+        }
+        let kept: String = sqlx::query_scalar("SELECT note FROM keep_outside_backup WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(kept, "survives");
 
-    // A subsequent valid restore on the same 1-connection pool must succeed cleanly.
-    let mut ok_source = rows.clone();
-    target
-        .db
-        .restore_backup_rows(
+        // The pool's single connection is clean and a valid restore succeeds immediately.
+        let mut ok_source = rows;
+        db.restore_backup_rows(
             &snap,
             &snap,
             &mut ok_source,
@@ -737,10 +916,232 @@ async fn cancelled_restore_rolls_back_and_leaves_pool_clean() {
         )
         .await
         .unwrap();
-    assert_eq!(count_rows(&target.db, "lock_early").await, 1);
-    assert_eq!(count_rows(&target.db, "lock_items").await, 1);
+        assert_eq!(count_rows(db, "lock_early").await, 1);
+        assert_eq!(count_rows(db, "lock_items").await, 1);
+    }
 
-    // Part B: cancel while waiting inside BEGIN IMMEDIATE on another connection's write lock.
+    // 1. Caller-built raw single-connection `sqlite::memory:` pool (`Database::new(pool)`).
+    let raw_opts = SqliteConnectOptions::from_str("sqlite::memory:")
+        .unwrap()
+        .foreign_keys(true);
+    let raw_pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(raw_opts)
+        .await
+        .unwrap();
+    for ddl in [
+        "CREATE TABLE lock_early (id INTEGER PRIMARY KEY, label TEXT NOT NULL)",
+        "CREATE TABLE lock_items (id INTEGER PRIMARY KEY, early_id INTEGER NOT NULL REFERENCES lock_early(id) DEFERRABLE INITIALLY DEFERRED, label TEXT NOT NULL)",
+    ] {
+        sqlx::query(ddl).execute(&raw_pool).await.unwrap();
+    }
+    let raw_db = Database::<SqliteBackend>::new(raw_pool);
+    run_assertions("raw-in-memory", &raw_db, None).await;
+
+    // 2. File-backed single-connection database (also checks immediate lock release on probe).
+    let file = open_file_db_with_options(
+        "cancel-and-failed-commit-file",
+        1,
+        SqliteJournalMode::Wal,
+        None,
+        true,
+    )
+    .await;
+    let probe = open_warm_probe_connection(&file.zero_timeout_pool).await;
+    run_assertions("file-db", &file.db, Some(probe)).await;
+}
+
+/// Drops restore and import futures at every poll point (`1, 2, 3, ...`) on a single-connection
+/// pool—including the exact suspension window inside `BEGIN IMMEDIATE` before SQLx constructs its
+/// `Transaction` guard—and verifies the pool's sole connection never comes back inside an open
+/// transaction.
+#[tokio::test]
+async fn cancelled_restore_poll_sweep_leaves_single_connection_pool_clean() {
+    let target =
+        open_file_db_with_options("cancel-poll-sweep", 1, SqliteJournalMode::Wal, None, true).await;
+    let entities = entities();
+    let snap = snapshot(&entities);
+    let valid_rows = sample_rows();
+
+    let mut invalid_rows = valid_rows.clone();
+    {
+        let row = &mut invalid_rows.get_mut("lock_items").unwrap()[0];
+        row.values.insert("label".into(), BackupValue::Integer(999));
+        row.row_hash = canonical_row_hash(&row.table_name, &row.values);
+    }
+
+    let item_only_entities = vec![entities[1].clone()];
+    let item_only_snap = snapshot(&item_only_entities);
+    let orphan_values = BTreeMap::from([
+        ("id".to_string(), BackupValue::Integer(42)),
+        ("early_id".to_string(), BackupValue::Integer(999)),
+        ("label".to_string(), BackupValue::String("orphan".into())),
+    ]);
+    let orphan_source = BTreeMap::from([(
+        "lock_items".to_string(),
+        vec![BackupRow {
+            table_name: "lock_items".into(),
+            primary_key: "42".into(),
+            row_hash: canonical_row_hash("lock_items", &orphan_values),
+            values: orphan_values,
+        }],
+    )]);
+
+    // Sweep 1: valid restore_backup_rows, 2: refused restore_backup_rows, 3: failed-commit restore.
+    for (case_name, case_snap, case_rows, expect_ok) in [
+        ("valid-restore", &snap, &valid_rows, true),
+        ("refused-restore", &snap, &invalid_rows, false),
+        (
+            "failed-commit-restore",
+            &item_only_snap,
+            &orphan_source,
+            false,
+        ),
+    ] {
+        let mut cancelled_points = 0usize;
+        for polls in 1..200 {
+            let db = target.db.clone();
+            let s = case_snap.clone();
+            let mut r = case_rows.clone();
+            let outcome = CancelAfterPolls {
+                future: Box::pin(async move {
+                    db.restore_backup_rows(&s, &s, &mut r, &RestoreContext::empty_database())
+                        .await
+                }),
+                remaining: polls,
+            }
+            .await;
+
+            // Every cancelled poll point must leave the sole pooled connection out of a
+            // transaction so `BEGIN IMMEDIATE` succeeds cleanly.
+            let mut conn = target.db.pool().acquire().await.unwrap();
+            assert!(
+                !conn.is_in_transaction(),
+                "{case_name} poll {polls}: connection returned inside a transaction"
+            );
+            let tx = conn
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "{case_name} poll {polls}: BEGIN IMMEDIATE failed after cancel: {error}"
+                    );
+                });
+            tx.rollback().await.unwrap();
+            drop(conn);
+
+            match outcome {
+                PollOutcome::Cancelled => {
+                    cancelled_points += 1;
+                    let early = count_rows(&target.db, "lock_early").await;
+                    let items = count_rows(&target.db, "lock_items").await;
+                    if expect_ok {
+                        // Dropping the future after `COMMIT` was dispatched to the SQLite worker
+                        // can observe either all tables rolled back (0, 0) or the whole atomic
+                        // commit applied (1, 1), never a partial restore.
+                        assert!(
+                            (early, items) == (0, 0) || (early, items) == (1, 1),
+                            "{case_name} poll {polls}: partial state ({early}, {items})"
+                        );
+                        if early != 0 || items != 0 {
+                            sqlx::query("DELETE FROM lock_items")
+                                .execute(target.db.pool())
+                                .await
+                                .unwrap();
+                            sqlx::query("DELETE FROM lock_early")
+                                .execute(target.db.pool())
+                                .await
+                                .unwrap();
+                        }
+                    } else {
+                        assert_eq!(early, 0, "{case_name} poll {polls}");
+                        assert_eq!(items, 0, "{case_name} poll {polls}");
+                    }
+                }
+                PollOutcome::Finished(result) => {
+                    assert_eq!(
+                        result.is_ok(),
+                        expect_ok,
+                        "{case_name} unexpected final result: {result:?}"
+                    );
+                    sqlx::query("DELETE FROM lock_items")
+                        .execute(target.db.pool())
+                        .await
+                        .unwrap();
+                    sqlx::query("DELETE FROM lock_early")
+                        .execute(target.db.pool())
+                        .await
+                        .unwrap();
+                    break;
+                }
+            }
+        }
+        assert!(
+            cancelled_points >= 2,
+            "{case_name}: sweep only observed {cancelled_points} cancellation points"
+        );
+    }
+
+    // Sweep 4: single-table import_table_rows.
+    let mut import_cancelled = 0usize;
+    for polls in 1..200 {
+        let db = target.db.clone();
+        let entity = entities[0].clone();
+        let rows = valid_rows["lock_early"].clone();
+        let outcome = CancelAfterPolls {
+            future: Box::pin(async move {
+                db.import_table_rows(&entity, &rows, &RestoreContext::empty_database())
+                    .await
+            }),
+            remaining: polls,
+        }
+        .await;
+
+        let mut conn = target.db.pool().acquire().await.unwrap();
+        assert!(
+            !conn.is_in_transaction(),
+            "import poll {polls}: connection returned inside a transaction"
+        );
+        let tx = conn
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .unwrap_or_else(|error| {
+                panic!("import poll {polls}: BEGIN IMMEDIATE failed after cancel: {error}");
+            });
+        tx.rollback().await.unwrap();
+        drop(conn);
+
+        match outcome {
+            PollOutcome::Cancelled => {
+                import_cancelled += 1;
+                let early = count_rows(&target.db, "lock_early").await;
+                assert!(
+                    early == 0 || early == 1,
+                    "import poll {polls}: unexpected count {early}"
+                );
+                if early != 0 {
+                    sqlx::query("DELETE FROM lock_early")
+                        .execute(target.db.pool())
+                        .await
+                        .unwrap();
+                }
+            }
+            PollOutcome::Finished(result) => {
+                result.unwrap();
+                sqlx::query("DELETE FROM lock_early")
+                    .execute(target.db.pool())
+                    .await
+                    .unwrap();
+                break;
+            }
+        }
+    }
+    assert!(
+        import_cancelled >= 2,
+        "import sweep only observed {import_cancelled} cancellation points"
+    );
+
+    // Also verify cancelling while waiting inside BEGIN IMMEDIATE on another connection's lock.
     let target_b = open_file_db("cancel-during-begin", 1, SqliteJournalMode::Wal).await;
     let mut holder = target_b
         .holder_pool
@@ -754,7 +1155,7 @@ async fn cancelled_restore_rolls_back_and_leaves_pool_clean() {
 
     let restore_db_b = target_b.db.clone();
     let restore_snap_b = snap.clone();
-    let cancel_rows_b = rows.clone();
+    let cancel_rows_b = valid_rows.clone();
     let entered_source = Arc::new(AtomicBool::new(false));
     let entered_flag = Arc::clone(&entered_source);
     struct FlagSource {
@@ -793,7 +1194,7 @@ async fn cancelled_restore_rolls_back_and_leaves_pool_clean() {
     holder.commit().await.unwrap();
 
     assert!(!entered_source.load(Ordering::SeqCst));
-    let mut ok_source_b = rows;
+    let mut ok_source_b = valid_rows;
     target_b
         .db
         .restore_backup_rows(

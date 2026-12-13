@@ -436,7 +436,19 @@ impl OrmBackupAdapter {
                     }
                 }
             }
-            Err(error) => (Err(error), true),
+            Err(error) => (Err(error), false),
+        };
+
+        // Flush any rollback queued by a dropped transaction (for example after
+        // a failed commit) and confirm the connection is out of a transaction
+        // before re-enabling foreign keys. If it is clean, keep the connection
+        // so caller-built single-connection `sqlite::memory:` pools retain their
+        // data; otherwise close it so a stuck depth or broken connection never
+        // returns to the pool.
+        let tx_clean = if tx_clean {
+            true
+        } else {
+            connection.ping().await.is_ok() && !connection.is_in_transaction()
         };
 
         let reenabled = if tx_clean {
