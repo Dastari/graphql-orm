@@ -40,9 +40,9 @@ supersedes: []
     `NOT_ACCEPTABLE`. A missing required input field, a `@oneOf` input with the
     wrong number of fields, and a nested scalar of the wrong type are refused by
     the router instead of the subgraph.
-  - **Subgraph requests:** an operation that asks only for `__typename`, or
-    whose fields are all skipped, is answered without calling a subgraph. Every
-    subgraph request carries
+  - **Subgraph requests:** an operation that asks only for `__typename` is
+    answered without calling a subgraph, and one whose fields are all skipped
+    returns empty data instead of an error. Every subgraph request carries
     `accept: application/graphql-response+json, application/json;q=0.9`.
   - **Newly accepted requests:** a query or mutation sent with
     `Accept: text/event-stream` or `multipart/mixed` now returns data. Valid

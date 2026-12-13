@@ -59,9 +59,10 @@ with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
    the wait for a free connection and reading the response body. Raise it if a
    slow, large subgraph response used to finish after the limit.
 6. **Check subgraph stubs and probes.** An operation that asks only for
-   `__typename`, or whose fields are all removed by `@skip` or `@include`, is
-   answered by the router without calling a subgraph. Use a real field to check
-   that a subgraph is reachable. Every subgraph request now carries
+   `__typename` is answered by the router without calling a subgraph. Use a real
+   field to check that a subgraph is reachable. An operation whose fields are all
+   removed by `@skip` or `@include` returns `{"data":{}}`; it used to fail with
+   `QUERY_PLAN_BUILD_FAILED`. Every subgraph request now carries
    `accept: application/graphql-response+json, application/json;q=0.9`, so a
    subgraph that negotiates may answer with the first type.
 7. **Expect two maintenance notices in audits.** ntex 4 depends on `backoff`
