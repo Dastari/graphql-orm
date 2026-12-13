@@ -877,6 +877,11 @@ fn operation_caches_stay_within_their_memory_budget() {
             "{large}"
         );
     }
+    // Some plans had to go as well: 60 large ones do not fit by themselves.
+    assert!(
+        entries(&large)[3] < entries(&small)[3] + OPERATIONS as u64,
+        "{large}"
+    );
     // The small operations were worth keeping.
     assert!(entries(&large)[0] >= OPERATIONS as u64, "{large}");
     router.stop();

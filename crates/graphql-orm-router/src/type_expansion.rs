@@ -1442,7 +1442,7 @@ mod tests {
 
     #[test]
     fn size_limit_covers_comparing_copies() {
-        let check = |types: usize, levels: usize| {
+        let check = |types: usize, levels: usize, max_fields: usize| {
             let objects = |fields: &str| {
                 (0..types)
                     .map(|index| {
@@ -1469,11 +1469,21 @@ mod tests {
                 |inner, _| format!("{{ related {inner} }}"),
             );
             let graph = graph(&[&items, &ratings]);
-            check(&graph, &format!("{{ item {item} }}"), None, 2_000).map(|(_, fields)| fields)
+            let limits = crate::RequestLimits::new().with_max_fields(max_fields);
+            DocumentLimits::new(&limits)
+                .expand(
+                    &document(&format!("{{ item {item} }}")),
+                    None,
+                    Some(&graph.document_schema),
+                )
+                .map(drop)
         };
-        assert_eq!(check(3, 9), Ok(0));
-        assert_eq!(check(100, 2), Ok(0));
-        assert_eq!(check(250, 2), Err(DocumentRefusal::ExpandedSize));
+        // Within the default limits the size is reached first.
+        assert_eq!(check(3, 9, 500), Ok(()));
+        assert_eq!(check(150, 2, 500), Ok(()));
+        // This size is allowed, but not comparing 52,900 copies.
+        assert_eq!(check(200, 2, 2_000), Ok(()));
+        assert_eq!(check(230, 2, 2_000), Err(DocumentRefusal::ExpandedSize));
     }
 
     #[test]

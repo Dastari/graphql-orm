@@ -61,6 +61,8 @@ supersedes: []
     interfaces or unions is refused with `OPERATION_LIMIT_EXCEEDED` when
     planning them would take too long. This mostly concerns deployments that
     raised `maxFields`.
+  - **Cached operations:** the estimate behind the 512 MiB budget includes what
+    Hive 0.3 prepares for each subgraph request.
   - **Composition:** the composed graph now names the subgraphs of each union,
     as Hive 0.3 requires to plan fields that return one. The fingerprint of a
     graph with unions changes.

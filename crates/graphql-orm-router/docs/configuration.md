@@ -545,7 +545,9 @@ exactly.
 - **Growth.** A document is never refused for the size it was written with. A
   fragment or field on an interface or union counts once for each object type
   the router expands it to, and repeating one very many times counts for merging
-  the copies as well. A selection that a constant `@skip(if: true)` or
+  the copies as well. An operation is also refused as too large when comparing
+  its copies would take several seconds, which needs very many copies of the same
+  selections. A selection that a constant `@skip(if: true)` or
   `@include(if: false)` drops does not count.
 - **Comparisons.** Validation compares selections that give the same response
   name in one place, and remembers which fragments it has compared. The limit
@@ -607,7 +609,8 @@ Neither reaches the budget. Plan the memory of a deployment with these points in
 mind:
 
 - The sizes are estimates. They include the enum values and type names that a
-  cached operation keeps from the schema. The process can still hold more than
+  cached operation keeps from the schema, and the field lists that a query plan
+  prepares to read its responses. The process can still hold more than
   the estimate, usually less than twice as much, because the allocator cannot
   return all the memory between values that stay.
 - The router measures new entries every 100 milliseconds, so the caches can
