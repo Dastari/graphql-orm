@@ -76,6 +76,20 @@ Move slow work to `defer` as well, or do it before the mutation.
   deferred, so use `TransactionMode::StateMachine` when the callback reads before
   it writes.
 
+## 0.333.1: consolidate PostgreSQL owned-lane integration test binaries (#771)
+
+**No action** required for callers, schemas, or existing snapshots.
+
+- `graphql-orm` (`0.333.1`) and `graphql-orm-macros` (`0.333.1`) keep the same
+  public Rust APIs, macro code generation, GraphQL SDL, catalogues, and runtime
+  behavior.
+- Eighteen `crates/graphql-orm/tests/` integration test binaries that run on
+  PostgreSQL in the owned lanes are consolidated into four themed harnesses
+  (`postgres_rls_contracts`, `postgres_legacy_write_contracts`,
+  `postgres_legacy_policy_subscriptions`, and
+  `postgres_legacy_schema_relations`) with identical test coverage and updated
+  CI, release, and lane-runner references.
+
 ## 0.333.0: take SQLite write locks immediately in managed search and journal upgrades (#1554)
 
 **No action** required for callers, schemas, or existing snapshots.

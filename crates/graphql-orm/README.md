@@ -15,6 +15,13 @@ first statement, so they wait for `busy_timeout` behind another writer instead o
 failing at once with `database is locked` (#1564; **Action needed** for some hooks).
 [Migration](../../MIGRATION.md#run-sqlite-writes-under-the-write-lock-from-their-first-statement-1564).
 
+Version 0.333.1 consolidates 18 PostgreSQL owned-lane integration test binaries
+into four themed harnesses (`postgres_rls_contracts`,
+`postgres_legacy_write_contracts`, `postgres_legacy_policy_subscriptions`, and
+`postgres_legacy_schema_relations`) with identical test coverage and no public
+API, SDL, or runtime behavior changes (refs #771).
+[Migration](../../MIGRATION.md#03331-consolidate-postgresql-owned-lane-integration-test-binaries-771).
+
 Version 0.333.0 starts SQLite managed search reset/backfill
 (`reset_runtime_search`, `backfill_runtime_search`) and SQLite change-journal
 upgrades (`ensure_change_journal_table`) with `BEGIN IMMEDIATE` while keeping

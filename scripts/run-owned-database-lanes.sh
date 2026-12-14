@@ -218,42 +218,28 @@ run_postgres_legacy() {
 
   cargo test -p graphql-orm --locked --no-default-features --features postgres \
     --test static_related_filter \
-    --test app_repository_helpers \
     --test backup_roundtrip \
-    --test bidirectional_join_relations \
     --test postgres_key_contracts \
-    --test composite_mutations \
     --test conditional_indexes \
     --test contract_gaps \
-    --test entity_policy \
     --test field_write_denial \
-    --test generated_subscriptions \
-    --test generated_upserts \
     --test graphql_case_features \
     --test graphql_naming \
-    --test json_fields \
     --test mutation_lifecycle_contracts \
     --test empty_filter_semantics --test keyed_changed_subscriptions \
     --test write_assurance_contracts \
-    --test mutation_context_reads \
     --test node_ids \
-    --test nullable_update_clear \
     --test owned_postgres_lifecycle \
     --test postgres_compat \
-    --test postgres_rls \
-    --test postgres_rls_drift \
-    --test propagated_subscriptions \
+    --test postgres_legacy_policy_subscriptions \
+    --test postgres_legacy_schema_relations \
+    --test postgres_legacy_write_contracts \
+    --test postgres_rls_contracts \
     --test read_predicate \
     --test read_projections \
-    --test recursive_relations \
     --test relation_delete_policy \
-    --test renamed_columns \
-    --test row_policy_and_input_transform \
     --test postgres_write_contracts \
-    --test schema_only_entity \
     --test schema_stages \
-    --test trusted_internal_writes \
-    --test uuid_contract \
     -- --include-ignored --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres,spatial \
     --test spatial_fields \
