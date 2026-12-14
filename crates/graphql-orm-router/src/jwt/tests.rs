@@ -613,8 +613,6 @@ fn signed_role_catalogue_expands_roles_and_preserves_direct_scopes() {
     let provider = provider_with_catalogue(&keys, &catalogue, clock);
     initialize(&provider).unwrap();
     assert_eq!(keys.requests.load(Ordering::Relaxed), 1);
-    assert_eq!(catalogue.requests.load(Ordering::Relaxed), 0);
-    refresh_catalogue(&provider).unwrap();
     assert_eq!(catalogue.requests.load(Ordering::Relaxed), 1);
 
     let credential = token(
@@ -923,13 +921,12 @@ fn each_accepted_catalogue_advances_the_authority_generation() {
     let keys = JwksFixture::start(jwks("key-a"));
     let catalogue = JwksFixture::start(signed_catalogue("key-a", 1_000, 1_100));
     let provider = provider_with_catalogue(&keys, &catalogue, Arc::new(TestClock::at(1_000)));
-    initialize(&provider).unwrap();
     assert_eq!(
         provider.authority_generation(),
         Some(0),
         "nothing accepted yet"
     );
-    refresh_catalogue(&provider).unwrap();
+    initialize(&provider).unwrap();
     let credential = token(
         "key-a",
         json!({
@@ -1044,7 +1041,7 @@ fn forged_role_catalogue_does_not_block_startup_and_role_bearers_fail_closed() {
     let catalogue = JwksFixture::start(signed_catalogue("other-key", 1_000, 1_010));
     let provider = provider_with_catalogue(&keys, &catalogue, Arc::new(TestClock::at(1_000)));
     initialize(&provider).unwrap();
-    assert_eq!(catalogue.requests.load(Ordering::Relaxed), 0);
+    assert_eq!(catalogue.requests.load(Ordering::Relaxed), 1);
     let role_credential = token(
         "key-a",
         json!({
@@ -1120,14 +1117,18 @@ fn role_catalogue_signature_with_any_crit_member_is_refused() {
 
 #[cfg(feature = "auth-agql")]
 #[test]
-fn first_role_catalogue_fetch_is_lazy_and_retried_on_demand() {
+fn failed_first_catalogue_load_is_retried_on_demand() {
     let keys = JwksFixture::start(jwks("key-a"));
     let catalogue = JwksFixture::start(signed_catalogue("key-a", 1_000, 1_010));
     catalogue.set_status(503);
-    let provider = provider_with_catalogue(&keys, &catalogue, Arc::new(TestClock::at(1_000)));
+    let clock = Arc::new(TestClock::at(1_000));
+    let provider = provider_with_catalogue(&keys, &catalogue, clock.clone());
+    // The background retry ends with the runtime that ran this attempt, so
+    // only the request below can ask again.
     initialize(&provider).unwrap();
-    assert_eq!(catalogue.requests.load(Ordering::Relaxed), 0);
+    assert_eq!(catalogue.requests.load(Ordering::Relaxed), 1);
     catalogue.set_status(200);
+    clock.set(1_001);
 
     let credential = token(
         "key-a",
@@ -1141,12 +1142,12 @@ fn first_role_catalogue_fetch_is_lazy_and_retried_on_demand() {
     let request_count = catalogue.requests.clone();
     let request_count_for_wait = request_count.clone();
     let first = ntex::rt::System::build()
-        .name("lazy-role-scope-fetch-test")
+        .name("requested-role-scope-fetch-test")
         .build(ntex::rt::DefaultRuntime)
         .block_on(async move {
             let result = provider_for_request.authenticate_bearer(&credential_for_request);
             settle_until("the role-scope catalogue refresh to finish", || {
-                request_count_for_wait.load(Ordering::Relaxed) >= 1
+                request_count_for_wait.load(Ordering::Relaxed) >= 2
                     && !provider_for_request
                         .role_scope_refresh_in_flight
                         .load(Ordering::Acquire)
@@ -1158,7 +1159,7 @@ fn first_role_catalogue_fetch_is_lazy_and_retried_on_demand() {
         first.unwrap_err().kind(),
         AuthenticationErrorKind::Unavailable
     );
-    assert_eq!(request_count.load(Ordering::Relaxed), 1);
+    assert_eq!(request_count.load(Ordering::Relaxed), 2);
     assert_eq!(
         provider.authenticate_bearer(&credential).unwrap().scopes(),
         &["inventory.read", "inventory.write"]
@@ -1167,7 +1168,7 @@ fn first_role_catalogue_fetch_is_lazy_and_retried_on_demand() {
 
 #[cfg(feature = "auth-agql")]
 #[test]
-fn failed_lazy_catalogue_fetch_observes_retry_backoff() {
+fn failed_first_catalogue_load_observes_retry_backoff() {
     let keys = JwksFixture::start(jwks("key-a"));
     let catalogue = JwksFixture::start(signed_catalogue("key-a", 1_000, 1_010));
     catalogue.set_status(503);
@@ -1184,23 +1185,10 @@ fn failed_lazy_catalogue_fetch_observes_retry_backoff() {
 
     let provider_for_request = provider.clone();
     let credential_for_request = credential.clone();
-    let request_count = catalogue.requests.clone();
     ntex::rt::System::build()
         .name("role-scope-backoff-test")
         .build(ntex::rt::DefaultRuntime)
         .block_on(async move {
-            assert!(
-                provider_for_request
-                    .authenticate_bearer(&credential_for_request)
-                    .is_err()
-            );
-            settle_until("the role-scope catalogue refresh to finish", || {
-                request_count.load(Ordering::Relaxed) >= 1
-                    && !provider_for_request
-                        .role_scope_refresh_in_flight
-                        .load(Ordering::Acquire)
-            })
-            .await;
             assert!(
                 provider_for_request
                     .authenticate_bearer(&credential_for_request)
@@ -1294,7 +1282,6 @@ fn unknown_authorization_role_fails_instead_of_dropping_inherited_scopes() {
     let catalogue = JwksFixture::start(signed_catalogue("key-a", 1_000, 1_010));
     let provider = provider_with_catalogue(&keys, &catalogue, Arc::new(TestClock::at(1_000)));
     initialize(&provider).unwrap();
-    refresh_catalogue(&provider).unwrap();
     catalogue.replace(signed_catalogue_with_role(
         "key-a",
         1_000,
@@ -2304,7 +2291,8 @@ fn concurrent_role_scope_commits_preserve_generation_and_snapshot_agreement() {
         }
     });
 
-    let expected_generation = (threads * commits_per_thread) as u64;
+    // Initialization accepted the first snapshot.
+    let expected_generation = 1 + (threads * commits_per_thread) as u64;
     let stored = provider
         .role_scope_cache
         .load_full()
@@ -3081,7 +3069,6 @@ gcbP8qiO\n\
                 .with_role_scope_catalogue(role_scope);
         let provider = JwksAuthenticationProvider::new(config).unwrap();
         initialize(&provider).unwrap();
-        refresh_catalogue(&provider).unwrap();
 
         // Both RS256 and ML-DSA-65 bearer tokens expand roles against the RS256 catalogue.
         let rs256_bearer = token(
@@ -3616,4 +3603,222 @@ gcbP8qiO\n\
             AuthenticationErrorKind::Unavailable
         );
     }
+}
+
+#[cfg(feature = "auth-agql")]
+fn role_credential() -> String {
+    token(
+        "key-a",
+        json!({
+            "sub": "user-7", "iss": "https://issuer.test", "aud": "graphql-router",
+            "exp": 1_100, "authorization_roles": ["inventory-operator"]
+        }),
+    )
+}
+
+/// A provider whose first catalogue load is retried almost at once.
+#[cfg(feature = "auth-agql")]
+fn provider_with_fast_retry(
+    keys: &JwksFixture,
+    catalogue: &JwksFixture,
+) -> JwksAuthenticationProvider {
+    let retry = Duration::from_millis(20);
+    provider_with_catalogue_config(keys, catalogue, Arc::new(TestClock::at(1_000)), |config| {
+        config.with_retry_backoff(retry, retry)
+    })
+    .unwrap()
+}
+
+/// Runs one test body on a runtime that keeps the background retry alive.
+#[cfg(feature = "auth-agql")]
+fn on_runtime(work: impl Future<Output = ()> + 'static) {
+    ntex::rt::System::build()
+        .name("role-scope-start-test")
+        .build(ntex::rt::DefaultRuntime)
+        .block_on(work);
+}
+
+#[cfg(feature = "auth-agql")]
+async fn settle_until_catalogue_loads(provider: &JwksAuthenticationProvider) {
+    settle_until("the role-scope catalogue to load", || {
+        provider.role_scope_cache.load().is_some()
+    })
+    .await;
+}
+
+#[cfg(feature = "auth-agql")]
+#[test]
+fn first_role_bearer_after_initialization_is_accepted() {
+    let keys = JwksFixture::start(jwks("key-a"));
+    let catalogue = JwksFixture::start(signed_catalogue("key-a", 1_000, 1_010));
+    let provider = provider_with_catalogue(&keys, &catalogue, Arc::new(TestClock::at(1_000)));
+    initialize(&provider).unwrap();
+    assert_eq!(
+        provider
+            .authenticate_bearer(&role_credential())
+            .unwrap()
+            .scopes(),
+        &["inventory.read", "inventory.write"]
+    );
+    assert_eq!(keys.requests.load(Ordering::Relaxed), 1);
+    assert_eq!(catalogue.requests.load(Ordering::Relaxed), 1);
+    assert_eq!(provider.role_scope_refresh_failure_total(), 0);
+}
+
+/// Every unusable answer leaves role bearers refused and direct scopes usable,
+/// and the retry needs no request to recover.
+#[cfg(feature = "auth-agql")]
+#[test]
+fn failed_first_catalogue_load_recovers_without_a_request() {
+    let valid = signed_catalogue("key-a", 1_000, 1_010);
+    for (status, body) in [
+        (503, valid.clone()),
+        (200, valid[..valid.len() / 2].to_owned()),
+        (200, signed_catalogue("other-key", 1_000, 1_010)),
+        (200, signed_catalogue("key-a", 500, 600)),
+    ] {
+        let keys = JwksFixture::start(jwks("key-a"));
+        let catalogue = JwksFixture::start(body);
+        catalogue.set_status(status);
+        let provider = provider_with_fast_retry(&keys, &catalogue);
+        let valid = valid.clone();
+        on_runtime(async move {
+            provider.initialize().await.unwrap();
+            assert_eq!(provider.role_scope_refresh_failure_total(), 1);
+            settle_until("the failed load to be retried", || {
+                provider.role_scope_refresh_failure_total() >= 3
+            })
+            .await;
+            assert!(provider.role_scope_cache.load().is_none());
+            assert_eq!(
+                provider
+                    .authenticate_bearer(&role_credential())
+                    .unwrap_err()
+                    .kind(),
+                AuthenticationErrorKind::Unavailable
+            );
+            assert!(
+                provider
+                    .authenticate_bearer(&token("key-a", claims(1_100)))
+                    .is_ok()
+            );
+
+            catalogue.replace(valid);
+            catalogue.set_status(200);
+            settle_until_catalogue_loads(&provider).await;
+            assert_eq!(
+                provider
+                    .authenticate_bearer(&role_credential())
+                    .unwrap()
+                    .scopes(),
+                &["inventory.read", "inventory.write"]
+            );
+        });
+    }
+}
+
+#[cfg(feature = "auth-agql")]
+#[test]
+fn slow_catalogue_delays_initialization_for_one_request_timeout_at_most() {
+    let keys = JwksFixture::start(jwks("key-a"));
+    let catalogue = JwksFixture::start(signed_catalogue("key-a", 1_000, 1_010));
+    let provider = provider_with_fast_retry(&keys, &catalogue);
+    let provider = JwksAuthenticationProvider::new(
+        provider
+            .config
+            .clone()
+            .with_request_timeout(Duration::from_millis(500)),
+    )
+    .unwrap();
+    // Held until the fixture drops, so only the timeout can end this attempt.
+    catalogue.hold_next_response();
+    on_runtime(async move {
+        provider.initialize().await.unwrap();
+        assert_eq!(catalogue.requests.load(Ordering::Relaxed), 1);
+        assert_eq!(provider.role_scope_refresh_failure_total(), 1);
+        assert!(provider.authenticate_bearer(&role_credential()).is_err());
+        assert!(
+            provider
+                .authenticate_bearer(&token("key-a", claims(1_100)))
+                .is_ok()
+        );
+        settle_until_catalogue_loads(&provider).await;
+        assert!(provider.authenticate_bearer(&role_credential()).is_ok());
+    });
+}
+
+#[cfg(feature = "auth-agql")]
+#[test]
+fn role_bearers_during_a_first_load_share_its_fetch() {
+    let keys = JwksFixture::start(jwks("key-a"));
+    let catalogue = JwksFixture::start(signed_catalogue("key-a", 1_000, 1_010));
+    catalogue.set_status(503);
+    let provider = provider_with_fast_retry(&keys, &catalogue);
+    on_runtime(async move {
+        provider.initialize().await.unwrap();
+        catalogue.set_status(200);
+        catalogue.hold_next_response();
+        settle_until("the background retry to reach the catalogue", || {
+            catalogue.requests.load(Ordering::Relaxed) == 2
+        })
+        .await;
+        let credential = role_credential();
+        for _ in 0..200 {
+            assert_eq!(
+                provider
+                    .authenticate_bearer(&credential)
+                    .unwrap_err()
+                    .kind(),
+                AuthenticationErrorKind::Unavailable
+            );
+            hive_router::tokio::task::yield_now().await;
+        }
+        catalogue.release_held_response();
+        settle_until_catalogue_loads(&provider).await;
+        assert!(provider.authenticate_bearer(&credential).is_ok());
+        assert_eq!(catalogue.requests.load(Ordering::Relaxed), 2);
+    });
+}
+
+/// The issuer rotates its key between the JWKS fetch and the catalogue fetch.
+#[cfg(feature = "auth-agql")]
+#[test]
+fn first_catalogue_load_recovers_from_a_key_rotation() {
+    let keys = JwksFixture::start(jwks("key-a"));
+    let catalogue = JwksFixture::start(signed_catalogue("key-b", 1_000, 1_010));
+    catalogue.hold_next_response();
+    let provider = provider_with_fast_retry(&keys, &catalogue);
+    on_runtime(async move {
+        let rotate = async {
+            settle_until("the first catalogue fetch", || {
+                catalogue.requests.load(Ordering::Relaxed) == 1
+            })
+            .await;
+            keys.replace(jwks("key-b"));
+            catalogue.release_held_response();
+        };
+        let (initialized, ()) = futures::join!(provider.initialize(), rotate);
+        initialized.unwrap();
+        settle_until_catalogue_loads(&provider).await;
+        assert_eq!(keys.requests.load(Ordering::Relaxed), 2);
+    });
+}
+
+#[cfg(feature = "auth-agql")]
+#[test]
+fn catalogue_retry_ends_with_its_provider() {
+    let keys = JwksFixture::start(jwks("key-a"));
+    let catalogue = JwksFixture::start(signed_catalogue("key-a", 1_000, 1_010));
+    catalogue.set_status(503);
+    let provider = provider_with_fast_retry(&keys, &catalogue);
+    on_runtime(async move {
+        provider.initialize().await.unwrap();
+        settle_until("the failed load to be retried", || {
+            provider.role_scope_refresh_failure_total() >= 2
+        })
+        .await;
+        let cache = Arc::downgrade(&provider.role_scope_cache);
+        drop(provider);
+        settle_until("the retry task to end", || cache.strong_count() == 0).await;
+    });
 }

@@ -298,9 +298,13 @@ explicit loopback development. The literal `allowInsecureLoopbackHttp` flag or
 but both cannot be set together.
 
 JWKS remains the startup authentication dependency. The role catalogue is
-fetched lazily on the first authorization-role-bearing request and retried with
-bounded exponential backoff as well as by the ordinary authentication refresh
-loop. A fetch verifies the RS256 signature
+loaded after it, in one attempt bounded by `requestTimeoutMs`, before the
+listener opens. If that attempt fails, the router starts anyway and retries in
+the background. The delay starts at `retryBackoffSeconds` (default 1) and doubles
+up to `maximumRetryBackoffSeconds` (default 60). Requests that need the
+catalogue, and the ordinary authentication refresh loop, also ask for a refresh.
+A catalogue endpoint that always takes longer than `requestTimeoutMs` never
+loads, so raise that timeout if it is slow. A fetch verifies the RS256 signature
 with the JWKS cache and binds the exact catalogue, issuer, audience, purpose,
 and independently configured signed lifetime. `cacheTtlSeconds` is only the
 soft refresh age; it does not cap issuer lifetime.
@@ -318,7 +322,7 @@ closed as unavailable (HTTP 503 / WebSocket refusal) and increment
 `role_scope_stale_refusal_total` until a refresh succeeds. A role-bearing
 credential also fails closed when no verified snapshot is available or its
 role remains unknown. Direct-scope-only credentials do not depend on the
-optional authority source. Every failed catalogue refresh, lazy or scheduled,
+optional authority source. Every failed catalogue load or refresh
 increments `role_scope_refresh_failure_total` and logs its redacted reason.
 
 Staleness is measured on a monotonic clock. When a snapshot is accepted, the

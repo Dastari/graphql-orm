@@ -141,8 +141,9 @@ impl RoleScopeCatalogueConfig {
         self
     }
 
-    /// Sets the initial and maximum delays for retries after a failed lazy
-    /// catalogue refresh. Delays grow exponentially between these bounds.
+    /// Sets the initial and maximum delays for retries after a failed first
+    /// load or requested refresh of the catalogue. Delays grow exponentially
+    /// between these bounds.
     pub fn with_retry_backoff(mut self, initial: Duration, maximum: Duration) -> Self {
         self.retry_backoff = initial;
         self.maximum_retry_backoff = maximum;
@@ -723,11 +724,14 @@ pub struct JwksAuthenticationProvider {
     role_scope_stale_refusals: Arc<AtomicU64>,
     #[cfg(feature = "auth-agql")]
     role_scope_refresh_failure_total: Arc<AtomicU64>,
+    #[cfg(feature = "auth-agql")]
+    role_scope_load_retry: Arc<RoleScopeLoadRetry>,
 }
 
 impl JwksAuthenticationProvider {
     /// Builds a provider without contacting the issuer. Router preparation
-    /// performs the mandatory initial JWKS load before readiness.
+    /// performs the mandatory initial JWKS load before readiness, and one
+    /// attempt to load the role-scope catalogue, if one is configured.
     pub fn new(config: JwksAuthenticationConfig) -> Result<Self, RouterError> {
         config.validate()?;
         let mut client = Client::builder()
@@ -782,6 +786,8 @@ impl JwksAuthenticationProvider {
             role_scope_stale_refusals: Arc::new(AtomicU64::new(0)),
             #[cfg(feature = "auth-agql")]
             role_scope_refresh_failure_total: Arc::new(AtomicU64::new(0)),
+            #[cfg(feature = "auth-agql")]
+            role_scope_load_retry: Arc::default(),
         })
     }
 
@@ -939,7 +945,13 @@ impl JwksAuthenticationProvider {
                 AuthenticationError::unavailable("role-scope catalogue expiry is invalid")
             })?;
         self.commit_role_scope_catalogue(config, expires_at, verified.expansion)?;
-        self.role_scope_refresh_failures.store(0, Ordering::Release);
+        let failed_attempts = self.role_scope_refresh_failures.swap(0, Ordering::AcqRel);
+        if failed_attempts > 0 {
+            tracing::info!(
+                failed_attempts,
+                "role-scope catalogue loaded after failed attempts"
+            );
+        }
         *self.role_scope_retry_after.write().map_err(|_| {
             AuthenticationError::unavailable("role-scope catalogue retry state is unavailable")
         })? = None;
@@ -1001,55 +1013,135 @@ impl JwksAuthenticationProvider {
                 return;
             }
         }
-        if self
-            .role_scope_refresh_in_flight
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+        let Some(in_flight) = self.claim_role_scope_refresh() else {
             return;
-        }
+        };
         let Ok(handle) = hive_router::tokio::runtime::Handle::try_current() else {
-            self.role_scope_refresh_in_flight
-                .store(false, Ordering::Release);
             return;
         };
         let provider = self.clone();
-        let in_flight = ClearOnDrop(self.role_scope_refresh_in_flight.clone());
         handle.spawn(async move {
             let _in_flight = in_flight;
-            if let Err(error) = provider.refresh_role_scope_catalogue().await {
-                provider
-                    .role_scope_refresh_failure_total
-                    .fetch_add(1, Ordering::Relaxed);
-                let failure_count = provider
-                    .role_scope_refresh_failures
-                    .fetch_add(1, Ordering::AcqRel)
-                    .saturating_add(1);
-                let exponent = failure_count.saturating_sub(1).min(63) as u32;
-                let multiplier = 1_u64.checked_shl(exponent).unwrap_or(u64::MAX);
-                let delay = provider
-                    .config
-                    .role_scope_catalogue
-                    .as_ref()
-                    .map(|config| {
-                        config
-                            .retry_backoff
-                            .saturating_mul(multiplier.try_into().unwrap_or(u32::MAX))
-                            .min(config.maximum_retry_backoff)
-                    })
-                    .unwrap_or_default();
-                if let Some(retry_after) = provider.config.clock.now().checked_add(delay)
-                    && let Ok(mut state) = provider.role_scope_retry_after.write()
-                {
-                    *state = Some(retry_after);
+            provider.attempt_role_scope_refresh().await;
+        });
+    }
+
+    /// Claims the right to fetch the catalogue, so requests and the startup
+    /// load never fetch it at the same time. Dropping the claim releases it.
+    #[cfg(feature = "auth-agql")]
+    fn claim_role_scope_refresh(&self) -> Option<ClearOnDrop> {
+        self.role_scope_refresh_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+            .then(|| ClearOnDrop(self.role_scope_refresh_in_flight.clone()))
+    }
+
+    /// Fetches the catalogue once. A failure, including a contained panic, is
+    /// logged, counted, and starts the next retry backoff.
+    #[cfg(feature = "auth-agql")]
+    async fn attempt_role_scope_refresh(&self) {
+        let refreshed = crate::containment::contain(
+            "role-scope catalogue refresh",
+            self.refresh_role_scope_catalogue(),
+        )
+        .await;
+        let error = match refreshed {
+            Some(Ok(())) => return,
+            Some(Err(error)) => error,
+            None => AuthenticationError::unavailable("role-scope catalogue refresh panicked"),
+        };
+        self.role_scope_refresh_failure_total
+            .fetch_add(1, Ordering::Relaxed);
+        let failure_count = self
+            .role_scope_refresh_failures
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
+        let delay = self.role_scope_retry_delay(failure_count);
+        if let Some(retry_after) = self.config.clock.now().checked_add(delay)
+            && let Ok(mut state) = self.role_scope_retry_after.write()
+        {
+            *state = Some(retry_after);
+        }
+        if self.role_scope_cache.load().is_some() {
+            tracing::warn!(
+                error = %error,
+                retry_delay_seconds = delay.as_secs(),
+                "role-scope catalogue refresh failed; preserving the last verified snapshot"
+            );
+        } else {
+            tracing::warn!(
+                error = %error,
+                retry_delay_seconds = delay.as_secs(),
+                "role-scope catalogue could not be loaded; refusing credentials with authorization roles until a retry succeeds"
+            );
+        }
+    }
+
+    /// Returns the backoff after this many failed attempts in a row.
+    #[cfg(feature = "auth-agql")]
+    fn role_scope_retry_delay(&self, failure_count: u64) -> Duration {
+        let exponent = failure_count.saturating_sub(1).min(63) as u32;
+        let multiplier = 1_u64.checked_shl(exponent).unwrap_or(u64::MAX);
+        self.config
+            .role_scope_catalogue
+            .as_ref()
+            .map(|config| {
+                config
+                    .retry_backoff
+                    .saturating_mul(multiplier.try_into().unwrap_or(u32::MAX))
+                    .min(config.maximum_retry_backoff)
+            })
+            .unwrap_or_default()
+    }
+
+    /// Makes one attempt to load the catalogue, bounded by the request timeout.
+    /// The catalogue is not a startup dependency, so a failure leaves role
+    /// expansion refused and hands over to a background retry.
+    #[cfg(feature = "auth-agql")]
+    async fn load_role_scope_catalogue_at_start(&self) {
+        if self.config.role_scope_catalogue.is_none() {
+            return;
+        }
+        {
+            // A provider that is already in use may be refreshing. Fetch anyway:
+            // the caller relies on this attempt having finished.
+            let _in_flight = self.claim_role_scope_refresh();
+            self.attempt_role_scope_refresh().await;
+        }
+        if self.role_scope_cache.load().is_none() {
+            self.retry_role_scope_load();
+        }
+    }
+
+    /// Retries the first catalogue load in the background until one succeeds,
+    /// with no request needed to ask for it. The task ends with the last
+    /// handle to this provider.
+    #[cfg(feature = "auth-agql")]
+    fn retry_role_scope_load(&self) {
+        let Ok(handle) = hive_router::tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let mut provider = self.clone();
+        // The task must not keep alive the guard that stops it.
+        provider.role_scope_load_retry = Arc::default();
+        let task = handle.spawn(async move {
+            loop {
+                let failures = provider.role_scope_refresh_failures.load(Ordering::Acquire);
+                let delay = provider.role_scope_retry_delay(failures);
+                hive_router::tokio::time::sleep(delay).await;
+                if provider.role_scope_cache.load().is_some() {
+                    return;
                 }
-                tracing::warn!(
-                    error = %error,
-                    retry_delay_seconds = delay.as_secs(),
-                    "role-scope catalogue refresh failed; preserving the last verified snapshot"
-                );
+                // A request asked for an attempt meanwhile; wait out its backoff.
+                if provider.role_scope_refresh_failures.load(Ordering::Acquire) != failures {
+                    continue;
+                }
+                if let Some(_in_flight) = provider.claim_role_scope_refresh() {
+                    provider.attempt_role_scope_refresh().await;
+                }
             }
         });
+        self.role_scope_load_retry.replace(task.abort_handle());
     }
 
     async fn refresh_verification_state(&self) -> Result<(), AuthenticationError> {
@@ -1314,7 +1406,7 @@ impl JwksAuthenticationProvider {
     }
 
     /// Returns the process-local count of failed role-scope catalogue
-    /// refreshes, lazy or scheduled. Unlike the retry backoff, it never resets.
+    /// refreshes, including the first load. Unlike the retry backoff, it never resets.
     #[cfg(feature = "auth-agql")]
     pub fn role_scope_refresh_failure_total(&self) -> u64 {
         self.role_scope_refresh_failure_total
@@ -1335,7 +1427,13 @@ impl fmt::Debug for JwksAuthenticationProvider {
 
 impl AuthenticationProvider for JwksAuthenticationProvider {
     fn initialize(&self) -> BoxFuture<'_, Result<(), AuthenticationError>> {
-        Box::pin(async move { self.refresh_keys().await })
+        Box::pin(async move {
+            self.refresh_keys().await?;
+            // The catalogue's signature is verified with the keys just loaded.
+            #[cfg(feature = "auth-agql")]
+            self.load_role_scope_catalogue_at_start().await;
+            Ok(())
+        })
     }
 
     fn authenticate_bearer(
@@ -1414,6 +1512,39 @@ struct ClearOnDrop(Arc<AtomicBool>);
 impl Drop for ClearOnDrop {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Stops the background retry of the first catalogue load when the last handle
+/// to its provider is dropped, or when a newer retry replaces it.
+#[cfg(feature = "auth-agql")]
+#[derive(Default)]
+struct RoleScopeLoadRetry(Mutex<Option<hive_router::tokio::task::AbortHandle>>);
+
+#[cfg(feature = "auth-agql")]
+impl RoleScopeLoadRetry {
+    fn replace(&self, task: hive_router::tokio::task::AbortHandle) {
+        let previous = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(task);
+        if let Some(previous) = previous {
+            previous.abort();
+        }
+    }
+}
+
+#[cfg(feature = "auth-agql")]
+impl Drop for RoleScopeLoadRetry {
+    fn drop(&mut self) {
+        let task = self
+            .0
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(task) = task {
+            task.abort();
+        }
     }
 }
 
