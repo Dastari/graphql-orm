@@ -1,69 +1,44 @@
 //! Shared SQLite `BEGIN IMMEDIATE` connection lease and explicit-rollback transaction finisher.
 //!
-//! Used by backup restore/import, SQLite change-journal upgrade, `Database::transaction` /
-//! `Database::retention_transaction` (in `StateMachine` mode), runtime search reset/backfill,
-//! SQLite migration history/apply, sort-key rebuild, and search-index rebuild so every SQLite
-//! write path shares one cancellation-safe, in-memory-preserving lease implementation.
+//! Used by backup restore/import, SQLite change-journal upgrade, and `Database::transaction` /
+//! `Database::retention_transaction` (in `StateMachine` mode, which also backs managed search
+//! reset and backfill) so every protected SQLite write path shares one cancellation-safe,
+//! in-memory-preserving lease implementation.
 
 #[cfg(feature = "sqlite")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SqliteWriteLeaseState {
-    /// Connection is clean and idle (acquired for pre-checks before `BEGIN IMMEDIATE`,
-    /// finished cleanly, or `BEGIN IMMEDIATE` failed with `SQLITE_BUSY` before starting a
-    /// transaction). Returns to the pool normally.
+    /// Connection is clean and idle (before `BEGIN IMMEDIATE`, finished cleanly, or
+    /// `BEGIN IMMEDIATE` failed with `SQLITE_BUSY` before starting a transaction).
+    /// Returns to the pool normally.
     Clean,
-    /// `BEGIN IMMEDIATE` is in flight before SQLx constructs its `Transaction` guard (and
-    /// foreign keys remain in their normal state). On drop, queues
-    /// `SqliteTransactionManager::start_rollback` and hands the connection to a short Tokio
-    /// probe task (or closes it on drop if no Tokio runtime is active) so any started
-    /// transaction is rolled back and verified before the connection returns to the pool.
+    /// `BEGIN IMMEDIATE` is in flight before SQLx constructs its `Transaction` guard.
+    /// On drop, queues `SqliteTransactionManager::start_rollback` and spawns a short probe
+    /// task so any started transaction is rolled back and verified before the connection
+    /// returns to the pool.
     InFlightBegin,
-    /// `BEGIN IMMEDIATE` succeeded and SQLx's `Transaction` guard now owns rollback-on-drop,
-    /// while foreign keys remain in their normal state. On drop, hands the connection to a
-    /// short Tokio probe task (or closes it on drop if no Tokio runtime is active) so a stuck
-    /// SQLx transaction depth—for example after `RAISE(ROLLBACK)` or `SQLITE_FULL`—never
-    /// returns to the pool, while ordinary cancellation keeps the connection open (preserving
-    /// caller-built single-connection `sqlite::memory:` pools).
+    /// `BEGIN IMMEDIATE` succeeded and SQLx's `Transaction` guard owns rollback-on-drop
+    /// (also retained while `close_uncertain` probes after a failed commit or rollback).
+    /// On drop, spawns a short probe task so a stuck SQLx transaction depth—for example
+    /// after `RAISE(ROLLBACK)` or `SQLITE_FULL`—never returns to the pool, while ordinary
+    /// cancellation keeps a healthy connection open (preserving caller-built
+    /// single-connection `sqlite::memory:` pools).
     Begun,
-    /// Connection state is unsafe to return (for example `PRAGMA foreign_keys = OFF` is
-    /// active, a non-busy begin error occurred, or `close_uncertain` was cancelled mid-probe).
+    /// Connection state is unsafe to return (a non-busy begin error occurred).
     /// Discards the connection on drop.
     CloseOnDrop,
 }
 
 #[cfg(feature = "sqlite")]
-fn spawn_drop_probe_or_close(mut connection: sqlx::pool::PoolConnection<sqlx::Sqlite>) {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn(async move {
-            use sqlx::Connection as _;
+fn spawn_drop_probe(mut connection: sqlx::pool::PoolConnection<sqlx::Sqlite>) {
+    tokio::spawn(async move {
+        use sqlx::Connection as _;
 
-            // If the runtime shuts down before this cleanup task finishes probing, fail
-            // closed instead of returning an unverified connection to the pool.
-            struct ProbeGuard(Option<sqlx::pool::PoolConnection<sqlx::Sqlite>>);
-            impl Drop for ProbeGuard {
-                fn drop(&mut self) {
-                    if let Some(conn) = self.0.as_mut() {
-                        conn.close_on_drop();
-                    }
-                }
-            }
-
-            let mut guard = ProbeGuard(Some(connection));
-            let clean = match guard.0.as_mut() {
-                Some(conn) => conn.ping().await.is_ok() && !conn.is_in_transaction(),
-                None => true,
-            };
-            if let Some(conn) = guard.0.take() {
-                if clean {
-                    drop(conn);
-                } else {
-                    let _ = conn.close().await;
-                }
-            }
-        });
-    } else {
-        connection.close_on_drop();
-    }
+        let clean = connection.ping().await.is_ok() && !connection.is_in_transaction();
+        if !clean {
+            let _ = connection.close().await;
+        }
+    });
 }
 
 /// Leased SQLite connection for an immediate write transaction.
@@ -72,16 +47,14 @@ fn spawn_drop_probe_or_close(mut connection: sqlx::pool::PoolConnection<sqlx::Sq
 /// for `busy_timeout` instead of failing immediately on a read-to-write lock upgrade. Tracks
 /// four states (`Clean`, `InFlightBegin`, `Begun`, `CloseOnDrop`) so:
 /// - Cancelling while `BEGIN IMMEDIATE` is in flight (`InFlightBegin`) queues
-///   `SqliteTransactionManager::start_rollback` and probes the connection via a Tokio cleanup
-///   task (retaining the pool permit until verification/close completes), closing on drop if
-///   no Tokio runtime is active or the runtime shuts down before cleanup finishes.
-/// - Cancelling after `BEGIN IMMEDIATE` (`Begun`) hands the connection to the same cleanup
-///   task so `ping()` flushes SQLx's queued `ROLLBACK`, returns the connection normally when
-///   healthy and out of a transaction (preserving caller-built single-connection
-///   `sqlite::memory:` pools), and calls `conn.close().await` if SQLx's transaction depth is
-///   stuck (such as after `RAISE(ROLLBACK)` or a full database).
-/// - Cancelling while `PRAGMA foreign_keys = OFF` is active or mid-`close_uncertain`
-///   (`CloseOnDrop`) closes the connection on drop.
+///   `SqliteTransactionManager::start_rollback` and probes the connection via a Tokio task
+///   (retaining the pool permit until verification or close completes).
+/// - Cancelling after `BEGIN IMMEDIATE` or mid-`close_uncertain` (`Begun`) hands the
+///   connection to the same probe task so `ping()` flushes any queued `ROLLBACK`, returns the
+///   connection normally when healthy and out of a transaction (preserving caller-built
+///   single-connection `sqlite::memory:` pools), and calls `conn.close().await` if SQLx's
+///   transaction depth is stuck (such as after `RAISE(ROLLBACK)` or a full database).
+/// - Non-busy errors during `BEGIN IMMEDIATE` (`CloseOnDrop`) discard the connection on drop.
 #[cfg(feature = "sqlite")]
 pub(crate) struct SqliteWriteLease {
     connection: Option<sqlx::pool::PoolConnection<sqlx::Sqlite>>,
@@ -102,12 +75,12 @@ impl Drop for SqliteWriteLease {
                 if let Some(mut connection) = self.connection.take() {
                     use sqlx::TransactionManager as _;
                     sqlx::sqlite::SqliteTransactionManager::start_rollback(&mut connection);
-                    spawn_drop_probe_or_close(connection);
+                    spawn_drop_probe(connection);
                 }
             }
             SqliteWriteLeaseState::Begun => {
                 if let Some(connection) = self.connection.take() {
-                    spawn_drop_probe_or_close(connection);
+                    spawn_drop_probe(connection);
                 }
             }
         }
@@ -124,68 +97,30 @@ impl SqliteWriteLease {
         })
     }
 
-    /// Acquire a pooled connection without arming `close_on_drop()` (for callers that
-    /// run read-only pre-checks on the connection before starting `BEGIN IMMEDIATE`).
-    pub(crate) async fn acquire_idle(pool: &sqlx::SqlitePool) -> crate::Result<Self> {
-        Self::acquire(pool).await
-    }
-
-    /// Arm the drop guard so dropping this lease closes the connection (for example while
-    /// `PRAGMA foreign_keys = OFF` is active).
-    pub(crate) fn arm_close_on_drop(&mut self) {
-        self.state = SqliteWriteLeaseState::CloseOnDrop;
-    }
-
-    /// Borrow the underlying SQLite connection directly (e.g. for pre-transaction `PRAGMA`
-    /// inspection or post-transaction `PRAGMA foreign_keys` restoration).
-    pub(crate) fn connection_mut(&mut self) -> &mut sqlx::SqliteConnection {
-        self.connection
-            .as_deref_mut()
-            .expect("SQLite write lease owns its connection")
-    }
-
     /// Begin a `BEGIN IMMEDIATE` transaction. If dropped while `BEGIN IMMEDIATE` is in
-    /// flight, queues `start_rollback` and probes the connection via a cleanup task before
-    /// returning it to the pool (or closes it if stuck or without a Tokio runtime).
+    /// flight, queues `start_rollback` and probes the connection before returning it to the
+    /// pool.
     pub(crate) async fn begin(&mut self) -> crate::Result<sqlx::Transaction<'_, sqlx::Sqlite>> {
-        self.begin_keeping_armed(false).await
-    }
-
-    /// Begin a `BEGIN IMMEDIATE` transaction. When `keep_armed` is `true` (for example while
-    /// foreign-key enforcement is suspended), the drop guard stays `CloseOnDrop` so
-    /// cancellation never returns a connection with `foreign_keys = OFF`.
-    pub(crate) async fn begin_keeping_armed(
-        &mut self,
-        keep_armed: bool,
-    ) -> crate::Result<sqlx::Transaction<'_, sqlx::Sqlite>> {
         use sqlx::Connection as _;
 
-        self.state = if keep_armed {
-            SqliteWriteLeaseState::CloseOnDrop
-        } else {
-            SqliteWriteLeaseState::InFlightBegin
-        };
+        self.state = SqliteWriteLeaseState::InFlightBegin;
         let connection = self
             .connection
             .as_mut()
             .expect("SQLite write lease owns its connection");
         match connection.begin_with("BEGIN IMMEDIATE").await {
             Ok(tx) => {
-                if !keep_armed {
-                    // SQLx's Transaction guard now owns rollback-on-drop; `Drop` probes
-                    // the connection on cancellation to catch stuck transaction depth.
-                    self.state = SqliteWriteLeaseState::Begun;
-                }
+                // SQLx's Transaction guard now owns rollback-on-drop; `Drop` probes
+                // the connection on cancellation to catch stuck transaction depth.
+                self.state = SqliteWriteLeaseState::Begun;
                 Ok(tx)
             }
             Err(error) => {
-                if !keep_armed {
-                    self.state = if is_sqlite_busy(&error) {
-                        SqliteWriteLeaseState::Clean
-                    } else {
-                        SqliteWriteLeaseState::CloseOnDrop
-                    };
-                }
+                self.state = if is_sqlite_busy(&error) {
+                    SqliteWriteLeaseState::Clean
+                } else {
+                    SqliteWriteLeaseState::CloseOnDrop
+                };
                 Err(error)
             }
         }
@@ -196,42 +131,27 @@ impl SqliteWriteLease {
         self.state = SqliteWriteLeaseState::Clean;
     }
 
-    /// Probe whether the connection is healthy and out of any transaction after a failed
-    /// commit or rollback, keeping `CloseOnDrop` armed while probing so callers can decide
-    /// whether it is safe to run post-transaction PRAGMAs before returning the connection.
-    pub(crate) async fn probe_clean(&mut self) -> bool {
-        use sqlx::Connection as _;
-
-        self.state = SqliteWriteLeaseState::CloseOnDrop;
-        match self.connection.as_mut() {
-            Some(connection) => connection.ping().await.is_ok() && !connection.is_in_transaction(),
-            None => true,
-        }
-    }
-
-    /// Close the leased connection immediately while holding the pool permit until close
-    /// finishes.
-    pub(crate) async fn close_now(mut self) {
-        self.state = SqliteWriteLeaseState::CloseOnDrop;
-        if let Some(connection) = self.connection.take() {
-            let _ = connection.close().await;
-        }
-    }
-
     /// Probe an uncertain connection (after a failed commit or failed rollback) before
     /// returning it to the pool.
     ///
-    /// Arms `CloseOnDrop` while probing so cancelling mid-ping still discards the connection.
-    /// `ping()` flushes any rollback queued by the dropped transaction (for example after a
-    /// failed commit); keeps the connection when it is healthy and out of a transaction
-    /// (preserving caller-built single-connection `sqlite::memory:` pools), and closes it
-    /// (retaining the pool permit until close finishes) otherwise (such as a stuck
-    /// transaction depth after `RAISE(ROLLBACK)`).
+    /// Keeps `Begun` state while probing so cancelling mid-ping runs the drop probe instead
+    /// of unconditionally closing a healthy connection (preserving caller-built
+    /// single-connection `sqlite::memory:` pools). `ping()` flushes any rollback queued by
+    /// the dropped transaction (for example after a failed commit); keeps the connection when
+    /// it is healthy and out of a transaction, and closes it (retaining the pool permit until
+    /// close finishes) otherwise (such as a stuck transaction depth after `RAISE(ROLLBACK)`).
     pub(crate) async fn close_uncertain(mut self) {
-        if self.probe_clean().await {
+        use sqlx::Connection as _;
+
+        let clean = match self.connection.as_mut() {
+            Some(connection) => connection.ping().await.is_ok() && !connection.is_in_transaction(),
+            None => true,
+        };
+        if clean {
             self.state = SqliteWriteLeaseState::Clean;
-        } else {
-            self.close_now().await;
+        } else if let Some(connection) = self.connection.take() {
+            self.state = SqliteWriteLeaseState::CloseOnDrop;
+            let _ = connection.close().await;
         }
     }
 }

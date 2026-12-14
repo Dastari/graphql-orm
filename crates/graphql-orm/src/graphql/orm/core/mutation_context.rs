@@ -386,17 +386,7 @@ where
         db: &'tx crate::db::Database<B>,
         mode: TransactionMode,
     ) -> crate::Result<Self> {
-        Self::begin_inner(db, mode, None, false, false).await
-    }
-
-    /// Begin a driver-neutral transaction, taking SQLite's write lock
-    /// immediately (`BEGIN IMMEDIATE`) while keeping `mode` (`TransactionMode::Default`)
-    /// and PostgreSQL/SQL Server behaviour unchanged.
-    pub(in super::super) async fn begin_immediate_on_sqlite(
-        db: &'tx crate::db::Database<B>,
-        mode: TransactionMode,
-    ) -> crate::Result<Self> {
-        Self::begin_inner(db, mode, None, false, true).await
+        Self::begin_inner(db, mode, None, false).await
     }
 
     /// Begin a driver-neutral transaction and install its database-visible
@@ -407,17 +397,7 @@ where
         mode: TransactionMode,
         auth: Option<&DbAuthContext>,
     ) -> crate::Result<Self> {
-        Self::begin_inner(db, mode, auth, true, false).await
-    }
-
-    /// Like [`Self::begin_with_auth`], taking SQLite's write lock immediately
-    /// (`BEGIN IMMEDIATE`) while leaving PostgreSQL and SQL Server unchanged.
-    pub(in super::super) async fn begin_immediate_on_sqlite_with_auth(
-        db: &'tx crate::db::Database<B>,
-        mode: TransactionMode,
-        auth: Option<&DbAuthContext>,
-    ) -> crate::Result<Self> {
-        Self::begin_inner(db, mode, auth, true, true).await
+        Self::begin_inner(db, mode, auth, true).await
     }
 
     async fn begin_inner(
@@ -425,7 +405,6 @@ where
         mode: TransactionMode,
         auth: Option<&DbAuthContext>,
         apply_auth: bool,
-        immediate_sqlite: bool,
     ) -> crate::Result<Self> {
         async fn prepare<B: WriteBackend>(
             db: &crate::db::Database<B>,
@@ -441,23 +420,13 @@ where
 
         mode.require_write()?;
         super::super::ensure_sql_write_allowed()?;
-        let tx = if let Some(begin) = B::begin_owned_write_transaction_with_sqlite_immediate(
-            db.pool(),
-            mode,
-            immediate_sqlite,
-        ) {
+        let tx = if let Some(begin) = B::begin_owned_write_transaction(db.pool(), mode) {
             let mut tx = begin.await?;
-            if let Err(error) = prepare::<B>(db, &mut tx, auth, apply_auth).await {
-                crate::db::log_failed_rollback(B::rollback_write_transaction(tx).await);
-                return Err(error);
-            }
+            prepare::<B>(db, &mut tx, auth, apply_auth).await?;
             WriteTransaction::Owned(tx)
         } else {
             let mut tx = B::begin_write_transaction(db.pool(), mode).await?;
-            if let Err(error) = prepare::<B>(db, &mut tx, auth, apply_auth).await {
-                crate::db::log_failed_rollback(B::rollback_write_transaction(tx).await);
-                return Err(error);
-            }
+            prepare::<B>(db, &mut tx, auth, apply_auth).await?;
             WriteTransaction::Borrowed(tx)
         };
         Ok(Self::with_write_transaction(db, tx, mode))

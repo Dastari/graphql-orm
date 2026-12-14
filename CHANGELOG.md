@@ -17,27 +17,27 @@ for historical context.
 ## Unreleased - 0.333.0
 
 - **No action (#1554):** On SQLite, managed search reset (`reset_runtime_search`)
-  and backfill (`backfill_runtime_search`), SQLite migration history preparation
-  and legacy migration apply, search index rebuild (`rebuild_search_index`),
-  `compare_and_swap`, composite-key standalone mutations (`update_by_key`,
-  `update_if`, `delete_by_key`), and generated/repository create writes now take
-  the SQLite write lock at transaction start with `BEGIN IMMEDIATE` so they wait
-  for the pool's `busy_timeout` instead of failing immediately with
-  `database is locked` on a read-to-write lock upgrade. Application-facing
-  `TransactionMode::Default` stays deferred on SQLite so read-only transactions
-  do not serialize readers. Refused or failed SQLite change-journal upgrades
-  (`ensure_change_journal_table`), `Database::transaction` /
-  `Database::retention_transaction` (in `StateMachine` mode), sort-key rebuilds,
-  and the fixed write paths now finish rolling back before returning the
-  original error and share one `SqliteWriteLease` implementation that rolls back
-  and probes cancelled connections via a short Tokio cleanup task (retaining the
-  pool permit until verification/close completes, preserving caller-built
-  single-connection `sqlite::memory:` pools on ordinary cancellation, and
-  closing connections when no Tokio runtime is available, the runtime shuts down
-  first, `PRAGMA foreign_keys = OFF` is active, or SQLx's transaction depth is
-  stuck). PostgreSQL and SQL Server behaviour is unchanged.
+  and backfill (`backfill_runtime_search`) now start their write transaction
+  with `BEGIN IMMEDIATE` (`TransactionMode::StateMachine`) so they wait for the
+  pool's `busy_timeout` instead of failing immediately with `database is locked`
+  on a read-to-write lock upgrade. Application-facing `TransactionMode::Default`
+  stays deferred on SQLite so read-only transactions do not serialize readers.
+  Refused or failed SQLite change-journal upgrades
+  (`ensure_change_journal_table`) now take `BEGIN IMMEDIATE` and finish rolling
+  back before returning the original error. Backup restore/import, change-journal
+  upgrade, and `Database::transaction` / `Database::retention_transaction` (in
+  `StateMachine` mode) now share one `SqliteWriteLease` implementation that
+  queues rollback and probes cancelled connections before returning them to the
+  pool—preserving caller-built single-connection `sqlite::memory:` pools on
+  ordinary cancellation (including when cancelled during `close_uncertain` after
+  a clean failed commit) while closing connections whose SQLx transaction depth
+  is stuck (such as after `RAISE(ROLLBACK, ...)` or a full database). PostgreSQL
+  and SQL Server isolation levels and lock acquisition are unchanged; failed
+  `Database::transaction`, `Database::retention_transaction`, and PostgreSQL
+  change-journal upgrade calls await `ROLLBACK` before returning an error (so on
+  a stalled connection the error arrives after rollback finishes or times out).
 
-  [Migration](MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-search-migration-and-write-transactions-1554)
+  [Migration](MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-managed-search-and-journal-upgrades-1554)
 
 ## Unreleased - 0.332.0
 

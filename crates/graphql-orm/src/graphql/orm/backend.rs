@@ -315,27 +315,14 @@ pub trait WriteBackend: OrmBackend {
         None
     }
 
-    /// Like [`Self::begin_owned_write_transaction`], taking SQLite's write lock
-    /// immediately (`BEGIN IMMEDIATE`) when `immediate_sqlite` is `true` while
-    /// leaving PostgreSQL, SQL Server, and other backends unchanged.
-    #[doc(hidden)]
-    fn begin_owned_write_transaction_with_sqlite_immediate(
-        pool: &Self::Pool,
-        mode: super::core::TransactionMode,
-        _immediate_sqlite: bool,
-    ) -> Option<BoxFuture<'_, crate::Result<Self::Transaction<'static>>>> {
-        Self::begin_owned_write_transaction(pool, mode)
-    }
-
     /// Acquire an optional backend connection lease for a borrowed write transaction.
-    /// On SQLite, when `immediate_sqlite` is `true` or `mode == TransactionMode::StateMachine`,
-    /// acquires a [`super::sqlite_write_lease::SqliteWriteLease`]. All other backends return
+    /// On SQLite, when `mode == TransactionMode::StateMachine`, acquires a
+    /// [`super::sqlite_write_lease::SqliteWriteLease`]. All other backends and modes return
     /// an empty lease.
     #[doc(hidden)]
     fn acquire_write_lease<'a>(
         _pool: &'a Self::Pool,
         _mode: super::core::TransactionMode,
-        _immediate_sqlite: bool,
     ) -> BoxFuture<'a, crate::Result<super::sqlite_write_lease::BackendWriteLease>> {
         Box::pin(async { Ok(super::sqlite_write_lease::BackendWriteLease::none()) })
     }
@@ -347,7 +334,6 @@ pub trait WriteBackend: OrmBackend {
         pool: &'a Self::Pool,
         _lease: &'a mut super::sqlite_write_lease::BackendWriteLease,
         mode: super::core::TransactionMode,
-        _immediate_sqlite: bool,
     ) -> BoxFuture<'a, crate::Result<Self::Transaction<'a>>> {
         Self::begin_write_transaction(pool, mode)
     }
@@ -816,21 +802,12 @@ impl WriteBackend for SqliteBackend {
         pool: &Self::Pool,
         mode: super::core::TransactionMode,
     ) -> Option<BoxFuture<'_, crate::Result<Self::Transaction<'static>>>> {
-        Self::begin_owned_write_transaction_with_sqlite_immediate(pool, mode, false)
-    }
-
-    fn begin_owned_write_transaction_with_sqlite_immediate(
-        pool: &Self::Pool,
-        mode: super::core::TransactionMode,
-        immediate_sqlite: bool,
-    ) -> Option<BoxFuture<'_, crate::Result<Self::Transaction<'static>>>> {
         Some(Box::pin(async move {
             mode.require_write()?;
             super::ensure_sql_write_allowed()?;
             match mode {
-                super::core::TransactionMode::Default if !immediate_sqlite => pool.begin().await,
-                super::core::TransactionMode::Default
-                | super::core::TransactionMode::StateMachine => {
+                super::core::TransactionMode::Default => pool.begin().await,
+                super::core::TransactionMode::StateMachine => {
                     pool.begin_with("BEGIN IMMEDIATE").await
                 }
                 super::core::TransactionMode::ReadSnapshot => unreachable!("write mode checked"),
@@ -841,12 +818,11 @@ impl WriteBackend for SqliteBackend {
     fn acquire_write_lease<'a>(
         pool: &'a Self::Pool,
         mode: super::core::TransactionMode,
-        immediate_sqlite: bool,
     ) -> BoxFuture<'a, crate::Result<super::sqlite_write_lease::BackendWriteLease>> {
         Box::pin(async move {
             mode.require_write()?;
             super::ensure_sql_write_allowed()?;
-            if immediate_sqlite || mode == super::core::TransactionMode::StateMachine {
+            if mode == super::core::TransactionMode::StateMachine {
                 let lease = super::sqlite_write_lease::SqliteWriteLease::acquire(pool).await?;
                 Ok(super::sqlite_write_lease::BackendWriteLease::sqlite(lease))
             } else {
@@ -859,7 +835,6 @@ impl WriteBackend for SqliteBackend {
         pool: &'a Self::Pool,
         lease: &'a mut super::sqlite_write_lease::BackendWriteLease,
         mode: super::core::TransactionMode,
-        _immediate_sqlite: bool,
     ) -> BoxFuture<'a, crate::Result<Self::Transaction<'a>>> {
         Box::pin(async move {
             mode.require_write()?;

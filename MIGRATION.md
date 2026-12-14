@@ -10,40 +10,41 @@ supersedes: []
 
 # Migration Guide
 
-## 0.333.0: take SQLite write locks immediately in search, migration, and write transactions (#1554)
+## 0.333.0: take SQLite write locks immediately in managed search and journal upgrades (#1554)
 
 **No action** required for callers, schemas, or existing snapshots.
 
 - On SQLite, `RuntimeMigrationExecutor::reset_runtime_search` and
-  `backfill_runtime_search`, SQLite migration history preparation
-  (`prepare_migration_runtime`), legacy SQLite migration apply,
-  `rebuild_search_index`, `compare_and_swap`, composite-key standalone mutations
-  (`update_by_key`, `update_if`, `delete_by_key`), and generated/repository
-  create writes (where `before_create` / `Before` hooks may read before
-  `INSERT`) now start their SQLite transaction with `BEGIN IMMEDIATE`. They
-  acquire the write lock before reading so a concurrent writer causes them to
-  wait up to the pool's `busy_timeout` instead of failing immediately with
-  `database is locked` on a read-to-write lock upgrade.
+  `backfill_runtime_search` now run in `TransactionMode::StateMachine`
+  (`BEGIN IMMEDIATE`). They acquire the write lock before reading search state
+  or rows so a concurrent writer causes them to wait up to the pool's
+  `busy_timeout` instead of failing immediately with `database is locked` on a
+  read-to-write lock upgrade.
 - Public `Database::transaction(TransactionMode::Default, ...)` remains deferred
   on SQLite so read-only application transactions do not serialize readers.
 - Refused or failed SQLite change-journal upgrades
-  (`ensure_change_journal_table`) and the updated write paths finish their
+  (`ensure_change_journal_table`) now take `BEGIN IMMEDIATE` and finish their
   `ROLLBACK` before returning the error, preserving the original error even if
   rollback fails.
-- Backup restore/import, SQLite change-journal upgrade, `Database::transaction` /
-  `Database::retention_transaction` (`StateMachine` mode), SQLite migration
-  history/apply, `rebuild_sort_keys`, and `rebuild_search_index` share a single
-  `SqliteWriteLease` helper. Dropping a cancelled future during or after
-  `BEGIN IMMEDIATE` queues rollback when needed and probes the connection via a
-  short Tokio cleanup task (retaining the pool permit until verification or
-  close finishes), preserving caller-built single-connection `sqlite::memory:`
-  pools (`Database::new(pool)`) across ordinary cancellation while closing the
-  connection if no Tokio runtime is available, the runtime shuts down before
-  cleanup completes, `PRAGMA foreign_keys = OFF` is active, or SQLx's
-  transaction depth is stuck (such as after `RAISE(ROLLBACK, ...)` or a full
-  database). Use `Database::connect_sqlite("sqlite::memory:")` when an in-memory
-  database must survive connection retirement in those rarer cases.
-- PostgreSQL and SQL Server isolation levels and behaviour are unchanged.
+- Backup restore/import, SQLite change-journal upgrade, and
+  `Database::transaction` / `Database::retention_transaction` (`StateMachine`
+  mode) share a single `SqliteWriteLease` helper. Dropping a cancelled future
+  during or after `BEGIN IMMEDIATE` (including mid-`close_uncertain` after a
+  failed commit that rolled back cleanly) queues rollback when needed and probes
+  the connection before returning it to the pool, preserving caller-built
+  single-connection `sqlite::memory:` pools (`Database::new(pool)`) across
+  ordinary cancellation while closing the connection if SQLx's transaction depth
+  is stuck (such as after `RAISE(ROLLBACK, ...)` or a full database) or if the
+  runtime shuts down before cleanup finishes. Dropping an active restore or
+  write future outside a Tokio runtime panics inside SQLx (and closes the
+  connection). Use `Database::connect_sqlite("sqlite::memory:")` when an
+  in-memory database must survive connection retirement in those rarer cases.
+- PostgreSQL and SQL Server isolation levels and lock acquisition are unchanged.
+  Failed `Database::transaction` and `Database::retention_transaction` calls
+  (including setup failures before the callback runs), as well as refused or
+  failed PostgreSQL change-journal upgrades, await `ROLLBACK` before returning
+  the original error (so on a stalled connection the error arrives after
+  rollback finishes or times out).
 
 ## 0.332.0: take SQLite restore write locks immediately and finish rollback before returning (#1534)
 

@@ -476,21 +476,10 @@ impl MigrationBackend for super::PostgresBackend {
 #[cfg(feature = "sqlite")]
 async fn ensure_sqlite_migration_history_table(pool: &sqlx::SqlitePool) -> crate::Result<()> {
     super::ensure_sql_write_allowed()?;
-    let mut lease = super::sqlite_write_lease::SqliteWriteLease::acquire(pool).await?;
-    let mut transaction = lease.begin().await?;
-    let result = ensure_sqlite_migration_history(&mut transaction).await;
-    let (result, clean) = super::sqlite_write_lease::finish_sqlx_transaction(
-        transaction,
-        result,
-        std::convert::identity,
-    )
-    .await;
-    if clean {
-        lease.mark_clean();
-    } else {
-        lease.close_uncertain().await;
-    }
-    result
+    let mut transaction = pool.begin().await?;
+    ensure_sqlite_migration_history(&mut transaction).await?;
+    transaction.commit().await?;
+    Ok(())
 }
 
 #[cfg(feature = "sqlite")]
@@ -937,6 +926,35 @@ async fn diagnose_unowned_sqlite_rewrite_tables(pool: &sqlx::SqlitePool) -> crat
     Ok(())
 }
 
+// Own the lease so cancellation can mark its connection for discard. Successful
+// restoration disarms the guard synchronously, retaining single-connection memory DBs.
+#[cfg(feature = "sqlite")]
+struct SqliteMigrationConnection {
+    connection: sqlx::pool::PoolConnection<sqlx::Sqlite>,
+    close_if_unrestored: bool,
+}
+#[cfg(feature = "sqlite")]
+impl std::ops::Deref for SqliteMigrationConnection {
+    type Target = sqlx::SqliteConnection;
+    fn deref(&self) -> &Self::Target {
+        &self.connection
+    }
+}
+#[cfg(feature = "sqlite")]
+impl std::ops::DerefMut for SqliteMigrationConnection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.connection
+    }
+}
+#[cfg(feature = "sqlite")]
+impl Drop for SqliteMigrationConnection {
+    fn drop(&mut self) {
+        if self.close_if_unrestored {
+            self.connection.close_on_drop();
+        }
+    }
+}
+
 #[cfg(feature = "sqlite")]
 struct OwnedSqliteApplication<'a> {
     plan: &'a OwnedPlannedMigration,
@@ -956,6 +974,8 @@ async fn apply_sqlite_migration_statements_transactionally<S>(
 where
     S: AsRef<str>,
 {
+    use sqlx::Connection;
+
     super::ensure_sql_write_allowed()?;
 
     // Runtime preparation only diagnoses unproven rewrite tables; live-DDL
@@ -968,7 +988,10 @@ where
         .and_then(|application| application.keeper_options);
     let owned = owned.map(|application| application.plan);
     let text_key_plan = owned.filter(|plan| plan.sqlite_text_primary_key_table().is_some());
-    let mut lease = super::sqlite_write_lease::SqliteWriteLease::acquire_idle(pool).await?;
+    let mut conn = SqliteMigrationConnection {
+        connection: pool.acquire().await?,
+        close_if_unrestored: false,
+    };
     // A caller can replace a pool's connection options. Prove keeper
     // coverage after acquiring the lease, using the original options identity.
     if text_key_plan.is_some()
@@ -978,7 +1001,7 @@ where
         // SQLite reports an empty filename for memory and temporary databases.
         // Discarding their last connection after cancellation would erase them.
         let databases: Vec<(i64, String, String)> = sqlx::query_as("PRAGMA database_list")
-            .fetch_all(lease.connection_mut())
+            .fetch_all(&mut *conn)
             .await?;
         if !databases
             .iter()
@@ -994,7 +1017,7 @@ where
         // Check the rebuild lease before FK suspension. The host must fence
         // journal-mode changes by other connections through migration cleanup.
         let journal: String = sqlx::query_scalar("PRAGMA main.journal_mode")
-            .fetch_one(lease.connection_mut())
+            .fetch_one(&mut *conn)
             .await?;
         if journal.eq_ignore_ascii_case("off") {
             return Err(sqlx::Error::Protocol(
@@ -1013,23 +1036,26 @@ where
 
     let restore_foreign_keys: i64 = if live_unique {
         sqlx::query_scalar("PRAGMA foreign_keys")
-            .fetch_one(lease.connection_mut())
+            .fetch_one(&mut *conn)
             .await?
     } else {
         1
     };
 
-    let keep_armed = suspend_foreign_keys && (owned.is_some() || live_unique);
     if suspend_foreign_keys {
-        if keep_armed {
-            lease.arm_close_on_drop();
+        if owned.is_some() || live_unique {
+            conn.close_if_unrestored = true;
         }
         sqlx::query("PRAGMA foreign_keys = OFF")
-            .execute(lease.connection_mut())
+            .execute(&mut *conn)
             .await?;
     }
 
-    let mut tx = lease.begin_keeping_armed(keep_armed).await?;
+    let mut tx = if owned.is_some() {
+        conn.begin_with("BEGIN IMMEDIATE").await?
+    } else {
+        conn.begin().await?
+    };
     let migration_result = async {
         if let Some(plan) = owned {
             let current = super::migrations::introspect_owned_sqlite_connection(&mut tx).await?;
@@ -1195,54 +1221,29 @@ where
     }
     .await;
 
-    let (final_result, clean) = super::sqlite_write_lease::finish_sqlx_transaction(
-        tx,
-        migration_result,
-        RuntimeMigrationError::from,
-    )
-    .await;
+    let final_result = match migration_result {
+        Ok(report) => tx.commit().await.map(|_| report).map_err(Into::into),
+        Err(error) => {
+            let _ = tx.rollback().await;
+            Err(error)
+        }
+    };
 
     if suspend_foreign_keys {
-        let ready_for_pragma = if clean {
-            true
-        } else {
-            lease.probe_clean().await
-        };
-        if !ready_for_pragma {
-            lease.close_now().await;
-            return final_result;
-        }
-        let restore_fk_result = async {
-            sqlx::query(&format!("PRAGMA foreign_keys = {restore_foreign_keys}"))
-                .execute(lease.connection_mut())
+        sqlx::query(&format!("PRAGMA foreign_keys = {restore_foreign_keys}"))
+            .execute(&mut *conn)
+            .await?;
+        if owned.is_some() || live_unique {
+            let enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+                .fetch_one(&mut *conn)
                 .await?;
-            if owned.is_some() || live_unique {
-                let enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
-                    .fetch_one(lease.connection_mut())
-                    .await?;
-                if enabled != restore_foreign_keys {
-                    return Err(RuntimeMigrationError::from(sqlx::Error::Protocol(
-                        "SQLite FK enforcement was not restored".into(),
-                    )));
-                }
-            }
-            Ok::<_, RuntimeMigrationError>(())
-        }
-        .await;
-        match restore_fk_result {
-            Ok(()) => lease.mark_clean(),
-            Err(fk_error) => {
-                lease.close_now().await;
-                return match final_result {
-                    Err(orig) => Err(orig),
-                    Ok(_) => Err(fk_error),
-                };
+            if enabled != restore_foreign_keys {
+                return Err(
+                    sqlx::Error::Protocol("SQLite FK enforcement was not restored".into()).into(),
+                );
             }
         }
-    } else if clean {
-        lease.mark_clean();
-    } else {
-        lease.close_uncertain().await;
+        conn.close_if_unrestored = false;
     }
 
     final_result
@@ -1891,7 +1892,7 @@ pub(super) async fn validate_owned_postgres_plan(
 
 #[cfg(all(test, feature = "sqlite"))]
 mod sqlite_migration_connection_tests {
-    use super::super::sqlite_write_lease::SqliteWriteLease;
+    use super::SqliteMigrationConnection;
 
     #[tokio::test]
     async fn scoped_history_insert_aborts_conflicts_instead_of_replacing_or_ignoring() {
@@ -1981,13 +1982,16 @@ mod sqlite_migration_connection_tests {
         let (staged_tx, staged_rx) = tokio::sync::oneshot::channel();
         let task_pool = pool.clone();
         let task = tokio::spawn(async move {
-            let mut guard = SqliteWriteLease::acquire(&task_pool).await.unwrap();
-            guard.arm_close_on_drop();
+            let mut guard = SqliteMigrationConnection {
+                connection: task_pool.acquire().await.unwrap(),
+                close_if_unrestored: true,
+            };
             sqlx::query("PRAGMA foreign_keys = OFF")
-                .execute(guard.connection_mut())
+                .execute(&mut *guard)
                 .await
                 .unwrap();
-            let mut tx = guard.begin_keeping_armed(true).await.unwrap();
+            use sqlx::Connection;
+            let mut tx = guard.begin_with("BEGIN IMMEDIATE").await.unwrap();
             sqlx::query("CREATE TABLE in_flight (value TEXT)")
                 .execute(&mut *tx)
                 .await

@@ -12,7 +12,7 @@ supersedes: []
 
 Version 0.333.0 aligns the proc-macro crate version with `graphql-orm` 0.333.0
 (#1554; no macro code changes). See
-[ORM 0.333.0](../../MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-search-migration-and-write-transactions-1554).
+[ORM 0.333.0](../../MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-managed-search-and-journal-upgrades-1554).
 
 Version 0.332.0 aligns the proc-macro crate version with `graphql-orm` 0.332.0
 (#1534; no macro code changes). See

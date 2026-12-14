@@ -2391,11 +2391,11 @@ where
         ORM_TRANSACTION_ACTIVE
             .scope(true, async move {
                 let mode = crate::graphql::orm::TransactionMode::StateMachine;
-                let mut lease = B::acquire_write_lease(self.pool(), mode, false)
+                let mut lease = B::acquire_write_lease(self.pool(), mode)
                     .await
                     .map_err(classify_transaction_error::<B>)?;
                 let (result, clean) = {
-                    let mut tx = B::begin_on_write_lease(self.pool(), &mut lease, mode, false)
+                    let mut tx = B::begin_on_write_lease(self.pool(), &mut lease, mode)
                         .await
                         .map_err(classify_transaction_error::<B>)?;
                     let setup = async {
@@ -2643,11 +2643,11 @@ where
 
         ORM_TRANSACTION_ACTIVE
             .scope(true, async move {
-                let mut lease = B::acquire_write_lease(self.pool(), mode, false)
+                let mut lease = B::acquire_write_lease(self.pool(), mode)
                     .await
                     .map_err(classify_transaction_error::<B>)?;
                 let (result, clean) = {
-                    let mut tx = B::begin_on_write_lease(self.pool(), &mut lease, mode, false)
+                    let mut tx = B::begin_on_write_lease(self.pool(), &mut lease, mode)
                         .await
                         .map_err(classify_transaction_error::<B>)?;
                     let setup = async {

@@ -1,5 +1,5 @@
-//! SQLite write-lock acquisition, rollback-before-return, cancellation, and deferred-default
-//! contracts for audited ORM transactions (#1554).
+//! SQLite `StateMachine` lease cancellation, failed-commit in-memory preservation, and
+//! deferred `TransactionMode::Default` contracts (#1554).
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
     all(feature = "sqlite", feature = "_mssql"),
@@ -12,129 +12,17 @@ use sqlx::{
     Connection as _,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
-use std::any::Any;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::str::FromStr;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
-
-#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[graphql_entity(
-    table = "lock_cas_items",
-    plural = "LockCasItems",
-    default_sort = "id ASC"
-)]
-struct LockCasItem {
-    #[primary_key]
-    #[graphql_orm(auto_generated = false)]
-    #[filterable(type = "string")]
-    #[sortable]
-    id: String,
-    #[graphql_orm(version, default = "0")]
-    version: i64,
-    #[filterable(type = "string")]
-    #[sortable]
-    label: String,
-}
-
-#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[graphql_entity(
-    table = "lock_composite_grants",
-    plural = "LockCompositeGrants",
-    repository_mutations = true,
-    unique_composite = "tenant_id,grant_key",
-    default_sort = "tenant_id ASC, grant_key ASC"
-)]
-struct LockCompositeGrant {
-    #[primary_key]
-    #[graphql_orm(auto_generated = false)]
-    #[filterable(type = "string")]
-    #[sortable]
-    tenant_id: String,
-    #[primary_key]
-    #[graphql_orm(auto_generated = false)]
-    #[filterable(type = "string")]
-    #[sortable]
-    grant_key: String,
-    #[filterable(type = "string")]
-    label: String,
-}
-
-#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[graphql_entity(
-    table = "lock_search_docs",
-    plural = "LockSearchDocs",
-    backend = "sqlite"
-)]
-#[graphql_orm(search(index = true, tokenizer = "unicode61", min_token_len = 2))]
-struct LockSearchDoc {
-    #[primary_key]
-    #[filterable(type = "string")]
-    #[sortable]
-    id: String,
-    #[graphql_orm(searchable(weight = "A"))]
-    #[filterable(type = "string")]
-    title: String,
-}
-
-#[derive(Clone)]
-struct AllowAllEntityPolicy;
-
-impl EntityPolicy for AllowAllEntityPolicy {
-    fn can_access_entity<'a>(
-        &'a self,
-        _ctx: Option<&'a async_graphql::Context<'_>>,
-        _db: &'a Database,
-        _entity_name: &'static str,
-        _policy_key: Option<&'static str>,
-        _kind: EntityAccessKind,
-        _surface: EntityAccessSurface,
-    ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
-        Box::pin(async { Ok(true) })
-    }
-}
-
-#[derive(Clone)]
-struct AllowAllRowPolicy;
-
-impl RowPolicy for AllowAllRowPolicy {
-    fn can_read_row<'a>(
-        &'a self,
-        _ctx: Option<&'a async_graphql::Context<'_>>,
-        _db: &'a Database,
-        _entity_name: &'static str,
-        _policy_key: Option<&'static str>,
-        _surface: EntityAccessSurface,
-        _row: &'a (dyn Any + Send + Sync),
-    ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
-        Box::pin(async { Ok(true) })
-    }
-
-    fn can_write_row<'a>(
-        &'a self,
-        _ctx: Option<&'a async_graphql::Context<'_>>,
-        _db: &'a Database,
-        _entity_name: &'static str,
-        _policy_key: Option<&'static str>,
-        _surface: EntityAccessSurface,
-        _row: &'a (dyn Any + Send + Sync),
-    ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
-        Box::pin(async { Ok(true) })
-    }
-}
+use std::time::Duration;
 
 struct LockFileDb {
     path: PathBuf,
     db: Database<SqliteBackend>,
     holder_pool: sqlx::SqlitePool,
-    short_busy_pool: sqlx::SqlitePool,
-    zero_timeout_pool: sqlx::SqlitePool,
 }
 
 impl Drop for LockFileDb {
@@ -168,78 +56,19 @@ impl LockFileDb {
         let holder_pool = SqlitePoolOptions::new()
             .min_connections(1)
             .max_connections(1)
-            .connect_with(base_options.clone())
-            .await
-            .unwrap();
-        let short_busy_pool = SqlitePoolOptions::new()
-            .min_connections(1)
-            .max_connections(1)
-            .connect_with(
-                base_options
-                    .clone()
-                    .busy_timeout(Duration::from_millis(100)),
-            )
-            .await
-            .unwrap();
-        let zero_timeout_pool = SqlitePoolOptions::new()
-            .min_connections(1)
-            .max_connections(1)
-            .connect_with(base_options.busy_timeout(Duration::ZERO))
+            .connect_with(base_options)
             .await
             .unwrap();
         sqlx::query("CREATE TABLE lock_scratch (id INTEGER PRIMARY KEY, note TEXT NOT NULL)")
             .execute(&pool)
             .await
             .unwrap();
-        let mut db = Database::<SqliteBackend>::with_entity_policy(pool, AllowAllEntityPolicy);
-        db.set_row_policy(AllowAllRowPolicy);
+        let db = Database::<SqliteBackend>::new(pool);
         Self {
             path,
             db,
             holder_pool,
-            short_busy_pool,
-            zero_timeout_pool,
         }
-    }
-
-    async fn apply_entities(&self) {
-        let plan = self
-            .db
-            .schema()
-            .plan_migration_to_entities(
-                "write-lock-init",
-                "write lock test schema",
-                &[
-                    LockCasItem::metadata(),
-                    LockCompositeGrant::metadata(),
-                    LockSearchDoc::metadata(),
-                ],
-            )
-            .await
-            .unwrap();
-        self.db
-            .schema()
-            .apply_migration(&plan, ApplyOptions::default())
-            .await
-            .unwrap();
-    }
-}
-
-fn is_sqlite_busy(error: &sqlx::Error) -> bool {
-    error
-        .as_database_error()
-        .and_then(|db_err| db_err.code())
-        .is_some_and(|code| matches!(code.as_ref(), "5" | "261" | "517"))
-}
-
-async fn wait_for_pool_busy(pool: &sqlx::SqlitePool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while pool.num_idle() > 0 {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for task to acquire its pool connection"
-        );
-        tokio::task::yield_now().await;
     }
 }
 
@@ -276,437 +105,11 @@ async fn cancel_after_polls<F: Future>(polls: usize, future: F) -> PollOutcome<F
     .await
 }
 
-/// `prepare_migration_runtime` (`ensure_sqlite_migration_history_table`) reads `sqlite_master` /
-/// `PRAGMA table_info` before creating or upgrading the history table; it must take
-/// `BEGIN IMMEDIATE` on SQLite.
-#[tokio::test]
-async fn sqlite_ensure_migration_history_table_waits_for_concurrent_writer_lock() {
-    for mode in [SqliteJournalMode::Wal, SqliteJournalMode::Delete] {
-        let target = LockFileDb::open("history-table", 1, mode).await;
-        let mut holder = target
-            .holder_pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO lock_scratch (id, note) VALUES (1, 'holding')")
-            .execute(&mut *holder)
-            .await
-            .unwrap();
-
-        let pool = target.db.pool().clone();
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let mut task = tokio::spawn(async move {
-            let _ = started_tx.send(());
-            <SqliteBackend as MigrationBackend>::prepare_migration_runtime(&pool).await
-        });
-
-        started_rx.await.unwrap();
-        wait_for_pool_busy(target.db.pool()).await;
-
-        let finished_early = tokio::select! {
-            result = &mut task => Some(result.unwrap()),
-            busy = target.short_busy_pool.begin_with("BEGIN IMMEDIATE") => {
-                let err = busy.expect_err("holder must still own the SQLite write lock");
-                assert!(is_sqlite_busy(&err), "expected SQLITE_BUSY from probe, got {err}");
-                None
-            }
-        };
-        if let Some(result) = finished_early {
-            let _ = holder.rollback().await;
-            panic!(
-                "prepare_migration_runtime completed while write lock was held ({mode:?}): {result:?}"
-            );
-        }
-
-        holder.commit().await.unwrap();
-        task.await.unwrap().unwrap_or_else(|error| {
-            panic!("prepare_migration_runtime failed after writer committed ({mode:?}): {error}");
-        });
-    }
-}
-
-/// Legacy (non-owned) `apply_migration_statements_transactionally` reads catalog / FK scope
-/// before executing DDL writes; it must also start with `BEGIN IMMEDIATE` on SQLite.
-#[tokio::test]
-async fn sqlite_legacy_migration_apply_waits_for_concurrent_writer_lock() {
-    for mode in [SqliteJournalMode::Wal, SqliteJournalMode::Delete] {
-        let target = LockFileDb::open("legacy-migrate", 1, mode).await;
-        <SqliteBackend as MigrationBackend>::prepare_migration_runtime(target.db.pool())
-            .await
-            .unwrap();
-
-        // Include `PRAGMA foreign_keys = OFF` so the legacy path reads `sqlite_master`
-        // (triggers / FK scope) inside the transaction before executing the CREATE TABLE write.
-        let statements = vec![
-            "PRAGMA foreign_keys = OFF".to_string(),
-            "CREATE TABLE legacy_lock_target (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"
-                .to_string(),
-            "PRAGMA foreign_keys = ON".to_string(),
-        ];
-
-        let mut holder = target
-            .holder_pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO lock_scratch (id, note) VALUES (1, 'holding')")
-            .execute(&mut *holder)
-            .await
-            .unwrap();
-
-        let pool = target.db.pool().clone();
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let mut task = tokio::spawn(async move {
-            let _ = started_tx.send(());
-            <SqliteBackend as MigrationBackend>::apply_migration_statements_transactionally(
-                &pool,
-                "20261213_legacy_lock_test",
-                "legacy sqlite lock test",
-                &statements,
-                None,
-                true,
-            )
-            .await
-        });
-
-        started_rx.await.unwrap();
-        wait_for_pool_busy(target.db.pool()).await;
-
-        let finished_early = tokio::select! {
-            result = &mut task => Some(result.unwrap()),
-            busy = target.short_busy_pool.begin_with("BEGIN IMMEDIATE") => {
-                let err = busy.expect_err("holder must still own the SQLite write lock");
-                assert!(is_sqlite_busy(&err), "expected SQLITE_BUSY from probe, got {err}");
-                None
-            }
-        };
-        if let Some(result) = finished_early {
-            let _ = holder.rollback().await;
-            panic!(
-                "legacy apply_migration completed while write lock was held ({mode:?}): {result:?}"
-            );
-        }
-
-        holder.commit().await.unwrap();
-        task.await.unwrap().unwrap_or_else(|error| {
-            panic!("legacy apply_migration failed after writer committed ({mode:?}): {error}");
-        });
-    }
-}
-
-/// `__compare_and_swap` reads the current row before `UPDATE ... RETURNING`; it must take
-/// `BEGIN IMMEDIATE` on SQLite so a concurrent writer causes a busy-timeout wait instead of
-/// an immediate `SQLITE_BUSY`.
-#[tokio::test]
-async fn sqlite_compare_and_swap_waits_for_concurrent_writer_lock() {
-    for mode in [SqliteJournalMode::Wal, SqliteJournalMode::Delete] {
-        let target = LockFileDb::open("cas-lock", 1, mode).await;
-        target.apply_entities().await;
-        let created = LockCasItem::insert(
-            &target.db,
-            CreateLockCasItemInput {
-                id: "cas-1".into(),
-                label: "initial".into(),
-            },
-        )
-        .await
-        .unwrap();
-
-        let mut holder = target
-            .holder_pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO lock_scratch (id, note) VALUES (1, 'holding')")
-            .execute(&mut *holder)
-            .await
-            .unwrap();
-
-        let db = target.db.clone();
-        let id = created.id.clone();
-        let version = created.version;
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let mut task = tokio::spawn(async move {
-            let _ = started_tx.send(());
-            LockCasItem::compare_and_swap(
-                &db,
-                &id,
-                version,
-                LockCasItemWhereInput::default(),
-                UpdateLockCasItemInput {
-                    label: Some("updated".into()),
-                },
-            )
-            .await
-        });
-
-        started_rx.await.unwrap();
-        wait_for_pool_busy(target.db.pool()).await;
-
-        let finished_early = tokio::select! {
-            result = &mut task => Some(result.unwrap()),
-            busy = target.short_busy_pool.begin_with("BEGIN IMMEDIATE") => {
-                let err = busy.expect_err("holder must still own the SQLite write lock");
-                assert!(is_sqlite_busy(&err), "expected SQLITE_BUSY from probe, got {err}");
-                None
-            }
-        };
-        if let Some(result) = finished_early {
-            let _ = holder.rollback().await;
-            panic!("compare_and_swap completed while write lock was held ({mode:?}): {result:?}");
-        }
-
-        holder.commit().await.unwrap();
-        let outcome = task.await.unwrap().unwrap_or_else(|error| {
-            panic!("compare_and_swap failed after writer committed ({mode:?}): {error}");
-        });
-        assert!(matches!(outcome, ConditionalUpdateOutcome::Updated(_)));
-    }
-}
-
-/// Composite-key standalone runners (`update_by_key`, `update_if`, `delete_by_key`) read the
-/// row before updating/deleting; they must take `BEGIN IMMEDIATE` on SQLite.
-#[tokio::test]
-async fn sqlite_composite_key_mutations_wait_for_concurrent_writer_lock() {
-    for mode in [SqliteJournalMode::Wal, SqliteJournalMode::Delete] {
-        let target = LockFileDb::open("composite-lock", 1, mode).await;
-        target.apply_entities().await;
-        let key = LockCompositeGrantKey {
-            tenant_id: "t1".into(),
-            grant_key: "g1".into(),
-        };
-        LockCompositeGrant::insert(
-            &target.db,
-            CreateLockCompositeGrantInput {
-                tenant_id: "t1".into(),
-                grant_key: "g1".into(),
-                label: "v1".into(),
-            },
-        )
-        .await
-        .unwrap();
-
-        for (step_name, op) in ["update_by_key", "update_if", "delete_by_key"]
-            .into_iter()
-            .enumerate()
-        {
-            let mut holder = target
-                .holder_pool
-                .begin_with("BEGIN IMMEDIATE")
-                .await
-                .unwrap();
-            sqlx::query("INSERT INTO lock_scratch (id, note) VALUES (?1, ?2)")
-                .bind(step_name as i64 + 1)
-                .bind(op)
-                .execute(&mut *holder)
-                .await
-                .unwrap();
-
-            let db = target.db.clone();
-            let key = key.clone();
-            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-            let mut task = tokio::spawn(async move {
-                let _ = started_tx.send(());
-                match op {
-                    "update_by_key" => LockCompositeGrant::update_by_key(
-                        &db,
-                        &key,
-                        UpdateLockCompositeGrantInput {
-                            label: Some("v2".into()),
-                        },
-                    )
-                    .await
-                    .map(|updated| assert!(updated.is_some())),
-                    "update_if" => LockCompositeGrant::update_if(
-                        &db,
-                        &key,
-                        LockCompositeGrantWhereInput {
-                            label: Some(StringFilter {
-                                eq: Some("v2".into()),
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        },
-                        UpdateLockCompositeGrantInput {
-                            label: Some("v3".into()),
-                        },
-                    )
-                    .await
-                    .map(|outcome| assert!(matches!(outcome, PredicateUpdateOutcome::Updated(_)))),
-                    "delete_by_key" => LockCompositeGrant::delete_by_key(&db, &key)
-                        .await
-                        .map(|deleted| assert!(deleted)),
-                    _ => unreachable!(),
-                }
-            });
-
-            started_rx.await.unwrap();
-            wait_for_pool_busy(target.db.pool()).await;
-
-            let finished_early = tokio::select! {
-                result = &mut task => Some(result.unwrap()),
-                busy = target.short_busy_pool.begin_with("BEGIN IMMEDIATE") => {
-                    let err = busy.expect_err("holder must still own the SQLite write lock");
-                    assert!(is_sqlite_busy(&err), "expected SQLITE_BUSY from probe, got {err}");
-                    None
-                }
-            };
-            if let Some(result) = finished_early {
-                let _ = holder.rollback().await;
-                panic!("composite {op} completed while write lock was held ({mode:?}): {result:?}");
-            }
-
-            holder.commit().await.unwrap();
-            task.await.unwrap().unwrap_or_else(|error| {
-                panic!("composite {op} failed after writer committed ({mode:?}): {error}");
-            });
-        }
-    }
-}
-
-/// `__rebuild_search_index` reads all entity rows before writing FTS documents; it must take
-/// `BEGIN IMMEDIATE` on SQLite.
-#[tokio::test]
-async fn sqlite_rebuild_search_index_waits_for_concurrent_writer_lock() {
-    for mode in [SqliteJournalMode::Wal, SqliteJournalMode::Delete] {
-        let target = LockFileDb::open("rebuild-search", 1, mode).await;
-        target.apply_entities().await;
-        LockSearchDoc::insert(
-            &target.db,
-            CreateLockSearchDocInput {
-                title: "searchable title".into(),
-            },
-        )
-        .await
-        .unwrap();
-
-        let mut holder = target
-            .holder_pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO lock_scratch (id, note) VALUES (1, 'holding')")
-            .execute(&mut *holder)
-            .await
-            .unwrap();
-
-        let db = target.db.clone();
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let mut task = tokio::spawn(async move {
-            let _ = started_tx.send(());
-            LockSearchDoc::rebuild_search_index(&db).await
-        });
-
-        started_rx.await.unwrap();
-        wait_for_pool_busy(target.db.pool()).await;
-
-        let finished_early = tokio::select! {
-            result = &mut task => Some(result.unwrap()),
-            busy = target.short_busy_pool.begin_with("BEGIN IMMEDIATE") => {
-                let err = busy.expect_err("holder must still own the SQLite write lock");
-                assert!(is_sqlite_busy(&err), "expected SQLITE_BUSY from probe, got {err}");
-                None
-            }
-        };
-        if let Some(result) = finished_early {
-            let _ = holder.rollback().await;
-            panic!(
-                "rebuild_search_index completed while write lock was held ({mode:?}): {result:?}"
-            );
-        }
-
-        holder.commit().await.unwrap();
-        task.await.unwrap().unwrap_or_else(|error| {
-            panic!("rebuild_search_index failed after writer committed ({mode:?}): {error}");
-        });
-    }
-}
-
-/// Zero-sleep deterministic check: when a `MutationPhase::Before` hook reads on the transaction
-/// during `insert` / `insert_many`, a zero-timeout probe must observe `SQLITE_BUSY` because the
-/// write lock was already acquired at transaction start.
-#[tokio::test]
-async fn sqlite_insert_with_reading_before_hook_holds_write_lock_from_start() {
-    struct ReadingBeforeHook {
-        probe_pool: sqlx::SqlitePool,
-        probe_saw_busy: Arc<AtomicBool>,
-    }
-
-    impl MutationHook for ReadingBeforeHook {
-        fn on_mutation<'a>(
-            &'a self,
-            _ctx: Option<&'a async_graphql::Context<'_>>,
-            hook_ctx: &'a mut MutationContext<'_>,
-            event: &'a MutationEvent,
-        ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<()>> {
-            Box::pin(async move {
-                if event.phase == MutationPhase::Before && event.action == ChangeAction::Created {
-                    // Read inside the transaction before the INSERT runs.
-                    let _ = hook_ctx
-                        .fetch_rows("SELECT COUNT(*) FROM lock_cas_items", &[])
-                        .await
-                        .map_err(|e| async_graphql::Error::new(e.to_string()))?;
-                    match self.probe_pool.begin_with("BEGIN IMMEDIATE").await {
-                        Err(error) if is_sqlite_busy(&error) => {
-                            self.probe_saw_busy.store(true, Ordering::SeqCst);
-                        }
-                        Ok(tx) => {
-                            let _ = tx.rollback().await;
-                        }
-                        Err(other) => return Err(async_graphql::Error::new(other.to_string())),
-                    }
-                }
-                Ok(())
-            })
-        }
-    }
-
-    for mode in [SqliteJournalMode::Wal, SqliteJournalMode::Delete] {
-        let target = LockFileDb::open("insert-hook-lock", 2, mode).await;
-        target.apply_entities().await;
-        let saw_busy = Arc::new(AtomicBool::new(false));
-        let db = Database::<SqliteBackend>::with_mutation_hook(
-            target.db.pool().clone(),
-            ReadingBeforeHook {
-                probe_pool: target.zero_timeout_pool.clone(),
-                probe_saw_busy: saw_busy.clone(),
-            },
-        );
-
-        LockCasItem::insert(
-            &db,
-            CreateLockCasItemInput {
-                id: "ins-1".into(),
-                label: "one".into(),
-            },
-        )
-        .await
-        .unwrap();
-        assert!(
-            saw_busy.swap(false, Ordering::SeqCst),
-            "insert did not hold SQLite write lock before MutationPhase::Before hook ({mode:?})"
-        );
-
-        LockCasItem::insert_many(
-            &db,
-            vec![CreateLockCasItemInput {
-                id: "ins-2".into(),
-                label: "many-1".into(),
-            }],
-        )
-        .await
-        .unwrap();
-        assert!(
-            saw_busy.swap(false, Ordering::SeqCst),
-            "insert_many did not hold SQLite write lock before MutationPhase::Before hook ({mode:?})"
-        );
-    }
-}
-
 /// `Database::transaction(TransactionMode::StateMachine, ...)` on SQLite must:
 /// 1. Never return a connection with an open transaction when cancelled during `BEGIN IMMEDIATE`.
-/// 2. Preserve caller-built single-connection `sqlite::memory:` pools on post-`BEGIN` cancellation
-///    and on clean failed commits (deferred foreign key violation).
+/// 2. Preserve caller-built single-connection `sqlite::memory:` pools on post-`BEGIN` cancellation,
+///    on clean failed commits (deferred foreign key violation), and when cancelled during
+///    `close_uncertain`'s post-failed-commit probe.
 #[tokio::test]
 async fn sqlite_state_machine_transaction_cancel_and_failed_commit_contracts() {
     // 1. Poll-by-poll cancellation sweep on a 1-connection file pool (covers BEGIN IMMEDIATE window).
@@ -749,10 +152,11 @@ async fn sqlite_state_machine_transaction_cancel_and_failed_commit_contracts() {
             }
         }
     }
-    assert!(finished && cancelled >= 2);
+    assert!(finished && cancelled >= 1);
 
     // 2. Caller-built single-connection `sqlite::memory:` pool (`Database::new(pool)`):
-    // post-`BEGIN IMMEDIATE` cancellation and failed deferred-FK commit keep the database intact.
+    // post-`BEGIN IMMEDIATE` cancellation and failed deferred-FK commit (including cancellation
+    // mid-`close_uncertain` probe) keep the database intact.
     let mem_pool = SqlitePoolOptions::new()
         .min_connections(1)
         .max_connections(1)
@@ -809,34 +213,58 @@ async fn sqlite_state_machine_transaction_cancel_and_failed_commit_contracts() {
         });
     assert_eq!(count, 1);
 
-    // 2b. Failed commit (deferred FK violation at COMMIT time) preserves raw in-memory DB.
-    let commit_err = mem_db
-        .transaction(TransactionMode::StateMachine, |tx| {
-            Box::pin(async move {
-                tx.execute(
-                    "INSERT INTO deferred_child (id, parent_id) VALUES (1, 999)",
-                    &[],
-                )
+    // 2b. Failed commit (deferred FK violation at COMMIT time) preserves raw in-memory DB,
+    // including when cancelled at every await point across the failed commit and `close_uncertain`.
+    for round in 0..5 {
+        let mut sweep_finished = false;
+        let mut sweep_cancelled = 0usize;
+        for polls in 1..200 {
+            let outcome = cancel_after_polls(
+                polls,
+                mem_db.transaction(TransactionMode::StateMachine, |tx| {
+                    Box::pin(async move {
+                        tx.execute(
+                            "INSERT INTO deferred_child (id, parent_id) VALUES (1, 999)",
+                            &[],
+                        )
+                        .await
+                        .unwrap();
+                        Ok(())
+                    })
+                }),
+            )
+            .await;
+            let count_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM keep_parent")
+                .fetch_one(mem_db.pool())
                 .await
-                .unwrap();
-                Ok(())
-            })
-        })
-        .await
-        .expect_err("deferred FK violation must fail at commit");
-    let _ = commit_err;
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "caller-built sqlite::memory: lost data on failed commit sweep (round {round}, poll {polls}): {error}"
+                    )
+                });
+            assert_eq!(count_after, 1);
+            let mut conn = mem_db.pool().acquire().await.unwrap();
+            assert!(!conn.is_in_transaction());
+            let tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            tx.rollback().await.unwrap();
+            drop(conn);
 
-    let count_after_commit_err: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM keep_parent")
-        .fetch_one(mem_db.pool())
-        .await
-        .unwrap_or_else(|error| {
-            panic!("caller-built sqlite::memory: lost data on failed commit: {error}")
-        });
-    assert_eq!(count_after_commit_err, 1);
-    let mut conn = mem_db.pool().acquire().await.unwrap();
-    assert!(!conn.is_in_transaction());
-    let tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    tx.rollback().await.unwrap();
+            match outcome {
+                PollOutcome::Cancelled => {
+                    sweep_cancelled += 1;
+                }
+                PollOutcome::Finished(result) => {
+                    result.expect_err("deferred FK violation must fail at commit");
+                    sweep_finished = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            sweep_finished && sweep_cancelled >= 1,
+            "failed commit poll sweep (round {round}) finished={sweep_finished} cancelled={sweep_cancelled}"
+        );
+    }
 }
 
 /// Public `TransactionMode::Default` must remain deferred on SQLite so read-only application

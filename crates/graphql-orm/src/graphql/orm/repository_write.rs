@@ -409,15 +409,8 @@ where
     .map_err(sqlx_error_from_graphql)?;
     db.ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
         .map_err(sqlx_error_from_graphql)?;
-    let mut hook_ctx =
-        MutationContext::<B>::begin_immediate_on_sqlite(db, TransactionMode::Default).await?;
-    let entity = match insert_in_context::<T, B>(&mut hook_ctx, input).await {
-        Ok(entity) => entity,
-        Err(error) => {
-            crate::db::log_failed_rollback(hook_ctx.rollback().await);
-            return Err(error);
-        }
-    };
+    let mut hook_ctx = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
+    let entity = insert_in_context::<T, B>(&mut hook_ctx, input).await?;
     hook_ctx.commit_and_emit().await?;
     Ok(entity)
 }
@@ -451,17 +444,10 @@ where
         return Ok(Vec::new());
     }
 
-    let mut hook_ctx =
-        MutationContext::<B>::begin_immediate_on_sqlite(db, TransactionMode::Default).await?;
+    let mut hook_ctx = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
     let mut entities = Vec::with_capacity(inputs.len());
     for input in inputs {
-        match insert_in_context::<T, B>(&mut hook_ctx, input).await {
-            Ok(entity) => entities.push(entity),
-            Err(error) => {
-                crate::db::log_failed_rollback(hook_ctx.rollback().await);
-                return Err(error);
-            }
-        }
+        entities.push(insert_in_context::<T, B>(&mut hook_ctx, input).await?);
     }
     hook_ctx.commit_and_emit().await?;
     Ok(entities)
@@ -2489,23 +2475,10 @@ where
     .map_err(sqlx_error_from_graphql)?;
     db.ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
         .map_err(sqlx_error_from_graphql)?;
-    let mut hook_ctx =
-        MutationContext::<B>::begin_immediate_on_sqlite(db, TransactionMode::Default).await?;
-    let outcome = match compare_and_swap_in_context::<T, B>(
-        &mut hook_ctx,
-        id,
-        expected_version,
-        expected,
-        input,
-    )
-    .await
-    {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            crate::db::log_failed_rollback(hook_ctx.rollback().await);
-            return Err(error);
-        }
-    };
+    let mut hook_ctx = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
+    let outcome =
+        compare_and_swap_in_context::<T, B>(&mut hook_ctx, id, expected_version, expected, input)
+            .await?;
     hook_ctx.commit_and_emit().await?;
     Ok(outcome)
 }
@@ -3668,15 +3641,8 @@ where
     B: WriteBackend,
     T: MutationContextInsert<B> + Entity,
 {
-    let mut context =
-        MutationContext::<B>::begin_immediate_on_sqlite(db, TransactionMode::Default).await?;
-    let entity = match context.insert::<T>(input).await {
-        Ok(entity) => entity,
-        Err(error) => {
-            crate::db::log_failed_rollback(context.rollback().await);
-            return Err(error);
-        }
-    };
+    let mut context = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
+    let entity = context.insert::<T>(input).await?;
     context.commit_and_emit().await?;
     Ok(entity)
 }
@@ -3692,15 +3658,8 @@ where
     B: WriteBackend,
     T: MutationContextInsertIfAbsent<B> + Entity,
 {
-    let mut context =
-        MutationContext::<B>::begin_immediate_on_sqlite(db, TransactionMode::Default).await?;
-    let outcome = match context.insert_if_absent::<T>(input).await {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            crate::db::log_failed_rollback(context.rollback().await);
-            return Err(error);
-        }
-    };
+    let mut context = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
+    let outcome = context.insert_if_absent::<T>(input).await?;
     context.commit_and_emit().await?;
     Ok(outcome)
 }
@@ -3717,15 +3676,8 @@ where
     B: WriteBackend,
     T: MutationContextUpdateByKey<B> + Entity,
 {
-    let mut context =
-        MutationContext::<B>::begin_immediate_on_sqlite(db, TransactionMode::Default).await?;
-    let entity = match context.update_by_key::<T>(key, input).await {
-        Ok(entity) => entity,
-        Err(error) => {
-            crate::db::log_failed_rollback(context.rollback().await);
-            return Err(error);
-        }
-    };
+    let mut context = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
+    let entity = context.update_by_key::<T>(key, input).await?;
     context.commit_and_emit().await?;
     Ok(entity)
 }
@@ -3741,15 +3693,8 @@ where
     B: WriteBackend,
     T: MutationContextDeleteByKey<B> + Entity,
 {
-    let mut context =
-        MutationContext::<B>::begin_immediate_on_sqlite(db, TransactionMode::Default).await?;
-    let deleted = match context.delete_by_key::<T>(key).await {
-        Ok(deleted) => deleted,
-        Err(error) => {
-            crate::db::log_failed_rollback(context.rollback().await);
-            return Err(error);
-        }
-    };
+    let mut context = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
+    let deleted = context.delete_by_key::<T>(key).await?;
     context.commit_and_emit().await?;
     Ok(deleted)
 }
@@ -3808,15 +3753,8 @@ where
     B: WriteBackend,
     T: MutationContextPredicateUpdate<B> + Entity,
 {
-    let mut context =
-        MutationContext::<B>::begin_immediate_on_sqlite(db, TransactionMode::Default).await?;
-    let outcome = match context.update_if::<T>(key, expected, input).await {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            crate::db::log_failed_rollback(context.rollback().await);
-            return Err(error);
-        }
-    };
+    let mut context = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
+    let outcome = context.update_if::<T>(key, expected, input).await?;
     context.commit_and_emit().await?;
     Ok(outcome)
 }
@@ -3846,50 +3784,21 @@ where
     if !index.enabled {
         return Ok(());
     }
-    let mut lease = B::acquire_write_lease(db.pool(), TransactionMode::Default, true).await?;
-    let (result, clean) = {
-        let mut tx =
-            B::begin_on_write_lease(db.pool(), &mut lease, TransactionMode::Default, true).await?;
-        if let Err(error) = super::begin_change_journal_transaction(db, &mut tx).await {
-            let rollback = B::rollback_write_transaction(tx).await;
-            let clean = rollback.is_ok();
-            crate::db::log_failed_rollback(rollback);
-            (Err(error), clean)
-        } else {
-            let mut hook_ctx =
-                MutationContext::<B>::new_with_mode(db, tx, TransactionMode::Default);
-            let step: crate::Result<()> = async {
-                if B::DIALECT == DatabaseBackend::Postgres {
-                    hook_ctx
-                        .execute("SET LOCAL row_security = off", &[])
-                        .await?;
-                }
-                let rows = EntityQuery::<T, B>::new()
-                    .fetch_all_in_transaction(&mut hook_ctx)
-                    .await?;
-                for entity in &rows {
-                    let document = <T as SearchableEntity>::search_document(entity);
-                    upsert_search_document_on::<B>(&mut hook_ctx, index, &document).await?;
-                }
-                Ok(())
-            }
-            .await;
-            match step {
-                Ok(()) => match hook_ctx.commit_and_emit().await {
-                    Ok(()) => (Ok(()), true),
-                    Err(error) => (Err(error), false),
-                },
-                Err(error) => {
-                    let rollback = hook_ctx.rollback().await;
-                    let clean = rollback.is_ok();
-                    crate::db::log_failed_rollback(rollback);
-                    (Err(error), clean)
-                }
-            }
-        }
-    };
-    lease.finish(clean).await;
-    result
+    let mut hook_ctx = MutationContext::<B>::begin(db, TransactionMode::Default).await?;
+    if B::DIALECT == DatabaseBackend::Postgres {
+        hook_ctx
+            .execute("SET LOCAL row_security = off", &[])
+            .await?;
+    }
+    let rows = EntityQuery::<T, B>::new()
+        .fetch_all_in_transaction(&mut hook_ctx)
+        .await?;
+    for entity in &rows {
+        let document = <T as SearchableEntity>::search_document(entity);
+        upsert_search_document_on::<B>(&mut hook_ctx, index, &document).await?;
+    }
+    hook_ctx.commit_and_emit().await?;
+    Ok(())
 }
 
 /// Rebuild the full-text search document for one authorized row of `T`.

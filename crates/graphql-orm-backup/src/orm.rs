@@ -555,41 +555,15 @@ impl GraphqlOrmBackupAdapter for OrmBackupAdapter {
                         }
                     }
                     PreflightState::Begun => {
-                        let Some(mut connection) = self.connection.take() else {
-                            return;
-                        };
-                        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                            handle.spawn(async move {
-                                struct ProbeGuard<D: graphql_orm::sqlx::Database>(
-                                    Option<graphql_orm::sqlx::pool::PoolConnection<D>>,
-                                );
-                                impl<D: graphql_orm::sqlx::Database> Drop for ProbeGuard<D> {
-                                    fn drop(&mut self) {
-                                        if let Some(conn) = self.0.as_mut() {
-                                            conn.close_on_drop();
-                                        }
-                                    }
-                                }
-
-                                let mut guard = ProbeGuard(Some(connection));
-                                let clean = match guard.0.as_mut() {
-                                    Some(conn) => {
-                                        conn.ping().await.is_ok()
-                                            && DB::TransactionManager::get_transaction_depth(conn)
-                                                == 0
-                                    }
-                                    None => true,
-                                };
-                                if let Some(conn) = guard.0.take() {
-                                    if clean {
-                                        drop(conn);
-                                    } else {
-                                        let _ = conn.close().await;
-                                    }
+                        if let Some(mut connection) = self.connection.take() {
+                            tokio::spawn(async move {
+                                let clean = connection.ping().await.is_ok()
+                                    && DB::TransactionManager::get_transaction_depth(&connection)
+                                        == 0;
+                                if !clean {
+                                    let _ = connection.close().await;
                                 }
                             });
-                        } else {
-                            connection.close_on_drop();
                         }
                     }
                 }
@@ -613,7 +587,8 @@ impl GraphqlOrmBackupAdapter for OrmBackupAdapter {
             }
 
             async fn close_uncertain(mut self) {
-                self.state = PreflightState::NotBegun;
+                // Keep `PreflightState::Begun` while probing so cancelling mid-ping runs
+                // the drop probe instead of unconditionally closing a healthy connection.
                 let clean = match self.connection.as_mut() {
                     Some(connection) => {
                         connection.ping().await.is_ok()
@@ -638,7 +613,15 @@ impl GraphqlOrmBackupAdapter for OrmBackupAdapter {
                     .await
                     .map_err(database_error("begin target preflight"))?,
             ),
-            state: PreflightState::NotBegun,
+            // On SQLite, SQLx already rolls back a cancelled plain `BEGIN`, so starting in
+            // `Begun` lets the drop probe keep caller-built single-connection `sqlite::memory:`
+            // pools alive. On PostgreSQL, SQLx increments transaction depth only after `BEGIN`
+            // returns, so `NotBegun` closes on drop until `BEGIN` completes.
+            state: if AdapterBackend::DIALECT == DatabaseBackend::Sqlite {
+                PreflightState::Begun
+            } else {
+                PreflightState::NotBegun
+            },
         };
         let (result, rollback_ok) = {
             let mut tx = lease.begin().await?;

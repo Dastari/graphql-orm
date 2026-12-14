@@ -10,6 +10,11 @@ supersedes: []
 
 # graphql-orm-backup
 
+Version 0.45.3 preserves caller-built single-connection `sqlite::memory:`
+databases when `OrmBackupAdapter::restore_target_is_empty` is cancelled during
+`BEGIN` or post-rollback probing, and simplifies the drop probe (#1554).
+[Migration](MIGRATION.md#0452-to-0453-preserve-in-memory-databases-when-restore_target_is_empty-is-cancelled-1554).
+
 Version 0.45.2 starts SQLite `OrmBackupAdapter::clear_restore_target` write
 transactions with `BEGIN IMMEDIATE`, finishes rollback before returning errors,
 guards cancelled or stuck connections from leaking `PRAGMA foreign_keys = OFF`,

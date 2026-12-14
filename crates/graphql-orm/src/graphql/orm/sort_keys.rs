@@ -449,114 +449,68 @@ impl<B: WriteBackend> crate::db::Database<B> {
                 } else {
                     TransactionMode::Default
                 };
-                struct SortKeyBatchStep {
-                    scanned: u64,
-                    mismatched: u64,
-                    updated: u64,
-                    last_pk: Option<Vec<SqlValue>>,
-                    row_count: i64,
-                }
-                let mut lease = B::acquire_write_lease(self.pool(), tx_mode, false).await?;
-                let (step_result, clean) = {
-                    let mut tx =
-                        B::begin_on_write_lease(self.pool(), &mut lease, tx_mode, false).await?;
-                    let step: crate::Result<SortKeyBatchStep> = async {
-                        let rows =
-                            B::fetch_rows_in_transaction(&mut tx, &rendered.sql, &rendered.values)
-                                .await?;
-                        let row_count = rows.len() as i64;
-                        let mut scanned = 0u64;
-                        let mut mismatched = 0u64;
-                        let mut updated = 0u64;
-                        let mut batch_last_pk = None;
-                        for row in &rows {
-                            let entity = T::from_row(row)?;
-                            let pk_values = entity.__gom_sort_key_primary_key_values()?;
-                            if pk_values.len() != T::PRIMARY_KEYS.len() {
-                                return Err(sqlx::Error::Protocol(
-                                    "SortKeyedEntity primary key value count mismatch".to_string(),
-                                ));
-                            }
-                            let expected_binds = entity.__gom_sort_key_binds();
-                            let mut mismatched_updates: Vec<(&'static str, SqlValue)> = Vec::new();
-                            for ((key_col, alias), (bind_col, expected_val)) in
-                                T::SORT_KEYS.iter().zip(&shadow_aliases).zip(expected_binds)
-                            {
-                                debug_assert_eq!(key_col.shadow, bind_col);
-                                let stored = B::try_get_optional_bytes(row, alias)?;
-                                let expected = expected_bytes_for_sql_value(&expected_val)?;
-                                if stored.as_deref() != expected {
-                                    mismatched_updates.push((key_col.shadow, expected_val));
-                                }
-                            }
-                            scanned += 1;
-                            if !mismatched_updates.is_empty() {
-                                mismatched += 1;
-                                let mut next_param = 1usize;
-                                let mut set_clauses = Vec::with_capacity(mismatched_updates.len());
-                                let mut update_values =
-                                    Vec::with_capacity(mismatched_updates.len() + pk_values.len());
-                                for (shadow_col, value) in mismatched_updates {
-                                    let placeholder = dialect.placeholder(next_param);
-                                    next_param += 1;
-                                    set_clauses.push(format!(
-                                        "{} = {placeholder}",
-                                        dialect.quote_identifier_path(shadow_col)
-                                    ));
-                                    update_values.push(value);
-                                }
-                                let mut where_clauses = Vec::with_capacity(T::PRIMARY_KEYS.len());
-                                for (pk_col, pk_val) in T::PRIMARY_KEYS.iter().zip(&pk_values) {
-                                    let placeholder = dialect.placeholder(next_param);
-                                    next_param += 1;
-                                    where_clauses.push(format!(
-                                        "{} = {placeholder}",
-                                        dialect.render_identifier_path(pk_col)
-                                    ));
-                                    update_values.push(pk_val.clone());
-                                }
-                                let update_sql = format!(
-                                    "UPDATE {table_sql} SET {} WHERE {}",
-                                    set_clauses.join(", "),
-                                    where_clauses.join(" AND ")
-                                );
-                                B::execute_in_transaction(&mut tx, &update_sql, &update_values)
-                                    .await?;
-                                updated += 1;
-                            }
-                            batch_last_pk = Some(pk_values);
-                        }
-                        Ok(SortKeyBatchStep {
-                            scanned,
-                            mismatched,
-                            updated,
-                            last_pk: batch_last_pk,
-                            row_count,
-                        })
+                let mut tx = B::begin_write_transaction(self.pool(), tx_mode).await?;
+                let rows =
+                    B::fetch_rows_in_transaction(&mut tx, &rendered.sql, &rendered.values).await?;
+                let row_count = rows.len() as i64;
+                for row in &rows {
+                    let entity = T::from_row(row)?;
+                    let pk_values = entity.__gom_sort_key_primary_key_values()?;
+                    if pk_values.len() != T::PRIMARY_KEYS.len() {
+                        return Err(sqlx::Error::Protocol(
+                            "SortKeyedEntity primary key value count mismatch".to_string(),
+                        ));
                     }
-                    .await;
-                    match step {
-                        Ok(values) => match B::commit_write_transaction(tx).await {
-                            Ok(()) => (Ok(values), true),
-                            Err(error) => (Err(error), false),
-                        },
-                        Err(error) => {
-                            let rollback = B::rollback_write_transaction(tx).await;
-                            let clean = rollback.is_ok();
-                            crate::db::log_failed_rollback(rollback);
-                            (Err(error), clean)
+                    let expected_binds = entity.__gom_sort_key_binds();
+                    let mut mismatched_updates: Vec<(&'static str, SqlValue)> = Vec::new();
+                    for ((key_col, alias), (bind_col, expected_val)) in
+                        T::SORT_KEYS.iter().zip(&shadow_aliases).zip(expected_binds)
+                    {
+                        debug_assert_eq!(key_col.shadow, bind_col);
+                        let stored = B::try_get_optional_bytes(row, alias)?;
+                        let expected = expected_bytes_for_sql_value(&expected_val)?;
+                        if stored.as_deref() != expected {
+                            mismatched_updates.push((key_col.shadow, expected_val));
                         }
                     }
-                };
-                lease.finish(clean).await;
-                let batch = step_result?;
-                report.scanned += batch.scanned;
-                report.mismatched += batch.mismatched;
-                report.updated += batch.updated;
-                if let Some(pk) = batch.last_pk {
-                    last_pk = Some(pk);
+                    report.scanned += 1;
+                    if !mismatched_updates.is_empty() {
+                        report.mismatched += 1;
+                        let mut next_param = 1usize;
+                        let mut set_clauses = Vec::with_capacity(mismatched_updates.len());
+                        let mut update_values =
+                            Vec::with_capacity(mismatched_updates.len() + pk_values.len());
+                        for (shadow_col, value) in mismatched_updates {
+                            let placeholder = dialect.placeholder(next_param);
+                            next_param += 1;
+                            set_clauses.push(format!(
+                                "{} = {placeholder}",
+                                dialect.quote_identifier_path(shadow_col)
+                            ));
+                            update_values.push(value);
+                        }
+                        let mut where_clauses = Vec::with_capacity(T::PRIMARY_KEYS.len());
+                        for (pk_col, pk_val) in T::PRIMARY_KEYS.iter().zip(&pk_values) {
+                            let placeholder = dialect.placeholder(next_param);
+                            next_param += 1;
+                            where_clauses.push(format!(
+                                "{} = {placeholder}",
+                                dialect.render_identifier_path(pk_col)
+                            ));
+                            update_values.push(pk_val.clone());
+                        }
+                        let update_sql = format!(
+                            "UPDATE {table_sql} SET {} WHERE {}",
+                            set_clauses.join(", "),
+                            where_clauses.join(" AND ")
+                        );
+                        B::execute_in_transaction(&mut tx, &update_sql, &update_values).await?;
+                        report.updated += 1;
+                    }
+                    last_pk = Some(pk_values);
                 }
-                if batch.row_count < batch_size {
+                B::commit_write_transaction(tx).await?;
+                if row_count < batch_size {
                     break;
                 }
             }

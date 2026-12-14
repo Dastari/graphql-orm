@@ -863,21 +863,14 @@ pub(crate) mod standalone_create {
         let mut input = make_input();
         let client_supplied = T::__gom_create_client_supplied(&input)?;
         let mut early_tx = if let Some(attach_transient) = attach_transient {
-            let mut tx = write
-                .begin_immediate_on_sqlite(TransactionMode::Default)
-                .await?;
-            let pre_result: async_graphql::Result<()> = async {
-                attach_transient(&mut tx)?;
+            let mut tx = write.begin(TransactionMode::Default).await?;
+            attach_transient(&mut tx)?;
+            {
                 let mut write_ctx =
                     WriteInputContext::graphql_in_transaction(ctx, entity.entity_name(), &mut tx);
                 db.run_before_create_with_context(&mut write_ctx, &mut input)
                     .await
-                    .map_err(graphql_error_from_callback)
-            }
-            .await;
-            if let Err(error) = pre_result {
-                crate::db::log_failed_rollback(tx.rollback().await);
-                return Err(error);
+                    .map_err(graphql_error_from_callback)?;
             }
             Some(tx)
         } else {
@@ -887,109 +880,81 @@ pub(crate) mod standalone_create {
             None
         };
         let sql = T::__GOM_INSERT_SQL;
-        let prep_result = async {
-            __apply_generated_create_fields::<B, T::Input>(
-                db,
-                ctx,
-                entity.entity_name(),
-                &mut input,
-                &client_supplied,
-                T::__GOM_CREATE_FIELDS,
-                GeneratedCreateFieldMode::Create { nested: false },
-            )
-            .await?;
-            let insert = T::__gom_build_create_insert(&input)?;
-            let changes = mutation_changes(T::__GOM_CREATE_MUTATION_FIELDS, &insert.values);
-            Ok::<_, async_graphql::Error>((insert, changes))
-        }
-        .await;
-        let (GeneratedCreateInsert { key, values }, changes) = match prep_result {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                if let Some(tx) = early_tx.take() {
-                    crate::db::log_failed_rollback(tx.rollback().await);
-                }
-                return Err(error);
-            }
-        };
+        __apply_generated_create_fields::<B, T::Input>(
+            db,
+            ctx,
+            entity.entity_name(),
+            &mut input,
+            &client_supplied,
+            T::__GOM_CREATE_FIELDS,
+            GeneratedCreateFieldMode::Create { nested: false },
+        )
+        .await?;
+        let GeneratedCreateInsert { key, values } = T::__gom_build_create_insert(&input)?;
+        let changes = mutation_changes(T::__GOM_CREATE_MUTATION_FIELDS, &values);
 
         // A create has no pre-existing target to admit or lock. Its authority is
         // tied to this admission and the transaction it starts.
         let mut tx = match early_tx.take() {
             Some(tx) => tx,
-            None => {
-                write
-                    .begin_immediate_on_sqlite(TransactionMode::Default)
-                    .await?
-            }
+            None => write.begin(TransactionMode::Default).await?,
         };
         let authority = Some((ctx, write.authority()));
         let action = ChangeAction::Created;
-        let write_result: async_graphql::Result<T::Row> = async {
-            {
-                let (id, _key_state) = T::__gom_create_input_key_id(&key);
-                tx.__run_generated_write_hook(
-                    &entity,
-                    authority,
-                    MutationPhase::Before,
-                    action,
-                    id,
-                    changes.clone(),
-                    None,
-                    None,
-                )
-                .await
-                .map_err(graphql_error_from_callback)?;
-            }
-
-            outcome.write_attempted();
-            tx.execute(sql, &values)
-                .await
-                .map_err(graphql_error_from_sqlx)?;
-
-            let row = T::__gom_read_created_row(&mut tx, &key)
-                .await
-                .map_err(graphql_error_from_sqlx)?
-                .ok_or_else(|| async_graphql::Error::new("Entity not found after creation"))?;
-            tx.__ensure_written_row(
-                Some(ctx),
-                entity.entity_name(),
-                entity.write_policy(),
-                EntityAccessSurface::GraphqlMutation,
-                &row,
+        {
+            let (id, _key_state) = T::__gom_create_input_key_id(&key);
+            tx.__run_generated_write_hook(
+                &entity,
+                authority,
+                MutationPhase::Before,
+                action,
+                id,
+                changes.clone(),
+                None,
+                None,
             )
             .await
             .map_err(graphql_error_from_callback)?;
-            let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
-            {
-                let (id, _key_state) = T::__gom_created_row_key_id(&row);
-                tx.__run_generated_write_hook(
-                    &entity,
-                    authority,
-                    MutationPhase::After,
-                    action,
-                    id,
-                    changes.clone(),
-                    None,
-                    Some(after),
-                )
-                .await
-                .map_err(graphql_error_from_callback)?;
-            }
-
-            T::__gom_queue_create_event(&row, &mut tx)
-                .await
-                .map_err(graphql_error_from_sqlx)?;
-            Ok(row)
         }
-        .await;
-        let row = match write_result {
-            Ok(row) => row,
-            Err(error) => {
-                crate::db::log_failed_rollback(tx.rollback().await);
-                return Err(error);
-            }
-        };
+
+        outcome.write_attempted();
+        tx.execute(sql, &values)
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+
+        let row = T::__gom_read_created_row(&mut tx, &key)
+            .await
+            .map_err(graphql_error_from_sqlx)?
+            .ok_or_else(|| async_graphql::Error::new("Entity not found after creation"))?;
+        tx.__ensure_written_row(
+            Some(ctx),
+            entity.entity_name(),
+            entity.write_policy(),
+            EntityAccessSurface::GraphqlMutation,
+            &row,
+        )
+        .await
+        .map_err(graphql_error_from_callback)?;
+        let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
+        {
+            let (id, _key_state) = T::__gom_created_row_key_id(&row);
+            tx.__run_generated_write_hook(
+                &entity,
+                authority,
+                MutationPhase::After,
+                action,
+                id,
+                changes.clone(),
+                None,
+                Some(after),
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        }
+
+        T::__gom_queue_create_event(&row, &mut tx)
+            .await
+            .map_err(graphql_error_from_sqlx)?;
         tx.commit_and_emit_tracked(Some(outcome))
             .await
             .map_err(graphql_error_from_sqlx)?;
@@ -1664,9 +1629,7 @@ pub(crate) mod nested_create {
         let (tx, row, changes, values, sql, key, client_supplied) = if let Some(attach_transient) =
             attach_transient
         {
-            let mut tx = write
-                .begin_immediate_on_sqlite(TransactionMode::Default)
-                .await?;
+            let mut tx = write.begin(TransactionMode::Default).await?;
             if let Err(error) = attach_transient(&mut tx) {
                 crate::db::log_failed_rollback(tx.rollback().await);
                 return Err(error);
@@ -1764,9 +1727,7 @@ pub(crate) mod nested_create {
                 T::__gom_prepare_children(ctx, &mut prepare, &input, &key, extracted_children)
                     .await?;
             let changes = mutation_changes(T::Row::__GOM_CREATE_MUTATION_FIELDS, &values);
-            let mut tx = write
-                .begin_immediate_on_sqlite(TransactionMode::Default)
-                .await?;
+            let mut tx = write.begin(TransactionMode::Default).await?;
             if nested {
                 tx.__hold_events_until_commit();
             }
@@ -4030,44 +3991,14 @@ impl<'a, B: OrmBackend> GeneratedWriteAdmission<'a, B> {
     where
         B: WriteBackend,
     {
-        self.begin_inner(mode, false).await
-    }
-
-    pub(crate) async fn begin_immediate_on_sqlite(
-        &self,
-        mode: TransactionMode,
-    ) -> async_graphql::Result<MutationContext<'a, B>>
-    where
-        B: WriteBackend,
-    {
-        self.begin_inner(mode, true).await
-    }
-
-    async fn begin_inner(
-        &self,
-        mode: TransactionMode,
-        immediate_sqlite: bool,
-    ) -> async_graphql::Result<MutationContext<'a, B>>
-    where
-        B: WriteBackend,
-    {
         let invocation = &self.authority.invocation;
         if invocation.begun.swap(true, Ordering::AcqRel) {
             return Err(mismatch());
         }
-        let mut transaction = if immediate_sqlite {
-            MutationContext::begin_immediate_on_sqlite_with_auth(
-                self.db,
-                mode,
-                self.auth_context.as_ref(),
-            )
-            .await
-            .map_err(graphql_error_from_sqlx)?
-        } else {
+        let mut transaction =
             MutationContext::begin_with_auth(self.db, mode, self.auth_context.as_ref())
                 .await
-                .map_err(graphql_error_from_sqlx)?
-        };
+                .map_err(graphql_error_from_sqlx)?;
         transaction.__carry_write_invocation(invocation.clone());
         Ok(transaction)
     }

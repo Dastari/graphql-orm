@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.45.2 to 0.45.3: preserve in-memory databases when restore_target_is_empty is cancelled (#1554)
+
+**No action** required for callers, repositories, or existing snapshots.
+
+- On SQLite, `OrmBackupAdapter::restore_target_is_empty` now starts its
+  preflight lease in the probe state (`Begun`) and keeps it there while probing
+  after a failed rollback, so cancelling during `BEGIN` or during the
+  post-rollback probe preserves caller-built single-connection `sqlite::memory:`
+  pools (`Database::new(pool)`). PostgreSQL preflight keeps closing on drop
+  until `BEGIN` completes.
+- Dropping an active restore or preflight future outside a Tokio runtime panics
+  inside SQLx (and closes the connection). Use
+  `Database::connect_sqlite("sqlite::memory:")` when an in-memory database must
+  survive connection retirement.
+
 ## 0.45.1 to 0.45.2: take SQLite write locks immediately and guard cancellation in clear_restore_target (#1534)
 
 **No action** required for callers, repositories, or existing snapshots.
