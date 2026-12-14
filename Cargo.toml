@@ -43,40 +43,52 @@ arc-swap = "1.7"
 async-graphql = { version = "7", default-features = false }
 async-graphql-parser = "7"
 async-graphql-value = "7"
+async-trait = "0.1"
 base64 = "0.22"
+bytes = "1"
 convert_case = "0.7"
 cynic-parser = { version = "=0.11.2", features = ["pretty"] }
 futures = "0.3"
 getrandom = "0.3"
 graphql-composition = "=0.12.2"
-graphql-orm = { path = "crates/graphql-orm", version = "0.332.0", default-features = false }
-graphql-orm-ai = { path = "crates/graphql-orm-ai", version = "0.411.1", default-features = false }
-graphql-orm-ai-harnesses = { path = "crates/graphql-orm-ai-harnesses", version = "0.9.1", default-features = false }
-graphql-orm-ai-tool-profiles = { path = "crates/graphql-orm-ai-tool-profiles", version = "0.53.0" }
-graphql-orm-backup = { path = "crates/graphql-orm-backup", version = "0.45.2", default-features = false }
-graphql-orm-operation-catalog = { path = "crates/graphql-orm-operation-catalog", version = "0.24.0" }
+graphql-orm = { path = "crates/graphql-orm", version = "0.332.1", default-features = false }
+graphql-orm-ai = { path = "crates/graphql-orm-ai", version = "0.411.2", default-features = false }
+graphql-orm-ai-harnesses = { path = "crates/graphql-orm-ai-harnesses", version = "0.9.2", default-features = false }
+graphql-orm-ai-tool-profiles = { path = "crates/graphql-orm-ai-tool-profiles", version = "0.53.1" }
+graphql-orm-backup = { path = "crates/graphql-orm-backup", version = "0.45.3", default-features = false }
+graphql-orm-operation-catalog = { path = "crates/graphql-orm-operation-catalog", version = "0.24.1" }
 graphql-orm-router-protocol = { path = "crates/graphql-orm-router-protocol", version = "0.7.0" }
-graphql-orm-storage = { path = "crates/graphql-orm-storage", version = "0.35.1", default-features = false }
+graphql-orm-storage = { path = "crates/graphql-orm-storage", version = "0.35.2", default-features = false }
+hex = "0.4"
 hive-router = "=0.2.19"
+hmac = "0.12"
+jsonschema = { version = "0.47", default-features = false }
 jsonwebtoken = { version = "=12.0.0", features = ["rust_crypto"] }
 proc-macro2 = "1"
 # Bounded, seeded property suites (#725). No fork/timeout runners.
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 quote = "1"
-reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls", "stream"] }
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
+reqwest = { version = "0.13", default-features = false, features = ["http2", "stream"] }
 rust_decimal = { version = "1.43.0", features = ["serde"] }
+rustix = { version = "1.1.4", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 sha1 = "0.10"
 signal-hook = "0.4"
 sqlx = { version = "0.8", default-features = false }
+subtle = "2.6"
 syn = { version = "2", features = ["full", "parsing", "extra-traits"] }
+tempfile = "3"
 tiberius = { git = "https://github.com/Dastari/tiberius.git", rev = "461d6b0d3146b7ba4d3ac9d698fbcb33b6a33c67", version = "0.12.4", default-features = false, features = ["tds73", "tokio", "tokio-util", "rust_decimal", "sql-browser-tokio"] }
 thiserror = "2"
+time = "0.3"
 tokio = { version = "1" }
 tokio-stream = { version = "0.1", features = ["sync"] }
-tokio-util = { version = "0.7", features = ["compat"] }
+tokio-util = "0.7"
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 url = "2"

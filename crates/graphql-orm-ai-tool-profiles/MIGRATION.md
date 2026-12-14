@@ -3,12 +3,19 @@ title: "graphql-orm-ai-tool-profiles migration guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-13
 review_by: 2027-06-06
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.53.1: inherit workspace dependencies (#1539)
+
+**No action.** Moves repeated inline manifest dependencies to
+`{ workspace = true }` with identical resolved dependencies, features, and
+packaged manifest requirements. No API, manifest format, or runtime behavior
+changes.
 
 ## 0.53.0: sync main 0.52.0 into the breaking release
 

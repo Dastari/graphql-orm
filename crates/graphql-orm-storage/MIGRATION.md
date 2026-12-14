@@ -10,6 +10,13 @@ supersedes: []
 
 # Migration Guide
 
+## 0.35.1 to 0.35.2: inherit workspace dependencies (#1539)
+
+**No action.** Moves repeated inline manifest dependencies to
+`{ workspace = true }` with identical resolved dependencies, features, and
+packaged manifest requirements. No public API, storage layout, or runtime
+behavior changes.
+
 ## 0.35.0 to 0.35.1: replace fixed waits and tight timeouts in tests (#1542)
 
 **No action.** Test-only release removing fixed-time waits and tight fixed

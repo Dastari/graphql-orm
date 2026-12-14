@@ -1653,6 +1653,8 @@ mod postgres_temporal_tests {
         use crate::graphql::orm::{RuntimeDateTime, SqlValue};
         use sqlx::{Encode, Postgres, postgres::PgArgumentBuffer};
 
+        const POSTGRES_EPOCH: i64 = 946_684_800_000_000;
+
         for text in [
             "1969-12-31T23:59:59.123456Z",
             "2024-02-29T00:00:00.000001Z",
@@ -1667,8 +1669,7 @@ mod postgres_temporal_tests {
                 nanos % 1_000_000_000,
             )
             .unwrap_or(old);
-            let mut expected = PgArgumentBuffer::default();
-            let _ = Encode::<Postgres>::encode(normalized, &mut expected).unwrap();
+            let expected_bytes = (normalized.timestamp_micros() - POSTGRES_EPOCH).to_be_bytes();
 
             let value = RuntimeDateTime::parse_stored(text).unwrap();
             let SqlValue::Temporal(value) = value.native_timestamp_bind() else {
@@ -1678,7 +1679,13 @@ mod postgres_temporal_tests {
             let _ =
                 Encode::<Postgres>::encode(value.native_timestamp().unwrap(), &mut actual).unwrap();
 
-            assert_eq!(&*actual, &*expected, "{text}");
+            assert_eq!(&*actual, &expected_bytes[..], "{text}");
+            #[cfg(feature = "chrono")]
+            {
+                let mut expected = PgArgumentBuffer::default();
+                let _ = Encode::<Postgres>::encode(normalized, &mut expected).unwrap();
+                assert_eq!(&*actual, &*expected, "{text}");
+            }
         }
     }
 

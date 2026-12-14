@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-backup
 
+Version 0.45.3 moves repeated inline manifest dependencies to workspace
+inheritance with identical resolved dependencies and equivalent packaged
+requirements (#1539; **No action**).
+
 Version 0.45.2 starts SQLite `OrmBackupAdapter::clear_restore_target` write
 transactions with `BEGIN IMMEDIATE`, finishes rollback before returning errors,
 guards cancelled or stuck connections from leaking `PRAGMA foreign_keys = OFF`,

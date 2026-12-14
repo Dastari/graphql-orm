@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.411.2 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) moves
+repeated inline manifest dependencies to workspace inheritance with identical
+resolved dependencies and packaged requirements (#1539).
+
 AI 0.411.1 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`)
 replaces fixed sleeps, tight wall-clock bounds, and short deadlines in AI tests
 with explicit signals, durable state polling, and generous bounds (refs #1542;

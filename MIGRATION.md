@@ -10,6 +10,17 @@ supersedes: []
 
 # Migration Guide
 
+## 0.332.1: gate chrono dev-dependencies and inherit workspace dependencies (#1539)
+
+**No action.** `graphql-orm` (`0.332.1`), `graphql-orm-macros` (`0.332.1`), and
+`graphql-orm-operation-catalog` (`0.24.1`) keep the same public Rust APIs,
+GraphQL SDL, catalogues, runtime behavior, and packaged dependency requirements
+on default and non-chrono lanes. `graphql-orm`'s dev-dependencies no longer
+enable `sqlx/chrono` or `async-graphql/chrono` outside `chrono` lanes; the
+opt-in `graphql-orm/chrono` feature now enables `async-graphql/chrono` alongside
+`sqlx/chrono` (matching `time`). Repeated inline dependencies now inherit from
+`[workspace.dependencies]`. No schema or data migration is needed.
+
 ## 0.332.0: take SQLite restore write locks immediately and finish rollback before returning (#1534)
 
 **No action** required for callers, schemas, or existing snapshots.

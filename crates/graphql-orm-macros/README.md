@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.332.1 moves repeated inline manifest dependencies (`convert_case`,
+`proc-macro2`, `quote`, `syn`) to workspace inheritance with identical resolved
+features and packaged requirements (#1539; **No action**). See
+[ORM 0.332.1](../../MIGRATION.md#03321-gate-chrono-dev-dependencies-and-inherit-workspace-dependencies-1539).
+
 Version 0.332.0 aligns the proc-macro crate version with `graphql-orm` 0.332.0
 (#1534; no macro code changes). See
 [ORM 0.332.0](../../MIGRATION.md#03320-take-sqlite-restore-write-locks-immediately-and-finish-rollback-before-returning-1534).

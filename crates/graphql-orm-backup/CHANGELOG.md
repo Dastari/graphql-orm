@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.45.3
+
+- **No action (#1539):** Moves repeated inline manifest dependencies in
+  `graphql-orm-backup` to `{ workspace = true }` with identical resolved
+  dependencies, features, and equivalent packaged manifest requirements.
+  - [Migration](MIGRATION.md#0452-to-0453-inherit-workspace-dependencies-1539).
+
 ## Unreleased - 0.45.2
 
 - **No action (#1534):** On SQLite, `OrmBackupAdapter::clear_restore_target`

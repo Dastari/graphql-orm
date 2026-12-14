@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.37.5
+
+- **No action (#1539):** Moves repeated inline manifest dependencies in
+  `graphql-orm-router` to `{ workspace = true }` with identical resolved
+  dependencies, features, and equivalent packaged manifest requirements.
+  [Migration](MIGRATION.md#0374-to-0375-inherit-workspace-dependencies-1539)
+
 ## Unreleased - 0.37.4
 
 - **No action (#1551):** Small follow-ups to the cache bounds and panic
