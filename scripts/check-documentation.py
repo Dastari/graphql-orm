@@ -85,7 +85,7 @@ UPGRADE_GUIDE_LABEL_VER_RE = re.compile(
     + r")\s+v?(\d+\.\d+\.\d+)\b"
 )
 UPGRADE_GUIDE_BULLET_RE = re.compile(
-    r"(?m)^-\s+\*\*[^*]+\*\*\s*(?:\(([^)\n]+)\)|[—–-]\s*([^\n:(]+))"
+    r"(?m)^-\s+\*\*[^*]+\*\*\s*(?:\(([^)]+)\)|[—–-]\s*([^\n:(]+))"
 )
 # One pre-existing sealed section has an entry misfiled during an earlier merge;
 # keep sealed history untouched while rejecting any new misfiled entries.

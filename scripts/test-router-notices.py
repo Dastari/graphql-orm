@@ -1381,6 +1381,12 @@ class RouterNoticeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'escapes package source'):
             notices.validate_review(self.root, self.metadata, esc_review)
 
+        # Duplicate sourceHeaders digests within the same package are rejected so packaged files cannot collide.
+        dup_review = json.loads(json.dumps(self.review))
+        dup_review['supplements'][0]['sourceHeaders'].append(dict(dup_review['supplements'][0]['sourceHeaders'][0]))
+        with self.assertRaisesRegex(ValueError, 'duplicate sourceHeaders digest'):
+            notices.validate_review(self.root, self.metadata, dup_review)
+
         # Valid generation packages local LICENSE, upstream supplement, header notice with origin, AND .crate archive.
         with patch.object(notices, 'checked_download', return_value=upstream_bytes):
             result = self.generate()

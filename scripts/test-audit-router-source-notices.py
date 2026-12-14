@@ -87,6 +87,56 @@ class AuditRouterSourceNoticesTests(unittest.TestCase):
         self.assertEqual(len(findings_all), 1)
         self.assertEqual(findings_all[0]['uncoveredLicenses'], {'src/unused.rs': ['Sun-FDLIBM']})
 
+    # L1 regression: native C/assembler files outside src/ are scanned even when --deps-dir is given.
+    def test_scans_native_code_outside_src_in_both_modes_including_late_file_blocks(self):
+        self.metadata['packages'][0]['links'] = 'native_a'
+        compiled_rs = self.crate / 'src/lib.rs'
+        compiled_rs.write_text('// Copyright 2024 Example Author\npub fn ok() {}\n')
+        native_dir = self.crate / 'c_src/legacy'
+        native_dir.mkdir(parents=True)
+        filler = '\n'.join(['/* filler */'] * 120)
+        (native_dir / 'legacy_v01.c').write_text(
+            f'{filler}\n'
+            '/*\n'
+            ' * Copyright (C) 2014-2015, Yann Collet.\n'
+            ' * Redistribution and use in source and binary forms, with or without\n'
+            ' * modification, are permitted.\n'
+            ' */\n'
+        )
+        deps_dir = self.root / 'deps'
+        deps_dir.mkdir()
+        (deps_dir / 'libcrate_a.d').write_text(f'libcrate_a.rlib: {compiled_rs}\n')
+
+        for mode_deps in (None, deps_dir):
+            findings = audit.audit_bundle(self.bundle, self.metadata, deps_dir=mode_deps)
+            self.assertEqual(len(findings), 1)
+            self.assertEqual(findings[0]['uncoveredLicenses'], {'c_src/legacy/legacy_v01.c': ['BSD']})
+            self.assertTrue(any('Yann Collet' in h['holder'] for h in findings[0]['uncoveredHolders']))
+
+        # Packaging the extracted header clears both modes.
+        header_notice = self.bundle / 'notices/crate-a-1.0.0/HEADER-legacy.txt'
+        header_notice.write_text((native_dir / 'legacy_v01.c').read_text())
+        inventory = json.loads((self.bundle / 'inventory.json').read_text())
+        inventory['packages'][0]['notices'].append({'path': 'notices/crate-a-1.0.0/HEADER-legacy.txt'})
+        (self.bundle / 'inventory.json').write_text(json.dumps(inventory))
+        self.assertEqual(audit.audit_bundle(self.bundle, self.metadata, deps_dir=deps_dir), [])
+        self.assertEqual(audit.audit_bundle(self.bundle, self.metadata), [])
+
+    # L4 regression: skip words match whole words so "bar" does not hide "Bartosz".
+    def test_skip_words_match_whole_words_only(self):
+        (self.crate / 'src/holders.rs').write_text(
+            '// Copyright (c) 2024 Bartosz Kowalski\n'
+            '// Copyright (c) 2024 Infoblox Corporation\n'
+            '// Copyright (c) 2024 bar\n'
+            'pub fn f() {}\n'
+        )
+        findings = audit.audit_bundle(self.bundle, self.metadata)
+        self.assertEqual(len(findings), 1)
+        holders = [h['holder'] for h in findings[0]['uncoveredHolders']]
+        self.assertTrue(any('Bartosz' in h for h in holders), holders)
+        self.assertTrue(any('Infoblox' in h for h in holders), holders)
+        self.assertFalse(any(h.lower() == 'bar' for h in holders), holders)
+
 
 if __name__ == '__main__':
     unittest.main()
