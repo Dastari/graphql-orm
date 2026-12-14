@@ -449,11 +449,11 @@ where
             borrowed: impl FnOnce(
                 &'a mut B::Transaction<'tx>,
             ) -> &'a mut <B::Database as sqlx::Database>::Connection,
-        ) -> &'a mut <B::Database as sqlx::Database>::Connection
+        ) -> crate::Result<&'a mut <B::Database as sqlx::Database>::Connection>
         where
             B: super::super::SqlxBackend + WriteBackend,
         {
-            match tx {
+            Ok(match tx {
                 WriteTransaction::Borrowed(tx) => borrowed(tx),
                 // The bound for Transaction<'tx> cannot express the separate
                 // 'static instantiation without restricting the method.
@@ -461,11 +461,15 @@ where
                     .downcast_mut::<sqlx::Transaction<'static, B::Database>>()
                     .expect("an owned SQLx write transaction must use the SQLx driver type")
                     .as_mut(),
-            }
+                WriteTransaction::Leased(tx) => tx
+                    .host_connection()?
+                    .downcast_mut()
+                    .expect("a leased write must use the backend's SQLx connection"),
+            })
         }
 
         self.mode.require_write()?;
-        Ok(connection::<B>(&mut self.tx, sqlx::Transaction::as_mut))
+        connection::<B>(&mut self.tx, sqlx::Transaction::as_mut)
     }
 }
 
@@ -476,6 +480,11 @@ where
 /// in. It receives the transaction, so nested ORM operations join the same transaction and a
 /// returned error rolls the whole write back. Run external side effects through
 /// [`MutationContext::defer`], which only runs them after a successful commit.
+///
+/// On SQLite the write holds the database's single write lock once the hook has used
+/// `hook_ctx`, and in every phase that follows the write's first statement. A write through
+/// another connection then fails with `database is locked` after that connection's
+/// `busy_timeout`: use `hook_ctx` or [`MutationContext::defer`] instead.
 pub trait MutationHook<B: WriteBackend = DefaultWriteBackend>: Send + Sync {
     /// Handle one mutation event.
     ///

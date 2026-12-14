@@ -3257,7 +3257,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm"
-version = "0.333.0"
+version = "0.334.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -3302,7 +3302,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.413.0"
+version = "0.415.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -3400,7 +3400,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-macros"
-version = "0.333.0"
+version = "0.334.0"
 dependencies = [
  "convert_case 0.7.1",
  "proc-macro2",

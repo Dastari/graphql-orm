@@ -310,7 +310,7 @@ jobs:
           cargo test -p graphql-orm --no-default-features --features postgres --test projection_visibility --test cross_crate_fixtures --test repository_counts --locked
           scripts/run-filtered-cargo-test.sh -p graphql-orm --no-default-features --features postgres --test grouped_aggregates_postgres --test portable_group_pages --test host_timestamps --test point_read_visibility_backends --test visible_row_pages --locked -- --ignored --test-threads=1
           cargo test -p graphql-orm --locked --no-default-features --features postgres --test runtime_strings --test full_text_search -- --include-ignored --test-threads=1
-          cargo test -p graphql-orm --locked --no-default-features --features postgres --test postgres_rls --test postgres_rls_drift -- --include-ignored --test-threads=1
+          cargo test -p graphql-orm --locked --no-default-features --features postgres --test postgres_rls_contracts -- --include-ignored --test-threads=1
           cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal --test postgres_rls_coverage --test postgres_change_journal_paths --test dependent_delete_repro -- --include-ignored --test-threads=1
           scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation -- --include-ignored --test-threads=1
           scripts/run-filtered-cargo-test.sh --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test runtime_strings -- --ignored --test-threads=1
@@ -896,6 +896,7 @@ jobs:
             --features auth-agql \
             --target x86_64-unknown-linux-gnu
           install -m 0755 target/release/graphql-orm-router release-dist/graphql-orm-router
+          python3 scripts/check-router-binary.py release-dist/graphql-orm-router
           cp crates/graphql-orm-router/graphql-orm-router.cdx.json \
             release-dist/graphql-orm-router.cdx.json
           cargo metadata --format-version 1 --locked \

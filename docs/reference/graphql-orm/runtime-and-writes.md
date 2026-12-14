@@ -463,6 +463,17 @@ those):
 8. For generated GraphQL mutations, the entity's `notify_with` handler. Single-row writes call it once;
    bulk updates and deletes call it once per row, after the whole bulk transaction commits.
 
+On SQLite, the whole write runs under the database's single write lock, taken with the
+write's first statement (updates, upserts and deletes by GraphQL or `update_by_id` take it when
+the transaction begins). A create runs its `Before` hook first, so the lock is taken when the hook
+first uses its `MutationContext`, or else by the insert. From then until the write ends:
+
+- Other writers wait for their `busy_timeout`. Keep slow work, such as HTTP calls, out of hooks, or
+  register it with `MutationContext::defer`.
+- A write through a second connection cannot succeed: it fails with `database is locked` after
+  its `busy_timeout`, and in a shared in-memory database it waits until the request is dropped.
+  Write through the hook's own `MutationContext`, or in `defer`.
+
 A hook error reaches a repository or `Database::transaction` caller as an
 `OrmPublicError`. It keeps its code and message only when it is a deliberate
 public refusal: an error whose `code` extension is an ORM public code, such as

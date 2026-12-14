@@ -13,9 +13,9 @@ use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_runs::dependents::expire_unclaimable_approval;
 use crate::orm_runs::fencing::persisted_state;
 use crate::orm_runs::{
-    AiApprovedRunClaim, OrmAiRunService, canonical_second, coordinator_checkpoint_hash,
-    exact_state, is_linked_row_not_visible, lease_from_record, missing_linked_row,
-    native_checkpoints, recovery_filtering_excluded, validate_worker_id,
+    AiApprovedRunClaim, OrmAiRunService, canonical_second, carried_effect_free_generation,
+    coordinator_checkpoint_hash, exact_state, is_linked_row_not_visible, lease_from_record,
+    missing_linked_row, native_checkpoints, recovery_filtering_excluded, validate_worker_id,
 };
 use crate::orm_support::map_transaction;
 use crate::persisted_state::ToolCallState;
@@ -651,6 +651,11 @@ impl OrmAiRunService {
                                         .map(|(attempt_id, _)| Some(attempt_id)),
                                     lease_generation: resumed_attempt
                                         .map(|(_, generation)| generation),
+                                    effect_free_generation: resumed_attempt.and_then(
+                                        |(_, generation)| {
+                                            carried_effect_free_generation(&run, generation)
+                                        },
+                                    ),
                                     lease_owner: Some(Some(worker_id.clone())),
                                     recovery_epoch_id: Some(Some(epoch)),
                                     lease_expires_at: Some(Some(expiry.unix_timestamp())),

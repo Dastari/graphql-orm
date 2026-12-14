@@ -79,7 +79,10 @@ jobs:
           python3 scripts/check-replay-release-positive.py
           python3 scripts/check-ci-orm-split.py
           python3 scripts/check-ci-schedule.py
+          python3 scripts/test-router-binary.py
           python3 scripts/test-router-notices.py
+          python3 scripts/test-audit-router-source-notices.py
+          python3 scripts/test-check-documentation.py
           python3 scripts/generate-router-notices.py --check
           python3 scripts/check-workflow-supply-chain.py
           python3 scripts/test-workflow-supply-chain.py
@@ -273,7 +276,7 @@ jobs:
         env:
           CARGO_BUILD_JOBS: "1"
         run: |
-          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test full_text_search --test search_helper_conflicts --test like_escape_matrix --test loader_chunks_postgres --test query_loader_batch --test order_aggregate_visibility --test owned_postgres_lifecycle --test computed_field_invalidation --test postgres_rls --test postgres_rls_drift --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test point_read_visibility_backends --test runtime_locked_point_read --test postgres_table_case --test migration_safety --test migration_composite_uniques --test postgres_table_contracts --test temporal_bind_compatibility --test visible_row_pages --test keyset_decimals --test keyset_index_order --test keyset_cursor_equality --test null_column_decode --test sort_normalizer_parity --test page_limit_contract --test client_error_contract --test client_facing_metadata --run-ignored all
+          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test full_text_search --test search_helper_conflicts --test like_escape_matrix --test loader_chunks_postgres --test query_loader_batch --test order_aggregate_visibility --test owned_postgres_lifecycle --test computed_field_invalidation --test postgres_rls_contracts --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test point_read_visibility_backends --test runtime_locked_point_read --test postgres_table_case --test migration_safety --test migration_composite_uniques --test postgres_table_contracts --test temporal_bind_compatibility --test visible_row_pages --test keyset_decimals --test keyset_index_order --test keyset_cursor_equality --test null_column_decode --test sort_normalizer_parity --test page_limit_contract --test client_error_contract --test client_facing_metadata --run-ignored all
           cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test runtime_read_contracts postgres_non_superuser_rls_isolation
           cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres,change-journal --test postgres_rls_coverage --test postgres_change_journal_paths --test postgres_change_journal_truncate --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip --run-ignored all
           cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation --run-ignored all
@@ -367,7 +370,7 @@ jobs:
         with:
           key: orm-security-portable-${{ matrix.backend }}
       - name: Execute portable security regressions on an owned backend
-        run: bash scripts/run-security-test-targets.sh "${{ matrix.backend }}" subscription_portable_authorization bounded_protected_scans migration_safety authorized_page_context_binding identifier_quoting_properties qualified_read_predicates read_predicate_row_binding read_predicate_row_scopes
+        run: bash scripts/run-security-test-targets.sh "${{ matrix.backend }}" subscription_portable_authorization bounded_protected_scans migration_safety authorized_page_context_binding portable_quoting_and_row_scopes read_predicate_row_binding
       - name: Compile and lint current-authority policy on the selected backend
         run: cargo clippy -p graphql-orm --locked --no-default-features --features "${{ matrix.backend }},auth-agql" --lib -- -D warnings
 

@@ -46,7 +46,13 @@ use crate::{
 };
 
 #[cfg(not(feature = "_mssql"))]
+mod active_leftovers;
+#[cfg(not(feature = "_mssql"))]
 mod earlier_attempts;
+#[cfg(not(feature = "_mssql"))]
+mod leftovers;
+#[cfg(feature = "_mssql")]
+mod sql_server;
 
 const STATIC_TOOL_SDL: &str = r#"
 type Query { status: String }
@@ -427,6 +433,7 @@ impl PurgeFixture {
         AiRunRecord::insert(
             &self.database,
             CreateAiRunRecordInput {
+                effect_free_generation: None,
                 recovery_epoch_id: None,
                 execution_selection: None,
                 id: run_id.0,
@@ -502,6 +509,7 @@ impl PurgeFixture {
             .prepare_native_approval(
                 &lease,
                 PreparedToolCallStart {
+                    awaits_approval: true,
                     execution_provenance: None,
                     native_preflight_refusal: None,
                     id: call_id,
@@ -585,10 +593,18 @@ impl PurgeFixture {
         (binding, preview)
     }
 
+    /// A run whose tool call was started and may have taken effect.
     pub(super) async fn stage_executing_tool(
         &self,
         risk: &str,
     ) -> (AiRunLease, AiToolCallId, Uuid) {
+        let (lease, budget_id) = self.stage_started_run().await;
+        let (lease, tool_call_id) = self.begin_tool(&lease, budget_id, risk, false).await;
+        (lease, tool_call_id, budget_id)
+    }
+
+    /// A running run with one settled provider turn and no tool call.
+    pub(super) async fn stage_started_run(&self) -> (AiRunLease, Uuid) {
         let session_id = AiSessionId::new();
         let run_id = AiRunId::new();
         let message_id = Uuid::new_v4();
@@ -618,6 +634,7 @@ impl PurgeFixture {
         AiRunRecord::insert(
             &self.database,
             CreateAiRunRecordInput {
+                effect_free_generation: None,
                 recovery_epoch_id: None,
                 execution_selection: None,
                 id: run_id.0,
@@ -725,11 +742,23 @@ impl PurgeFixture {
             )
             .await
             .unwrap();
+        (lease, budget.id)
+    }
+
+    pub(super) async fn begin_tool(
+        &self,
+        lease: &AiRunLease,
+        budget_id: Uuid,
+        risk: &str,
+        awaits_approval: bool,
+    ) -> (AiRunLease, AiToolCallId) {
         let tool_call_id = AiToolCallId::new();
-        self.run_service
+        let lease = self
+            .run_service
             .begin_tool_call(
-                &lease,
+                lease,
                 PreparedToolCallStart {
+                    awaits_approval,
                     execution_provenance: None,
                     native_preflight_refusal: None,
                     id: tool_call_id.0,
@@ -738,7 +767,7 @@ impl PurgeFixture {
                     provider_kind: "local_harness".to_owned(),
                     provider_model: "purge-test".to_owned(),
                     provider_response_id: Some("purge-response-1".to_owned()),
-                    budget_reservation_id: budget.id,
+                    budget_reservation_id: budget_id,
                     provider_turn_index: 0,
                     tool_call_index: 0,
                     tool_id: "application.change".to_owned(),
@@ -765,11 +794,14 @@ impl PurgeFixture {
             )
             .await
             .unwrap();
-        (lease, tool_call_id, budget.id)
+        (lease, tool_call_id)
     }
 
     pub(super) async fn stage_approval_wait(&self) -> (AiRequestedApproval, AiToolCallId, Uuid) {
-        let (lease, tool_call_id, budget_id) = self.stage_executing_tool("high_impact").await;
+        let (lease, budget_id) = self.stage_started_run().await;
+        let (lease, tool_call_id) = self
+            .begin_tool(&lease, budget_id, "high_impact", true)
+            .await;
         let (binding, preview) = self.approval_binding(&lease, tool_call_id);
         let requested = self
             .approval_service

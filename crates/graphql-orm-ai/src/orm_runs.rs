@@ -21,6 +21,8 @@ mod checkpoint_parity;
 mod heartbeat_contention_tests;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests_completion;
+#[cfg(test)]
+mod tests_effect_evidence_upgrade;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests_lifecycle;
 #[cfg(all(test, feature = "sqlite"))]
@@ -35,10 +37,11 @@ mod tests_recovery_policy;
 mod tests_support;
 
 pub(crate) use dependents::{
-    MissingToolStepPolicy, OWNER_CANCELLED_EFFECT_UNCERTAIN_CODE,
-    abandon_native_approval_candidates, close_open_tool_calls_of_run, close_run_dependents,
-    close_run_dependents_with_calls, close_run_step_record, close_tool_call_record,
-    expire_approval_record, expire_open_approvals_of_run, run_consequential_tool_dispatch_possible,
+    CONSEQUENTIAL_CALL_STARTED, MissingToolStepPolicy, OWNER_CANCELLED_EFFECT_UNCERTAIN_CODE,
+    abandon_native_approval_candidates, carried_effect_free_generation, close_abandoned_run_work,
+    close_open_tool_calls_of_run, close_run_dependents, close_run_dependents_with_calls,
+    close_run_step_record, close_tool_call_record, closed_wait_state, expire_approval_record,
+    expire_open_approvals_of_run, is_consequential_risk, run_consequential_tool_dispatch_possible,
     run_produced_assistant_output, run_provider_dispatch_possible,
 };
 pub(crate) use events::{

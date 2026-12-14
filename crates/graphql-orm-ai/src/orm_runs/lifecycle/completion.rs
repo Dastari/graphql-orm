@@ -7,10 +7,10 @@ use time::{Duration, OffsetDateTime};
 use crate::orm_runs::fencing::{persisted_state, valid_safe_code};
 use crate::orm_runs::{
     AiRunCompletion, AiRunLease, MissingToolStepPolicy, OrmAiRunService, append_attempt_outcome,
-    append_terminal_run_event_with_step_policy, canonical_second, exact_state,
-    load_and_validate_active_lease, retry_transaction,
+    append_terminal_run_event_with_step_policy, canonical_second, close_abandoned_run_work,
+    exact_state, load_and_validate_active_lease, retry_transaction,
 };
-use crate::orm_support::map_transaction;
+use crate::orm_support::{heap_future, map_transaction};
 use crate::persistence::{AiRunRecord, UpdateAiRunRecordInput};
 use crate::{AiError, AiRunState};
 
@@ -31,7 +31,12 @@ impl OrmAiRunService {
         completion: AiRunCompletion,
     ) -> Result<(), AiError> {
         let now = canonical_second(self.clock.now());
-        let filtering_excluded = if completion.final_state == AiRunState::Cancelled {
+        // Decides whether the terminal event may offer a retry from what the
+        // tool calls of the run show.
+        let filtering_excluded = if matches!(
+            completion.final_state,
+            AiRunState::Cancelled | AiRunState::Failed
+        ) {
             crate::orm_runs::recovery_filtering_excluded(&self.database).await
         } else {
             false
@@ -143,6 +148,19 @@ impl OrmAiRunService {
 
     /// Schedules a bounded retry and relinquishes the current fence.
     ///
+    /// The same transaction closes what only this attempt could still use. An
+    /// open tool call and its step become `recovery_required` with
+    /// `error_code`, which says that the outcome is unknown. Unused approvals
+    /// expire, an action that a native provider only prepared is abandoned, a
+    /// parked provider session goes to cleanup, and a wait whose outcome was not
+    /// consumed closes. Budget reservations and provider-session claims of the
+    /// attempt keep their own expiry. A step that cannot be read is recorded in
+    /// the audit log and left to session retention.
+    ///
+    /// The next attempt starts with a new provider turn and may request the
+    /// same tool again. Finish the run as [`AiRunState::RecoveryRequired`]
+    /// instead when an open call may have changed something.
+    ///
     /// # Errors
     ///
     /// Fails for an invalid delay/code, exhausted retry ceiling, an expired or
@@ -211,6 +229,21 @@ impl OrmAiRunService {
                         if !matches!(outcome, ConditionalUpdateOutcome::Updated(_)) {
                             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                         }
+                        heap_future(|| {
+                            close_abandoned_run_work(
+                                tx,
+                                &current,
+                                &error_code,
+                                now.unix_timestamp(),
+                                MissingToolStepPolicy::SkipAndAudit {
+                                    actor_principal_kind: "ai_worker",
+                                    actor_subject: &lease.worker_id,
+                                    action: "ai.run.retry.tool_step_missing",
+                                    reason_code: "retry_tool_step_missing",
+                                },
+                            )
+                        })
+                        .await?;
                         append_attempt_outcome(
                             tx,
                             &lease,

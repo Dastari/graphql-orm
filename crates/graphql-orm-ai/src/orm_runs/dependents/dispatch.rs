@@ -7,7 +7,6 @@ use graphql_orm::graphql::filters::{StringFilter, UuidFilter};
 use graphql_orm::graphql::orm::MutationContext;
 use uuid::Uuid;
 
-use crate::AiOrmBackend;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::persisted_state::ToolCallState;
 use crate::persistence::{
@@ -15,6 +14,31 @@ use crate::persistence::{
     AiMessageRecord, AiMessageRecordWhereInput, AiRunRecord, AiRunStepRecord,
     AiRunStepRecordWhereInput, AiToolCallRecord, AiToolCallRecordWhereInput,
 };
+use crate::{AiOrmBackend, AiRunTerminalEvent};
+
+/// Whether a stored tool-call risk is consequential: anything that is not
+/// declared read-only may change something, including an unknown value.
+pub(crate) fn is_consequential_risk(risk: &str) -> bool {
+    risk != "read_only"
+}
+
+/// `AiRunRecord::effect_free_generation` of a run that started a consequential
+/// tool call. Lease generations start at one, so no generation can match it.
+pub(crate) const CONSEQUENTIAL_CALL_STARTED: i64 = 0;
+
+/// The `AiRunRecord::effect_free_generation` update for a claim that moves
+/// `run` to the lease generation `generation`. `None` leaves the value alone.
+///
+/// The evidence carries over only from the generation right before, or starts
+/// with the first claim of the run. A run that some generation did not keep it
+/// for, for example one that an older version claimed, never gets it back.
+pub(crate) fn carried_effect_free_generation(
+    run: &AiRunRecord,
+    generation: i64,
+) -> Option<Option<i64>> {
+    (run.lease_generation == 0 || run.effect_free_generation == Some(run.lease_generation))
+        .then_some(Some(generation))
+}
 
 /// Durable `AiRunRecord::error_code` written by owner cancellation when a tool
 /// call was missing or row filtering could not be excluded for a started run,
@@ -92,26 +116,44 @@ pub(crate) async fn run_provider_dispatch_possible(
 }
 
 /// Returns whether committed tool-call rows leave a consequential
-/// (non-read-only) application tool effect possible for this run.
+/// (non-read-only) application tool effect possible for this run, which closed,
+/// or is closing, as `terminal`.
 ///
-/// Absence is proof-bearing only for unstarted runs (`lease_generation == 0`)
-/// or when row filtering is excluded (`filtering_excluded`), the run was not
-/// recorded as `owner_cancelled_effect_uncertain`, every `application_tool`
-/// step has a visible tool call, and every visible non-read-only call never
-/// reached execution: still awaiting native preparation or approval, control-
-/// blocked, or cancelled while waiting for an approval that was never consumed.
-/// Cancellation records an executing or source-retained call as `cancelled`
-/// without approval consumption evidence, so such a call stays possible, as
-/// does any started run when row filtering cannot be excluded (row policy,
-/// active PostgreSQL RLS, or SQL Server), any unknown state, or an unbounded
-/// call set.
+/// Absence is always proven for unstarted runs (`lease_generation == 0`).
+///
+/// A failed run answers from its own row when it can: a consequential call is
+/// recorded in `effect_free_generation` by the transaction that starts it, so
+/// neither a hidden call row nor a database that cannot rule one out changes
+/// the answer. A failed run without that evidence, because an attempt of it ran
+/// under a version that did not keep it, is decided by its tool calls like
+/// every other run.
+///
+/// The tool calls prove absence only when row filtering is excluded
+/// (`filtering_excluded`), the run was not recorded as
+/// `owner_cancelled_effect_uncertain`, every `application_tool` step has a
+/// visible tool call, and every visible non-read-only call never reached
+/// execution: still awaiting native preparation or approval, control-blocked,
+/// or closed while waiting for an approval that was never consumed.
+/// Cancellation records an executing or source-retained call as `cancelled`,
+/// and every other closure as `recovery_required`, without approval consumption
+/// evidence, so such a call stays possible, as does any started run when row
+/// filtering cannot be excluded (row policy, active PostgreSQL RLS, or SQL
+/// Server), any unknown state, or an unbounded call set.
 pub(crate) async fn run_consequential_tool_dispatch_possible(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     run: &AiRunRecord,
+    terminal: AiRunTerminalEvent,
     filtering_excluded: bool,
 ) -> Result<bool, OrmPublicError> {
     if run.lease_generation == 0 {
         return Ok(false);
+    }
+    if terminal == AiRunTerminalEvent::Failed {
+        match run.effect_free_generation {
+            Some(CONSEQUENTIAL_CALL_STARTED) => return Ok(true),
+            Some(generation) if generation == run.lease_generation => return Ok(false),
+            _ => {}
+        }
     }
     if run.error_code.as_deref() == Some(OWNER_CANCELLED_EFFECT_UNCERTAIN_CODE) {
         return Ok(true);
@@ -162,26 +204,32 @@ pub(crate) async fn run_consequential_tool_dispatch_possible(
     {
         return Ok(true);
     }
-    for call in calls.iter().filter(|call| call.risk != "read_only") {
+    for call in calls
+        .iter()
+        .filter(|call| is_consequential_risk(&call.risk))
+    {
         let never_dispatched = match ToolCallState::from_persisted(&call.state) {
             Some(
                 ToolCallState::ControlBlocked
                 | ToolCallState::ApprovalPrepared
                 | ToolCallState::WaitingApproval,
             ) => true,
-            Some(ToolCallState::Cancelled) => match call.approval_id {
-                Some(approval_id) => tx
-                    .find_by_id::<AiApprovalRecord>(&approval_id)
-                    .await
-                    .map_err(OrmPublicError::from)?
-                    .is_some_and(|approval| {
-                        approval.tool_call_id == call.id
-                            && approval.consumed_uses == 0
-                            && approval.consumed_at.is_none()
-                            && approval.state != "consumed"
-                    }),
-                None => false,
-            },
+            // One transaction consumes the approval and starts the call.
+            Some(ToolCallState::Cancelled | ToolCallState::RecoveryRequired) => {
+                match call.approval_id {
+                    Some(approval_id) => tx
+                        .find_by_id::<AiApprovalRecord>(&approval_id)
+                        .await
+                        .map_err(OrmPublicError::from)?
+                        .is_some_and(|approval| {
+                            approval.tool_call_id == call.id
+                                && approval.consumed_uses == 0
+                                && approval.consumed_at.is_none()
+                                && approval.state != "consumed"
+                        }),
+                    None => false,
+                }
+            }
             _ => false,
         };
         if !never_dispatched {

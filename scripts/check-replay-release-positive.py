@@ -233,6 +233,9 @@ def check_publisher_split(bundle, publisher, bundle_name, validator, reference=N
         current_install = 'python3 scripts/install-reviewed-cargo-tool.py cargo-cyclonedx'
         require(current_install in built['Build approved router artifact'], 'reviewed CycloneDX installer missing')
         built['Build approved router artifact'] = built['Build approved router artifact'].replace(current_install, previous_install)
+        binary_check = '          python3 scripts/check-router-binary.py release-dist/graphql-orm-router\n'
+        require(binary_check in built['Build approved router artifact'], 'router binary content check missing')
+        built['Build approved router artifact'] = built['Build approved router artifact'].replace(binary_check, '', 1)
         for name in BUNDLE_STEPS + SHARED_STEPS:
             require(built.get(name) == original[name], f"bundle step changed: {name}")
         tag_step = check_tag_hardening(published["Create annotated release tags"], "release-dist")
@@ -305,7 +308,8 @@ def check_orm_split(old, new):
                          '--test host_timestamps --test point_read_visibility_backends --test visible_row_pages --locked -- --ignored')
                 if line.startswith('cargo test -p graphql-orm ') else line for line in expected]
     expected += [
-        'cargo test -p graphql-orm --locked --no-default-features --features postgres --test postgres_rls --test postgres_rls_drift -- --include-ignored --test-threads=1',
+        # postgres_rls and postgres_rls_drift share the postgres_rls_contracts harness (#771).
+        'cargo test -p graphql-orm --locked --no-default-features --features postgres --test postgres_rls_contracts -- --include-ignored --test-threads=1',
         'cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal --test postgres_rls_coverage --test postgres_change_journal_paths --test dependent_delete_repro -- --include-ignored --test-threads=1',
         # Fail closed if the filtered catalog_read_cancellation test matches nothing (#1539).
         'scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation -- --include-ignored --test-threads=1',

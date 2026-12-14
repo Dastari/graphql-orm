@@ -3,12 +3,175 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.414.0 to 0.415.0: retries of failed runs that changed something (#1576)
+
+**Action needed.** Apply AI schema module `0.94.0` (from `0.93.0`) before you
+start the new version. It adds one nullable column, `effect_free_generation`, to
+`graphql_orm_ai_runs`. There is no data migration, index, Rust change or GraphQL
+change.
+
+1. **Take a full backup** with the version you run now.
+2. **Stop the AI workers and every host that uses the AI tables.** The new
+   version reads the column, so it fails on a `0.93.0` table. The old version
+   does not record what it starts, so do not run both at the same time.
+3. **Plan and apply the managed migration** with the 0.415.0 entities:
+
+   ```rust
+   use graphql_orm::graphql::orm::{ApplyOptions, OrmSchemaModule};
+
+   let module = graphql_orm_ai::AiSchemaModule;
+   let schema = database.schema();
+   let plan = schema
+       .plan_migration_to_entities("ai-0.94.0", "AI schema 0.94.0", module.entities())
+       .await?;
+   // SQLite and PostgreSQL. On SQL Server, run `plan.statements` with your
+   // own DDL process, as before.
+   schema.apply_migration(&plan, ApplyOptions::default()).await?;
+   ```
+
+   From `0.93.0` the plan has exactly one additive step, `AddColumn`: a nullable
+   64-bit integer without a default. Stop and review it if it contains anything
+   else. No row is rewritten; PostgreSQL and SQL Server take a short exclusive
+   lock on the table.
+4. **Start 0.415.0** and take a new full backup.
+
+**Backups.** The module version and fingerprint change. A 0.415.0 backup is
+refused by `AiBackupRestorePreflight` on older builds. A backup from an older
+module is reported as `OlderModule`, and its run rows do not have the new column,
+so the ORM refuses to import them into `0.94.0` tables. Restore such a backup
+with the release that made it, into that release's schema, and then follow the
+steps above.
+
+**Going back to 0.414.0.** It ignores the column, so leave the column in place
+and do not apply a plan that removes it. Before you upgrade again, stop the
+workers and hosts and clear what 0.414.0 did not keep up to date. A `0` stays: it
+records a call that may have changed something.
+
+```sql
+UPDATE graphql_orm_ai_runs SET effect_free_generation = NULL WHERE effect_free_generation > 0;
+```
+
+**What owners will newly see refused.** `retryAiRun` on a failed run is now
+refused when a tool call of the run may have changed something, whatever the
+failure code is. Before, for example, a run that had sent a message and then hit
+the provider's rate limit could be retried, and the new run could send the
+message again. This covers every call that is not read-only (the risks `proposal`,
+low-risk write, non-idempotent write, high impact and secret):
+
+- automatic mutations, also those a native provider or the capability broker
+  requested, from the moment the call is started;
+- approved actions, from the moment the approval is used. An action that was only
+  proposed, or whose approval was never used, does not count.
+
+It makes no difference whether the call completed, failed or was interrupted, or
+in which attempt of the run it happened.
+
+The refusal is the existing one: `AI_CONFLICT` with `retryRefusal: "uncertain"`.
+The `run_failed` event says the same with `"retryable": false` and
+`"admission": "refused_uncertain"`, so a client that reads these fields offers no
+retry. `run_failed` events from before the upgrade may still say `"allowed"`; the
+answer of `retryAiRun` is decided again and takes precedence.
+
+**What a host can tell the owner.** For example: "This request failed after it
+may already have changed something. Check the result first. Then send a new
+message that asks only for what is missing." Acknowledging the failure
+(`acknowledgeAiRunFailure`) works as before. Do not send the original message
+again automatically.
+
+**What stays possible.** A failed run that started no call, or only read-only
+ones, can be retried as before, with the same codes and on every database. This
+does not depend on the visibility of its tool calls.
+
+**Runs from before the upgrade.** They have no record, so their tool calls decide:
+
+| Failed run that was first claimed before the upgrade | Retry |
+|---|---|
+| SQLite or PostgreSQL, all rows visible, no call or only read-only calls | As before |
+| SQLite or PostgreSQL, with another call that may have run | Refused |
+| A row policy or active row-level security may hide rows | Refused |
+| SQL Server | Refused: it cannot report that no row is hidden |
+
+This also applies to a run that was waiting or running at the upgrade and fails
+later. On SQL Server the owner of such a run sends the message again, after
+checking its effect. A run that no worker had claimed yet at the upgrade has a
+complete record.
+
+## 0.413.0 to 0.414.0: work that a closed or retried run left open (#1559)
+
+**No action**, unless an entity or row policy limits the retention worker (see
+below). There is no schema, data, GraphQL or Rust API change, and the schema
+module stays at `0.93.0`. Workers on 0.413.0 and 0.414.0 can run together.
+
+**Retries.** `OrmAiRunService::schedule_retry` now closes, in its own
+transaction, what only the given-up attempt could still use:
+
+| Open record | Becomes |
+|---|---|
+| Tool call (`executing`, `source_retained`, `waiting_approval`, `waiting_subscription`) and its step | `recovery_required`, with the retry's error code |
+| Unused approval | `expired` |
+| Action that a native provider only prepared | `abandoned`; its call and step `cancelled` |
+| Parked provider session | `cleanup_required` |
+| Subscription wait whose outcome was not consumed, and that outcome | `recovery_required` |
+
+`recovery_required` means that the outcome is unknown. A retry starts a new
+provider turn, which may request the same tool again. Hosts that call
+`schedule_retry` themselves should finish the run as `RecoveryRequired` instead
+when an open call may have changed something. A step that cannot be
+read does not prevent the retry. It is recorded as an
+`ai.run.retry.tool_step_missing` audit event, and session retention closes it
+once it can be read.
+
+**Owner retries (`retryAiRun`) of a cancelled run.** If an earlier attempt closed
+a call whose approval was not used, that call no longer prevents the owner's
+retry, because it cannot have run. A started run is still refused when a row can
+be hidden at the cancellation or at the retry, and always on SQL Server (see
+0.412.0).
+
+**Sessions that are stuck today.** The settlement that 0.412.0 added to session
+retention covered runs that did not complete. It now covers every closed run
+without a lease. Deleted sessions that stayed in `deleting` with
+`tool_payload_purges_blocked`, because a retry left a call open and a later
+attempt succeeded, finish in the next passes. So do sessions with a subscription
+wait whose outcome was never used because the owner cancelled the run, a restore
+closed it, or it failed. No manual repair is needed.
+
+In active sessions the open calls of closed runs are closed too, including
+actions that were only prepared. Their payload then expires
+`raw_payload_retention_seconds` after that. Closed rows are recorded as
+`ai.session_retention.leftover_row_closed` audit events. The owner can no longer
+retry a run after its prepared action was closed this way. That was already so
+when the run itself abandoned the action.
+
+**Hosts with an entity or row policy on the retention worker.** Besides the rows
+that 0.412.0 settles, the worker now updates open `AiToolCallRecord`,
+`AiRunStepRecord`, `AiApprovalRecord` and `AiNativeApprovalCandidateRecord` rows
+of active sessions, and the open rows of completed runs.
+
+If the policy or row-level security hides the step, approval or prepared action
+of such a call, or of a call whose payload has expired, the worker changes
+nothing and counts the session in `raw_payload_purges_blocked`. Other sessions
+go on. The session continues with the next pass after the rows are visible.
+
+Check also that the policy shows the worker either all `AiToolCallRecord` rows of
+a provider turn or none of them. This is not new in 0.414.0. Policies by tenant,
+scope or owner do this. A policy by tool, risk or result classification may not:
+a checkpoint does not store how many calls its turn requested, so the worker
+cannot notice that only some are hidden. In an active session it can then purge
+the raw checkpoint of a closed run while a hidden call is still open. Runs that
+are live or can still resume are not affected.
+
+**Expired raw checkpoints in active sessions.** On PostgreSQL the phase accepts a
+checkpoint time one second after the end of its attempt, which is what rounding
+the stored default can add. A closed run that points at its
+`approval_wait_parked` checkpoint no longer holds back other runs. Expect a
+one-time rise of `expired_run_checkpoints_deleted`.
 
 ## 0.412.0 to 0.413.0: run checkpoints of earlier attempts (#1556)
 

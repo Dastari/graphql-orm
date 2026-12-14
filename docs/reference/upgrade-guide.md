@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.0**; **`graphql-orm-macros` 0.333.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; **`graphql-orm-backup` 0.45.4**; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.413.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.0**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.415.0; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.0**.
 
 - **Action needed** for hosts that run the router on their own ntex runtime, for
   very large operations, for graphs with `@requires` on types with more than
@@ -103,7 +103,68 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   new fingerprint. Audits lose the `jsonwebtoken` 11
   and `quick-xml` 0.39 findings and gain two unmaintained notices (`backoff`,
   `instant`).
-  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0376-to-0380-hive-router-0327-and-ntex-4-1496)
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0378-to-0380-hive-router-0327-and-ntex-4-1496)
+- **Action needed** (ORM/macros 0.334.0, #1564) on SQLite, only if a mutation hook
+  or write transform uses its `MutationContext` and then writes through another
+  connection or does slow work: use the same context for the extra write, or move
+  it to `MutationContext::defer`. Writes and migrations now hold the write lock
+  from their first statement, so they wait for `busy_timeout` instead of failing
+  at once with `database is locked`. PostgreSQL and SQL Server are unchanged.
+  [Migration](../../MIGRATION.md#run-sqlite-writes-under-the-write-lock-from-their-first-statement-1564)
+- **No action** (ORM/macros 0.333.3, #771): Test-harness consolidation only;
+  groups 7 SQL Server owned-lane integration test binaries of `graphql-orm`
+  into two themed harnesses with identical test coverage and no API, SDL, or
+  runtime changes.
+  [Migration](../../MIGRATION.md#03333-consolidate-sql-server-owned-lane-integration-test-binaries-771)
+
+### workspace-2026.12.14.3
+
+Commit `dd91f9163786` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.14.3)
+
+Packages (changed in bold): **`graphql-orm` 0.333.1**; **`graphql-orm-macros` 0.333.1**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.415.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.8**.
+
+- **Action needed** (AI 0.415.0, #1576). Apply AI schema module `0.94.0`, which
+  adds one nullable column to `graphql_orm_ai_runs`, with the AI workers and hosts
+  stopped. The owner's retry of a failed run is now refused (`uncertain`) when one
+  of its tool calls may have changed something, whatever the failure code is. Runs
+  without such a call can be retried as before. Failed runs that were first
+  claimed before the upgrade are decided by their tool calls; on SQL Server their
+  retry is refused. The linked section says what a host can tell the owner.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04140-to-04150-retries-of-failed-runs-that-changed-something-1576)
+- **No action** (ORM/macros 0.333.1, #771): Test-harness consolidation only;
+  groups 18 PostgreSQL owned-lane integration test binaries of `graphql-orm`
+  into four themed harnesses with identical test coverage and no API, SDL, or
+  runtime changes.
+  [Migration](../../MIGRATION.md#03331-consolidate-postgresql-owned-lane-integration-test-binaries-771)
+- **No action** (router 0.37.8) with the default `requestLimits`: the router
+  counts the cost of fragments on interfaces and unions before planning and
+  refuses an operation beyond the limit with 400 `OPERATION_LIMIT_EXCEEDED`.
+  Check your largest operations if your graph has interfaces or unions with many
+  object types, or if you raise `requestLimits.maxFields` above 1,500.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0377-to-0378-count-fragments-on-interfaces-and-unions-before-planning)
+- **No action** (router 0.37.7, #1578): `graphql-orm-router` builds
+  `hive-router` with its `graphiql` feature so builds from source no longer
+  need Node.js or npm and produce a smaller binary without Hive's unused
+  Laboratory page. Runtime responses are unchanged; neither Laboratory nor
+  GraphiQL is served.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0376-to-0377-build-without-hive-laboratory-or-npm-1578)
+- **No action** (AI 0.414.0, #1559). A retry now closes the open tool call,
+  approval, prepared action and subscription wait of its attempt, and session
+  retention settles those that closed runs left open. Deleted sessions that are
+  stuck for this reason are purged without a repair. If an entity or row policy
+  limits the retention worker, check that it can update these records and that it
+  shows the worker all tool calls of a provider turn or none of them. On
+  PostgreSQL, expired raw checkpoints of active sessions are no longer kept
+  because of rounded times. A call that an earlier attempt gave up before its
+  approval was used no longer stops the owner's retry of a cancelled run.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04130-to-04140-work-that-a-closed-or-retried-run-left-open-1559)
+
+### workspace-2026.12.14.2
+
+Commit `048d154bc51c` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.14.2)
+
+Packages (changed in bold): **`graphql-orm` 0.333.0**; **`graphql-orm-macros` 0.333.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; **`graphql-orm-backup` 0.45.4**; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.413.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.6**.
+
 - **No action** (router 0.37.6, #1573): `auth-agql` routers with
   `roleScopeCatalogue` now load the catalogue at start, so users whose
   permissions come only from authorization roles are served from the first

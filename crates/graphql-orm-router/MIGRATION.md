@@ -3,14 +3,14 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
 
-## 0.37.6 to 0.38.0: Hive Router 0.3.27 and ntex 4 (#1496)
+## 0.37.8 to 0.38.0: Hive Router 0.3.27 and ntex 4 (#1496)
 
 **Action needed** if your program awaits `RouterConfig::prepare` or
 `PreparedRouter::run*` on its own ntex runtime, if your clients send very large
@@ -134,6 +134,65 @@ consumer lockfile with `graphql-orm-router` `0.38.0`. No configuration or Rust s
    return one.
 
 Hosts that also depend on `hive-router` directly must move to `=0.3.27`.
+
+## 0.37.7 to 0.37.8: count fragments on interfaces and unions before planning
+
+**No action** for a deployment with the default `requestLimits`. No API,
+configuration, dependency or message-format change. Refresh consumer lockfiles
+with `graphql-orm-router` `0.37.8`.
+
+A fragment on an interface or union is copied for each of its object types, also
+where most of those copies are dropped again. A field that is selected both for
+every object type and for one of them is planned for each object type, with
+everything below it. Both multiply when they are nested. The router now counts
+this work and estimates the memory it takes before planning, next to the
+expanded size that it counted already, and refuses an operation beyond the limit
+with the same 400 `OPERATION_LIMIT_EXCEEDED` response and message ("GraphQL
+operation exceeds the size limit for expanded fragments"), or an `error` message
+over the WebSocket gateway.
+
+Run your largest operations against 0.37.8 before you upgrade in these cases:
+
+- **Your graph has interfaces or unions with many object types,** and clients
+  nest conditional fragments on them several levels deep, or select the same
+  nested objects both for the interface and for one of its object types.
+- **You raised `requestLimits.maxFields` above 1,500.** The setting is still
+  accepted and still limits the normalized operation, but the new limit on steps
+  stops growing there. The one on memory does not grow with it.
+
+If an operation is refused, any of these brings it within the limit:
+
+- Name the object types a fragment is for, instead of the interface or union.
+- Use fewer fragments with `@include` or `@skip` inside each other. Put the
+  condition on the innermost fragment or field.
+- Select a nested object once for the interface, instead of once there and again
+  in a fragment on one object type.
+- Split the operation.
+- Raise `requestLimits.maxFields`. Each field above 500 adds to the limit on
+  steps, up to 1,500. This does not help an operation that is beyond the limit on
+  memory.
+
+See [request limits](docs/configuration.md#request-and-websocket-limits).
+
+## 0.37.6 to 0.37.7: build without Hive Laboratory or npm (#1578)
+
+**No action.** No API, configuration, or client-facing runtime change. Refresh
+consumer lockfiles with `graphql-orm-router` `0.37.7`.
+
+What changes for builders:
+
+- **No Node.js or npm required.** `graphql-orm-router` now enables
+  `hive-router`'s `graphiql` feature, so `hive-router`'s build script returns
+  without running `npm install` or generating the unused Laboratory bundle.
+  Build environments and CI images that only installed Node.js or npm for the
+  router build no longer need them.
+- **Smaller binary.** Leaving out the Laboratory page and bundled Monaco
+  workers reduces the release `graphql-orm-router` executable by about
+  20.6 MiB.
+
+Unchanged for operators and clients: `"laboratory": {"enabled": false}` stays
+in effect, so browser `GET` requests to `/graphql` and `/` return the same
+non-HTML responses and serve neither Laboratory nor GraphiQL.
 
 ## 0.37.5 to 0.37.6: load the role-scope catalogue at start (#1573)
 

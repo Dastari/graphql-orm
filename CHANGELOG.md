@@ -14,6 +14,44 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.334.0
+
+- **Action needed (#1564)** for SQLite hosts whose hooks or write transforms use
+  their `MutationContext` and then write through another connection or do slow
+  work. On SQLite, generated and repository writes, `compare_and_swap`,
+  composite-key writes, search index rebuilds and migrations now hold the write
+  lock from their first statement. They wait for `busy_timeout` behind another
+  writer instead of failing at once with `database is locked`. Creates still run
+  their `Before` hooks before taking the lock. Failed writes finish their
+  rollback before returning, and cancelled or failed writes, sort-key rebuilds and
+  migrations no longer return a connection with an open transaction, a held lock
+  or suspended foreign keys. Reading the migration state takes no write lock.
+  PostgreSQL and SQL Server are unchanged.
+  [Migration](MIGRATION.md#run-sqlite-writes-under-the-write-lock-from-their-first-statement-1564)
+
+## Unreleased - 0.333.3
+
+- **No action (#771):** Test-harness consolidation only: groups 7 SQL Server
+  owned-lane integration test binaries of `graphql-orm` into two themed
+  harnesses (`read_predicate_closure_contracts` and
+  `portable_quoting_and_row_scopes`) with identical test coverage across the
+  owned SQL Server, PostgreSQL, and default SQLite lanes and no API, macro,
+  SDL, or runtime behavior changes.
+
+  [Migration](MIGRATION.md#03333-consolidate-sql-server-owned-lane-integration-test-binaries-771)
+
+## Unreleased - 0.333.1
+
+- **No action (#771):** Test-harness consolidation only: groups 18 PostgreSQL
+  owned-lane integration test binaries of `graphql-orm` into four themed
+  harnesses (`postgres_rls_contracts`, `postgres_legacy_write_contracts`,
+  `postgres_legacy_policy_subscriptions`, and
+  `postgres_legacy_schema_relations`) with identical test coverage across the
+  owned PostgreSQL and default SQLite lanes and no API, macro, SDL, or runtime
+  behavior changes.
+
+  [Migration](MIGRATION.md#03331-consolidate-postgresql-owned-lane-integration-test-binaries-771)
+
 ## Unreleased - 0.333.0
 
 - **No action (#1554):** On SQLite, managed search reset (`reset_runtime_search`)

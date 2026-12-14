@@ -85,6 +85,7 @@ mod claim_rotation;
 mod conditions;
 mod failure_audits;
 mod hidden_rows;
+mod leftovers;
 #[cfg(feature = "sqlite")]
 mod lifecycle;
 mod quarantine;
@@ -1103,6 +1104,7 @@ impl WaitFixture {
         AiRunRecord::insert(
             &self.database,
             CreateAiRunRecordInput {
+                effect_free_generation: None,
                 recovery_epoch_id: None,
                 execution_selection: None,
                 id: run_id.0,

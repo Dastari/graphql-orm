@@ -338,6 +338,37 @@ pub trait WriteBackend: OrmBackend {
         Self::begin_write_transaction(pool, mode)
     }
 
+    /// Begin the transaction of a standalone generated or repository write that owns its
+    /// connection lease. SQLite supports this for both write modes; other backends return
+    /// `None` and use [`Self::begin_owned_write_transaction`].
+    #[doc(hidden)]
+    fn begin_leased_write(
+        _pool: &Self::Pool,
+        _mode: super::core::TransactionMode,
+    ) -> Option<BoxFuture<'_, crate::Result<super::sqlite_write_lease::BackendOwnedWrite>>> {
+        None
+    }
+
+    /// Fetch rows through a transaction from [`Self::begin_leased_write`].
+    #[doc(hidden)]
+    fn fetch_rows_on_leased_write<'a>(
+        _write: &'a mut super::sqlite_write_lease::BackendOwnedWrite,
+        _sql: &'a str,
+        _values: &'a [SqlValue],
+    ) -> BoxFuture<'a, crate::Result<Vec<Self::Row>>> {
+        Box::pin(async { Err(super::sqlite_write_lease::leased_write_unsupported()) })
+    }
+
+    /// Execute a statement through a transaction from [`Self::begin_leased_write`].
+    #[doc(hidden)]
+    fn execute_on_leased_write<'a>(
+        _write: &'a mut super::sqlite_write_lease::BackendOwnedWrite,
+        _sql: &'a str,
+        _values: &'a [SqlValue],
+    ) -> BoxFuture<'a, crate::Result<Self::WriteResult>> {
+        Box::pin(async { Err(super::sqlite_write_lease::leased_write_unsupported()) })
+    }
+
     /// Fetch rows through the pinned transaction.
     fn fetch_rows_in_transaction<'a>(
         transaction: &'a mut Self::Transaction<'_>,
@@ -808,7 +839,13 @@ impl WriteBackend for SqliteBackend {
             match mode {
                 super::core::TransactionMode::Default => pool.begin().await,
                 super::core::TransactionMode::StateMachine => {
-                    pool.begin_with("BEGIN IMMEDIATE").await
+                    // SQLx awaits once more after SQLite has opened a custom `BEGIN`. A
+                    // caller that is cancelled there has no `Transaction` to roll back, so
+                    // the begin finishes on its own task: dropping its result rolls back.
+                    let pool = pool.clone();
+                    tokio::spawn(async move { pool.begin_with("BEGIN IMMEDIATE").await })
+                        .await
+                        .map_err(|error| sqlx::Error::Io(std::io::Error::other(error)))?
                 }
                 super::core::TransactionMode::ReadSnapshot => unreachable!("write mode checked"),
             }
@@ -844,6 +881,47 @@ impl WriteBackend for SqliteBackend {
             } else {
                 pool.begin().await
             }
+        })
+    }
+
+    fn begin_leased_write(
+        pool: &Self::Pool,
+        mode: super::core::TransactionMode,
+    ) -> Option<BoxFuture<'_, crate::Result<super::sqlite_write_lease::BackendOwnedWrite>>> {
+        Some(Box::pin(async move {
+            mode.require_write()?;
+            super::ensure_sql_write_allowed()?;
+            let immediate = mode == super::core::TransactionMode::StateMachine;
+            let sqlite =
+                super::sqlite_write_lease::SqliteOwnedWrite::begin(pool, immediate).await?;
+            Ok(super::sqlite_write_lease::BackendOwnedWrite { sqlite })
+        }))
+    }
+
+    fn fetch_rows_on_leased_write<'a>(
+        write: &'a mut super::sqlite_write_lease::BackendOwnedWrite,
+        sql: &'a str,
+        values: &'a [SqlValue],
+    ) -> BoxFuture<'a, crate::Result<Vec<Self::Row>>> {
+        Box::pin(async move {
+            let connection = write.sqlite.connection().await?;
+            <Self as SqlxBackend>::fetch_rows_on(connection, sql.to_string(), values.to_vec()).await
+        })
+    }
+
+    fn execute_on_leased_write<'a>(
+        write: &'a mut super::sqlite_write_lease::BackendOwnedWrite,
+        sql: &'a str,
+        values: &'a [SqlValue],
+    ) -> BoxFuture<'a, crate::Result<Self::WriteResult>> {
+        Box::pin(async move {
+            let connection = write.sqlite.connection().await?;
+            <Self as SqlxBackend>::execute_with_binds_on(
+                connection,
+                sql.to_string(),
+                values.to_vec(),
+            )
+            .await
         })
     }
 

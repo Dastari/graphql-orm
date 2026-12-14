@@ -34,8 +34,100 @@ with many root fields that each need several subgraph requests. A field with
 `@requires` on an entity type with more than one key, counted over all subgraphs,
 can no longer be selected; if you need one, change the keys first or stay on the
 0.37 releases. The
-[router migration guide](crates/graphql-orm-router/MIGRATION.md#0376-to-0380-hive-router-0327-and-ntex-4-1496)
+[router migration guide](crates/graphql-orm-router/MIGRATION.md#0378-to-0380-hive-router-0327-and-ntex-4-1496)
 lists each change.
+
+## Breaking release (ORM 0.334.0, unreleased)
+
+### Run SQLite writes under the write lock from their first statement (#1564)
+
+**Action needed** only for hosts on SQLite whose mutation hooks or write
+transforms write through a second database connection, or do slow work, after
+they have used the write's own transaction (`MutationContext` in a hook,
+`WriteInputContext` in a transform). Everyone else: no action. PostgreSQL and SQL Server behave as before.
+
+**What changes.** Generated and repository writes, `compare_and_swap`, writes by
+composite key, search index rebuilds and migrations used to read first and ask
+SQLite for the write lock later. If another connection was writing, SQLite
+refused that at once with `database is locked`, whatever `busy_timeout` said.
+They now hold the write lock from their first statement, so they wait for up to
+the pool's `busy_timeout`.
+
+**What can break.** A `Before` hook on a create still runs before the create's
+first statement, and may write through another connection at that point. Once the
+hook or transform has used the write's transaction, the write holds the lock:
+
+- With a database file, the other connection waits for its `busy_timeout` and
+  then fails with `database is locked`. This combination already failed before,
+  either at that point or when the write itself ran.
+- With a shared in-memory database and more than one connection, it used to work.
+  SQLite now makes the second connection wait without a timeout, so the request
+  hangs until it is dropped.
+- Slow work in the hook, such as an HTTP call, now blocks other writers for as
+  long as it takes.
+
+**What to do.** Make the extra write part of the same transaction, or run it
+after the commit:
+
+```rust
+// Before: a second connection, after a read through the hook's own context.
+let rows = hook_ctx.fetch_rows("SELECT ...", &[]).await?;
+sqlx::query("INSERT INTO audit_log (note) VALUES (?)").bind(note).execute(&pool).await?;
+
+// Either: the same transaction. It commits and rolls back with the write.
+hook_ctx.execute("INSERT INTO audit_log (note) VALUES (?)", &[SqlValue::String(note)]).await?;
+
+// Or: after the commit, on any connection.
+hook_ctx.defer(move |db| async move {
+    sqlx::query("INSERT INTO audit_log (note) VALUES (?)")
+        .bind(note)
+        .execute(db.pool())
+        .await
+        .map(drop)
+});
+```
+
+Move slow work to `defer` as well, or do it before the mutation.
+
+**Also changed on SQLite, no action needed:**
+
+- A failed write finishes its `ROLLBACK` before it returns, so the lock is free
+  when the caller sees the error.
+- A write or migration that is cancelled, times out, meets a full database or a
+  `RAISE(ROLLBACK)` trigger never returns a connection to the pool with an open
+  transaction, a held lock or foreign keys switched off.
+- Reading the migration state, for example with `SchemaManager::current_version`,
+  takes no write lock and works on a read-only database, as long as the
+  migration history table exists in its current form.
+- `Database::transaction(TransactionMode::Default, ...)` is unchanged: it stays
+  deferred, so use `TransactionMode::StateMachine` when the callback reads before
+  it writes.
+
+## 0.333.3: consolidate SQL Server owned-lane integration test binaries (#771)
+
+**No action** required for callers, schemas, or existing snapshots.
+
+- `graphql-orm` (`0.333.3`) and `graphql-orm-macros` (`0.333.3`) keep the same
+  public Rust APIs, macro code generation, GraphQL SDL, catalogues, and runtime
+  behavior.
+- Seven `crates/graphql-orm/tests/` integration test binaries that run in the
+  owned SQL Server lanes are consolidated into two themed harnesses
+  (`read_predicate_closure_contracts` and `portable_quoting_and_row_scopes`)
+  with identical test coverage and updated CI and lane-runner references.
+
+## 0.333.1: consolidate PostgreSQL owned-lane integration test binaries (#771)
+
+**No action** required for callers, schemas, or existing snapshots.
+
+- `graphql-orm` (`0.333.1`) and `graphql-orm-macros` (`0.333.1`) keep the same
+  public Rust APIs, macro code generation, GraphQL SDL, catalogues, and runtime
+  behavior.
+- Eighteen `crates/graphql-orm/tests/` integration test binaries that run on
+  PostgreSQL in the owned lanes are consolidated into four themed harnesses
+  (`postgres_rls_contracts`, `postgres_legacy_write_contracts`,
+  `postgres_legacy_policy_subscriptions`, and
+  `postgres_legacy_schema_relations`) with identical test coverage and updated
+  CI, release, and lane-runner references.
 
 ## 0.333.0: take SQLite write locks immediately in managed search and journal upgrades (#1554)
 

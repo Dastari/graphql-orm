@@ -318,6 +318,45 @@ fn rejects_operations_beyond_the_expanded_size_limit() {
 }
 
 #[test]
+fn rejects_fragments_that_take_too_long_to_plan() {
+    let objects = (0..150)
+        .map(|index| format!("type Item{index} implements Item {{ id: ID! related: Item }} "))
+        .collect::<String>();
+    let sdl =
+        format!("type Query {{ item: Item }} interface Item {{ id: ID! related: Item }} {objects}");
+    let router = Router::start_with(&[&sdl], r#"{"data":{}}"#.to_owned(), None, json!({}));
+    let query = |doublings: usize, overlapping: usize| {
+        let fragments = (1..=doublings)
+            .map(|index| {
+                format!(
+                    "fragment F{index} on Item {{ ...F{0} ...F{0} }} ",
+                    index - 1
+                )
+            })
+            .collect::<String>();
+        let selected = (0..overlapping).fold("id".to_owned(), |inner, _| {
+            format!("related {{ {inner} }} ... on Item0 {{ related {{ id }} }}")
+        });
+        format!(
+            "query($a: Boolean = true, $b: Boolean = true) {{ item {{ {selected} \
+             ... @include(if: $a) {{ ... on Item @include(if: $b) {{ \
+                 id ... on Item0 {{ ...F{doublings} }} }} }} }} }} \
+             fragment F0 on Item {{ related {{ related {{ related {{ id }} }} }} }} {fragments}"
+        )
+    };
+    router.assert_accepted("small", &query(1, 1), None);
+    // The first one copies a large fragment for every object type, and drops it again for all but
+    // one of them. The second one plans `related` for every object type at each level.
+    for query in [query(12, 0), query(0, 5)] {
+        router.assert_operation_refused(
+            &query,
+            "GraphQL operation exceeds the size limit for expanded fragments",
+            "OPERATION_LIMIT_EXCEEDED",
+        );
+    }
+}
+
+#[test]
 fn rejects_operations_beyond_the_other_document_limits() {
     let router = Router::start(HELLO.to_owned(), None);
     router.assert_operation_refused(

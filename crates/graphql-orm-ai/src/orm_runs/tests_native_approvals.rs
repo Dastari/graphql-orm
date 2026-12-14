@@ -66,6 +66,7 @@ pub(super) async fn native_budget(fixture: &Fixture, lease: &AiRunLease) -> Uuid
 pub(super) fn native_call(budget: Uuid, risk: &str) -> PreparedToolCallStart {
     let id = Uuid::new_v4();
     PreparedToolCallStart {
+        awaits_approval: false,
         id,
         provider_call_key: id.to_string(),
         provider_call_id: id.to_string(),
@@ -370,6 +371,14 @@ async fn native_later_mutation_records_closed_control_without_approval_or_execut
         "prepared"
     );
     assert_eq!(renewed.state(), AiRunState::Running);
+    // Neither the prepared nor the blocked action ran, so the run keeps its
+    // proof that nothing was changed.
+    assert_eq!(
+        run_record(&fixture, lease.run_id())
+            .await
+            .effect_free_generation,
+        Some(lease.lease_generation())
+    );
 }
 
 fn native_approval_request(fixture: &Fixture, id: AiToolCallId) -> PreparedApprovalRequest {
@@ -550,6 +559,74 @@ async fn native_pending_action_blocks_success_and_abandons_on_failed_owner() {
             .load_prepared_native_approval(prepared.lease(), prepared.tool_call_id())
             .await
             .is_err()
+    );
+}
+
+/// A prepared action belongs to the attempt that prepared it. Left behind by a
+/// retry, it would refuse every later write and the success of the run.
+#[tokio::test]
+async fn a_retry_abandons_the_prepared_action_of_its_attempt() {
+    let fixture = fixture().await;
+    seed_queued(&fixture).await;
+    let mut lease = None;
+    let mut prepared_calls = Vec::new();
+    for _ in 0..2 {
+        let claimed = fixture
+            .service
+            .claim_next("native-worker")
+            .await
+            .unwrap()
+            .unwrap();
+        let running = fixture.service.start(&claimed).await.unwrap();
+        let budget = native_budget(&fixture, &running).await;
+        let prepared = fixture
+            .service
+            .prepare_native_approval(
+                &running,
+                native_call(budget, "consequential"),
+                native_candidate(),
+            )
+            .await
+            .expect("no earlier attempt holds a prepared action");
+        fixture
+            .service
+            .schedule_retry(prepared.lease(), Duration::ZERO, "provider_unavailable")
+            .await
+            .unwrap();
+        prepared_calls.push(prepared.tool_call_id().0);
+        lease = Some(running);
+    }
+    for id in prepared_calls {
+        let candidate = AiNativeApprovalCandidateRecord::find_by_id(&fixture.database, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        let call = AiToolCallRecord::find_by_id(&fixture.database, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        let step = AiRunStepRecord::find_by_id(&fixture.database, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(candidate.state, "abandoned");
+        assert_eq!(
+            (call.state.as_str(), step.state.as_str()),
+            ("cancelled", "cancelled")
+        );
+    }
+    let claimed = fixture
+        .service
+        .claim_next("native-worker")
+        .await
+        .unwrap()
+        .unwrap();
+    let last = fixture.service.start(&claimed).await.unwrap();
+    let success = AiRunCompletion::new(AiRunState::Completed, "done", None, None).unwrap();
+    fixture.service.finish(&last, success).await.unwrap();
+    assert_eq!(
+        run_record(&fixture, lease.unwrap().run_id()).await.state,
+        "completed"
     );
 }
 

@@ -3,7 +3,7 @@ title: graphql-orm-router configuration reference
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -540,6 +540,7 @@ a maximum:
 | Growth once fragments and object types are expanded: selections, directives and argument values, with long names and strings counted by length | 80,000 above the size written | 160 for each field of a `maxFields` above 500, up to 200,000 | The selected operation, and all fragments together without object types |
 | Comparisons between overlapping selections | 250,000 above the size written | 500 for each field of a `maxFields` above 500, up to 500,000 | Every operation and fragment |
 | Steps to copy fragments on interfaces and unions for their object types, and to compare and merge the copies of each field while planning | 50,000,000 | 100,000 for each field of a `maxFields` above 500, up to 150,000,000 | The selected operation |
+| Estimated memory to copy fragments on interfaces and unions, and estimated memory to plan the response | 250 MB for each of the two | Fixed | The selected operation |
 | Times one field can be merged in one place of the response | 1,000 | Fixed | The selected operation, as it is after identical selections were merged |
 | Ways through the subgraph requests of a mutation | 500,000 | Fixed | The selected operation, just before planning |
 | Object types of the interface and union fragments around each field, added up | 500,000 | Fixed | The selected operation, just before planning |
@@ -550,8 +551,8 @@ a maximum:
 
 Lowering `maxFields` or `maxDepth` does not lower these limits, and neither does
 raising `maxFields` to 500 or `maxDepth` to 256 raise them. The limits on growth,
-comparisons and copies estimate the work an operation takes; they do not measure it
-exactly.
+copies and comparisons estimate the work or memory an operation takes; they do
+not measure it exactly.
 
 - **Growth.** A document is never refused for the size it was written with. A
   fragment or field on an interface or union counts once for each object type
@@ -570,11 +571,7 @@ exactly.
   for everything in them, once more for each level. So do the copies of a
   mutation's root fields, and every field that is merged into the plan for the
   response, for each object type it can return. The refusal is the same as for
-  growth. In a search for the costliest operations that the default limits
-  accept, on graphs with up to 400 object types, the slowest one found took 0.43
-  seconds of processor time to prepare on the test machine, and 0.93 seconds with
-  a `maxFields` of 2,500. These are measurements and not a guarantee: they depend
-  on the hardware, and the search may have missed some.
+  growth.
 - **Mutations.** Hive runs the root fields of a mutation one after another, and
   each waits for the last subgraph requests of the field before. A field that
   needs two requests at the same time doubles the ways through all of them, one

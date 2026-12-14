@@ -3,12 +3,89 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.415.0
+
+**Action needed:** apply AI schema module `0.94.0`, one nullable column. There is
+no GraphQL or Rust API change. See the
+[migration guide](MIGRATION.md#04140-to-04150-retries-of-failed-runs-that-changed-something-1576).
+
+- **Fixed (#1576): a failed run is not retried after a call that may have changed
+  something.** The owner's retry (`retryAiRun`) of a failed run looked only at
+  the failure code, which describes the last turn. When an earlier turn had
+  completed a mutation, or had started one whose outcome is unknown, the new run
+  could apply it again. Such a retry is now refused with `retryRefusal:
+  "uncertain"`, whatever the code is. The same answer is in the `run_failed`
+  event. Runs that started no call, or only read-only ones, can be retried as
+  before, also after a rate limit and also on SQL Server.
+- **Action needed: schema migration `0.93.0` -> `0.94.0` (#1576).**
+  `graphql_orm_ai_runs` gains the nullable `effect_free_generation`. The run
+  records there, in the transaction that starts the call, that a call that is not
+  read-only was started. Runs that started before the upgrade have no such record
+  and are decided by their tool calls. On SQL Server, or when rows may be hidden,
+  those calls prove nothing, so the retry of such a failed run is refused.
+
+## Unreleased - 0.414.0
+
+No schema, GraphQL or Rust API change. Sessions that are stuck today are settled
+and purged by the next retention passes without a repair. See the
+[migration guide](MIGRATION.md#04130-to-04140-work-that-a-closed-or-retried-run-left-open-1559).
+
+- **Fixed (#1559): a retry closes what only its attempt could still use.**
+  `OrmAiRunService::schedule_retry` gave up the lease but left an open tool call
+  and its step open. When a later attempt succeeded, nothing closed them, and the
+  deleted session was never purged. The call and step now become
+  `recovery_required` in the same transaction: the outcome is unknown, so it is
+  recorded neither as a success nor as certainly not run. An unused approval
+  expires, an action that a native provider only prepared is abandoned, a parked
+  provider session goes to cleanup, and a subscription wait whose outcome was not
+  consumed closes. A prepared action left by a retry also refused every later
+  write and the success of the run. A step that cannot be read does not prevent
+  the retry: it is audited (`ai.run.retry.tool_step_missing`) and left to
+  retention.
+- **Fixed (#1559): retention settles what closed runs left open, also after a
+  success.** The settlement of 0.412.0 covered deleted sessions and runs that did
+  not complete. It now covers every closed run that no worker holds, which frees
+  the sessions that are stuck today. It also closes the open calls of closed runs
+  in active sessions, so that their payload expires. A run that is not closed
+  keeps everything.
+- **Fixed (#1559): active sessions settle hidden rows as deleted sessions do.**
+  An approval that was hidden when its call was closed, and became visible later,
+  blocked the expiry of raw payloads until the session was deleted. It now
+  expires. While a step, approval or prepared action may be hidden, retention
+  changes nothing and reports `raw_payload_purges_blocked`. It no longer fails
+  the session when the hidden step belongs to a call that completed normally.
+- **Fixed (#1559): an unused subscription wait no longer keeps its deleted
+  session.** When the owner cancelled a run, a restore closed it, or it failed
+  after the event of its wait had arrived but before the outcome was consumed,
+  retention waited for a use that could not happen any more. The same happened to
+  a wait that was still waiting when a restore closed its run. Such waits are now
+  deleted with the session. A wait that a worker still holds is kept until its
+  claim expires.
+- **Fixed (#1559): PostgreSQL's rounding no longer blocks the purge of expired
+  raw checkpoints.** PostgreSQL rounds the default `created_at` to the nearest
+  second while service times are cut off, so a checkpoint could be stored one
+  second after the end of its attempt. Exactly that second is now accepted on
+  PostgreSQL. Later times still block the phase, and SQLite is unchanged.
+- **Fixed (#1559): a parked approval wait no longer holds back the checkpoints of
+  other runs.** A closed run that still points at its `approval_wait_parked`
+  checkpoint keeps its own checkpoints in an active session, as intended. It also
+  blocked the whole phase, and so did a run that was still waiting. Now the other
+  runs of the session are purged first. `raw_checkpoint_purges_blocked` still
+  reports the closed run once nothing else is left to purge.
+- **Changed (#1559): a call that was closed while its approval was unused counts
+  as never started.** The approval is used and the call is started in one
+  transaction, so an unused approval proves that the call did not run. A cancelled
+  run can therefore be retried although an earlier attempt gave up such a call.
+  The rules of 0.412.0 still come first: if a row can be hidden when the owner
+  cancels or retries a started run, the retry is refused
+  (`owner_cancelled_effect_uncertain`). On SQL Server that is always so.
 
 ## Unreleased - 0.413.0
 
