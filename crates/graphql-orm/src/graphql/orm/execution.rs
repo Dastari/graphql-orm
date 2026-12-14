@@ -476,39 +476,55 @@ impl MigrationBackend for super::PostgresBackend {
 #[cfg(feature = "sqlite")]
 async fn ensure_sqlite_migration_history_table(pool: &sqlx::SqlitePool) -> crate::Result<()> {
     super::ensure_sql_write_allowed()?;
-    let mut transaction = pool.begin().await?;
-    ensure_sqlite_migration_history(&mut transaction).await?;
-    transaction.commit().await?;
-    Ok(())
+    // Reading the migration state must work while another connection writes, so the write lock
+    // is taken only when the table has to be created or upgraded.
+    let mut snapshot = pool.begin().await?;
+    let current = sqlite_migration_history(&mut snapshot).await;
+    snapshot.rollback().await?;
+    if !current?.needs_change() {
+        return Ok(());
+    }
+    let mut lease = super::sqlite_write_lease::SqliteWriteLease::acquire(pool).await?;
+    let mut transaction = lease.begin().await?;
+    let result = ensure_sqlite_migration_history(&mut transaction).await;
+    let (result, clean) = super::sqlite_write_lease::finish_sqlx_transaction(
+        transaction,
+        result,
+        std::convert::identity,
+    )
+    .await;
+    lease.finish(clean).await;
+    result
 }
 
+/// The validated columns of the migration history table, or `None` when it does not exist.
 #[cfg(feature = "sqlite")]
-async fn ensure_sqlite_migration_history(
+struct SqliteMigrationHistory(Option<HashSet<String>>);
+
+#[cfg(feature = "sqlite")]
+impl SqliteMigrationHistory {
+    fn needs_change(&self) -> bool {
+        self.0.as_ref().is_none_or(|columns| {
+            !columns.contains("description")
+                || MIGRATION_METADATA_COLUMNS
+                    .iter()
+                    .any(|(column, _)| !columns.contains(*column))
+        })
+    }
+}
+
+/// Read and validate the migration history table without changing it.
+#[cfg(feature = "sqlite")]
+async fn sqlite_migration_history(
     connection: &mut sqlx::SqliteConnection,
-) -> crate::Result<()> {
+) -> crate::Result<SqliteMigrationHistory> {
     let exists: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?")
             .bind(MIGRATION_HISTORY_TABLE)
             .fetch_one(&mut *connection)
             .await?;
     if exists == 0 {
-        sqlx::query(&format!(
-            "CREATE TABLE IF NOT EXISTS {} (
-            version TEXT PRIMARY KEY,
-            description TEXT NOT NULL,
-            applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            backend TEXT,
-            graphql_orm_version TEXT,
-            source_schema_hash TEXT,
-            target_schema_hash TEXT,
-            plan_hash TEXT,
-            policy TEXT
-        )",
-            MIGRATION_HISTORY_TABLE
-        ))
-        .execute(&mut *connection)
-        .await?;
-        return Ok(());
+        return Ok(SqliteMigrationHistory(None));
     }
 
     let rows = sqlx::query(&format!("PRAGMA table_info({})", MIGRATION_HISTORY_TABLE))
@@ -604,7 +620,35 @@ async fn ensure_sqlite_migration_history(
                 "current-format rows contain an invalid description",
             ));
         }
-    } else {
+    }
+    Ok(SqliteMigrationHistory(Some(columns.into_keys().collect())))
+}
+
+#[cfg(feature = "sqlite")]
+async fn ensure_sqlite_migration_history(
+    connection: &mut sqlx::SqliteConnection,
+) -> crate::Result<()> {
+    let Some(mut columns) = sqlite_migration_history(&mut *connection).await?.0 else {
+        sqlx::query(&format!(
+            "CREATE TABLE IF NOT EXISTS {} (
+            version TEXT PRIMARY KEY,
+            description TEXT NOT NULL,
+            applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            backend TEXT,
+            graphql_orm_version TEXT,
+            source_schema_hash TEXT,
+            target_schema_hash TEXT,
+            plan_hash TEXT,
+            policy TEXT
+        )",
+            MIGRATION_HISTORY_TABLE
+        ))
+        .execute(&mut *connection)
+        .await?;
+        return Ok(());
+    };
+
+    if !columns.contains("description") {
         let upgrade_table = "__graphql_orm_migrations_legacy_upgrade";
         sqlx::query(&format!(
             "CREATE TABLE {} (
@@ -625,7 +669,7 @@ async fn ensure_sqlite_migration_history(
         let metadata_select = MIGRATION_METADATA_COLUMNS
             .iter()
             .map(|(name, _)| {
-                if columns.contains_key(*name) {
+                if columns.contains(*name) {
                     (*name).to_string()
                 } else {
                     "NULL".to_string()
@@ -653,12 +697,12 @@ async fn ensure_sqlite_migration_history(
         columns.extend(
             MIGRATION_METADATA_COLUMNS
                 .iter()
-                .map(|(name, sql_type)| ((*name).to_string(), ((*sql_type).to_string(), false, 0))),
+                .map(|(name, _)| (*name).to_string()),
         );
     }
 
     for (column, sql_type) in MIGRATION_METADATA_COLUMNS {
-        if !columns.contains_key(column) {
+        if !columns.contains(column) {
             sqlx::query(&format!(
                 "ALTER TABLE {} ADD COLUMN {} {}",
                 MIGRATION_HISTORY_TABLE, column, sql_type
@@ -926,35 +970,6 @@ async fn diagnose_unowned_sqlite_rewrite_tables(pool: &sqlx::SqlitePool) -> crat
     Ok(())
 }
 
-// Own the lease so cancellation can mark its connection for discard. Successful
-// restoration disarms the guard synchronously, retaining single-connection memory DBs.
-#[cfg(feature = "sqlite")]
-struct SqliteMigrationConnection {
-    connection: sqlx::pool::PoolConnection<sqlx::Sqlite>,
-    close_if_unrestored: bool,
-}
-#[cfg(feature = "sqlite")]
-impl std::ops::Deref for SqliteMigrationConnection {
-    type Target = sqlx::SqliteConnection;
-    fn deref(&self) -> &Self::Target {
-        &self.connection
-    }
-}
-#[cfg(feature = "sqlite")]
-impl std::ops::DerefMut for SqliteMigrationConnection {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.connection
-    }
-}
-#[cfg(feature = "sqlite")]
-impl Drop for SqliteMigrationConnection {
-    fn drop(&mut self) {
-        if self.close_if_unrestored {
-            self.connection.close_on_drop();
-        }
-    }
-}
-
 #[cfg(feature = "sqlite")]
 struct OwnedSqliteApplication<'a> {
     plan: &'a OwnedPlannedMigration,
@@ -974,8 +989,6 @@ async fn apply_sqlite_migration_statements_transactionally<S>(
 where
     S: AsRef<str>,
 {
-    use sqlx::Connection;
-
     super::ensure_sql_write_allowed()?;
 
     // Runtime preparation only diagnoses unproven rewrite tables; live-DDL
@@ -988,10 +1001,7 @@ where
         .and_then(|application| application.keeper_options);
     let owned = owned.map(|application| application.plan);
     let text_key_plan = owned.filter(|plan| plan.sqlite_text_primary_key_table().is_some());
-    let mut conn = SqliteMigrationConnection {
-        connection: pool.acquire().await?,
-        close_if_unrestored: false,
-    };
+    let mut lease = super::sqlite_write_lease::SqliteWriteLease::acquire(pool).await?;
     // A caller can replace a pool's connection options. Prove keeper
     // coverage after acquiring the lease, using the original options identity.
     if text_key_plan.is_some()
@@ -1001,7 +1011,7 @@ where
         // SQLite reports an empty filename for memory and temporary databases.
         // Discarding their last connection after cancellation would erase them.
         let databases: Vec<(i64, String, String)> = sqlx::query_as("PRAGMA database_list")
-            .fetch_all(&mut *conn)
+            .fetch_all(lease.connection_mut())
             .await?;
         if !databases
             .iter()
@@ -1017,7 +1027,7 @@ where
         // Check the rebuild lease before FK suspension. The host must fence
         // journal-mode changes by other connections through migration cleanup.
         let journal: String = sqlx::query_scalar("PRAGMA main.journal_mode")
-            .fetch_one(&mut *conn)
+            .fetch_one(lease.connection_mut())
             .await?;
         if journal.eq_ignore_ascii_case("off") {
             return Err(sqlx::Error::Protocol(
@@ -1036,26 +1046,19 @@ where
 
     let restore_foreign_keys: i64 = if live_unique {
         sqlx::query_scalar("PRAGMA foreign_keys")
-            .fetch_one(&mut *conn)
+            .fetch_one(lease.connection_mut())
             .await?
     } else {
         1
     };
 
+    // From here on the lease restores enforcement before the connection is available again,
+    // also when another writer holds the lock past the busy timeout.
     if suspend_foreign_keys {
-        if owned.is_some() || live_unique {
-            conn.close_if_unrestored = true;
-        }
-        sqlx::query("PRAGMA foreign_keys = OFF")
-            .execute(&mut *conn)
-            .await?;
+        lease.suspend_foreign_keys(restore_foreign_keys).await?;
     }
 
-    let mut tx = if owned.is_some() {
-        conn.begin_with("BEGIN IMMEDIATE").await?
-    } else {
-        conn.begin().await?
-    };
+    let mut tx = lease.begin().await?;
     let migration_result = async {
         if let Some(plan) = owned {
             let current = super::migrations::introspect_owned_sqlite_connection(&mut tx).await?;
@@ -1221,29 +1224,15 @@ where
     }
     .await;
 
-    let final_result = match migration_result {
-        Ok(report) => tx.commit().await.map(|_| report).map_err(Into::into),
-        Err(error) => {
-            let _ = tx.rollback().await;
-            Err(error)
-        }
-    };
-
-    if suspend_foreign_keys {
-        sqlx::query(&format!("PRAGMA foreign_keys = {restore_foreign_keys}"))
-            .execute(&mut *conn)
-            .await?;
-        if owned.is_some() || live_unique {
-            let enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
-                .fetch_one(&mut *conn)
-                .await?;
-            if enabled != restore_foreign_keys {
-                return Err(
-                    sqlx::Error::Protocol("SQLite FK enforcement was not restored".into()).into(),
-                );
-            }
-        }
-        conn.close_if_unrestored = false;
+    let (final_result, clean) = super::sqlite_write_lease::finish_sqlx_transaction(
+        tx,
+        migration_result,
+        RuntimeMigrationError::from,
+    )
+    .await;
+    let restored = lease.finish(clean).await;
+    if suspend_foreign_keys && !restored && final_result.is_ok() {
+        return Err(sqlx::Error::Protocol("SQLite FK enforcement was not restored".into()).into());
     }
 
     final_result
@@ -1892,7 +1881,7 @@ pub(super) async fn validate_owned_postgres_plan(
 
 #[cfg(all(test, feature = "sqlite"))]
 mod sqlite_migration_connection_tests {
-    use super::SqliteMigrationConnection;
+    use super::super::sqlite_write_lease::SqliteWriteLease;
 
     #[tokio::test]
     async fn scoped_history_insert_aborts_conflicts_instead_of_replacing_or_ignoring() {
@@ -1982,16 +1971,9 @@ mod sqlite_migration_connection_tests {
         let (staged_tx, staged_rx) = tokio::sync::oneshot::channel();
         let task_pool = pool.clone();
         let task = tokio::spawn(async move {
-            let mut guard = SqliteMigrationConnection {
-                connection: task_pool.acquire().await.unwrap(),
-                close_if_unrestored: true,
-            };
-            sqlx::query("PRAGMA foreign_keys = OFF")
-                .execute(&mut *guard)
-                .await
-                .unwrap();
-            use sqlx::Connection;
-            let mut tx = guard.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            let mut lease = SqliteWriteLease::acquire(&task_pool).await.unwrap();
+            lease.suspend_foreign_keys(1).await.unwrap();
+            let mut tx = lease.begin().await.unwrap();
             sqlx::query("CREATE TABLE in_flight (value TEXT)")
                 .execute(&mut *tx)
                 .await
@@ -2012,7 +1994,7 @@ mod sqlite_migration_connection_tests {
             .unwrap();
         assert_eq!(
             enabled, 1,
-            "canceled suspended connections must be discarded"
+            "a canceled migration must not leave enforcement off in the pool"
         );
         assert_eq!(
             sqlx::query_as::<_, (String, String)>(

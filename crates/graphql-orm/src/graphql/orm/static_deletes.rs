@@ -1,5 +1,5 @@
 //! Explicit, bounded GraphQL dependent deletes for generated static entities.
-use super::core::WriteTransaction;
+use super::core::{WriteEnd, WriteTransaction};
 use super::*;
 use crate::async_graphql::{Context, Error, Result};
 use futures::future::BoxFuture;
@@ -59,6 +59,15 @@ pub trait StaticDeleteBackend: TransactionBackend {
     ) -> BoxFuture<'a, crate::Result<OwnedSchemaModel>> {
         Self::dependencies(tx, ownership)
     }
+
+    /// [`Self::dependencies_for_entities`] on a leased write transaction. Only a backend whose
+    /// `WriteBackend::begin_leased_write` begins one implements this.
+    fn dependencies_on_leased_write<'a>(
+        _write: &'a mut super::sqlite_write_lease::BackendOwnedWrite,
+        _ownership: &'a ManagedTableSet,
+    ) -> BoxFuture<'a, crate::Result<OwnedSchemaModel>> {
+        Box::pin(async { Err(super::sqlite_write_lease::leased_write_unsupported()) })
+    }
 }
 #[cfg(feature = "sqlite")]
 fn sqlite_affinity(declared: &str, strict: bool) -> &'static str {
@@ -85,99 +94,108 @@ fn sqlite_affinity(declared: &str, strict: bool) -> &'static str {
     }
 }
 #[cfg(feature = "sqlite")]
+async fn sqlite_dependencies(
+    connection: &mut sqlx::SqliteConnection,
+    ownership: &ManagedTableSet,
+) -> crate::Result<OwnedSchemaModel> {
+    let temporary: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_temp_master WHERE type='table'")
+            .fetch_all(&mut *connection)
+            .await?;
+    if temporary.iter().any(|name| {
+        ownership
+            .tables()
+            .any(|owned| owned.eq_ignore_ascii_case(name))
+    }) {
+        return Err(sqlx::Error::Protocol("Dependent delete refused".into()));
+    }
+    // A database trigger can introduce referencers inside DELETE,
+    // after the ORM's last check and before the physical FK action.
+    let triggered:Vec<String>=sqlx::query_scalar("SELECT tbl_name FROM sqlite_master WHERE type='trigger' UNION ALL SELECT tbl_name FROM sqlite_temp_master WHERE type='trigger'").fetch_all(&mut *connection).await?;
+    if triggered.iter().any(|name| {
+        ownership
+            .tables()
+            .any(|owned| owned.eq_ignore_ascii_case(name))
+    }) {
+        return Err(sqlx::Error::Protocol("Dependent delete refused".into()));
+    }
+    super::owned_foreign_keys::validate_sqlite(&mut *connection, ownership)
+        .await
+        .map_err(|_| sqlx::Error::Protocol("Dependent delete refused".into()))?;
+    let physical =
+        super::migrations::introspect_owned_sqlite_connection_with_internal(&mut *connection, true)
+            .await?;
+    let mut affinities = BTreeMap::new();
+    for table in ownership.tables() {
+        let ddl: Option<String> =
+            sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type='table' AND name=?")
+                .bind(table)
+                .fetch_optional(&mut *connection)
+                .await?
+                .flatten();
+        let Some(ddl) = ddl else {
+            return Err(sqlx::Error::Protocol("Dependent delete refused".into()));
+        };
+        // table_xinfo omits collations. Conservatively refuse any
+        // explicit COLLATE token in the table SQL, including quoted
+        // identifiers/comments: parsing a subset must never miss one.
+        if ddl
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|token| token.eq_ignore_ascii_case("COLLATE"))
+        {
+            return Err(sqlx::Error::Protocol("Dependent delete refused".into()));
+        }
+        let strict: i64 = sqlx::query_scalar(
+            "SELECT strict FROM pragma_table_list() WHERE schema='main' AND name=?",
+        )
+        .bind(table)
+        .fetch_one(&mut *connection)
+        .await?;
+        let columns: Vec<(String, String)> =
+            sqlx::query_as("SELECT name, type FROM pragma_table_xinfo(?)")
+                .bind(table)
+                .fetch_all(&mut *connection)
+                .await?;
+        for (column, declared) in columns {
+            affinities.insert(
+                (table.to_owned(), column),
+                sqlite_affinity(&declared, strict != 0),
+            );
+        }
+    }
+    for source in &physical.tables {
+        for fk in &source.foreign_keys {
+            if ownership.tables().any(|target| target == fk.target_table) {
+                for pair in &fk.column_pairs {
+                    let parent =
+                        affinities.get(&(fk.target_table.clone(), pair.target_column.clone()));
+                    let child =
+                        affinities.get(&(source.table_name.clone(), pair.source_column.clone()));
+                    if parent.is_none() || child.is_none() || parent != child {
+                        return Err(sqlx::Error::Protocol("Dependent delete refused".into()));
+                    }
+                }
+            }
+        }
+    }
+    Ok(physical)
+}
+#[cfg(feature = "sqlite")]
 impl StaticDeleteBackend for SqliteBackend {
     fn dependencies<'a>(
         tx: &'a mut Self::Transaction<'_>,
         ownership: &'a ManagedTableSet,
     ) -> BoxFuture<'a, crate::Result<OwnedSchemaModel>> {
-        Box::pin(async move {
-            let temporary: Vec<String> =
-                sqlx::query_scalar("SELECT name FROM sqlite_temp_master WHERE type='table'")
-                    .fetch_all(tx.as_mut())
-                    .await?;
-            if temporary.iter().any(|name| {
-                ownership
-                    .tables()
-                    .any(|owned| owned.eq_ignore_ascii_case(name))
-            }) {
-                return Err(sqlx::Error::Protocol("Dependent delete refused".into()));
-            }
-            // A database trigger can introduce referencers inside DELETE,
-            // after the ORM's last check and before the physical FK action.
-            let triggered:Vec<String>=sqlx::query_scalar("SELECT tbl_name FROM sqlite_master WHERE type='trigger' UNION ALL SELECT tbl_name FROM sqlite_temp_master WHERE type='trigger'").fetch_all(tx.as_mut()).await?;
-            if triggered.iter().any(|name| {
-                ownership
-                    .tables()
-                    .any(|owned| owned.eq_ignore_ascii_case(name))
-            }) {
-                return Err(sqlx::Error::Protocol("Dependent delete refused".into()));
-            }
-            super::owned_foreign_keys::validate_sqlite(tx.as_mut(), ownership)
-                .await
-                .map_err(|_| sqlx::Error::Protocol("Dependent delete refused".into()))?;
-            let physical = super::migrations::introspect_owned_sqlite_connection_with_internal(
-                tx.as_mut(),
-                true,
-            )
-            .await?;
-            let mut affinities = BTreeMap::new();
-            for table in ownership.tables() {
-                let ddl: Option<String> = sqlx::query_scalar(
-                    "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
-                )
-                .bind(table)
-                .fetch_optional(tx.as_mut())
-                .await?
-                .flatten();
-                let Some(ddl) = ddl else {
-                    return Err(sqlx::Error::Protocol("Dependent delete refused".into()));
-                };
-                // table_xinfo omits collations. Conservatively refuse any
-                // explicit COLLATE token in the table SQL, including quoted
-                // identifiers/comments: parsing a subset must never miss one.
-                if ddl
-                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                    .any(|token| token.eq_ignore_ascii_case("COLLATE"))
-                {
-                    return Err(sqlx::Error::Protocol("Dependent delete refused".into()));
-                }
-                let strict: i64 = sqlx::query_scalar(
-                    "SELECT strict FROM pragma_table_list() WHERE schema='main' AND name=?",
-                )
-                .bind(table)
-                .fetch_one(tx.as_mut())
-                .await?;
-                let columns: Vec<(String, String)> =
-                    sqlx::query_as("SELECT name, type FROM pragma_table_xinfo(?)")
-                        .bind(table)
-                        .fetch_all(tx.as_mut())
-                        .await?;
-                for (column, declared) in columns {
-                    affinities.insert(
-                        (table.to_owned(), column),
-                        sqlite_affinity(&declared, strict != 0),
-                    );
-                }
-            }
-            for source in &physical.tables {
-                for fk in &source.foreign_keys {
-                    if ownership.tables().any(|target| target == fk.target_table) {
-                        for pair in &fk.column_pairs {
-                            let parent = affinities
-                                .get(&(fk.target_table.clone(), pair.target_column.clone()));
-                            let child = affinities
-                                .get(&(source.table_name.clone(), pair.source_column.clone()));
-                            if parent.is_none() || child.is_none() || parent != child {
-                                return Err(sqlx::Error::Protocol(
-                                    "Dependent delete refused".into(),
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(physical)
-        })
+        Box::pin(sqlite_dependencies(tx.as_mut(), ownership))
+    }
+
+    fn dependencies_on_leased_write<'a>(
+        write: &'a mut super::sqlite_write_lease::BackendOwnedWrite,
+        ownership: &'a ManagedTableSet,
+    ) -> BoxFuture<'a, crate::Result<OwnedSchemaModel>> {
+        Box::pin(
+            async move { sqlite_dependencies(write.sqlite.connection().await?, ownership).await },
+        )
     }
 }
 // The PostgreSQL gate runs inside the caller's write transaction. Its catalog
@@ -762,366 +780,383 @@ impl<B: StaticDeleteBackend> StaticDependentDeletes<B> {
         let mut tx = MutationContext::<B>::begin(db, TransactionMode::StateMachine)
             .await
             .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
-        attach_transient(&mut tx)?;
-        let declarations = self.entities.keys().copied().collect::<Vec<_>>();
-        let ownership = static_delete_ownership::<B>(&declarations).map_err(|_| refusal())?;
-        let physical = dependencies_for_context::<B>(&mut tx, &ownership, &declarations)
-            .await
-            .map_err(|_| refusal())?;
-        if !self.entities.keys().all(|name| {
-            physical
-                .tables
-                .iter()
-                .any(|table| table.table_name == *name)
-        }) {
-            return Err(refusal());
-        }
-        match &mut tx.tx {
-            WriteTransaction::Borrowed(tx) => {
-                B::apply_auth_context_to_write_transaction(tx, auth).await
-            }
-            WriteTransaction::Owned(tx) => {
-                B::apply_auth_context_to_write_transaction(tx, auth).await
-            }
-        }
-        .map_err(|_| refusal())?;
-        let root = self.entities.get(table).ok_or_else(refusal)?;
-        root.ensure_rls_context(ctx)?;
-        let root_key = declared_column_sql(B::DIALECT, root.metadata().primary_key);
-        let mut rows = root.select(&mut tx, &root_key, key, 2).await?;
-        if rows.is_empty() {
-            return Ok((Some(StaticRejection::not_found()), Vec::new()));
-        }
-        if rows.len() != 1 {
-            return Err(refusal());
-        }
-        struct Node {
-            table: String,
-            row: StaticDeleteRow,
-            depth: usize,
-        }
-        let mut nodes = vec![Node {
-            table: table.to_owned(),
-            row: rows.remove(0),
-            depth: 0,
-        }];
-        let mut edges = BTreeSet::<(usize, usize)>::new();
-        let identity =
-            |table: &str, row: &StaticDeleteRow| (table.to_owned(), format!("{:?}", row.key));
-        let mut known = BTreeMap::from([(identity(table, &nodes[0].row), 0usize)]);
-        let mut null_index = BTreeMap::<(String, String), usize>::new();
-        let mut nulls = Vec::<(String, StaticDeleteRow, Vec<String>)>::new();
-        let mut index = 0;
-        while index < nodes.len() {
-            let node_table = nodes[index].table.clone();
-            let depth = nodes[index].depth + 1;
-            let source_key = nodes[index].row.key.clone();
-            let target = self
-                .entities
-                .get(node_table.as_str())
-                .ok_or_else(refusal)?
-                .metadata();
-            for source in &physical.tables {
-                for fk in source
-                    .foreign_keys
+        let deleted = async {
+            attach_transient(&mut tx)?;
+            let declarations = self.entities.keys().copied().collect::<Vec<_>>();
+            let ownership = static_delete_ownership::<B>(&declarations).map_err(|_| refusal())?;
+            let physical = dependencies_for_context::<B>(&mut tx, &ownership, &declarations)
+                .await
+                .map_err(|_| refusal())?;
+            if !self.entities.keys().all(|name| {
+                physical
+                    .tables
                     .iter()
-                    .filter(|fk| fk.target_table == node_table)
-                {
-                    let adapter = self
-                        .entities
-                        .get(source.table_name.as_str())
-                        .ok_or_else(refusal)?;
-                    // Every dependent the delete reads or writes needs the same
-                    // request authorization as the root.
-                    adapter.ensure_rls_context(ctx)?;
-                    let metadata = adapter.metadata();
-                    if fk.column_pairs.len() != 1
-                        || metadata.primary_keys.len() != 1
-                        || target.primary_keys.len() != 1
-                    {
-                        return Err(refusal());
-                    }
-                    let pair = &fk.column_pairs[0];
-                    if pair.target_column != target.primary_key
-                        || !metadata.relations.iter().any(|r| {
-                            r.emit_foreign_key
-                                && !r.is_multiple
-                                && r.target_type == target.entity_name
-                                && r.source_columns == [pair.source_column.as_str()]
-                                && r.target_columns == [pair.target_column.as_str()]
-                                && r.on_delete == fk.on_delete
-                        })
-                    {
-                        return Err(refusal());
-                    }
-                    let source_column = physical_column_sql(B::DIALECT, &pair.source_column);
-                    let found = adapter
-                        .select(
-                            &mut tx,
-                            &source_column,
-                            source_key.clone(),
-                            self.limits.max_rows() + 1,
-                        )
-                        .await
-                        .map_err(|_| refusal())?;
-                    if !found.is_empty() && depth > self.limits.max_depth() {
-                        return Err(refusal());
-                    }
-                    for row in found {
-                        match fk.on_delete {
-                            DeletePolicy::Restrict => return Err(refusal()),
-                            DeletePolicy::Cascade => {
-                                let id = identity(&source.table_name, &row);
-                                let child = if let Some(existing) = known.get(&id) {
-                                    *existing
-                                } else {
-                                    nodes.push(Node {
-                                        table: source.table_name.clone(),
-                                        row,
-                                        depth,
-                                    });
-                                    known.insert(id, nodes.len() - 1);
-                                    nodes.len() - 1
-                                };
-                                edges.insert((child, index));
-                            }
-                            DeletePolicy::SetNull => {
-                                let id = identity(&source.table_name, &row);
-                                if let Some(existing) = null_index.get(&id) {
-                                    let fields = &mut nulls[*existing].2;
-                                    if !fields.contains(&pair.source_column) {
-                                        fields.push(pair.source_column.clone());
-                                    }
-                                } else {
-                                    null_index.insert(id, nulls.len());
-                                    nulls.push((
-                                        source.table_name.clone(),
-                                        row,
-                                        vec![pair.source_column.clone()],
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    if nodes.len() - 1 > self.limits.max_rows()
-                        || nulls.len() > self.limits.max_rows()
-                    {
-                        return Err(refusal());
-                    }
-                }
+                    .any(|table| table.table_name == *name)
+            }) {
+                return Err(refusal());
             }
-            index += 1;
-        }
-        // Topological order; every cycle (including a self-edge) refuses.
-        let mut incoming = vec![0usize; nodes.len()];
-        for (_, parent) in &edges {
-            incoming[*parent] += 1;
-        }
-        let mut ready = (0..nodes.len())
-            .filter(|i| incoming[*i] == 0)
-            .collect::<BTreeSet<_>>();
-        let mut order = Vec::with_capacity(nodes.len());
-        while let Some(i) = ready.pop_first() {
-            order.push(i);
-            for (_, parent) in edges.range((i, 0)..=(i, usize::MAX)) {
-                incoming[*parent] -= 1;
-                if incoming[*parent] == 0 {
-                    ready.insert(*parent);
+            match &mut tx.tx {
+                WriteTransaction::Borrowed(tx) => {
+                    B::apply_auth_context_to_write_transaction(tx, auth).await
                 }
+                WriteTransaction::Owned(tx) => {
+                    B::apply_auth_context_to_write_transaction(tx, auth).await
+                }
+                // SQLite has no database-visible auth context.
+                WriteTransaction::Leased(_) => Ok(()),
             }
-        }
-        if order.len() != nodes.len() {
-            return Err(refusal());
-        }
-        nulls.retain(|(table, row, _)| !known.contains_key(&identity(table, row)));
-        if nodes.len() - 1 + nulls.len() > self.limits.max_rows() {
-            return Err(refusal());
-        }
-        if let Some(guard) = ctx.data_opt::<super::DependentDeleteGuard>() {
-            use super::DependentDeleteEffect;
-            // Walk the physical graph, including effects with zero current rows.
-            // Unknown tables, composite keys and unmodeled relations refuse.
-            let mut reachable = BTreeSet::from([table.to_owned()]);
-            let mut visited = BTreeSet::new();
-            let mut counts = BTreeMap::new();
-            while let Some(target) = reachable.pop_first() {
-                if !visited.insert(target.clone()) {
-                    continue;
-                }
-                let target_entity = self
+            .map_err(|_| refusal())?;
+            let root = self.entities.get(table).ok_or_else(refusal)?;
+            root.ensure_rls_context(ctx)?;
+            let root_key = declared_column_sql(B::DIALECT, root.metadata().primary_key);
+            let mut rows = root.select(&mut tx, &root_key, key, 2).await?;
+            if rows.is_empty() {
+                return Ok(WriteEnd::Rollback((
+                    Some(StaticRejection::not_found()),
+                    Vec::new(),
+                )));
+            }
+            if rows.len() != 1 {
+                return Err(refusal());
+            }
+            struct Node {
+                table: String,
+                row: StaticDeleteRow,
+                depth: usize,
+            }
+            let mut nodes = vec![Node {
+                table: table.to_owned(),
+                row: rows.remove(0),
+                depth: 0,
+            }];
+            let mut edges = BTreeSet::<(usize, usize)>::new();
+            let identity =
+                |table: &str, row: &StaticDeleteRow| (table.to_owned(), format!("{:?}", row.key));
+            let mut known = BTreeMap::from([(identity(table, &nodes[0].row), 0usize)]);
+            let mut null_index = BTreeMap::<(String, String), usize>::new();
+            let mut nulls = Vec::<(String, StaticDeleteRow, Vec<String>)>::new();
+            let mut index = 0;
+            while index < nodes.len() {
+                let node_table = nodes[index].table.clone();
+                let depth = nodes[index].depth + 1;
+                let source_key = nodes[index].row.key.clone();
+                let target = self
                     .entities
-                    .get(target.as_str())
+                    .get(node_table.as_str())
                     .ok_or_else(refusal)?
                     .metadata();
-                for adapter in self.entities.values() {
-                    if adapter.metadata().relations.iter().any(|relation| {
-                        !relation.is_multiple
-                            && !relation.emit_foreign_key
-                            && relation.target_type == target_entity.entity_name
-                            && relation.on_delete != DeletePolicy::Restrict
-                    }) {
-                        return Err(refusal()); // ORM-managed relation not provable on this path.
-                    }
-                }
                 for source in &physical.tables {
                     for fk in source
                         .foreign_keys
                         .iter()
-                        .filter(|fk| fk.target_table == target)
-                    {
-                        let metadata = self
-                            .entities
-                            .get(source.table_name.as_str())
-                            .ok_or_else(refusal)?
-                            .metadata();
-                        match fk.on_delete {
-                            DeletePolicy::Restrict => {}
-                            DeletePolicy::Cascade => {
-                                counts
-                                    .entry(DependentDeleteEffect::Delete(
-                                        metadata.entity_name.to_owned(),
-                                    ))
-                                    .or_insert(0usize);
-                                reachable.insert(source.table_name.clone());
-                            }
-                            DeletePolicy::SetNull => {
-                                for pair in &fk.column_pairs {
-                                    let field = metadata
-                                        .fields
-                                        .iter()
-                                        .find(|field| field.name == pair.source_column)
-                                        .ok_or_else(refusal)?;
-                                    counts
-                                        .entry(DependentDeleteEffect::SetNull(
-                                            metadata.entity_name.to_owned(),
-                                            field.api_name.to_owned(),
-                                        ))
-                                        .or_insert(0usize);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            for node in nodes.iter().skip(1) {
-                let entity = self.entities[node.table.as_str()].metadata().entity_name;
-                *counts
-                    .get_mut(&DependentDeleteEffect::Delete(entity.to_owned()))
-                    .ok_or_else(refusal)? += 1;
-            }
-            for (table, _, fields) in &nulls {
-                let metadata = self.entities[table.as_str()].metadata();
-                for column in fields {
-                    let field = metadata
-                        .fields
-                        .iter()
-                        .find(|field| field.name == column)
-                        .ok_or_else(refusal)?;
-                    *counts
-                        .get_mut(&DependentDeleteEffect::SetNull(
-                            metadata.entity_name.to_owned(),
-                            field.api_name.to_owned(),
-                        ))
-                        .ok_or_else(refusal)? += 1;
-                }
-            }
-            guard.check(root.metadata().entity_name, &counts)?;
-        }
-        let root_write = match root
-            .prepare(ctx, &mut tx, nodes[0].row.clone(), Vec::new(), expected)
-            .await?
-        {
-            StaticWriteResult::Ready(write) => write,
-            StaticWriteResult::Rejected(message) => return Ok((Some(message), Vec::new())),
-        };
-        let mut prepared = Vec::new();
-        for (table, row, fields) in nulls {
-            prepared.push((
-                None,
-                self.entities[table.as_str()]
-                    .prepare(ctx, &mut tx, row, fields, None)
-                    .await
-                    .map_err(|_| refusal())?
-                    .dependent()?,
-            ));
-        }
-        for i in order.into_iter().filter(|i| *i != 0) {
-            let n = &nodes[i];
-            prepared.push((
-                Some(i),
-                self.entities[n.table.as_str()]
-                    .prepare(
-                        ctx,
-                        &mut tx,
-                        n.row.clone(),
-                        Vec::new(),
-                        if i == 0 { expected } else { None },
-                    )
-                    .await
-                    .map_err(|_| refusal())?
-                    .dependent()?,
-            ));
-        }
-        prepared.push((Some(0), root_write));
-        // Compare the physical schema snapshot, not row data or
-        // catalogue OIDs. Full backend validation is mandatory on every read:
-        // the schema model alone cannot describe triggers, hidden FKs, RLS,
-        // shadowing, inheritance/rules or FK comparison semantics.
-        let mut notifications = Vec::new();
-        for (deletion, write) in prepared {
-            revalidate::<B>(&mut tx, &ownership, &declarations, &physical).await?;
-            // Hooks may create or re-link rows after discovery. Refuse instead
-            // of letting the physical FK action perform an unplanned write.
-            if let Some(i) = deletion {
-                let node = &nodes[i];
-                for source in &physical.tables {
-                    for fk in source
-                        .foreign_keys
-                        .iter()
-                        .filter(|fk| fk.target_table == node.table)
+                        .filter(|fk| fk.target_table == node_table)
                     {
                         let adapter = self
                             .entities
                             .get(source.table_name.as_str())
                             .ok_or_else(refusal)?;
-                        let source_column =
-                            physical_column_sql(B::DIALECT, &fk.column_pairs[0].source_column);
-                        if !adapter
-                            .select(&mut tx, &source_column, node.row.key.clone(), 1)
+                        // Every dependent the delete reads or writes needs the same
+                        // request authorization as the root.
+                        adapter.ensure_rls_context(ctx)?;
+                        let metadata = adapter.metadata();
+                        if fk.column_pairs.len() != 1
+                            || metadata.primary_keys.len() != 1
+                            || target.primary_keys.len() != 1
+                        {
+                            return Err(refusal());
+                        }
+                        let pair = &fk.column_pairs[0];
+                        if pair.target_column != target.primary_key
+                            || !metadata.relations.iter().any(|r| {
+                                r.emit_foreign_key
+                                    && !r.is_multiple
+                                    && r.target_type == target.entity_name
+                                    && r.source_columns == [pair.source_column.as_str()]
+                                    && r.target_columns == [pair.target_column.as_str()]
+                                    && r.on_delete == fk.on_delete
+                            })
+                        {
+                            return Err(refusal());
+                        }
+                        let source_column = physical_column_sql(B::DIALECT, &pair.source_column);
+                        let found = adapter
+                            .select(
+                                &mut tx,
+                                &source_column,
+                                source_key.clone(),
+                                self.limits.max_rows() + 1,
+                            )
                             .await
-                            .map_err(|_| refusal())?
-                            .is_empty()
+                            .map_err(|_| refusal())?;
+                        if !found.is_empty() && depth > self.limits.max_depth() {
+                            return Err(refusal());
+                        }
+                        for row in found {
+                            match fk.on_delete {
+                                DeletePolicy::Restrict => return Err(refusal()),
+                                DeletePolicy::Cascade => {
+                                    let id = identity(&source.table_name, &row);
+                                    let child = if let Some(existing) = known.get(&id) {
+                                        *existing
+                                    } else {
+                                        nodes.push(Node {
+                                            table: source.table_name.clone(),
+                                            row,
+                                            depth,
+                                        });
+                                        known.insert(id, nodes.len() - 1);
+                                        nodes.len() - 1
+                                    };
+                                    edges.insert((child, index));
+                                }
+                                DeletePolicy::SetNull => {
+                                    let id = identity(&source.table_name, &row);
+                                    if let Some(existing) = null_index.get(&id) {
+                                        let fields = &mut nulls[*existing].2;
+                                        if !fields.contains(&pair.source_column) {
+                                            fields.push(pair.source_column.clone());
+                                        }
+                                    } else {
+                                        null_index.insert(id, nulls.len());
+                                        nulls.push((
+                                            source.table_name.clone(),
+                                            row,
+                                            vec![pair.source_column.clone()],
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        if nodes.len() - 1 > self.limits.max_rows()
+                            || nulls.len() > self.limits.max_rows()
                         {
                             return Err(refusal());
                         }
                     }
                 }
+                index += 1;
             }
-            let outcome = if deletion == Some(0) {
-                write.apply(ctx, &mut tx).await?
-            } else {
-                write.apply(ctx, &mut tx).await.map_err(|_| refusal())?
-            };
-            let notification = match outcome {
-                StaticWriteResult::Ready(notification) => notification,
-                StaticWriteResult::Rejected(message) if deletion == Some(0) => {
-                    return Ok((Some(message), Vec::new()));
+            // Topological order; every cycle (including a self-edge) refuses.
+            let mut incoming = vec![0usize; nodes.len()];
+            for (_, parent) in &edges {
+                incoming[*parent] += 1;
+            }
+            let mut ready = (0..nodes.len())
+                .filter(|i| incoming[*i] == 0)
+                .collect::<BTreeSet<_>>();
+            let mut order = Vec::with_capacity(nodes.len());
+            while let Some(i) = ready.pop_first() {
+                order.push(i);
+                for (_, parent) in edges.range((i, 0)..=(i, usize::MAX)) {
+                    incoming[*parent] -= 1;
+                    if incoming[*parent] == 0 {
+                        ready.insert(*parent);
+                    }
                 }
-                StaticWriteResult::Rejected(_) => return Err(refusal()),
-            };
-            if let Some(notification) = notification {
-                notifications.push(notification);
             }
+            if order.len() != nodes.len() {
+                return Err(refusal());
+            }
+            nulls.retain(|(table, row, _)| !known.contains_key(&identity(table, row)));
+            if nodes.len() - 1 + nulls.len() > self.limits.max_rows() {
+                return Err(refusal());
+            }
+            if let Some(guard) = ctx.data_opt::<super::DependentDeleteGuard>() {
+                use super::DependentDeleteEffect;
+                // Walk the physical graph, including effects with zero current rows.
+                // Unknown tables, composite keys and unmodeled relations refuse.
+                let mut reachable = BTreeSet::from([table.to_owned()]);
+                let mut visited = BTreeSet::new();
+                let mut counts = BTreeMap::new();
+                while let Some(target) = reachable.pop_first() {
+                    if !visited.insert(target.clone()) {
+                        continue;
+                    }
+                    let target_entity = self
+                        .entities
+                        .get(target.as_str())
+                        .ok_or_else(refusal)?
+                        .metadata();
+                    for adapter in self.entities.values() {
+                        if adapter.metadata().relations.iter().any(|relation| {
+                            !relation.is_multiple
+                                && !relation.emit_foreign_key
+                                && relation.target_type == target_entity.entity_name
+                                && relation.on_delete != DeletePolicy::Restrict
+                        }) {
+                            return Err(refusal()); // ORM-managed relation not provable on this path.
+                        }
+                    }
+                    for source in &physical.tables {
+                        for fk in source
+                            .foreign_keys
+                            .iter()
+                            .filter(|fk| fk.target_table == target)
+                        {
+                            let metadata = self
+                                .entities
+                                .get(source.table_name.as_str())
+                                .ok_or_else(refusal)?
+                                .metadata();
+                            match fk.on_delete {
+                                DeletePolicy::Restrict => {}
+                                DeletePolicy::Cascade => {
+                                    counts
+                                        .entry(DependentDeleteEffect::Delete(
+                                            metadata.entity_name.to_owned(),
+                                        ))
+                                        .or_insert(0usize);
+                                    reachable.insert(source.table_name.clone());
+                                }
+                                DeletePolicy::SetNull => {
+                                    for pair in &fk.column_pairs {
+                                        let field = metadata
+                                            .fields
+                                            .iter()
+                                            .find(|field| field.name == pair.source_column)
+                                            .ok_or_else(refusal)?;
+                                        counts
+                                            .entry(DependentDeleteEffect::SetNull(
+                                                metadata.entity_name.to_owned(),
+                                                field.api_name.to_owned(),
+                                            ))
+                                            .or_insert(0usize);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                for node in nodes.iter().skip(1) {
+                    let entity = self.entities[node.table.as_str()].metadata().entity_name;
+                    *counts
+                        .get_mut(&DependentDeleteEffect::Delete(entity.to_owned()))
+                        .ok_or_else(refusal)? += 1;
+                }
+                for (table, _, fields) in &nulls {
+                    let metadata = self.entities[table.as_str()].metadata();
+                    for column in fields {
+                        let field = metadata
+                            .fields
+                            .iter()
+                            .find(|field| field.name == column)
+                            .ok_or_else(refusal)?;
+                        *counts
+                            .get_mut(&DependentDeleteEffect::SetNull(
+                                metadata.entity_name.to_owned(),
+                                field.api_name.to_owned(),
+                            ))
+                            .ok_or_else(refusal)? += 1;
+                    }
+                }
+                guard.check(root.metadata().entity_name, &counts)?;
+            }
+            let root_write = match root
+                .prepare(ctx, &mut tx, nodes[0].row.clone(), Vec::new(), expected)
+                .await?
+            {
+                StaticWriteResult::Ready(write) => write,
+                StaticWriteResult::Rejected(message) => {
+                    return Ok(WriteEnd::Rollback((Some(message), Vec::new())));
+                }
+            };
+            let mut prepared = Vec::new();
+            for (table, row, fields) in nulls {
+                prepared.push((
+                    None,
+                    self.entities[table.as_str()]
+                        .prepare(ctx, &mut tx, row, fields, None)
+                        .await
+                        .map_err(|_| refusal())?
+                        .dependent()?,
+                ));
+            }
+            for i in order.into_iter().filter(|i| *i != 0) {
+                let n = &nodes[i];
+                prepared.push((
+                    Some(i),
+                    self.entities[n.table.as_str()]
+                        .prepare(
+                            ctx,
+                            &mut tx,
+                            n.row.clone(),
+                            Vec::new(),
+                            if i == 0 { expected } else { None },
+                        )
+                        .await
+                        .map_err(|_| refusal())?
+                        .dependent()?,
+                ));
+            }
+            prepared.push((Some(0), root_write));
+            // Compare the physical schema snapshot, not row data or
+            // catalogue OIDs. Full backend validation is mandatory on every read:
+            // the schema model alone cannot describe triggers, hidden FKs, RLS,
+            // shadowing, inheritance/rules or FK comparison semantics.
+            let mut notifications = Vec::new();
+            for (deletion, write) in prepared {
+                revalidate::<B>(&mut tx, &ownership, &declarations, &physical).await?;
+                // Hooks may create or re-link rows after discovery. Refuse instead
+                // of letting the physical FK action perform an unplanned write.
+                if let Some(i) = deletion {
+                    let node = &nodes[i];
+                    for source in &physical.tables {
+                        for fk in source
+                            .foreign_keys
+                            .iter()
+                            .filter(|fk| fk.target_table == node.table)
+                        {
+                            let adapter = self
+                                .entities
+                                .get(source.table_name.as_str())
+                                .ok_or_else(refusal)?;
+                            let source_column =
+                                physical_column_sql(B::DIALECT, &fk.column_pairs[0].source_column);
+                            if !adapter
+                                .select(&mut tx, &source_column, node.row.key.clone(), 1)
+                                .await
+                                .map_err(|_| refusal())?
+                                .is_empty()
+                            {
+                                return Err(refusal());
+                            }
+                        }
+                    }
+                }
+                let outcome = if deletion == Some(0) {
+                    write.apply(ctx, &mut tx).await?
+                } else {
+                    write.apply(ctx, &mut tx).await.map_err(|_| refusal())?
+                };
+                let notification = match outcome {
+                    StaticWriteResult::Ready(notification) => notification,
+                    StaticWriteResult::Rejected(message) if deletion == Some(0) => {
+                        return Ok(WriteEnd::Rollback((Some(message), Vec::new())));
+                    }
+                    StaticWriteResult::Rejected(_) => return Err(refusal()),
+                };
+                if let Some(notification) = notification {
+                    notifications.push(notification);
+                }
+            }
+            // The last write's After hook has no following write to guard it.
+            revalidate::<B>(&mut tx, &ownership, &declarations, &physical).await?;
+            Ok(WriteEnd::Commit((None, notifications)))
         }
-        // The last write's After hook has no following write to guard it.
-        revalidate::<B>(&mut tx, &ownership, &declarations, &physical).await?;
-        tx.commit_and_emit()
-            .await
-            .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
-        if let Some(guard) = ctx.data_opt::<super::DependentDeleteGuard>() {
+        .await;
+        let (rejection, notifications) = tx
+            .finish_write(
+                deleted,
+                None,
+                crate::graphql::errors::graphql_error_from_sqlx,
+            )
+            .await?;
+        if rejection.is_none()
+            && let Some(guard) = ctx.data_opt::<super::DependentDeleteGuard>()
+        {
             guard.committed();
         }
-        Ok((None, notifications))
+        Ok((rejection, notifications))
     }
 }
 
@@ -1137,6 +1172,7 @@ async fn dependencies_for_context<B: StaticDeleteBackend>(
         WriteTransaction::Owned(tx) => {
             B::dependencies_for_entities(tx, ownership, declarations).await
         }
+        WriteTransaction::Leased(write) => B::dependencies_on_leased_write(write, ownership).await,
     }
 }
 

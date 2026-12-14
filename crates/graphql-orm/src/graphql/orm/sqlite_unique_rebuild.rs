@@ -1559,15 +1559,18 @@ pub(crate) async fn preflight<S: AsRef<str>>(
     pool: &sqlx::SqlitePool,
     statements: &[S],
 ) -> Result<(), sqlx::Error> {
-    use sqlx::Connection;
     if !statements.iter().any(|s| directive(s.as_ref()).is_some()) {
         return Ok(());
     }
-    let mut connection = pool.acquire().await?;
-    let mut tx = connection.begin().await?;
-    prepare_all(&mut tx, statements, false).await?;
-    tx.rollback().await?;
-    Ok(())
+    // Preparing a rebuild reads the catalog, then compiles the replacement table inside a
+    // savepoint. That writes, so it needs the write lock from the start although nothing is kept.
+    let mut lease =
+        crate::graphql::orm::sqlite_write_lease::SqliteWriteLease::acquire(pool).await?;
+    let mut tx = lease.begin().await?;
+    let prepared = prepare_all(&mut tx, statements, false).await.map(drop);
+    let rolled_back = tx.rollback().await;
+    lease.finish(rolled_back.is_ok()).await;
+    prepared.and(rolled_back)
 }
 
 fn alter_table_add_column_target(sql: &str) -> Option<String> {

@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.334.0 runs SQLite writes and migrations under the write lock from their
+first statement, so they wait for `busy_timeout` behind another writer instead of
+failing at once with `database is locked` (#1564; **Action needed** for some hooks).
+[Migration](../../MIGRATION.md#run-sqlite-writes-under-the-write-lock-from-their-first-statement-1564).
+
 Version 0.333.0 starts SQLite managed search reset/backfill
 (`reset_runtime_search`, `backfill_runtime_search`) and SQLite change-journal
 upgrades (`ensure_change_journal_table`) with `BEGIN IMMEDIATE` while keeping

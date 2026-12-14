@@ -70,8 +70,15 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.333.0; `graphql-orm-macros` 0.333.0; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.414.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.6.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.414.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.6.
 
+- **Action needed** (ORM/macros 0.334.0, #1564) on SQLite, only if a mutation hook
+  or write transform uses its `MutationContext` and then writes through another
+  connection or does slow work: use the same context for the extra write, or move
+  it to `MutationContext::defer`. Writes and migrations now hold the write lock
+  from their first statement, so they wait for `busy_timeout` instead of failing
+  at once with `database is locked`. PostgreSQL and SQL Server are unchanged.
+  [Migration](../../MIGRATION.md#run-sqlite-writes-under-the-write-lock-from-their-first-statement-1564)
 - **No action** (AI 0.414.0, #1559). A retry now closes the open tool call,
   approval, prepared action and subscription wait of its attempt, and session
   retention settles those that closed runs left open. Deleted sessions that are
