@@ -10,6 +10,25 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.37.4
+
+- **No action (#1551):** Small follow-ups to the cache bounds and panic
+  containment introduced in 0.37.2. No API, configuration, or message-format
+  change.
+  - Restores one replacement against the per-connection WebSocket
+    private-transport limit (3) for each failure-free period of at least
+    60 seconds (or `idleTimeoutMs`, whichever is longer); a connection that
+    keeps failing still closes with `1011`.
+  - Preserves safely measured parsed-document sizes across a contained panic
+    in background cache-memory accounting so already-cached documents are not
+    evicted and re-parsed, and contains single-entry measurement panics by
+    removing the unmeasurable entry so the round still enforces the budget.
+  - Adds regression coverage for schema-refresh, authentication-refresh, and
+    `spawn_connection_task` panic containment, for single-entry cache
+    measurement containment, and for running the `graphql-orm-router`
+    executable with a closed standard output pipe.
+  [Migration](MIGRATION.md#0373-to-0374-router-cache-and-panic-containment-follow-ups-1551)
+
 ## Unreleased - 0.37.3
 
 - **No action (refs #1542):** Replaces fixed waits, tight wall-clock bounds,
