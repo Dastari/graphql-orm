@@ -10,6 +10,38 @@ supersedes: []
 
 # Migration Guide
 
+## 0.332.0: take SQLite restore write locks immediately and finish rollback before returning (#1534)
+
+**No action** required for callers, schemas, or existing snapshots.
+
+- On SQLite, `GraphqlOrmBackupRuntime::restore_backup_rows` and
+  `GraphqlOrmBackupRuntime::import_table_rows` in `RestoreMode::EmptyDatabase`
+  now open their transaction with `BEGIN IMMEDIATE` instead of a deferred
+  `BEGIN`. They take the write lock before checking table emptiness, so a
+  concurrent writer causes restore to wait up to the pool's `busy_timeout`
+  rather than failing immediately with `database is locked` when upgrading from
+  a read transaction to a write transaction.
+- A refused or failed restore finishes its `ROLLBACK` before returning the
+  error, and returns the original restore error even if the rollback itself
+  fails (for example, when a trigger rolls the transaction back).
+- **Caller-built single-connection `sqlite::memory:` pools (`Database::new(pool)`):**
+  ordinary refused restores, failed commits that roll back cleanly, and
+  restores cancelled after `BEGIN IMMEDIATE` on an active Tokio runtime keep
+  the pooled connection open and preserve the in-memory database. In the rarer
+  cases where the connection cannot safely return to the pool—cancellation
+  while `BEGIN IMMEDIATE` itself is in flight, cancellation outside a Tokio
+  runtime or while the runtime is shutting down, or a `RAISE(ROLLBACK, ...)`
+  trigger / full database that leaves SQLx's transaction depth stuck (including
+  when cancelled at that moment)—closing that sole connection clears the
+  in-memory database. Use `Database::connect_sqlite("sqlite::memory:")`, which
+  retains a keeper connection, when an in-memory database must survive
+  connection retirement.
+- `RestoreMode::DryRun` stays free of writes and takes no database lock.
+- On PostgreSQL, a refused or failed restore now awaits `ROLLBACK` before
+  returning the error, so on a stalled connection the original error arrives
+  after the rollback finishes or times out; SQL statements, restore safety
+  checks and their order, and SQL Server behaviour are unchanged.
+
 ## 0.331.0: page every stored form and reject SQLite NULLs in required columns (#1522, #1525, #1546)
 
 **Action needed** on SQLite if a live table holds `NULL` in a column that an entity
