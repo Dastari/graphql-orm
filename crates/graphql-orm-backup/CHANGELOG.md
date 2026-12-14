@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.45.4
+
+- **No action (#1554, refs #1534):** On SQLite, `OrmBackupAdapter::restore_target_is_empty`
+  now starts its preflight lease in the `Begun` probe state and keeps it there
+  while probing after a failed rollback, so cancelling during `BEGIN` or during
+  the post-rollback probe preserves caller-built single-connection
+  `sqlite::memory:` databases instead of closing their sole connection (while
+  PostgreSQL keeps closing on drop until `BEGIN` completes). Also simplifies
+  the drop probe by removing the redundant shutdown guard and no-runtime
+  fallback (dropping an active preflight future outside a Tokio runtime panics
+  inside SQLx and closes the connection).
+  - [Migration](MIGRATION.md#0453-to-0454-preserve-in-memory-databases-when-restore_target_is_empty-is-cancelled-1554).
+
 ## Unreleased - 0.45.3
 
 - **No action (#1539):** Moves repeated inline manifest dependencies in

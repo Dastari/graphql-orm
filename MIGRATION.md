@@ -10,6 +10,45 @@ supersedes: []
 
 # Migration Guide
 
+## 0.333.0: take SQLite write locks immediately in managed search and journal upgrades (#1554)
+
+**No action** required for callers, schemas, or existing snapshots.
+
+- On SQLite, `RuntimeMigrationExecutor::reset_runtime_search` and
+  `backfill_runtime_search` now run in `TransactionMode::StateMachine`
+  (`BEGIN IMMEDIATE`). They acquire the write lock before reading search state
+  or rows so a concurrent writer causes them to wait up to the pool's
+  `busy_timeout` instead of failing immediately with `database is locked` on a
+  read-to-write lock upgrade.
+- Public `Database::transaction(TransactionMode::Default, ...)` remains deferred
+  on SQLite so read-only application transactions do not serialize readers.
+- Refused or failed SQLite change-journal upgrades
+  (`ensure_change_journal_table`) now take `BEGIN IMMEDIATE` and finish their
+  `ROLLBACK` before returning the error, preserving the original error even if
+  rollback fails.
+- Backup restore/import, SQLite change-journal upgrade, and
+  `Database::transaction` / `Database::retention_transaction` (`StateMachine`
+  mode) share a single `SqliteWriteLease` helper that releases the pooled
+  connection after `COMMIT` and before emitting events or awaiting deferred
+  after-commit callbacks. Dropping a cancelled future during or after
+  `BEGIN IMMEDIATE` (including mid-`close_uncertain` after a failed commit or
+  `RAISE(ROLLBACK, ...)`) queues rollback when needed, probes the connection,
+  and settles SQLx's stuck transaction depth when SQLite already rolled back
+  itself—preserving caller-built single-connection `sqlite::memory:` pools
+  (`Database::new(pool)`) while closing connections that are unhealthy, still
+  hold an unrecoverable open transaction, or lose cleanup on runtime shutdown.
+  Dropping an active restore or write future outside a Tokio runtime panics
+  inside SQLx (and closes the connection). Use
+  `Database::connect_sqlite("sqlite::memory:")` when an in-memory database must
+  survive connection retirement in those rarer cases.
+- PostgreSQL and SQL Server isolation levels, lock acquisition, and
+  change-journal upgrades are unchanged. In `Database::transaction` and
+  `Database::retention_transaction`, setup failures before the callback runs
+  (applying auth context, clearing retention context, or enabling the
+  PostgreSQL change journal) now also await `ROLLBACK` before returning the
+  original error (callback errors and refused writes already awaited
+  `ROLLBACK`).
+
 ## 0.332.1: gate chrono dev-dependencies and inherit workspace dependencies (#1539)
 
 **No action.** `graphql-orm` (`0.332.1`), `graphql-orm-macros` (`0.332.1`), and

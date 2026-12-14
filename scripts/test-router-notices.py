@@ -19,29 +19,132 @@ class RouterNoticeTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        (self.root / 'LICENSE').write_text('Workspace MIT license fixture\n')
+        self.router_dir = self.root / 'crates/graphql-orm-router'
+        self.router_dir.mkdir(parents=True)
+        (self.router_dir / 'Cargo.toml').write_text('[package]\nname="graphql-orm-router"\nversion="0.37.4"\n')
         self.crate = self.root / 'fixture'
         self.crate.mkdir()
         (self.crate / 'Cargo.toml').write_text('[package]\nname="fixture"\nversion="1.0.0"\n')
         (self.crate / 'LICENSE').write_text('Exact upstream license fixture\n')
         self.archive = b'exact locked registry archive fixture'
         self.archive_sha = hashlib.sha256(self.archive).hexdigest()
-        (self.root / 'Cargo.lock').write_text(
-            'version=4\n[[package]]\nname="fixture"\nversion="1.0.0"\n'
-            'source="registry+https://github.com/rust-lang/crates.io-index"\n'
-            f'checksum="{self.archive_sha}"\n')
+        self.registry_source = 'registry+https://github.com/rust-lang/crates.io-index'
+        self.router_id = f'path+file://{self.router_dir}#0.37.4'
+        self.fixture_id = f'registry+https://github.com/rust-lang/crates.io-index#fixture@1.0.0'
+        self.write_lock()
         self.cargo = self.root / 'cargo'
         cache = self.cargo / 'registry/cache/test'
         cache.mkdir(parents=True)
         (cache / 'fixture-1.0.0.crate').write_bytes(self.archive)
-        self.metadata = {'packages': [{'name': 'fixture', 'version': '1.0.0', 'license': 'MIT',
-            'source': 'registry+https://github.com/rust-lang/crates.io-index',
-            'manifest_path': str(self.crate / 'Cargo.toml')}]}
+        self.metadata = {
+            'packages': [
+                {
+                    'id': self.router_id,
+                    'name': 'graphql-orm-router',
+                    'version': '0.37.4',
+                    'license': 'MIT',
+                    'license_file': None,
+                    'links': None,
+                    'targets': [],
+                    'source': None,
+                    'manifest_path': str(self.router_dir / 'Cargo.toml'),
+                },
+                {
+                    'id': self.fixture_id,
+                    'name': 'fixture',
+                    'version': '1.0.0',
+                    'license': 'MIT',
+                    'license_file': None,
+                    'links': None,
+                    'targets': [],
+                    'source': self.registry_source,
+                    'manifest_path': str(self.crate / 'Cargo.toml'),
+                },
+            ],
+            'resolve': {
+                'nodes': [
+                    {
+                        'id': self.router_id,
+                        'features': ['auth-agql', 'default'],
+                        'deps': [
+                            {
+                                'pkg': self.fixture_id,
+                                'dep_kinds': [{'kind': None, 'target': None}],
+                            }
+                        ],
+                    },
+                    {
+                        'id': self.fixture_id,
+                        'features': [],
+                        'deps': [],
+                    },
+                ],
+                'root': None,
+            },
+        }
         self.sbom = {'components': [{'name': 'fixture', 'version': '1.0.0'}]}
-        self.review = {'formatVersion': 1, 'cargoLockSha256': notices.sha256((self.root / 'Cargo.lock').read_bytes()),
-            'componentsSha256': notices.component_digest(self.sbom['components']),
-            'target': 'x86_64-unknown-linux-gnu', 'features': ['auth-agql'],
-            'supplements': [], 'sourceOnlyNoticePackages': []}
+        self.review = self.make_review()
         self.output = self.root / 'output'
+
+    def write_lock(self, router_version='0.37.4', fixture_version='1.0.0',
+                   fixture_source=..., fixture_checksum=..., extra=''):
+        source = self.registry_source if fixture_source is ... else fixture_source
+        checksum = self.archive_sha if fixture_checksum is ... else fixture_checksum
+        lines = [
+            'version = 4',
+            '',
+            '[[package]]',
+            'name = "graphql-orm-router"',
+            f'version = "{router_version}"',
+            '',
+            '[[package]]',
+            'name = "fixture"',
+            f'version = "{fixture_version}"',
+        ]
+        if source is not None:
+            lines.append(f'source = "{source}"')
+        if checksum is not None:
+            lines.append(f'checksum = "{checksum}"')
+        if extra:
+            lines.append('')
+            lines.append(extra.strip())
+        (self.root / 'Cargo.lock').write_text('\n'.join(lines) + '\n')
+
+    def add_registry_dep(self, name, version, parent_node_index, dep_kinds, license_expr='MIT'):
+        dep_dir = self.root / f'{name}-{version}'
+        dep_dir.mkdir(parents=True, exist_ok=True)
+        (dep_dir / 'Cargo.toml').write_text(f'[package]\nname="{name}"\nversion="{version}"\n')
+        (dep_dir / 'LICENSE').write_text(f'License for {name} {version}\n')
+        dep_sha = hashlib.sha256(f'{name}-{version}'.encode()).hexdigest()
+        dep_id = f'{self.registry_source}#{name}@{version}'
+        self.metadata['packages'].append({
+            'id': dep_id,
+            'name': name,
+            'version': version,
+            'license': license_expr,
+            'license_file': None,
+            'links': None,
+            'targets': [],
+            'source': self.registry_source,
+            'manifest_path': str(dep_dir / 'Cargo.toml'),
+        })
+        self.metadata['resolve']['nodes'][parent_node_index]['deps'].append({
+            'pkg': dep_id,
+            'dep_kinds': dep_kinds,
+        })
+        self.metadata['resolve']['nodes'].append({'id': dep_id, 'features': [], 'deps': []})
+        return dep_id, dep_sha, dep_dir
+
+    def make_review(self):
+        base = {
+            'formatVersion': 2,
+            'target': 'x86_64-unknown-linux-gnu',
+            'features': ['auth-agql'],
+            'supplements': [],
+            'sourceOnlyNoticePackages': [],
+        }
+        return notices.build_review_record(self.root, self.metadata, base)
 
     def generate(self):
         return notices.generate(self.root, self.metadata, self.sbom, self.review, self.output, self.cargo)
@@ -51,12 +154,306 @@ class RouterNoticeTests(unittest.TestCase):
         record = result['packages'][0]['notices'][0]
         self.assertEqual((self.output / record['path']).read_bytes(), (self.crate / 'LICENSE').read_bytes())
         self.assertNotIn(str(self.root), json.dumps(result))
+        self.assertEqual(result['routerDependenciesSha256'], self.review['routerDependenciesSha256'])
+        self.assertEqual(result['cargoLockSha256'], notices.sha256((self.root / 'Cargo.lock').read_bytes()))
 
-    def test_rejects_changed_lock_before_collection(self):
-        (self.root / 'Cargo.lock').write_text('changed')
-        with self.assertRaisesRegex(ValueError, 'Cargo.lock'):
+    def test_unrelated_workspace_lockfile_change_stays_valid(self):
+        unrelated_dir = self.root / 'crates/graphql-orm'
+        unrelated_dir.mkdir(parents=True)
+        (unrelated_dir / 'Cargo.toml').write_text('[package]\nname="graphql-orm"\nversion="0.332.0"\n')
+        unrelated_id = f'path+file://{unrelated_dir}#0.332.0'
+        self.write_lock(extra='[[package]]\nname = "graphql-orm"\nversion = "0.332.0"\n')
+        self.metadata['packages'].append({
+            'id': unrelated_id,
+            'name': 'graphql-orm',
+            'version': '0.332.0',
+            'license': 'MIT',
+            'license_file': None,
+            'links': None,
+            'targets': [],
+            'source': None,
+            'manifest_path': str(unrelated_dir / 'Cargo.toml'),
+        })
+        self.metadata['resolve']['nodes'].append({'id': unrelated_id, 'features': [], 'deps': []})
+        notices.validate_review(self.root, self.metadata, self.review)
+        result = self.generate()
+        self.assertEqual(len(result['packages']), 1)
+
+    def test_router_code_only_version_bump_stays_valid(self):
+        new_router_id = f'path+file://{self.router_dir}#0.37.5'
+        self.write_lock(router_version='0.37.5')
+        self.metadata['packages'][0]['id'] = new_router_id
+        self.metadata['packages'][0]['version'] = '0.37.5'
+        self.metadata['resolve']['nodes'][0]['id'] = new_router_id
+        notices.validate_review(self.root, self.metadata, self.review)
+        self.generate()
+
+    def test_router_dev_only_dependency_does_not_invalidate_review(self):
+        dev_dir = self.root / 'dev-only'
+        dev_dir.mkdir()
+        (dev_dir / 'Cargo.toml').write_text('[package]\nname="dev-only"\nversion="0.1.0"\n')
+        dev_id = f'{self.registry_source}#dev-only@0.1.0'
+        self.write_lock(
+            extra=f'[[package]]\nname = "dev-only"\nversion = "0.1.0"\nsource = "{self.registry_source}"\nchecksum = "{"a" * 64}"\n'
+        )
+        self.metadata['packages'].append({
+            'id': dev_id,
+            'name': 'dev-only',
+            'version': '0.1.0',
+            'license': 'MIT',
+            'license_file': None,
+            'links': None,
+            'targets': [],
+            'source': self.registry_source,
+            'manifest_path': str(dev_dir / 'Cargo.toml'),
+        })
+        self.metadata['resolve']['nodes'][0]['deps'].append({
+            'pkg': dev_id,
+            'dep_kinds': [{'kind': 'dev', 'target': None}],
+        })
+        self.metadata['resolve']['nodes'].append({'id': dev_id, 'features': [], 'deps': []})
+        notices.validate_review(self.root, self.metadata, self.review)
+
+    # M1 regressions: root crate local notices, links, and build scripts.
+    def test_rejects_root_local_notice_file_even_after_digest_update(self):
+        vendored = self.router_dir / 'vendor/foo/LICENSE'
+        vendored.parent.mkdir(parents=True)
+        vendored.write_text('GPL-3.0 text\n')
+        with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*root localNotices'):
+            notices.validate_review(self.root, self.metadata, self.review)
+        with self.assertRaisesRegex(ValueError, 'resolved dependency set'):
             self.generate()
         self.assertFalse(self.output.exists())
+        refreshed = self.make_review()
+        with self.assertRaisesRegex(ValueError, 'root router crate contains unreviewed local notice files'):
+            notices.validate_review(self.root, self.metadata, refreshed)
+
+    def test_rejects_root_links_addition_or_change(self):
+        self.metadata['packages'][0]['links'] = 'foo'
+        with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*root links'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_rejects_root_build_script_addition_and_modification(self):
+        build_rs = self.router_dir / 'build.rs'
+        build_rs.write_text('fn main() { println!("cargo:rustc-link-lib=static=foo"); }\n')
+        self.metadata['packages'][0]['targets'] = [{
+            'kind': ['custom-build'],
+            'name': 'build-script-build',
+            'src_path': str(build_rs),
+        }]
+        with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*root hasBuildScript'):
+            notices.validate_review(self.root, self.metadata, self.review)
+        self.review = self.make_review()
+        notices.validate_review(self.root, self.metadata, self.review)
+        build_rs.write_text('fn main() { println!("cargo:rustc-link-lib=static=bar"); }\n')
+        with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*root buildScripts'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_rejects_root_build_script_escaping_package_directory(self):
+        outside = self.root / 'outside-build.rs'
+        outside.write_text('fn main() {}\n')
+        build_rs = self.router_dir / 'build.rs'
+        build_rs.symlink_to(outside)
+        self.metadata['packages'][0]['targets'] = [{
+            'kind': ['custom-build'],
+            'name': 'build-script-build',
+            'src_path': str(build_rs),
+        }]
+        with self.assertRaisesRegex(ValueError, 'build script escapes'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    # L1 regressions: all 7 previously undetected graph-walk / field-binding faults.
+    def test_follows_transitive_dependencies_not_only_direct(self):
+        _, trans_sha, _ = self.add_registry_dep(
+            'transitive', '0.4.0', parent_node_index=1, dep_kinds=[{'kind': None, 'target': None}]
+        )
+        self.write_lock(
+            extra=(
+                '[[package]]\nname = "transitive"\nversion = "0.4.0"\n'
+                f'source = "{self.registry_source}"\nchecksum = "{trans_sha}"\n'
+            )
+        )
+        self.sbom['components'].append({'name': 'transitive', 'version': '0.4.0'})
+        self.review = self.make_review()
+        result = self.generate()
+        self.assertEqual([p['name'] for p in result['packages']], ['fixture', 'transitive'])
+        self.metadata['packages'][2]['license'] = 'GPL-3.0-only'
+        with self.assertRaisesRegex(ValueError, 'transitive 0.4.0'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_includes_build_dependencies(self):
+        _, build_sha, _ = self.add_registry_dep(
+            'build-helper', '0.2.0', parent_node_index=1, dep_kinds=[{'kind': 'build', 'target': None}]
+        )
+        self.write_lock(
+            extra=(
+                '[[package]]\nname = "build-helper"\nversion = "0.2.0"\n'
+                f'source = "{self.registry_source}"\nchecksum = "{build_sha}"\n'
+            )
+        )
+        self.sbom['components'].append({'name': 'build-helper', 'version': '0.2.0'})
+        self.review = self.make_review()
+        result = self.generate()
+        self.assertEqual([p['name'] for p in result['packages']], ['build-helper', 'fixture'])
+        self.metadata['packages'][2]['license'] = 'Apache-2.0'
+        with self.assertRaisesRegex(ValueError, 'build-helper 0.2.0'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_includes_dependency_that_is_both_dev_and_normal(self):
+        self.metadata['resolve']['nodes'][0]['deps'][0]['dep_kinds'] = [
+            {'kind': 'dev', 'target': None},
+            {'kind': None, 'target': None},
+        ]
+        self.review = self.make_review()
+        result = self.generate()
+        self.assertEqual([p['name'] for p in result['packages']], ['fixture'])
+        self.metadata['packages'][1]['license'] = 'GPL-3.0-only'
+        with self.assertRaisesRegex(ValueError, 'fixture 1.0.0'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_rejects_changed_dependency_license_file(self):
+        self.metadata['packages'][1]['license_file'] = 'LICENSE'
+        with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*fixture 1.0.0.*licenseFile'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_rejects_changed_workspace_dependency_local_notices(self):
+        proto_dir = self.root / 'crates/graphql-orm-router-protocol'
+        proto_dir.mkdir(parents=True)
+        (proto_dir / 'Cargo.toml').write_text('[package]\nname="graphql-orm-router-protocol"\nversion="0.7.0"\n')
+        proto_id = f'path+file://{proto_dir}#0.7.0'
+        self.write_lock(extra='[[package]]\nname = "graphql-orm-router-protocol"\nversion = "0.7.0"\n')
+        self.metadata['packages'].append({
+            'id': proto_id,
+            'name': 'graphql-orm-router-protocol',
+            'version': '0.7.0',
+            'license': 'MIT',
+            'license_file': None,
+            'links': None,
+            'targets': [],
+            'source': None,
+            'manifest_path': str(proto_dir / 'Cargo.toml'),
+        })
+        self.metadata['resolve']['nodes'][0]['deps'].append({
+            'pkg': proto_id,
+            'dep_kinds': [{'kind': None, 'target': None}],
+        })
+        self.metadata['resolve']['nodes'].append({'id': proto_id, 'features': [], 'deps': []})
+        self.sbom['components'].append({'name': 'graphql-orm-router-protocol', 'version': '0.7.0'})
+        self.review = self.make_review()
+        notices.validate_review(self.root, self.metadata, self.review)
+
+        notice_path = proto_dir / 'NOTICE'
+        notice_path.write_text('Initial protocol notice\n')
+        with self.assertRaisesRegex(ValueError, 'graphql-orm-router-protocol 0.7.0.*localNotices'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+        self.review = self.make_review()
+        notices.validate_review(self.root, self.metadata, self.review)
+        notice_path.write_text('Modified protocol notice\n')
+        with self.assertRaisesRegex(ValueError, 'graphql-orm-router-protocol 0.7.0.*localNotices'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_rejects_unpinned_git_source(self):
+        for bad_source in [
+            'git+https://github.com/example/fixture.git?tag=v1.0.0',
+            'git+https://github.com/example/fixture.git#deadbeef',
+        ]:
+            self.write_lock(fixture_source=bad_source, fixture_checksum=None)
+            self.metadata['packages'][1]['source'] = bad_source
+            with self.assertRaisesRegex(ValueError, 'unpinned git dependency source'):
+                notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_rejects_missing_or_malformed_registry_checksum(self):
+        for bad_checksum in [None, 'short-not-sha256']:
+            self.write_lock(fixture_checksum=bad_checksum)
+            with self.assertRaisesRegex(ValueError, 'no locked registry archive checksum'):
+                notices.validate_review(self.root, self.metadata, self.review)
+
+    # Existing & L2/L3 regressions.
+    def test_rejects_changed_router_dependency_checksum_before_collection(self):
+        self.write_lock(fixture_checksum='f' * 64)
+        with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*fixture 1.0.0.*checksum'):
+            self.generate()
+        self.assertFalse(self.output.exists())
+
+    def test_rejects_changed_router_dependency_source_before_collection(self):
+        git_source = 'git+https://github.com/example/fixture.git#' + ('1' * 40)
+        self.write_lock(fixture_source=git_source, fixture_checksum=None)
+        self.metadata['packages'][1]['source'] = git_source
+        with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*fixture 1.0.0.*source'):
+            self.generate()
+        self.assertFalse(self.output.exists())
+
+    def test_rejects_changed_git_commit_pin_for_same_version(self):
+        git_v1 = 'git+https://github.com/example/fixture.git?tag=v1.0.0#' + ('1' * 40)
+        git_v2 = 'git+https://github.com/example/fixture.git?tag=v1.0.0#' + ('2' * 40)
+        self.write_lock(fixture_source=git_v1, fixture_checksum=None)
+        self.metadata['packages'][1]['source'] = git_v1
+        self.review = self.make_review()
+        notices.validate_review(self.root, self.metadata, self.review)
+        self.write_lock(fixture_source=git_v2, fixture_checksum=None)
+        self.metadata['packages'][1]['source'] = git_v2
+        with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*fixture 1.0.0.*source'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_rejects_changed_router_dependency_version_and_names_diff_and_digests(self):
+        old_dep_sha = self.review['routerDependenciesSha256']
+        old_comp_sha = self.review['componentsSha256']
+        new_id = f'{self.registry_source}#fixture@1.0.1'
+        self.write_lock(fixture_version='1.0.1')
+        self.metadata['packages'][1]['id'] = new_id
+        self.metadata['packages'][1]['version'] = '1.0.1'
+        self.metadata['resolve']['nodes'][0]['deps'][0]['pkg'] = new_id
+        self.metadata['resolve']['nodes'][1]['id'] = new_id
+        self.sbom['components'][0]['version'] = '1.0.1'
+        new_dep_sha, new_comp_sha = notices.compute_review_digests(self.root, self.metadata, self.review)
+        with self.assertRaises(ValueError) as ctx:
+            self.generate()
+        message = str(ctx.exception)
+        self.assertIn(old_dep_sha, message)
+        self.assertIn(new_dep_sha, message)
+        self.assertIn(old_comp_sha, message)
+        self.assertIn(new_comp_sha, message)
+        self.assertIn('+ fixture 1.0.1', message)
+        self.assertIn('- fixture 1.0.0', message)
+        self.assertIn('--refresh', message)
+        self.assertFalse(self.output.exists())
+
+    def test_rejects_changed_router_dependency_license_before_collection(self):
+        self.metadata['packages'][1]['license'] = 'GPL-3.0-only'
+        with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*fixture 1.0.0.*license'):
+            self.generate()
+        self.assertFalse(self.output.exists())
+
+    def test_rejects_changed_root_license_or_workspace_license(self):
+        self.metadata['packages'][0]['license'] = 'Apache-2.0'
+        with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*root license'):
+            notices.validate_review(self.root, self.metadata, self.review)
+        self.metadata['packages'][0]['license'] = 'MIT'
+        (self.root / 'LICENSE').write_text('Changed workspace license\n')
+        with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*root workspaceLicenseSha256'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_rejects_inconsistent_recorded_snapshot_and_digest(self):
+        tampered_pkg = json.loads(json.dumps(self.review))
+        tampered_pkg['resolvedPackages'][0]['license'] = 'Apache-2.0'
+        with self.assertRaisesRegex(ValueError, 'recorded review snapshot does not match'):
+            notices.validate_review(self.root, self.metadata, tampered_pkg)
+
+        tampered_comp = json.loads(json.dumps(self.review))
+        tampered_comp['componentsSha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'recorded review snapshot does not match'):
+            notices.validate_review(self.root, self.metadata, tampered_comp)
+
+        missing_root = json.loads(json.dumps(self.review))
+        del missing_root['resolvedRoot']
+        with self.assertRaisesRegex(ValueError, 'missing recorded resolvedRoot/resolvedPackages snapshot'):
+            notices.validate_review(self.root, self.metadata, missing_root)
+
+        missing_pkgs = json.loads(json.dumps(self.review))
+        del missing_pkgs['resolvedPackages']
+        with self.assertRaisesRegex(ValueError, 'missing recorded resolvedRoot/resolvedPackages snapshot'):
+            notices.validate_review(self.root, self.metadata, missing_pkgs)
 
     def test_rejects_wrong_sbom_component_set(self):
         self.sbom['components'].append({'name': 'extra', 'version': '1.0.0'})
@@ -67,9 +464,54 @@ class RouterNoticeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'duplicate'):
             notices.component_digest(self.sbom['components'] * 2)
 
+    def test_rejects_missing_required_router_feature(self):
+        self.metadata['resolve']['nodes'][0]['features'] = ['default']
+        with self.assertRaisesRegex(ValueError, 'required router features'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_rejects_legacy_format_version(self):
+        self.review['formatVersion'] = 1
+        with self.assertRaisesRegex(ValueError, 'unsupported router notice review format'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_rejects_stale_supplement_or_source_only_entries(self):
+        self.review['supplements'] = [{
+            'name': 'unused',
+            'version': '0.1.0',
+            'notices': [{'url': 'https://example.invalid/LICENSE', 'sha256': 'a' * 64}],
+        }]
+        with self.assertRaisesRegex(ValueError, 'stale supplement'):
+            notices.validate_review(self.root, self.metadata, self.review)
+        self.review['supplements'] = []
+        self.review['sourceOnlyNoticePackages'] = [{'name': 'unused', 'version': '0.1.0'}]
+        with self.assertRaisesRegex(ValueError, 'stale source-only'):
+            notices.validate_review(self.root, self.metadata, self.review)
+        self.review['supplements'] = None
+        with self.assertRaisesRegex(ValueError, 'supplements must be a list'):
+            notices.validate_review(self.root, self.metadata, self.review)
+        self.review['supplements'] = []
+        self.review['sourceOnlyNoticePackages'] = None
+        with self.assertRaisesRegex(ValueError, 'sourceOnlyNoticePackages must be a list'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_rejects_source_only_entry_when_package_ships_notices(self):
+        self.review['sourceOnlyNoticePackages'] = [{'name': 'fixture', 'version': '1.0.0'}]
+        with self.assertRaisesRegex(ValueError, 'package ships license text'):
+            notices.validate_review(self.root, self.metadata, self.review)
+        (self.crate / 'LICENSE').unlink()
+        self.review['supplements'] = [{
+            'name': 'fixture',
+            'version': '1.0.0',
+            'notices': [{'url': 'https://example.invalid/LICENSE', 'sha256': 'a' * 64}],
+        }]
+        with self.assertRaisesRegex(ValueError, 'package ships license text'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
     def test_missing_notice_requires_reviewed_source_only_entry(self):
         (self.crate / 'LICENSE').unlink()
-        with self.assertRaisesRegex(ValueError, 'without notice'):
+        with self.assertRaisesRegex(ValueError, 'without license text'):
+            notices.validate_review(self.root, self.metadata, self.review)
+        with self.assertRaisesRegex(ValueError, 'without license text'):
             self.generate()
 
     def test_source_only_entry_includes_exact_archive_and_disposition(self):
@@ -80,13 +522,15 @@ class RouterNoticeTests(unittest.TestCase):
         self.assertIn('owner review required', row['noticeDisposition'])
 
     def test_mpl_always_includes_locked_source_archive(self):
-        self.metadata['packages'][0]['license'] = 'MPL-2.0'
+        self.metadata['packages'][1]['license'] = 'MPL-2.0'
+        self.review = self.make_review()
         row = self.generate()['packages'][0]
         self.assertTrue(row['notices'])
         self.assertEqual(row['sourceArchive']['sha256'], self.archive_sha)
 
     def test_tampered_cache_cannot_replace_locked_archive(self):
-        self.metadata['packages'][0]['license'] = 'MPL-2.0'
+        self.metadata['packages'][1]['license'] = 'MPL-2.0'
+        self.review = self.make_review()
         (self.cargo / 'registry/cache/test/fixture-1.0.0.crate').write_bytes(b'tampered')
         with patch.object(notices, 'checked_download', return_value=self.archive) as download:
             row = self.generate()['packages'][0]
@@ -103,6 +547,21 @@ class RouterNoticeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'HTTPS'):
             notices.checked_download('http://example.invalid/LICENSE', '0' * 64)
 
+    def test_check_rejects_malformed_supplement_without_network(self):
+        self.review['supplements'] = [{
+            'name': 'fixture',
+            'version': '1.0.0',
+            'notices': [{'url': 'http://example.invalid/LICENSE', 'sha256': 'a' * 64}],
+        }]
+        with self.assertRaisesRegex(ValueError, 'HTTPS'):
+            notices.validate_review(self.root, self.metadata, self.review)
+        self.review['supplements'][0]['notices'][0] = {
+            'url': 'https://example.invalid/LICENSE',
+            'sha256': 'not-a-sha',
+        }
+        with self.assertRaisesRegex(ValueError, 'sha256'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
     def test_rejects_notice_symlink_outside_package(self):
         (self.crate / 'LICENSE').unlink()
         outside = self.root / 'outside'
@@ -112,7 +571,7 @@ class RouterNoticeTests(unittest.TestCase):
             self.generate()
 
     def test_rejects_missing_license_declaration(self):
-        self.metadata['packages'][0]['license'] = None
+        self.metadata['packages'][1]['license'] = None
         with self.assertRaisesRegex(ValueError, 'license declaration'):
             self.generate()
 
@@ -136,6 +595,449 @@ class RouterNoticeTests(unittest.TestCase):
         self.review['features'] = []
         with self.assertRaisesRegex(ValueError, 'artifact profile'):
             self.generate()
+
+    def test_cli_check_mode_reuses_validate_review_and_rejects_stale_review(self):
+        review_path = self.root / 'review.json'
+        review_path.write_text(notices.format_review_json(self.review))
+        metadata_path = self.root / 'metadata.json'
+        metadata_path.write_text(json.dumps(self.metadata))
+        sbom_path = self.root / 'sbom.json'
+        sbom_path.write_text(json.dumps(self.sbom))
+        argv = ['generate-router-notices.py', '--check', '--root', str(self.root),
+                '--review', str(review_path), '--metadata', str(metadata_path), '--sbom', str(sbom_path)]
+        with patch('sys.argv', argv), patch('sys.stdout', new=io.StringIO()) as out:
+            notices.main()
+        self.assertIn('Verified router notice review for 1 router dependency components', out.getvalue())
+        argv_auto = ['generate-router-notices.py', '--check', '--root', str(self.root), '--review', str(review_path)]
+        with patch('sys.argv', argv_auto), patch.object(notices, 'load_router_metadata', return_value=self.metadata) as load_meta, \
+                patch('sys.stdout', new=io.StringIO()):
+            notices.main()
+        load_meta.assert_called_once_with(self.root, 'x86_64-unknown-linux-gnu', ['auth-agql'])
+        self.metadata['packages'][1]['license'] = 'GPL-3.0-only'
+        metadata_path.write_text(json.dumps(self.metadata))
+        with patch('sys.argv', argv), self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*fixture 1.0.0'):
+            notices.main()
+
+    def test_cli_refresh_updates_review_and_refuses_unreviewed_missing_notice(self):
+        review_path = self.root / 'review.json'
+        review_path.write_text(notices.format_review_json(self.review))
+        metadata_path = self.root / 'metadata.json'
+        new_id = f'{self.registry_source}#fixture@1.0.1'
+        self.write_lock(fixture_version='1.0.1')
+        self.metadata['packages'][1]['id'] = new_id
+        self.metadata['packages'][1]['version'] = '1.0.1'
+        self.metadata['resolve']['nodes'][0]['deps'][0]['pkg'] = new_id
+        self.metadata['resolve']['nodes'][1]['id'] = new_id
+        metadata_path.write_text(json.dumps(self.metadata))
+
+        argv_refresh = ['generate-router-notices.py', '--refresh', '--root', str(self.root),
+                        '--review', str(review_path), '--metadata', str(metadata_path)]
+        with patch('sys.argv', argv_refresh), patch('sys.stdout', new=io.StringIO()) as out:
+            notices.main()
+        self.assertIn('+ fixture 1.0.1', out.getvalue())
+        self.assertIn('- fixture 1.0.0', out.getvalue())
+
+        argv_check = ['generate-router-notices.py', '--check', '--root', str(self.root),
+                      '--review', str(review_path), '--metadata', str(metadata_path)]
+        with patch('sys.argv', argv_check), patch('sys.stdout', new=io.StringIO()) as out:
+            notices.main()
+        self.assertIn('Verified router notice review for 1 router dependency components', out.getvalue())
+
+        # Refresh refuses to write when a dependency has no license text and no disposition.
+        before_bytes = review_path.read_bytes()
+        (self.crate / 'LICENSE').unlink()
+        with patch('sys.argv', argv_refresh), self.assertRaisesRegex(ValueError, 'without license text'):
+            notices.main()
+        self.assertEqual(review_path.read_bytes(), before_bytes)
+
+    # #1567 item 1 regressions: wider notice filenames, code exclusions, symlinked dirs, dangling symlinks.
+    def test_matches_wider_notice_names_and_excludes_source_files(self):
+        expected_included = [
+            'NOTICES.md',
+            'vendor/a/THIRD-PARTY-NOTICES.txt',
+            'ThirdPartyNotices.txt',
+            '3rd-party-notices.txt',
+            'THIRD-PARTY.md',
+            'COPYRIGHTS',
+            'GPL-3.0.txt',
+            'GPLv3',
+            'LGPL-2.1.txt',
+            'AGPLv3.md',
+            'MPL-2.0.txt',
+            'COPYING3',
+            'LICENSE2',
+            'EULA.txt',
+            'PATENTS',
+            'AUTHORS.md',
+            'ACKNOWLEDGEMENTS.md',
+            'ACKNOWLEDGMENTS.txt',
+            'CREDITS.md',
+            'CONTRIBUTORS.md',
+            'ATTRIBUTIONS.txt',
+            'LEGAL',
+            'notices/embedded.txt',
+        ]
+        expected_excluded = [
+            'scripts/check_licenses.sh',
+            'license-tool.toml',
+            'tests/test_third_party.rs',
+            '.github/workflows/remove_waiting_author.yml',
+            'src/license.c',
+            'src/license.h',
+            'src/notice.json',
+            'scripts/license.py',
+            '.git/LICENSE',
+        ]
+        for rel_name in expected_included:
+            path = self.crate / rel_name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'Notice content for {rel_name}\n')
+        for excluded_rel in expected_excluded:
+            path = self.crate / excluded_rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('non-notice source or config\n')
+
+        collected = {str(p.relative_to(self.crate)) for p in notices.collect_local_notices(self.crate)}
+        for rel_name in ['LICENSE', *expected_included]:
+            self.assertIn(rel_name, collected)
+        for excluded_rel in expected_excluded:
+            self.assertNotIn(excluded_rel, collected)
+
+        # Root crate refuses wider notice names too (e.g. THIRD-PARTY-NOTICES.txt and ACKNOWLEDGEMENTS.md).
+        for root_rel in ['vendor/a/THIRD-PARTY-NOTICES.txt', 'ACKNOWLEDGEMENTS.md']:
+            root_notice = self.router_dir / root_rel
+            root_notice.parent.mkdir(parents=True, exist_ok=True)
+            root_notice.write_text('Third-party notice\n')
+            with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*root localNotices'):
+                notices.validate_review(self.root, self.metadata, self.review)
+            refreshed = self.make_review()
+            with self.assertRaisesRegex(ValueError, 'root router crate contains unreviewed local notice files'):
+                notices.validate_review(self.root, self.metadata, refreshed)
+            root_notice.unlink()
+
+    def test_collects_non_code_license_and_notice_extensions(self):
+        retained = [
+            'LICENSE.xml',
+            'LICENSE.yaml',
+            'LICENSE.js',
+            'NOTICE.proto',
+            'licenses/foo.yml',
+        ]
+        for rel_name in retained:
+            path = self.crate / rel_name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'Retained notice {rel_name}\n')
+        collected = {str(p.relative_to(self.crate)) for p in notices.collect_local_notices(self.crate)}
+        for rel_name in retained:
+            self.assertIn(rel_name, collected)
+
+        # Root crate refuses LICENSE.xml rather than silently skipping it.
+        (self.router_dir / 'LICENSE.xml').write_text('<license>MIT</license>\n')
+        with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*root localNotices'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_ordinary_author_and_third_party_files_are_not_matched(self):
+        ordinary = [
+            'tests/fixtures/author.graphql',
+            'tests/fixtures/author.md',
+            'tests/fixtures/AUTHORS.graphql',
+            'src/third_party_data.csv',
+            'third_party_test.csv',
+            'third_party.graphql',
+            '.github/workflows/remove_waiting_author.yml',
+        ]
+        for rel_name in ordinary:
+            for base in (self.crate, self.router_dir):
+                path = base / rel_name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('ordinary fixture\n')
+        collected = {str(p.relative_to(self.crate)) for p in notices.collect_local_notices(self.crate)}
+        self.assertEqual(collected, {'LICENSE'})
+        # Root crate passes validation when only ordinary fixtures exist.
+        notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_strict_license_text_distinguished_from_non_license_notices(self):
+        (self.crate / 'LICENSE').unlink()
+        non_license_files = [
+            'AUTHORS',
+            'AUTHORS.md',
+            'PATENTS',
+            'ACKNOWLEDGEMENTS.md',
+            'NOTICE',
+            'COPYRIGHT',
+            'THIRD-PARTY-NOTICES.txt',
+            'LICENSE-THIRD-PARTY',
+            'LICENSE-3rdparty.csv',
+            'LICENSES.csv',
+            'LICENSE-dependencies.md',
+            'DEPENDENCY-LICENSES.txt',
+            'LICENSE-bundled.html',
+            'license-header.txt',
+            'licenses/THIRD-PARTY.txt',
+            'licenses/AUTHORS',
+            'licenses/NOTICE',
+            'examples/LICENSE-CC0',
+            'tests/fixtures/LICENSE',
+            'notices/embedded.txt',
+        ]
+        for rel_name in non_license_files:
+            path = self.crate / rel_name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'Non-license file {rel_name}\n')
+            with self.subTest(non_license=rel_name):
+                with self.assertRaisesRegex(ValueError, 'without license text'):
+                    notices.validate_review(self.root, self.metadata, self.review)
+            path.unlink()
+
+        # Source-only disposition remains valid when a crate gains AUTHORS (or NOTICE / ACKNOWLEDGEMENTS.md),
+        # and bundle generation packages the attribution file while preserving sourceArchive & noticeDisposition.
+        (self.crate / 'AUTHORS').write_text('Upstream Authors\n')
+        self.review['sourceOnlyNoticePackages'] = [{'name': 'fixture', 'version': '1.0.0'}]
+        notices.validate_review(self.root, self.metadata, self.review)
+        row = self.generate()['packages'][0]
+        self.assertEqual([n['path'] for n in row['notices']], ['notices/fixture-1.0.0/AUTHORS'])
+        self.assertEqual(row['sourceArchive']['sha256'], self.archive_sha)
+        self.assertIn('owner review required', row['noticeDisposition'])
+
+        # Supplement covers a crate that ships only NOTICE or examples/LICENSE-CC0 (e.g. libdd-common / cadence),
+        # and both local and upstream files are packaged.
+        (self.crate / 'AUTHORS').unlink()
+        (self.crate / 'NOTICE').write_text('Upstream NOTICE only\n')
+        self.review['sourceOnlyNoticePackages'] = []
+        upstream_license = b'Apache License 2.0 text\n'
+        upstream_sha = notices.sha256(upstream_license)
+        self.review['supplements'] = [{
+            'name': 'fixture',
+            'version': '1.0.0',
+            'notices': [{'url': 'https://example.invalid/LICENSE', 'sha256': upstream_sha}],
+        }]
+        notices.validate_review(self.root, self.metadata, self.review)
+        self.output = self.root / 'out-supplement'
+        with patch.object(notices, 'checked_download', return_value=upstream_license):
+            supp_row = self.generate()['packages'][0]
+        self.assertEqual(
+            [n['path'] for n in supp_row['notices']],
+            ['notices/fixture-1.0.0/NOTICE', f'notices/fixture-1.0.0/UPSTREAM-{upstream_sha}.txt'],
+        )
+        self.assertNotIn('noticeDisposition', supp_row)
+
+        # Real crate-level license files satisfy strict validation and mark source-only entries stale.
+        (self.crate / 'NOTICE').unlink()
+        self.review['supplements'] = []
+        for valid_rel in ['LICENSE', 'COPYING3', 'MIT-LICENSE', 'LICENSES/MIT.txt']:
+            path = self.crate / valid_rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('MIT License text\n')
+            with self.subTest(valid_license=valid_rel):
+                self.review['sourceOnlyNoticePackages'] = []
+                notices.validate_review(self.root, self.metadata, self.review)
+                self.review['sourceOnlyNoticePackages'] = [{'name': 'fixture', 'version': '1.0.0'}]
+                with self.assertRaisesRegex(ValueError, 'package ships license text'):
+                    notices.validate_review(self.root, self.metadata, self.review)
+            path.unlink()
+
+        # Explicit Cargo license_file also satisfies strict validation.
+        custom = self.crate / 'docs/CUSTOM-LIC'
+        custom.parent.mkdir(parents=True, exist_ok=True)
+        custom.write_text('Custom license text\n')
+        self.metadata['packages'][1]['license_file'] = 'docs/CUSTOM-LIC'
+        self.review = self.make_review()
+        notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_rejects_intra_package_notice_symlink(self):
+        (self.crate / 'LICENSE').unlink()
+        (self.crate / 'README.md').write_text('in-package target\n')
+        (self.crate / 'LICENSE').symlink_to(self.crate / 'README.md')
+        with self.assertRaisesRegex(ValueError, 'escapes'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_parent_directory_named_licenses_outside_package_does_not_match_ordinary_files(self):
+        outer = self.root / 'licenses/pkg'
+        outer.mkdir(parents=True)
+        (outer / 'README.md').write_text('ordinary readme\n')
+        (outer / 'LICENSE').write_text('real license\n')
+        collected = {str(p.relative_to(outer)) for p in notices.collect_local_notices(outer)}
+        self.assertEqual(collected, {'LICENSE'})
+
+    def test_rejects_symlinked_directory_and_dangling_notice_symlink(self):
+        outside_dir = self.root / 'outside-third-party'
+        outside_dir.mkdir()
+        (outside_dir / 'LICENSE').write_text('GPL-3.0 text\n')
+        link_dir = self.router_dir / 'vendor'
+        link_dir.symlink_to(outside_dir)
+        with self.assertRaisesRegex(ValueError, 'symlinked directory'):
+            notices.validate_review(self.root, self.metadata, self.review)
+        link_dir.unlink()
+
+        dep_link_dir = self.crate / 'vendor'
+        dep_link_dir.symlink_to(outside_dir)
+        with self.assertRaisesRegex(ValueError, 'symlinked directory'):
+            notices.validate_review(self.root, self.metadata, self.review)
+        dep_link_dir.unlink()
+
+        dangling = self.router_dir / 'LICENSE'
+        dangling.symlink_to(self.root / 'does-not-exist')
+        with self.assertRaisesRegex(ValueError, 'escapes'):
+            notices.validate_review(self.root, self.metadata, self.review)
+        dangling.unlink()
+
+        (self.crate / 'LICENSE').unlink()
+        (self.crate / 'LICENSE').symlink_to(self.root / 'does-not-exist')
+        with self.assertRaisesRegex(ValueError, 'escapes'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    # #1567 item 2 regression: workspace dependency crates bind links and build scripts like the router crate.
+    def test_binds_links_and_build_scripts_for_workspace_dependencies(self):
+        proto_dir = self.root / 'crates/graphql-orm-router-protocol'
+        proto_dir.mkdir(parents=True)
+        (proto_dir / 'Cargo.toml').write_text('[package]\nname="graphql-orm-router-protocol"\nversion="0.7.0"\n')
+        proto_id = f'path+file://{proto_dir}#0.7.0'
+        self.write_lock(extra='[[package]]\nname = "graphql-orm-router-protocol"\nversion = "0.7.0"\n')
+        proto_pkg = {
+            'id': proto_id,
+            'name': 'graphql-orm-router-protocol',
+            'version': '0.7.0',
+            'license': 'MIT',
+            'license_file': None,
+            'links': None,
+            'targets': [],
+            'source': None,
+            'manifest_path': str(proto_dir / 'Cargo.toml'),
+        }
+        self.metadata['packages'].append(proto_pkg)
+        self.metadata['resolve']['nodes'][0]['deps'].append({
+            'pkg': proto_id,
+            'dep_kinds': [{'kind': None, 'target': None}],
+        })
+        self.metadata['resolve']['nodes'].append({'id': proto_id, 'features': [], 'deps': []})
+        self.sbom['components'].append({'name': 'graphql-orm-router-protocol', 'version': '0.7.0'})
+        self.review = self.make_review()
+        notices.validate_review(self.root, self.metadata, self.review)
+
+        proto_pkg['links'] = 'proto_native'
+        with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*graphql-orm-router-protocol 0.7.0.*links'):
+            notices.validate_review(self.root, self.metadata, self.review)
+        proto_pkg['links'] = None
+
+        build_rs = proto_dir / 'build.rs'
+        build_rs.write_text('fn main() { println!("cargo:rustc-link-lib=static=proto"); }\n')
+        proto_pkg['targets'] = [{
+            'kind': ['custom-build'],
+            'name': 'build-script-build',
+            'src_path': str(build_rs),
+        }]
+        with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*graphql-orm-router-protocol 0.7.0.*hasBuildScript'):
+            notices.validate_review(self.root, self.metadata, self.review)
+        self.review = self.make_review()
+        notices.validate_review(self.root, self.metadata, self.review)
+
+        build_rs.write_text('fn main() { println!("cargo:rustc-link-lib=static=other"); }\n')
+        with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*graphql-orm-router-protocol 0.7.0.*buildScripts'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+        build_rs.unlink()
+        outside = self.root / 'outside-proto-build.rs'
+        outside.write_text('fn main() {}\n')
+        build_rs.symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, 'build script escapes'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    # #1567 item 4 regression: --refresh keeps supplements & source-only dispositions and validates before writing.
+    def test_cli_refresh_preserves_dispositions_and_validates_sbom_before_writing(self):
+        _, no_notice_sha, no_notice_dir = self.add_registry_dep(
+            'no-notice', '0.1.0', parent_node_index=0, dep_kinds=[{'kind': None, 'target': None}]
+        )
+        (no_notice_dir / 'LICENSE').unlink()
+        self.write_lock(
+            extra=(
+                '[[package]]\nname = "no-notice"\nversion = "0.1.0"\n'
+                f'source = "{self.registry_source}"\nchecksum = "{no_notice_sha}"\n'
+            )
+        )
+        self.sbom['components'].append({'name': 'no-notice', 'version': '0.1.0'})
+
+        # Intentional supplement on fixture (which also ships LICENSE, like opentelemetry-proto)
+        # plus source-only disposition on no-notice (which ships no notice).
+        supplements = [{
+            'name': 'fixture',
+            'version': '1.0.0',
+            'notices': [{'url': 'https://example.invalid/UPSTREAM-LICENSE', 'sha256': 'a' * 64}],
+        }]
+        source_only = [{'name': 'no-notice', 'version': '0.1.0'}]
+        base = {
+            'formatVersion': 2,
+            'target': 'x86_64-unknown-linux-gnu',
+            'features': ['auth-agql'],
+            'supplements': supplements,
+            'sourceOnlyNoticePackages': source_only,
+        }
+        initial_review = notices.build_review_record(self.root, self.metadata, base)
+        review_path = self.root / 'review.json'
+        review_path.write_text(notices.format_review_json(initial_review))
+
+        # Add a third dependency and refresh with a matching SBOM.
+        _, extra_sha, _ = self.add_registry_dep(
+            'extra-dep', '0.3.0', parent_node_index=0, dep_kinds=[{'kind': None, 'target': None}]
+        )
+        self.write_lock(
+            extra=(
+                '[[package]]\nname = "no-notice"\nversion = "0.1.0"\n'
+                f'source = "{self.registry_source}"\nchecksum = "{no_notice_sha}"\n\n'
+                '[[package]]\nname = "extra-dep"\nversion = "0.3.0"\n'
+                f'source = "{self.registry_source}"\nchecksum = "{extra_sha}"\n'
+            )
+        )
+        self.sbom['components'].append({'name': 'extra-dep', 'version': '0.3.0'})
+        metadata_path = self.root / 'metadata.json'
+        metadata_path.write_text(json.dumps(self.metadata))
+        sbom_path = self.root / 'sbom.json'
+        sbom_path.write_text(json.dumps(self.sbom))
+
+        # Mismatched SBOM must be refused before writing.
+        bad_sbom_path = self.root / 'bad-sbom.json'
+        bad_sbom_path.write_text(json.dumps({'components': [{'name': 'fixture', 'version': '1.0.0'}]}))
+        before_bytes = review_path.read_bytes()
+        argv_bad_sbom = [
+            'generate-router-notices.py', '--refresh', '--root', str(self.root),
+            '--review', str(review_path), '--metadata', str(metadata_path), '--sbom', str(bad_sbom_path),
+        ]
+        with patch('sys.argv', argv_bad_sbom), self.assertRaisesRegex(ValueError, 'SBOM component set'):
+            notices.main()
+        self.assertEqual(review_path.read_bytes(), before_bytes)
+
+        # Valid refresh preserves supplements and sourceOnlyNoticePackages intact.
+        argv_refresh = [
+            'generate-router-notices.py', '--refresh', '--root', str(self.root),
+            '--review', str(review_path), '--metadata', str(metadata_path), '--sbom', str(sbom_path),
+        ]
+        with patch('sys.argv', argv_refresh), patch('sys.stdout', new=io.StringIO()):
+            notices.main()
+        refreshed = json.loads(review_path.read_text())
+        self.assertEqual(refreshed['supplements'], supplements)
+        self.assertEqual(refreshed['sourceOnlyNoticePackages'], source_only)
+
+        # Subsequent --check passes with preserved dispositions.
+        argv_check = [
+            'generate-router-notices.py', '--check', '--root', str(self.root),
+            '--review', str(review_path), '--metadata', str(metadata_path), '--sbom', str(sbom_path),
+        ]
+        with patch('sys.argv', argv_check), patch('sys.stdout', new=io.StringIO()) as out:
+            notices.main()
+        self.assertIn('Verified router notice review for 3 router dependency components', out.getvalue())
+
+        # Refresh refuses to write if a source-only crate now ships license text or root has a notice.
+        valid_bytes = review_path.read_bytes()
+        (no_notice_dir / 'LICENSE').write_text('Upstream added a license\n')
+        with patch('sys.argv', argv_refresh), self.assertRaisesRegex(ValueError, 'package ships license text'):
+            notices.main()
+        self.assertEqual(review_path.read_bytes(), valid_bytes)
+        (no_notice_dir / 'LICENSE').unlink()
+
+        root_notice = self.router_dir / 'THIRD-PARTY-NOTICES.txt'
+        root_notice.write_text('Vendored notice\n')
+        with patch('sys.argv', argv_refresh), self.assertRaisesRegex(ValueError, 'root router crate contains unreviewed local notice files'):
+            notices.main()
+        self.assertEqual(review_path.read_bytes(), valid_bytes)
 
 
 if __name__ == '__main__':
