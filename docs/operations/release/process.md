@@ -565,7 +565,8 @@ accepted and preserved.
 dependency (and the root router crate) for non-Cargo build inputs: JavaScript
 package manifests (`package.json`, `package-lock.json`, `npm-shrinkwrap.json`,
 `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`), build-script
-(`custom-build` targets and their helper modules) invocations or literal
+(`custom-build` targets, `build/` subdirectories, and helper modules reached
+through `mod`, `#[path = "..."]`, or `include!`) invocations or literal
 references to common package managers and downloaders (`npm`, `npx`, `yarn`,
 `pnpm`, `bun`, `corepack`, `pip`, `pip3`, `uv`, `poetry`, `gem`, `bundle`,
 `curl`, `wget`, `git`, `gh`, `fetch`, `aria2c`, `powershell`, `pwsh`,
@@ -576,16 +577,19 @@ client calls (`TcpStream::connect`, `reqwest::`, `ureq::`, `curl::`,
 `nonCargoBuildContentPackages` in `config/router-notice-review.v1.json` with
 its exact detected manifests, build-script signals, a short reviewed
 disposition, and optional `requiredFeatures` / `forbiddenFeatures` guards
-checked against Cargo's resolved feature set; unrecorded packages, changed
-signals, failed feature guards, stale entries, or non-Cargo inputs in the root
-router crate fail `--check`, `--refresh`, and release notice generation.
+checked against the shipped router build's resolved feature set
+(`cargo tree --locked -p graphql-orm-router --features auth-agql -e normal,build --target x86_64-unknown-linux-gnu`,
+not workspace-wide feature unification); unrecorded packages, changed signals,
+failed feature guards, stale entries, or non-Cargo inputs in the root router
+crate fail `--check`, `--refresh`, and release notice generation.
 
 What this static check cannot detect:
 
 - Commands constructed dynamically at runtime, read from environment variables,
-  or executed indirectly through a shell wrapper (`sh -c`, `bash -c`, `cmd /c`)
-  or inside a transitive build-dependency crate rather than the flagged crate's
-  own build script.
+  called through a type or module alias (for example
+  `use std::process::Command as C; C::new("npm")`), or executed indirectly
+  through a shell wrapper (`sh -c`, `bash -c`, `cmd /c`) or inside a transitive
+  build-dependency crate rather than the flagged crate's own build script.
 - Non-JavaScript ecosystem manifests outside the checked filenames (for example
   `requirements.txt`, `go.mod`, or `Gemfile`), or third-party assets and
   vendored code already committed inside a crate without a manifest or notice
@@ -593,7 +597,17 @@ What this static check cannot detect:
 - Which conditional branches actually execute during a given build: the scanner
   reads source text rather than sandboxing or tracing build-script syscalls.
   Building without `npm` on `PATH` and running `scripts/check-router-binary.py`
-  on the compiled executable complement this check.
+  on the compiled ELF executable (which checks ELF magic, requires the
+  `Hive Router GraphiQL` marker, and rejects Laboratory/Monaco bundle markers)
+  complement this check.
+
+`supplements` entries in `config/router-notice-review.v1.json` can supply
+pinned upstream HTTPS notice URLs (`notices`), extracted in-crate source file
+headers pinned by path, line range, and SHA-256 (`sourceHeaders`, packaged with
+their crate/file/line origin when a third-party notice exists only as a source
+header), and `includeSourceArchive: true` for crates whose declared license is
+permissive but that embed copyleft/MPL data requiring a published `.crate`
+source archive in `sources/` (such as `psl`).
 
 To refresh `config/router-notice-review.v1.json` after an intentional router
 dependency, workspace crate build-script/`links`, or license change:
@@ -605,22 +619,35 @@ dependency, workspace crate build-script/`links`, or license change:
    legacy slash expressions and MPL-2.0 source obligations), packaged notice
    files, native linking, and dependency-audit status
    (`python3 scripts/check-dependency-audit.py`). Add reviewed `supplements`
-   (pinned HTTPS URLs and SHA-256 digests at exact upstream commits) or obtain
-   owner approval before adding any `sourceOnlyNoticePackages` entry. Remove any
-   `supplements` or `sourceOnlyNoticePackages` entry whose package left the
-   graph, and remove any `sourceOnlyNoticePackages` entry whose package now
-   ships its own license text (keep deliberate `supplements`, such as
-   `cadence`, `libdd-common`, and `opentelemetry-proto`, that supply an
-   upstream crate-level license alongside a nested or partial notice).
+   (pinned HTTPS URLs and SHA-256 digests at exact upstream commits,
+   `sourceHeaders` for file-header-only third-party notices, and
+   `includeSourceArchive: true` when embedded MPL data requires a source
+   archive) or obtain owner approval before adding any
+   `sourceOnlyNoticePackages` entry. Remove any `supplements` or
+   `sourceOnlyNoticePackages` entry whose package left the graph, and remove
+   any `sourceOnlyNoticePackages` entry whose package now ships its own license
+   text (keep deliberate `supplements`, such as `cadence`, `libdd-common`, and
+   `opentelemetry-proto`, that supply an upstream crate-level license alongside
+   a nested or partial notice).
 3. Run `python3 scripts/generate-router-notices.py --refresh` to recompute
    `routerDependenciesSha256`, `componentsSha256`, `resolvedRoot`, and
    `resolvedPackages` (the command validates license coverage and dispositions
    before writing and refuses to write if any package lacks license text
    coverage or has a stale disposition).
-4. Inspect `git diff config/router-notice-review.v1.json`, verify with
-   `python3 scripts/generate-router-notices.py --check` and
-   `python3 scripts/test-router-notices.py`, and list every added or changed
-   crate, license change, and owner-confirmation item in the pull request body.
+4. Generate a local notice bundle against a release router build and compare
+   copyright and license headers in compiled crate source files against the
+   generated bundle (for example with
+   `python3 scripts/audit-router-source-notices.py --bundle <bundle-dir> --metadata <metadata.json> --deps-dir <target>/release/deps`).
+   This comparison belongs to every refresh: group harmless own-project
+   aliases whose license text is already present, add notices/supplements for
+   any real third-party header or embedded-data gap, and escalate to the owner
+   if anything cannot be covered by notices alone.
+5. Inspect `git diff config/router-notice-review.v1.json`, verify with
+   `python3 scripts/generate-router-notices.py --check`,
+   `python3 scripts/test-router-notices.py`, and
+   `python3 scripts/test-audit-router-source-notices.py`, and list every added
+   or changed crate, license change, compiled-source notice comparison result,
+   and owner-confirmation item in the pull request body.
 
 This configuration is technical evidence, not distribution approval. The
 designated owner must review source-only notice dispositions, legacy license

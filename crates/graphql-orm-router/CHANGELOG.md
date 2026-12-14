@@ -17,7 +17,7 @@ supersedes: []
   requires Node.js or npm, and leaves Hive's unused Laboratory page and bundled
   Monaco assets out of the binary. No API, configuration, or wire-format
   change.
-  - Builds from source require only Rust and Cargo, and the compiled binary is
+  - Builds from source require no Node.js or npm, and the compiled binary is
     about 20.6 MiB smaller.
   - The router keeps `"laboratory": {"enabled": false}` and serves neither
     Laboratory nor GraphiQL; end-to-end tests verify browser-like HTML `GET`

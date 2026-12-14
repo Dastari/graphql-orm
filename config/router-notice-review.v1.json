@@ -777,12 +777,60 @@
       ]
     },
     {
+      "name": "aws-lc-rs",
+      "version": "1.18.1",
+      "sourceHeaders": [
+        {
+          "path": "src/aead/chacha.rs",
+          "startLine": 1,
+          "endLine": 5,
+          "sha256": "eee2fc85cfb72da2878002808d1bdea8b37b30466a71ef839974fefe01208fd0"
+        },
+        {
+          "path": "src/debug.rs",
+          "startLine": 1,
+          "endLine": 4,
+          "sha256": "9024ecdac16f6c87cce28796f3e254568ba33bd7c8e6ba19c2c453c344743995"
+        }
+      ]
+    },
+    {
       "name": "base64-simd",
       "version": "0.8.0",
       "notices": [
         {
           "url": "https://raw.githubusercontent.com/Nugine/simd/d74c030d9dc4f3cae02146d1f497ff62726ef09a/LICENSE",
           "sha256": "71674605ec4c087fe9eb534e3e4f9e26eb2e4aabcd76a29fd156c6a844d44b3d"
+        }
+      ]
+    },
+    {
+      "name": "brotli",
+      "version": "9.0.0",
+      "sourceHeaders": [
+        {
+          "path": "src/enc/entropy_encode.rs",
+          "startLine": 1,
+          "endLine": 5,
+          "sha256": "fcbc7aca6beaf0999620b88f7a75bad1faa9e88a78c0a1295be38991e30d4d3e"
+        }
+      ]
+    },
+    {
+      "name": "brotli-decompressor",
+      "version": "6.0.1",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/google/brotli/29d31d5921b0a2b323ac24e7f7d0cdc9a3c0dd08/LICENSE",
+          "sha256": "3d180008e36922a4e8daec11c34c7af264fed5962d07924aea928c38e8663c94"
+        }
+      ],
+      "sourceHeaders": [
+        {
+          "path": "src/context.rs",
+          "startLine": 5,
+          "endLine": 8,
+          "sha256": "a191e6f9177945cd0e0ba860fe9ab994057745e3edeeac678ea78317c2173606"
         }
       ]
     },
@@ -801,12 +849,86 @@
       ]
     },
     {
+      "name": "chrono",
+      "version": "0.4.45",
+      "sourceHeaders": [
+        {
+          "path": "src/format/parse.rs",
+          "startLine": 1,
+          "endLine": 3,
+          "sha256": "118929e2af641db591b373fe6a3c607fedca84f7f877f81e68743cfaf69f1cfd"
+        }
+      ]
+    },
+    {
+      "name": "crypto-bigint",
+      "version": "0.7.11",
+      "sourceHeaders": [
+        {
+          "path": "src/modular/safegcd.rs",
+          "startLine": 4,
+          "endLine": 8,
+          "sha256": "e05e62ebc2719ae2b5eab79b4091f3a9e95e32698cdd266ac00c08455f40de7b"
+        }
+      ]
+    },
+    {
+      "name": "crypto-primes",
+      "version": "0.7.2",
+      "sourceHeaders": [
+        {
+          "path": "src/hazmat/libm.rs",
+          "startLine": 6,
+          "endLine": 16,
+          "sha256": "7c7c66bfcef7789a2c743ed6208e460c361e8ccc56609a24efe69b330849c90a"
+        }
+      ]
+    },
+    {
+      "name": "curve25519-dalek",
+      "version": "4.1.3",
+      "sourceHeaders": [
+        {
+          "path": "src/backend/serial/scalar_mul/pippenger.rs",
+          "startLine": 1,
+          "endLine": 8,
+          "sha256": "cb80af9989363cc0f55c0ad908d747ec2c0e3e62ec2cda32e6cd1a6d57a969bf"
+        },
+        {
+          "path": "src/scalar.rs",
+          "startLine": 1,
+          "endLine": 12,
+          "sha256": "553a38fceca4e0a5b888d91f3477ecade42843ca91fe281e6befd0c9c2a17880"
+        }
+      ]
+    },
+    {
+      "name": "curve25519-dalek",
+      "version": "5.1.0",
+      "sourceHeaders": [
+        {
+          "path": "src/scalar.rs",
+          "startLine": 1,
+          "endLine": 12,
+          "sha256": "553a38fceca4e0a5b888d91f3477ecade42843ca91fe281e6befd0c9c2a17880"
+        }
+      ]
+    },
+    {
       "name": "cynic-parser",
       "version": "0.11.2",
       "notices": [
         {
           "url": "https://codeberg.org/obmarg/cynic/raw/commit/adc3685ebae599e713e49ee7fa39abebf8c9b676/LICENSE",
           "sha256": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"
+        }
+      ],
+      "sourceHeaders": [
+        {
+          "path": "src/lexer/tokens.rs",
+          "startLine": 1,
+          "endLine": 26,
+          "sha256": "c8783f85e540a97e09e174a48e9516391c36c89252cfdffca06b37df1d68bebf"
         }
       ]
     },
@@ -855,6 +977,42 @@
         {
           "url": "https://raw.githubusercontent.com/knurling-rs/defmt/4a8cdb44891ed57b8ff5a023b6bec7137c48708f/LICENSE-MIT",
           "sha256": "2710a622a896bba67356913d4d0492cab5465f61b2ecce6d880aeb483834fb50"
+        }
+      ]
+    },
+    {
+      "name": "der",
+      "version": "0.7.10",
+      "sourceHeaders": [
+        {
+          "path": "src/datetime.rs",
+          "startLine": 4,
+          "endLine": 6,
+          "sha256": "b73169a7c73850532db222de26b6fdf1697fad858589e93831a57d9edeca253e"
+        }
+      ]
+    },
+    {
+      "name": "der",
+      "version": "0.8.3",
+      "sourceHeaders": [
+        {
+          "path": "src/datetime.rs",
+          "startLine": 4,
+          "endLine": 6,
+          "sha256": "b73169a7c73850532db222de26b6fdf1697fad858589e93831a57d9edeca253e"
+        }
+      ]
+    },
+    {
+      "name": "futures-channel",
+      "version": "0.3.32",
+      "sourceHeaders": [
+        {
+          "path": "src/mpsc/queue.rs",
+          "startLine": 1,
+          "endLine": 26,
+          "sha256": "9e752188d388918985f0d152d553c7d237d858a9dc2e51b97cb1b20e6c15ec7a"
         }
       ]
     },
@@ -1106,6 +1264,14 @@
           "url": "https://raw.githubusercontent.com/DataDog/libdatadog/68b5d3096ddd7c8b5576e166ef9b1523af7f6fc4/NOTICE",
           "sha256": "7d9f8ecf7ba0cb7e30d053e57125bd537277f5d5351ad6b48f6dff53cb205968"
         }
+      ],
+      "sourceHeaders": [
+        {
+          "path": "src/opentelemetry.proto.trace.v1.rs",
+          "startLine": 1,
+          "endLine": 2,
+          "sha256": "d41f82dd18bcf5c694c3a89a629a9c12389c4e139999a2da5fce342d323dac9e"
+        }
       ]
     },
     {
@@ -1133,6 +1299,36 @@
         {
           "url": "https://raw.githubusercontent.com/DataDog/libdatadog/5204443ceb70a31dcb0fef3f8f3b0ca9ba9d3022/NOTICE",
           "sha256": "7d9f8ecf7ba0cb7e30d053e57125bd537277f5d5351ad6b48f6dff53cb205968"
+        }
+      ]
+    },
+    {
+      "name": "libm",
+      "version": "0.2.16",
+      "sourceHeaders": [
+        {
+          "path": "src/math/acos.rs",
+          "startLine": 1,
+          "endLine": 11,
+          "sha256": "8c04acaa6a190fcc00982b96535b1c8e5b9a6ba6704d67939ce6850d2714f84a"
+        },
+        {
+          "path": "src/math/cbrt.rs",
+          "startLine": 1,
+          "endLine": 5,
+          "sha256": "f117f16ae37d151238cfc1a3030f060b06f9045ed0298cbdddbdf1ae0b8c0487"
+        },
+        {
+          "path": "src/math/exp.rs",
+          "startLine": 1,
+          "endLine": 10,
+          "sha256": "8348f5e3b843c9ea4707e2598dbb696730438a2474c6ef37988aebee90395504"
+        },
+        {
+          "path": "src/math/exp2.rs",
+          "startLine": 1,
+          "endLine": 25,
+          "sha256": "2728151294eb93196ab6dd7cb28ddc6e9ab76bf7ebf8c2e1a15f0d2221c98c76"
         }
       ]
     },
@@ -1257,6 +1453,30 @@
       ]
     },
     {
+      "name": "p384",
+      "version": "0.13.1",
+      "sourceHeaders": [
+        {
+          "path": "src/arithmetic/field.rs",
+          "startLine": 6,
+          "endLine": 12,
+          "sha256": "96f88919e8fd9e35629ac2fea069cb7490aba0a89523b7e9538e6861c490b89c"
+        }
+      ]
+    },
+    {
+      "name": "p384",
+      "version": "0.14.0",
+      "sourceHeaders": [
+        {
+          "path": "src/arithmetic/field.rs",
+          "startLine": 5,
+          "endLine": 11,
+          "sha256": "96f88919e8fd9e35629ac2fea069cb7490aba0a89523b7e9538e6861c490b89c"
+        }
+      ]
+    },
+    {
       "name": "prost-reflect",
       "version": "0.14.7",
       "notices": [
@@ -1267,6 +1487,109 @@
         {
           "url": "https://raw.githubusercontent.com/andrewhickman/prost-reflect/71c4c98d7565dfc30f76ebc7daaa139a443419e6/LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "protobuf",
+      "version": "3.7.2",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/protocolbuffers/protobuf/9e080f7ac007b75dacbd233b214e5c0cb2e48e0f/LICENSE",
+          "sha256": "6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d"
+        }
+      ]
+    },
+    {
+      "name": "psl",
+      "version": "2.1.223",
+      "includeSourceArchive": true,
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/publicsuffix/list/815dac29e09cf76936fe5e3a94ad835ac008b942/LICENSE",
+          "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172"
+        }
+      ]
+    },
+    {
+      "name": "rand_chacha",
+      "version": "0.3.1",
+      "sourceHeaders": [
+        {
+          "path": "src/guts.rs",
+          "startLine": 1,
+          "endLine": 8,
+          "sha256": "b38de021a085da9f83d9e8203ccc9e8cd0eafa2177c2d3822ca75ccf98eafb15"
+        }
+      ]
+    },
+    {
+      "name": "rand_chacha",
+      "version": "0.9.0",
+      "sourceHeaders": [
+        {
+          "path": "src/guts.rs",
+          "startLine": 1,
+          "endLine": 8,
+          "sha256": "b38de021a085da9f83d9e8203ccc9e8cd0eafa2177c2d3822ca75ccf98eafb15"
+        }
+      ]
+    },
+    {
+      "name": "referencing",
+      "version": "0.38.1",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/json-schema-org/json-schema-spec/51326f80900357fe3069beb4f5f575db24c1b9a7/LICENSE",
+          "sha256": "909b25a80d4945b21d3adb2fb17f90bf592e0274bdf117c069c088a8e44dc7b6"
+        }
+      ]
+    },
+    {
+      "name": "ring",
+      "version": "0.17.14",
+      "sourceHeaders": [
+        {
+          "path": "src/aead/chacha.rs",
+          "startLine": 1,
+          "endLine": 14,
+          "sha256": "0ad1a3cc7a7d9e92db1a9d7c021dbf0b99a723576f6690c4001654a2f588d8f0"
+        },
+        {
+          "path": "src/debug.rs",
+          "startLine": 1,
+          "endLine": 13,
+          "sha256": "a264e6ecbb96738bd7385067768eecae76843dad219a8f5549bf4327a085d9b7"
+        },
+        {
+          "path": "src/digest/sha1.rs",
+          "startLine": 1,
+          "endLine": 14,
+          "sha256": "17c1e9bd9a6e4c153fb9d4799c782ec3c73209badd370ba6af6cc013bd7aa428"
+        },
+        {
+          "path": "src/limb.rs",
+          "startLine": 1,
+          "endLine": 14,
+          "sha256": "ee0af6ac0629846be4aeaccce432c35b254cde9eb1819467e9bb3023ff5e8d21"
+        }
+      ]
+    },
+    {
+      "name": "rustls-webpki",
+      "version": "0.103.16",
+      "sourceHeaders": [
+        {
+          "path": "src/crl/mod.rs",
+          "startLine": 1,
+          "endLine": 13,
+          "sha256": "9ef9c18e5cee19599fa2cd605674497ec7c7a702ebbb8310903cb60c540d5c39"
+        },
+        {
+          "path": "src/subject_name/mod.rs",
+          "startLine": 1,
+          "endLine": 13,
+          "sha256": "46d267f8d09e95af7e4bdcdcc501458474e5ca4115a4de94c0db8083dff1f17a"
         }
       ]
     },
@@ -1291,6 +1614,54 @@
         {
           "url": "https://raw.githubusercontent.com/hyperium/tonic/6cb6056b5a748bc5a29bd48f4602dbc4e552bb7d/LICENSE",
           "sha256": "e24a56698aa6feaf3a02272b3624f9dc255d982970c5ed97ac4525a95056a5b3"
+        }
+      ]
+    },
+    {
+      "name": "tonic-types",
+      "version": "0.14.6",
+      "notices": [
+        {
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "sourceHeaders": [
+        {
+          "path": "src/generated/types_fds.rs",
+          "startLine": 2,
+          "endLine": 27,
+          "sha256": "568f0b79aa2bfb5a1f58a534f544a87e22af73731463ceea09378214ca25a95f"
+        }
+      ]
+    },
+    {
+      "name": "tower",
+      "version": "0.5.3",
+      "notices": [
+        {
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "sourceHeaders": [
+        {
+          "path": "src/load/peak_ewma.rs",
+          "startLine": 36,
+          "endLine": 42,
+          "sha256": "6a1b95f8370137b77b32fc3fe5d3e5186faacb0c630f9f4d13c7ba6fb011ed05"
+        }
+      ]
+    },
+    {
+      "name": "tracing-subscriber",
+      "version": "0.3.23",
+      "sourceHeaders": [
+        {
+          "path": "src/fmt/time/datetime.rs",
+          "startLine": 1,
+          "endLine": 193,
+          "sha256": "e4c82b854ec22d96d4c41fabde629bd2bb08624ce44531dd47eb5c9243514595"
         }
       ]
     },

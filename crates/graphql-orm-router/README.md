@@ -438,8 +438,9 @@ then validate the full graph with `--check` before deploying the new pin.
 `graphql-orm-router` enables `hive-router`'s `graphiql` feature on pinned Hive
 Router 0.2.19. With that feature enabled, `hive-router`'s build script returns
 early without running `npm` or generating the Laboratory HTML bundle, so
-building from source requires only the Rust toolchain and Cargo (no Node.js or
-npm) and produces a smaller binary.
+building from source requires no Node.js or npm and produces a smaller binary
+(a C toolchain is still required by native dependencies such as `aws-lc-sys`,
+`ring`, `zstd-sys`, `onig_sys`, and `libmimalloc-sys`).
 
 The router's generated Hive configuration still sets
 `"laboratory": {"enabled": false}`, so browser `GET` requests to `/graphql` or

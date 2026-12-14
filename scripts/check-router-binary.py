@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
-"""Verify that a built graphql-orm-router binary embeds no Hive Laboratory or Monaco bundle."""
+"""Verify that a built Linux graphql-orm-router ELF binary embeds no Hive Laboratory or Monaco bundle."""
 import argparse
 from pathlib import Path
 import sys
+
+ELF_MAGIC = b'\x7fELF'
+
+# Positive marker present in Hive Router's static GraphiQL template compiled
+# under `hive-router/graphiql` (and absent from non-graphiql Laboratory builds
+# or unrelated files).
+REQUIRED_MARKERS = (
+    b'Hive Router GraphiQL',
+)
 
 # Markers unique to Hive Router's npm-built Laboratory HTML and bundled Monaco
 # editor/workers. Hive's small static GraphiQL placeholder template (compiled
@@ -25,7 +34,7 @@ FORBIDDEN_MARKERS = (
 CHUNK_SIZE = 4 * 1024 * 1024
 
 
-def scan_binary(path, markers=FORBIDDEN_MARKERS, chunk_size=CHUNK_SIZE):
+def scan_binary(path, markers=FORBIDDEN_MARKERS, required=REQUIRED_MARKERS, chunk_size=CHUNK_SIZE):
     if not path.is_file():
         raise ValueError(f'router binary does not exist or is not a regular file: {path}')
     size = path.stat().st_size
@@ -33,30 +42,45 @@ def scan_binary(path, markers=FORBIDDEN_MARKERS, chunk_size=CHUNK_SIZE):
         raise ValueError(f'router binary is empty: {path}')
     if not markers:
         raise ValueError('forbidden marker set must not be empty')
-    overlap = max(len(marker) for marker in markers) - 1
+    all_markers = tuple(markers) + tuple(required)
+    overlap = max(len(marker) for marker in all_markers) - 1
     if chunk_size <= overlap:
         chunk_size = overlap + 1
-    found = set()
+    found_forbidden = set()
+    found_required = set()
     tail = b''
     with path.open('rb') as stream:
+        header = stream.read(len(ELF_MAGIC))
+        if header != ELF_MAGIC:
+            raise ValueError(f'router binary is not an ELF executable (missing ELF magic): {path}')
+        stream.seek(0)
         while True:
             chunk = stream.read(chunk_size)
             if not chunk:
                 break
             window = tail + chunk
             for marker in markers:
-                if marker not in found and marker in window:
-                    found.add(marker)
+                if marker not in found_forbidden and marker in window:
+                    found_forbidden.add(marker)
+            for marker in required:
+                if marker not in found_required and marker in window:
+                    found_required.add(marker)
             tail = window[-overlap:] if overlap > 0 else b''
-    return size, sorted(marker.decode('ascii') for marker in found)
+    missing_required = sorted(marker.decode('ascii') for marker in (set(required) - found_required))
+    return size, sorted(marker.decode('ascii') for marker in found_forbidden), missing_required
 
 
 def verify_binary(path):
-    size, found = scan_binary(path)
-    if found:
+    size, found_forbidden, missing_required = scan_binary(path)
+    if found_forbidden:
         raise ValueError(
             f'router binary contains forbidden Laboratory/Monaco bundle markers ({path}): '
-            + ', '.join(found)
+            + ', '.join(found_forbidden)
+        )
+    if missing_required:
+        raise ValueError(
+            f'router binary is missing expected graphiql-feature marker(s) ({path}): '
+            + ', '.join(missing_required)
         )
     return size
 
@@ -70,7 +94,7 @@ def main(argv=None):
     except ValueError as error:
         print(f'check-router-binary: {error}', file=sys.stderr)
         return 1
-    print(f'Verified router binary contains no Laboratory or Monaco bundle content ({size} bytes): {args.binary}')
+    print(f'Verified ELF router binary contains no Laboratory or Monaco bundle content ({size} bytes): {args.binary}')
     return 0
 
 
