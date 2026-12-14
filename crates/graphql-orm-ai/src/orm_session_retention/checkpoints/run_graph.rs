@@ -7,22 +7,26 @@ use uuid::Uuid;
 
 use super::super::support::{BoundedRetentionRows, bounded_retention_rows};
 use super::super::validation::{
-    approval_state_is_terminal, run_state_is_retention_closed, tool_approval_states_match,
-    tool_call_state_is_terminal, validate_approval, validate_tool_call, validate_tool_step,
+    approval_state_is_terminal, run_owner_matches_session, run_state_is_retention_closed,
+    tool_approval_states_match, tool_call_state_is_terminal, validate_approval, validate_tool_call,
+    validate_tool_step,
 };
 use super::context::DeletingCheckpointLimits;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::persistence::{
     AiApprovalRecord, AiApprovalRecordWhereInput, AiRunRecord, AiRunRecordWhereInput,
-    AiRunStepRecord, AiRunStepRecordWhereInput, AiToolCallRecord, AiToolCallRecordWhereInput,
+    AiRunStepRecord, AiRunStepRecordWhereInput, AiSessionRecord, AiToolCallRecord,
+    AiToolCallRecordWhereInput,
 };
 use crate::{AiOrmBackend, AiRunState};
 
 pub(super) async fn verify_run_tool_graph(
     maintenance: &mut RetentionContext<'_, AiOrmBackend>,
-    session_id: Uuid,
+    session: &AiSessionRecord,
     limits: &DeletingCheckpointLimits,
+    filtering_excluded: bool,
 ) -> Result<Option<HashMap<Uuid, i64>>, OrmPublicError> {
+    let session_id = session.id;
     let maximum_runs = usize::try_from(limits.run_limit)
         .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
     let runs = bounded_retention_rows!(
@@ -45,7 +49,11 @@ pub(super) async fn verify_run_tool_graph(
     for run in runs.rows {
         let state = AiRunState::from_persisted(&run.state)
             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-        if run.id.is_nil() || run.session_id != session_id || run.lease_generation < 0 {
+        if run.id.is_nil()
+            || run.session_id != session_id
+            || run.lease_generation < 0
+            || !run_owner_matches_session(&run, session)
+        {
             return Err(OrmPublicError::new(OrmErrorCode::InternalError));
         }
         if !run_state_is_retention_closed(state) || run.latest_checkpoint_id.is_some() {
@@ -113,6 +121,8 @@ pub(super) async fn verify_run_tool_graph(
         {
             return Ok(None);
         }
+        let allow_missing_linked_row =
+            filtering_excluded && matches!(call.state.as_str(), "recovery_required" | "cancelled");
         let steps = maintenance
             .query::<AiRunStepRecord>()
             .filter(AiRunStepRecordWhereInput {
@@ -126,15 +136,18 @@ pub(super) async fn verify_run_tool_graph(
             .fetch_all()
             .await
             .map_err(OrmPublicError::from)?;
-        if steps.len() != 1 {
+        if steps.len() == 1 {
+            validate_tool_step(&steps[0], call)?;
+        } else if !(steps.is_empty() && allow_missing_linked_row && call.completed_at.is_some()) {
             return Err(OrmPublicError::new(OrmErrorCode::InternalError));
         }
-        validate_tool_step(&steps[0], call)?;
         let approval = call
             .approval_id
             .and_then(|approval_id| approvals_by_id.get(&approval_id))
             .copied();
-        if call.approval_id.is_some() != approval.is_some()
+        let missing_approval_allowed =
+            allow_missing_linked_row && call.approval_id.is_some() && approval.is_none();
+        if (!missing_approval_allowed && call.approval_id.is_some() != approval.is_some())
             || !tool_approval_states_match(call, approval)
             || approval.is_some_and(|approval| {
                 approval.payload_purged_at.is_none()
@@ -147,11 +160,14 @@ pub(super) async fn verify_run_tool_graph(
     }
     for approval in &approvals.rows {
         validate_approval(approval, session_id)?;
-        let Some(call) = calls_by_id.get(&approval.tool_call_id) else {
+        if let Some(call) = calls_by_id.get(&approval.tool_call_id) {
+            if call.approval_id != Some(approval.id) {
+                return Ok(None);
+            }
+        } else if !filtering_excluded {
             return Err(OrmPublicError::new(OrmErrorCode::InternalError));
-        };
-        if call.approval_id != Some(approval.id)
-            || !approval_state_is_terminal(&approval.state)
+        }
+        if !approval_state_is_terminal(&approval.state)
             || approval.payload_purged_at.is_none()
             || approval.protected_resource_bindings.is_some()
             || approval.protected_action_preview.is_some()

@@ -10,6 +10,25 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.412.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) fixes
+four remaining cases where a deleted AI session could not be purged or a run
+could not be closed. Non-completed run closures now close still-open tool calls
+and steps as `recovery_required` (with restore closure and active worker
+completion auditing a missing step on an open call instead of failing) so worker
+crashes and invalid approval waits no longer block retention (#1529); owner
+cancellation closes the run and every readable linked row even when an approval,
+step, tool call, prepared native approval candidate, checkpoint, or attempt row
+is missing or hidden, audits each missing row, marks
+`owner_cancelled_effect_uncertain` on the run when a call is missing or row
+filtering cannot be excluded for a started run so retries refuse fail-closed
+without scanning the audit table, and lets retention close leftover rows once
+visible (#1530); waits of a deleting session close even when
+`principal_reference` cannot be decoded while active and archived sessions stay
+open (#1531); and owner-mismatched sessions keep refusing automatically while
+logging `session_id` and documenting operator detection and owner settlement
+(#1532).
+See the [migration guide](MIGRATION.md#04112-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532).
+
 AI 0.411.2 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) moves
 repeated inline manifest dependencies to workspace inheritance with identical
 resolved dependencies and packaged requirements (#1539).

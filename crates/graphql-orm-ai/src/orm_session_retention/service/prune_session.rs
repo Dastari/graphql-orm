@@ -12,6 +12,7 @@ impl OrmAiSessionRetentionService {
         &self,
         session: AiSessionRecord,
         now: i64,
+        filtering_excluded: bool,
         report: &mut AiSessionRetentionReport,
     ) -> Result<(), AiError> {
         let session_id = session.id;
@@ -43,7 +44,7 @@ impl OrmAiSessionRetentionService {
             self.release_stored_provider_responses(session_id, now)
                 .await?;
         }
-        let outcome = self.prune_session(session, now).await?;
+        let outcome = self.prune_session(session, now, filtering_excluded).await?;
         let (mut session_changed, checkpoint_purge_ready) =
             match apply_session_prune_outcome(outcome, report)? {
                 SessionPruneStep::EarlyExit => return Ok(()),
@@ -53,7 +54,10 @@ impl OrmAiSessionRetentionService {
                 } => (session_changed, checkpoint_purge_ready),
             };
         if checkpoint_purge_ready {
-            match self.purge_run_checkpoints(session_id, now).await? {
+            match self
+                .purge_run_checkpoints(session_id, now, filtering_excluded)
+                .await?
+            {
                 DeletingRunCheckpointPurgeOutcome::Verified { deleted } => {
                     if deleted > 0 {
                         session_changed = true;

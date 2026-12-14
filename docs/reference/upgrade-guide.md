@@ -72,6 +72,25 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.332.0**; **`graphql-orm-macros` 0.332.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.1; **`graphql-orm-backup` 0.45.2**; `graphql-orm-ai-tool-profiles` 0.53.0; `graphql-orm-ai` 0.411.1; `graphql-orm-ai-harnesses` 0.9.1; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.4**.
 
+- **No action** (AI 0.412.0, #1529, #1530, #1531, #1532). Non-completed run
+  closures now close still-open tool calls and steps as `recovery_required`
+  (with restore closure and active worker completion auditing a missing step on
+  an open call instead of failing) so deleted sessions purge after worker
+  crashes or invalid approval waits. Owner run cancellation closes the run and
+  every readable linked row even when an approval, step, tool call, prepared
+  native approval candidate, checkpoint, or attempt row is missing or hidden,
+  audits each missing row, marks `owner_cancelled_effect_uncertain` on the run
+  when a call is missing or filtering cannot be excluded for a started run so
+  retries refuse fail-closed without scanning the audit table (started runs
+  cancelled by the owner can no longer be retried on SQL Server), and lets
+  retention close leftover rows once visible. Waits of deleting sessions close
+  even when `principal_reference` cannot be decoded (active and archived
+  sessions stay open). Owner-mismatched sessions keep refusing automatically
+  while logging `session_id`; the recovery guide documents how to find
+  owner/tenant mismatches and settle drifted session owners, and the migration
+  guide has an optional idempotent repair for pre-existing stuck rows on active
+  or archived sessions and SQL Server.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04112-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
 - **No action** (ORM/macros 0.332.0, #1534) on SQLite: `restore_backup_rows` and
   `import_table_rows` now take their write lock at transaction start with
   `BEGIN IMMEDIATE` so they wait for the pool's `busy_timeout` instead of

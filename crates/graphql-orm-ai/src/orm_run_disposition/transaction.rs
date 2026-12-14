@@ -38,6 +38,7 @@ pub(super) struct PreparedDisposition {
     pub(super) protected_event: serde_json::Value,
     pub(super) protected_inbox_event: serde_json::Value,
     pub(super) now_unix: i64,
+    pub(super) filtering_excluded: bool,
 }
 
 pub(super) async fn commit_disposition(
@@ -64,6 +65,7 @@ pub(super) async fn commit_disposition(
         protected_event,
         protected_inbox_event,
         now_unix,
+        filtering_excluded,
     } = prepared;
 
     let session = tx
@@ -118,6 +120,7 @@ pub(super) async fn commit_disposition(
                 input_message_id,
                 principal_reference,
                 now_unix,
+                filtering_excluded,
             },
         )
         .await?

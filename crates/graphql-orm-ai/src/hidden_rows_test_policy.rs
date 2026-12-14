@@ -50,6 +50,7 @@ fn row_id(row: &(dyn Any + Send + Sync)) -> Option<Uuid> {
         AiApprovalRecord,
         AiBudgetReservationRecord,
         AiNativeApprovalCandidateRecord,
+        AiRunAttemptRecord,
         AiRunCheckpointRecord,
         AiRunRecord,
         AiRunStepRecord,

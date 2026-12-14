@@ -156,37 +156,53 @@ impl OrmAiApprovalWaitReconciliationService {
                     .session
                     .as_ref()
                     .ok_or(AiError::PersistenceFailed)?;
-                let reference: PrincipalReference =
-                    serde_json::from_value(snapshot.run.principal_reference.clone())
-                        .map_err(|_| AiError::PersistenceFailed)?;
+                // A session that is being deleted never becomes active again,
+                // so its wait can only close. That needs no current authority
+                // (or even a decodable stored principal reference): the
+                // approval expires, and nothing is granted or disclosed.
+                let deleting = session_is_deleting(session);
+                let reference: Option<PrincipalReference> =
+                    match serde_json::from_value(snapshot.run.principal_reference.clone()) {
+                        Ok(reference) => Some(reference),
+                        Err(_) if deleting => None,
+                        Err(_) => return Err(AiError::PersistenceFailed),
+                    };
                 // A legacy run whose stored reference is delegated or sessionless
                 // is closed without resolving it: resolution would yield the user
                 // session behind it. No host policy, protection or wait-policy
                 // callback runs for it.
-                let delegated = crate::principal_projection::is_delegated_reference(&reference);
-                // A session that is being deleted never becomes active again,
-                // so its wait can only close. That needs no current authority:
-                // the approval expires, and nothing is granted or disclosed.
-                let deleting = session_is_deleting(session);
-                let resolved = if delegated {
-                    None
-                } else {
-                    match self.resolve_current(&reference).await {
+                let delegated = reference
+                    .as_ref()
+                    .is_some_and(crate::principal_projection::is_delegated_reference);
+                let resolved = match reference.as_ref() {
+                    Some(reference) if !delegated => match self.resolve_current(reference).await {
                         Ok(resolved) => Some(resolved),
                         Err(_) if deleting => None,
                         Err(error) => return Err(error),
-                    }
+                    },
+                    _ => None,
                 };
                 let (owner_kind, owner_subject) = match resolved.as_ref() {
                     Some(resolved) => principal_identity(resolved.principal()),
-                    None => (
-                        reference_principal_kind(&reference),
-                        reference.subject.as_str(),
-                    ),
+                    None => match reference.as_ref() {
+                        Some(reference) => (
+                            reference_principal_kind(reference),
+                            reference.subject.as_str(),
+                        ),
+                        None => (
+                            session.owner_principal_kind.clone(),
+                            session.owner_subject.as_str(),
+                        ),
+                    },
                 };
                 if session.id != snapshot.run.session_id
                     || session.owner_principal_kind != owner_kind
                     || session.owner_subject != owner_subject
+                    || (reference.is_none()
+                        && snapshot
+                            .approval
+                            .as_ref()
+                            .is_some_and(|approval| approval.principal_subject != owner_subject))
                 {
                     return Err(AiError::PersistenceFailed);
                 }
@@ -204,7 +220,7 @@ impl OrmAiApprovalWaitReconciliationService {
                     }
                     None => None,
                 };
-                let linkage_valid = approval_wait_linkage_is_valid(&snapshot, &reference);
+                let linkage_valid = approval_wait_linkage_is_valid(&snapshot, reference.as_ref());
                 if !linkage_valid && snapshot.linked_row_missing {
                     let excluded = match filtering_excluded {
                         Some(excluded) => excluded,
@@ -395,6 +411,7 @@ impl OrmAiApprovalWaitReconciliationService {
                     event_id,
                     protected_event,
                     worker_id: worker_id.to_owned(),
+                    missing_row_is_defect: filtering_excluded.unwrap_or(false),
                 };
                 match self.run_service.reconcile_approval_wait(prepared).await {
                     Ok(()) => report.record(report_kind),

@@ -28,6 +28,7 @@ impl OrmAiSessionRetentionService {
         &self,
         session_id: Uuid,
         now: i64,
+        filtering_excluded: bool,
     ) -> Result<DeletingRunCheckpointPurgeOutcome, AiError> {
         let limits = DeletingCheckpointLimits::from_service(&self.database, &self.limits)?;
         self.database
@@ -49,8 +50,13 @@ impl OrmAiSessionRetentionService {
                     {
                         return Ok(DeletingRunCheckpointPurgeOutcome::Blocked);
                     }
-                    let Some(run_fences) =
-                        verify_run_tool_graph(maintenance, session_id, &limits).await?
+                    let Some(run_fences) = verify_run_tool_graph(
+                        maintenance,
+                        &target.session,
+                        &limits,
+                        filtering_excluded,
+                    )
+                    .await?
                     else {
                         return Ok(DeletingRunCheckpointPurgeOutcome::Blocked);
                     };

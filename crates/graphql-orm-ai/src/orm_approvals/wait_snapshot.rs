@@ -134,7 +134,7 @@ pub(super) fn delegated_wait_outcome(
 
 pub(super) fn approval_wait_linkage_is_valid(
     snapshot: &ApprovalWaitSnapshot,
-    principal_reference: &PrincipalReference,
+    principal_reference: Option<&PrincipalReference>,
 ) -> bool {
     let (
         Some(session),
@@ -262,6 +262,18 @@ pub(super) fn approval_wait_linkage_is_valid(
                 && candidate.budget_reservation_id == Some(budget_reservation_id)
         })
         .collect::<Vec<_>>();
+    let approval_principal_matches = match principal_reference {
+        Some(principal_reference) => {
+            approval.principal_subject == principal_reference.subject
+                && approval.principal_reference_fingerprint
+                    == AiApprovalBinding::principal_fingerprint(principal_reference)
+        }
+        None => {
+            session.state == "deleting"
+                && session.deleted_at.is_some()
+                && approval.principal_subject == session.owner_subject
+        }
+    };
     snapshot.calls.len() < 4_097
         && snapshot.run.state == crate::AiRunState::WaitingApproval.as_str()
         && snapshot.run.lease_generation > 0
@@ -306,9 +318,7 @@ pub(super) fn approval_wait_linkage_is_valid(
         && step.finished_at.is_none()
         && approval.tool_call_id == call.id
         && approval.session_id == session.id
-        && approval.principal_subject == principal_reference.subject
-        && approval.principal_reference_fingerprint
-            == AiApprovalBinding::principal_fingerprint(principal_reference)
+        && approval_principal_matches
         && approval.argument_hash == call.argument_hash
         && approval.tool_fingerprint == call.tool_fingerprint
         && approval.maximum_uses == 1

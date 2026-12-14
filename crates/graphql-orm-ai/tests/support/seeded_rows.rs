@@ -76,6 +76,30 @@ pub(crate) async fn execute(database: &Database<SeedBackend>, sql: &str) {
         .unwrap_or_else(|error| panic!("{sql}: {error}"));
 }
 
+#[cfg(not(feature = "_mssql"))]
+pub(crate) async fn query_uuids(
+    database: &Database<SeedBackend>,
+    sql: &str,
+) -> Vec<graphql_orm::uuid::Uuid> {
+    #[cfg(feature = "sqlite")]
+    {
+        graphql_orm::sqlx::query_scalar::<_, String>(sql)
+            .fetch_all(database.pool())
+            .await
+            .unwrap_or_else(|error| panic!("{sql}: {error}"))
+            .into_iter()
+            .map(|id| graphql_orm::uuid::Uuid::parse_str(&id).unwrap())
+            .collect()
+    }
+    #[cfg(feature = "postgres")]
+    {
+        graphql_orm::sqlx::query_scalar::<_, graphql_orm::uuid::Uuid>(sql)
+            .fetch_all(database.pool())
+            .await
+            .unwrap_or_else(|error| panic!("{sql}: {error}"))
+    }
+}
+
 /// Gives the planner current statistics for `table`.
 pub(crate) async fn refresh_statistics(database: &Database<SeedBackend>, table: &str) {
     execute(

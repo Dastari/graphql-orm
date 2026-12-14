@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::filters::UuidFilter;
@@ -10,15 +10,18 @@ use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_session_retention::support::{
     BoundedRetentionRows, ToolPayloadRetentionMode, bounded_retention_rows,
 };
-use crate::orm_session_retention::validation::{tool_call_state_is_terminal, validate_tool_call};
+use crate::orm_session_retention::validation::{
+    run_owner_matches_session, tool_call_state_is_terminal, validate_tool_call,
+};
 use crate::persistence::{
     AiApprovalRecord, AiApprovalRecordWhereInput, AiRunRecord, AiRunRecordWhereInput,
-    AiToolCallRecord, AiToolCallRecordWhereInput,
+    AiSessionRecord, AiToolCallRecord, AiToolCallRecordWhereInput,
 };
 use crate::{AiOrmBackend, AiRunState};
 
 pub(super) struct CollectedToolPayloads {
     pub(super) run_ids: Vec<Uuid>,
+    pub(super) closed_non_completed_runs: HashMap<Uuid, Option<String>>,
     pub(super) calls: Vec<AiToolCallRecord>,
     pub(super) approvals: Vec<AiApprovalRecord>,
     pub(super) eligible_call_ids: HashSet<Uuid>,
@@ -27,6 +30,7 @@ pub(super) struct CollectedToolPayloads {
 struct CollectedSessionRuns {
     run_ids: Vec<Uuid>,
     terminal_runs: HashSet<Uuid>,
+    closed_non_completed_runs: HashMap<Uuid, Option<String>>,
 }
 
 pub(super) async fn collect_tool_payload_candidates(
@@ -43,7 +47,7 @@ pub(super) async fn collect_tool_payload_candidates(
                 .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?,
         ),
     };
-    let Some(runs) = collect_session_runs(tx, target.session.id, limits, mode).await? else {
+    let Some(runs) = collect_session_runs(tx, &target.session, limits, mode).await? else {
         return Ok(None);
     };
     let Some((calls, eligible_call_ids)) =
@@ -58,6 +62,7 @@ pub(super) async fn collect_tool_payload_candidates(
     };
     Ok(Some(CollectedToolPayloads {
         run_ids: runs.run_ids,
+        closed_non_completed_runs: runs.closed_non_completed_runs,
         calls,
         approvals,
         eligible_call_ids,
@@ -66,10 +71,11 @@ pub(super) async fn collect_tool_payload_candidates(
 
 async fn collect_session_runs(
     tx: &mut MutationContext<'_, AiOrmBackend>,
-    session_id: Uuid,
+    session: &AiSessionRecord,
     limits: &PruneLimits,
     mode: ToolPayloadRetentionMode,
 ) -> Result<Option<CollectedSessionRuns>, OrmPublicError> {
+    let session_id = session.id;
     let maximum_runs = usize::try_from(limits.run_limit)
         .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
     let runs = bounded_retention_rows!(
@@ -88,14 +94,22 @@ async fn collect_session_runs(
     let mut phase_blocked = runs.overflowed;
     let mut run_ids = Vec::with_capacity(runs.rows.len());
     let mut terminal_runs = HashSet::with_capacity(runs.rows.len());
+    let mut closed_non_completed_runs = HashMap::new();
     for run in &runs.rows {
         let state = AiRunState::from_persisted(&run.state)
             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-        if run.id.is_nil() || run.session_id != session_id || run.lease_generation < 0 {
+        if run.id.is_nil()
+            || run.session_id != session_id
+            || run.lease_generation < 0
+            || !run_owner_matches_session(run, session)
+        {
             return Err(OrmPublicError::new(OrmErrorCode::InternalError));
         }
         if state.is_terminal() || state == AiRunState::RecoveryRequired {
             terminal_runs.insert(run.id);
+            if state != AiRunState::Completed {
+                closed_non_completed_runs.insert(run.id, run.error_code.clone());
+            }
         } else if mode == ToolPayloadRetentionMode::DeletingSession {
             phase_blocked = true;
         }
@@ -107,6 +121,7 @@ async fn collect_session_runs(
     Ok(Some(CollectedSessionRuns {
         run_ids,
         terminal_runs,
+        closed_non_completed_runs,
     }))
 }
 
@@ -147,7 +162,9 @@ async fn collect_eligible_tool_calls(
         validate_tool_call(call, &runs.run_ids)?;
         match mode {
             ToolPayloadRetentionMode::DeletingSession => {
-                if !tool_call_state_is_terminal(&call.state) {
+                if !tool_call_state_is_terminal(&call.state)
+                    && !runs.closed_non_completed_runs.contains_key(&call.run_id)
+                {
                     return Ok(None);
                 }
                 eligible_call_ids.insert(call.id);
