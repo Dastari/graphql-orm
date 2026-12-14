@@ -89,8 +89,10 @@ pub(crate) fn mark_refused_frame(message: &mut Value) {
 /// Hive 0.3.27 sends the hook's response on a WebSocket as a `next` frame and
 /// then `complete`, as if the operation had run. On the private endpoint the
 /// hook only refuses a document that exceeds the document limits, after the
-/// gateway accepted the same document against an earlier graph. Review this
-/// whenever the pinned Hive version changes.
+/// gateway accepted the same document against an earlier graph. The same holds
+/// for the field limit after normalization. A subgraph can report the same
+/// error, and Hive then adds the name of its `service`. Review this whenever
+/// the pinned Hive version changes.
 pub(crate) fn restore_document_refusal(message: &mut Value) -> bool {
     let refused = message.get("type").and_then(Value::as_str) == Some("next")
         && message.pointer("/payload/data").is_none_or(Value::is_null)
@@ -99,6 +101,7 @@ pub(crate) fn restore_document_refusal(message: &mut Value) -> bool {
             .and_then(Value::as_array)
             .is_some_and(|errors| {
                 errors.len() == 1
+                    && errors[0]["extensions"].get("service").is_none()
                     && DocumentRefusal::ALL.iter().any(|refusal| {
                         errors[0]["message"] == refusal.message()
                             && errors[0]["extensions"]["code"] == refusal.code()
@@ -223,6 +226,10 @@ mod tests {
             json!({"data": null, "errors": [
                 {"message": message, "extensions": {"code": "OTHER"}}
             ]}),
+            // A subgraph that is such a router itself.
+            json!({"data": null, "errors": [{"message": message, "extensions": {
+                "code": "OPERATION_LIMIT_EXCEEDED", "service": "products"
+            }}]}),
             json!({"data": {"value": null}, "errors": [
                 {"message": message, "extensions": {"code": "OPERATION_LIMIT_EXCEEDED"}}
             ]}),

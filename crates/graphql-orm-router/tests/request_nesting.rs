@@ -19,9 +19,7 @@ use serde_json::{Value, json};
 #[path = "fixtures/ordinary_operations.rs"]
 mod ordinary_operations;
 
-/// A bound for a router that hangs. An unoptimized build on a busy machine needs
-/// most of a minute to plan the widest operations.
-const TIMEOUT: Duration = Duration::from_secs(120);
+const TIMEOUT: Duration = Duration::from_secs(20);
 const SDL: &str = r#"
     scalar JSON
     type Query { hello(value: JSON): String self: Query item: Item }
@@ -596,7 +594,7 @@ fn accepts_selections_that_constant_conditions_drop() {
         for query in [
             format!(
                 "{{ item {} }}",
-                related(9, &format!("... on Book {{ id {condition} }}"))
+                related(7, &format!("... on Book {{ id {condition} }}"))
             ),
             format!(
                 "{{ hello item {condition} {} }}",
@@ -606,6 +604,15 @@ fn accepts_selections_that_constant_conditions_drop() {
             router.assert_accepted(condition, &query, None);
         }
     }
+    // What is dropped still takes work when there are very many copies around it.
+    router.assert_operation_refused(
+        &format!(
+            "{{ item {} }}",
+            related(9, "... on Book { id @skip(if: true) }")
+        ),
+        "GraphQL operation exceeds the size limit for expanded fragments",
+        "OPERATION_LIMIT_EXCEEDED",
+    );
     // The same operation counts in full when the condition keeps it.
     router.assert_operation_refused(
         &format!("{{ hello item @skip(if: false) {} }}", related(9, "id")),

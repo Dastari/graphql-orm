@@ -32,6 +32,12 @@ const IO_BACKPRESSURE_BYTES: usize = 16 * 1024 - 24;
 /// with `414` before the configured header limit applies.
 const MAX_REQUEST_HEAD_BYTES: usize = 64 * 1024;
 
+/// Seconds within which a client has to send more of a request head, the longest
+/// one may take, and the bytes that extend the deadline. Ntex 3 checked its
+/// default of one second on a coarse timer, so a pause could last up to two.
+/// Ntex 4 is exact, and one second is about what resending a lost packet takes.
+const HEAD_READ_RATE: (Seconds, Seconds, u32) = (Seconds(2), Seconds(16), 256);
+
 /// Worker threads are not pinned to CPU cores. Ntex 4 pins them by default,
 /// ignoring container CPU quotas.
 pub(crate) const AFFINITY: Affinity = Affinity::Disabled;
@@ -51,6 +57,7 @@ pub(crate) fn listener_config(name: &'static str) -> SharedCfg {
             HttpServiceConfig::new()
                 .set_max_buf_size(MAX_REQUEST_HEAD_BYTES)
                 .set_max_start_line_size(MAX_REQUEST_HEAD_BYTES)
+                .set_headers_read_rate(HEAD_READ_RATE.0, HEAD_READ_RATE.1, HEAD_READ_RATE.2)
                 // Ntex 4 closes a connection whose response stays blocked for
                 // ten seconds. Byte routes have their own idle timeout and
                 // deadline, which must stay the ones that end a slow download.
@@ -162,6 +169,7 @@ mod tests {
             "normalize_target: false",
             "keep_alive: Seconds(5)",
             "ws_deflate: None",
+            "headers_read_rate: Some(FrameReadRate { timeout: Seconds(2), max_timeout: Seconds(16), rate: 256 })",
         ] {
             assert!(http.contains(expected), "{expected} in {http}");
         }

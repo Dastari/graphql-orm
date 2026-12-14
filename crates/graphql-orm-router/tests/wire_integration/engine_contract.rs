@@ -506,3 +506,156 @@ fn graceful_shutdown_ends_open_subscriptions() {
         quiet.active.load(Ordering::Acquire) == 0
     });
 }
+
+/// Five object types whose fields are copied for each of them, because the
+/// second subgraph defines the interface without all of its fields.
+fn item_schemas() -> (String, String) {
+    let link = "extend schema @link(url: \"https://specs.apollo.dev/federation/v2.7\", \
+                import: [\"@key\"])";
+    let objects = |fields: &str| {
+        (0..5)
+            .map(|index| {
+                format!(
+                    " type Item{index} implements Item @key(fields: \"id\") \
+                     {{ id: ID! {fields} }}"
+                )
+            })
+            .collect::<String>()
+    };
+    let items = format!(
+        "{link} type Query {{ item: Item }} type Subscription {{ itemChanged: Item }} \
+         interface Item {{ id: ID! related: Item }}{}",
+        objects("related: Item")
+    );
+    let ratings = format!(
+        "{link} interface Item {{ id: ID! rating: Int }}{}",
+        objects("rating: Int")
+    );
+    (items, ratings)
+}
+
+/// Hive prepares an operation before the router authorizes it, so the document
+/// limits are what bounds that work for a caller without credentials.
+#[test]
+fn costly_operations_are_refused_before_authorization_and_planning() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let (items, ratings) = item_schemas();
+    let products_sdl = LoopbackSdl::start(&items);
+    let reviews_sdl = LoopbackSdl::start(&ratings);
+    let root = |root_type, field_name: &str| OperationDescriptor {
+        root_type,
+        field_name: field_name.to_owned(),
+        arguments: Vec::new(),
+        authorization: AuthorizationRequirement::AllScopes {
+            scopes: vec![scope("products.write")],
+        },
+    };
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        vec![
+            root(RootOperationType::Query, "item"),
+            root(RootOperationType::Subscription, "itemChanged"),
+        ],
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let mut router = TestRouter::spawn_authenticated_subscriptions(
+        products.endpoint(),
+        reviews.endpoint(),
+        products_sdl.endpoint(),
+        reviews_sdl.endpoint(),
+        products_protocol.endpoint(),
+        reviews_protocol.endpoint(),
+    );
+    router.wait_until_ready();
+    let opens_before = products.opens() + reviews.opens();
+
+    // Nothing is left in the innermost fragment, so no field counts.
+    let item = |levels: usize, conditions: usize| {
+        (0..levels).fold(
+            "{ ... on Item0 { id @skip(if: true) } }".to_owned(),
+            |inner, _| {
+                let fragments = "... @include(if: $v) { ".repeat(conditions);
+                format!(
+                    "{{ {fragments} related {inner} {} }}",
+                    "} ".repeat(conditions)
+                )
+            },
+        )
+    };
+    let around = |conditions: usize, inner: String| {
+        format!(
+            "{{ {} {inner} {} }}",
+            "... @include(if: $v) { ".repeat(conditions),
+            "} ".repeat(conditions)
+        )
+    };
+    let small = "item { related { id } }".to_owned();
+    let costly = [
+        around(0, format!("item {}", item(6, 0))),
+        around(10, format!("item {}", item(5, 0))),
+        around(0, format!("item {}", item(5, 2))),
+    ];
+    let refused = "GraphQL operation exceeds the size limit for expanded fragments";
+    for (bearer, code) in [
+        (None, "UNAUTHENTICATED"),
+        (Some("Bearer product-p1"), "FORBIDDEN"),
+    ] {
+        let headers = bearer.map(|bearer| ("authorization", bearer));
+        let send = |selected: &str| {
+            let query = format!("query($v: Boolean!) {selected}");
+            let body = json!({"query": query, "variables": {"v": true}});
+            router.graphql_at("/api/graphql", body, headers.as_slice())
+        };
+        let response = send(&around(1, small.clone()));
+        assert_eq!(
+            response["errors"][0]["extensions"]["code"], code,
+            "{response}"
+        );
+        for selected in &costly {
+            let response = send(selected);
+            assert_eq!(response["errors"][0]["message"], refused, "{response}");
+            assert_eq!(
+                response["errors"][0]["extensions"]["code"], "OPERATION_LIMIT_EXCEEDED",
+                "{response}"
+            );
+        }
+    }
+
+    // The WebSocket gateway applies the same limit to every operation type.
+    let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+    socket.connection_init_bearer("product-events");
+    let variables = json!({"v": true});
+    let subscription = format!("itemChanged {}", item(5, 2));
+    for (index, (kind, selected)) in costly
+        .iter()
+        .map(|selected| ("query", selected.clone()))
+        .chain([("subscription", around(0, subscription))])
+        .enumerate()
+    {
+        let id = index.to_string();
+        let query = format!("{kind}($v: Boolean!) {selected}");
+        socket.subscribe_with_variables(&id, &query, variables.clone());
+        let response = socket.next_message();
+        assert_eq!(response["id"], id, "{response}");
+        assert_eq!(response["type"], "error", "{response}");
+        assert_eq!(response["payload"][0]["message"], refused, "{response}");
+    }
+    // The connection stays open.
+    let query = format!("query($v: Boolean!) {}", around(1, small));
+    socket.subscribe_with_variables("small", &query, variables);
+    let response = socket.next_message();
+    assert_eq!(response["id"], "small", "{response}");
+    assert!(response.to_string().contains("FORBIDDEN"), "{response}");
+    socket.close();
+
+    assert_eq!(products.opens() + reviews.opens(), opens_before);
+    router.stop();
+}

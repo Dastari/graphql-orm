@@ -19,7 +19,7 @@ use std::{
 };
 
 use hive_router::{
-    PluginRegistry, ntex,
+    PlanExecutionOutput, PluginRegistry, ntex,
     plugins::{
         hooks::{
             on_graphql_analysis::{
@@ -31,7 +31,9 @@ use hive_router::{
             on_plugin_init::{OnPluginInitPayload, OnPluginInitResult},
             on_query_plan::{OnQueryPlanStartHookPayload, OnQueryPlanStartHookResult},
         },
-        plugin_trait::{CacheHint, EndHookPayload, RouterPlugin, StartHookPayload},
+        plugin_trait::{
+            CacheHint, EndHookPayload, FromGraphQLErrorsToResponse, RouterPlugin, StartHookPayload,
+        },
     },
 };
 use serde_json::{Value, json};
@@ -57,6 +59,9 @@ const PANICKING_OPERATION: &str = "Panicking";
 /// The parse hook refuses an operation of this name, as the router's own hook
 /// does when the graph changed after the gateway accepted the document.
 const REFUSED_OPERATION: &str = "Refused";
+/// The analysis hook refuses an operation of this name, as the router's own hook
+/// does when the normalized operation exceeds the field limit.
+const REFUSED_LATER_OPERATION: &str = "RefusedLater";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 const PRODUCTS_V1: &str = r#"
@@ -383,6 +388,19 @@ impl RouterPlugin for WireProofPlugin {
         &'execution self,
         payload: &mut OnGraphqlAnalysisHookPayload<'execution>,
     ) -> OnGraphqlAnalysisHookResult {
+        let name = payload.client_request_details.operation.name.as_deref();
+        if name == Some(REFUSED_LATER_OPERATION) {
+            let refused = crate::document_limits::DocumentRefusal::Fields;
+            return OnGraphqlAnalysisHookResult::EndWithResponse(
+                PlanExecutionOutput::from_graphql_errors_to_response(
+                    vec![hive_router::GraphQLError::from_message_and_code(
+                        refused.message(),
+                        refused.code(),
+                    )],
+                    hive_router::http::StatusCode::BAD_REQUEST,
+                ),
+            );
+        }
         let deny_roots = payload
             .router_http_request
             .headers
@@ -671,7 +689,7 @@ fn a_panicked_websocket_operation_keeps_its_connection() {
     router.stop();
 }
 
-/// Hive answers a refusal of the parse hook with `next` and `complete`, which
+/// Hive answers a refusal of the parse or analysis hook with `next` and `complete`, which
 /// the gateway sends as one `error` message.
 #[test]
 fn a_document_refused_after_the_gateway_ends_with_an_error_message() {
@@ -683,19 +701,22 @@ fn a_document_refused_after_the_gateway_ends_with_an_error_message() {
 
     let mut socket = TestWebSocket::connect(router.address);
     socket.connection_init();
-    let query = "query Refused { product(id: \"p1\") { name } }";
-    socket.send_json(&json!({
-        "id": "1",
-        "type": "subscribe",
-        "payload": {"query": query, "operationName": REFUSED_OPERATION}
-    }));
-    assert_eq!(
-        socket.next_message(),
-        json!({"id": "1", "type": "error", "payload": [{
-            "message": "GraphQL operation exceeds the configured field limit",
-            "extensions": {"code": "OPERATION_LIMIT_EXCEEDED"}
-        }]})
-    );
+    for name in [REFUSED_OPERATION, REFUSED_LATER_OPERATION] {
+        let query = format!("query {name} {{ product(id: \"p1\") {{ name }} }}");
+        socket.send_json(&json!({
+            "id": "1",
+            "type": "subscribe",
+            "payload": {"query": query, "operationName": name}
+        }));
+        assert_eq!(
+            socket.next_message(),
+            json!({"id": "1", "type": "error", "payload": [{
+                "message": "GraphQL operation exceeds the configured field limit",
+                "extensions": {"code": "OPERATION_LIMIT_EXCEEDED"}
+            }]}),
+            "{name}"
+        );
+    }
     // The ID is free again, and no late `complete` ends its next operation.
     socket.subscribe("1", "query { product(id: \"p1\") { name } }");
     let result = socket.next_message();

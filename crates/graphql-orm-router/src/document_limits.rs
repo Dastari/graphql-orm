@@ -30,7 +30,7 @@ use hive_router::{
 
 use crate::{
     config::RequestLimits,
-    type_expansion::TypeExpansion,
+    type_expansion::{Expanded, TypeExpansion},
     validation_work::{COMPARISON, ValidationSchema, ValidationWork},
 };
 
@@ -52,6 +52,13 @@ const COMPARISONS: RangeInclusive<u64> = 250_000..=500_000;
 
 /// Comparisons allowed for each field of `max_fields`.
 const COMPARISONS_PER_FIELD: u64 = 500;
+
+/// Most steps that comparing the copies of fields takes, and how far a raised
+/// `max_fields` can raise it. A million steps take about two milliseconds.
+const COPY_STEPS: RangeInclusive<u64> = 50_000_000..=250_000_000;
+
+/// Steps allowed for each field of `max_fields`.
+const COPY_STEPS_PER_FIELD: u64 = 100_000;
 
 /// Longest GraphQL name in bytes.
 const MAX_NAME_BYTES: usize = 1_024;
@@ -180,6 +187,7 @@ pub(crate) struct DocumentLimits {
     nesting: usize,
     expansion: u64,
     comparisons: u64,
+    copy_steps: u64,
     max_fields: usize,
 }
 
@@ -187,9 +195,9 @@ pub(crate) struct DocumentLimits {
 pub(crate) struct Expansion {
     /// Units of the whole document as written.
     written: u64,
-    /// Units and fields of the selected operation, if there is a schema.
+    /// What the selected operation expands to, if there is a schema.
     #[cfg_attr(not(test), expect(dead_code))]
-    pub(crate) selected: Option<(u64, usize)>,
+    pub(crate) selected: Option<Expanded>,
 }
 
 impl DocumentLimits {
@@ -203,6 +211,7 @@ impl DocumentLimits {
             nesting: limits.max_depth.clamp(*NESTING.start(), *NESTING.end()),
             expansion: scaled(EXPANSION, EXPANSION_PER_FIELD),
             comparisons: scaled(COMPARISONS, COMPARISONS_PER_FIELD),
+            copy_steps: scaled(COPY_STEPS, COPY_STEPS_PER_FIELD),
             max_fields: limits.max_fields,
         }
     }
@@ -305,6 +314,7 @@ impl DocumentLimits {
                 operations[index],
                 &fragments,
                 allowed,
+                self.copy_steps,
                 self.max_fields,
             )?),
             _ => None,
@@ -1226,16 +1236,17 @@ mod tests {
 
     #[test]
     fn size_and_overlap_limits_follow_the_configured_fields_up_to_their_maximum() {
-        for (configured, size, comparisons) in [
-            (1, 80_000, 250_000),
-            (500, 80_000, 250_000),
-            (600, 96_000, 300_000),
-            (1_000, 160_000, 500_000),
-            (1_000_000, 200_000, 500_000),
+        for (configured, size, comparisons, copy_steps) in [
+            (1, 80_000, 250_000, 50_000_000),
+            (500, 80_000, 250_000, 50_000_000),
+            (600, 96_000, 300_000, 60_000_000),
+            (1_000, 160_000, 500_000, 100_000_000),
+            (1_000_000, 200_000, 500_000, 250_000_000),
         ] {
             let limits = DocumentLimits::new(&RequestLimits::new().with_max_fields(configured));
             assert_eq!(limits.expansion, size, "{configured}");
             assert_eq!(limits.comparisons, comparisons, "{configured}");
+            assert_eq!(limits.copy_steps, copy_steps, "{configured}");
         }
     }
 
