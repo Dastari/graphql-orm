@@ -3,12 +3,19 @@ title: "graphql-orm-ai-harnesses changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.10.0
+
+- **No action (#1036):** Follows the breaking `graphql-orm-ai` `0.420.0`. No API or
+  runtime change in this package. Its documentation now says how the driver
+  registry of installed CLIs differs from the provider adapters that run turns.
+  [Migration](MIGRATION.md#092-to-0100-follow-graphql-orm-ai-04200-1036)
 
 ## Unreleased - 0.9.2
 

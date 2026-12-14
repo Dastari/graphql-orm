@@ -10,6 +10,45 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.420.0 (breaking release)
+
+**Action needed** for hosts with their own `AiProvider`, with direct calls to the
+provider methods of `AiRuntime`, or with a `match` on the Codex-named variants of
+`ProviderError`. There is no schema, stored-data or GraphQL change. See the
+[migration guide](MIGRATION.md#04150-to-04200-provider-adapters-by-identity-and-neutral-provider-errors-1036).
+
+- **Breaking (Rust, #1036): provider adapters have an identity.** A runtime kept
+  one adapter per `ProviderKind`, so it could hold only one local harness. It now
+  keeps them by `ProviderAdapterId`: the kind and, for an adapter that serves one
+  provider profile, the ID of that profile. Codex, Grok and other harnesses can be
+  registered together. `AiProvider::adapter_id` replaces `provider_kind`, and the
+  provider methods of `AiRuntime` take the identity.
+- **Added (#1036): exact routing.** A call goes to the one adapter that serves the
+  provider kind and profile ID of its egress manifest, and a retained session to
+  the one of its descriptor. An unknown profile is refused with
+  `ProviderError::UnknownAdapter` before anything is reserved or sent. Ambiguous
+  registrations are refused. There is no fallback to another adapter.
+  `AiRuntimeBuilder::execution_route` maps a session routing name to an adapter;
+  `AiRuntime::{provider_adapters, provider_adapter,
+  provider_adapter_for_selection}` show the result.
+- **Added (#1036):** `AiProviderSessionDeletionRouter` sends each session deletion
+  to the adapter that owns the session.
+  `AiLocalHarnessProvider::with_provider_profile` binds a JSON Lines harness to one
+  profile, and `MockProvider::with_adapter_id` does so for tests.
+- **Breaking (Rust, #1036): provider errors are provider-neutral.**
+  `AiCodexBoundTurnRejection` is `AiProviderBoundTurnRejection`,
+  `AiCodexRetainedTurnRejection` is `AiProviderRetainedTurnRejection`, and
+  `ProviderError::CodexVersionRefused` is `ProviderError::LaunchRefused` with the
+  new `AiProviderLaunchRefusal`, which exists without the Codex feature too. Their
+  diagnostic codes changed their prefix. Codes in stored rows and over GraphQL are
+  unchanged.
+- **Changed (#1036): harness updates end fewer turns.** The Codex, Grok and JSON
+  Lines adapters drop unknown fields and notifications that are informational by
+  name. Unknown requests, and everything that could report an effect, a permission,
+  a tool, another destination or model, accounting or a failure, are refused as
+  before. Dropped content is in no event, error, log or row. See
+  [the rule](docs/local-harness.md#unknown-protocol-content).
+
 ## Unreleased - 0.415.0
 
 **Action needed:** apply AI schema module `0.94.0`, one nullable column. There is

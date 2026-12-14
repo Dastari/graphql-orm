@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-ai-harnesses`
 
+Version 0.10.0 follows the breaking `graphql-orm-ai` `0.420.0` without an API or
+runtime change of its own (#1036).
+[Migration guide](MIGRATION.md#092-to-0100-follow-graphql-orm-ai-04200-1036).
+
 Version 0.9.2 moves repeated inline manifest dependencies to workspace
 inheritance with identical resolved dependencies and packaged requirements
 (#1539; **No action**).
