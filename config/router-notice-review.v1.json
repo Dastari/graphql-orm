@@ -1,6 +1,6 @@
 {
   "formatVersion": 2,
-  "routerDependenciesSha256": "7a56205866a5f8d636f63d7b8d2b55ecc6f36f8e6e8c93407de59752e0bb61f1",
+  "routerDependenciesSha256": "0d5d31afec7f0d56e02b13aca36cae8c27163c850b47d8a154228d743c0857a7",
   "componentsSha256": "012c05f297998389e98f56a693135c233ed0c7acd80d55c2ed55375d7001fb8b",
   "target": "x86_64-unknown-linux-gnu",
   "features": [
@@ -245,7 +245,7 @@
     {"checksum": "0cc23270f6e1808e30a928bdc84dea0b9b4136a8bc82338574f23baf47bbd280", "license": "MIT OR Apache-2.0", "licenseFile": null, "name": "glob", "source": "registry+https://github.com/rust-lang/crates.io-index", "version": "0.3.3"},
     {"checksum": "ebfd7fd1a0e3427f3e6c9ef7bc4e0d2f05c9e94ecf859176cdf297212fe8f06e", "license": "Apache-2.0", "licenseFile": null, "name": "grafbase-workspace-hack", "source": "registry+https://github.com/rust-lang/crates.io-index", "version": "0.1.0"},
     {"checksum": "9429e550dc6a217a30cde67b452531790c945c8efe6e057df0df4639c126d076", "license": "MPL-2.0", "licenseFile": null, "name": "graphql-composition", "source": "registry+https://github.com/rust-lang/crates.io-index", "version": "0.12.2"},
-    {"checksum": null, "license": "MIT", "licenseFile": null, "localNotices": [], "name": "graphql-orm-router-protocol", "source": null, "version": "0.7.0"},
+    {"buildScripts": [], "checksum": null, "hasBuildScript": false, "license": "MIT", "licenseFile": null, "links": null, "localNotices": [], "name": "graphql-orm-router-protocol", "source": null, "version": "0.7.0"},
     {"checksum": "27c2ba8a0d746571ed2a6510172c9549ae45a7fba2faf6118b1f8cf96b7584b1", "license": "MIT", "licenseFile": null, "name": "graphql-tools", "source": "registry+https://github.com/rust-lang/crates.io-index", "version": "0.5.8"},
     {"checksum": "f58cc60d2f3a2a838dfcb9f5cb9d2dfc56cf00d6a1100273eb353fef75e16005", "license": "MPL-2.0", "licenseFile": null, "name": "graphql-wrapping-types", "source": "registry+https://github.com/rust-lang/crates.io-index", "version": "0.4.0"},
     {"checksum": "6ddab6a9c8bb998cb2fc3101fde8ef561b7c4970db3957be7a8eee1e168f666b", "license": "Apache-2.0", "licenseFile": null, "name": "grok", "source": "registry+https://github.com/rust-lang/crates.io-index", "version": "2.4.1"},
@@ -787,6 +787,20 @@
       ]
     },
     {
+      "name": "cadence",
+      "version": "1.8.0",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/56quarters/cadence/e87353cd0c388bc55160bfd4ab8186b17dc1e019/LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/56quarters/cadence/e87353cd0c388bc55160bfd4ab8186b17dc1e019/LICENSE-MIT",
+          "sha256": "cfa84eeb64a383f94c14ee0982021bb7a4aced570610c22d5389a976a89282bf"
+        }
+      ]
+    },
+    {
       "name": "cynic-parser",
       "version": "0.11.2",
       "notices": [
@@ -913,6 +927,16 @@
         {
           "url": "https://raw.githubusercontent.com/DataDog/libdatadog/68b5d3096ddd7c8b5576e166ef9b1523af7f6fc4/NOTICE",
           "sha256": "7d9f8ecf7ba0cb7e30d053e57125bd537277f5d5351ad6b48f6dff53cb205968"
+        }
+      ]
+    },
+    {
+      "name": "libdd-common",
+      "version": "5.2.0",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/DataDog/libdatadog/5204443ceb70a31dcb0fef3f8f3b0ca9ba9d3022/LICENSE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     },
@@ -1247,6 +1271,20 @@
       ]
     },
     {
+      "name": "siphasher",
+      "version": "1.0.3",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/jedisct1/rust-siphash/07a910ae2ad302c795c7fca173e997c0eb923c40/LICENSE-APACHE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/jedisct1/rust-siphash/07a910ae2ad302c795c7fca173e997c0eb923c40/LICENSE-MIT",
+          "sha256": "f9c4c77baa3828004ee54b8a4f2db2e88ed44a6237a493965bf551fac0fcb62d"
+        }
+      ]
+    },
+    {
       "name": "tonic-prost",
       "version": "0.14.6",
       "notices": [
@@ -1303,6 +1341,16 @@
         {
           "url": "https://raw.githubusercontent.com/Nugine/simd/d74c030d9dc4f3cae02146d1f497ff62726ef09a/LICENSE",
           "sha256": "71674605ec4c087fe9eb534e3e4f9e26eb2e4aabcd76a29fd156c6a844d44b3d"
+        }
+      ]
+    },
+    {
+      "name": "woothee",
+      "version": "0.13.0",
+      "notices": [
+        {
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     }
