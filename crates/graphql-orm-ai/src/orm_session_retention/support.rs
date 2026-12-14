@@ -92,6 +92,7 @@ macro_rules! bounded_retention_rows {
             return Err(OrmPublicError::new(OrmErrorCode::InternalError));
         }
         let mut rows: Vec<$record> = Vec::with_capacity(capacity.min(page_size));
+        let mut last_id: Option<uuid::Uuid> = None;
         let overflowed = loop {
             let remaining = capacity
                 .checked_sub(rows.len())
@@ -102,22 +103,23 @@ macro_rules! bounded_retention_rows {
             let requested = remaining.min(page_size);
             let requested_i64 = i64::try_from(requested)
                 .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
-            let mut filter = $filter;
-            if !rows.is_empty() {
-                filter.id = Some(UuidFilter {
-                    not_in: Some(rows.iter().map(|row| row.id).collect()),
-                    ..Default::default()
-                });
-            }
-            let page = $tx
-                .query::<$record>()
-                .filter(filter)
-                .default_order()
+            let query = $tx.query::<$record>().filter($filter);
+            let query = if let Some(after_id) = last_id {
+                query
+                    .after_primary_key(&[graphql_orm::graphql::orm::SqlValue::Uuid(after_id)])
+                    .map_err(OrmPublicError::from)?
+            } else {
+                query
+            };
+            let page = query
                 .internal_limit(requested_i64)
                 .fetch_all()
                 .await
                 .map_err(OrmPublicError::from)?;
             let page_len = page.len();
+            if let Some(last) = page.last() {
+                last_id = Some(last.id);
+            }
             rows.extend(page);
             if rows.len() > maximum {
                 break true;
@@ -130,6 +132,42 @@ macro_rules! bounded_retention_rows {
     }};
 }
 pub(super) use bounded_retention_rows;
+
+/// Loads rows matching a slice of parent IDs in fixed-size `in_list` chunks,
+/// paging each chunk by primary key and enforcing one combined `maximum` with
+/// exact `+ 1` lookahead across all chunks.
+///
+/// The caller must pass deduplicated parent IDs so chunks are disjoint.
+macro_rules! bounded_retention_rows_for_ids {
+    ($tx:expr, $record:ty, $ids:expr, $make_filter:expr, $maximum:expr, $page_size:expr) => {{
+        let maximum: usize = $maximum;
+        let mut all_rows: Vec<$record> = Vec::new();
+        let mut overflowed = false;
+        let make_filter = $make_filter;
+        for chunk in ($ids).chunks($crate::orm_session_retention::support::RETENTION_BATCH_SIZE) {
+            let remaining = maximum
+                .checked_sub(all_rows.len())
+                .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+            let batch = $crate::orm_session_retention::support::bounded_retention_rows!(
+                $tx,
+                $record,
+                make_filter(chunk.to_vec()),
+                remaining,
+                $page_size
+            );
+            all_rows.extend(batch.rows);
+            if batch.overflowed || all_rows.len() > maximum {
+                overflowed = true;
+                break;
+            }
+        }
+        $crate::orm_session_retention::support::BoundedRetentionRows {
+            rows: all_rows,
+            overflowed,
+        }
+    }};
+}
+pub(super) use bounded_retention_rows_for_ids;
 
 /// Loads the readable attempts that the given checkpoints name, by id.
 macro_rules! checkpoint_attempts {

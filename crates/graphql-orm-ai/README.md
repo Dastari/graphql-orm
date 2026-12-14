@@ -3,12 +3,26 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.416.0 (**No action** for unfiltered retention workers; `AI_SCHEMA_MODULE_VERSION`
+remains `"0.93.0"`) stops session retention from failing (`sessions_failed`) or
+finalizing deleting sessions when row filtering cannot be excluded (ORM row
+policy or active PostgreSQL row-level security): affected sessions wait without
+failing, report `run_checkpoint_purges_blocked` / `raw_checkpoint_purges_blocked`,
+and emit a pass-level `WARN` naming `orm_row_policy` or `database_row_security`
+so operators know to give the worker a dedicated unfiltered handle (#1568). It
+also hardens hidden/missing native approval candidate handling and inconsistent
+leftover approval checks, and switches bounded retention scans to constant-size
+primary-key paging (`MutationQuery::after_primary_key`) with chunked `in_list`
+lookups so raised `AiSessionRetentionLimits` above 1,100 rows load or block
+cleanly on SQLite and PostgreSQL (#1577). See the
+[migration guide](MIGRATION.md#04140-to-04160-session-retention-under-row-filtering-and-raised-limits-1568-1577).
 
 AI 0.414.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) closes
 the tool call, approval, prepared action and subscription wait that a retry left

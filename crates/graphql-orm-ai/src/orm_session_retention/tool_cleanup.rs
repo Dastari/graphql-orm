@@ -196,13 +196,13 @@ pub(super) async fn purge_native_candidate_payload(
     tx: &mut graphql_orm::graphql::orm::MutationContext<'_, AiOrmBackend>,
     call: &AiToolCallRecord,
     now: i64,
-) -> Result<(), OrmPublicError> {
+) -> Result<bool, OrmPublicError> {
     let Some(candidate) = tx
         .find_by_id::<AiNativeApprovalCandidateRecord>(&call.id)
         .await
         .map_err(OrmPublicError::from)?
     else {
-        return Ok(());
+        return Ok(false);
     };
     if candidate.run_id != call.run_id
         || !tool_call_state_is_terminal(&call.state)
@@ -232,7 +232,7 @@ pub(super) async fn purge_native_candidate_payload(
         {
             return Err(OrmPublicError::new(OrmErrorCode::InternalError));
         }
-        return Ok(());
+        return Ok(false);
     }
     if candidate.protected_preparation.is_none() {
         return Err(OrmPublicError::new(OrmErrorCode::InternalError));
@@ -304,5 +304,5 @@ pub(super) async fn purge_native_candidate_payload(
     ) {
         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
     }
-    Ok(())
+    Ok(true)
 }

@@ -3,12 +3,73 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.414.0 to 0.416.0: session retention under row filtering and raised limits (#1568, #1577)
+
+**No action** for deployments that already run `OrmAiSessionRetentionService` on
+a dedicated unfiltered database handle. **Configuration check** if your
+retention worker shares a handle with an ORM row policy or connects as a
+PostgreSQL role subject to active row-level security on any AI table (see
+below). There is no schema, data, GraphQL, or breaking Rust API change, and
+`AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`. Workers on 0.414.0 and 0.416.0
+can run together.
+
+**What operators newly see when retention runs on a filtered handle (#1568).**
+
+- **No repeated `sessions_failed` from checkpoint projections.** Previously, a
+  retention worker whose database handle carried an ORM row policy failed on
+  every pass after the first (`sessions_failed > 0`) when reading
+  `AiRunCheckpointRetentionProjection`, even if the policy hid nothing. Those
+  sessions now wait cleanly with `sessions_failed == 0`.
+- **Blocked counters and a pass-level warning naming the cause.** Deleting
+  sessions that reach checkpoint cleanup wait without clearing checkpoint
+  pointers, deleting checkpoints, or finalizing, and increment
+  `run_checkpoint_purges_blocked`. Active sessions with a valid policy wait on
+  expired run-checkpoint cleanup and increment `raw_checkpoint_purges_blocked`.
+  Whenever row filtering cannot be excluded and at least one session is blocked
+  in a pass, retention emits one structured `WARN` log event containing
+  `reason = "orm_row_policy"` (a row policy is registered on the database
+  handle) or `reason = "database_row_security"` (PostgreSQL row-level security
+  is active or could not be confirmed inactive on an AI table for the worker's
+  role), together with the blocked counters and without content or principal
+  data.
+- **Required database handle for retention.** Give `OrmAiSessionRetentionService`
+  a dedicated database handle with **no ORM row policy registered** and a
+  database role for which PostgreSQL row-level security is **inactive on every
+  AI table**. Deleting sessions finish purging and finalize as soon as the
+  worker runs on such a handle.
+- **Hidden or missing native approval candidates.** A call closed with
+  `native_approval_abandoned` whose candidate is hidden during retention is no
+  longer purged ahead of its candidate, and under PostgreSQL row-level security
+  a deleting session is never finalized while a candidate may be hidden. In
+  active sessions running under a row policy, a call whose candidate row is
+  unreadable (`native_approval_candidate_missing` or
+  `native_approval_abandoned`) now blocks only that call (still reporting
+  `raw_payload_purges_blocked`), allowing unrelated expired tool payloads in the
+  same session to purge.
+- **No partial mutations on hidden steps or inconsistent approvals.** The
+  active-session raw-payload path validates every selected and eligible call's
+  linked rows before mutating any row, so a `prepared` native approval
+  candidate is never marked `abandoned` while a linked step is hidden. An
+  unconsumed open approval beside an inconsistent `completed`, `failed`, or
+  denied call (or a call not naming that approval) is left untouched while
+  reporting the phase blocked.
+
+**Raised `AiSessionRetentionLimits` above 1,100 rows (#1577).**
+
+- Hosts that raise `AiSessionRetentionLimits` above 1,000 rows per kind (up to
+  the documented maximums of `5_000` / `20_000`) previously saw
+  `sessions_failed` once a session needed more than 1,000 rows in one bounded
+  proof scan. Retention now pages inside the transaction by ascending primary
+  key (`MutationQuery::after_primary_key` in `graphql-orm` `0.334.0`) and chunks
+  parent-ID `in_list` queries to at most 200 operands, so large sessions either
+  purge or block cleanly on SQLite and PostgreSQL without failing.
 
 ## 0.413.0 to 0.414.0: work that a closed or retried run left open (#1559)
 

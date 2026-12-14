@@ -70,8 +70,31 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.333.0; `graphql-orm-macros` 0.333.0; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.414.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.6.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.416.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.6.
 
+- **No action** (AI 0.416.0, #1568, #1577). Session retention now skips
+  checkpoint projection reads and waits cleanly (`sessions_failed == 0`,
+  incrementing `run_checkpoint_purges_blocked` or
+  `raw_checkpoint_purges_blocked` and emitting one pass-level warning naming
+  `orm_row_policy` or `database_row_security`) whenever row filtering cannot be
+  excluded, instead of failing every pass or finalizing a deleting session while
+  linked rows may be hidden; run `OrmAiSessionRetentionService` on a dedicated
+  unfiltered database handle with no ORM row policy and a role not subject to
+  PostgreSQL row-level security on AI tables. Active-session raw-payload mode
+  also skips only calls whose native approval candidate cannot be read so other
+  expired calls still purge, checks linked steps before abandoning a prepared
+  candidate, and restricts leftover open-approval expiry to `cancelled` or
+  `recovery_required` calls linked to that approval. Retention queries now page
+  by primary key inside the transaction and chunk parent-ID filters so every
+  configured limit up to its documented maximum loads or blocks cleanly without
+  hitting the 1,000-element `not_in`/`in_list` bound.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04140-to-04160-session-retention-under-row-filtering-and-raised-limits-1568-1577)
+- **No action** (ORM/macros 0.334.0, #1577). Adds
+  `MutationQuery::after_primary_key` for constant-size primary-key paging inside
+  `MutationContext` and `RetentionContext` transactions while keeping entity,
+  row, and field policies, `VisibleRowScan`, GraphQL SDL, and schema
+  fingerprints unchanged.
+  [Migration](../../MIGRATION.md#03340-primary-key-paging-for-transaction-queries-1577)
 - **No action** (AI 0.414.0, #1559). A retry now closes the open tool call,
   approval, prepared action and subscription wait of its attempt, and session
   retention settles those that closed runs left open. Deleted sessions that are

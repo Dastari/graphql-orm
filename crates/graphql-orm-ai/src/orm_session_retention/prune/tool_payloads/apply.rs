@@ -37,7 +37,6 @@ pub(super) async fn apply_tool_and_approval_purges(
     purge_eligible_tool_calls(
         tx,
         mode,
-        &collected.run_ids,
         collected.calls,
         &collected.eligible_call_ids,
         now,
@@ -100,7 +99,6 @@ async fn purge_eligible_approvals(
 async fn purge_eligible_tool_calls(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     mode: ToolPayloadRetentionMode,
-    run_ids: &[Uuid],
     calls: Vec<AiToolCallRecord>,
     eligible_call_ids: &HashSet<Uuid>,
     now: i64,
@@ -110,7 +108,10 @@ async fn purge_eligible_tool_calls(
         if !eligible_call_ids.contains(&call.id) {
             continue;
         }
-        purge_native_candidate_payload(tx, &call, now).await?;
+        let candidate_purged = purge_native_candidate_payload(tx, &call, now).await?;
+        if candidate_purged {
+            outcome.candidate_payloads_purged += 1;
+        }
         if call.payload_purged_at.is_some() {
             continue;
         }
@@ -120,7 +121,7 @@ async fn purge_eligible_tool_calls(
                 call.row_version,
                 AiToolCallRecordWhereInput {
                     run_id: Some(UuidFilter {
-                        in_list: Some(run_ids.to_vec()),
+                        eq: Some(call.run_id),
                         ..Default::default()
                     }),
                     ..Default::default()

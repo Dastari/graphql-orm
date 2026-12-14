@@ -51,6 +51,10 @@ mod active_leftovers;
 mod earlier_attempts;
 #[cfg(not(feature = "_mssql"))]
 mod leftovers;
+#[cfg(not(feature = "_mssql"))]
+mod paging_limits;
+#[cfg(not(feature = "_mssql"))]
+mod row_policy_and_rls;
 #[cfg(feature = "_mssql")]
 mod sql_server;
 
@@ -161,7 +165,7 @@ pub(super) struct PurgeFixture {
     pub(super) operation: GraphqlOperationContract,
     pub(super) tool_fingerprint: String,
     #[cfg(not(feature = "sqlite"))]
-    _server: crate::durable_database::OwnedServer,
+    pub(super) _server: crate::durable_database::OwnedServer,
 }
 
 impl PurgeFixture {
@@ -1302,7 +1306,7 @@ async fn database_parity_unreadable_principal_reference_wait_closes_and_purges_o
 
 #[cfg(not(feature = "_mssql"))]
 #[derive(Clone, Default)]
-struct WarningCapture(Arc<Mutex<Vec<String>>>);
+pub(super) struct WarningCapture(pub(super) Arc<Mutex<Vec<String>>>);
 
 #[cfg(not(feature = "_mssql"))]
 impl tracing::Subscriber for WarningCapture {

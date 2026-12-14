@@ -3,7 +3,7 @@ title: "Recovery, Retention, Backup, and Restore"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -75,12 +75,14 @@ contradict each other are a defect everywhere.
 | Restore closure (`reconcile_restore`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.runtime_recovery.restore_tool_step_missing`) | Same for a missing step on an open tool call; other damaged runs still fail `reconcile_restore` as a whole (missing step or call on a prepared native approval, unreadable `principal_reference` on an active/archived session, session/run owner or tenant disagreement, or a missing session row) |
 | Active worker completion (`finish`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.run.finish.tool_step_missing`) | Same: the active lease holder closes the run and call and audits the skipped step |
 | Retry of an active worker (`schedule_retry`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.run.retry.tool_step_missing`) | Same: the active lease holder gives up its lease, closes the call and audits the skipped step |
-| Session retention (`prune_session_content`) | Skips proven-absent steps, approvals, or checkpoints of closed runs; closes leftover open calls, steps, prepared native approval candidates, and orphaned unconsumed approvals of closed runs so deleting-session and raw-payload retention can finish | Blocks the tool-payload phase, in active and deleted sessions, without mutating open rows or failing (`sessions_failed` stays 0 during the tool phase; with a row policy or active row security, a session whose linked row is really gone stays blocked in that phase, and under an ORM row policy later checkpoint reads can still fail on subsequent passes) |
+| Session retention (`prune_session_content`) | Skips proven-absent steps, approvals, or checkpoints of closed runs; closes leftover open calls, steps, prepared native approval candidates, and orphaned unconsumed approvals of closed runs; purges append-only checkpoints and finalizes deleting sessions | Never clears checkpoint pointers, deletes append-only checkpoints, or finalizes a deleting session while an ORM row policy is registered or database row-level security is active or unknown—even if the policy hides nothing. Affected sessions wait without failing (`sessions_failed` stays `0`), report `run_checkpoint_purges_blocked` (deleting) or `raw_checkpoint_purges_blocked` (active), and emit a pass-level `WARN` naming `orm_row_policy` or `database_row_security`. In the tool-payload phase, hidden steps, approvals, or candidates block without mutating rows or failing; in active sessions, a missing candidate on a `native_approval_candidate_missing` or `native_approval_abandoned` call skips only that call (still reporting `raw_payload_purges_blocked`) so other expired tool payloads still purge |
 
 `claim_next` and `claim_next_approved` return `PersistenceFailed` only when they
 claimed nothing and a candidate failed this way. Work continues with the next
-pass after the row is readable again. Give the AI worker role access to all AI
-tables, and do not put a row policy that hides AI rows on its handle.
+pass after the row is readable again. Give the AI worker role—and in particular
+`OrmAiSessionRetentionService`—a dedicated database handle with **no ORM row
+policy** registered and a database role with access to all AI tables and
+PostgreSQL row-level security **inactive** on every AI table.
 
 Candidates that cannot be read stay open, so each worker also looks behind them.
 A subscription waiter moves to the back of its queue. The approved-run claim

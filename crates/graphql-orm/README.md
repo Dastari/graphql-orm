@@ -3,12 +3,18 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.334.0 adds `MutationQuery::after_primary_key` for constant-size
+primary-key paging inside `MutationContext` and `RetentionContext` transactions
+while preserving entity, row, and field policies, `VisibleRowScan`, GraphQL SDL,
+and schema fingerprints (#1577; **No action**).
+[Migration](../../MIGRATION.md#03340-primary-key-paging-for-transaction-queries-1577).
 
 Version 0.333.0 starts SQLite managed search reset/backfill
 (`reset_runtime_search`, `backfill_runtime_search`) and SQLite change-journal

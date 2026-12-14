@@ -29,6 +29,7 @@ where
     offset: i64,
     max_limit: Option<i64>,
     max_scanned_rows: Option<i64>,
+    primary_key_cursor: bool,
 }
 
 /// The request a transaction-bound read is decided for. Ordinary
@@ -73,6 +74,7 @@ where
             offset: 0,
             max_limit: None,
             max_scanned_rows: None,
+            primary_key_cursor: false,
         }
     }
 
@@ -94,6 +96,62 @@ where
                 .query
                 .where_clause(&format!("{column} = ?"), value.clone());
         }
+        Ok(self)
+    }
+
+    /// Restrict the read to rows strictly after `values` in ascending
+    /// primary-key order.
+    ///
+    /// Use this for constant-size keyset paging inside a transaction while
+    /// preserving entity, row, and field read policies. Omit explicit ordering
+    /// calls so the query uses the default ascending primary-key sort;
+    /// combining this cursor with [`Self::order_by`], [`Self::order_by_fields`],
+    /// or [`Self::default_order`] fails closed at fetch time with
+    /// `INVALID_INPUT`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `INVALID_INPUT` unless `values` supplies one non-null value per
+    /// primary-key column of `T` in declaration order.
+    pub fn after_primary_key(mut self, values: &[SqlValue]) -> crate::Result<Self> {
+        if values.len() != T::PRIMARY_KEYS.len()
+            || values.is_empty()
+            || values.iter().any(sql_value_is_null)
+        {
+            return Err(crate::graphql::errors::sqlx_error_from_public(
+                crate::graphql::errors::OrmPublicError::with_message(
+                    crate::graphql::errors::OrmErrorCode::InvalidInput,
+                    "primary-key paging requires a non-null value for every primary-key column in key order",
+                ),
+            ));
+        }
+        let mut branches = Vec::with_capacity(T::PRIMARY_KEYS.len());
+        let mut binds = Vec::new();
+        for (pivot, (pivot_key, pivot_value)) in
+            T::PRIMARY_KEYS.iter().zip(values.iter()).enumerate()
+        {
+            let mut clauses = Vec::with_capacity(pivot + 1);
+            for (eq_key, eq_value) in T::PRIMARY_KEYS[..pivot].iter().zip(values[..pivot].iter()) {
+                let col = B::DIALECT.render_identifier_path(eq_key);
+                clauses.push(format!("{col} = ?"));
+                binds.push(eq_value.clone());
+            }
+            let pivot_col = B::DIALECT.render_identifier_path(pivot_key);
+            clauses.push(format!("{pivot_col} > ?"));
+            binds.push(pivot_value.clone());
+            if clauses.len() == 1 {
+                branches.push(clauses.remove(0));
+            } else {
+                branches.push(format!("({})", clauses.join(" AND ")));
+            }
+        }
+        let predicate = if branches.len() == 1 {
+            branches.remove(0)
+        } else {
+            format!("({})", branches.join(" OR "))
+        };
+        self.query = self.query.where_values(&predicate, binds);
+        self.primary_key_cursor = true;
         Ok(self)
     }
 
@@ -293,6 +351,14 @@ where
         mut byte_budget: Option<&mut usize>,
     ) -> crate::Result<Vec<T>> {
         use super::super::query::{RowCheckMode, VisibleRowScan};
+        if self.primary_key_cursor && self.query.has_explicit_order() {
+            return Err(crate::graphql::errors::sqlx_error_from_public(
+                crate::graphql::errors::OrmPublicError::with_message(
+                    crate::graphql::errors::OrmErrorCode::InvalidInput,
+                    "primary-key paging cannot be combined with explicit ordering",
+                ),
+            ));
+        }
         // Resolve the read decision once. Its predicate narrows the base query,
         // so the initial SQL window and the scan both carry it.
         let policy = self.hook_ctx.__policy();
@@ -902,5 +968,33 @@ where
     /// Whether [`Self::count`] is above zero.
     pub async fn exists(self) -> crate::Result<bool> {
         Ok(self.count().await? > 0)
+    }
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+fn sql_value_is_null(value: &SqlValue) -> bool {
+    match value {
+        SqlValue::StringNull
+        | SqlValue::BytesNull
+        | SqlValue::JsonNull
+        | SqlValue::UuidNull
+        | SqlValue::IntNull
+        | SqlValue::FloatNull
+        | SqlValue::DecimalNull(_)
+        | SqlValue::BoolNull
+        | SqlValue::Null => true,
+        #[cfg(feature = "time")]
+        SqlValue::OffsetDateTimeNull => true,
+        SqlValue::MssqlTyped(typed) => sql_value_is_null(typed.value()),
+        SqlValue::String(_)
+        | SqlValue::PgKeysetString(_)
+        | SqlValue::Temporal(_)
+        | SqlValue::Bytes(_)
+        | SqlValue::Json(_)
+        | SqlValue::Uuid(_)
+        | SqlValue::Int(_)
+        | SqlValue::Float(_)
+        | SqlValue::Decimal(_)
+        | SqlValue::Bool(_) => false,
     }
 }

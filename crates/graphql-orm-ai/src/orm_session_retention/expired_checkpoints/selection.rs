@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use super::super::native_checkpoints;
 use super::super::support::{
-    PARKED_APPROVAL_WAIT_KIND, PROTECTED_RUN_CHECKPOINT_KINDS, RawCheckpointPurgeOutcome,
-    bounded_retention_rows, checkpoint_attempts,
+    PARKED_APPROVAL_WAIT_KIND, PROTECTED_RUN_CHECKPOINT_KINDS, RETENTION_BATCH_SIZE,
+    RawCheckpointPurgeOutcome, bounded_retention_rows, checkpoint_attempts,
 };
 use super::super::validation::{checkpoint_fits_attempt, run_state_is_retention_closed};
 use super::context::ExpiredCheckpointLimits;
@@ -188,35 +188,45 @@ async fn collect_eligible_checkpoints(
         current_checkpoint_ids,
         parked_runs,
     } = scan;
-    let checkpoints = maintenance
-        .project::<AiRunCheckpointRetentionProjection>()
-        .filter(AiRunCheckpointRecordWhereInput {
-            run_id: Some(UuidFilter {
-                in_list: Some(terminal_runs.keys().copied().collect()),
+    let terminal_run_ids = terminal_runs.keys().copied().collect::<Vec<_>>();
+    let scan_cap = usize::try_from(limits.checkpoint_scan_limit)
+        .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+    let protected_kinds = PROTECTED_RUN_CHECKPOINT_KINDS
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    let mut checkpoints = Vec::new();
+    for chunk in terminal_run_ids.chunks(RETENTION_BATCH_SIZE) {
+        let mut batch = maintenance
+            .project::<AiRunCheckpointRetentionProjection>()
+            .filter(AiRunCheckpointRecordWhereInput {
+                run_id: Some(UuidFilter {
+                    in_list: Some(chunk.to_vec()),
+                    ..Default::default()
+                }),
+                checkpoint_kind: Some(StringFilter {
+                    in_list: Some(protected_kinds.clone()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            checkpoint_kind: Some(StringFilter {
-                in_list: Some(
-                    PROTECTED_RUN_CHECKPOINT_KINDS
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect(),
+            })
+            .order_by_fields([
+                (
+                    AiRunCheckpointRecordOrderField::CreatedAt,
+                    OrderDirection::Asc,
                 ),
-                ..Default::default()
-            }),
-            ..Default::default()
-        })
-        .order_by_fields([
-            (
-                AiRunCheckpointRecordOrderField::CreatedAt,
-                OrderDirection::Asc,
-            ),
-            (AiRunCheckpointRecordOrderField::Id, OrderDirection::Asc),
-        ])
-        .internal_limit(limits.checkpoint_scan_limit)
-        .fetch_all()
-        .await
-        .map_err(OrmPublicError::from)?;
+                (AiRunCheckpointRecordOrderField::Id, OrderDirection::Asc),
+            ])
+            .internal_limit(limits.checkpoint_scan_limit)
+            .fetch_all()
+            .await
+            .map_err(OrmPublicError::from)?;
+        checkpoints.append(&mut batch);
+    }
+    if terminal_run_ids.len() > RETENTION_BATCH_SIZE {
+        checkpoints.sort_by_key(|checkpoint| (checkpoint.created_at, checkpoint.id));
+        checkpoints.truncate(scan_cap);
+    }
     let maximum_checkpoints = usize::try_from(limits.checkpoint_limit)
         .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
     let mut eligible = Vec::with_capacity(maximum_checkpoints);

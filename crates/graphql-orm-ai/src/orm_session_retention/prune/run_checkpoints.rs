@@ -140,6 +140,13 @@ pub(super) async fn clear_deleting_run_checkpoint_references(
         && remaining_message_content.is_empty()
         && remaining_attachments.is_empty()
     {
+        // Never clear checkpoint pointers, delete append-only checkpoints, or
+        // finalize a deleting session while an ORM row policy or database
+        // row-level security may hide linked rows (#1568).
+        if !filtering_excluded {
+            outcome.run_checkpoint_purge_blocked = true;
+            return Ok(outcome);
+        }
         let maximum_runs = usize::try_from(limits.run_limit)
             .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
         let runs = bounded_retention_rows!(

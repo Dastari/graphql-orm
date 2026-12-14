@@ -3,7 +3,7 @@ title: "Bounded Session Retention"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -54,8 +54,25 @@ responsibility of `graphql-orm`.
 
 ## Scheduling
 
-Construct the service with the AI ORM database, a trusted `agql-auth::Clock`,
-and validated `AiSessionRetentionLimits`. Use
+Construct the service with a dedicated AI ORM database handle, a trusted
+`agql-auth::Clock`, and validated `AiSessionRetentionLimits`.
+
+**Database handle requirement:** give the retention worker a dedicated database
+handle with **no ORM row policy registered** and a database role for which
+PostgreSQL row-level security is **inactive on every AI table**
+(`recovery_filtering_excluded` is true). Retention proves whole-session
+exhaustion before clearing checkpoint pointers, deleting append-only
+checkpoints, or finalizing a deleted session shell, and it cannot distinguish a
+row that is absent from one that a row policy or row-level security hides. When
+filtering cannot be excluded—even if the active policy hides nothing—retention
+never clears checkpoint pointers, never deletes append-only checkpoints, and
+never finalizes a deleting session: affected sessions wait without failing
+(`sessions_failed` stays `0`), increment `run_checkpoint_purges_blocked` (for
+deleting sessions) or `raw_checkpoint_purges_blocked` (for active sessions),
+and emit a pass-level `WARN` naming the reason (`orm_row_policy` or
+`database_row_security`) so operators know what to change.
+
+Use
 `new_with_context_checkpoints` when context summaries need a limit distinct
 from the message-row limit, and chain `with_run_checkpoint_limits` when run
 proofs and immutable checkpoint pages need independent bounds. Chain
@@ -66,7 +83,10 @@ call and approval proofs need independent bounds. Chain
 distinct from session events. Chain
 `with_attachment_limit` when a whole-session attachment proof needs its own
 bound, and `with_attachment_artifact_limit` for the independent complete
-artifact-set proof. Schedule `OrmAiAttachmentService::cleanup_once`
+artifact-set proof. Bounded whole-session scans page by primary key (`id`) in
+constant-size queries inside the transaction and chunk parent-ID lookups, so
+every configured limit up to its documented maximum loads or blocks cleanly on
+SQLite and PostgreSQL. Schedule `OrmAiAttachmentService::cleanup_once`
 independently; session retention never performs storage or provider I/O. Start
 a complete scan cycle by calling
 `prune_session_content(None)`. If the report contains
@@ -135,20 +155,33 @@ terminal subset from being scrubbed. Lookahead overflow or malformed eligible
 linkage blocks the age-based phase without a partial update. For closed
 runs, age-based raw-payload retention accepts `recovery_required`, `cancelled`, and `failed`
 calls, skips a step row that is proven absent when row filtering is excluded
-(`recovery_filtering_excluded`), blocks cleanly without failing while a step,
-approval or candidate row may be hidden, and brings the rows of an
+(`recovery_filtering_excluded`), blocks cleanly without failing or mutating any
+row while a step, approval, or prepared candidate row may be hidden, skips
+only the affected call (while still reporting `raw_payload_purges_blocked`) when
+a call recorded as `native_approval_candidate_missing` or
+`native_approval_abandoned` has an unreadable candidate under row filtering so
+unrelated expired tool payloads in the same active session still purge, and
+brings the rows of an
 already-closed eligible call in line once they are visible: an open step closes
 like its call, a cancelled step of a `recovery_required` call becomes
-`recovery_required`, an unused approval expires, and a `prepared` native approval
+`recovery_required`, an unused approval of a `cancelled` or `recovery_required`
+call that names that exact approval expires (leaving approvals beside
+inconsistent `completed`, `failed`, or denied calls untouched), and a `prepared`
+native approval
 candidate is abandoned (each recorded as
 `ai.session_retention.leftover_row_closed`). On a `deleting`
 session whose runs are all closed, retention similarly skips proven-absent
 steps, approvals, or checkpoints when row filtering is excluded, refuses without
-mutating open rows or failing while any linked row may be hidden, and once
+mutating open rows or failing while any linked row (including a candidate of a
+`native_approval_candidate_missing` or `native_approval_abandoned` call) may be
+hidden, and once
 visible closes leftover open calls, steps, prepared native approval candidates,
 and unconsumed approvals of closed runs (as well as orphaned
 unconsumed approvals whose call is proven absent), recording each closure as
-`ai.session_retention.leftover_row_closed`. Provider adapters
+`ai.session_retention.leftover_row_closed`. While row filtering cannot be
+excluded, deleting sessions never clear checkpoint pointers, never purge
+append-only checkpoints, and never finalize to `deleted`, and active sessions
+never purge expired run checkpoints; both wait without failing and report why. Provider adapters
 normalize bounded responses and do not persist raw HTTP envelopes. Protected
 provider/tool continuation state in immutable coordinator checkpoints is a
 separate dependency and is not removed by this age-based phase.

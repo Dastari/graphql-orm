@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,6 +13,19 @@ supersedes: []
 This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
+
+## Unreleased - 0.334.0
+
+- **No action (#1577):** Added `MutationQuery::after_primary_key(&[SqlValue])`
+  so callers paging rows inside a `MutationContext` or `RetentionContext`
+  transaction can advance by primary key (`(pk1, ...) > (v1, ...)` ordered by
+  primary key ascending) with constant-size queries instead of growing `not_in`
+  lists. The helper validates primary-key arity and rejects null cursor values
+  or combinations with explicit `order_by` clauses, while keeping existing
+  entity, row, and field policies, `VisibleRowScan` semantics, GraphQL SDL, and
+  schema fingerprints unchanged.
+
+  [Migration](MIGRATION.md#03340-primary-key-paging-for-transaction-queries-1577)
 
 ## Unreleased - 0.333.0
 

@@ -59,7 +59,7 @@ pub(super) async fn purge_session_proposals(
         let remaining_items = maximum_items
             .checked_sub(item_count)
             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-        let items = bounded_retention_rows!(
+        let mut items = bounded_retention_rows!(
             tx,
             AiProposalItemRecord,
             AiProposalItemRecordWhereInput {
@@ -76,6 +76,7 @@ pub(super) async fn purge_session_proposals(
             outcome.blocked = true;
             break;
         }
+        items.rows.sort_by_key(|item| (item.item_index, item.id));
         item_count = item_count
             .checked_add(items.rows.len())
             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;

@@ -3,12 +3,26 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.334.0: primary-key paging for transaction queries (#1577)
+
+**No action** required for callers, schemas, or existing snapshots.
+
+- `MutationQuery::after_primary_key(&[SqlValue])` adds a primary-key lower-bound
+  predicate (`(pk1, ...) > (v1, ...)`) for transaction reads (`MutationContext`
+  and `RetentionContext`) so paging loops can advance by primary key in
+  constant-size queries rather than growing `not_in` exclusion lists.
+- The helper requires an exact primary-key value count, rejects `NULL` cursor
+  values, and fails closed with `OrmErrorCode::InvalidInput` if combined with an
+  explicit `order_by` clause so primary-key ascending order is preserved.
+- Entity policies, row policies, field-level read visibility, `VisibleRowScan`,
+  GraphQL SDL, and schema fingerprints are unchanged.
 
 ## 0.333.0: take SQLite write locks immediately in managed search and journal upgrades (#1554)
 
