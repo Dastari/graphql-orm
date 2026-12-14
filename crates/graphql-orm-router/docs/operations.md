@@ -22,10 +22,30 @@ supersedes: []
 
 Startup is fail closed for JWKS initialization, all source fetches, descriptor
 binding, complete composition, authorization-catalog validation, and runtime
-construction before the public listener binds. The optional role-scope
-catalogue is deliberately not a startup dependency: its first fetch is lazy,
-and only authorization-role-bearing requests fail while no verified snapshot
-exists. Do not treat liveness as readiness.
+construction before the public listener binds. Do not treat liveness as
+readiness.
+
+### Starting without the role-scope catalogue
+
+The optional role-scope catalogue is loaded at start but is deliberately not a
+startup dependency. The router makes one attempt, bounded by `requestTimeoutMs`,
+before the listener binds. If it fails, the router starts and retries in the
+background until a load succeeds.
+
+In that state `GET /readiness` answers 200, because the router serves everyone
+whose token carries direct scopes. Only credentials with `authorization_roles`
+are refused: HTTP 503, or close code `4401` at WebSocket `connection_init`.
+Requests are refused at once rather than held until a retry finishes.
+
+The router logs the warning `starting without a role-scope catalogue` once at
+start for each provider, `public` or `administrative`, that has none. The first
+attempt runs before logging is set up, so this warning does not name the reason.
+Each failed retry logs `role-scope catalogue could not be loaded` with the
+reason, the provider's audiences and the retry delay. A successful load after
+failures logs `role-scope catalogue loaded after failed attempts` at `info`.
+
+`--check` succeeds without the catalogue, but prints the same `could not be
+loaded` warning, with its reason, to standard error.
 
 The optional admin listener provides authenticated `GET /_router/status`,
 `GET /_router/metrics`, `POST /_router/refresh`,

@@ -10,6 +10,12 @@ supersedes: []
 
 # graphql-orm-router
 
+Version 0.37.6 loads the role-scope catalogue at start, so users whose
+permissions come only from authorization roles are served from the first request.
+If the catalogue is unavailable, the router still starts and retries in the
+background (#1573; **No action**). See
+[MIGRATION.md](MIGRATION.md#0375-to-0376-load-the-role-scope-catalogue-at-start-1573).
+
 Version 0.37.5 moves repeated inline manifest dependencies to workspace
 inheritance with identical resolved dependencies and equivalent packaged
 requirements (#1539; **No action**).
