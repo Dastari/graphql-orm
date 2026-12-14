@@ -40,7 +40,9 @@ retention covered runs that did not complete. It now covers every closed run
 without a lease. Deleted sessions that stayed in `deleting` with
 `tool_payload_purges_blocked`, because a retry left a call open and a later
 attempt succeeded, finish in the next passes. So do sessions with a subscription
-wait whose outcome was not used, or with a call that its wait closed as `failed`.
+wait whose outcome was never used because the owner cancelled the run, a restore
+closed it, or it failed, and sessions with a call that its wait closed as
+`failed`.
 No manual repair is needed.
 
 In active sessions the open calls of closed runs are closed too. Their payload

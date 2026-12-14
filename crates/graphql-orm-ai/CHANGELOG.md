@@ -31,10 +31,16 @@ and purged by the next retention passes without a repair. See the
 - **Fixed (#1559): retention settles what closed runs left open, also after a
   success.** The settlement of 0.412.0 covered deleted sessions and runs that did
   not complete. It now covers every closed run that no worker holds, which frees
-  the sessions that are stuck today. It also abandons prepared actions, deletes
-  waits whose outcome nothing can use any more, and closes the open calls of
-  closed runs in active sessions, so that their payload expires. A run that is
-  not closed, and a wait that a worker holds, keep everything.
+  the sessions that are stuck today. It also abandons prepared actions, and closes
+  the open calls of closed runs in active sessions, so that their payload expires.
+  A run that is not closed keeps everything.
+- **Fixed (#1559): an unused subscription wait no longer keeps its deleted
+  session.** When the owner cancelled a run, a restore closed it, or it failed
+  after the event of its wait had arrived but before the outcome was consumed,
+  retention waited for a use that could not happen any more. The same happened to
+  a wait that was still waiting when a restore closed its run. Such waits are now
+  deleted with the session. A wait that a worker still holds is kept until its
+  claim expires.
 - **Fixed (#1559): a failed subscription wait no longer keeps its deleted
   session.** Retention did not know the `failed` state of such a tool call.
 - **Fixed (#1559): PostgreSQL's rounding no longer blocks the purge of expired

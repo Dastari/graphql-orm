@@ -1,7 +1,7 @@
 //! Waits whose run closed or gave up its lease before it used the outcome
 //! (#1559).
 #[cfg(not(feature = "_mssql"))]
-use super::repair::delete_and_purge;
+use super::repair::{cancel, delete_and_purge};
 use super::*;
 use crate::orm_subscription_waits::AiSubscriptionWaitWorkerOutcome;
 use crate::persistence::{AiSubscriptionWaitAdoptionRecord, AiToolCallRecord};
@@ -99,69 +99,111 @@ async fn database_parity_a_retry_ends_the_wait_of_its_attempt() {
 #[tokio::test]
 #[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
 async fn database_parity_a_session_with_an_unused_wait_purges() {
-    for case in [
-        "failed_before_adoption",
-        "failed_after_adoption",
-        "cancelled_adoption",
-        "still_waiting",
-        "expired_claim",
-    ] {
+    for adopted in [false, true] {
         let fixture = wait_fixture().await;
-        let (waiter_id, session_id) = if matches!(case, "still_waiting" | "expired_claim") {
-            let registered = fixture.register().await;
-            if case == "expired_claim" {
-                fixture
-                    .service
-                    .claim_next("lost-wait-worker")
-                    .await
-                    .unwrap()
-                    .unwrap();
-            }
-            crate::seeded_rows::execute(
-                &fixture.database,
-                &format!(
-                    "UPDATE graphql_orm_ai_runs SET state = 'failed' WHERE id = '{}'",
-                    registered.run_id().0
-                ),
+        let (_, lease, adoption_id) = fixture.resumed().await;
+        if adopted {
+            fixture
+                .service
+                .adopt_wait(&lease, adoption_id)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        fixture.finish(&lease, AiRunState::Failed).await;
+        assert!(
+            delete_and_purge(&fixture, lease.session_id().0, async |_| {}).await,
+            "{adopted}"
+        );
+    }
+}
+
+/// The owner cancels, or a restore closes, a run before a worker claims it. The
+/// records are those that the services themselves leave.
+#[cfg(not(feature = "_mssql"))]
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_a_session_with_a_cancelled_or_restored_wait_purges() {
+    for (restored, event_arrived, waiter_state, adoption_state) in [
+        (false, true, "adopted", Some("cancelled")),
+        (true, true, "adopted", Some("queued")),
+        (true, false, "waiting", None),
+    ] {
+        let case = format!("restored: {restored}, event arrived: {event_arrived}");
+        let fixture = wait_fixture().await;
+        let registered = fixture.register().await;
+        if event_arrived {
+            fixture.source.push(fixture.event(1, "wanted"));
+            assert!(matches!(
+                fixture.service.process_next("leftover-wait-worker").await,
+                Ok(AiSubscriptionWaitWorkerOutcome::Queued { .. })
+            ));
+        }
+        let run = AiRunRecord::find_by_id(&fixture.database, &registered.run_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        if restored {
+            crate::OrmAiRuntimeRecoveryService::new(
+                fixture.database.clone(),
+                fixture.clock.clone(),
             )
-            .await;
-            let waiter = fixture.waiter(registered.waiter_id().0).await;
-            (waiter.id, waiter.session_id)
+            .reconcile_restore(
+                &crate::OrmAiRestoreFactCollector::new(fixture.database.clone()),
+                crate::ai_schema_module_fingerprint().unwrap(),
+                None,
+            )
+            .await
+            .unwrap();
         } else {
-            let (registered, lease, adoption_id) = fixture.resumed().await;
-            if case == "failed_after_adoption" {
-                fixture
-                    .service
-                    .adopt_wait(&lease, adoption_id)
-                    .await
-                    .unwrap()
-                    .unwrap();
-            }
-            if case == "cancelled_adoption" {
-                // As an owner's cancellation leaves it.
-                crate::seeded_rows::execute(
-                    &fixture.database,
-                    &format!(
-                        "UPDATE graphql_orm_ai_subscription_wait_adoptions \
-                         SET state = 'cancelled' WHERE id = '{adoption_id}'"
-                    ),
-                )
-                .await;
-            }
-            fixture.finish(&lease, AiRunState::Failed).await;
-            (registered.waiter_id().0, lease.session_id().0)
-        };
-        if case == "expired_claim" {
-            // A worker that still holds the wait keeps it.
-            assert!(!delete_and_purge(&fixture, session_id, async |_| {}).await);
-            assert_eq!(fixture.waiter(waiter_id).await.state, "claimed");
-            fixture.clock.advance(Duration::hours(1));
+            cancel(&fixture, &run).await;
+        }
+        let waiter = fixture.waiter(registered.waiter_id().0).await;
+        assert_eq!(waiter.state, waiter_state, "{case}");
+        if let Some(state) = adoption_state {
+            let adoption = AiSubscriptionWaitAdoptionRecord::find_by_id(
+                &fixture.database,
+                &run.latest_checkpoint_id.unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(adoption.state, state, "{case}");
         }
         assert!(
-            delete_and_purge(&fixture, session_id, async |_| {}).await,
+            delete_and_purge(&fixture, run.session_id, async |_| {}).await,
             "{case}"
         );
     }
+}
+
+/// A worker that still holds the wait of a closed run keeps it until its claim
+/// expires.
+#[cfg(not(feature = "_mssql"))]
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_a_claimed_wait_of_a_closed_run_purges_after_its_claim() {
+    let fixture = wait_fixture().await;
+    let registered = fixture.register().await;
+    fixture
+        .service
+        .claim_next("lost-wait-worker")
+        .await
+        .unwrap()
+        .unwrap();
+    crate::seeded_rows::execute(
+        &fixture.database,
+        &format!(
+            "UPDATE graphql_orm_ai_runs SET state = 'failed' WHERE id = '{}'",
+            registered.run_id().0
+        ),
+    )
+    .await;
+    let waiter = fixture.waiter(registered.waiter_id().0).await;
+    assert!(!delete_and_purge(&fixture, waiter.session_id, async |_| {}).await);
+    assert_eq!(fixture.waiter(waiter.id).await.state, "claimed");
+    fixture.clock.advance(Duration::hours(1));
+    assert!(delete_and_purge(&fixture, waiter.session_id, async |_| {}).await);
 }
 
 /// A wait that closed as failed leaves nothing open.

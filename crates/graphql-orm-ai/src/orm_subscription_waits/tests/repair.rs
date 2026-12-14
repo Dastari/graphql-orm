@@ -667,7 +667,7 @@ async fn database_parity_the_published_repair_closes_waits_that_were_left_open()
     }
 }
 
-async fn cancel(fixture: &WaitFixture, run: &AiRunRecord) {
+pub(super) async fn cancel(fixture: &WaitFixture, run: &AiRunRecord) {
     let cancellation = crate::OrmAiRunCancellationService::new(
         fixture.database.clone(),
         Arc::new(TestAccess(fixture.access_allowed.clone())),
