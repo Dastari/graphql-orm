@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
+## 0.37.4 to 0.37.5: inherit workspace dependencies (#1539)
+
+**No action.** Moves repeated inline manifest dependencies to
+`{ workspace = true }` with identical resolved dependencies, features, and
+equivalent packaged manifest requirements. No API, configuration, or
+wire-format change.
+
 ## 0.37.3 to 0.37.4: router cache and panic-containment follow-ups (#1551)
 
 **No action.** No API, configuration, dependency, or wire-format change.

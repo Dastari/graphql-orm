@@ -10,10 +10,10 @@ supersedes: []
 
 # Migration Guide
 
-## 0.411.1 to 0.412.0: deleted-session purge and run closure (#1529, #1530, #1531, #1532)
+## 0.411.2 to 0.412.0: deleted-session purge and run closure (#1529, #1530, #1531, #1532)
 
 **No action.** There is no schema, data, GraphQL or Rust API change, and the
-schema module stays at `0.93.0`. Workers on 0.411.1 and 0.412.0 can run together.
+schema module stays at `0.93.0`. Workers on 0.411.2 and 0.412.0 can run together.
 
 **Tool calls interrupted when a run closes (#1529).** Whenever a run moves to a
 non-completed closed state (`cancelled`, `failed`, or `recovery_required`), any
@@ -266,6 +266,13 @@ WHERE state IN ('pending', 'approved', 'resume_claimed')
     WHERE r.state IN ('cancelled', 'failed', 'recovery_required')
   );
 ```
+
+## 0.411.1 to 0.411.2: inherit workspace dependencies (#1539)
+
+**No action.** Moves repeated inline manifest dependencies to
+`{ workspace = true }` with identical resolved dependencies, features, and
+packaged manifest requirements. No schema, data, GraphQL or Rust API change,
+and `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`.
 
 ## 0.411.0 to 0.411.1: replace fixed waits and tight timeouts in AI tests (#1542)
 

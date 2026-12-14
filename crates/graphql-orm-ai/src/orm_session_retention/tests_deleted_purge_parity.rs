@@ -1494,7 +1494,7 @@ fn split_sql_statements(block: &str) -> Vec<String> {
 )]
 async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotently() {
     let blocks =
-        extract_sql_blocks_under(include_str!("../../MIGRATION.md"), "## 0.411.1 to 0.412.0:");
+        extract_sql_blocks_under(include_str!("../../MIGRATION.md"), "## 0.411.2 to 0.412.0:");
     assert_eq!(blocks.len(), 2, "expected detection and repair SQL blocks");
     let detection_sql = &blocks[0];
     let repair_statements = split_sql_statements(&blocks[1]);

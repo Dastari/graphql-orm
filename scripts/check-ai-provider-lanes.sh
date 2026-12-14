@@ -72,23 +72,75 @@ cd "${repository_root}"
 
 run_tests() {
   local features=$1
-  shift
+  local format_arg=${2:-}
+  if [[ $# -gt 2 ]]; then
+    echo "provider-lanes: run_tests does not accept test filters (use run_lib_filtered_tests)" >&2
+    exit 2
+  fi
   if [[ "${GRAPHQL_ORM_AI_NEXTEST:-0}" == 1 ]]; then
-    cargo nextest run -p graphql-orm-ai --no-default-features --features "${features}" --locked "$@"
+    case "${format_arg}" in
+      "")
+        cargo nextest run -p graphql-orm-ai --no-default-features --features "${features}" --locked
+        ;;
+      --cargo-message-format=json)
+        cargo nextest run -p graphql-orm-ai --no-default-features --features "${features}" --locked --cargo-message-format=json
+        ;;
+      *)
+        echo "provider-lanes: unsupported run_tests option for nextest: ${format_arg}" >&2
+        exit 2
+        ;;
+    esac
     cargo test -p graphql-orm-ai --no-default-features --features "${features}" --locked --doc
   else
-    cargo test -p graphql-orm-ai --no-default-features --features "${features}" --locked "$@"
+    case "${format_arg}" in
+      "")
+        cargo test -p graphql-orm-ai --no-default-features --features "${features}" --locked
+        ;;
+      --message-format=json)
+        cargo test -p graphql-orm-ai --no-default-features --features "${features}" --locked --message-format=json
+        ;;
+      *)
+        echo "provider-lanes: unsupported run_tests option for cargo test: ${format_arg}" >&2
+        exit 2
+        ;;
+    esac
   fi
 }
 
 run_lib_filtered_tests() {
   local features=$1
   local filter=$2
-  shift 2
+  local format_arg=${3:-}
+  if [[ $# -gt 3 ]]; then
+    echo "provider-lanes: run_lib_filtered_tests accepts at most one format option" >&2
+    exit 2
+  fi
   if [[ "${GRAPHQL_ORM_AI_NEXTEST:-0}" == 1 ]]; then
-    cargo nextest run -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib "$@" "${filter}"
+    case "${format_arg}" in
+      "")
+        cargo nextest run -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib "${filter}"
+        ;;
+      --cargo-message-format=json)
+        cargo nextest run -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib --cargo-message-format=json "${filter}"
+        ;;
+      *)
+        echo "provider-lanes: unsupported run_lib_filtered_tests option for nextest: ${format_arg}" >&2
+        exit 2
+        ;;
+    esac
   else
-    scripts/run-filtered-cargo-test.sh -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib "$@" "${filter}"
+    case "${format_arg}" in
+      "")
+        scripts/run-filtered-cargo-test.sh -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib "${filter}"
+        ;;
+      --message-format=json)
+        scripts/run-filtered-cargo-test.sh -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib --message-format=json "${filter}"
+        ;;
+      *)
+        echo "provider-lanes: unsupported run_lib_filtered_tests option for cargo test: ${format_arg}" >&2
+        exit 2
+        ;;
+    esac
   fi
 }
 

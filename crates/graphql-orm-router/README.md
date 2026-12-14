@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-router
 
+Version 0.37.5 moves repeated inline manifest dependencies to workspace
+inheritance with identical resolved dependencies and equivalent packaged
+requirements (#1539; **No action**).
+
 Version 0.37.4 follows up on 0.37.2's cache bounds and panic containment
 (#1551): the WebSocket private-connection replacement limit restores one
 replacement for each quiet period of at least 60 seconds (or `idleTimeoutMs`,

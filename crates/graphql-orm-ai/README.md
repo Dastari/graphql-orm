@@ -27,7 +27,11 @@ visible (#1530); waits of a deleting session close even when
 open (#1531); and owner-mismatched sessions keep refusing automatically while
 logging `session_id` and documenting operator detection and owner settlement
 (#1532).
-See the [migration guide](MIGRATION.md#04111-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532).
+See the [migration guide](MIGRATION.md#04112-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532).
+
+AI 0.411.2 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`) moves
+repeated inline manifest dependencies to workspace inheritance with identical
+resolved dependencies and packaged requirements (#1539).
 
 AI 0.411.1 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`)
 replaces fixed sleeps, tight wall-clock bounds, and short deadlines in AI tests

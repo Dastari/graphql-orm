@@ -15,7 +15,7 @@ supersedes: []
 No schema, GraphQL or Rust API change. Deleted sessions with stuck tool rows
 from earlier versions are now repaired automatically by session retention on
 SQLite and PostgreSQL; the
-[migration guide](MIGRATION.md#04111-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
+[migration guide](MIGRATION.md#04112-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
 includes an optional idempotent repair for pre-existing stuck rows on active or
 archived sessions and on SQL Server.
 
@@ -80,6 +80,16 @@ archived sessions and on SQL Server.
   and PostgreSQL detection queries (including tenant mismatches) and an
   idempotent settlement procedure for drifted session rows to the
   [recovery guide](docs/recovery-and-restore.md#sessions-whose-owner-differs-from-a-run).
+
+## Unreleased - 0.411.2
+
+No schema, GraphQL or Rust API change (`AI_SCHEMA_MODULE_VERSION` remains
+`"0.93.0"`). See the
+[migration guide](MIGRATION.md#04111-to-04112-inherit-workspace-dependencies-1539).
+
+- **No action (#1539):** Moves repeated inline manifest dependencies in
+  `graphql-orm-ai` to `{ workspace = true }` with identical resolved
+  dependencies, features, and packaged manifest requirements.
 
 ## Unreleased - 0.411.1
 
