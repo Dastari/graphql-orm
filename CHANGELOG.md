@@ -31,9 +31,10 @@ for historical context.
   before emitting events or awaiting deferred after-commit actions, probes
   cancelled or uncertain connections before returning them to the pool, and
   settles SQLx's transaction depth counter when SQLite already rolled back
-  itself (such as after `RAISE(ROLLBACK, ...)` or a full database)—preserving
-  caller-built single-connection `sqlite::memory:` pools while closing
-  unhealthy connections or ones still holding a real open transaction.
+  itself (such as after `RAISE(ROLLBACK, ...)` or a full database)—rolling back
+  any open transaction first and preserving caller-built single-connection
+  `sqlite::memory:` pools while closing unhealthy connections or ones whose
+  open transaction cannot be rolled back.
   PostgreSQL and SQL Server isolation levels, lock acquisition, and
   change-journal upgrades are unchanged; setup failures before the callback runs
   in `Database::transaction` and `Database::retention_transaction` (applying

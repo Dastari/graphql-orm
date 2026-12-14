@@ -33,35 +33,20 @@ enum SqliteWriteLeaseState {
 async fn settle(connection: &mut sqlx::SqliteConnection) -> bool {
     use sqlx::{Connection as _, TransactionManager as _};
 
+    // `start_rollback` has no acknowledgement to lose: cancelling an awaited
+    // `SqliteTransactionManager::rollback` without a `Transaction` guard makes
+    // the worker ignore the next dropped transaction's rollback.
+    async fn rolled_back(connection: &mut sqlx::SqliteConnection) -> bool {
+        sqlx::sqlite::SqliteTransactionManager::start_rollback(connection);
+        connection.ping().await.is_ok() && !connection.is_in_transaction()
+    }
     if connection.ping().await.is_err() {
         return false;
     }
-    if !connection.is_in_transaction() {
+    if !connection.is_in_transaction() || rolled_back(connection).await {
         return true;
     }
-    // First try SQLx's `ROLLBACK` directly in case a real transaction is still open (including
-    // a previous `settle()` cancelled between `BEGIN` and `rollback()`).
-    if sqlx::sqlite::SqliteTransactionManager::rollback(connection)
-        .await
-        .is_ok()
-    {
-        return !connection.is_in_transaction();
-    }
-    // Otherwise SQLite already rolled back (for example after `RAISE(ROLLBACK)` or `SQLITE_FULL`)
-    // while SQLx's depth stayed at 1; `BEGIN` fails if a real transaction is still open, and
-    // otherwise gives SQLx's `ROLLBACK` a real transaction to end and reset depth to 0 without
-    // closing caller-built `sqlite::memory:` pools.
-    if sqlx::query("BEGIN")
-        .execute(&mut *connection)
-        .await
-        .is_err()
-    {
-        return false;
-    }
-    sqlx::sqlite::SqliteTransactionManager::rollback(connection)
-        .await
-        .is_ok()
-        && !connection.is_in_transaction()
+    sqlx::query("BEGIN").execute(&mut *connection).await.is_ok() && rolled_back(connection).await
 }
 
 #[cfg(feature = "sqlite")]
@@ -168,10 +153,11 @@ impl SqliteWriteLease {
     ///
     /// Keeps `Begun` state while probing so cancelling mid-probe runs the drop probe instead of
     /// unconditionally closing a healthy connection (preserving caller-built single-connection
-    /// `sqlite::memory:` pools). `settle()` flushes any queued rollback via `ping()`, recovers
-    /// SQLx's transaction depth counter when SQLite already rolled back itself (such as after
-    /// `RAISE(ROLLBACK)`), and closes the connection (retaining the pool permit until close
-    /// finishes) if a real transaction is still open or the connection is unhealthy.
+    /// `sqlite::memory:` pools). `settle()` flushes any queued rollback via `ping()`, rolls back
+    /// any open transaction first (or recovers SQLx's transaction depth counter when SQLite
+    /// already rolled back itself, such as after `RAISE(ROLLBACK)`), and closes the connection
+    /// (retaining the pool permit until close finishes) only if rollback fails or the connection
+    /// is unhealthy.
     pub(crate) async fn close_uncertain(mut self) {
         let clean = match self.connection.as_mut() {
             Some(connection) => settle(connection).await,

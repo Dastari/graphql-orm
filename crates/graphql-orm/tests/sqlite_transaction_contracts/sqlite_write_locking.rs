@@ -1053,3 +1053,155 @@ async fn sqlite_retention_transaction_setup_failure_finishes_rollback_before_ret
         tx.rollback().await.unwrap();
     }
 }
+
+/// Cancelling a `StateMachine` transaction during `settle()` after `RAISE(ROLLBACK)` must not
+/// leave SQLx's worker ignoring the next dropped transaction's rollback on that connection.
+///
+/// Sweeps every cancellation point on a 1-connection file pool; after each point, drops an
+/// uncommitted plain transaction, executes an ordinary `Database::transaction(Default)` write,
+/// closes the pool, and verifies on a second connection that the dropped row is gone, the
+/// committed row is durable, and the write lock was never leaked.
+#[tokio::test]
+async fn sqlite_cancelled_settle_after_raise_rollback_never_skips_next_dropped_rollback() {
+    for round in 0..5 {
+        let mut cancelled = 0usize;
+        let mut finished = false;
+        for polls in 1..200 {
+            let path = std::env::temp_dir().join(format!(
+                "graphql-orm-settle-cancel-r3-{round}-{polls}-{}.sqlite3",
+                graphql_orm::uuid::Uuid::new_v4().simple()
+            ));
+            let url = format!("sqlite://{}?mode=rwc", path.display());
+            let opts = SqliteConnectOptions::from_str(&url)
+                .unwrap()
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal)
+                .foreign_keys(true)
+                .busy_timeout(Duration::from_millis(300));
+            let pool = SqlitePoolOptions::new()
+                .min_connections(1)
+                .max_connections(1)
+                .acquire_timeout(Duration::from_secs(4))
+                .connect_with(opts.clone())
+                .await
+                .unwrap();
+            let db = Database::<SqliteBackend>::new(pool);
+
+            for ddl in [
+                "CREATE TABLE settle_rows (id INTEGER PRIMARY KEY)",
+                "CREATE TABLE settle_boom (id INTEGER PRIMARY KEY)",
+                "CREATE TRIGGER settle_boom_rb BEFORE INSERT ON settle_boom \
+                 BEGIN SELECT RAISE(ROLLBACK, 'boom'); END",
+            ] {
+                sqlx::query(ddl).execute(db.pool()).await.unwrap();
+            }
+
+            let outcome = cancel_after_polls(
+                polls,
+                db.transaction(TransactionMode::StateMachine, |tx| {
+                    Box::pin(async move {
+                        tx.execute("INSERT INTO settle_boom (id) VALUES (1)", &[])
+                            .await
+                            .map_err(OrmPublicError::from)?;
+                        Ok::<(), OrmPublicError>(())
+                    })
+                }),
+            )
+            .await;
+
+            // 1. A subsequent plain transaction dropped without committing must roll back.
+            {
+                let mut tx = db.pool().begin().await.unwrap();
+                sqlx::query("INSERT INTO settle_rows (id) VALUES (77)")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+            }
+            let leaked_dropped_row: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM settle_rows WHERE id = 77")
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap();
+            let pooled_in_tx = db.pool().acquire().await.unwrap().is_in_transaction();
+
+            // 2. An ordinary committed write must actually commit (not release a savepoint inside
+            //    a leaked outer transaction) and remain durable after the pool closes.
+            db.transaction(TransactionMode::Default, |tx| {
+                Box::pin(async move {
+                    tx.execute("INSERT INTO settle_rows (id) VALUES (88)", &[])
+                        .await
+                        .map_err(OrmPublicError::from)?;
+                    Ok::<(), OrmPublicError>(())
+                })
+            })
+            .await
+            .unwrap();
+
+            let other = SqlitePoolOptions::new()
+                .min_connections(1)
+                .max_connections(1)
+                .acquire_timeout(Duration::from_secs(4))
+                .connect_with(opts)
+                .await
+                .unwrap();
+            let visible_before_close: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM settle_rows WHERE id = 88")
+                    .fetch_one(&other)
+                    .await
+                    .unwrap();
+            let lock_free = match other.begin_with("BEGIN IMMEDIATE").await {
+                Ok(tx) => {
+                    tx.rollback().await.unwrap();
+                    true
+                }
+                Err(_) => false,
+            };
+            db.pool().close().await;
+            let durable_after_close: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM settle_rows WHERE id = 88")
+                    .fetch_one(&other)
+                    .await
+                    .unwrap();
+            other.close().await;
+
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+            let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+            let _ = std::fs::remove_file(format!("{}-journal", path.display()));
+
+            assert_eq!(
+                leaked_dropped_row, 0,
+                "round {round} poll {polls}: dropped plain transaction stayed open instead of rolling back"
+            );
+            assert!(
+                !pooled_in_tx,
+                "round {round} poll {polls}: pooled connection remained in a transaction after dropped plain tx"
+            );
+            assert_eq!(
+                visible_before_close, 1,
+                "round {round} poll {polls}: committed write was not visible to another connection"
+            );
+            assert!(
+                lock_free,
+                "round {round} poll {polls}: write lock remained held after ordinary transaction committed"
+            );
+            assert_eq!(
+                durable_after_close, 1,
+                "round {round} poll {polls}: committed write vanished after pool close"
+            );
+
+            match outcome {
+                PollOutcome::Cancelled => cancelled += 1,
+                PollOutcome::Finished(result) => {
+                    result.expect_err("RAISE(ROLLBACK) trigger must fail the transaction");
+                    finished = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            finished && cancelled >= 1,
+            "round {round}: settle cancellation sweep finished={finished} cancelled={cancelled}"
+        );
+    }
+}
