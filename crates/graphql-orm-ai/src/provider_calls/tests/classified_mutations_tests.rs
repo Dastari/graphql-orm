@@ -473,6 +473,12 @@ async fn classified_static_automatic_lifecycle_retains_trusted_origin_and_does_n
     assert_eq!(origin.session_id(), fixture.lease.session_id());
     assert_eq!(origin.run_id(), fixture.lease.run_id());
     assert_eq!(origin.provider_call_id(), "static-mutation-call");
+    // The run records the started mutation, so no failure allows a retry.
+    let run = AiRunRecord::find_by_id(&fixture.database, &fixture.lease.run_id().0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.effect_free_generation, Some(0));
     assert_eq!(origin.argument_hash(), call.argument_hash);
     assert!(origin.approval_id().is_none());
     assert!(!serde_json::to_string(&origin).unwrap().contains("recordId"));

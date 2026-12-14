@@ -681,6 +681,7 @@ async fn database_parity_retry_evidence_treats_hidden_or_missing_call_as_possibl
     AiRunRecord::insert(
         &fixture.database,
         CreateAiRunRecordInput {
+            effect_free_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id: other_tenant_run_id,
@@ -759,6 +760,7 @@ async fn database_parity_retry_evidence_treats_hidden_or_missing_call_as_possibl
     AiRunRecord::insert(
         &fixture.database,
         CreateAiRunRecordInput {
+            effect_free_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id: clean_run_id,
@@ -1141,6 +1143,7 @@ async fn database_parity_run_owner_mismatch_alone_and_unreadable_ref_approval_su
         AiRunRecord::insert(
             &fixture.database,
             CreateAiRunRecordInput {
+                effect_free_generation: None,
                 recovery_epoch_id: None,
                 execution_selection: None,
                 id: run_id,
@@ -1340,6 +1343,7 @@ async fn database_parity_orphaned_approval_purges_even_with_earlier_completed_ru
     AiRunRecord::insert(
         &fixture.database,
         CreateAiRunRecordInput {
+            effect_free_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id: Uuid::new_v4(),

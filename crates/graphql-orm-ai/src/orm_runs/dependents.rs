@@ -15,8 +15,10 @@ pub(crate) use close::{
     close_abandoned_run_work, close_run_dependents, close_run_dependents_with_calls,
 };
 pub(crate) use dispatch::{
-    OWNER_CANCELLED_EFFECT_UNCERTAIN_CODE, run_consequential_tool_dispatch_possible,
-    run_produced_assistant_output, run_provider_dispatch_possible,
+    CONSEQUENTIAL_CALL_STARTED, OWNER_CANCELLED_EFFECT_UNCERTAIN_CODE,
+    carried_effect_free_generation, is_consequential_risk,
+    run_consequential_tool_dispatch_possible, run_produced_assistant_output,
+    run_provider_dispatch_possible,
 };
 pub(super) use quarantine::quarantine_unclaimable_run;
 pub(crate) use tool_calls::{

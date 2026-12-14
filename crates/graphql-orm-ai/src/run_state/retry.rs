@@ -61,6 +61,11 @@ pub struct AiRunRetryEvidence {
     /// run is still awaiting approval or preparation, was refused before
     /// execution, or was cancelled before its approval was ever consumed.
     /// Every other state, including an unknown one, is `true`.
+    ///
+    /// For a failed run the run row itself can be that proof: it records the
+    /// start of every such call in the transaction that starts it, so hidden
+    /// or missing call rows do not matter. A run without that record is
+    /// decided by its tool calls.
     pub consequential_tool_dispatch_possible: bool,
 }
 
@@ -79,9 +84,14 @@ pub struct AiRunRetryEvidence {
 ///   was persisted leaves a fully answered message, and authoring a second run
 ///   over it would produce a second answer. A mutation that executed, or may
 ///   have, before the cancel would be applied again by the new run.
-/// - `Failed` is retryable only for an explicitly proven-clean code. An absent
-///   or unrecognized code is refused, because an unclassified failure is
-///   exactly the case where safety cannot be proven. A failure while building
+/// - `Failed` is never retryable while a consequential (non-read-only) tool
+///   effect is possible, whatever the failure code is. The code describes only
+///   how the last turn ended. A mutation that an earlier turn applied, or may
+///   have applied, would be applied again by the new run. Runs that started no
+///   call, or only read-only ones, are not affected.
+/// - Otherwise `Failed` is retryable only for an explicitly proven-clean code.
+///   An absent or unrecognized code is refused, because an unclassified failure
+///   is exactly the case where safety cannot be proven. A failure while building
 ///   the initial provider plan (see [`is_initial_planning_failure_code`]) is
 ///   additionally admitted when committed rows prove that no provider dispatch
 ///   was possible, under the same evidence rule as `RecoveryRequired`. The
@@ -130,6 +140,10 @@ pub fn classify_run_retry(
             if evidence.produced_assistant_output {
                 return AiRunRetryAdmission::RefusedAlreadyAnswered;
             }
+            // Ahead of the codes, so it also covers codes added later.
+            if evidence.consequential_tool_dispatch_possible {
+                return AiRunRetryAdmission::RefusedUncertain;
+            }
             match outcome_code {
                 // A clean last turn does not prove an earlier turn or tool effect
                 // in the same run was unstarted. Require the whole-run absence proof.
@@ -151,7 +165,8 @@ pub fn classify_run_retry(
     }
 }
 
-/// Closed allowlist of failure codes that leave no unproven external effect.
+/// Closed allowlist of failure codes that leave no unproven external effect of
+/// the last provider turn. Tool calls of the run are checked separately.
 ///
 /// Membership is opt-in. A code absent from this list is refused, so adding a
 /// new failure classification cannot silently make it retryable.

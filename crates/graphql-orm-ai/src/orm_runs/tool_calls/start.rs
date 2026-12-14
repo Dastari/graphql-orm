@@ -10,8 +10,9 @@ use crate::orm_native_approvals::PreparedNativeApprovalReceipt;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_runs::fencing::persisted_state;
 use crate::orm_runs::{
-    AiRunLease, OrmAiRunService, PreparedToolCallStart, canonical_second, exact_state,
-    lease_from_record, load_and_validate_active_lease, retry_transaction,
+    AiRunLease, CONSEQUENTIAL_CALL_STARTED, OrmAiRunService, PreparedToolCallStart,
+    canonical_second, exact_state, is_consequential_risk, lease_from_record,
+    load_and_validate_active_lease, retry_transaction,
 };
 use crate::orm_support::{heap_future, map_transaction};
 use crate::persistence::{
@@ -103,7 +104,7 @@ impl OrmAiRunService {
                             if !session_matches_tool_start(&session, &call) {
                                 return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                             }
-                            if call.risk != "read_only" {
+                            if is_consequential_risk(&call.risk) {
                                 let pending = heap_future(|| {
                                     tx.query::<AiNativeApprovalCandidateRecord>()
                                         .filter(AiNativeApprovalCandidateRecordWhereInput {
@@ -186,6 +187,19 @@ impl OrmAiRunService {
                             } else {
                                 "running"
                             };
+                            // Once this commits, the call may take effect at
+                            // any moment, so the run says so from here on. A
+                            // call that is staged, prepared or blocked is
+                            // recorded when its approval is consumed, and a
+                            // refused one never runs.
+                            let effect_free_generation = (is_consequential_risk(&call.risk)
+                                && !call.awaits_approval
+                                && native.is_none()
+                                && blocked.is_none()
+                                && call.native_preflight_refusal.is_none()
+                                && current.effect_free_generation
+                                    != Some(CONSEQUENTIAL_CALL_STARTED))
+                            .then_some(Some(CONSEQUENTIAL_CALL_STARTED));
                             let (updated_run, event_sequence) = if call.started_event.is_some() {
                                 let event_sequence =
                                     session.stream_head.checked_add(1).ok_or_else(|| {
@@ -219,6 +233,7 @@ impl OrmAiRunService {
                                         UpdateAiRunRecordInput {
                                             lease_expires_at: Some(Some(expiry.unix_timestamp())),
                                             lease_heartbeat_at: Some(Some(now.unix_timestamp())),
+                                            effect_free_generation,
                                             ..Default::default()
                                         },
                                     )
@@ -233,6 +248,25 @@ impl OrmAiRunService {
                                     }
                                 };
                                 (updated_run, Some(event_sequence))
+                            } else if effect_free_generation.is_some() {
+                                let ConditionalUpdateOutcome::Updated(updated_run) =
+                                    heap_future(|| {
+                                        tx.compare_and_swap::<AiRunRecord>(
+                                            &current.id,
+                                            current.row_version,
+                                            exact_state(AiRunState::Running.as_str()),
+                                            UpdateAiRunRecordInput {
+                                                effect_free_generation,
+                                                ..Default::default()
+                                            },
+                                        )
+                                    })
+                                    .await
+                                    .map_err(OrmPublicError::from)?
+                                else {
+                                    return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+                                };
+                                (updated_run, None)
                             } else {
                                 (current, None)
                             };
