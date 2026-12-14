@@ -45,6 +45,13 @@ pub(crate) fn scalar_text_bind_tokens(
     value: proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
     let inner = option_inner_type(ty).unwrap_or(ty);
+    if meta.enum_text {
+        return quote! {
+            ::graphql_orm::graphql::orm::SqlValue::String(::std::borrow::ToOwned::to_owned(
+                ::graphql_orm::graphql::orm::__enum_text_name(*#value),
+            ))
+        };
+    }
     if meta.time_offset_datetime
         || (chrono_temporal_type(inner).is_some()
             && !meta.mssql_type.as_deref().is_some_and(is_mssql_string_type))
@@ -314,6 +321,9 @@ pub(crate) fn rust_type_to_sql_type(
         && let Some(sql_type) = &meta.mssql_type
     {
         return sql_type.clone();
+    }
+    if meta.enum_text {
+        return super::enum_text::sql_type(backend).to_owned();
     }
     if meta.time_offset_datetime {
         return match backend {

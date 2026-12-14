@@ -14,6 +14,20 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.333.4
+
+- **No action (#1588):** New field option `#[graphql_orm(enum_text)]` for an
+  async-graphql `Enum` or `Option` of one. The column holds the GraphQL value
+  name as text (`TEXT`; on SQL Server an indexable
+  `NVARCHAR(128) COLLATE Latin1_General_100_BIN2`), and outputs, create, update
+  and upsert inputs, events and the new `EnumFilter<T>` (`eq`, `ne`, `inList`,
+  `notIn`, `isNull`) use the enum type. Text that is not a value of the enum is a
+  decode error that names the entity and the field and not the text. Conflicting
+  options are refused at compile time. Entities without the option keep their
+  SDL, migrations and catalogues; fields that use `json` are not changed.
+
+  [Migration](MIGRATION.md#03334-enum-columns-typed-in-generated-inputs-1588)
+
 ## Unreleased - 0.333.1
 
 - **No action (#771):** Test-harness consolidation only: groups 18 PostgreSQL

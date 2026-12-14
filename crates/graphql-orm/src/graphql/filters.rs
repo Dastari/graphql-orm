@@ -2,7 +2,7 @@
 //!
 //! Generated entity filters embed these types for scalar columns: [`StringFilter`],
 //! [`IntFilter`], [`Int64Filter`], [`DecimalFilter`], [`BoolFilter`], [`UuidFilter`],
-//! [`BytesFilter`], [`DateFilter`] and [`SpatialFilter`]. [`SearchInput`] and
+//! [`BytesFilter`], [`EnumFilter`], [`DateFilter`] and [`SpatialFilter`]. [`SearchInput`] and
 //! [`SearchMode`] carry full-text search arguments. Every operator that is set on one
 //! filter is combined with `AND`; an operator left as `None` adds no predicate.
 //!
@@ -27,6 +27,7 @@
 //! | [`StringFilter`] | `eq` / `ne`: SQL `=` / `!=` on the column; case sensitivity follows the column collation. `contains` / `starts_with` / `ends_with`: case-insensitive `LIKE` (`ILIKE` on PostgreSQL) with `%`, `_`, `[` and `\` in the operand escaped, so they match literally. `similar`: as [`SimilarityInput`]. `in_list`: an empty list matches no rows. `not_in`: an empty list adds no predicate. `is_null`: `true` selects `NULL`, `false` selects `NOT NULL`. Lists are limited to [`MAX_FILTER_LIST_OPERANDS`] operands and pattern operands to [`MAX_FILTER_PATTERN_LENGTH`] UTF-16 code units; see [`StringFilter::validate`]. |
 //! | [`UuidFilter`] | `eq`, `ne`, `in_list`, `not_in`, `is_null` on a UUID column, with the list limit [`MAX_FILTER_LIST_OPERANDS`]. |
 //! | [`BytesFilter`] | The same operators on raw bytes (each byte a GraphQL `Int` from 0 to 255). There are no ordering or pattern operators. |
+//! | [`EnumFilter`] | The same operators on the values of one GraphQL enum, for `#[graphql_orm(enum_text)]` fields. |
 //! | [`IntFilter`] | `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in_list`, `not_in`, `is_null` with 32-bit signed operands. |
 //! | [`BoolFilter`] | `eq`, `ne` and `is_null`. |
 //! | [`DateRangeInput`] | Inclusive ISO-8601 `start` and `end` bounds for [`DateFilter::between`]. |
@@ -44,6 +45,7 @@
 //! [`DateFilter`]: crate::graphql::filters::DateFilter
 //! [`DateRangeInput`]: crate::graphql::filters::DateRangeInput
 //! [`DecimalFilter`]: crate::graphql::filters::DecimalFilter
+//! [`EnumFilter`]: crate::graphql::filters::EnumFilter
 //! [`Int64Filter`]: crate::graphql::filters::Int64Filter
 //! [`IntFilter`]: crate::graphql::filters::IntFilter
 //! [`MAX_CALENDAR_DAY_SPAN`]: crate::graphql::filters::MAX_CALENDAR_DAY_SPAN
@@ -59,6 +61,9 @@
 //! [`StringFilter::validate`]: crate::graphql::filters::StringFilter::validate
 //! [`StringFilter`]: crate::graphql::filters::StringFilter
 //! [`UuidFilter`]: crate::graphql::filters::UuidFilter
+
+mod enum_filter;
+pub use enum_filter::EnumFilter;
 
 #[derive(async_graphql::InputObject, Clone, Debug, Default)]
 #[cfg_attr(

@@ -4,6 +4,7 @@ mod codegen_fields;
 mod codegen_relations;
 mod codegen_traits;
 mod entity_attrs;
+mod enum_text;
 mod field_attrs;
 mod filters;
 mod helpers;
@@ -25,6 +26,7 @@ pub(crate) use entity_attrs::{
     has_graphql_entity_attribute, has_repository_entity_attribute, parse_entity_metadata,
     validate_backend_search_declarations,
 };
+pub(crate) use enum_text::insert_expr as enum_text_insert_expr;
 pub(crate) use field_attrs::{
     collect_parsed_fields, graphql_write_input_type, parse_field_metadata,
     validate_host_timestamp_fields,

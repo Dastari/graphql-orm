@@ -1,0 +1,139 @@
+error: enum_text requires a field whose type is an async-graphql Enum or Option of one
+  --> tests/ui/enum_text/not_an_enum.rs:20:5
+   |
+20 | /     #[graphql_orm(enum_text)]
+21 | |     stage: String,
+   | |_________________^
+
+error[E0277]: the trait bound `Stage: graphql_orm::async_graphql::EnumType` is not satisfied
+  --> tests/ui/enum_text/not_an_enum.rs:12:12
+   |
+12 |     stage: Stage,
+   |            ^^^^^ unsatisfied trait bound
+   |
+help: the trait `graphql_orm::async_graphql::EnumType` is not implemented for `Stage`
+  --> tests/ui/enum_text/not_an_enum.rs:4:1
+   |
+ 4 | struct Stage(String);
+   | ^^^^^^^^^^^^
+   = help: the following other types implement trait `graphql_orm::async_graphql::EnumType`:
+             BackupValueKind
+             ChangeAction
+             ChangeKind
+             ColumnBackupPolicy
+             GraphqlAggregateInputOperator
+             GraphqlAggregateResultKind
+             OrderDirection
+             ScanStatus
+           and $N others
+note: required by a bound in `enum_text_requires_an_async_graphql_enum`
+  --> tests/ui/enum_text/not_an_enum.rs:12:12
+   |
+12 |     stage: Stage,
+   |            ^^^^^ required by this bound in `enum_text_requires_an_async_graphql_enum`
+
+error[E0277]: the trait bound `Stage: OutputType` is not satisfied
+  --> tests/ui/enum_text/not_an_enum.rs:12:12
+   |
+12 |     stage: Stage,
+   |            ^^^^^ unsatisfied trait bound
+   |
+help: the trait `OutputType` is not implemented for `Stage`
+  --> tests/ui/enum_text/not_an_enum.rs:4:1
+   |
+ 4 | struct Stage(String);
+   | ^^^^^^^^^^^^
+   = help: the following other types implement trait `OutputType`:
+             &'a [T]
+             &T
+             Arc<T>
+             Arc<[T]>
+             BTreeMap<K, V>
+             BTreeSet<T>
+             BackupValueKind
+             Box<T>
+           and $N others
+
+error[E0277]: the trait bound `Stage: graphql_orm::async_graphql::EnumType` is not satisfied
+ --> tests/ui/enum_text/not_an_enum.rs:6:10
+  |
+6 | #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+  |          ^^^^^^^^^^^^^^^^ unsatisfied trait bound
+  |
+help: the trait `graphql_orm::async_graphql::EnumType` is not implemented for `Stage`
+ --> tests/ui/enum_text/not_an_enum.rs:4:1
+  |
+4 | struct Stage(String);
+  | ^^^^^^^^^^^^
+  = help: the following other types implement trait `graphql_orm::async_graphql::EnumType`:
+            BackupValueKind
+            ChangeAction
+            ChangeKind
+            ColumnBackupPolicy
+            GraphqlAggregateInputOperator
+            GraphqlAggregateResultKind
+            OrderDirection
+            ScanStatus
+          and $N others
+note: required by a bound in `graphql_orm::prelude::__enum_text_required`
+ --> src/graphql/orm/enum_text.rs
+  |
+  | pub fn __enum_text_required<T: EnumType + async_graphql::OutputType>(
+  |                                ^^^^^^^^ required by this bound in `__enum_text_required`
+  = note: this error originates in the derive macro `RepositoryEntity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Stage: OutputType` is not satisfied
+ --> tests/ui/enum_text/not_an_enum.rs:6:10
+  |
+6 | #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+  |          ^^^^^^^^^^^^^^^^ unsatisfied trait bound
+  |
+help: the trait `OutputType` is not implemented for `Stage`
+ --> tests/ui/enum_text/not_an_enum.rs:4:1
+  |
+4 | struct Stage(String);
+  | ^^^^^^^^^^^^
+  = help: the following other types implement trait `OutputType`:
+            &'a [T]
+            &T
+            Arc<T>
+            Arc<[T]>
+            BTreeMap<K, V>
+            BTreeSet<T>
+            BackupValueKind
+            Box<T>
+          and $N others
+note: required by a bound in `graphql_orm::prelude::__enum_text_required`
+ --> src/graphql/orm/enum_text.rs
+  |
+  | pub fn __enum_text_required<T: EnumType + async_graphql::OutputType>(
+  |                                           ^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `__enum_text_required`
+  = note: this error originates in the derive macro `RepositoryEntity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Stage: graphql_orm::async_graphql::EnumType` is not satisfied
+ --> tests/ui/enum_text/not_an_enum.rs:6:10
+  |
+6 | #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+  |          ^^^^^^^^^^^^^^^^ unsatisfied trait bound
+  |
+help: the trait `graphql_orm::async_graphql::EnumType` is not implemented for `Stage`
+ --> tests/ui/enum_text/not_an_enum.rs:4:1
+  |
+4 | struct Stage(String);
+  | ^^^^^^^^^^^^
+  = help: the following other types implement trait `graphql_orm::async_graphql::EnumType`:
+            BackupValueKind
+            ChangeAction
+            ChangeKind
+            ColumnBackupPolicy
+            GraphqlAggregateInputOperator
+            GraphqlAggregateResultKind
+            OrderDirection
+            ScanStatus
+          and $N others
+note: required by a bound in `graphql_orm::prelude::__enum_text_name`
+ --> src/graphql/orm/enum_text.rs
+  |
+  | pub fn __enum_text_name<T: EnumType>(value: T) -> &'static str {
+  |                            ^^^^^^^^ required by this bound in `__enum_text_name`
+  = note: this error originates in the derive macro `RepositoryEntity` (in Nightly builds, run with -Z macro-backtrace for more info)

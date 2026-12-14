@@ -35,7 +35,7 @@ fn emit_shared_entity_traits(
     let relation_readability_impl = &ctx.relation_readability_impl;
     let guarded_update_schema_method = &ctx.guarded_update_schema_method;
     let policy_object_witness = &ctx.policy_object_witness;
-    let mssql_resolved_type_checks = &ctx.mssql_resolved_type_checks;
+    let resolved_type_checks = &ctx.resolved_type_checks;
 
     let index_defs = &accum.index_defs;
     let columns_array: Vec<&str> = accum.column_names.iter().map(String::as_str).collect();
@@ -103,7 +103,7 @@ fn emit_shared_entity_traits(
     };
 
     let preamble = quote! {
-        #(#mssql_resolved_type_checks)*
+        #(#resolved_type_checks)*
         #relation_readability_impl
         #(#relation_target_checks)*
         #persisted_field_names_impl

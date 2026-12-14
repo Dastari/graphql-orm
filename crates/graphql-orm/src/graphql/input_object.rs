@@ -37,7 +37,7 @@ pub trait GeneratedInputFields {
 /// Register a generated input object as `#[derive(InputObject)]` would.
 pub fn create_type_info<T: InputType>(
     registry: &mut Registry,
-    name: &'static str,
+    name: &str,
     description: Option<&'static str>,
     fields: &[InputField],
 ) -> String {

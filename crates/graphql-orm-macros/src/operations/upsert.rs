@@ -303,6 +303,11 @@ pub(super) fn resolve_upsert_bound_keys(
                 "must be stored and read as bound: no read transform, json or spatial mapping",
             ));
         }
+        if field.meta.enum_text {
+            return Err(refuse(
+                "cannot be an enum_text field: a principal binds an identifier, not an enum value",
+            ));
+        }
         // No other generated writer may share the physical column: the
         // implicit timestamp writers, a version column, or a second field.
         let column = physical(&field.db_column);

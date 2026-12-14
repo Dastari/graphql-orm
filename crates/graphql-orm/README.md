@@ -10,6 +10,12 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.333.4 adds the field option `#[graphql_orm(enum_text)]`, which stores
+an async-graphql enum as its GraphQL value names in a text column and shows the
+enum type in generated inputs, outputs and the new `EnumFilter` (#1588;
+**No action**).
+[Migration](../../MIGRATION.md#03334-enum-columns-typed-in-generated-inputs-1588).
+
 Version 0.333.1 consolidates 18 PostgreSQL owned-lane integration test binaries
 into four themed harnesses (`postgres_rls_contracts`,
 `postgres_legacy_write_contracts`, `postgres_legacy_policy_subscriptions`, and

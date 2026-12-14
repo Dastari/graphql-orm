@@ -1,0 +1,51 @@
+error: enum_text cannot be combined with json: it already decides how the field is stored
+  --> tests/ui/enum_text/conflicting_options.rs:23:5
+   |
+23 | /     #[graphql_orm(enum_text, json)]
+24 | |     stage: Stage,
+   | |________________^
+
+error: enum_text cannot be combined with json: it already decides how the field is stored
+  --> tests/ui/enum_text/conflicting_options.rs:32:5
+   |
+32 | /     #[graphql_orm(enum_text, spatial(geometry_type = "Point", srid = 4326))]
+33 | |     stage: Stage,
+   | |________________^
+
+error: enum_text cannot be combined with transform(read = ...): the column holds the enum value name, which is decoded as stored
+  --> tests/ui/enum_text/conflicting_options.rs:41:5
+   |
+41 | /     #[graphql_orm(enum_text)]
+42 | |     #[transform(read = "decrypt")]
+43 | |     stage: Stage,
+   | |________________^
+
+error: enum_text cannot be combined with primary_key: generated keys support String, UUID, integer, float and boolean columns only
+  --> tests/ui/enum_text/conflicting_options.rs:50:5
+   |
+50 | /     #[primary_key]
+51 | |     #[graphql_orm(enum_text)]
+52 | |     stage: Stage,
+   | |________________^
+
+error: an enum_text field has an enum filter: use #[filterable] or #[filterable(type = "enum")]
+  --> tests/ui/enum_text/conflicting_options.rs:60:5
+   |
+60 | /     #[graphql_orm(enum_text)]
+61 | |     #[filterable(type = "string")]
+62 | |     stage: Stage,
+   | |________________^
+
+error: enum_text cannot be combined with searchable: search reads String fields
+  --> tests/ui/enum_text/conflicting_options.rs:70:5
+   |
+70 | /     #[graphql_orm(enum_text, searchable(weight = "A"))]
+71 | |     stage: Stage,
+   | |________________^
+
+error: filterable(type = "enum") requires #[graphql_orm(enum_text)]
+  --> tests/ui/enum_text/conflicting_options.rs:79:5
+   |
+79 | /     #[filterable(type = "enum")]
+80 | |     stage: Stage,
+   | |________________^

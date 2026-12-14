@@ -87,7 +87,7 @@ pub(super) struct EntityCodegenContext<'a> {
     pub(super) relation_readability_impl: TokenStream,
     pub(super) aggregate_field_name: syn::Ident,
     pub(super) mssql_key_fields: std::collections::BTreeSet<String>,
-    pub(super) mssql_resolved_type_checks: Vec<TokenStream>,
+    pub(super) resolved_type_checks: Vec<TokenStream>,
 }
 
 #[derive(Default)]
@@ -387,7 +387,8 @@ fn generate_entity_tokens(
     }
 
     let parsed_fields = collect_parsed_fields(fields.iter())?;
-    let mut mssql_resolved_type_checks = Vec::new();
+    super::enum_text::validate_entity(&parsed_fields)?;
+    let mut resolved_type_checks = Vec::new();
     // Generated updates target the physical updated_at column, including aliases.
     let current_updated_at_runtime = super::helpers::current_updated_at_expr(backend, fields)?;
 
@@ -433,7 +434,7 @@ fn generate_entity_tokens(
                     _ => quote! { ::graphql_orm::__chrono::DateTime<::graphql_orm::__chrono::Utc> },
                 });
             if let Some(expected) = expected {
-                mssql_resolved_type_checks.push(quote::quote_spanned! {ty.span()=>
+                resolved_type_checks.push(quote::quote_spanned! {ty.span()=>
                     const _: fn(#ty) -> #expected = |value| value;
                 });
             } else {
@@ -443,11 +444,13 @@ fn generate_entity_tokens(
                 ));
             }
         }
-        if meta.mssql_type.as_deref().is_some_and(is_mssql_string_type) {
+        if meta.enum_text {
+            resolved_type_checks.push(super::enum_text::type_witness(&field.ty));
+        } else if meta.mssql_type.as_deref().is_some_and(is_mssql_string_type) {
             let ty = option_inner_type(&field.ty).unwrap_or(&field.ty);
             // Rust resolves aliases after macro expansion. The function result
             // requires the declared text/temporal field to resolve to String.
-            mssql_resolved_type_checks.push(quote::quote_spanned! {ty.span()=>
+            resolved_type_checks.push(quote::quote_spanned! {ty.span()=>
                 const _: fn(#ty) -> ::std::string::String = |value| value;
             });
         }
@@ -768,7 +771,9 @@ fn generate_entity_tokens(
         let predicate_type = option_inner_type(&predicate_field.ty).unwrap_or(&predicate_field.ty);
         if predicate_meta.is_relation
             || predicate_meta.skip_db
-            || (!conditional.predicate_not_null && !is_string_type(predicate_type))
+            || (!conditional.predicate_not_null
+                && !predicate_meta.enum_text
+                && !is_string_type(predicate_type))
         {
             return Err(syn::Error::new_spanned(
                 predicate_field,
@@ -977,7 +982,7 @@ fn generate_entity_tokens(
         relation_readability_impl,
         aggregate_field_name,
         mssql_key_fields,
-        mssql_resolved_type_checks,
+        resolved_type_checks,
     };
     let mut accum = EntityCodegenAccum::new(index_defs);
 

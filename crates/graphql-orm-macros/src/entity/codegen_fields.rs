@@ -277,6 +277,10 @@ fn collect_persisted_field(
         let is_decimal = type_name == "Decimal";
         let filter_input = if field_meta.filter {
             match field_meta.filterable.as_deref() {
+                Some(_) if field_meta.enum_text => {
+                    let filter = super::enum_text::filter_type(field_type);
+                    quote! { ::core::option::Option::Some(#filter::graphql_semantic_filter_input()) }
+                }
                 Some(kind) => {
                     let helper = match kind {
                         "string" => "StringFilter",
@@ -365,27 +369,42 @@ fn collect_persisted_field(
                 })
             };
         }
+        let type_ref = if field_meta.enum_text {
+            let enum_type = super::enum_text::enum_type(field_type);
+            let nullable = is_option_type(field_type);
+            quote! {
+                ::graphql_orm::graphql::orm::GraphqlSemanticTypeRef::named(
+                    <#enum_type as ::graphql_orm::async_graphql::OutputType>::type_name().into_owned(),
+                    ::graphql_orm::graphql::orm::GraphqlSemanticTypeKind::Enum,
+                    #nullable,
+                )
+            }
+        } else {
+            quote! {
+                ::graphql_orm::graphql::orm::parse_graphql_type(
+                    &<#field_type as ::graphql_orm::async_graphql::OutputType>::qualified_type_name(),
+                ).expect("macro-generated public GraphQL field type must be valid")
+            }
+        };
         semantic_field_defs.push(quote! {
-                ::graphql_orm::graphql::orm::__gom_semantic_field(
-                ::graphql_orm::graphql::orm::GraphqlSemanticFieldMetadata {
-                    field_name: ::std::string::ToString::to_string(#graphql_name),
-                    description: ::std::string::ToString::to_string(#description),
-                    type_ref: ::graphql_orm::graphql::orm::parse_graphql_type(
-                        &<#field_type as ::graphql_orm::async_graphql::OutputType>::qualified_type_name(),
-                    ).expect("macro-generated public GraphQL field type must be valid"),
-                    selectable: true,
-                    filter_operators: ::std::vec::Vec::new(),
-                    filter_input: #filter_input,
-                    sortable: #sortable,
-                    groupable: #groupable,
-                    aggregate_operators: #aggregate_operators,
-                    aggregate_value_kind: #aggregate_value_kind,
-                    relationship: ::core::option::Option::None,
-                    classification: #classification_tokens,
-                    export: #export_tokens,
-                    has_field_policy: #has_field_policy,
-                })
-            });
+            ::graphql_orm::graphql::orm::__gom_semantic_field(
+            ::graphql_orm::graphql::orm::GraphqlSemanticFieldMetadata {
+                field_name: ::std::string::ToString::to_string(#graphql_name),
+                description: ::std::string::ToString::to_string(#description),
+                type_ref: #type_ref,
+                selectable: true,
+                filter_operators: ::std::vec::Vec::new(),
+                filter_input: #filter_input,
+                sortable: #sortable,
+                groupable: #groupable,
+                aggregate_operators: #aggregate_operators,
+                aggregate_value_kind: #aggregate_value_kind,
+                relationship: ::core::option::Option::None,
+                classification: #classification_tokens,
+                export: #export_tokens,
+                has_field_policy: #has_field_policy,
+            })
+        });
     }
     if !field_meta.is_relation && !field_meta.skip_db {
         let read_policy = field_meta
@@ -826,7 +845,8 @@ fn collect_persisted_field(
         backup_value_kind_tokens(field_type, &field_meta)
     };
     let mut sql_type = rust_type_to_sql_type(backend, field_type, &field_meta);
-    let mut mssql_bin2_unicode = false;
+    let mut mssql_bin2_unicode =
+        backend == BackendKind::Mssql && field_meta.enum_text && field_meta.mssql_type.is_none();
     if backend == BackendKind::Mssql
         && field_meta.mssql_type.is_none()
         && sql_type == "NVARCHAR(MAX)"
@@ -1296,7 +1316,7 @@ fn collect_persisted_field(
         // Each of these filters bounds its own operands (#455).
         if matches!(
             filter_type.as_str(),
-            "date" | "int64" | "string" | "number" | "uuid" | "bytes"
+            "date" | "int64" | "string" | "number" | "uuid" | "bytes" | "enum"
         ) {
             let validate = if filter_type == "date"
                 && backend == BackendKind::Postgres
@@ -1524,8 +1544,14 @@ fn collect_persisted_field(
     }
 
     // Generate FromSqlRow field assignment
-    let row_assignment =
-        generate_row_field_assignment(backend, field_name, field_type, &db_col, &field_meta)?;
+    let row_assignment = generate_row_field_assignment(
+        backend,
+        struct_name,
+        field_name,
+        field_type,
+        &db_col,
+        &field_meta,
+    )?;
     from_row_fields.push(row_assignment);
 
     Ok(())

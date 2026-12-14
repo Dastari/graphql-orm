@@ -32,6 +32,8 @@ mod core;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod default_equivalence;
 mod dialect;
+mod enum_text;
+pub use enum_text::*;
 mod execution;
 mod lease;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
