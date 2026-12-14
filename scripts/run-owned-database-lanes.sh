@@ -104,7 +104,7 @@ run_keyset_decimals() {
 
 run_keyset_index_order() {
   cargo test -p graphql-orm --locked --no-default-features --features "$1" \
-    --test keyset_order_contracts -- --include-ignored --test-threads=1
+    --test keyset_index_order --test keyset_cursor_equality --test null_column_decode -- --include-ignored --test-threads=1
 }
 
 run_sort_normalizer_parity() {
@@ -179,7 +179,7 @@ run_postgres() {
     --no-default-features --features postgres --locked --test runtime_strings \
     -- --ignored --test-threads=1
   scripts/run-filtered-cargo-test.sh -p graphql-orm --no-default-features --features postgres \
-    --test grouped_aggregates_postgres --test portable_group_pages --test host_timestamps --test implicit_timestamp_defaults --test point_read_visibility_backends --test relation_key_and_upsert_contracts --locked -- --ignored --test-threads=1
+    --test grouped_aggregates_postgres --test portable_group_pages --test host_timestamps --test implicit_timestamp_defaults --test point_read_visibility_backends --test server_only_relation_keys --test internal_relation_keys --test principal_bound_upserts --locked -- --ignored --test-threads=1
   scripts/run-filtered-cargo-test.sh --manifest-path \
     crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml \
     --no-default-features --features postgres --locked --test owned_backend --test portable_groups --test host_timestamps --test host_integer_key \
@@ -292,7 +292,7 @@ run_mssql() {
   scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql \
     --lib the_probe_reads_the_rows_the_filtered_index_covers -- --ignored --test-threads=1
   scripts/run-filtered-cargo-test.sh -p graphql-orm --no-default-features --features mssql \
-    --test mssql_owned_writes --test mssql_owned_queries --test computed_field_invalidation --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test field_write_denial --test implicit_timestamp_defaults --test read_predicate --test read_predicate_closure_contracts --test point_read_visibility_backends --test relation_key_and_upsert_contracts --test visible_row_pages --test query_loader_batch --test order_aggregate_visibility --test page_limit_contract --locked -- --ignored --test-threads=1
+    --test mssql_owned_writes --test mssql_owned_queries --test computed_field_invalidation --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test field_write_denial --test implicit_timestamp_defaults --test read_predicate --test read_predicate_closure_contracts --test point_read_visibility_backends --test server_only_relation_keys --test internal_relation_keys --test principal_bound_upserts --test visible_row_pages --test query_loader_batch --test order_aggregate_visibility --test page_limit_contract --locked -- --ignored --test-threads=1
   scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql \
     --test ordinary_write_pipeline -- --ignored --test-threads=1
   # Closure rendering and depth refusals need no server.

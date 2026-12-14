@@ -8,9 +8,13 @@
 )))]
 
 #[cfg(feature = "_mssql")]
-use super::owned_mssql;
+#[allow(dead_code)]
+#[path = "support/owned_mssql.rs"]
+mod owned_mssql;
 #[cfg(feature = "postgres")]
-use super::owned_postgres;
+#[allow(dead_code)]
+#[path = "support/owned_postgres.rs"]
+mod owned_postgres;
 
 use graphql_orm::prelude::*;
 use graphql_orm::rust_decimal::Decimal;

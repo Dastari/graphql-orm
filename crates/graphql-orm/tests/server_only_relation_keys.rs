@@ -26,13 +26,17 @@ use graphql_orm::async_graphql::SimpleObject;
 use graphql_orm::prelude::*;
 use serde_json::{Value, json};
 
-use super::graphql_case;
+#[path = "support/graphql_case.rs"]
+mod graphql_case;
 use graphql_case::{argument_name as a, field_name as f, resolver_name as r};
 
 #[cfg(feature = "_mssql")]
-use super::owned_mssql;
+#[path = "support/owned_mssql.rs"]
+mod owned_mssql;
 #[cfg(feature = "postgres")]
-use super::owned_postgres;
+#[allow(dead_code)]
+#[path = "support/owned_postgres.rs"]
+mod owned_postgres;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

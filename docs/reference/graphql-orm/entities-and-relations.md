@@ -938,7 +938,7 @@ entities can still read, order by or publish the column, and keeping them
 private is the host's responsibility. Generated relation search documents
 refuse server-only keys at compile time.
 
-`tests/relation_key_and_upsert_contracts/server_only_relation_keys.rs` runs the matrix on SQLite and test-owned
+`tests/server_only_relation_keys.rs` runs the matrix on SQLite and test-owned
 PostgreSQL and SQL Server in every `AuthorizationMode`, over the loader and
 the direct path. The matrix includes a caller admitted to both rows of a
 cross-partition pair. `tests/ui/server_only_keys/` holds the compile-time
@@ -1084,7 +1084,7 @@ handwritten resolvers and object fields, custom roots, trusted
 column can still expose or reveal it, and keeping them private remains the
 host's responsibility.
 
-`tests/relation_key_and_upsert_contracts/internal_relation_keys.rs` exercises all variants (including a caller
+`tests/internal_relation_keys.rs` exercises all variants (including a caller
 authorized for both target partitions with a cross-partition target excluded by
 the exact tuple, and batched vs. direct parity) on SQLite and test-owned
 PostgreSQL and SQL Server. `tests/ui/internal_keys/` holds the compile-time
