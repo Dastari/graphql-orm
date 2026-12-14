@@ -75,6 +75,12 @@ where
     }
 }
 
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+pub(crate) struct PostCommit<B: WriteBackend> {
+    events: Vec<Box<dyn DeferredEventEmitter<B>>>,
+    actions: Vec<Box<dyn PostCommitActionRunner<B>>>,
+}
+
 /// Typed values scoped to one transaction; see
 /// [`MutationContext::insert_extension`]. Allocates nothing until a value is
 /// attached.
@@ -1101,6 +1107,31 @@ where
     /// [`Database::drain_detached_writes`](crate::db::Database::drain_detached_writes).
     pub async fn commit_and_emit(self) -> crate::Result<()> {
         self.commit_and_emit_tracked(None).await
+    }
+
+    /// Commit without emitting queued events or awaiting deferred actions.
+    ///
+    /// Returns the queued post-commit work so [`crate::db::Database::transaction`] and
+    /// [`crate::db::Database::retention_transaction`] can release a pooled SQLite write lease
+    /// before emitting events and running after-commit callbacks.
+    pub(crate) async fn commit_only(mut self) -> crate::Result<PostCommit<B>> {
+        let post = PostCommit {
+            events: std::mem::take(&mut self.deferred_events),
+            actions: std::mem::take(&mut self.deferred_actions),
+        };
+        self.commit_and_emit_tracked(None).await?;
+        Ok(post)
+    }
+
+    pub(crate) async fn run_post_commit(db: &crate::db::Database<B>, post: PostCommit<B>) {
+        for event in post.events {
+            event.emit(db);
+        }
+        for action in post.actions {
+            if let Err(error) = action.run(db.clone()).await {
+                db.report_post_commit_error(error).await;
+            }
+        }
     }
 
     /// [`Self::commit_and_emit`], recording on `outcome` when the commit is

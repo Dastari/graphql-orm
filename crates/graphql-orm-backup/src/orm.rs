@@ -500,6 +500,80 @@ impl OrmBackupAdapter {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreflightState {
+    NotBegun,
+    Begun,
+    Finished,
+}
+
+struct PreflightLease<DB: graphql_orm::sqlx::Database> {
+    connection: Option<graphql_orm::sqlx::pool::PoolConnection<DB>>,
+    state: PreflightState,
+}
+
+impl<DB: graphql_orm::sqlx::Database> Drop for PreflightLease<DB> {
+    fn drop(&mut self) {
+        use graphql_orm::sqlx::{Connection as _, TransactionManager as _};
+
+        match self.state {
+            PreflightState::Finished => {}
+            PreflightState::NotBegun => {
+                if let Some(connection) = self.connection.as_mut() {
+                    connection.close_on_drop();
+                }
+            }
+            PreflightState::Begun => {
+                if let Some(mut connection) = self.connection.take() {
+                    tokio::spawn(async move {
+                        let clean = connection.ping().await.is_ok()
+                            && DB::TransactionManager::get_transaction_depth(&connection) == 0;
+                        if !clean {
+                            let _ = connection.close().await;
+                        }
+                    });
+                }
+            }
+        }
+    }
+}
+
+impl<DB: graphql_orm::sqlx::Database> PreflightLease<DB> {
+    async fn begin(&mut self) -> Result<graphql_orm::sqlx::Transaction<'_, DB>, BackupError> {
+        use graphql_orm::sqlx::Connection as _;
+
+        let connection = self
+            .connection
+            .as_mut()
+            .expect("preflight lease owns its connection");
+        let tx = connection
+            .begin()
+            .await
+            .map_err(database_error("begin target preflight"))?;
+        self.state = PreflightState::Begun;
+        Ok(tx)
+    }
+
+    async fn close_uncertain(mut self) {
+        use graphql_orm::sqlx::{Connection as _, TransactionManager as _};
+
+        // Keep `PreflightState::Begun` while probing so cancelling mid-ping runs
+        // the drop probe instead of unconditionally closing a healthy connection.
+        let clean = match self.connection.as_mut() {
+            Some(connection) => {
+                connection.ping().await.is_ok()
+                    && DB::TransactionManager::get_transaction_depth(connection) == 0
+            }
+            None => true,
+        };
+        if clean {
+            self.state = PreflightState::Finished;
+        } else if let Some(connection) = self.connection.take() {
+            let _ = connection.close().await;
+        }
+    }
+}
+
 #[async_trait]
 impl GraphqlOrmBackupAdapter for OrmBackupAdapter {
     fn ensure_backup_restore_allowed(&self) -> Result<(), BackupError> {
@@ -531,79 +605,6 @@ impl GraphqlOrmBackupAdapter for OrmBackupAdapter {
     }
 
     async fn restore_target_is_empty(&self) -> Result<bool, BackupError> {
-        use graphql_orm::sqlx::{Connection as _, TransactionManager as _};
-
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum PreflightState {
-            NotBegun,
-            Begun,
-            Finished,
-        }
-
-        struct PreflightLease<DB: graphql_orm::sqlx::Database> {
-            connection: Option<graphql_orm::sqlx::pool::PoolConnection<DB>>,
-            state: PreflightState,
-        }
-
-        impl<DB: graphql_orm::sqlx::Database> Drop for PreflightLease<DB> {
-            fn drop(&mut self) {
-                match self.state {
-                    PreflightState::Finished => {}
-                    PreflightState::NotBegun => {
-                        if let Some(connection) = self.connection.as_mut() {
-                            connection.close_on_drop();
-                        }
-                    }
-                    PreflightState::Begun => {
-                        if let Some(mut connection) = self.connection.take() {
-                            tokio::spawn(async move {
-                                let clean = connection.ping().await.is_ok()
-                                    && DB::TransactionManager::get_transaction_depth(&connection)
-                                        == 0;
-                                if !clean {
-                                    let _ = connection.close().await;
-                                }
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
-        impl<DB: graphql_orm::sqlx::Database> PreflightLease<DB> {
-            async fn begin(
-                &mut self,
-            ) -> Result<graphql_orm::sqlx::Transaction<'_, DB>, BackupError> {
-                let connection = self
-                    .connection
-                    .as_mut()
-                    .expect("preflight lease owns its connection");
-                let tx = connection
-                    .begin()
-                    .await
-                    .map_err(database_error("begin target preflight"))?;
-                self.state = PreflightState::Begun;
-                Ok(tx)
-            }
-
-            async fn close_uncertain(mut self) {
-                // Keep `PreflightState::Begun` while probing so cancelling mid-ping runs
-                // the drop probe instead of unconditionally closing a healthy connection.
-                let clean = match self.connection.as_mut() {
-                    Some(connection) => {
-                        connection.ping().await.is_ok()
-                            && DB::TransactionManager::get_transaction_depth(connection) == 0
-                    }
-                    None => true,
-                };
-                if clean {
-                    self.state = PreflightState::Finished;
-                } else if let Some(connection) = self.connection.take() {
-                    let _ = connection.close().await;
-                }
-            }
-        }
-
         self.ensure_backup_restore_allowed()?;
         let mut lease = PreflightLease {
             connection: Some(
@@ -1772,5 +1773,93 @@ mod object_stream_capacity_tests {
             1,
             "uppercase SHA-256 must not bypass canonical lowercase validation"
         );
+    }
+
+    #[cfg(feature = "orm-sqlite")]
+    #[tokio::test]
+    async fn preflight_close_uncertain_cancellation_preserves_raw_in_memory_database() {
+        use graphql_orm::sqlx::Connection as _;
+        use graphql_orm::sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::future::Future;
+        use std::str::FromStr;
+        use std::task::{Context, Poll};
+
+        let pool = SqlitePoolOptions::new()
+            .min_connections(1)
+            .max_connections(1)
+            .test_before_acquire(false)
+            .connect_with(
+                SqliteConnectOptions::from_str("sqlite::memory:")
+                    .unwrap()
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        graphql_orm::sqlx::query("CREATE TABLE preflight_keep (id INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        graphql_orm::sqlx::query("INSERT INTO preflight_keep (id) VALUES (1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Poll `close_uncertain()` once with a noop waker until we observe `Poll::Pending`
+        // (guaranteed mid-`ping()` cancellation) and drop it right there, repeating across
+        // attempts so scheduling luck cannot skip the mid-ping drop path.
+        let mut cancelled = 0usize;
+        let waker = graphql_orm::futures::task::noop_waker();
+        for attempt in 0..200 {
+            let lease = PreflightLease {
+                connection: Some(pool.acquire().await.unwrap()),
+                state: PreflightState::Begun,
+            };
+            let mut fut = Box::pin(lease.close_uncertain());
+            let mut cx = Context::from_waker(&waker);
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Pending => {
+                    drop(fut);
+                    cancelled += 1;
+                }
+                Poll::Ready(()) => {}
+            }
+
+            let kept: i64 = graphql_orm::sqlx::query_scalar("SELECT COUNT(*) FROM preflight_keep")
+                .fetch_one(&pool)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "caller-built sqlite::memory: lost data when close_uncertain was \
+                             cancelled on attempt {attempt}: {error}"
+                    )
+                });
+            assert_eq!(kept, 1);
+            let conn = pool.acquire().await.unwrap();
+            assert!(
+                !conn.is_in_transaction(),
+                "connection returned in open transaction after close_uncertain cancel on attempt {attempt}"
+            );
+            drop(conn);
+
+            if cancelled >= 5 {
+                break;
+            }
+        }
+        assert!(
+            cancelled >= 1,
+            "preflight close_uncertain never hit a mid-ping cancellation point"
+        );
+
+        // Also verify a completed `close_uncertain()` keeps the raw in-memory database alive.
+        let lease = PreflightLease {
+            connection: Some(pool.acquire().await.unwrap()),
+            state: PreflightState::Begun,
+        };
+        lease.close_uncertain().await;
+        let kept: i64 = graphql_orm::sqlx::query_scalar("SELECT COUNT(*) FROM preflight_keep")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(kept, 1);
     }
 }

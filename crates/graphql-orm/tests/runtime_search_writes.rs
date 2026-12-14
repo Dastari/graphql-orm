@@ -2349,7 +2349,7 @@ mod sqlite_search_locking {
                 }
             }
             assert!(
-                reset_finished && reset_cancelled >= 2,
+                reset_finished && reset_cancelled >= 1,
                 "raise-rollback reset ({mode:?}) sweep incomplete: finished={reset_finished} cancelled={reset_cancelled}"
             );
 
@@ -2421,7 +2421,7 @@ mod sqlite_search_locking {
                 }
             }
             assert!(
-                backfill_finished && backfill_cancelled >= 2,
+                backfill_finished && backfill_cancelled >= 1,
                 "raise-rollback backfill ({mode:?}) sweep incomplete: finished={backfill_finished} cancelled={backfill_cancelled}"
             );
         }

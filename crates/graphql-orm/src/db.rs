@@ -2394,7 +2394,7 @@ where
                 let mut lease = B::acquire_write_lease(self.pool(), mode)
                     .await
                     .map_err(classify_transaction_error::<B>)?;
-                let (result, clean) = {
+                let (result, post_commit, clean) = {
                     let mut tx = B::begin_on_write_lease(self.pool(), &mut lease, mode)
                         .await
                         .map_err(classify_transaction_error::<B>)?;
@@ -2408,7 +2408,7 @@ where
                         let rollback = B::rollback_write_transaction(tx).await;
                         let clean = rollback.is_ok();
                         log_failed_rollback(rollback);
-                        (Err(classify_transaction_error::<B>(error)), clean)
+                        (Err(classify_transaction_error::<B>(error)), None, clean)
                     } else {
                         let mutation =
                             crate::graphql::orm::MutationContext::new_with_mode(self, tx, mode);
@@ -2426,7 +2426,7 @@ where
                                 let rollback = context.rollback().await;
                                 let clean = rollback.is_ok();
                                 log_failed_rollback(rollback);
-                                (Err(classified), clean)
+                                (Err(classified), None, clean)
                             }
                             Ok(_) if context.write_refused() => {
                                 let rollback = context.rollback().await;
@@ -2436,17 +2436,23 @@ where
                                     Err(crate::graphql::orm::TransactionError::Rejected(
                                         OrmPublicError::forbidden(),
                                     )),
+                                    None,
                                     clean,
                                 )
                             }
-                            Ok(value) => match context.commit_and_emit().await {
-                                Ok(()) => (Ok(value), true),
-                                Err(error) => (Err(classify_transaction_error::<B>(error)), false),
+                            Ok(value) => match context.commit_only().await {
+                                Ok(post) => (Ok(value), Some(post), true),
+                                Err(error) => {
+                                    (Err(classify_transaction_error::<B>(error)), None, false)
+                                }
                             },
                         }
                     }
                 };
                 lease.finish(clean).await;
+                if let Some(post) = post_commit {
+                    crate::graphql::orm::MutationContext::<B>::run_post_commit(self, post).await;
+                }
                 result
             })
             .await
@@ -2646,7 +2652,7 @@ where
                 let mut lease = B::acquire_write_lease(self.pool(), mode)
                     .await
                     .map_err(classify_transaction_error::<B>)?;
-                let (result, clean) = {
+                let (result, post_commit, clean) = {
                     let mut tx = B::begin_on_write_lease(self.pool(), &mut lease, mode)
                         .await
                         .map_err(classify_transaction_error::<B>)?;
@@ -2659,7 +2665,7 @@ where
                         let rollback = B::rollback_write_transaction(tx).await;
                         let clean = rollback.is_ok();
                         log_failed_rollback(rollback);
-                        (Err(classify_transaction_error::<B>(error)), clean)
+                        (Err(classify_transaction_error::<B>(error)), None, clean)
                     } else {
                         let mut context =
                             crate::graphql::orm::MutationContext::new_with_mode(self, tx, mode);
@@ -2676,7 +2682,7 @@ where
                                 let rollback = context.rollback().await;
                                 let clean = rollback.is_ok();
                                 log_failed_rollback(rollback);
-                                (Err(classified), clean)
+                                (Err(classified), None, clean)
                             }
                             // A refused written row rolls back as the refusal it is.
                             Ok(_) if context.write_refused() => {
@@ -2687,6 +2693,7 @@ where
                                     Err(crate::graphql::orm::TransactionError::Rejected(
                                         OrmPublicError::forbidden(),
                                     )),
+                                    None,
                                     clean,
                                 )
                             }
@@ -2701,17 +2708,23 @@ where
                                             "unfinished or failed runtime work requires rollback",
                                         ),
                                     )),
+                                    None,
                                     clean,
                                 )
                             }
-                            Ok(value) => match context.commit_and_emit().await {
-                                Ok(()) => (Ok(value), true),
-                                Err(error) => (Err(classify_transaction_error::<B>(error)), false),
+                            Ok(value) => match context.commit_only().await {
+                                Ok(post) => (Ok(value), Some(post), true),
+                                Err(error) => {
+                                    (Err(classify_transaction_error::<B>(error)), None, false)
+                                }
                             },
                         }
                     }
                 };
                 lease.finish(clean).await;
+                if let Some(post) = post_commit {
+                    crate::graphql::orm::MutationContext::<B>::run_post_commit(self, post).await;
+                }
                 result
             })
             .await

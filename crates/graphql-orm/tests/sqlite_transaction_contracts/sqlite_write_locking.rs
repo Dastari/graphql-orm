@@ -16,8 +16,90 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::str::FromStr;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
+
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql_entity(
+    backend = "sqlite",
+    table = "defer_retention_items",
+    plural = "DeferRetentionItems"
+)]
+struct DeferRetentionItem {
+    #[primary_key]
+    id: graphql_orm::uuid::Uuid,
+    #[sortable]
+    note: String,
+}
+
+#[derive(Clone, Default)]
+struct ErrorCollector {
+    errors: Arc<Mutex<Vec<String>>>,
+}
+
+impl ErrorCollector {
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut self.errors.lock().unwrap())
+    }
+}
+
+impl PostCommitErrorHandler<SqliteBackend> for ErrorCollector {
+    fn on_post_commit_error<'a>(
+        &'a self,
+        _db: &'a Database<SqliteBackend>,
+        error: &'a str,
+    ) -> graphql_orm::futures::future::BoxFuture<'a, ()> {
+        self.errors.lock().unwrap().push(error.to_string());
+        Box::pin(async {})
+    }
+}
+
+#[derive(Clone)]
+struct DeferReadWriteHook {
+    tag: &'static str,
+}
+
+impl graphql_orm::graphql::orm::MutationHook<SqliteBackend> for DeferReadWriteHook {
+    fn on_mutation<'a>(
+        &'a self,
+        _ctx: Option<&'a async_graphql::Context<'_>>,
+        context: &'a mut MutationContext<'_, SqliteBackend>,
+        event: &'a MutationEvent,
+    ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<()>> {
+        let tag = self.tag;
+        Box::pin(async move {
+            if event.entity_name == "DeferRetentionItem"
+                && event.action == ChangeAction::Created
+                && event.phase == MutationPhase::After
+            {
+                let item_id = event.id.clone();
+                context.defer(move |db| async move {
+                    let count: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM defer_retention_items WHERE id = ?",
+                    )
+                    .bind(&item_id)
+                    .fetch_one(db.pool())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                    if count != 1 {
+                        return Err(format!(
+                            "expected committed item {item_id}, got count={count}"
+                        ));
+                    }
+                    sqlx::query("INSERT INTO after_commit_log (item_id, tag) VALUES (?, ?)")
+                        .bind(&item_id)
+                        .bind(tag)
+                        .execute(db.pool())
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    Ok::<(), String>(())
+                });
+            }
+            Ok(())
+        })
+    }
+}
 
 struct LockFileDb {
     path: PathBuf,
@@ -306,4 +388,668 @@ async fn sqlite_default_transaction_stays_deferred_for_concurrent_readers() {
     assert_eq!(count, 1);
 
     holder.rollback().await.unwrap();
+}
+
+async fn init_after_commit_tables(pool: &sqlx::SqlitePool) {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS defer_retention_items (id TEXT PRIMARY KEY, note TEXT NOT NULL)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS after_commit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL, tag TEXT NOT NULL)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS __graphql_orm_retention_context (table_name TEXT PRIMARY KEY)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// `Database::transaction(TransactionMode::StateMachine, ...)` must release its pooled SQLite
+/// write lease before emitting events and awaiting deferred after-commit actions so callbacks
+/// that read and write through `Database` do not deadlock on 1-connection or saturated pools.
+#[tokio::test]
+async fn sqlite_state_machine_transaction_releases_lease_before_after_commit_actions() {
+    // 1. 1-connection in-memory pools: both `connect_sqlite` and caller-built `Database::new`.
+    let mem_connect = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+        .await
+        .unwrap();
+    let raw_mem_pool = SqlitePoolOptions::new()
+        .min_connections(1)
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(2))
+        .test_before_acquire(false)
+        .connect_with(
+            SqliteConnectOptions::from_str("sqlite::memory:")
+                .unwrap()
+                .foreign_keys(true),
+        )
+        .await
+        .unwrap();
+    let mem_raw = Database::<SqliteBackend>::new(raw_mem_pool);
+
+    for (label, mut db) in [("connect_sqlite", mem_connect), ("raw_memory", mem_raw)] {
+        init_after_commit_tables(db.pool()).await;
+        let errors = ErrorCollector::default();
+        db.set_post_commit_error_handler(errors.clone());
+        let item_id = graphql_orm::uuid::Uuid::new_v4().to_string();
+        let expected_id = item_id.clone();
+
+        db.transaction(TransactionMode::StateMachine, move |tx| {
+            Box::pin(async move {
+                tx.execute(
+                    "INSERT INTO defer_retention_items (id, note) VALUES (?, ?)",
+                    &[
+                        SqlValue::String(item_id.clone()),
+                        SqlValue::String(label.to_string()),
+                    ],
+                )
+                .await
+                .map_err(OrmPublicError::from)?;
+                tx.defer(move |after_db| async move {
+                    let count: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM defer_retention_items WHERE id = ?",
+                    )
+                    .bind(&item_id)
+                    .fetch_one(after_db.pool())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                    if count != 1 {
+                        return Err(format!("expected 1 row for {item_id}, got {count}"));
+                    }
+                    sqlx::query("INSERT INTO after_commit_log (item_id, tag) VALUES (?, ?)")
+                        .bind(&item_id)
+                        .bind(label)
+                        .execute(after_db.pool())
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    Ok::<(), String>(())
+                });
+                Ok::<(), OrmPublicError>(())
+            })
+        })
+        .await
+        .unwrap_or_else(|error| panic!("{label} StateMachine transaction failed: {error:?}"));
+
+        assert!(
+            errors.take().is_empty(),
+            "{label} after-commit action reported an error on 1-connection in-memory pool"
+        );
+        let logged: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM after_commit_log WHERE item_id = ? AND tag = ?",
+        )
+        .bind(&expected_id)
+        .bind(label)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(logged, 1, "{label} after-commit write must persist");
+    }
+
+    // 2. 1-connection file pools in both WAL and DELETE journal modes.
+    for (label, journal_mode) in [
+        ("file-wal", SqliteJournalMode::Wal),
+        ("file-delete", SqliteJournalMode::Delete),
+    ] {
+        let path = std::env::temp_dir().join(format!(
+            "graphql-orm-sm-defer-{label}-{}.sqlite3",
+            graphql_orm::uuid::Uuid::new_v4().simple()
+        ));
+        let url = format!("sqlite://{}?mode=rwc", path.display());
+        let pool = SqlitePoolOptions::new()
+            .min_connections(1)
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(2))
+            .connect_with(
+                SqliteConnectOptions::from_str(&url)
+                    .unwrap()
+                    .create_if_missing(true)
+                    .journal_mode(journal_mode)
+                    .foreign_keys(true)
+                    .busy_timeout(Duration::from_secs(15)),
+            )
+            .await
+            .unwrap();
+        let mut db = Database::<SqliteBackend>::new(pool);
+        init_after_commit_tables(db.pool()).await;
+        let errors = ErrorCollector::default();
+        db.set_post_commit_error_handler(errors.clone());
+        let item_id = graphql_orm::uuid::Uuid::new_v4().to_string();
+        let expected_id = item_id.clone();
+
+        db.transaction(TransactionMode::StateMachine, move |tx| {
+            Box::pin(async move {
+                tx.execute(
+                    "INSERT INTO defer_retention_items (id, note) VALUES (?, ?)",
+                    &[
+                        SqlValue::String(item_id.clone()),
+                        SqlValue::String(label.to_string()),
+                    ],
+                )
+                .await
+                .map_err(OrmPublicError::from)?;
+                tx.defer(move |after_db| async move {
+                    let count: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM defer_retention_items WHERE id = ?",
+                    )
+                    .bind(&item_id)
+                    .fetch_one(after_db.pool())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                    if count != 1 {
+                        return Err(format!("expected 1 row for {item_id}, got {count}"));
+                    }
+                    sqlx::query("INSERT INTO after_commit_log (item_id, tag) VALUES (?, ?)")
+                        .bind(&item_id)
+                        .bind(label)
+                        .execute(after_db.pool())
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    Ok::<(), String>(())
+                });
+                Ok::<(), OrmPublicError>(())
+            })
+        })
+        .await
+        .unwrap_or_else(|error| panic!("{label} StateMachine transaction failed: {error:?}"));
+
+        assert!(
+            errors.take().is_empty(),
+            "{label} after-commit action reported an error on 1-connection file pool"
+        );
+        let logged: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM after_commit_log WHERE item_id = ? AND tag = ?",
+        )
+        .bind(&expected_id)
+        .bind(label)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(logged, 1);
+
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+        let _ = std::fs::remove_file(format!("{}-journal", path.display()));
+    }
+
+    // 3. 8 parallel StateMachine transactions on a 4-connection pool, each with an after-commit
+    //    action that reads and writes through `Database`.
+    let path = std::env::temp_dir().join(format!(
+        "graphql-orm-sm-defer-parallel-{}.sqlite3",
+        graphql_orm::uuid::Uuid::new_v4().simple()
+    ));
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    let pool = SqlitePoolOptions::new()
+        .min_connections(4)
+        .max_connections(4)
+        .acquire_timeout(Duration::from_secs(3))
+        .connect_with(
+            SqliteConnectOptions::from_str(&url)
+                .unwrap()
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal)
+                .foreign_keys(true)
+                .busy_timeout(Duration::from_secs(15)),
+        )
+        .await
+        .unwrap();
+    let mut db = Database::<SqliteBackend>::new(pool);
+    init_after_commit_tables(db.pool()).await;
+    let errors = ErrorCollector::default();
+    db.set_post_commit_error_handler(errors.clone());
+
+    let start = Arc::new(tokio::sync::Barrier::new(8));
+    let mut handles = Vec::new();
+    for idx in 0..8usize {
+        let task_db = db.clone();
+        let start = Arc::clone(&start);
+        handles.push(tokio::spawn(async move {
+            let item_id = format!("sm-par-{idx}");
+            start.wait().await;
+            task_db
+                .transaction(TransactionMode::StateMachine, move |tx| {
+                    Box::pin(async move {
+                        tx.execute(
+                            "INSERT INTO defer_retention_items (id, note) VALUES (?, 'par')",
+                            &[SqlValue::String(item_id.clone())],
+                        )
+                        .await
+                        .map_err(OrmPublicError::from)?;
+                        tx.defer(move |after_db| async move {
+                            let count: i64 = sqlx::query_scalar(
+                                "SELECT COUNT(*) FROM defer_retention_items WHERE id = ?",
+                            )
+                            .bind(&item_id)
+                            .fetch_one(after_db.pool())
+                            .await
+                            .map_err(|error| error.to_string())?;
+                            if count != 1 {
+                                return Err(format!("expected committed row {item_id}"));
+                            }
+                            sqlx::query(
+                                "INSERT INTO after_commit_log (item_id, tag) VALUES (?, 'parallel')",
+                            )
+                            .bind(&item_id)
+                            .execute(after_db.pool())
+                            .await
+                            .map_err(|error| error.to_string())?;
+                            Ok::<(), String>(())
+                        });
+                        Ok::<(), OrmPublicError>(())
+                    })
+                })
+                .await
+                .unwrap_or_else(|error| panic!("parallel StateMachine tx {idx} failed: {error:?}"));
+        }));
+    }
+    for handle in handles {
+        handle.await.unwrap();
+    }
+    let reported = errors.take();
+    assert!(
+        reported.is_empty(),
+        "parallel StateMachine after-commit actions reported errors: {reported:?}"
+    );
+    let logged: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM after_commit_log WHERE tag = 'parallel'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(logged, 8);
+
+    drop(db);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    let _ = std::fs::remove_file(format!("{}-journal", path.display()));
+}
+
+/// `Database::retention_transaction` must likewise release its pooled SQLite write lease before
+/// emitting events and awaiting deferred after-commit actions registered by hooks.
+#[tokio::test]
+async fn sqlite_retention_transaction_releases_lease_before_after_commit_actions() {
+    // 1. 1-connection in-memory pools: `connect_sqlite` and caller-built `Database::new`.
+    let mem_connect = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+        .await
+        .unwrap();
+    let raw_mem_pool = SqlitePoolOptions::new()
+        .min_connections(1)
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(2))
+        .test_before_acquire(false)
+        .connect_with(
+            SqliteConnectOptions::from_str("sqlite::memory:")
+                .unwrap()
+                .foreign_keys(true),
+        )
+        .await
+        .unwrap();
+    let mem_raw = Database::<SqliteBackend>::new(raw_mem_pool);
+
+    for (label, mut db) in [
+        ("retention-connect-mem", mem_connect),
+        ("retention-raw-mem", mem_raw),
+    ] {
+        init_after_commit_tables(db.pool()).await;
+        let errors = ErrorCollector::default();
+        db.set_post_commit_error_handler(errors.clone());
+        db.set_mutation_hook(DeferReadWriteHook { tag: label });
+
+        let created = db
+            .retention_transaction(|maintenance| {
+                Box::pin(async move {
+                    maintenance
+                        .insert::<DeferRetentionItem>(CreateDeferRetentionItemInput {
+                            note: label.to_string(),
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)
+                })
+            })
+            .await
+            .unwrap_or_else(|error| panic!("{label} retention_transaction failed: {error:?}"));
+
+        assert!(
+            errors.take().is_empty(),
+            "{label} after-commit action reported an error on 1-connection in-memory pool"
+        );
+        let logged: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM after_commit_log WHERE item_id = ? AND tag = ?",
+        )
+        .bind(created.id.to_string())
+        .bind(label)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(logged, 1);
+    }
+
+    // 2. 1-connection file pools in both WAL and DELETE modes.
+    for (label, journal_mode) in [
+        ("retention-file-wal", SqliteJournalMode::Wal),
+        ("retention-file-delete", SqliteJournalMode::Delete),
+    ] {
+        let path = std::env::temp_dir().join(format!(
+            "graphql-orm-ret-defer-{label}-{}.sqlite3",
+            graphql_orm::uuid::Uuid::new_v4().simple()
+        ));
+        let url = format!("sqlite://{}?mode=rwc", path.display());
+        let pool = SqlitePoolOptions::new()
+            .min_connections(1)
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(2))
+            .connect_with(
+                SqliteConnectOptions::from_str(&url)
+                    .unwrap()
+                    .create_if_missing(true)
+                    .journal_mode(journal_mode)
+                    .foreign_keys(true)
+                    .busy_timeout(Duration::from_secs(15)),
+            )
+            .await
+            .unwrap();
+        let mut db = Database::<SqliteBackend>::new(pool);
+        init_after_commit_tables(db.pool()).await;
+        let errors = ErrorCollector::default();
+        db.set_post_commit_error_handler(errors.clone());
+        db.set_mutation_hook(DeferReadWriteHook { tag: label });
+
+        let created = db
+            .retention_transaction(|maintenance| {
+                Box::pin(async move {
+                    maintenance
+                        .insert::<DeferRetentionItem>(CreateDeferRetentionItemInput {
+                            note: label.to_string(),
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)
+                })
+            })
+            .await
+            .unwrap_or_else(|error| panic!("{label} retention_transaction failed: {error:?}"));
+
+        assert!(
+            errors.take().is_empty(),
+            "{label} after-commit action reported an error on 1-connection file pool"
+        );
+        let logged: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM after_commit_log WHERE item_id = ? AND tag = ?",
+        )
+        .bind(created.id.to_string())
+        .bind(label)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(logged, 1);
+
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+        let _ = std::fs::remove_file(format!("{}-journal", path.display()));
+    }
+
+    // 3. 8 parallel retention transactions on a 4-connection pool.
+    let path = std::env::temp_dir().join(format!(
+        "graphql-orm-ret-defer-parallel-{}.sqlite3",
+        graphql_orm::uuid::Uuid::new_v4().simple()
+    ));
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    let pool = SqlitePoolOptions::new()
+        .min_connections(4)
+        .max_connections(4)
+        .acquire_timeout(Duration::from_secs(3))
+        .connect_with(
+            SqliteConnectOptions::from_str(&url)
+                .unwrap()
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal)
+                .foreign_keys(true)
+                .busy_timeout(Duration::from_secs(15)),
+        )
+        .await
+        .unwrap();
+    let mut db = Database::<SqliteBackend>::new(pool);
+    init_after_commit_tables(db.pool()).await;
+    let errors = ErrorCollector::default();
+    db.set_post_commit_error_handler(errors.clone());
+    db.set_mutation_hook(DeferReadWriteHook {
+        tag: "retention-parallel",
+    });
+
+    let start = Arc::new(tokio::sync::Barrier::new(8));
+    let mut handles = Vec::new();
+    for idx in 0..8usize {
+        let task_db = db.clone();
+        let start = Arc::clone(&start);
+        handles.push(tokio::spawn(async move {
+            start.wait().await;
+            task_db
+                .retention_transaction(move |maintenance| {
+                    Box::pin(async move {
+                        maintenance
+                            .insert::<DeferRetentionItem>(CreateDeferRetentionItemInput {
+                                note: format!("ret-par-{idx}"),
+                            })
+                            .await
+                            .map_err(OrmPublicError::from)
+                    })
+                })
+                .await
+                .unwrap_or_else(|error| panic!("parallel retention tx {idx} failed: {error:?}"));
+        }));
+    }
+    for handle in handles {
+        handle.await.unwrap();
+    }
+    let reported = errors.take();
+    assert!(
+        reported.is_empty(),
+        "parallel retention after-commit actions reported errors: {reported:?}"
+    );
+    let logged: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM after_commit_log WHERE tag = 'retention-parallel'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(logged, 8);
+
+    drop(db);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    let _ = std::fs::remove_file(format!("{}-journal", path.display()));
+}
+
+/// When SQLite ends a transaction itself via a `RAISE(ROLLBACK)` trigger, `SqliteWriteLease`
+/// settles SQLx's stuck transaction depth without closing the sole connection of a caller-built
+/// raw `sqlite::memory:` pool, both on normal error return and under poll-by-poll cancellation.
+#[tokio::test]
+async fn sqlite_state_machine_raise_rollback_preserves_raw_in_memory_database() {
+    let mem_pool = SqlitePoolOptions::new()
+        .min_connections(1)
+        .max_connections(1)
+        .test_before_acquire(false)
+        .connect_with(
+            SqliteConnectOptions::from_str("sqlite::memory:")
+                .unwrap()
+                .foreign_keys(true),
+        )
+        .await
+        .unwrap();
+    let mem_db = Database::<SqliteBackend>::new(mem_pool);
+    sqlx::query("CREATE TABLE keep_rows (id INTEGER PRIMARY KEY, label TEXT NOT NULL)")
+        .execute(mem_db.pool())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO keep_rows (id, label) VALUES (1, 'seed')")
+        .execute(mem_db.pool())
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE rb_target (id INTEGER PRIMARY KEY)")
+        .execute(mem_db.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER rb_target_trigger BEFORE INSERT ON rb_target \
+         BEGIN SELECT RAISE(ROLLBACK, 'trigger rollback'); END",
+    )
+    .execute(mem_db.pool())
+    .await
+    .unwrap();
+
+    // 1. Completed transaction hitting `RAISE(ROLLBACK)` settles SQLx's depth counter and keeps
+    //    the raw in-memory database intact.
+    let err = mem_db
+        .transaction(TransactionMode::StateMachine, |tx| {
+            Box::pin(async move {
+                tx.execute("INSERT INTO rb_target (id) VALUES (1)", &[])
+                    .await
+                    .map_err(OrmPublicError::from)?;
+                Ok::<(), OrmPublicError>(())
+            })
+        })
+        .await
+        .expect_err("RAISE(ROLLBACK) trigger must fail the transaction");
+    assert!(matches!(
+        err,
+        TransactionError::Rejected(_) | TransactionError::Failed(_)
+    ));
+
+    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM keep_rows")
+        .fetch_one(mem_db.pool())
+        .await
+        .unwrap_or_else(|error| {
+            panic!("caller-built sqlite::memory: lost data after RAISE(ROLLBACK): {error}")
+        });
+    assert_eq!(kept, 1);
+    let conn = mem_db.pool().acquire().await.unwrap();
+    assert!(
+        !conn.is_in_transaction(),
+        "connection must not return with stuck transaction depth after RAISE(ROLLBACK)"
+    );
+    drop(conn);
+
+    // Subsequent write commits cleanly on the same connection.
+    mem_db
+        .transaction(TransactionMode::StateMachine, |tx| {
+            Box::pin(async move {
+                tx.execute(
+                    "INSERT INTO keep_rows (id, label) VALUES (2, 'after-rb')",
+                    &[],
+                )
+                .await
+                .map_err(OrmPublicError::from)?;
+                Ok::<(), OrmPublicError>(())
+            })
+        })
+        .await
+        .unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM keep_rows")
+        .fetch_one(mem_db.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+
+    // 2. Poll-sweep cancelling a transaction hitting `RAISE(ROLLBACK)` preserves the raw in-memory
+    //    database and never returns a connection with stuck transaction depth.
+    let mut cancelled = 0usize;
+    let mut finished = false;
+    for polls in 1..200 {
+        let outcome = cancel_after_polls(
+            polls,
+            mem_db.transaction(TransactionMode::StateMachine, |tx| {
+                Box::pin(async move {
+                    tx.execute("INSERT INTO rb_target (id) VALUES (2)", &[])
+                        .await
+                        .map_err(OrmPublicError::from)?;
+                    Ok::<(), OrmPublicError>(())
+                })
+            }),
+        )
+        .await;
+        let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM keep_rows")
+            .fetch_one(mem_db.pool())
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "caller-built sqlite::memory: lost data on RAISE(ROLLBACK) cancel sweep at poll {polls}: {error}"
+                )
+            });
+        assert_eq!(kept, 2);
+        let mut conn = mem_db.pool().acquire().await.unwrap();
+        assert!(
+            !conn.is_in_transaction(),
+            "connection returned with stuck transaction depth at poll {polls}"
+        );
+        let tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        tx.rollback().await.unwrap();
+        drop(conn);
+
+        match outcome {
+            PollOutcome::Cancelled => cancelled += 1,
+            PollOutcome::Finished(result) => {
+                result.expect_err("RAISE(ROLLBACK) must fail");
+                finished = true;
+                break;
+            }
+        }
+    }
+    assert!(finished && cancelled >= 1);
+}
+
+/// When `Database::retention_transaction` fails during its post-`BEGIN IMMEDIATE` setup step
+/// (`clear_retention_context`), it must finish `ROLLBACK` before returning the error so another
+/// connection with zero `busy_timeout` can immediately acquire the write lock in DELETE mode.
+#[tokio::test]
+async fn sqlite_retention_transaction_setup_failure_finishes_rollback_before_returning() {
+    let target = LockFileDb::open("retention-setup-fail", 2, SqliteJournalMode::Delete).await;
+    let url = format!("sqlite://{}?mode=rwc", target.path.display());
+    let zero_timeout_pool = SqlitePoolOptions::new()
+        .min_connections(1)
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::from_str(&url)
+                .unwrap()
+                .create_if_missing(false)
+                .journal_mode(SqliteJournalMode::Delete)
+                .foreign_keys(true)
+                .busy_timeout(Duration::ZERO),
+        )
+        .await
+        .unwrap();
+
+    // `__graphql_orm_retention_context` intentionally does not exist, so `clear_retention_context`
+    // fails during `retention_transaction` setup after `BEGIN IMMEDIATE`.
+    for round in 0..100 {
+        let err = target
+            .db
+            .retention_transaction(|_| Box::pin(async { Ok::<(), OrmPublicError>(()) }))
+            .await
+            .expect_err("missing retention context table must fail setup");
+        assert!(
+            matches!(err, TransactionError::Failed(_)),
+            "round {round}: expected Failed setup error, got {err:?}"
+        );
+
+        let tx = zero_timeout_pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .unwrap_or_else(|busy| {
+                panic!(
+                    "round {round}: zero-timeout probe hit SQLITE_BUSY after retention setup failure \
+                     (rollback was not awaited before returning): {busy}"
+                )
+            });
+        tx.rollback().await.unwrap();
+    }
 }
