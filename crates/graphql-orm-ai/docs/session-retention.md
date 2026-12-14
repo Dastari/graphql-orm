@@ -143,9 +143,22 @@ every checkpoint named by a current run pointer. Without loading
 metadata, closed immutable attempt outcome, and committed/reconciled budget.
 A provider-turn checkpoint must additionally have either a later current
 final-output checkpoint and durable assistant message or its complete
-correlated terminal tombstoned tool set. Tool-batch checkpoints require at
-least one exact terminal tombstoned call; supervised batches require exactly
-one. Every optional one-shot approval must be exact, terminal, and tombstoned.
+correlated terminal tombstoned tool set. A turn without tool calls whose attempt
+ended for a retry needs neither, because that attempt produced no output.
+This holds only when no row policy or active row-level security can hide rows:
+otherwise its call may only be hidden, and the phase stays blocked.
+Tool-batch checkpoints require at least one exact terminal tombstoned call;
+supervised batches and both checkpoints of a subscription wait require exactly
+one. Every call that names the turn's budget reservation must fit the turn. Every
+optional one-shot approval must be exact, terminal, and tombstoned.
+
+Every claim of a run and every restore raises the run's lease generation, while a
+checkpoint keeps the generation of the attempt that wrote it. Retention checks a
+checkpoint against that attempt, not against the run's last generation, so a
+later attempt or a restore does not block the phase. An attempt may have ended
+in a wait for an approval or a subscription. A checkpoint of the attempt that
+the run still names must have the run's exact generation; any other current
+checkpoint needs a readable attempt row that it fits.
 
 Native candidates follow their owning terminal tool's protected-payload purge.
 Finalized candidates retain the original provider attempt and budget while the
@@ -158,15 +171,16 @@ Age-based native checkpoint cleanup treats
 `native_approved_outcome_persisted` as one dependency graph. It preserves the
 original committed budget, parked source attempt, exact terminal approval and
 ordered callback metadata, and requires candidate, call and approval payloads
-to be tombstoned first. A current or newer outcome retains its source. Eligible
+to be tombstoned first. The resumed attempt may have ended in another wait, which
+has its own checkpoints. A current or newer outcome retains its source. Eligible
 source/outcome pairs are deleted atomically; a source without an outcome needs
 an exact terminal abandoned or denied wait proof. Recovery-required runs and
 active parked-session dependencies remain protected. The configured
 `maximum_run_checkpoints_per_session` remains a strict row cap: a cap of one
 blocks a two-row native pair, so configure at least two to clean such pairs.
 
-A denied wait that still owns the current `approval_wait_parked` checkpoint
-remains blocked. An idle reclaimed provider binding may retain historical wait
+A denied, cancelled or restored wait that still owns the current
+`approval_wait_parked` checkpoint remains blocked in an active session. An idle reclaimed provider binding may retain historical wait
 metadata without blocking cleanup only while its last run is the exact native
 run. A later ordinary provider turn can change that last-run reference while
 preserving the old wait metadata; the conservative proof then retains the older
@@ -174,11 +188,14 @@ native graph until session cleanup or binding replacement. This purge path does
 not clear lifecycle pointers to bypass either dependency.
 
 All selected rows validate before one exact-cardinality purge and redacted
-audit. A current checkpoint, nonterminal or recovery-required run, missing
-attempt outcome, untombstoned call/approval, incomplete final-output proof,
-lookahead overflow, or malformed correlation blocks this phase without a
-partial delete. Sessions past the deleting cutoff use the stronger dependency-
-ordered whole-session workflow instead. The age-based checkpoint phase retains
+audit. A missing attempt outcome, untombstoned call/approval, incomplete
+final-output proof, lookahead overflow, malformed correlation, or a database
+checkpoint time outside the service times of its attempt blocks this phase
+without a partial delete. Checkpoints of nonterminal runs, current
+checkpoints, and native pairs of recovery-required runs are skipped; other
+checkpoints of a recovery-required run are eligible. Sessions past the deleting
+cutoff use the stronger dependency-ordered whole-session workflow instead. The
+age-based checkpoint phase retains
 run, attempt/outcome, budget/usage, egress, call/approval, and audit metadata.
 
 A session in `deleting` state must carry the exact `deleted_at` timestamp
@@ -335,7 +352,8 @@ session event, context checkpoint, proposal/item payload, tool/approval
 payload, attachment row, or unpurged message content remains. The run query
 uses a lookahead bound and every returned run must belong to the session, have
 valid fencing metadata, and be terminal. Each non-null current checkpoint
-pointer must identify an exact, structurally valid checkpoint for that run. The
+pointer must identify an exact, structurally valid checkpoint for that run,
+written by one of its attempts. The
 ordinary state-machine transaction clears those pointers with CAS before any
 physical deletion can start.
 
@@ -344,10 +362,19 @@ reloads and validates the deleting session, current scope policy, cutoff,
 empty-source proofs, bounded terminal runs, complete tool/approval tombstones,
 exact call/step/approval linkage, and absent pointers. It selects one
 created-time/primary-key-ordered checkpoint page, validates only redacted
-structure without opening protected state, deletes the exact typed ID set under
+structure without opening protected state, requires each checkpoint to fit its
+own attempt, deletes the exact typed ID set under
 a nonzero `MutationLimit`, and appends a redacted purge audit atomically. A
 crash between pointer clearing and purge leaves an unreferenced checkpoint for
 a later pass; it cannot leave a run pointing at a deleted row.
+
+A checkpoint fits when its attempt row names the same run and the same lease
+generation, and that generation is not above the run's. Anything else fails the
+session without deleting a checkpoint: it counts in `sessions_failed` and is
+tried again in the next pass, and other sessions continue. An attempt row that
+cannot be read may be hidden, so it is not treated as missing. Only a checkpoint
+of the run's last generation is accepted without that row, because its run and
+generation already name the attempt.
 
 Constructing the service grants `RetentionMaintenance` only for the exact run-
 checkpoint entity and policy key on its private database-handle clone.

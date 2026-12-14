@@ -127,6 +127,42 @@ macro_rules! bounded_retention_rows {
 }
 pub(super) use bounded_retention_rows;
 
+/// Loads the readable attempts that the given checkpoints name, by id.
+macro_rules! checkpoint_attempts {
+    ($tx:expr, $checkpoints:expr) => {{
+        let attempt_ids = $checkpoints
+            .into_iter()
+            .map(|checkpoint| checkpoint.attempt_id)
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let mut attempts = std::collections::HashMap::with_capacity(attempt_ids.len());
+        for chunk in
+            attempt_ids.chunks($crate::orm_session_retention::support::RETENTION_BATCH_SIZE)
+        {
+            let rows = $tx
+                .query::<$crate::persistence::AiRunAttemptRecord>()
+                .filter($crate::persistence::AiRunAttemptRecordWhereInput {
+                    id: Some(UuidFilter {
+                        in_list: Some(chunk.to_vec()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })
+                .internal_limit(
+                    i64::try_from(chunk.len())
+                        .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?,
+                )
+                .fetch_all()
+                .await
+                .map_err(OrmPublicError::from)?;
+            attempts.extend(rows.into_iter().map(|attempt| (attempt.id, attempt)));
+        }
+        attempts
+    }};
+}
+pub(super) use checkpoint_attempts;
+
 pub(super) fn retention_query_page_size(database: &Database<AiOrmBackend>) -> Result<i64, AiError> {
     let configured = database
         .pagination_config()
