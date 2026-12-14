@@ -19,16 +19,11 @@
 //! The run prints a fingerprint of every admitted set, which is the same on
 //! every backend.
 
-#[path = "support/closure_legacy.rs"]
-mod closure_legacy;
+use super::closure_legacy;
 #[cfg(feature = "_mssql")]
-#[allow(dead_code)]
-#[path = "support/owned_mssql.rs"]
-mod owned_mssql;
+use super::owned_mssql;
 #[cfg(feature = "postgres")]
-#[allow(dead_code)]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
+use super::owned_postgres;
 use graphql_orm::graphql::orm::{FilterExpression, RelationFilterBudget};
 use graphql_orm::prelude::*;
 use std::collections::BTreeMap;

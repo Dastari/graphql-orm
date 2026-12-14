@@ -370,7 +370,7 @@ jobs:
         with:
           key: orm-security-portable-${{ matrix.backend }}
       - name: Execute portable security regressions on an owned backend
-        run: bash scripts/run-security-test-targets.sh "${{ matrix.backend }}" subscription_portable_authorization bounded_protected_scans migration_safety authorized_page_context_binding identifier_quoting_properties qualified_read_predicates read_predicate_row_binding read_predicate_row_scopes
+        run: bash scripts/run-security-test-targets.sh "${{ matrix.backend }}" subscription_portable_authorization bounded_protected_scans migration_safety authorized_page_context_binding portable_quoting_and_row_scopes read_predicate_row_binding
       - name: Compile and lint current-authority policy on the selected backend
         run: cargo clippy -p graphql-orm --locked --no-default-features --features "${{ matrix.backend }},auth-agql" --lib -- -D warnings
 

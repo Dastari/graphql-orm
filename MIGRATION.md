@@ -10,6 +10,18 @@ supersedes: []
 
 # Migration Guide
 
+## 0.333.3: consolidate SQL Server owned-lane integration test binaries (#771)
+
+**No action** required for callers, schemas, or existing snapshots.
+
+- `graphql-orm` (`0.333.3`) and `graphql-orm-macros` (`0.333.3`) keep the same
+  public Rust APIs, macro code generation, GraphQL SDL, catalogues, and runtime
+  behavior.
+- Seven `crates/graphql-orm/tests/` integration test binaries that run in the
+  owned SQL Server lanes are consolidated into two themed harnesses
+  (`read_predicate_closure_contracts` and `portable_quoting_and_row_scopes`)
+  with identical test coverage and updated CI and lane-runner references.
+
 ## 0.333.1: consolidate PostgreSQL owned-lane integration test binaries (#771)
 
 **No action** required for callers, schemas, or existing snapshots.

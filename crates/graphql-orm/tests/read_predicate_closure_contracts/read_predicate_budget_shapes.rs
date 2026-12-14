@@ -10,14 +10,11 @@
 //! generated `or` lists) execute on every statement and GraphQL path, and
 //! balanced grouping keeps the meaning of the plain chain.
 
-#[path = "support/graphql_case.rs"]
-mod graphql_case;
+use super::graphql_case;
 #[cfg(feature = "_mssql")]
-#[path = "support/owned_mssql.rs"]
-mod owned_mssql;
+use super::owned_mssql;
 #[cfg(feature = "postgres")]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
+use super::owned_postgres;
 use graphql_case::{argument_name as a, field_name as f, resolver_name as r};
 use graphql_orm::async_graphql::SimpleObject;
 use graphql_orm::futures::future::BoxFuture;

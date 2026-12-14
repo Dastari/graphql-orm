@@ -400,6 +400,7 @@ the lane.
 | `mssql_owned_writes` | `mssql_restore_marker`, `mssql_trigger_writes`, `mssql_writes` |
 | `mutation_lifecycle_contracts` | `lifecycle_cleanup_and_deferred`, `lifecycle_hooks`, `lifecycle_related_writes` |
 | `package_boundaries` | `backend_dependency_isolation`, `main_api_compatibility`, `storage_boundary` |
+| `portable_quoting_and_row_scopes` | `identifier_quoting_properties`, `qualified_read_predicates`, `read_predicate_row_scopes` |
 | `postgres_key_contracts` | `binary_keys`, `portable_primitives_postgres` |
 | `postgres_legacy_policy_subscriptions` | `app_repository_helpers`, `entity_policy`, `generated_subscriptions`, `propagated_subscriptions`, `row_policy_and_input_transform` |
 | `postgres_legacy_schema_relations` | `bidirectional_join_relations`, `json_fields`, `recursive_relations`, `renamed_columns`, `schema_only_entity`, `uuid_contract` |
@@ -410,6 +411,7 @@ the lane.
 | `postgres_table_contracts` | `postgres_qualified_tables`, `retention_purge_postgres` |
 | `postgres_write_contracts` | `row_write_tracker`, `transaction_postgres` |
 | `read_authority_and_partition_contracts` | `authorization_partitions`, `referenced_field_read_authority`, `runtime_relation_filters`, `runtime_static_readability` |
+| `read_predicate_closure_contracts` | `read_predicate_budget_shapes`, `read_predicate_closure`, `read_predicate_closure_delivery`, `read_predicate_closure_parity` |
 | `row_count_refusals` | `bulk_refusals`, `single_row_refusals` |
 | `runtime_format_contracts` | `runtime_compat_goldens`, `runtime_field_formats`, `runtime_typed_defaults` |
 | `runtime_read_contracts` | `runtime_key_reads`, `runtime_read_bind_budget` |
